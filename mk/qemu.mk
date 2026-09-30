@@ -1,0 +1,20 @@
+QEMU ?= qemu-system-x86_64
+QEMU_MEMORY ?= 128M
+QEMU_FLAGS ?=
+GDB_PORT ?= 1234
+QEMU_COMMON := -machine pc -m $(QEMU_MEMORY) -no-reboot -no-shutdown -nic none
+QEMU_DISK := -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot c
+
+.PHONY: run qemu run-headless debug smoke
+run qemu: disk
+	$(QEMU) $(QEMU_COMMON) $(QEMU_DISK) -serial mon:stdio $(QEMU_FLAGS)
+
+run-headless: disk
+	$(QEMU) $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio $(QEMU_FLAGS)
+
+debug: disk
+	$(QEMU) $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio \
+	  -S -gdb tcp:127.0.0.1:$(GDB_PORT) $(QEMU_FLAGS)
+
+smoke: disk
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)"
