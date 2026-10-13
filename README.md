@@ -3,9 +3,15 @@
 A hobby UNIX-like OS scaffold: mostly C++, x86_64 assembly entry code, and a
 mostly monolithic kernel with room for future userspace services.
 
-The current kernel prints `Hello world from tunix (x86_64 kernel)!` to the VGA
-screen and serial debug console, then halts. GRUB/Multiboot2 loads it from a raw
-disk image. There is no filesystem in this scaffold.
+The kernel boots through GRUB/Multiboot2, prints to VGA and serial, initializes
+a physical-page allocator and kernel heap, installs higher-half page tables and a runtime GDT,
+TSS, and IDT, discovers ACPI interrupt/timer resources, initializes CPU-local
+state and deferred work, brings up local/I/O APICs and timers, starts secondary
+CPUs, and enters per-CPU kernel-thread/idle loops. Boot tests exercise real
+interrupts, sleeping threads, IRQ affinity, and TLB shootdowns. There is no
+userspace or filesystem yet. The current
+paging policy requires an x86-64 CPU with NX and PAT support. Physical RAM above
+4 GiB is supported; memory and stack guards are enforced through all kernel aliases.
 
 ## Build and run
 
@@ -26,7 +32,11 @@ serial console; `make run-headless` shows only the serial console.
 
 ```sh
 make help              # all shortcuts
-make smoke             # boot raw disk and verify serial hello automatically
+make test              # host memory, ACPI, deferred-work tests with sanitizers
+make smoke             # boot raw disk and verify memory/interrupt self-tests
+make test-faults       # separate kernels deliberately trigger protection faults
+make test-interrupts   # interrupt return, IST stacks, and fatal exception tests
+make test-platform    # SMP, Q35 HPET, PM fallback, and sparse APIC IDs
 make debug             # start paused with GDB listening on localhost port 1234
 gdb build/kernel/tunix.elf
 # in GDB:
@@ -46,8 +56,28 @@ so NASM is not needed. Settings live in `mk/config.mk` and `mk/qemu.mk`; example
 ```sh
 make disk DISK_SIZE_MB=128
 make run-headless QEMU_MEMORY=256M
+make smoke QEMU_MEMORY=2G QEMU_CPU=max
+make smoke QEMU_MEMORY=5G QEMU_CPU=max,pdpe1gb=off
+make smoke QEMU_CPUS=4
+python3 tools/smoke.py --disk build/images/tunix.img --machine q35 --cpus 4
+python3 tools/smoke.py --disk build/images/tunix.img --machine pc,hpet=off --cpu EPYC
 make debug GDB_PORT=1235
+make disk LOG_LEVEL=3                          # debug logs (0=error .. 4=trace)
+make disk BUILD_DIR=build/quiet LOG_LEVEL=0 SELF_TESTS=0
+make smoke FORCE_XAPIC=1 FORCE_COUNTDOWN=1 FORCE_REFERENCE_CLOCK=1
 ```
+
+Debug messages use `[info] cpu=0 component: message`. Routine logs run outside
+hard IRQs; interrupt handlers record counters. Changing build controls rebuilds
+the kernel automatically. Forced backends must be supported; an active
+firmware x2APIC mode is never forcibly downgraded.
+
+Kernel threads are cooperative and CPU-affine, with guarded stacks and
+timer-based sleep. Processes, preemption, userspace, PCI/MSI, and CPU hotplug
+remain future work. Memory mutation stays on the bootstrap CPU, with remote TLB
+acknowledgments before reclamation. Bring-up currently supports 16 CPUs and 64
+threads. QEMU TCG validates xAPIC/countdown and HPET/PM paths; x2APIC and
+TSC-deadline paths still need validation on KVM or physical hardware.
 
 The image is recreated when requested, so size overrides take effect. Outputs
 are `build/kernel/tunix.elf` (with symbols), `build/kernel/tunix.map`, and
@@ -58,11 +88,13 @@ space reserved for future disk contents.
 
 ```text
 kernel/
-  arch/x86_64/    Multiboot2 header, protected-to-long-mode entry, linker script
+  arch/x86_64/    Boot/SMP, GDT/TSS/IDT, APICs, clocks, context switches, paging
   drivers/       Working VGA text and COM1 serial consoles
+  firmware/      Validated ACPI topology and interrupt/timer resource discovery
+  irq/           Allocation-free deferred work and indexed software timer heap
   include/       Kernel interfaces
-  mm/            Memory management stub
-  proc/          Process and scheduler stub
+  mm/            Boot memory map, physical-page allocator, heap, memory self-tests
+  proc/          Cooperative kernel threads; process support remains a stub
   fs/            VFS stub
   sys/           Syscall stub
   ipc/           IPC stub for future services
@@ -75,6 +107,7 @@ userspace/
 mk/              Build, image, and QEMU Makefile fragments
 tools/           Raw disk builder and QEMU smoke check
 docs/            Design and raw disk layout
+tests/           Host memory, firmware-parser, and deferred-work tests
 build/           Generated artifacts (ignored by Git)
 ```
 

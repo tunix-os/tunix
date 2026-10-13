@@ -1,0 +1,54 @@
+#pragma once
+#include <kernel/memory.hpp>
+
+namespace kernel::memory {
+struct PhysicalAddress { uint64_t value; };
+struct VirtualAddress { uintptr_t value; };
+enum class Access { read_only, read_write }; // Dynamic mappings are always NX.
+enum class Cache { write_back, uncached };
+struct Mapping {
+    PhysicalAddress physical;
+    size_t page_bytes;
+    Access access;
+    Cache cache;
+    bool executable;
+};
+constexpr uintptr_t mapping_base = 0xffffc00000000000ull;
+constexpr uintptr_t mapping_end = 0xffffd00000000000ull;
+// Last 16 MiB belongs to managed device mappings and one private firmware slot.
+constexpr uintptr_t device_mapping_base = mapping_end - (16ull << 20);
+constexpr uintptr_t allocation_base = mapping_end;
+constexpr size_t allocation_pages = 262144; // 1 GiB of pageable kernel VA; RAM is not capped.
+
+// Public mutations are confined to the mapping window. They borrow physical
+// frames; the caller owns their lifetime. Kernel/direct-map mappings are fixed.
+bool map_page(VirtualAddress va, PhysicalAddress pa, Access access,
+              Cache cache = Cache::write_back);
+bool unmap_page(VirtualAddress va);
+bool protect_page(VirtualAddress va, Access access);
+bool query(VirtualAddress va, Mapping& result);
+void* physical_pointer(PhysicalAddress pa); // Null for holes, MMIO, and guards.
+
+// Owns zeroed physical frames, page tables, and a contiguous virtual range.
+// Physical frames need not be contiguous. An optional lower guard is unmapped.
+struct PageAllocation {
+    void* base = nullptr;
+    size_t count = 0;
+    bool guarded = false;
+};
+PageAllocation allocate_pages(size_t count, bool guard = false);
+bool free_pages(PageAllocation allocation);
+// MMIO mappings require page alignment and never alias RAM with a new type.
+// The caller chooses a free address in the mapping window and owns unmapping.
+bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count);
+struct DeviceMapping { void* base = nullptr; size_t count = 0; };
+// Bootstrap CPU, IF clear. Owns VA/tables, borrows device frames. Page aligned.
+DeviceMapping map_device(PhysicalAddress pa, size_t count);
+bool unmap_device(DeviceMapping mapping);
+// Bootstrap discovery only, IF clear. Copies at most 4096 bytes; never exposes
+// a writable firmware pointer. Accepts mapped reserved/reclaim/NVS ranges above
+// legacy device memory; addresses must come from firmware, never probing.
+// Allocator-owned usable RAM and holes in the firmware map are rejected.
+bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_t bytes);
+bool virtual_memory_self_test();
+}

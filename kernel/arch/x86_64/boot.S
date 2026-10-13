@@ -6,6 +6,10 @@ header:
     .long 0                       /* i386 protected-mode handoff */
     .long header_end - header
     .long -(0xe85250d6 + (header_end - header))
+    .short 1, 0                   /* required information request */
+    .long 12
+    .long 6                      /* memory map */
+    .balign 8
     .short 4, 0                   /* console flags tag, required */
     .long 12
     .long 3                       /* console required, EGA text supported */
@@ -14,7 +18,7 @@ header:
     .long 8
 header_end:
 
-.section .text.boot,"ax"
+.section .boot.text,"ax"
 .code32
 .global _start
 .type _start, @function
@@ -23,7 +27,7 @@ _start:
     cld
     mov %eax, %ebp                /* save Multiboot2 magic */
     mov %ebx, %esi                /* save boot information address */
-    mov $stack_top, %esp
+    mov $bootstrap_stack_top, %esp
     mov $0x80000000, %eax
     cpuid
     cmp $0x80000001, %eax
@@ -36,12 +40,15 @@ _start:
     /* Identity-map the first GiB using 512 two-MiB pages. */
     mov $page_tables, %edi
     xor %eax, %eax
-    mov $(3 * 4096 / 4), %ecx
+    mov $(4 * 4096 / 4), %ecx
     rep stosl
     mov $(pdpt + 3), %eax
     mov %eax, pml4
+    mov $(high_pdpt + 3), %eax
+    mov %eax, pml4 + 511 * 8
     mov $(page_directory + 3), %eax
     mov %eax, pdpt
+    mov %eax, high_pdpt + 510 * 8
     xor %ecx, %ecx
 1:
     mov %ecx, %eax
@@ -82,18 +89,19 @@ long_mode:
     xor %eax, %eax
     mov %ax, %fs
     mov %ax, %gs
-    mov $stack_top, %rsp         /* 16-byte alignment before call */
+    movabs $stack_top, %rsp      /* high-half runtime stack */
     mov %ebp, %edi               /* SysV: magic, info pointer */
     mov %esi, %esi               /* explicitly zero-extend the info pointer */
     xor %ebp, %ebp
-    call kernel_main
+    movabs $kernel_main, %rax
+    call *%rax
 3:
     cli
     hlt
     jmp 3b
 .size _start, . - _start
 
-.section .rodata,"a"
+.section .boot.rodata,"a"
 .balign 8
 gdt:
     .quad 0
@@ -104,13 +112,21 @@ gdt_pointer:
     .short gdt_end - gdt - 1
     .long gdt
 
-.section .bss,"aw",@nobits
+.section .boot.bss,"aw",@nobits
 .balign 4096
 page_tables:
 pml4: .skip 4096
 pdpt: .skip 4096
 page_directory: .skip 4096
+high_pdpt: .skip 4096
 .balign 16
+bootstrap_stack: .skip 16384
+bootstrap_stack_top:
+.section .bss,"aw",@nobits
+.balign 4096
+.global stack_guard
+stack_guard: .skip 4096
 stack_bottom: .skip 16384
+.global stack_top
 stack_top:
 .section .note.GNU-stack,"",@progbits

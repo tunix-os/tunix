@@ -1,0 +1,69 @@
+#include <kernel/interrupts.hpp>
+#include <kernel/cpu.hpp>
+#include <kernel/irq_state.hpp>
+#include <stddef.h>
+
+extern "C" char stack_top[];
+extern "C" void x86_load_gdt(const void* descriptor);
+namespace kernel::x86 {
+namespace {
+struct [[gnu::packed]] TablePointer { uint16_t limit; uint64_t base; };
+
+}
+void initialize_descriptors(CpuLocal& cpu, uintptr_t stack) {
+    auto& gdt = cpu.gdt;
+    auto& tss = cpu.tss;
+    auto& emergency = cpu.emergency;
+    // Accessed bits are pre-set; user SS immediately precedes user CS for a
+    // future SYSRET layout. The 64-bit TSS descriptor occupies two GDT slots.
+    gdt[1] = 0x00af9b000000ffffull;
+    gdt[2] = 0x00cf93000000ffffull;
+    gdt[3] = 0x00cff3000000ffffull;
+    gdt[4] = 0x00affb000000ffffull;
+    tss.rsp[0] = stack;
+    for (unsigned i = 0; i < 3; ++i)
+        tss.ist[i] = reinterpret_cast<uintptr_t>(emergency[i].storage + sizeof(emergency[i].storage));
+    // Offset beyond the TSS limit means no I/O permission bitmap: ring 3 I/O
+    // faults with IOPL=0. This is not a zero bitmap (which would grant access).
+    tss.iomap_base = sizeof(Tss);
+    const auto base = reinterpret_cast<uintptr_t>(&tss);
+    gdt[5] = (sizeof(Tss) - 1) | ((base & 0xffffff) << 16) |
+             (0x89ull << 40) | (((base >> 24) & 0xff) << 56);
+    gdt[6] = base >> 32;
+    const TablePointer descriptor{sizeof(gdt) - 1, reinterpret_cast<uintptr_t>(gdt)};
+    x86_load_gdt(&descriptor);
+}
+bool set_kernel_entry_stack(uintptr_t top) {
+    const bool canonical = top <= 0x00007fffffffffffull || top >= 0xffff800000000000ull;
+    if (interrupts_enabled() || !top || (top & 15) || !canonical) return false;
+    current_cpu().tss.rsp[0] = top;
+    return true;
+}
+bool interrupt_stack_guard(uintptr_t address) {
+    for (uint32_t i = 0; i < max_cpus; ++i)
+        for (const auto& stack : cpu_at({i}).emergency)
+            if (address == reinterpret_cast<uintptr_t>(stack.guard)) return true;
+    return false;
+}
+bool on_interrupt_stack(unsigned index, uintptr_t address, size_t bytes) {
+    const auto& emergency = current_cpu().emergency;
+    if (index >= 3) return false;
+    const auto begin = reinterpret_cast<uintptr_t>(emergency[index].storage);
+    return address >= begin && address <= begin + sizeof(emergency[index].storage) &&
+           bytes <= begin + sizeof(emergency[index].storage) - address;
+}
+bool descriptors_self_test() {
+    const auto& gdt = current_cpu().gdt;
+    const auto& tss = current_cpu().tss;
+    TablePointer descriptor{};
+    uint16_t tr, ldt, cs, ss;
+    asm volatile("sgdt %0" : "=m"(descriptor));
+    asm volatile("str %0; sldt %1; mov %%cs, %2; mov %%ss, %3"
+                 : "=r"(tr), "=r"(ldt), "=r"(cs), "=r"(ss));
+    return descriptor.base == reinterpret_cast<uintptr_t>(gdt) &&
+           descriptor.limit == sizeof(gdt) - 1 && tr == tss_selector && ldt == 0 &&
+           cs == kernel_code_selector && ss == kernel_data_selector &&
+           ((gdt[5] >> 40) & 15) == 11 && // LTR marked the TSS busy.
+           tss.iomap_base == sizeof(Tss) && tss.rsp[0] == reinterpret_cast<uintptr_t>(stack_top);
+}
+}

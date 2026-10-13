@@ -1,0 +1,194 @@
+#include <kernel/smp.hpp>
+#include <kernel/apic.hpp>
+#include <kernel/acpi.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/virtual_memory.hpp>
+#include <kernel/x86_memory.hpp>
+#include <kernel/x86_io.hpp>
+#include <kernel/irq_state.hpp>
+#include <kernel/spinlock.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/irq.hpp>
+namespace kernel::smp {
+namespace {
+constexpr uint8_t mailbox_vector = 0x2f; // Lower priority than device vectors: drains older pending delivery.
+uint32_t count = 1;
+struct alignas(64) Mailbox {
+    SpinLock producers;
+    Function function = nullptr;
+    void* context = nullptr;
+    uint32_t request = 0, done = 0;
+    uint64_t tlb_done = 0;
+};
+Mailbox mailboxes[x86::max_cpus];
+uint64_t tlb_request;
+uintptr_t boot_stacks[x86::max_cpus];
+thread::Thread* workers[x86::max_cpus];
+uint32_t worker_steps[x86::max_cpus];
+bool worker_ok[x86::max_cpus];
+void mailbox_interrupt(x86::InterruptFrame&) {
+    auto& mailbox = mailboxes[x86::current_cpu().id.value];
+    const auto sequence = __atomic_load_n(&mailbox.request, __ATOMIC_ACQUIRE);
+    if (sequence == __atomic_load_n(&mailbox.done, __ATOMIC_RELAXED)) return;
+    mailbox.function(mailbox.context);
+    __atomic_store_n(&mailbox.done, sequence, __ATOMIC_RELEASE);
+}
+void tlb_interrupt(x86::InterruptFrame&) {
+    const auto sequence = __atomic_load_n(&tlb_request, __ATOMIC_ACQUIRE);
+    uint64_t root; asm volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(root) : : "memory");
+    __atomic_store_n(&mailboxes[x86::current_cpu().id.value].tlb_done, sequence, __ATOMIC_RELEASE);
+}
+void install_handlers() {
+    x86::current_cpu().handlers[mailbox_vector] = mailbox_interrupt;
+    x86::current_cpu().handlers[apic::tlb_vector] = tlb_interrupt;
+}
+void worker(void*) {
+    const auto id = x86::current_cpu().id.value;
+    bool ok = true;
+    for (unsigned i = 0; i < 4; ++i) {
+        thread::yield();
+        const auto deadline = clock::now() + 2000000;
+        ok &= thread::sleep_until(deadline) && clock::now() >= deadline;
+        __atomic_add_fetch(&worker_steps[id], 1u, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&worker_ok[id], ok, __ATOMIC_RELEASE);
+}
+extern "C" [[noreturn]] void secondary_main(x86::CpuLocal* cpu) {
+    x86::initialize_secondary_interrupts(*cpu, boot_stacks[cpu->id.value]);
+    if (!apic::initialize_local() || !clock::initialize_local()) debug::panic("smp", "AP initialization failed");
+    timer::initialize_local(); install_handlers(); thread::initialize_local();
+    __atomic_store_n(&cpu->online, true, __ATOMIC_RELEASE);
+    thread::idle();
+}
+}
+uint32_t online_count() { return __atomic_load_n(&count, __ATOMIC_ACQUIRE); }
+bool initialize() {
+    auto& bsp = x86::current_cpu();
+    bsp.online = true; install_handlers();
+    uint32_t expected = 1;
+    const auto& platform = acpi::platform();
+    for (size_t i = 0; i < platform.processor_count; ++i) {
+        const auto& processor = platform.processors[i];
+        if (!processor.enabled || processor.apic_id == bsp.apic_id.value) continue;
+        if (expected == x86::max_cpus || (!bsp.x2apic_mode && processor.apic_id > 255)) return false;
+        auto& cpu = x86::cpu_at({expected}); cpu.id = {expected}; cpu.apic_id = {processor.apic_id};
+        const auto stack = memory::allocate_pages(4, true);
+        if (!stack.base) return false;
+        boot_stacks[expected] = reinterpret_cast<uintptr_t>(stack.base) + stack.count * 4096;
+        if (TUNIX_SELF_TESTS) {
+            workers[expected] = thread::create(worker, nullptr, {expected});
+            if (!workers[expected]) return false;
+        }
+        ++expected;
+    }
+    if (expected == 1) return true;
+    const auto temporary_root = x86::prepare_ap_trampoline();
+    if (!temporary_root) return false;
+    auto* parameters = static_cast<volatile uint64_t*>(memory::physical_pointer({0x8e00}));
+    uint64_t root; asm volatile("mov %%cr3,%0" : "=r"(root));
+    parameters[0] = temporary_root; parameters[1] = root;
+    parameters[4] = reinterpret_cast<uintptr_t>(secondary_main);
+    for (uint32_t i = 1; i < expected; ++i) {
+        auto& cpu = x86::cpu_at({i});
+        parameters[2] = boot_stacks[i] - 8; parameters[3] = reinterpret_cast<uintptr_t>(&cpu);
+        if (!apic::send(cpu.apic_id, 0xc500)) return false; // INIT assert, level trigger.
+        clock::delay(10000000);
+        if (!apic::send(cpu.apic_id, 0x8500)) return false; // INIT deassert.
+        if (!apic::send(cpu.apic_id, 0x608)) return false; // SIPI: physical 0x8000.
+        clock::delay(200000);
+        if (!apic::send(cpu.apic_id, 0x608)) return false;
+        const auto limit = clock::reference_now() + 1000000000;
+        while (!__atomic_load_n(&cpu.online, __ATOMIC_ACQUIRE) && clock::reference_now() < limit) x86::pause();
+        if (!__atomic_load_n(&cpu.online, __ATOMIC_ACQUIRE)) debug::panic("smp", "AP startup timeout");
+        __atomic_store_n(&count, i + 1, __ATOMIC_RELEASE);
+        KLOG(info, "smp", "CPU=%u APIC-ID=%u backend=%s online", uint64_t(i), uint64_t(cpu.apic_id.value), cpu.x2apic_mode ? "x2APIC" : "xAPIC");
+        KLOG(debug, "smp", "CPU=%u clock=%s event=%s LAPIC-hz=%u", uint64_t(i), cpu.use_tsc ? "TSC" : "reference", cpu.deadline_timer ? "deadline" : "countdown", cpu.lapic_hz);
+    }
+    x86::finish_ap_trampoline(temporary_root);
+    return true;
+}
+bool call(x86::CpuId target, Function function, void* context) {
+    if (target.value >= online_count() || !function || x86::current_cpu().interrupt_depth || x86::current_cpu().draining_work) return false;
+    const auto state = x86::irq_save();
+    if (target.value == x86::current_cpu().id.value) { function(context); x86::irq_restore(state); return true; }
+    // Permit incoming IPIs while waiting on another CPU or another producer.
+    x86::enable_interrupts();
+    auto& mailbox = mailboxes[target.value]; mailbox.producers.lock();
+    mailbox.function = function; mailbox.context = context;
+    const auto sequence = __atomic_load_n(&mailbox.request, __ATOMIC_RELAXED) + 1;
+    __atomic_store_n(&mailbox.request, sequence, __ATOMIC_RELEASE);
+    if (!apic::send(x86::cpu_at(target).apic_id, mailbox_vector)) debug::panic("smp", "IPI send failed");
+    const auto limit = clock::reference_now() + 1000000000;
+    while (__atomic_load_n(&mailbox.done, __ATOMIC_ACQUIRE) != sequence) {
+        if (clock::reference_now() >= limit) debug::panic("smp", "call timeout");
+        x86::pause();
+    }
+    mailbox.producers.unlock(); x86::irq_restore(state); return true;
+}
+void shootdown() {
+    const auto cpus = online_count();
+    if (cpus <= 1) return;
+    if (x86::current_cpu().id.value) debug::panic("mm", "page-table mutation on AP");
+    const auto sequence = __atomic_add_fetch(&tlb_request, uint64_t(1), __ATOMIC_RELEASE);
+    for (uint32_t i = 1; i < cpus; ++i)
+        if (!apic::send(x86::cpu_at({i}).apic_id, apic::tlb_vector)) debug::panic("mm", "TLB IPI send failed");
+    const auto limit = clock::reference_now() + 1000000000;
+    for (uint32_t i = 1; i < cpus; ++i)
+        while (__atomic_load_n(&mailboxes[i].tlb_done, __ATOMIC_ACQUIRE) != sequence) {
+            if (clock::reference_now() >= limit) debug::panic("mm", "TLB shootdown timeout");
+            x86::pause();
+        }
+}
+bool self_test() {
+    const auto cpus = online_count();
+    for (uint32_t i = 1; i < cpus; ++i) {
+        const auto limit = clock::now() + 200000000;
+        x86::enable_interrupts();
+        while (!thread::finished(*workers[i]) && clock::now() < limit) x86::pause();
+        x86::disable_interrupts();
+        if (!thread::finished(*workers[i]) || !worker_ok[i] || worker_steps[i] != 4 || !thread::reap(*workers[i])) return false;
+        uint32_t id = UINT32_MAX;
+        if (!call({i}, [](void* p) { *static_cast<uint32_t*>(p) = x86::current_cpu().id.value; }, &id) || id != i) return false;
+    }
+    if (cpus > 1) {
+        unsigned remote_thread = 0;
+        auto* t = thread::create([](void* p) {
+            thread::yield();
+            if (thread::sleep_until(clock::now() + 1000000)) *static_cast<unsigned*>(p) = x86::current_cpu().id.value;
+        }, &remote_thread, {1});
+        if (!t) return false;
+        const auto thread_limit = clock::reference_now() + 200000000;
+        while (!thread::finished(*t) && clock::reference_now() < thread_limit) x86::pause();
+        if (!thread::finished(*t) || remote_thread != 1 || !thread::reap(*t)) return false;
+        if (!irq::migration_self_test({1})) return false;
+        // Populate a remote TLB, replace its PTE, and require the new frame.
+        const auto a = memory::pages.allocate(), b = memory::pages.allocate();
+        if (!a || !b) return false;
+        *static_cast<uint64_t*>(memory::physical_pointer({a})) = 0x1234;
+        *static_cast<uint64_t*>(memory::physical_pointer({b})) = 0x5678;
+        constexpr auto va = memory::mapping_base;
+        if (!memory::map_page({va}, {a}, memory::Access::read_write)) return false;
+        auto read = [](void* p) { *static_cast<uint64_t*>(p) = *reinterpret_cast<volatile uint64_t*>(memory::mapping_base); };
+        uint64_t value = 0;
+        if (!call({1}, read, &value) || value != 0x1234 || !memory::unmap_page({va}) ||
+            !memory::map_page({va}, {b}, memory::Access::read_write) || !call({1}, read, &value) || value != 0x5678 ||
+            !memory::unmap_page({va}) || !memory::pages.release(a) || !memory::pages.release(b)) return false;
+        // Remote timer arm/cancel races expiry; cancellation drains deferred
+        // membership on the owner CPU before the caller releases the object.
+        unsigned fired = 0;
+        timer::Timer timer([](void* p) { __atomic_add_fetch(static_cast<unsigned*>(p), 1u, __ATOMIC_RELAXED); }, &fired);
+        struct Request { timer::Timer* timer; bool result; } request{&timer, false};
+        for (unsigned n = 0; n < 16; ++n) {
+            if (!call({1}, [](void* p) { auto& r = *static_cast<Request*>(p); r.result = timer::arm(*r.timer, clock::now() + 100000); }, &request) || !request.result) return false;
+            clock::delay(n & 1 ? 200000 : 10000);
+            const auto limit = clock::reference_now() + 100000000;
+            do {
+                if (!call({1}, [](void* p) { auto& r = *static_cast<Request*>(p); r.result = timer::cancel(*r.timer); }, &request)) return false;
+            } while (!request.result && clock::reference_now() < limit);
+            if (!request.result) return false;
+        }
+    }
+    return true;
+}
+}

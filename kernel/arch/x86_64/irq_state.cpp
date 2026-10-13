@@ -1,0 +1,17 @@
+#include <kernel/irq_state.hpp>
+namespace kernel::x86 {
+IrqState irq_save() {
+    uint64_t flags;
+    asm volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return {flags};
+}
+void irq_restore(IrqState state) {
+    if (state.flags & (1ull << 9)) asm volatile("sti" : : : "memory");
+    else asm volatile("cli" : : : "memory");
+}
+bool interrupts_enabled() {
+    uint64_t flags;
+    asm volatile("pushfq; popq %0" : "=r"(flags) : : "memory");
+    return flags & (1ull << 9);
+}
+}

@@ -5,6 +5,7 @@ include mk/config.mk
 include mk/kernel.mk
 include mk/images.mk
 include mk/qemu.mk
+include mk/tests.mk
 
 .PHONY: all help clean check-tools
 all: kernel
@@ -17,10 +18,15 @@ help:
 	  'make run              Boot raw disk in a QEMU window; serial in terminal' \
 	  'make run-headless     Boot raw disk in terminal (Ctrl-a x exits)' \
 	  'make debug            Boot raw disk paused with GDB server on :1234' \
-	  'make smoke            Verify Hello world from the raw disk in QEMU' \
+	  'make smoke            Verify memory and interrupt self-tests in QEMU' \
+	  'make test             Run host memory, ACPI, deferred-work tests with ASan/UBSan' \
+	  'make test-faults      Verify paging, guards, aliases, and TLB protection in QEMU' \
+	  'make test-interrupts  Verify descriptor tables, interrupt return, and fatal exceptions' \
+	  'make test-platform   Verify SMP, Q35 HPET, PM fallback, and sparse CPU IDs' \
 	  'make check-tools      Check tools for build, images, and QEMU' \
 	  'make clean            Remove generated build artifacts' \
-	  'Overrides: CROSS=x86_64-elf- QEMU_MEMORY=128M DISK_SIZE_MB=64'
+	  'Overrides: CROSS=x86_64-elf- QEMU_MEMORY=128M QEMU_CPUS=4 DISK_SIZE_MB=64' \
+	  'Debug: LOG_LEVEL=0..4 SELF_TESTS=0|1 FORCE_XAPIC=1 FORCE_COUNTDOWN=1 FORCE_REFERENCE_CLOCK=1'
 
 check-tools:
 	@for tool in "$(CXX)" "$(CC)" "$(LD)" "$(GRUB_FILE)" "$(GRUB_MKIMAGE)" "$(PYTHON)" "$(QEMU)"; do \

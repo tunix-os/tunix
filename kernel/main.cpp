@@ -1,14 +1,59 @@
 #include <kernel/console.hpp>
+#include <kernel/memory.hpp>
+#include <kernel/interrupts.hpp>
+#include <kernel/cpu.hpp>
+#include <kernel/acpi.hpp>
+#include <kernel/apic.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/timer.hpp>
+#include <kernel/irq.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/smp.hpp>
 #include <stdint.h>
+
+#ifdef TUNIX_INTERRUPT_FAULT_TEST
+extern "C" [[noreturn]] void x86_interrupt_fault_test();
+#endif
 
 extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
     kernel::console::initialize();
+    kernel::x86::initialize_interrupts();
     if (magic != 0x36d76289 || boot_info == 0) {
         kernel::console::write("tunix: invalid Multiboot2 handoff\n");
     } else {
         kernel::console::write("Hello world from tunix (x86_64 kernel)!\n");
+        if (!kernel::memory::initialize(boot_info)) {
+            kernel::console::write("tunix: memory initialization failed\n");
+        } else if (TUNIX_SELF_TESTS && !kernel::x86::interrupts_self_test()) {
+            kernel::console::write("tunix: interrupt self-test failed\n");
+        } else {
+#ifdef TUNIX_INTERRUPT_FAULT_TEST
+            x86_interrupt_fault_test();
+#endif
+            if (TUNIX_SELF_TESTS) KLOG(info, "irq", "GDT/TSS, IDT, register return and IST self-test passed");
+            if ((TUNIX_SELF_TESTS && !kernel::x86::foundations_self_test()) || !kernel::acpi::initialize()) {
+                kernel::console::write("irq: stage 1 initialization failed\n");
+            } else {
+                KLOG(info, "irq", "ACPI, CPU-local state and deferred-work foundations ready");
+                if (!kernel::apic::prepare() || !kernel::apic::initialize_local() || !kernel::irq::initialize() ||
+                    (TUNIX_SELF_TESTS && !kernel::apic::self_test())) kernel::debug::panic("apic", "initialization/self-IPI failed");
+                KLOG(info, "apic", "backend=%s self-test=%s", kernel::x86::current_cpu().x2apic_mode ? "x2APIC" : "xAPIC", TUNIX_SELF_TESTS ? "passed" : "disabled");
+                if (!kernel::clock::initialize() || !kernel::clock::initialize_local()) kernel::debug::panic("clock", "calibration failed");
+                kernel::timer::initialize_local();
+                if (TUNIX_SELF_TESTS && !kernel::timer::self_test()) kernel::debug::panic("timer", "delivery/cancellation test failed");
+                KLOG(info, "timer", "backend=%s self-test=%s", kernel::x86::current_cpu().deadline_timer ? "TSC-deadline" : "LAPIC-countdown", TUNIX_SELF_TESTS ? "passed" : "disabled");
+                if (TUNIX_SELF_TESTS && !kernel::irq::external_self_test()) kernel::debug::panic("irq", "external delivery failed");
+                kernel::thread::initialize_local();
+                if (TUNIX_SELF_TESTS && !kernel::thread::self_test()) kernel::debug::panic("thread", "yield/sleep test failed");
+                KLOG(info, "thread", "guarded stacks, yield, sleep and reaping ready");
+                if (!kernel::smp::initialize() || (TUNIX_SELF_TESTS && !kernel::smp::self_test())) kernel::debug::panic("smp", "bring-up or cross-CPU test failed");
+                KLOG(info, "smp", "CPUs=%u self-test=%s", uint64_t(kernel::smp::online_count()), TUNIX_SELF_TESTS ? "passed" : "disabled");
+                kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
+                kernel::thread::idle();
+            }
+        }
     }
-    // TODO: parse boot information, initialize memory and interrupts.
     for (;;) {
         asm volatile("cli; hlt");
     }

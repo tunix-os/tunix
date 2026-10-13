@@ -1,0 +1,131 @@
+#include <kernel/apic.hpp>
+#include <kernel/acpi.hpp>
+#include <kernel/virtual_memory.hpp>
+#include <kernel/x86_io.hpp>
+#include <kernel/irq_state.hpp>
+#include <kernel/debug.hpp>
+namespace kernel::apic {
+namespace {
+volatile uint32_t* registers;
+uint64_t mapped_address;
+void pic_write(uint16_t port, uint8_t value) { x86::out8(port, value); x86::out8(0x80, 0); }
+void error(x86::InterruptFrame&) { write(0x280, 0); x86::current_cpu().apic_errors += read(0x280) != 0; }
+void test(x86::InterruptFrame&) {}
+}
+uint32_t read(unsigned offset) {
+    return x86::current_cpu().x2apic_mode ? uint32_t(x86::rdmsr(0x800 + offset / 16)) : registers[offset / 4];
+}
+void write(unsigned offset, uint32_t value) {
+    if (x86::current_cpu().x2apic_mode) x86::wrmsr(0x800 + offset / 16, value);
+    else { registers[offset / 4] = value; asm volatile("" : : : "memory"); }
+}
+bool prepare() {
+    if (!x86::current_cpu().capabilities.apic) return false;
+    const auto base = x86::rdmsr(0x1b) & 0x000ffffffffff000ull;
+    if (base != acpi::platform().local_apic_address) return false;
+    const auto mapping = memory::map_device({base}, 1);
+    if (!mapping.base) return false;
+    registers = static_cast<volatile uint32_t*>(mapping.base); mapped_address = base;
+    // Remap both 8259s into reserved vectors, then mask every legacy line.
+    pic_write(0x20, 0x11); pic_write(0xa0, 0x11);
+    pic_write(0x21, 0x20); pic_write(0xa1, 0x28);
+    pic_write(0x21, 4); pic_write(0xa1, 2);
+    pic_write(0x21, 1); pic_write(0xa1, 1);
+    pic_write(0x21, 0xff); pic_write(0xa1, 0xff);
+    return true;
+}
+bool initialize_local() {
+    auto& cpu = x86::current_cpu();
+    auto base = x86::rdmsr(0x1b);
+    if (!cpu.capabilities.apic || (base & 0x000ffffffffff000ull) != mapped_address) return false;
+    bool use_x2 = cpu.capabilities.x2apic;
+#ifdef TUNIX_FORCE_XAPIC
+    if (base & (1ull << 10)) return false; // Never downgrade firmware's active x2APIC.
+    use_x2 = false;
+#endif
+    if ((base & (1ull << 10)) && !use_x2) return false;
+    if (!(base & (1ull << 11))) { base |= 1ull << 11; x86::wrmsr(0x1b, base); }
+    if (use_x2) x86::wrmsr(0x1b, base | (1ull << 10));
+    cpu.x2apic_mode = use_x2;
+    cpu.apic_id = {use_x2 ? read(0x20) : read(0x20) >> 24};
+    const auto maximum_lvt = (read(0x30) >> 16) & 255;
+    if (maximum_lvt < 3) return false;
+    write(0x320, 1u << 16); write(0x350, 1u << 16); write(0x360, 1u << 16);
+    if (maximum_lvt >= 4) write(0x340, 1u << 16);
+    if (maximum_lvt >= 5) write(0x330, 1u << 16);
+    if (maximum_lvt >= 6) write(0x2f0, 1u << 16);
+    cpu.handlers[error_vector] = error;
+    write(0x370, error_vector); write(0x280, 0); (void)read(0x280);
+    write(0x80, 0); write(0xf0, 0x100 | spurious_vector); // Keep EOI broadcasts enabled.
+    const auto& platform = acpi::platform();
+    uint32_t uid = UINT32_MAX;
+    for (size_t i = 0; i < platform.processor_count; ++i)
+        if (platform.processors[i].apic_id == cpu.apic_id.value) uid = platform.processors[i].uid;
+    if (uid == UINT32_MAX) return false;
+    bool configured[2]{};
+    for (size_t i = 0; i < platform.nmi_count; ++i) {
+        const auto& nmi = platform.nmis[i];
+        if (!nmi.local || (!nmi.all_processors && nmi.uid != uid)) continue;
+        if (configured[nmi.lint]) return false;
+        configured[nmi.lint] = true;
+        const uint32_t bits = 0x400 | ((nmi.flags & 3) == 3 ? 1u << 13 : 0) |
+            (((nmi.flags >> 2) & 3) == 3 ? 1u << 15 : 0);
+        write(nmi.lint ? 0x360 : 0x350, bits);
+    }
+    cpu.apic_ready = true;
+    return true;
+}
+bool send(x86::ApicId destination, uint32_t command) {
+    x86::IrqGuard guard;
+    if (!x86::current_cpu().apic_ready) return false;
+    // Order published work before delivery, including x2APIC's special WRMSR.
+    asm volatile("mfence; lfence" : : : "memory");
+    if (x86::current_cpu().x2apic_mode) {
+        if (destination.value == x86::current_cpu().apic_id.value && command < 256) {
+            x86::wrmsr(0x83f, command); return true; // x2APIC's dedicated self-IPI register.
+        }
+        x86::wrmsr(0x830, (uint64_t(destination.value) << 32) | command); return true;
+    }
+    if (destination.value > 255) return false;
+    for (unsigned tries = 0; tries < 1000000; ++tries) {
+        if (!(read(0x300) & (1u << 12))) {
+            write(0x310, destination.value << 24); write(0x300, command); return true;
+        }
+        x86::pause();
+    }
+    return false;
+}
+bool pending(uint8_t vector) {
+    const auto mask = 1u << (vector & 31);
+    return (read(0x100 + (vector / 32) * 16) | read(0x200 + (vector / 32) * 16)) & mask;
+}
+bool dispatch(x86::InterruptFrame& frame) {
+    auto& cpu = x86::current_cpu();
+    if (!cpu.apic_ready || frame.vector < 32) return false;
+    if (frame.vector == spurious_vector) { ++cpu.spurious_interrupts; return true; }
+    const auto vector = unsigned(frame.vector);
+    if (!(read(0x100 + (vector / 32) * 16) & (1u << (vector & 31)))) return false;
+    ++cpu.hardware_interrupts; ++cpu.interrupt_depth;
+    if (cpu.handlers[vector]) cpu.handlers[vector](frame);
+    else ++cpu.stray_interrupts;
+    if (cpu.x2apic_mode) asm volatile("mfence; lfence" : : : "memory");
+    write(0xb0, 0);
+    --cpu.interrupt_depth;
+    return true;
+}
+bool self_test() {
+    auto& cpu = x86::current_cpu();
+    cpu.handlers[test_vector] = test;
+    const auto before = cpu.hardware_interrupts;
+    if (!send(cpu.apic_id, test_vector)) return false;
+    x86::enable_interrupts();
+    for (unsigned i = 0; i < 10000000 && __atomic_load_n(&cpu.hardware_interrupts, __ATOMIC_RELAXED) == before; ++i)
+        x86::pause();
+    x86::disable_interrupts();
+    cpu.handlers[test_vector] = nullptr;
+    if (cpu.hardware_interrupts != before + 1 || pending(test_vector)) return false;
+    const auto count = cpu.spurious_interrupts;
+    asm volatile("int $0xff" : : : "memory"); // Dispatch policy only; self-IPI above proves hardware.
+    return cpu.spurious_interrupts == count + 1;
+}
+}

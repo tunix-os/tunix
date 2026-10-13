@@ -1,0 +1,47 @@
+#pragma once
+#include <stddef.h>
+
+namespace kernel::irq {
+class DeferredQueue;
+struct DeferredWork {
+    using Callback = void (*)(void*);
+    constexpr explicit DeferredWork(Callback function, void* argument = nullptr)
+        : callback(function), context(argument) {}
+    DeferredWork(const DeferredWork&) = delete;
+    DeferredWork& operator=(const DeferredWork&) = delete;
+    const Callback callback;
+    void* const context;
+    bool executing() const { return executing_; } // Owner CPU, with IRQ exclusion.
+private:
+    friend class DeferredQueue;
+    DeferredWork* next_ = nullptr;
+    DeferredQueue* owner_ = nullptr;
+    bool executing_ = false;
+};
+enum class Submit { queued, coalesced, invalid };
+// Intrusive FIFO; callers serialize access. No fixed capacity or allocation:
+// each live node contributes its own queue storage. Never use from NMI.
+class DeferredQueue {
+public:
+    DeferredQueue() = default;
+    DeferredQueue(const DeferredQueue&) = delete;
+    DeferredQueue& operator=(const DeferredQueue&) = delete;
+    Submit enqueue(DeferredWork& work);
+    DeferredWork* take();
+    void complete(DeferredWork& work) { work.executing_ = false; }
+    bool remove(DeferredWork& work); // Cold cancellation path, O(n).
+    size_t pending() const { return count_; }
+    size_t high_water() const { return high_water_; }
+private:
+    DeferredWork* head_ = nullptr;
+    DeferredWork* tail_ = nullptr;
+    size_t count_ = 0, high_water_ = 0;
+};
+// Current CPU only; a node stays CPU-affine until quiescent. Remote submission
+// needs a future mailbox, not direct access to another CPU's queue.
+// Work must remain alive until all queued/running callbacks
+// finish. Requeue from a callback is permitted; recursive drains are rejected.
+// Callbacks run with the caller's IF state; no allocations in submission.
+Submit defer(DeferredWork& work);
+size_t drain_deferred(size_t budget);
+}

@@ -1,0 +1,40 @@
+#include <kernel/timer.hpp>
+#include <kernel/clock.hpp>
+#include <cassert>
+#include <cstdio>
+#include <memory>
+#include <vector>
+// Queue tests use the production heap without an architectural event backend.
+void kernel::timer::Timer::deliver(void*) {}
+int main() {
+    using namespace kernel::timer;
+    Queue queue;
+    std::vector<std::unique_ptr<Timer>> nodes;
+    for (unsigned i = 0; i < Queue::capacity + 1; ++i) nodes.emplace_back(new Timer(nullptr));
+    uint32_t random = 0x17acba45;
+    for (unsigned step = 0; step < 50000; ++step) {
+        random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+        auto& timer = *nodes[random % nodes.size()];
+        if (timer.index != SIZE_MAX) assert(queue.remove(timer));
+        else { timer.deadline = random % 1000; const bool space = queue.size() < Queue::capacity; assert(queue.insert(timer) == space); }
+        uint64_t earliest = UINT64_MAX; size_t count = 0;
+        for (const auto& t : nodes) if (t->index != SIZE_MAX) { ++count; if (t->deadline < earliest) earliest = t->deadline; }
+        assert(queue.size() == count);
+        assert(!count ? !queue.first() : queue.first()->deadline == earliest);
+        if (queue.first()) assert(!queue.insert(*queue.first()));
+    }
+    uint64_t previous = 0;
+    while (auto* t = queue.first()) { assert(t->deadline >= previous); previous = t->deadline; assert(queue.remove(*t)); }
+    for (unsigned i = 0; i < Queue::capacity; ++i) assert(queue.insert(*nodes[i]));
+    assert(!queue.insert(*nodes.back()));
+    for (unsigned i = 0; i < Queue::capacity; ++i) assert(queue.remove(*nodes[i]));
+    kernel::clock::Scale scale;
+    assert(!scale.initialize(0) && !scale.initialize(UINT64_MAX));
+    for (auto hz : {3579545ull, 100000000ull, 3400000000ull}) {
+        assert(scale.initialize(hz));
+        const auto second = scale.ns(hz);
+        assert(second <= 1000000000 && second >= 999990000);
+        assert(scale.ns(hz * 86400) >= scale.ns(hz * 86399));
+    }
+    std::puts("PASS: indexed timer heap, cancellation, capacity and fixed-point clock conversion");
+}

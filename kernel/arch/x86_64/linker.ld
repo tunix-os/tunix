@@ -3,22 +3,40 @@ OUTPUT_ARCH(i386:x86-64)
 ENTRY(_start)
 PHDRS
 {
+    boot PT_LOAD FLAGS(5);
+    boot_data PT_LOAD FLAGS(6);
     text PT_LOAD FLAGS(5);
     rodata PT_LOAD FLAGS(4);
     data PT_LOAD FLAGS(6);
 }
+KERNEL_BASE = 0xffffffff80000000;
 SECTIONS
 {
     . = 1M;
-    .text : ALIGN(4K) {
+    kernel_phys_start = .;
+    .boot : {
         KEEP(*(.multiboot))
-        *(.text.boot)
-        *(.text .text.*)
-    } :text
-    .rodata : ALIGN(4K) { *(.rodata .rodata.*) } :rodata
-    .data : ALIGN(4K) { *(.data .data.*) } :data
-    .bss : ALIGN(4K) { *(COMMON) *(.bss .bss.*) } :data
+        *(.boot.text) *(.boot.rodata)
+    } :boot
+    .boot.bss : ALIGN(4K) { *(.boot.bss) } :boot_data
+    . = ALIGN(4K);
+    . += KERNEL_BASE;
+    kernel_start = .;
+    kernel_text_start = .;
+    .text : AT(ADDR(.text) - KERNEL_BASE) { *(.text .text.*) } :text
+    . = ALIGN(4K);
+    kernel_text_end = .;
+    kernel_rodata_start = .;
+    .rodata : AT(ADDR(.rodata) - KERNEL_BASE) { *(.rodata .rodata.*) } :rodata
+    . = ALIGN(4K);
+    kernel_rodata_end = .;
+    .data : AT(ADDR(.data) - KERNEL_BASE) { *(.data .data.*) } :data
+    .init_array : AT(ADDR(.init_array) - KERNEL_BASE) { *(.init_array .init_array.*) } :data
+    ASSERT(SIZEOF(.init_array) == 0, "Global constructors are not supported; use explicit initialization")
+    .bss ALIGN(4K) : AT(ADDR(.bss) - KERNEL_BASE) { *(COMMON) *(.bss .bss.*) } :data
+    . = ALIGN(4K);
     kernel_end = .;
-    ASSERT(kernel_end < 1024M, "Kernel exceeds bootstrap identity mapping")
+    kernel_phys_end = kernel_end - KERNEL_BASE;
+    ASSERT(kernel_phys_end < 1024M, "Kernel exceeds bootstrap mapping")
     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }
 }

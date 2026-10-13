@@ -1,0 +1,232 @@
+#include <kernel/memory.hpp>
+#include <assert.h>
+#include <cstdio>
+#include <vector>
+
+using namespace kernel::memory;
+namespace {
+struct Region { uint64_t base, length; uint32_t type; };
+struct Fixture {
+    std::vector<uint8_t> bytes = std::vector<uint8_t>(8);
+    void put32(size_t offset, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) bytes[offset + i] = value >> (i * 8);
+    }
+    void put64(size_t offset, uint64_t value) {
+        put32(offset, value); put32(offset + 4, value >> 32);
+    }
+    void map(std::initializer_list<Region> regions, size_t stride = 24) {
+        const auto offset = bytes.size();
+        bytes.resize(offset + 16 + regions.size() * stride);
+        put32(offset, 6); put32(offset + 4, 16 + regions.size() * stride);
+        put32(offset + 8, stride);
+        size_t entry = offset + 16;
+        for (const auto& region : regions) {
+            put64(entry, region.base); put64(entry + 8, region.length);
+            put32(entry + 16, region.type);
+            entry += stride;
+        }
+        bytes.resize((bytes.size() + 7) & ~size_t(7));
+    }
+    void module(uint32_t begin, uint32_t end) {
+        const auto offset = bytes.size();
+        bytes.resize(offset + 24);
+        put32(offset, 3); put32(offset + 4, 17);
+        put32(offset + 8, begin); put32(offset + 12, end);
+    }
+    void acpi(uint32_t type, size_t payload) {
+        const auto offset = bytes.size();
+        bytes.resize(offset + ((payload + 15) & ~size_t(7)));
+        put32(offset, type); put32(offset + 4, payload + 8);
+        bytes[offset + 8] = type;
+    }
+    void finish() {
+        const auto offset = bytes.size();
+        bytes.resize(offset + 8);
+        put32(offset + 4, 8); put32(0, bytes.size());
+    }
+    bool parse(BootInfo& info) { return info.parse(bytes.data(), bytes.size()); }
+};
+void parser_tests() {
+    BootInfo info;
+    Fixture valid;
+    valid.map({{0x100000, 0x10000, 1}}, 32); // Forward-compatible entry stride.
+    valid.finish();
+    assert(valid.parse(info));
+    assert(info.region_count() == 1);
+    uint32_t type;
+    const auto range = info.region(0, type);
+    assert(range.begin == 0x100000 && range.end == 0x110000 && type == 1);
+    assert(!info.parse(nullptr, 16));
+    assert(!info.parse(valid.bytes.data(), valid.bytes.size() - 1));
+    for (size_t size = 0; size < valid.bytes.size(); ++size)
+        assert(!info.parse(valid.bytes.data(), size));
+    for (const auto offset : {size_t(0), size_t(4), size_t(12), size_t(16), size_t(20)}) {
+        auto bad = valid;
+        bad.put32(offset, 1);
+        assert(!bad.parse(info));
+        assert(info.region_count() == 0); // Failed parse never exposes stale data.
+    }
+    auto bad_end = valid;
+    bad_end.put32(bad_end.bytes.size() - 4, 7);
+    assert(!bad_end.parse(info));
+    auto no_end = valid;
+    no_end.put32(no_end.bytes.size() - 8, 99);
+    assert(!no_end.parse(info));
+    Fixture missing;
+    missing.finish();
+    assert(!missing.parse(info));
+    Fixture duplicate;
+    duplicate.map({{0x100000, 4096, 1}});
+    duplicate.map({{0x200000, 4096, 1}});
+    duplicate.finish();
+    assert(!duplicate.parse(info));
+    Fixture overflow;
+    overflow.map({{UINT64_MAX - 100, 4096, 1}});
+    overflow.finish();
+    assert(!overflow.parse(info));
+    Fixture module;
+    module.map({{0x100000, 0x100000, 1}});
+    module.module(0x102000, 0x101000);
+    module.finish();
+    assert(!module.parse(info));
+    module.put32(60, 0x103000);
+    assert(module.parse(info));
+    module.bytes[64] = 'x'; // Remove the only in-tag string terminator.
+    assert(!module.parse(info));
+}
+void allocator_tests() {
+    Fixture fixture;
+    fixture.map({
+        {0, 0x100000, 1}, // All low memory must be reserved.
+        {0x100001, 0x10ffe, 1}, // Only fully covered pages: 101000..110000.
+        {0x100001, 0x10ffe, 1}, // Duplicate RAM must not inflate the count.
+        {0x105001, 1, 2}, // Even a one-byte reserved overlap wins.
+        {0x108000, 0, 2}, // Empty ranges do not reserve anything.
+        {physical_limit, 1ull << 32, 1}, // High RAM remains unmanaged.
+    });
+    fixture.module(0x107001, 0x108001); // Reserve two touched pages.
+    fixture.finish();
+    BootInfo boot;
+    assert(fixture.parse(boot));
+    PageAllocator allocator;
+    assert(allocator.initialize(boot, {0x101000, 0x103001}, {0x104100, 0x104200}));
+    assert(allocator.free_pages() == 8);
+    assert(!allocator.release(0));
+    assert(!allocator.release(0x102000));
+    assert(!allocator.release(physical_limit));
+    assert(!allocator.release(0x106000)); // Eligible, but never allocated.
+    std::vector<uint64_t> allocated;
+    while (const auto address = allocator.allocate()) {
+        assert(address % page_size == 0);
+        assert(address == 0x106000 || (address >= 0x109000 && address <= 0x10f000));
+        for (auto previous : allocated) assert(previous != address);
+        allocated.push_back(address);
+    }
+    assert(allocated.size() == 8 && allocator.free_pages() == 0);
+    assert(!allocator.allocate());
+    assert(!allocator.release(allocated[0] + 1));
+    for (auto address : allocated) {
+        assert(allocator.release(address));
+        assert(!allocator.release(address));
+    }
+    assert(allocator.free_pages() == 8);
+    const auto reused = allocator.allocate();
+    assert(reused != 0 && allocator.release(reused));
+    Fixture clipped;
+    clipped.map({{physical_limit - 4096, 1ull << 32, 1}});
+    clipped.finish();
+    assert(clipped.parse(boot));
+    assert(allocator.initialize(boot, {0, 0}, {0, 0}));
+    assert(allocator.free_pages() == 1);
+    assert(allocator.allocate() == physical_limit - 4096);
+    assert(!allocator.allocate());
+    Fixture empty;
+    empty.map({{0, 1ull << 32, 2}});
+    empty.finish();
+    assert(empty.parse(boot));
+    assert(!allocator.initialize(boot, {0, 0}, {0, 0}));
+    assert(!allocator.allocate());
+}
+void firmware_tests() {
+    BootInfo info;
+    Fixture f;
+    f.map({{0, 0x9f000, 1}, {0xa0000, 0x60000, 2}, {0x100000, 0x100000, 1},
+           {0x200000, 0x10000, 2}, {0x210000, 0x10000, 3}, {0x220000, 0x10000, 4},
+           {0x228000, 1, 1}, {0x210800, 0, 1}});
+    f.acpi(14, 20); f.acpi(15, 36); f.finish();
+    assert(f.parse(info));
+    assert(info.acpi_rsdp().size == 36 && info.acpi_rsdp().data[0] == 15);
+    assert(info.firmware({0xe0000, 0x100000}));
+    assert(info.firmware({0x200000, 0x201000}));
+    assert(info.firmware({0x210000, 0x211000}));
+    assert(info.firmware({0x220000, 0x221000}));
+    assert(!info.firmware({0xb8000, 0xb9000}));
+    assert(!info.firmware({0x100000, 0x101000}));
+    assert(!info.firmware({0x228000, 0x229000})); // Conflicting RAM overlap wins.
+    assert(!info.firmware({0x300000, 0x301000}));
+    assert(!info.firmware({0x210000, 0x210000}));
+    Fixture old;
+    old.map({{0, 0x100000, 1}}); old.acpi(14, 20); old.finish();
+    assert(old.parse(info) && info.acpi_rsdp().size == 20 && info.acpi_rsdp().data[0] == 14);
+    Fixture duplicate;
+    duplicate.map({{0, 0x100000, 1}}); duplicate.acpi(15, 36); duplicate.acpi(15, 36); duplicate.finish();
+    assert(!duplicate.parse(info) && !info.acpi_rsdp().data);
+    Fixture short_tag;
+    short_tag.map({{0, 0x100000, 1}}); short_tag.acpi(15, 20); short_tag.finish();
+    assert(!short_tag.parse(info));
+}
+void expanded_allocator_tests() {
+    constexpr uint64_t high = 1ull << 32;
+    constexpr uint64_t limit = high + 0x20000;
+    Fixture fixture;
+    fixture.map({{0x100000, 0x100000, 1}, {high, 0x20000, 1},
+                 {high + 0x8001, 1, 2}});
+    fixture.finish();
+    BootInfo boot;
+    assert(fixture.parse(boot));
+    assert(boot.ram_end() == limit);
+    assert(boot.usable({high, high + 4096}));
+    assert(!boot.usable({high, limit}));
+    assert(!boot.usable({high, high}));
+    PageAllocator allocator;
+    assert(allocator.initialize(boot, {0x100000, 0x101000}, {0, 0}));
+    const auto low = allocator.allocate();
+    const auto before = allocator.free_pages();
+    const auto bytes = PageAllocator::metadata_bytes(limit);
+    std::vector<uint64_t> metadata(bytes / 8);
+    assert(!allocator.expand(boot, {0x100000, 0x101000}, {0, 0}, metadata.data(), bytes - 1, limit));
+    assert(allocator.limit() == physical_limit && allocator.free_pages() == before);
+    assert(allocator.expand(boot, {0x100000, 0x101000}, {0, 0}, metadata.data(), bytes, limit));
+    assert(allocator.free_pages() == before + 31);
+    assert(!allocator.expand(boot, {0x100000, 0x101000}, {0, 0}, metadata.data(), bytes, limit));
+    assert(allocator.release(low)); // Expansion retained ownership.
+    const auto aligned = allocator.allocate(4, 4, high);
+    assert(aligned == high && aligned % (4 * page_size) == 0);
+    const auto count = allocator.free_pages();
+    assert(!allocator.release(aligned, 5)); // Atomic rejection of a mixed run.
+    assert(allocator.free_pages() == count);
+    assert(allocator.release(aligned, 4));
+    assert(!allocator.allocate(32, 1, high)); // Reserved overlap prevents a run.
+    assert(!allocator.allocate(1, 3));
+    assert(!allocator.allocate(SIZE_MAX));
+    assert(!allocator.allocate(1, SIZE_MAX));
+    assert(!allocator.allocate(1, 1, UINT64_MAX));
+    assert(!allocator.allocate(1, 1, high, high));
+    assert(!allocator.release(high, SIZE_MAX));
+    assert(PageAllocator::metadata_bytes(direct_capacity + 1) == 0);
+    std::vector<uint64_t> frames;
+    while (const auto address = allocator.allocate(1, 1, high)) {
+        assert(address != high + 0x8000 && address < limit);
+        frames.push_back(address);
+    }
+    assert(frames.size() == 31);
+    for (const auto address : frames) assert(allocator.release(address));
+}
+}
+int main() {
+    parser_tests();
+    firmware_tests();
+    allocator_tests();
+    expanded_allocator_tests();
+    std::puts("PASS: boot map validation, reservations, allocator exhaustion and reuse");
+}

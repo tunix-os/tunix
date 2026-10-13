@@ -1,0 +1,107 @@
+#include <kernel/timer.hpp>
+#include <kernel/cpu.hpp>
+#include <kernel/irq_state.hpp>
+#include <kernel/x86_io.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/apic.hpp>
+namespace kernel::timer {
+namespace {
+void reprogram() {
+    auto* first = x86::current_cpu().timers.first();
+    const auto maintenance = clock::maintenance_deadline();
+    if (!first && maintenance == UINT64_MAX) { clock::disarm_event(); return; }
+    clock::arm_event(first && first->deadline < maintenance ? first->deadline : maintenance);
+}
+void interrupt(x86::InterruptFrame&) {
+    auto& cpu = x86::current_cpu(); ++cpu.timer_interrupts;
+    (void)clock::reference_now(); // Service reference wrap even with TSC reads.
+    const auto now = clock::now();
+    for (unsigned budget = 0; budget < 32; ++budget) {
+        auto* timer = cpu.timers.first();
+        if (!timer || timer->deadline > now) break;
+        cpu.timers.remove(*timer);
+        const auto late = now - timer->deadline;
+        if (late > cpu.timer_max_lateness) cpu.timer_max_lateness = late;
+        timer->queued = true;
+        irq::defer(timer->work);
+    }
+    reprogram(); // Remaining expired timers cause a prompt follow-up interrupt.
+}
+}
+void Timer::deliver(void* pointer) {
+    auto& timer = *static_cast<Timer*>(pointer);
+    {
+        x86::IrqGuard guard;
+        timer.queued = false;
+        if (timer.cancelled) return;
+        timer.running = true;
+    }
+    timer.callback(timer.context);
+    x86::IrqGuard guard;
+    timer.running = false;
+    if (timer.period && !timer.cancelled && timer.index == SIZE_MAX) {
+        const auto now = clock::now();
+        const auto steps = now >= timer.deadline ? (now - timer.deadline) / timer.period + 1 : 1;
+        if (steps && steps <= (UINT64_MAX - timer.deadline) / timer.period)
+            arm(timer, timer.deadline + steps * timer.period, timer.period);
+    }
+}
+bool arm(Timer& timer, uint64_t deadline, uint64_t period) {
+    x86::IrqGuard guard;
+    auto& cpu = x86::current_cpu();
+    if (!timer.callback || (timer.owner != UINT32_MAX && timer.owner != cpu.id.value) || timer.queued) return false;
+    auto* old_first = cpu.timers.first();
+    const auto old_deadline = old_first ? old_first->deadline : UINT64_MAX;
+    if (timer.index != SIZE_MAX) cpu.timers.remove(timer);
+    timer.deadline = deadline;
+    if (!cpu.timers.insert(timer)) return false;
+    timer.owner = cpu.id.value;
+    timer.period = period; timer.cancelled = false;
+    if (cpu.timers.first() != old_first || cpu.timers.first()->deadline != old_deadline) reprogram();
+    return true;
+}
+bool cancel(Timer& timer) {
+    x86::IrqGuard guard;
+    auto& cpu = x86::current_cpu();
+    if (timer.owner != UINT32_MAX && timer.owner != cpu.id.value) return false;
+    const bool busy = timer.running || timer.work.executing();
+    timer.cancelled = true; timer.period = 0;
+    const bool earliest = cpu.timers.first() == &timer;
+    if (timer.index != SIZE_MAX) cpu.timers.remove(timer);
+    if (timer.queued) { cpu.deferred.remove(timer.work); timer.queued = false; }
+    if (!busy) timer.owner = UINT32_MAX;
+    if (earliest) reprogram();
+    return !busy;
+}
+void initialize_local() {
+    x86::current_cpu().handlers[apic::timer_vector] = interrupt;
+    reprogram();
+}
+bool self_test() {
+    unsigned calls = 0;
+    Timer t([](void* p) { ++*static_cast<unsigned*>(p); }, &calls);
+    const auto before = x86::current_cpu().timer_interrupts;
+    if (!arm(t, clock::now() + 2000000)) return false;
+    x86::enable_interrupts();
+    const auto end = clock::now() + 100000000;
+    while (!calls && clock::now() < end) { irq::drain_deferred(8); x86::pause(); }
+    x86::disable_interrupts();
+    if (calls != 1 || x86::current_cpu().timer_interrupts == before || !cancel(t)) return false;
+    if (!arm(t, clock::now() + 1000000) || !cancel(t)) return false;
+    x86::enable_interrupts(); clock::delay(3000000); irq::drain_deferred(8); x86::disable_interrupts();
+    if (calls != 1) return false;
+    // Cancel after hard-IRQ expiry, before deferred execution.
+    if (!arm(t, clock::now() + 1000000)) return false;
+    x86::enable_interrupts(); clock::delay(3000000); x86::disable_interrupts();
+    const bool queued = t.queued;
+    if (!cancel(t)) return false;
+    irq::drain_deferred(8);
+    if (!queued || calls != 1) return false;
+    if (!arm(t, clock::now() + 1000000, 1000000)) return false;
+    x86::enable_interrupts();
+    const auto periodic_limit = clock::now() + 100000000;
+    while (calls < 4 && clock::now() < periodic_limit) { irq::drain_deferred(8); x86::pause(); }
+    x86::disable_interrupts();
+    return calls >= 4 && cancel(t);
+}
+}

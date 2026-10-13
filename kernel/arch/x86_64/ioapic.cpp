@@ -1,0 +1,243 @@
+#include <kernel/irq.hpp>
+#include <kernel/apic.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/virtual_memory.hpp>
+#include <kernel/spinlock.hpp>
+#include <kernel/x86_io.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/smp.hpp>
+namespace kernel::irq {
+namespace {
+struct Controller { volatile uint32_t* registers; uint32_t base, count; };
+Controller controllers[acpi::Platform::max_io_apics];
+size_t controller_count;
+SpinLock window_lock;
+Route routes[64]; size_t route_count;
+uint32_t read(Controller& c, uint32_t reg) { c.registers[0] = reg; return c.registers[4]; }
+void write(Controller& c, uint32_t reg, uint32_t value) { c.registers[0] = reg; c.registers[4] = value; }
+Controller* controller(acpi::Gsi gsi) {
+    for (size_t i = 0; i < controller_count; ++i)
+        if (gsi.value >= controllers[i].base && gsi.value - controllers[i].base < controllers[i].count) return &controllers[i];
+    return nullptr;
+}
+void entry(x86::InterruptFrame& frame) {
+    auto* route = static_cast<Route*>(x86::current_cpu().irq_routes[frame.vector]);
+    if (!route || !route->handler) return;
+    __atomic_add_fetch(&route->deliveries, uint64_t(1), __ATOMIC_RELAXED);
+    route->handler(route->context);
+}
+bool program(Route& route, uint32_t destination, bool enabled) {
+    auto* c = controller(route.gsi);
+    if (!c || destination > 255) return false; // No interrupt remapping yet.
+    LockedIrq guard(window_lock);
+    const auto reg = 0x10 + 2 * (route.gsi.value - c->base);
+    const auto old = read(*c, reg);
+    write(*c, reg, old | (1u << 16));
+    if (old & (1u << 14)) return false; // Level delivery still outstanding.
+    write(*c, reg + 1, destination << 24);
+    const uint32_t value = route.vector | (route.level ? 1u << 15 : 0) |
+        (route.low ? 1u << 13 : 0) | (enabled ? 0 : 1u << 16);
+    write(*c, reg, value); (void)read(*c, reg);
+    route.enabled = enabled; return true;
+}
+}
+bool initialize() {
+    const auto& platform = acpi::platform();
+    for (size_t i = 0; i < platform.io_apic_count; ++i) {
+        const auto& source = platform.io_apics[i];
+        const auto mapping = memory::map_device({source.address}, 1);
+        if (!mapping.base) return false;
+        auto& c = controllers[controller_count];
+        c.registers = static_cast<volatile uint32_t*>(mapping.base); c.base = source.base.value;
+        c.count = ((read(c, 1) >> 16) & 255) + 1;
+        if (c.count > 120 || c.base > UINT32_MAX - c.count) return false;
+        for (size_t j = 0; j < controller_count; ++j)
+            if (c.base < controllers[j].base + controllers[j].count && controllers[j].base < c.base + c.count) return false;
+        for (uint32_t pin = 0; pin < c.count; ++pin) write(c, 0x10 + pin * 2, 1u << 16);
+        ++controller_count;
+    }
+    // Global NMI sources are reserved; ordinary route allocation excludes them.
+    for (size_t i = 0; i < platform.nmi_count; ++i) {
+        const auto& n = platform.nmis[i];
+        if (n.local) continue;
+        auto* c = controller(n.gsi);
+        if (!c || x86::current_cpu().apic_id.value > 255) return false;
+        const auto reg = 0x10 + 2 * (n.gsi.value - c->base);
+        write(*c, reg + 1, x86::current_cpu().apic_id.value << 24);
+        write(*c, reg, 0x400 | ((n.flags & 3) == 3 ? 1u << 13 : 0) |
+              (((n.flags >> 2) & 3) == 3 ? 1u << 15 : 0));
+    }
+    return controller_count != 0;
+}
+Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* context) {
+    x86::IrqGuard guard;
+    auto& cpu = x86::current_cpu();
+    if (cpu.id.value || !handler || !controller(gsi) || route_count == 64 || cpu.apic_id.value > 255) return nullptr;
+    for (size_t i = 0; i < route_count; ++i) if (routes[i].gsi.value == gsi.value) return nullptr;
+    for (size_t i = 0; i < acpi::platform().nmi_count; ++i)
+        if (!acpi::platform().nmis[i].local && acpi::platform().nmis[i].gsi.value == gsi.value) return nullptr;
+    unsigned vector;
+    for (vector = 0x30; vector < 0xe0; ++vector) if (!cpu.vector_used[vector] && !cpu.handlers[vector]) break;
+    if (vector == 0xe0) return nullptr;
+    auto& route = routes[route_count];
+    route = {gsi, cpu.id, uint8_t(vector), level, low, false, handler, context, 0};
+    if (!program(route, cpu.apic_id.value, false)) return nullptr;
+    cpu.vector_used[vector] = true; cpu.irq_routes[vector] = &route; cpu.handlers[vector] = entry;
+    route.vectors[cpu.id.value] = vector;
+    ++route_count; return &route;
+}
+bool mask(Route& route) {
+    auto* c = controller(route.gsi);
+    if (!c) return false;
+    LockedIrq guard(window_lock);
+    const auto reg = 0x10 + 2 * (route.gsi.value - c->base);
+    write(*c, reg, read(*c, reg) | (1u << 16)); (void)read(*c, reg);
+    route.enabled = false; return true;
+}
+bool unmask(Route& route) {
+    // Migration supplies the destination through the controller high word.
+    auto* c = controller(route.gsi);
+    if (!c || !route.handler) return false;
+    LockedIrq guard(window_lock);
+    asm volatile("mfence" : : : "memory");
+    const auto reg = 0x10 + 2 * (route.gsi.value - c->base);
+    write(*c, reg, read(*c, reg) & ~(1u << 16)); (void)read(*c, reg);
+    route.enabled = true; return true;
+}
+bool migrate(Route& route, x86::CpuId target) {
+    if (x86::current_cpu().id.value || target.value >= smp::online_count() ||
+        x86::cpu_at(target).apic_id.value > 255 || !mask(route)) return false;
+    if (target.value == route.cpu.value) return true;
+    const auto old_cpu = route.cpu;
+    struct Change { Route* route; uint8_t vector; bool ok; } old{&route, route.vector, false}, next{&route, 0, false};
+    // Low-priority mailbox executes after pending device IRQs; leave the old
+    // vector reserved as an EOI-only tombstone for any late delivery.
+    if (!smp::call(route.cpu, [](void* p) {
+        auto& change = *static_cast<Change*>(p);
+        change.ok = !apic::pending(change.vector);
+        if (change.ok) x86::current_cpu().irq_routes[change.vector] = nullptr;
+    }, &old) || !old.ok) return false;
+    if (!smp::call(target, [](void* p) {
+        auto& change = *static_cast<Change*>(p); auto& cpu = x86::current_cpu();
+        const auto reserved = change.route->vectors[cpu.id.value];
+        if (reserved) {
+            if (apic::pending(reserved)) return;
+            cpu.irq_routes[reserved] = change.route;
+            change.vector = reserved; change.ok = true; return;
+        }
+        for (unsigned v = 0x30; v < 0xe0; ++v) if (!cpu.vector_used[v] && !cpu.handlers[v]) {
+            cpu.vector_used[v] = true; cpu.irq_routes[v] = change.route; cpu.handlers[v] = entry;
+            change.route->vectors[cpu.id.value] = v;
+            change.vector = v; change.ok = true; break;
+        }
+    }, &next) || !next.ok) {
+        smp::call(old_cpu, [](void* p) { auto& c = *static_cast<Change*>(p); x86::current_cpu().irq_routes[c.vector] = c.route; }, &old);
+        return false;
+    }
+    route.cpu = target; route.vector = next.vector;
+    if (program(route, x86::cpu_at(target).apic_id.value, false)) return true;
+    smp::call(target, [](void* p) { auto& c = *static_cast<Change*>(p); x86::current_cpu().irq_routes[c.vector] = nullptr; }, &next);
+    route.cpu = old_cpu; route.vector = old.vector;
+    smp::call(old_cpu, [](void* p) { auto& c = *static_cast<Change*>(p); x86::current_cpu().irq_routes[c.vector] = c.route; }, &old);
+    return false; // Original route remains masked; caller can retry safely.
+}
+bool retire(Route& route) {
+    if (x86::current_cpu().id.value || !mask(route)) return false;
+    struct Retire { Route* route; bool ok; } request{&route, false};
+    return smp::call(route.cpu, [](void* p) {
+        auto& r = *static_cast<Retire*>(p);
+        r.ok = !apic::pending(r.route->vector);
+        if (r.ok) { r.route->handler = nullptr; r.route->context = nullptr; }
+    }, &request) && request.ok;
+}
+namespace {
+Route* test_route;
+volatile uint64_t* test_hpet;
+unsigned comparator;
+uint64_t configuration;
+bool using_pit;
+unsigned retriggers;
+void test_handler(void*) {
+    if (using_pit) return; // PIT mode 0 produces one edge per programmed count.
+    if (retriggers) { --retriggers; return; } // Deliberately retain level for one EOI.
+    test_hpet[(0x100 + comparator * 0x20) / 8] = configuration;
+    test_hpet[0x20 / 8] = 1ull << comparator; // Deassert before LAPIC EOI.
+}
+bool fire() {
+    if (using_pit) {
+        x86::out8(0x43, 0x30); x86::out8(0x40, 0xff); x86::out8(0x40, 0x1f);
+        return true;
+    } else {
+        const auto index = (0x100 + comparator * 0x20) / 8;
+        auto margin = clock::hpet_frequency() / 200;
+        const auto minimum = uint64_t(acpi::platform().hpets[0].minimum_tick) * 2;
+        if (margin < minimum) margin = minimum;
+        for (unsigned attempt = 0; attempt < 3; ++attempt) {
+            test_hpet[index] = configuration;
+            test_hpet[0x20 / 8] = 1ull << comparator;
+            const auto target = test_hpet[0xf0 / 8] + margin;
+            test_hpet[index + 1] = target;
+            test_hpet[index] = configuration | (1u << 2);
+            // A long SMI can pass the comparator while it is disabled. Retry
+            // unless an interrupt is already pending or the handler completed.
+            const auto current = test_hpet[0xf0 / 8];
+            const auto remaining = (target - current) & UINT32_MAX;
+            const bool future = configuration & (1u << 8) ? remaining && remaining < (1ull << 31) : current < target;
+            if (future || (test_hpet[0x20 / 8] & (1ull << comparator)) ||
+                !(test_hpet[index] & (1u << 2))) return true;
+        }
+        test_hpet[index] = configuration;
+        return false;
+    }
+}
+bool delivery(unsigned expected = 1) {
+    const auto count = __atomic_load_n(&test_route->deliveries, __ATOMIC_ACQUIRE);
+    if (!unmask(*test_route)) return false;
+    if (!fire()) return false;
+    x86::enable_interrupts();
+    const auto limit = clock::now() + 200000000;
+    while (__atomic_load_n(&test_route->deliveries, __ATOMIC_ACQUIRE) == count && clock::now() < limit) x86::pause();
+    // Wait through EOI and ensure a level source does not continually retrigger.
+    clock::delay(2000000); x86::disable_interrupts();
+    mask(*test_route);
+    return __atomic_load_n(&test_route->deliveries, __ATOMIC_ACQUIRE) == count + expected;
+}
+}
+bool external_self_test() {
+    test_hpet = clock::hpet_registers();
+    if (test_hpet) {
+        const auto last = (test_hpet[0] >> 8) & 31;
+        for (comparator = 0; comparator <= last && !test_route; ++comparator) {
+            const auto cap = test_hpet[(0x100 + comparator * 0x20) / 8];
+            KLOG(debug, "hpet", "comparator=%u capabilities=%x", uint64_t(comparator), cap);
+            for (unsigned gsi = 16; gsi < 32; ++gsi) {
+                if (!(cap & (1ull << (32 + gsi)))) continue;
+                test_route = create({gsi}, true, false, test_handler, nullptr);
+                if (test_route) {
+                    configuration = (uint64_t(gsi) << 9) | 2;
+                    if (!(cap & (1u << 5)) || !(test_hpet[0] & (1u << 13))) configuration |= 1u << 8;
+                    break;
+                }
+            }
+        }
+        if (test_route) --comparator;
+    }
+    if (!test_route) {
+        using_pit = true;
+        uint32_t gsi = 0; uint16_t flags = 0;
+        for (size_t i = 0; i < acpi::platform().override_count; ++i)
+            if (acpi::platform().overrides[i].source == 0) { gsi = acpi::platform().overrides[i].gsi.value; flags = acpi::platform().overrides[i].flags; }
+        // PIT is an ISA edge source; conflicting firmware trigger wiring fails.
+        if (((flags >> 2) & 3) == 3) return false;
+        test_route = create({gsi}, false, (flags & 3) == 3, test_handler, nullptr);
+    }
+    if (!test_route || !delivery() || !delivery()) return false;
+    if (!using_pit) { retriggers = 1; if (!delivery(2)) return false; }
+    KLOG(info, "irq", "source=%s GSI=%u vector=%x delivery, EOI and rearm passed", using_pit ? "PIT" : "HPET-level",
+         uint64_t(test_route->gsi.value), uint64_t(test_route->vector));
+    return true;
+}
+bool migration_self_test(x86::CpuId target) {
+    return test_route && migrate(*test_route, target) && delivery() && migrate(*test_route, {0}) && delivery() && retire(*test_route);
+}
+}

@@ -1,1 +1,2 @@
-// TODO: processes, threads, scheduler, ELF loading, and userspace transitions.
+// TODO: processes, ELF loading, and userspace transitions.
+// CPU-affine cooperative kernel threads live in thread.cpp.

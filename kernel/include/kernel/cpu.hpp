@@ -1,0 +1,66 @@
+#pragma once
+#include <kernel/interrupts.hpp>
+#include <kernel/deferred.hpp>
+#include <kernel/timer.hpp>
+#include <stddef.h>
+
+namespace kernel::x86 {
+constexpr uint32_t max_cpus = 16; // Explicit bring-up limit; firmware overflow fails.
+struct CpuId { uint32_t value; };
+struct ApicId { uint32_t value; };
+struct CpuCapabilities {
+    char vendor[13]{};
+    uint32_t signature = 0;
+    uint32_t tsc_denominator = 0, tsc_numerator = 0, crystal_hz = 0;
+    bool apic = false, x2apic = false, tsc_deadline = false;
+    bool invariant_tsc = false, rdtscp = false, arat = false;
+};
+struct [[gnu::packed]] Tss {
+    uint32_t reserved0;
+    uint64_t rsp[3];
+    uint64_t reserved1;
+    uint64_t ist[7];
+    uint64_t reserved2;
+    uint16_t reserved3, iomap_base;
+};
+static_assert(sizeof(Tss) == 104 && offsetof(Tss, ist) == 36 && offsetof(Tss, iomap_base) == 102);
+struct alignas(4096) EmergencyStack {
+    uint8_t guard[4096];
+    uint8_t storage[16384];
+};
+// Storage and hot state are private to one CPU. Index by dense CpuId, never by
+// firmware APIC IDs (which may be sparse).
+struct alignas(4096) CpuLocal {
+    CpuLocal* self = nullptr; // GS:0; install after loading segment selectors.
+    CpuId id{};
+    ApicId apic_id{};
+    unsigned interrupt_depth = 0;
+    bool draining_work = false;
+    irq::DeferredQueue deferred;
+    CpuCapabilities capabilities;
+    InterruptHandler handlers[256]{};
+    void* irq_routes[256]{};
+    bool vector_used[256]{};
+    bool apic_ready = false, x2apic_mode = false;
+    uint64_t hardware_interrupts = 0, spurious_interrupts = 0, stray_interrupts = 0, apic_errors = 0;
+    uint64_t tsc_epoch = 0, clock_epoch = 0, lapic_hz = 0;
+    bool use_tsc = false, deadline_timer = false;
+    timer::Queue timers;
+    uint64_t timer_interrupts = 0, timer_max_lateness = 0;
+    bool online = false;
+    alignas(16) Tss tss{};
+    alignas(16) uint64_t gdt[7]{};
+    EmergencyStack emergency[3]{};
+};
+static_assert(offsetof(CpuLocal, self) == 0);
+CpuLocal& bootstrap_cpu();
+CpuLocal& cpu_at(CpuId id);
+void initialize_cpu_local(CpuLocal& cpu); // IF clear, after GDT load.
+void initialize_secondary_interrupts(CpuLocal& cpu, uintptr_t stack);
+inline CpuLocal& current_cpu() {
+    CpuLocal* cpu;
+    asm volatile("movq %%gs:0, %0" : "=r"(cpu) : : "memory");
+    return *cpu;
+}
+bool foundations_self_test();
+}
