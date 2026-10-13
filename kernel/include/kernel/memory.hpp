@@ -1,6 +1,11 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#if __STDC_HOSTED__
+#include <mutex>
+#else
+#include <kernel/spinlock.hpp>
+#endif
 
 namespace kernel::memory {
 constexpr uint64_t page_size = 4096;
@@ -27,7 +32,7 @@ private:
     size_t size_ = 0;
 };
 
-// SMP serialized; process/boot context. Physical frame ownership belongs to the caller.
+// Sharded for SMP; process/boot context. Physical frame ownership belongs to the caller.
 // Zero denotes failure. Contiguous allocations accept a power-of-two alignment
 // in pages, and optional physical bounds for DMA/bootstrap constraints.
 class PageAllocator {
@@ -44,15 +49,36 @@ public:
     uint64_t allocate(size_t count = 1, size_t alignment = 1,
                       uint64_t minimum = 0, uint64_t maximum = UINT64_MAX);
     bool release(uint64_t address, size_t count = 1);
-    size_t free_pages() const { return __atomic_load_n(&free_pages_, __ATOMIC_RELAXED); }
+    // Scattered-frame refill/drain (at most 32), batched by physical shard.
+    // Release validates the whole batch before transferring ownership.
+    size_t allocate_batch(uint64_t* frames, size_t capacity);
+    bool release_batch(const uint64_t* frames, size_t count);
+    // Excludes frames retained by the per-CPU frame caches.
+    size_t free_pages() const;
     uint64_t limit() const { return limit_; }
 private:
     static constexpr size_t bootstrap_words = physical_limit / page_size / 64;
     uint64_t bootstrap_[bootstrap_words * 2]{};
     uint64_t* eligible_ = nullptr;
     uint64_t* used_ = nullptr;
-    size_t words_ = 0, free_pages_ = 0, next_page_ = 0;
+    static constexpr size_t shard_count = 16, shard_words = 8;
+    struct alignas(64) Shard {
+#if __STDC_HOSTED__
+        std::mutex lock;
+#else
+        SpinLock lock;
+#endif
+        size_t free = 0, cursor = 0;
+    };
+    Shard shards_[shard_count];
+    class ShardGuard;
+    static size_t shard_for(size_t word) { return (word / shard_words) % shard_count; }
+    uint32_t release_mask(uint64_t address, size_t count) const;
+    uint64_t take_single(size_t shard, uint64_t minimum, uint64_t maximum);
+    size_t words_ = 0;
     uint64_t limit_ = 0;
+    uint64_t allocate_contiguous(size_t count, size_t alignment, uint64_t minimum, uint64_t maximum);
+    bool release_unlocked(uint64_t address, size_t count);
     void populate(const BootInfo& boot, Range kernel, Range info);
 };
 extern PageAllocator pages;

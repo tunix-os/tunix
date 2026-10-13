@@ -10,11 +10,13 @@
 namespace {
 std::unordered_map<void*, size_t> backing;
 bool fail_allocation;
+size_t page_budget = SIZE_MAX;
 }
 namespace kernel::memory {
 PageAllocation allocate_pages(size_t count, bool guard) {
     assert(!guard);
-    if (fail_allocation || count > allocation_pages) return {};
+    size_t used = 0; for (const auto& entry : backing) used += entry.second;
+    if (fail_allocation || count > allocation_pages || count > page_budget - used) return {};
     void* data = std::aligned_alloc(page_size, count * page_size);
     if (!data) return {};
     std::memset(data, 0, count * page_size);
@@ -79,6 +81,21 @@ int main() {
     auto* zero = static_cast<uint8_t*>(allocate_zeroed(1, 16));
     for (size_t i = 0; i < 16; ++i) assert(zero[i] == 0);
     assert(deallocate(second) && deallocate(zero));
+    assert(!backing.empty()); // Bounded warm slabs deliberately retain backing.
+    trim_heap();
     assert(backing.empty());
+    auto* warm = allocate(96); assert(warm && deallocate(warm));
+    fail_allocation = true;
+    for (unsigned i = 0; i < 1000; ++i) { auto* p = allocate(96); assert(p && deallocate(p)); }
+    fail_allocation = false;
+    // Retained slabs are bounded and explicit trim returns all their backing.
+    assert(backing.size() == 1);
+    page_budget = 2;
+    auto* pressure = allocate(5000); // Must trim the warm slab before retrying.
+    assert(pressure && backing.size() == 1 && deallocate(pressure));
+    assert(backing.empty());
+    page_budget = SIZE_MAX;
+    warm = allocate(96); assert(warm && deallocate(warm));
+    assert(trim_heap() == 1 && backing.empty());
     std::puts("PASS: heap alignment, randomized allocation/free, zeroing, OOM and backing reclamation");
 }

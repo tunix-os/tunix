@@ -222,11 +222,11 @@ mailboxes serialize synchronous process-context calls; callbacks execute with
 IF clear and cannot block, allocate, or make another cross-CPU call. Incoming
 IPIs remain serviceable while a caller waits. There is no CPU hotplug/offline API.
 
-Page-table mutations are serialized across CPUs. Dedicated TLB IPIs flush
-remote CR3s and acknowledge a generation before the writer releases old frames
-or page tables. CPUs waiting for the memory locks service incoming IPIs. The
-heap and physical allocator are also protected; batched shootdowns and per-CPU
-allocation caches remain optimizations.
+Page-table mutations use independently locked virtual regions. Batched TLB IPIs invalidate
+remote translations and acknowledge a generation before the writer releases old
+frames or page tables. Shootdown waits hold no VM lock, and independent senders
+can progress concurrently. Per-CPU frame caches and heap pools reduce shared
+allocator traffic; CPUs waiting for VM region locks service incoming IPIs.
 
 Boot self-tests verify real self-IPIs, one-shot/periodic/cancelled timers,
 external delivery/EOI/masking/rearm, cooperative thread switching and sleep,
@@ -293,7 +293,7 @@ or preemption exclusions, then pins its own caller while temporarily enabling
 IF; same-CPU callbacks use the same nonblocking interrupt-context contract as
 remote callbacks. RPC producer locks never protect anything its interrupt
 handler needs. Stage 5 lifts the BSP/IF-clear allocation restriction using
-serialized heap/VM/physical allocation and IPI-serviceable lock acquisition.
+concurrent heap/VM/physical allocation and IPI-serviceable VM lock acquisition.
 Memory operations reject IRQ, deferred-callback, and caller-held spinlock or
 preemption-exclusion contexts. Their original IF state is restored.
 
@@ -458,18 +458,65 @@ across switches, so preempting a callback does not prohibit blocking in unrelate
 threads. Bootstrap drains remain available before workers start; dispatch cannot
 strand queued bootstrap work behind a tickless, CPU-bound thread.
 
-Memory lock order is heap -> VM -> physical allocator. Transactions pin the
-caller, service incoming IPIs while acquiring heap/VM locks, then mask IRQs for
-the mutation. Even callers that entered with IF clear may temporarily service
-IPIs while waiting; they must hold no external spinlocks or preemption exclusions.
-The APIs enforce this context restriction and restore IF on return. Internal
-nested memory helpers track their own pins separately. Physical bitmap locking
-is short and never waits for IPIs. The VM transaction serializes shootdown
-senders; the receiver reloads CR3 and acknowledges without taking these locks.
-The sender skips itself, waits for all other online CPUs, and only then reclaims
-frames/tables. Query walks share VM serialization. Bootstrap allocator expansion
-remains initialization-only. These coarse memory locks prioritize correctness;
-per-CPU caches and batched invalidations can improve throughput independently.
+Memory operations pin the caller and enforce process/boot context: no external
+spinlocks, preemption exclusions, hard IRQs, or deferred callbacks. Internal
+helpers track their own pins separately. Even callers entering with IF clear
+may temporarily service IPIs while waiting; the APIs restore IF on return.
+Heap-pool and frame-cache locks never span VM operations or physical allocator
+calls. VM region locks are acquired in increasing domain order and released in
+reverse order. Physical shard locks follow the same ordering rule and never wait
+for IPIs. Query walks take their region's lock; immutable kernel/direct-map walks
+need none. Allocator expansion and the firmware scratch mapping remain bootstrap
+operations.
+
+The 1-GiB managed VA window has sixteen independently locked 64-MiB arenas,
+with separate reservation bitmap words and placement hints. Normal allocations
+prefer the caller CPU's arena, then spill to other arenas. Large requests or
+fragmented free runs can span arenas using ordered locking. Two permanently
+allocated upper-level table pages let these arenas share a PD without racing
+parent reclamation; each arena owns complete PT pages and can retire them
+independently. Borrowed mappings have one domain per 512-GiB PML4 branch across
+the 16-TiB mapping window. The low trampoline branch has its own domain.
+
+The physical allocator has sixteen cache-line-aligned shards. Ownership stripes
+in 2-MiB blocks across these shards, distributing even small machines' RAM.
+Ordinary single-frame requests/refills prefer the caller CPU's shard and take
+one shard lock at a time. Contiguous/aligned requests lock only the shards
+covering each candidate run. Releases and mixed-frame batches lock their
+participating shards in ascending order and validate the complete operation
+before mutation. Free counts and search cursors belong to each shard; there is
+no global allocator lock or hot shared free-count counter. Host tests use mutexes
+for the same shard boundaries; kernel builds use IRQ-safe spinlocks.
+
+Each CPU owns a bounded invalidation/retirement batch. PTE mutations record up
+to 32 addresses; overflow or detached page tables selects a full CR3 flush.
+Local invalidation is immediate. The writer drops all its VM region locks before publishing
+a shootdown and waiting for acknowledgements, then reclaims retired frames.
+Managed and device virtual extents remain reserved until that wait finishes. When the
+128-frame retirement buffer fills, the operation drains it and walks the page
+tables again after reacquiring the lock; no parent pointer survives this gap.
+Data frames are allocated and zeroed outside VM locks in groups of 32. Missing
+page-table ancestors are counted under the domain locks, prepared outside them,
+and checked again after reacquisition. At most three prepared table frames are
+retained by a transaction; unused frames return on completion. Permission
+changes use atomic bit operations to preserve hardware accessed/dirty updates.
+
+Shootdowns use one cache-line-aligned request per sender, with release/acquire
+publication to each target CPU. The receiver invalidates and acknowledges as
+its final access to that request, without taking allocator or VM locks. Senders
+service incoming IPIs while waiting, including when their original IF was clear.
+All online CPUs participate because threads currently share one address space.
+These operations remain preemption-pinned for their entire duration; shorter VM
+lock holds do not yet bound scheduling latency for very large allocations.
+
+Per-CPU frame caches retain at most 32 frames and refill/drain in groups of 16.
+Cached frames remain allocated in the physical bitmap. Both frame-cache misses
+and failed raw physical requests can drain caches without RPCs, including when a
+constrained request needs a particular cached frame. `pages.free_pages()` excludes
+these frames; `cached_frames()` reports them separately. Their sum is a coherent
+ownership check only when allocation is quiescent. Per-shard free-count reads
+are also approximate during concurrent allocation; allocation decisions inspect
+bitmap state under the relevant locks.
 
 `clock::now()` clamps the per-CPU qualified clock to a common atomic monotonic
 value so moving a thread cannot move its deadline clock backwards. The cost is
@@ -854,18 +901,29 @@ bits for extent boundaries and ownership, plus a virtual reservation bitmap.
 
 `allocate(bytes, alignment)` uses slab size classes from 16 through 2048 bytes;
 larger or page-aligned objects get dedicated page-backed allocations. Alignment
-must be a power of two up to 4096. Empty slabs and large allocations return their
-backing pages immediately. `allocate_zeroed(count, bytes, alignment)` checks
+must be a power of two up to 4096. Each CPU has a separately locked pool, with
+non-full slab lists for local allocation. Each pool retains at most one empty
+slab per size class (eight pages per CPU); excess empty slabs and freed large
+allocations return backing pages. `trim_heap()` explicitly releases retained
+empty slabs and heap backing-allocation failure trims before retrying. Raw VM
+allocation does not automatically trim heap pools. Pool locks cover metadata
+only; backing allocation and reclamation happen outside them. `allocate_zeroed(count, bytes, alignment)` checks
 multiplication overflow and also zeros reused slab slots. Zero-sized, invalid,
 overflowing, and exhausted requests return null.
 
 `deallocate` accepts exact live pointers, treats null as success, and rejects
 interior/unknown pointers and immediate double frees. It searches owned metadata
-rather than dereferencing an arbitrary supplied pointer. As with ordinary C
+rather than dereferencing an arbitrary supplied pointer. A 256-bucket sharded
+hash index maps the pointer's page to embedded slab/large-allocation metadata.
+A free copies the owner ID while holding the bucket lock, drops it, acquires that
+pool's lock, and revalidates the index entry. No metadata pointer survives the
+initial unlocked gap. Publication/removal always takes pool then bucket; removal
+precedes backing-page reclamation. This avoids scanning CPU pools or all owned
+slabs, while preserving arbitrary-pointer rejection. Hash collisions use chains;
+lookup is expected constant time, not a worst-case constant-time guarantee. As with ordinary C
 allocators, a stale pointer cannot be distinguished from a later allocation at
 the same address. The allocator has no exceptions, global constructors, libc
-calls, or dependency on global `new`/`delete`. Slab lookup and large-allocation
-free lookup are linear; optimize only when workload measurements justify it.
+calls, or dependency on global `new`/`delete`.
 
 ### CPU features and validation
 
@@ -898,16 +956,34 @@ Useful configurations: `make smoke QEMU_MEMORY=16M`,
 `make smoke QEMU_MEMORY=5G QEMU_CPU=max`, and
 `make smoke QEMU_MEMORY=5G QEMU_CPU=max,pdpe1gb=off`.
 
+Scaling boot tests exercise simultaneous shootdown senders with IF initially
+clear, cross-CPU heap frees, cache drains racing refills, constrained physical
+allocation under cache retention, and partial-allocation rollback. Tests also
+exercise independent arenas, shared and independent borrowed-map ancestors,
+permission updates, remote heap frees racing trimming, and OOM on both sides
+of PT/arena boundaries. In QEMU a
+257-page allocation/free cycle takes 12–13 shootdown transactions; warmed small
+heap allocations take none. These are transaction counts, not hardware throughput
+measurements. Host tests cover atomic batch-release validation, warmed heap
+reuse, pressure trimming, and randomized allocation under ASan/UBSan. Eight host
+threads concurrently exercise physical shards, constrained requests, cross-shard
+contiguous runs, and batch ownership without duplicate live frames.
+
 ### Remaining process/SMP work
 
-The kernel memory layer is ready for APIC/timer/device work. Future process
+The kernel memory layer supports the existing SMP scheduler and device mappings. Future process
 support still needs separate address spaces, user-region/backing-object
 metadata, executable-loader policy, demand paging, copy-on-write, and recoverable
 user faults. Concurrent kernel allocation and acknowledged SMP TLB shootdowns
 are implemented; separate address spaces will need active-CPU tracking and
-address-space-specific invalidation. Buddy allocation, page-size promotion,
-boot-memory reclamation, and per-CPU slab caches are later optimizations rather
-than requirements of the current API.
+address-space-specific invalidation, with CPUID-gated PCID/INVPCID support.
+The kernel scaling work includes VM region/arena locks, striped physical
+allocator locks, indexed heap ownership, and preparation outside VM locks.
+NUMA placement, adaptive hash sizing, smaller VM lock domains where contention
+justifies them, and preemptible bulk-memory transactions remain possible
+extensions.
+Buddy allocation, page-size promotion, and boot-memory reclamation remain future
+work.
 
 ## Raw disk layout
 

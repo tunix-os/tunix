@@ -2,6 +2,8 @@
 #include <assert.h>
 #include <cstdio>
 #include <vector>
+#include <thread>
+#include <atomic>
 
 using namespace kernel::memory;
 namespace {
@@ -214,6 +216,16 @@ void expanded_allocator_tests() {
     assert(!allocator.allocate(1, 1, high, high));
     assert(!allocator.release(high, SIZE_MAX));
     assert(PageAllocator::metadata_bytes(direct_capacity + 1) == 0);
+    uint64_t batch[32];
+    const auto free_before = allocator.free_pages();
+    assert(allocator.allocate_batch(batch, 33) == 0);
+    assert(allocator.allocate_batch(batch, 32) == 32);
+    const uint64_t duplicate[] = {batch[0], batch[0]};
+    assert(!allocator.release_batch(duplicate, 2));
+    assert(allocator.free_pages() == free_before - 32);
+    assert(allocator.release_batch(batch, 32));
+    assert(!allocator.release_batch(batch, 32));
+    assert(allocator.free_pages() == free_before);
     std::vector<uint64_t> frames;
     while (const auto address = allocator.allocate(1, 1, high)) {
         assert(address != high + 0x8000 && address < limit);
@@ -222,11 +234,60 @@ void expanded_allocator_tests() {
     assert(frames.size() == 31);
     for (const auto address : frames) assert(allocator.release(address));
 }
+void sharded_concurrency_tests() {
+    Fixture fixture;
+    fixture.map({{0x100000, 64ull << 20, 1}}); fixture.finish();
+    BootInfo boot; assert(fixture.parse(boot));
+    PageAllocator allocator; assert(allocator.initialize(boot, {0, 0}, {0, 0}));
+    const auto before = allocator.free_pages();
+    std::vector<std::atomic<unsigned>> owners((65ull << 20) / page_size);
+    std::vector<std::thread> workers;
+    for (unsigned cpu = 0; cpu < 8; ++cpu) workers.emplace_back([&, cpu] {
+        for (unsigned round = 0; round < 1000; ++round) {
+            uint64_t frames[32];
+            size_t count;
+            bool contiguous = round % 11 == 0;
+            if (contiguous) {
+                // This exact run straddles a 2-MiB shard boundary.
+                const auto begin = ((uint64_t(cpu) + 1) * (2ull << 20)) - 3 * page_size;
+                const auto base = allocator.allocate(7, 1, begin, begin + 7 * page_size);
+                if (!base) continue; // A concurrent scattered refill may own part.
+                count = 7;
+                for (size_t i = 0; i < count; ++i) frames[i] = base + i * page_size;
+            } else if (round & 1) {
+                count = allocator.allocate_batch(frames, 32); assert(count == 32);
+            } else {
+                const auto begin = (uint64_t(cpu) + 1) * (2ull << 20);
+                frames[0] = allocator.allocate(1, 1, begin, begin + (2ull << 20));
+                assert(frames[0]); count = 1;
+            }
+            for (size_t i = 0; i < count; ++i) {
+                unsigned empty = 0;
+                assert(owners[frames[i] / page_size].compare_exchange_strong(empty, cpu + 1));
+            }
+            std::this_thread::yield();
+            for (size_t i = 0; i < count; ++i) assert(owners[frames[i] / page_size].exchange(0) == cpu + 1);
+            if (contiguous) assert(allocator.release(frames[0], count));
+            else assert(allocator.release_batch(frames, count));
+        }
+    });
+    for (auto& worker : workers) worker.join();
+    assert(allocator.free_pages() == before);
+    // A mixed-shard invalid batch must not release any of its valid members.
+    const auto a = allocator.allocate(1, 1, 2ull << 20, 4ull << 20);
+    const auto b = allocator.allocate(1, 1, 4ull << 20, 6ull << 20);
+    assert(a && b);
+    const uint64_t invalid[] = {a, b, b};
+    assert(!allocator.release_batch(invalid, 3) && allocator.free_pages() == before - 2);
+    assert(allocator.release_batch(invalid, 2) && allocator.free_pages() == before);
+}
+
 }
 int main() {
     parser_tests();
     firmware_tests();
     allocator_tests();
     expanded_allocator_tests();
-    std::puts("PASS: boot map validation, reservations, allocator exhaustion and reuse");
+    sharded_concurrency_tests();
+    std::puts("PASS: boot map validation, reservations, allocator exhaustion, reuse and concurrent shards");
 }

@@ -44,8 +44,8 @@ bool initialize(uintptr_t boot_info) {
         if (*pointer != 0xfeedface12345678ull || !pages.release(high)) return false;
         KLOG(info, "mm", "RAM above %u GiB verified", uint64_t(minimum >> 30));
     }
-    // The high-frame release moves the allocator cursor into high RAM, so these
-    // tests also build page tables and heap backing there when it is available.
+    // The high-frame release moves its shard cursor into high RAM; subsequent
+    // frame requests can use that region for page tables and heap backing.
     if (!virtual_memory_self_test() || !heap_self_test()) return false;
     }
 #if defined(TUNIX_MM_FAULT_TEST)

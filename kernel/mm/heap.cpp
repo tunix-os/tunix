@@ -1,80 +1,180 @@
 #include <kernel/heap.hpp>
 #include <kernel/virtual_memory.hpp>
 #if !__STDC_HOSTED__
-#include <kernel/cpu.hpp>
 #include <kernel/memory_lock.hpp>
-#include <kernel/irq_state.hpp>
 #endif
-
 namespace kernel::memory {
 namespace {
 #if !__STDC_HOSTED__
-SpinLock heap_lock;
-#endif
-bool writable_context() {
-#if !__STDC_HOSTED__
-    return allocation_context();
+constexpr size_t pool_count = x86::max_cpus;
+using Pin = MemoryPin;
+bool writable_context() { return allocation_context(); }
+size_t local_pool() { return x86::current_cpu().id.value; }
 #else
-    return true; // Host tests provide single-threaded page-allocation stubs.
+constexpr size_t pool_count = 1;
+struct Pin {};
+bool writable_context() { return true; }
+size_t local_pool() { return 0; }
 #endif
-}
-struct Slab {
+struct Record {
+    Record* hash_next;
+    uintptr_t key;
+    size_t owner, size_class; // Class eight denotes a dedicated large allocation.
+};
+struct Slab : Record {
     Slab* previous;
     Slab* next;
+    Slab* available_previous;
+    Slab* available_next;
     size_t slot_size, start, capacity, used;
     uint64_t bitmap[4];
 };
-struct Large {
+struct Large : Record {
     Large* previous;
     Large* next;
     PageAllocation allocation;
     void* pointer;
 };
-Slab* slabs[8]; // 16..2048 bytes; metadata lives in each slab's own page.
-Large* large_allocations;
+struct alignas(64) Pool {
+#if !__STDC_HOSTED__
+    SpinLock lock;
+#endif
+    Slab* slabs[8]{};
+    Slab* available[8]{};
+    Slab* empty[8]{}; // At most one retained empty page per size class and CPU.
+    Large* large = nullptr;
+};
+Pool pools[pool_count];
+class Guard {
+#if !__STDC_HOSTED__
+    LockedIrq guard_;
+public:
+    explicit Guard(Pool& pool) : guard_(pool.lock) {}
+#else
+public:
+    explicit Guard(Pool&) {}
+#endif
+};
+constexpr size_t bucket_count = 256;
+struct alignas(64) Bucket {
+#if !__STDC_HOSTED__
+    SpinLock lock;
+#endif
+    Record* first = nullptr;
+};
+Bucket buckets[bucket_count];
+class IndexGuard {
+#if !__STDC_HOSTED__
+    LockedIrq guard_;
+public:
+    explicit IndexGuard(Bucket& bucket) : guard_(bucket.lock) {}
+#else
+public:
+    explicit IndexGuard(Bucket&) {}
+#endif
+};
+uintptr_t page_key(const void* pointer) { return reinterpret_cast<uintptr_t>(pointer) & ~(page_size - 1); }
+Bucket& bucket_for(uintptr_t key) {
+    const auto page = key / page_size;
+    return buckets[(page ^ (page >> 10) ^ (page >> 20)) % bucket_count];
+}
+// Lock order: owner pool -> index bucket. An initial lookup copies only the
+// owner ID, drops the bucket lock, then revalidates under that pool's lock.
+void index_add(Record& record, const void* pointer, size_t owner, size_t size_class) {
+    record.key = page_key(pointer); record.owner = owner; record.size_class = size_class;
+    auto& bucket = bucket_for(record.key); IndexGuard guard(bucket);
+    record.hash_next = bucket.first; bucket.first = &record;
+}
+void index_remove(Record& record) {
+    auto& bucket = bucket_for(record.key); IndexGuard guard(bucket);
+    auto** link = &bucket.first;
+    while (*link && *link != &record) link = &(*link)->hash_next;
+    if (*link) *link = record.hash_next;
+}
+size_t index_owner(uintptr_t key) {
+    auto& bucket = bucket_for(key); IndexGuard guard(bucket);
+    for (auto* record = bucket.first; record; record = record->hash_next)
+        if (record->key == key) return record->owner;
+    return pool_count;
+}
+Record* index_find(uintptr_t key, size_t owner) {
+    auto& bucket = bucket_for(key); IndexGuard guard(bucket);
+    for (auto* record = bucket.first; record; record = record->hash_next)
+        if (record->key == key && record->owner == owner) return record;
+    return nullptr;
+}
 size_t rounded(size_t value, size_t alignment) { return (value + alignment - 1) & ~(alignment - 1); }
+void available_add(Pool& pool, size_t index, Slab& slab) {
+    slab.available_previous = nullptr; slab.available_next = pool.available[index];
+    if (slab.available_next) slab.available_next->available_previous = &slab;
+    pool.available[index] = &slab;
+}
+void available_remove(Pool& pool, size_t index, Slab& slab) {
+    if (slab.available_previous) slab.available_previous->available_next = slab.available_next;
+    else pool.available[index] = slab.available_next;
+    if (slab.available_next) slab.available_next->available_previous = slab.available_previous;
+    slab.available_previous = slab.available_next = nullptr;
+}
+void detach(Pool& pool, size_t index, Slab& slab) {
+    index_remove(slab);
+    if (slab.previous) slab.previous->next = slab.next; else pool.slabs[index] = slab.next;
+    if (slab.next) slab.next->previous = slab.previous;
+    available_remove(pool, index, slab);
+    if (pool.empty[index] == &slab) pool.empty[index] = nullptr;
+}
+void* take(Pool& pool, size_t index, Slab& slab) {
+    for (size_t word = 0; word < 4; ++word) {
+        const auto bits = ~slab.bitmap[word];
+        if (!bits) continue;
+        const auto bit = unsigned(__builtin_ctzll(bits));
+        const auto slot = word * 64 + bit;
+        if (slot >= slab.capacity) return nullptr;
+        slab.bitmap[word] |= 1ull << bit;
+        if (!slab.used && pool.empty[index] == &slab) pool.empty[index] = nullptr;
+        if (++slab.used == slab.capacity) available_remove(pool, index, slab);
+        return reinterpret_cast<uint8_t*>(&slab) + slab.start + slot * slab.slot_size;
+    }
+    return nullptr;
+}
+PageAllocation backing(size_t count) {
+    auto result = allocate_pages(count);
+    if (!result.base) { trim_heap(); result = allocate_pages(count); }
+    return result;
+}
 }
 void* allocate(size_t bytes, size_t alignment) {
     if (!writable_context() || !bytes || !alignment || (alignment & (alignment - 1)) || alignment > page_size) return nullptr;
-    #if !__STDC_HOSTED__
-    MutationGuard guard(heap_lock);
-    #endif
+    [[maybe_unused]] Pin pin; // Preserve the pool choice, never hold its lock across VM work.
+    auto& pool = pools[local_pool()];
     size_t index = 0, slot = 16;
     while (index < 8 && (slot < bytes || slot < alignment)) { slot *= 2; ++index; }
     if (index < 8) {
-        auto* slab = slabs[index];
-        while (slab && slab->used == slab->capacity) slab = slab->next;
-        if (!slab) {
-            const auto allocation = allocate_pages(1);
-            if (!allocation.base) return nullptr;
-            slab = static_cast<Slab*>(allocation.base);
-            slab->slot_size = slot;
-            slab->start = rounded(sizeof(Slab), slot);
-            slab->capacity = (page_size - slab->start) / slot;
-            slab->next = slabs[index];
-            if (slab->next) slab->next->previous = slab;
-            slabs[index] = slab;
-        }
-        for (size_t i = 0; i < slab->capacity; ++i) {
-            const auto mask = 1ull << (i % 64);
-            if (slab->bitmap[i / 64] & mask) continue;
-            slab->bitmap[i / 64] |= mask;
-            ++slab->used;
-            return reinterpret_cast<uint8_t*>(slab) + slab->start + i * slot;
-        }
-        return nullptr;
+        { Guard guard(pool); if (pool.available[index]) return take(pool, index, *pool.available[index]); }
+        const auto allocation = backing(1);
+        if (!allocation.base) return nullptr;
+        auto& slab = *static_cast<Slab*>(allocation.base);
+        slab.slot_size = slot; slab.start = rounded(sizeof(Slab), slot);
+        slab.capacity = (page_size - slab.start) / slot;
+        Guard guard(pool);
+        slab.next = pool.slabs[index];
+        if (slab.next) slab.next->previous = &slab;
+        pool.slabs[index] = &slab;
+        available_add(pool, index, slab);
+        index_add(slab, &slab, local_pool(), index);
+        return take(pool, index, slab);
     }
     const auto prefix = rounded(sizeof(Large), alignment);
     if (bytes > SIZE_MAX - prefix - (page_size - 1)) return nullptr;
-    const auto count = (prefix + bytes + page_size - 1) / page_size;
-    auto allocation = allocate_pages(count);
+    const auto allocation = backing((prefix + bytes + page_size - 1) / page_size);
     if (!allocation.base) return nullptr;
     auto* large = static_cast<Large*>(allocation.base);
     large->allocation = allocation;
     large->pointer = reinterpret_cast<uint8_t*>(large) + prefix;
-    large->next = large_allocations;
+    Guard guard(pool);
+    large->next = pool.large;
     if (large->next) large->next->previous = large;
-    large_allocations = large;
+    pool.large = large;
+    index_add(*large, large->pointer, local_pool(), 8);
     return large->pointer;
 }
 void* allocate_zeroed(size_t count, size_t bytes, size_t alignment) {
@@ -86,38 +186,53 @@ void* allocate_zeroed(size_t count, size_t bytes, size_t alignment) {
 bool deallocate(void* pointer) {
     if (!pointer) return true;
     if (!writable_context()) return false;
-    #if !__STDC_HOSTED__
-    MutationGuard guard(heap_lock);
-    #endif
+    [[maybe_unused]] Pin pin;
     const auto address = reinterpret_cast<uintptr_t>(pointer);
-    // Traverse owned metadata rather than dereferencing an arbitrary pointer.
-    for (size_t index = 0; index < 8; ++index) {
-        for (auto* slab = slabs[index]; slab; slab = slab->next) {
+    const auto key = page_key(pointer);
+    const auto owner = index_owner(key);
+    if (owner == pool_count) return false;
+    auto& pool = pools[owner];
+    PageAllocation reclaim;
+    {
+        Guard guard(pool);
+        auto* record = index_find(key, owner);
+        if (!record) return false; // Detached or reassigned since the first lookup.
+        if (record->size_class < 8) {
+            auto* slab = static_cast<Slab*>(record);
+            const auto index = slab->size_class;
             const auto start = reinterpret_cast<uintptr_t>(slab) + slab->start;
-            if (address < start || address >= start + slab->capacity * slab->slot_size) continue;
+            if (address < start || address >= start + slab->capacity * slab->slot_size) return false;
             const auto offset = address - start;
             if (offset % slab->slot_size) return false;
             const auto slot = offset / slab->slot_size;
             const uint64_t mask = 1ull << (slot % 64);
             if (!(slab->bitmap[slot / 64] & mask)) return false;
             slab->bitmap[slot / 64] &= ~mask;
-            if (--slab->used == 0) {
-                if (slab->previous) slab->previous->next = slab->next;
-                else slabs[index] = slab->next;
-                if (slab->next) slab->next->previous = slab->previous;
-                return free_pages({slab, 1, false});
+            if (slab->used-- == slab->capacity) available_add(pool, index, *slab);
+            if (!slab->used) {
+                if (pool.empty[index]) { detach(pool, index, *slab); reclaim = {slab, 1, false}; }
+                else pool.empty[index] = slab;
             }
-            return true;
+        } else {
+            auto* large = static_cast<Large*>(record);
+            if (pointer != large->pointer) return false;
+            reclaim = large->allocation;
+            index_remove(*large);
+            if (large->previous) large->previous->next = large->next; else pool.large = large->next;
+            if (large->next) large->next->previous = large->previous;
         }
     }
-    for (auto* large = large_allocations; large; large = large->next) {
-        if (pointer != large->pointer) continue;
-        const auto allocation = large->allocation;
-        if (large->previous) large->previous->next = large->next;
-        else large_allocations = large->next;
-        if (large->next) large->next->previous = large->previous;
-        return free_pages(allocation);
+    return !reclaim.base || free_pages(reclaim);
+}
+
+size_t trim_heap() {
+    if (!writable_context()) return 0;
+    size_t reclaimed = 0;
+    for (auto& pool : pools) for (size_t index = 0; index < 8; ++index) {
+        Slab* slab;
+        { Guard guard(pool); slab = pool.empty[index]; if (slab) detach(pool, index, *slab); }
+        if (slab && free_pages({slab, 1, false})) ++reclaimed;
     }
-    return false;
+    return reclaimed;
 }
 }

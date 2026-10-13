@@ -46,7 +46,7 @@ $(BUILD_DIR)/tests/memory_test: tests/memory_test.cpp kernel/mm/boot_info.cpp \
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=undefined -fno-sanitize-recover=all \
-	  tests/memory_test.cpp kernel/mm/boot_info.cpp kernel/mm/page_allocator.cpp -o "$@"
+	  tests/memory_test.cpp kernel/mm/boot_info.cpp kernel/mm/page_allocator.cpp -pthread -o "$@"
 
 # Separate output directories keep deliberate faults out of the normal kernel.
 test-faults:

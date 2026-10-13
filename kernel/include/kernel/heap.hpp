@@ -9,5 +9,7 @@ void* allocate(size_t bytes, size_t alignment = 16);
 void* allocate_zeroed(size_t count, size_t bytes, size_t alignment = 16);
 // Exact live pointers only; nullptr succeeds. Invalid/interior/double frees fail.
 bool deallocate(void* pointer);
+// Reclaim bounded empty slab caches on all CPUs; returns backing pages freed.
+size_t trim_heap();
 bool heap_self_test();
 }

@@ -145,6 +145,7 @@ void orchestrate(void*) {
         check(reap(*tasks[i]));
     }
     check(test.counter == cpus * 12 && test.done == cpus);
+    check(memory::scaling_self_test());
     steal_test(cpus);
     wait_tests(cpus);
     {

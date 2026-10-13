@@ -1,11 +1,13 @@
 #include <kernel/virtual_memory.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/frame_cache.hpp>
 
 extern "C" char kernel_text_start[];
 namespace kernel::memory {
 bool paging_failure_self_test();
 bool virtual_memory_self_test() {
     if (!paging_failure_self_test()) return false;
+    drain_frame_caches();
     const auto before = pages.free_pages();
     const auto frame = pages.allocate();
     if (!frame) return false;
@@ -68,9 +70,12 @@ bool virtual_memory_self_test() {
         bytes[i] = i;
     }
     if (!free_pages(allocation) || free_pages(allocation) || query({base}, mapping)) return false;
+    drain_frame_caches();
     return pages.free_pages() == before;
 }
 bool heap_self_test() {
+    trim_heap();
+    drain_frame_caches();
     const auto before = pages.free_pages();
     void* objects[64];
     for (size_t i = 0; i < 64; ++i) {
@@ -92,6 +97,9 @@ bool heap_self_test() {
     auto* large = static_cast<volatile uint8_t*>(allocate_zeroed(3, 7000, 4096));
     if (!large || reinterpret_cast<uintptr_t>(large) % 4096) return false;
     for (size_t i = 0; i < 21000; ++i) if (large[i]) return false;
-    return deallocate(const_cast<uint8_t*>(large)) && pages.free_pages() == before;
+    if (!deallocate(const_cast<uint8_t*>(large))) return false;
+    trim_heap();
+    drain_frame_caches();
+    return pages.free_pages() == before;
 }
 }

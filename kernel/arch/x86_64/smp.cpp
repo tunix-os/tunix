@@ -19,10 +19,27 @@ struct alignas(64) Mailbox {
     Function function = nullptr;
     void* context = nullptr;
     uint32_t request = 0, done = 0;
-    uint64_t tlb_done = 0;
 };
 Mailbox mailboxes[x86::max_cpus];
-uint64_t tlb_request;
+// One outstanding request per pinned sender. Recipients never take a lock;
+// fields stay immutable until every target clears its acknowledgment bit.
+struct alignas(64) TlbRequest {
+    uintptr_t addresses[32]{};
+    size_t length = 0;
+    bool full = false;
+    uint64_t sequence = 0;
+    uint64_t announced[x86::max_cpus]{};
+    uint32_t remaining = 0;
+    uint64_t transactions = 0, targets = 0;
+};
+TlbRequest tlb_requests[x86::max_cpus];
+alignas(64) uint64_t tlb_seen[x86::max_cpus][x86::max_cpus]{};
+void invalidate_local(const uintptr_t* addresses, size_t length, bool full) {
+    if (full) {
+        uint64_t root; asm volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(root) : : "memory");
+    } else for (size_t i = 0; i < length; ++i)
+        asm volatile("invlpg (%0)" : : "r"(addresses[i]) : "memory");
+}
 uintptr_t boot_stacks[x86::max_cpus];
 thread::Thread* workers[x86::max_cpus];
 uint32_t worker_steps[x86::max_cpus];
@@ -35,9 +52,15 @@ void mailbox_interrupt(x86::InterruptFrame&) {
     __atomic_store_n(&mailbox.done, sequence, __ATOMIC_RELEASE);
 }
 void tlb_interrupt(x86::InterruptFrame&) {
-    const auto sequence = __atomic_load_n(&tlb_request, __ATOMIC_ACQUIRE);
-    uint64_t root; asm volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(root) : : "memory");
-    __atomic_store_n(&mailboxes[x86::current_cpu().id.value].tlb_done, sequence, __ATOMIC_RELEASE);
+    const auto self = x86::current_cpu().id.value;
+    for (unsigned sender = 0; sender < x86::max_cpus; ++sender) {
+        auto& request = tlb_requests[sender];
+        const auto sequence = __atomic_load_n(&request.announced[self], __ATOMIC_ACQUIRE);
+        if (sequence == tlb_seen[self][sender]) continue;
+        invalidate_local(request.addresses, request.length, request.full);
+        tlb_seen[self][sender] = sequence;
+        __atomic_fetch_and(&request.remaining, ~(1u << self), __ATOMIC_RELEASE);
+    }
 }
 void install_handlers() {
     x86::current_cpu().handlers[mailbox_vector] = mailbox_interrupt;
@@ -135,19 +158,41 @@ bool call(x86::CpuId target, Function function, void* context) {
     }
     mailbox.producers.unlock(); x86::irq_restore(state); return true;
 }
-void shootdown() {
+void shootdown(const uintptr_t* addresses, size_t length, bool full) {
+    if (x86::current_cpu().interrupt_depth || length > 32 || (length && !addresses))
+        debug::panic("mm", "invalid shootdown context/request");
+    const auto flags = x86::irq_save();
+    preempt::disable(); // The sender owns its slot until every receiver finishes.
+    const auto self = x86::current_cpu().id.value;
+    auto& request = tlb_requests[self];
+    if (__atomic_load_n(&request.remaining, __ATOMIC_ACQUIRE)) debug::panic("mm", "nested shootdown");
+    request.length = length; request.full = full;
+    for (size_t i = 0; i < length; ++i) request.addresses[i] = addresses[i];
+    invalidate_local(addresses, length, full);
     const auto cpus = online_count();
-    if (cpus <= 1) return;
-    const auto self = x86::current_cpu().id.value; // VM transaction serializes senders.
-    const auto sequence = __atomic_add_fetch(&tlb_request, uint64_t(1), __ATOMIC_RELEASE);
+    const uint32_t targets = ((1u << cpus) - 1) & ~(1u << self);
+    __atomic_store_n(&request.remaining, targets, __ATOMIC_RELAXED);
+    const auto sequence = ++request.sequence;
     for (uint32_t i = 0; i < cpus; ++i)
-        if (i != self && !apic::send(x86::cpu_at({i}).apic_id, apic::tlb_vector)) debug::panic("mm", "TLB IPI send failed");
-    const auto limit = clock::reference_now() + 1000000000;
-    for (uint32_t i = 0; i < cpus; ++i)
-        while (i != self && __atomic_load_n(&mailboxes[i].tlb_done, __ATOMIC_ACQUIRE) != sequence) {
+        if (i != self) __atomic_store_n(&request.announced[i], sequence, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&request.transactions, uint64_t(1), __ATOMIC_RELAXED);
+    __atomic_add_fetch(&request.targets, uint64_t(cpus - 1), __ATOMIC_RELAXED);
+    if (cpus > 1) {
+        x86::enable_interrupts(); // Concurrent senders must acknowledge each other.
+        for (uint32_t i = 0; i < cpus; ++i)
+            if (i != self && !apic::send(x86::cpu_at({i}).apic_id, apic::tlb_vector)) debug::panic("mm", "TLB IPI send failed");
+        const auto limit = clock::reference_now() + 1000000000;
+        while (__atomic_load_n(&request.remaining, __ATOMIC_ACQUIRE)) {
             if (clock::reference_now() >= limit) debug::panic("mm", "TLB shootdown timeout");
             x86::pause();
         }
+    }
+    x86::disable_interrupts(); preempt::enable(); x86::irq_restore(flags);
+}
+uint64_t shootdown_count() {
+    uint64_t total = 0;
+    for (auto& request : tlb_requests) total += __atomic_load_n(&request.transactions, __ATOMIC_RELAXED);
+    return total;
 }
 bool self_test() {
     const auto cpus = online_count();

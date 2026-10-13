@@ -78,7 +78,9 @@ Wait queues, timed mutexes/completions, joins, and per-CPU deferred workers use
 protected thread lifetimes and guarded stacks. FP/SIMD is enabled, with eager
 extended-state preservation on switches and interrupt entry. Allocation and
 mapping updates work concurrently on all CPUs, with acknowledged TLB invalidation
-before reclamation. The current limits are 16 CPUs and 64 threads, including
+before reclamation. VM regions and physical allocator shards have independent
+locks. Batched shootdowns and frame preparation run outside VM locks; per-CPU
+frame caches, heap pools, and a sharded ownership index reduce shared traffic. The current limits are 16 CPUs and 64 threads, including
 one permanent deferred worker per CPU.
 
 Isolated userspace processes, PCI/MSI, and CPU hotplug remain future work.

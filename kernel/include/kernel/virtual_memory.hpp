@@ -21,7 +21,8 @@ constexpr uintptr_t allocation_base = mapping_end;
 constexpr size_t allocation_pages = 262144; // 1 GiB of pageable kernel VA; RAM is not capped.
 
 // Process/boot context on any CPU; no caller-held spinlocks/preemption guards.
-// IF is preserved but may be enabled while waiting for serialized mutations.
+// IF is preserved but may be enabled while waiting for region locks or shootdowns.
+// Managed VA uses per-CPU-preferred arenas; extents may cross arena boundaries.
 // Public mutations are confined to the mapping window. They borrow physical
 // frames; the caller owns their lifetime. Kernel/direct-map mappings are fixed.
 bool map_page(VirtualAddress va, PhysicalAddress pa, Access access,
@@ -53,4 +54,5 @@ bool unmap_device(DeviceMapping mapping);
 // Allocator-owned usable RAM and holes in the firmware map are rejected.
 bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_t bytes);
 bool virtual_memory_self_test();
+bool scaling_self_test();
 }

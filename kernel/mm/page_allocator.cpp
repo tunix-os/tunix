@@ -1,19 +1,80 @@
 #include <kernel/memory.hpp>
 #if !__STDC_HOSTED__
 #include <kernel/memory_lock.hpp>
+#include <kernel/frame_cache.hpp>
 #endif
 
 namespace kernel::memory {
 PageAllocator pages;
 namespace {
-#if !__STDC_HOSTED__
-SpinLock physical_lock;
-#endif
 bool overlaps(Range a, Range b) { return a.begin < b.end && b.begin < a.end; }
+}
+class PageAllocator::ShardGuard {
+    PageAllocator& allocator_;
+    uint32_t mask_;
+#if !__STDC_HOSTED__
+    x86::IrqState flags_;
+#endif
+public:
+    ShardGuard(PageAllocator& allocator, uint32_t mask) : allocator_(allocator), mask_(mask) {
+#if !__STDC_HOSTED__
+        flags_ = x86::irq_save();
+#endif
+        for (auto bits = mask; bits; bits &= bits - 1)
+            allocator_.shards_[__builtin_ctz(bits)].lock.lock();
+    }
+    ~ShardGuard() {
+        for (auto bits = mask_; bits;) {
+            const auto i = 31 - __builtin_clz(bits); bits &= ~(1u << i);
+            allocator_.shards_[i].lock.unlock();
+        }
+#if !__STDC_HOSTED__
+        x86::irq_restore(flags_);
+#endif
+    }
+};
+size_t PageAllocator::free_pages() const {
+    size_t count = 0;
+    for (const auto& shard : shards_) count += __atomic_load_n(&shard.free, __ATOMIC_RELAXED);
+    return count;
+}
+uint32_t PageAllocator::release_mask(uint64_t address, size_t count) const {
+    if (!count || address % page_size || address >= limit_ || count > (limit_ - address) / page_size) return 0;
+    const auto begin = address / page_size / (64 * shard_words);
+    const auto end = (address / page_size + count - 1) / (64 * shard_words);
+    if (end - begin >= shard_count - 1) return (1u << shard_count) - 1;
+    uint32_t mask = 0;
+    for (auto block = begin; block <= end; ++block) mask |= 1u << (block % shard_count);
+    return mask;
+}
+uint64_t PageAllocator::take_single(size_t id, uint64_t minimum, uint64_t maximum) {
+    auto& shard = shards_[id];
+    if (!shard.free || minimum >= limit_) return 0;
+    if (maximum > limit_) maximum = limit_;
+    const auto first = (minimum + page_size - 1) / page_size, end = maximum / page_size;
+    if (first >= end) return 0;
+    // Eight adjacent bitmap words share a shard, avoiding cache-line bouncing.
+    const auto blocks = (words_ + shard_words * shard_count - 1) / (shard_words * shard_count);
+    const auto slots = blocks * shard_words;
+    for (size_t n = 0; n < slots; ++n) {
+        const auto slot = (shard.cursor + n) % slots;
+        const auto word = (slot / shard_words * shard_count + id) * shard_words + slot % shard_words;
+        if (word >= words_ || word * 64 >= end || word * 64 + 64 <= first) continue;
+        auto available = eligible_[word] & ~used_[word];
+        if (first > word * 64) available &= UINT64_MAX << (first - word * 64);
+        if (end < word * 64 + 64) available &= UINT64_MAX >> (word * 64 + 64 - end);
+        if (!available) continue;
+        const auto bit = __builtin_ctzll(available);
+        used_[word] |= 1ull << bit;
+        __atomic_sub_fetch(&shard.free, size_t(1), __ATOMIC_RELAXED);
+        shard.cursor = slot;
+        return (word * 64 + bit) * page_size;
+    }
+    return 0;
 }
 void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info) {
     for (size_t i = 0; i < words_; ++i) { eligible_[i] = 0; used_[i] = 0; }
-    free_pages_ = next_page_ = 0;
+    for (auto& shard : shards_) { shard.free = 0; shard.cursor = 0; }
     for (size_t i = 0; i < boot.region_count(); ++i) {
         uint32_t type;
         auto range = boot.region(i, type);
@@ -42,7 +103,7 @@ void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info) {
             const Range range{address, address + page_size};
             if (address < 0x100000 || overlaps(range, kernel) || overlaps(range, info) ||
                 boot.overlaps_module(range)) eligible_[word] &= ~mask;
-            else ++free_pages_;
+            else ++shards_[shard_for(word)].free;
         }
     }
 }
@@ -52,7 +113,7 @@ bool PageAllocator::initialize(const BootInfo& boot, Range kernel, Range info) {
     words_ = bootstrap_words;
     limit_ = physical_limit;
     populate(boot, kernel, info);
-    return free_pages_ != 0;
+    return free_pages() != 0;
 }
 size_t PageAllocator::metadata_bytes(uint64_t limit) {
     if (!limit || limit > direct_capacity) return 0;
@@ -80,46 +141,62 @@ bool PageAllocator::expand(const BootInfo& boot, Range kernel, Range info,
     for (size_t i = 0; i < old_words; ++i) {
         used_[i] = old_used[i];
         auto bits = used_[i] & eligible_[i];
-        while (bits) { bits &= bits - 1; __atomic_sub_fetch(&free_pages_, size_t(1), __ATOMIC_RELAXED); }
+        while (bits) { bits &= bits - 1; __atomic_sub_fetch(&shards_[shard_for(i)].free, size_t(1), __ATOMIC_RELAXED); }
     }
     return true;
 }
 uint64_t PageAllocator::allocate(size_t count, size_t alignment, uint64_t minimum, uint64_t maximum) {
 #if !__STDC_HOSTED__
     if (!allocation_context()) return 0;
-    LockedIrq guard(physical_lock);
+    MemoryPin pin;
+    const auto preferred = x86::current_cpu().id.value % shard_count;
+#else
+    const size_t preferred = 0;
 #endif
-    if (!count || count > free_pages_ || !alignment || (alignment & (alignment - 1)) ||
+    if (!count || !alignment || (alignment & (alignment - 1)) || minimum >= limit_ || maximum <= minimum) return 0;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        if (count == 1 && alignment == 1) {
+            for (size_t n = 0; n < shard_count; ++n) {
+                const auto id = (preferred + n) % shard_count;
+                ShardGuard guard(*this, 1u << id);
+                if (const auto frame = take_single(id, minimum, maximum)) return frame;
+            }
+        } else {
+            if (const auto frame = allocate_contiguous(count, alignment, minimum, maximum)) return frame;
+        }
+#if !__STDC_HOSTED__
+        if (!attempt && this == &pages) drain_frame_caches(); else break;
+#else
+        break;
+#endif
+    }
+    return 0;
+}
+uint64_t PageAllocator::allocate_contiguous(size_t count, size_t alignment, uint64_t minimum, uint64_t maximum) {
+    if (!count || !alignment || (alignment & (alignment - 1)) ||
         alignment > limit_ / page_size || minimum >= limit_) return 0;
     if (maximum > limit_) maximum = limit_;
     const size_t first = (minimum + page_size - 1) / page_size;
     const size_t end = maximum / page_size;
     if (first >= end || count > end - first) return 0;
-    // Single-page fast path scans bitmap words and wraps once.
-    if (count == 1 && alignment == 1 && minimum == 0 && maximum == limit_) {
-        for (size_t n = 0; n < words_; ++n) {
-            const auto word = (next_page_ / 64 + n) % words_;
-            const auto available = eligible_[word] & ~used_[word];
-            if (!available) continue;
-            const auto bit = __builtin_ctzll(available);
-            used_[word] |= 1ull << bit;
-            __atomic_sub_fetch(&free_pages_, size_t(1), __ATOMIC_RELAXED);
-            next_page_ = word * 64;
-            return (word * 64 + bit) * page_size;
-        }
-        return 0;
-    }
     for (size_t page = (first + alignment - 1) & ~(alignment - 1); page <= end - count;) {
         size_t offset = 0;
-        for (; offset < count; ++offset) {
-            const auto index = page + offset;
-            const uint64_t mask = 1ull << (index % 64);
-            if (!(eligible_[index / 64] & ~used_[index / 64] & mask)) break;
-        }
-        if (offset == count) {
-            for (size_t i = page; i < page + count; ++i) used_[i / 64] |= 1ull << (i % 64);
-            __atomic_sub_fetch(&free_pages_, count, __ATOMIC_RELAXED);
-            return page * page_size;
+        {
+            // Only the candidate run's shards participate. Ascending lock order
+            // also covers ranges crossing stripe boundaries without a global lock.
+            ShardGuard guard(*this, release_mask(page * page_size, count));
+            for (; offset < count; ++offset) {
+                const auto index = page + offset;
+                const uint64_t mask = 1ull << (index % 64);
+                if (!(eligible_[index / 64] & ~used_[index / 64] & mask)) break;
+            }
+            if (offset == count) {
+                for (size_t i = page; i < page + count; ++i) {
+                    used_[i / 64] |= 1ull << (i % 64);
+                    __atomic_sub_fetch(&shards_[shard_for(i / 64)].free, size_t(1), __ATOMIC_RELAXED);
+                }
+                return page * page_size;
+            }
         }
         page = (page + offset + alignment) & ~(alignment - 1);
     }
@@ -128,16 +205,69 @@ uint64_t PageAllocator::allocate(size_t count, size_t alignment, uint64_t minimu
 bool PageAllocator::release(uint64_t address, size_t count) {
 #if !__STDC_HOSTED__
     if (!allocation_context()) return false;
-    LockedIrq guard(physical_lock);
 #endif
+    const auto mask = release_mask(address, count);
+    if (!mask) return false;
+    ShardGuard guard(*this, mask);
+    return release_unlocked(address, count);
+}
+size_t PageAllocator::allocate_batch(uint64_t* frames, size_t capacity) {
+    if (!frames || capacity > 32) return 0;
+#if !__STDC_HOSTED__
+    if (!allocation_context()) return 0;
+    MemoryPin pin;
+    const auto preferred = x86::current_cpu().id.value % shard_count;
+#else
+    const size_t preferred = 0;
+#endif
+    size_t count = 0;
+    for (size_t n = 0; n < shard_count && count < capacity; ++n) {
+        const auto id = (preferred + n) % shard_count;
+        ShardGuard guard(*this, 1u << id);
+        while (count < capacity) {
+            const auto frame = take_single(id, 0, UINT64_MAX);
+            if (!frame) break;
+            frames[count++] = frame;
+        }
+    }
+    return count;
+}
+bool PageAllocator::release_batch(const uint64_t* frames, size_t count) {
+    if (!frames || count > 32) return false;
+#if !__STDC_HOSTED__
+    if (!allocation_context()) return false;
+#endif
+    uint32_t mask = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto part = release_mask(frames[i], 1);
+        if (!part) return false;
+        mask |= part;
+    }
+    ShardGuard guard(*this, mask);
+    // Validate the entire batch, including duplicates, before changing ownership.
+    for (size_t i = 0; i < count; ++i) {
+        const auto address = frames[i];
+        if (address % page_size || address >= limit_) return false;
+        const auto page = address / page_size;
+        if (!(eligible_[page / 64] & used_[page / 64] & (1ull << (page % 64)))) return false;
+        for (size_t j = 0; j < i; ++j) if (frames[j] == address) return false;
+    }
+    for (size_t i = 0; i < count; ++i) release_unlocked(frames[i], 1);
+    return true;
+}
+bool PageAllocator::release_unlocked(uint64_t address, size_t count) {
     if (!count || address % page_size || address >= limit_ || count > (limit_ - address) / page_size) return false;
     const size_t first = address / page_size;
     // Validate the entire run before changing any bits.
     for (size_t page = first; page < first + count; ++page)
         if (!(eligible_[page / 64] & used_[page / 64] & (1ull << (page % 64)))) return false;
-    for (size_t page = first; page < first + count; ++page) used_[page / 64] &= ~(1ull << (page % 64));
-    __atomic_add_fetch(&free_pages_, count, __ATOMIC_RELAXED);
-    next_page_ = first;
+    for (size_t page = first; page < first + count; ++page) {
+        used_[page / 64] &= ~(1ull << (page % 64));
+        auto& shard = shards_[shard_for(page / 64)];
+        __atomic_add_fetch(&shard.free, size_t(1), __ATOMIC_RELAXED);
+        const auto word = page / 64;
+        shard.cursor = word / (shard_words * shard_count) * shard_words + word % shard_words;
+    }
     return true;
 }
 }

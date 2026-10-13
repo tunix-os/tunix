@@ -4,6 +4,8 @@
 #include <kernel/cpu.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/memory_lock.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/frame_cache.hpp>
 
 extern "C" char kernel_text_start[], kernel_text_end[], kernel_rodata_start[],
     kernel_rodata_end[], kernel_end[], stack_guard[];
@@ -13,42 +15,109 @@ constexpr uint64_t present = 1, writable = 2, huge = 1ull << 7, nx = 1ull << 63;
 constexpr uint64_t uncached = (1ull << 3) | (1ull << 4);
 constexpr uint64_t owned = 1ull << 9, first = 1ull << 10, last = 1ull << 11, guarded = 1ull << 52;
 constexpr uint64_t address_mask = 0x000ffffffffff000ull;
-kernel::SpinLock vm_lock;
-unsigned vm_depth[kernel::x86::max_cpus]{};
-// Public helpers nest inside transactions; recursion is private to this module
-// and pinned to a CPU. No callbacks or scheduler entry occur under this lock.
+constexpr size_t mapping_domains = 32, allocation_domains = 16;
+constexpr size_t arena_pages = allocation_pages / allocation_domains;
+constexpr size_t domain_count = mapping_domains + allocation_domains + 1;
+struct alignas(64) VmDomain { kernel::SpinLock lock; size_t hint = 0; };
+VmDomain domains[domain_count];
+uint64_t domain_mask(uintptr_t va, size_t bytes = 1) {
+    if (!bytes || bytes - 1 > UINTPTR_MAX - va) return 0;
+    const auto end = va + bytes - 1;
+    uint64_t mask = 0;
+    if (va < mapping_end && end >= mapping_base) {
+        const auto first = va > mapping_base ? (va - mapping_base) >> 39 : 0;
+        const auto last = end < mapping_end ? (end - mapping_base) >> 39 : mapping_domains - 1;
+        mask |= ((1ull << (last - first + 1)) - 1) << first;
+    }
+    constexpr auto allocation_end = allocation_base + allocation_pages * page_size;
+    if (va < allocation_end && end >= allocation_base) {
+        const auto first = va > allocation_base ? (va - allocation_base) / (arena_pages * page_size) : 0;
+        const auto last = end < allocation_end ? (end - allocation_base) / (arena_pages * page_size) : allocation_domains - 1;
+        mask |= ((1ull << (last - first + 1)) - 1) << (mapping_domains + first);
+    }
+    if (va < (1ull << 39)) mask |= 1ull << (domain_count - 1);
+    return mask;
+}
+struct alignas(64) VmBatch {
+    unsigned depth = 0;
+    uint64_t domains = 0;
+    uint64_t prepared[3]{};
+    size_t prepared_count = 0;
+    uintptr_t addresses[32]{};
+    uint64_t retired[128]{};
+    size_t count = 0, retired_count = 0;
+    bool full = false;
+};
+VmBatch batches[kernel::x86::max_cpus];
+VmBatch& batch() { return batches[kernel::x86::current_cpu().id.value]; }
+void unlock_vm() {
+    for (auto mask = batch().domains; mask;) {
+        const auto i = 63 - __builtin_clzll(mask); mask &= ~(1ull << i);
+        --local_memory_pins(); domains[i].lock.unlock();
+    }
+}
+void lock_vm() {
+    if (kernel::smp::online_count() > 1) kernel::x86::enable_interrupts();
+    for (auto mask = batch().domains; mask; mask &= mask - 1) {
+        domains[__builtin_ctzll(mask)].lock.lock(); ++local_memory_pins();
+    }
+    kernel::x86::disable_interrupts();
+}
+// Caller stays pinned, but holds no VM lock while waiting or reclaiming.
+void complete_batch() {
+    auto& b = batch();
+    if (b.full || b.count) kernel::smp::shootdown(b.addresses, b.count, b.full);
+    b.full = false; b.count = 0;
+    while (b.retired_count)
+        release_frame(b.retired[--b.retired_count]);
+}
+void sync_batch() { unlock_vm(); complete_batch(); lock_vm(); }
+void make_room() {
+    // Called only before taking any page-table pointer. Lock reacquisition
+    // requires a fresh walk; no parent pointers survive a shootdown wait.
+    if (batch().retired_count > 124) sync_batch();
+}
+void retire_frame(uint64_t frame) {
+    auto& b = batch();
+    if (b.retired_count == 128) kernel::debug::panic("mm", "retirement batch overflow");
+    b.retired[b.retired_count++] = frame;
+}
 class VmGuard {
     kernel::x86::IrqState flags_;
-    unsigned* depth_;
 public:
-    VmGuard() : flags_(kernel::x86::irq_save()), depth_(&vm_depth[kernel::x86::current_cpu().id.value]) {
-        kernel::preempt::disable();
-        ++memory_pins[kernel::x86::current_cpu().id.value];
-        if ((*depth_)++ == 0) {
-            if (kernel::smp::online_count() > 1) kernel::x86::enable_interrupts();
-            vm_lock.lock();
-            ++memory_pins[kernel::x86::current_cpu().id.value];
-            kernel::x86::disable_interrupts();
-        }
+    explicit VmGuard(uint64_t mask) : flags_(kernel::x86::irq_save()) {
+        kernel::preempt::disable(); ++local_memory_pins();
+        if (batch().depth++ == 0) { batch().domains = mask; lock_vm(); }
+        else if (mask & ~batch().domains) kernel::debug::panic("mm", "nested VM lock expansion");
     }
     VmGuard(const VmGuard&) = delete;
     VmGuard& operator=(const VmGuard&) = delete;
     ~VmGuard() {
-        auto& pins = memory_pins[kernel::x86::current_cpu().id.value];
-        if (--*depth_ == 0) { --pins; vm_lock.unlock(); }
-        --pins; kernel::preempt::enable(); kernel::x86::irq_restore(flags_);
+        if (--batch().depth == 0) {
+            unlock_vm(); complete_batch();
+            while (batch().prepared_count) release_frame(batch().prepared[--batch().prepared_count]);
+            batch().domains = 0;
+        }
+        --local_memory_pins();
+        kernel::preempt::enable(); kernel::x86::irq_restore(flags_);
+    }
+    template<class Function> void outside(Function function) {
+        unlock_vm(); complete_batch();
+        if (kernel::smp::online_count() > 1) kernel::x86::enable_interrupts();
+        function();
+        kernel::x86::disable_interrupts(); lock_vm();
     }
 };
 uint64_t root_address, physical_end;
 Range retained_info;
 bool active;
 uint64_t virtual_used[allocation_pages / 64];
-size_t virtual_hint;
+uint64_t device_used[64]{}; // 16 MiB reservation persists through shootdown completion.
 size_t frame_budget = SIZE_MAX; // Boot self-test injects deterministic OOM.
 uint64_t take_frame() {
     if (!frame_budget) return 0;
     if (frame_budget != SIZE_MAX) --frame_budget;
-    return pages.allocate();
+    return allocate_frame();
 }
 uint64_t read_msr(uint32_t index) {
     uint32_t low, high;
@@ -72,11 +141,14 @@ void zero_page(uint64_t pa) {
 }
 void invalidate(uintptr_t va) {
     asm volatile("invlpg (%0)" : : "r"(va) : "memory");
-    if (active) kernel::smp::shootdown();
+    if (active) {
+        auto& b = batch();
+        if (b.count < 32) b.addresses[b.count++] = va; else b.full = true;
+    }
 }
 void flush() {
     asm volatile("mov %0, %%cr3" : : "r"(root_address) : "memory");
-    if (active) kernel::smp::shootdown();
+    if (active) batch().full = true;
 }
 bool in(uintptr_t address, const char* begin, const char* end) {
     return address >= reinterpret_cast<uintptr_t>(begin) && address < reinterpret_cast<uintptr_t>(end);
@@ -108,7 +180,37 @@ uint64_t* find(uintptr_t va, unsigned& shift) {
     return nullptr;
 }
 // Creates only missing tables. Any failed insertion rolls back its own tables.
+// Count absent ancestors while locked; all walks restart after preparation.
+size_t missing_tables(uintptr_t va, unsigned leaf_shift) {
+    const auto* entries = table(root_address);
+    for (unsigned shift = 39; shift > leaf_shift; shift -= 9) {
+        const auto entry = entries[(va >> shift) & 511];
+        if (entry & huge) return 0;
+        if (!(entry & present)) return (shift - leaf_shift) / 9;
+        entries = table(entry & address_mask);
+    }
+    return 0;
+}
+void prepare_tables(uintptr_t va, unsigned leaf_shift) {
+    auto& b = batch();
+    for (;;) {
+        const auto needed = missing_tables(va, leaf_shift);
+        if (b.prepared_count >= needed) return;
+        unlock_vm(); complete_batch();
+        if (kernel::smp::online_count() > 1) kernel::x86::enable_interrupts();
+        bool exhausted = false;
+        while (b.prepared_count < needed) {
+            const auto frame = take_frame();
+            if (!frame) { exhausted = true; break; }
+            zero_page(frame); b.prepared[b.prepared_count++] = frame;
+        }
+        kernel::x86::disable_interrupts(); lock_vm();
+        if (exhausted) return;
+        // A peer may have installed or retired ancestors in the meantime.
+    }
+}
 bool insert(uintptr_t va, uint64_t pa, uint64_t flags, unsigned leaf_shift = 12) {
+    if (active) { make_room(); prepare_tables(va, leaf_shift); }
     uint64_t* parents[3];
     uint64_t frames[3];
     size_t created = 0;
@@ -117,14 +219,16 @@ bool insert(uintptr_t va, uint64_t pa, uint64_t flags, unsigned leaf_shift = 12)
         auto* entry = &entries[(va >> shift) & 511];
         if (*entry & huge) return false;
         if (!(*entry & present)) {
-            const auto frame = take_frame();
+            const auto frame = active ? (batch().prepared_count ? batch().prepared[--batch().prepared_count] : 0) : take_frame();
             if (!frame) {
                 for (size_t i = 0; i < created; ++i) *parents[i] = 0;
                 if (active) flush();
-                while (created) pages.release(frames[--created]);
+                while (created) {
+                    if (active) retire_frame(frames[--created]); else pages.release(frames[--created]);
+                }
                 return false;
             }
-            zero_page(frame);
+            if (!active) zero_page(frame);
             parents[created] = entry;
             frames[created++] = frame;
             *entry = frame | present | writable;
@@ -156,6 +260,7 @@ void destroy_tables(uint64_t pa, unsigned shift = 39) {
     pages.release(pa);
 }
 bool remove(uintptr_t va) {
+    make_room();
     uint64_t* parents[3];
     uint64_t frames[3];
     auto* entries = table(root_address);
@@ -171,12 +276,14 @@ bool remove(uintptr_t va) {
     leaf = 0;
     invalidate(va);
     for (int level = 2; level >= 0; --level) {
+        // Managed arenas share permanent PD/PT ancestors, but never a PT page.
+        if (level < 2 && va >= allocation_base && va < allocation_base + allocation_pages * page_size) break;
         bool empty = true;
         for (size_t i = 0; i < 512; ++i) if (entries[i] & present) { empty = false; break; }
         if (!empty) break;
         *parents[level] = 0;
         flush(); // Retire cached table references before recycling their frames.
-        pages.release(frames[level]);
+        retire_frame(frames[level]);
         if (level) entries = table(frames[level - 1]);
     }
     return true;
@@ -256,6 +363,18 @@ bool initialize_paging(const memory::BootInfo& boot, memory::Range info) {
     // is conservative. It was already validated within the bootstrap window.
     for (auto pa = info.begin & ~(page_size - 1); pa < info.end; pa += page_size)
         if (!build_mapping(direct_base + pa, pa, direct_flags(pa), 12)) return fail();
+    // Permanent upper levels let 64-MiB managed arenas mutate independent PTs
+    // without a shared parent lock or a race with parent-table reclamation.
+    auto& managed_root = table(root_address)[(allocation_base >> 39) & 511];
+    const auto managed_pdpt = pages.allocate(), managed_pd = pages.allocate();
+    if (!managed_pdpt || !managed_pd) {
+        if (managed_pdpt) pages.release(managed_pdpt);
+        if (managed_pd) pages.release(managed_pd);
+        return fail();
+    }
+    zero_page(managed_pdpt); zero_page(managed_pd);
+    managed_root = managed_pdpt | present | writable;
+    table(managed_pdpt)[(allocation_base >> 30) & 511] = managed_pd | present | writable;
     write_msr(0xc0000080, read_msr(0xc0000080) | (1ull << 11));
     uint64_t cr0;
     asm volatile("mov %%cr0, %0" : "=r"(cr0));
@@ -289,7 +408,7 @@ bool paging_self_test() {
 namespace kernel::memory {
 bool query(VirtualAddress va, Mapping& result) {
     if (!allocation_context()) return false;
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(va.value));
     unsigned shift;
     const auto* entry = find(va.value, shift);
     if (!entry) return false;
@@ -306,31 +425,33 @@ void* physical_pointer(PhysicalAddress pa) {
 }
 bool map_page(VirtualAddress va, PhysicalAddress pa, Access access, Cache cache) {
     if (!allocation_context()) return false;
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(va.value));
     if (!writable_context() || !dynamic_address(va.value) || !borrowed_allowed(pa.value, access, cache)) return false;
     return insert(va.value, pa.value, present | nx | (access == Access::read_write ? writable : 0) |
                   (cache == Cache::uncached ? uncached : 0));
 }
 bool unmap_page(VirtualAddress va) {
     if (!allocation_context()) return false;
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(va.value));
     return writable_context() && dynamic_address(va.value) && remove(va.value);
 }
 bool protect_page(VirtualAddress va, Access access) {
     if (!allocation_context()) return false;
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(va.value));
     if (!writable_context() || !dynamic_address(va.value) || !valid_access(access)) return false;
     unsigned shift;
     auto* entry = find(va.value, shift);
     if (!entry || shift != 12 || !borrowed_allowed(*entry & address_mask, access,
         (*entry & uncached) ? Cache::uncached : Cache::write_back)) return false;
-    *entry = (*entry & ~writable) | (access == Access::read_write ? writable : 0);
+    // Preserve hardware-updated accessed/dirty bits during permission changes.
+    if (access == Access::read_write) __atomic_fetch_or(entry, writable, __ATOMIC_RELAXED);
+    else __atomic_fetch_and(entry, ~writable, __ATOMIC_RELAXED);
     invalidate(va.value);
     return true;
 }
 bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count) {
     if (!allocation_context()) return false;
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(va.value, count <= SIZE_MAX / page_size ? count * page_size : 0));
     if (!count || !dynamic_address(va.value) || count > (device_mapping_base - va.value) / page_size ||
         pa.value >= physical_end || count > (physical_end - pa.value) / page_size) return false;
     size_t done = 0;
@@ -342,18 +463,20 @@ bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count) {
 }
 DeviceMapping map_device(PhysicalAddress pa, size_t count) {
     if (!allocation_context()) return {};
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(device_mapping_base));
     constexpr auto end = mapping_end - page_size; // Private firmware scratch page.
     if (!writable_context() || !count || count > (end - device_mapping_base) / page_size ||
         pa.value >= physical_end || count > (physical_end - pa.value) / page_size) return {};
     size_t run = 0;
     uintptr_t base = 0;
     for (auto va = device_mapping_base; va < end; va += page_size) {
-        unsigned shift;
-        run = find(va, shift) ? 0 : run + 1;
+        const auto page = (va - device_mapping_base) / page_size;
+        run = (device_used[page / 64] & (1ull << (page % 64))) ? 0 : run + 1;
         if (run == count) { base = va - (count - 1) * page_size; break; }
     }
     if (!base) return {};
+    const auto start = (base - device_mapping_base) / page_size;
+    for (size_t i = start; i < start + count; ++i) device_used[i / 64] |= 1ull << (i % 64);
     size_t done = 0;
     for (; done < count; ++done) {
         const auto physical = pa.value + done * page_size;
@@ -363,11 +486,13 @@ DeviceMapping map_device(PhysicalAddress pa, size_t count) {
     }
     if (done == count) return {reinterpret_cast<void*>(base), count};
     while (done) remove(base + --done * page_size);
+    sync_batch();
+    for (size_t i = start; i < start + count; ++i) device_used[i / 64] &= ~(1ull << (i % 64));
     return {};
 }
 bool unmap_device(DeviceMapping mapping) {
     if (!allocation_context()) return false;
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(device_mapping_base));
     constexpr auto end = mapping_end - page_size;
     const auto base = reinterpret_cast<uintptr_t>(mapping.base);
     if (!writable_context() || base < device_mapping_base || base >= end || base % page_size ||
@@ -379,11 +504,14 @@ bool unmap_device(DeviceMapping mapping) {
             bool(*entry & first) != (i == 0) || bool(*entry & last) != (i + 1 == mapping.count)) return false;
     }
     for (size_t i = 0; i < mapping.count; ++i) remove(base + i * page_size);
+    sync_batch();
+    const auto start = (base - device_mapping_base) / page_size;
+    for (size_t i = start; i < start + mapping.count; ++i) device_used[i / 64] &= ~(1ull << (i % 64));
     return true;
 }
 bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_t bytes) {
     if (!allocation_context()) return false;
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(device_mapping_base));
     constexpr uintptr_t scratch = mapping_end - page_size;
     if (!writable_context() || !output || !bytes || bytes > page_size ||
         pa.value >= physical_end || bytes > physical_end - pa.value) return false;
@@ -402,8 +530,6 @@ bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_
         Mapping alias;
         uint64_t flags = present | nx | uncached;
         if (page < direct_capacity && query({direct_base + page}, alias)) {
-    if (!allocation_context()) return false;
-    VmGuard transaction;
             if (alias.cache == Cache::write_back) flags &= ~uncached;
         }
         if (!insert(scratch, page, flags)) return false;
@@ -416,15 +542,17 @@ bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_
     }
     return true;
 }
-PageAllocation allocate_pages(size_t count, bool guard) {
+static PageAllocation allocate_region(size_t count, bool guard, size_t begin_page, size_t end_page, bool& reserved) {
     if (!allocation_context()) return {};
-    VmGuard transaction;
-    if (!writable_context() || !count || count > allocation_pages - size_t(guard) || count > pages.free_pages()) return {};
+    VmGuard transaction(domain_mask(allocation_base + begin_page * page_size, (end_page - begin_page) * page_size));
+    if (!writable_context() || !count || count > allocation_pages - size_t(guard)) return {};
     const auto total = count + size_t(guard);
+    if (total > end_page - begin_page) return {};
+    auto& hint = domains[mapping_domains + begin_page / arena_pages].hint;
     size_t start = allocation_pages;
     for (unsigned pass = 0; pass < 2 && start == allocation_pages; ++pass) {
-        const auto begin = pass ? 0 : virtual_hint;
-        const auto end = allocation_pages;
+        const auto begin = pass ? begin_page : (hint >= begin_page && hint < end_page ? hint : begin_page);
+        const auto end = end_page;
         size_t run = 0;
         for (size_t i = begin; i < end; ++i) {
             run = virtual_bit(i) ? 0 : run + 1;
@@ -432,16 +560,31 @@ PageAllocation allocate_pages(size_t count, bool guard) {
         }
     }
     if (start == allocation_pages) return {};
+    reserved = true;
     for (size_t i = start; i < start + total; ++i) virtual_set(i, true);
     const auto base = allocation_base + (start + size_t(guard)) * page_size;
     size_t done = 0;
-    for (; done < count; ++done) {
-        const auto frame = take_frame();
-        if (!frame) break;
-        zero_page(frame);
-        const auto flags = present | writable | nx | owned | (done == 0 ? first : 0) |
-                           (done + 1 == count ? last : 0) | (guard ? guarded : 0);
-        if (!insert(base + done * page_size, frame, flags)) { pages.release(frame); break; }
+    while (done < count) {
+        uint64_t prepared[32];
+        size_t available = 0;
+        const auto wanted = count - done < 32 ? count - done : 32;
+        transaction.outside([&]() {
+            for (; available < wanted; ++available) {
+                const auto frame = take_frame();
+                if (!frame) break;
+                zero_page(frame); prepared[available] = frame;
+            }
+        });
+        size_t used = 0;
+        for (; used < available; ++used, ++done) {
+            const auto flags = present | writable | nx | owned | (done == 0 ? first : 0) |
+                               (done + 1 == count ? last : 0) | (guard ? guarded : 0);
+            if (!insert(base + done * page_size, prepared[used], flags)) break;
+        }
+        if (used != available || available != wanted) {
+            transaction.outside([&]() { for (; used < available; ++used) release_frame(prepared[used]); });
+            break;
+        }
     }
     if (done != count) {
         while (done) {
@@ -449,21 +592,41 @@ PageAllocation allocate_pages(size_t count, bool guard) {
             unsigned shift;
             const auto frame = *find(base + done * page_size, shift) & address_mask;
             remove(base + done * page_size);
-            pages.release(frame);
+            retire_frame(frame);
         }
+        sync_batch();
         for (size_t i = start; i < start + total; ++i) virtual_set(i, false);
         return {};
     }
-    virtual_hint = (start + total) % allocation_pages;
+    hint = start + total;
     return {reinterpret_cast<void*>(base), count, guard};
+}
+PageAllocation allocate_pages(size_t count, bool guard) {
+    if (!allocation_context() || !count || count > allocation_pages - size_t(guard)) return {};
+    MemoryPin pin;
+    const auto preferred = kernel::x86::current_cpu().id.value % allocation_domains;
+    if (count + size_t(guard) <= arena_pages) {
+        for (size_t n = 0; n < allocation_domains; ++n) {
+            const auto arena = (preferred + n) % allocation_domains;
+            bool reserved = false;
+            const auto result = allocate_region(count, guard, arena * arena_pages, (arena + 1) * arena_pages, reserved);
+            if (reserved) return result; // Physical OOM is independent of the VA arena.
+        }
+    }
+    // Preserve large contiguous VA extents, including runs spanning arenas.
+    bool reserved = false;
+    return allocate_region(count, guard, 0, allocation_pages, reserved);
 }
 bool free_pages(PageAllocation allocation) {
     if (!allocation_context()) return false;
-    VmGuard transaction;
     const auto base = reinterpret_cast<uintptr_t>(allocation.base);
-    if (!writable_context() || base < allocation_base || base % page_size || !allocation.count ||
+    if (base < allocation_base || base % page_size || !allocation.count ||
         base >= allocation_base + allocation_pages * page_size ||
-        allocation.count > (allocation_base + allocation_pages * page_size - base) / page_size) return false;
+        allocation.count > (allocation_base + allocation_pages * page_size - base) / page_size ||
+        (allocation.guarded && base == allocation_base)) return false;
+    VmGuard transaction(domain_mask(base - size_t(allocation.guarded) * page_size,
+                                   (allocation.count + size_t(allocation.guarded)) * page_size));
+    if (!writable_context()) return false;
     const auto start = (base - allocation_base) / page_size;
     if (allocation.guarded && (!start || !virtual_bit(start - 1))) return false;
     for (size_t i = 0; i < allocation.count; ++i) {
@@ -477,30 +640,48 @@ bool free_pages(PageAllocation allocation) {
         unsigned shift;
         const auto frame = *find(base + i * page_size, shift) & address_mask;
         remove(base + i * page_size);
-        pages.release(frame);
-        virtual_set(start + i, false);
+        retire_frame(frame);
     }
+    sync_batch();
+    for (size_t i = 0; i < allocation.count; ++i) virtual_set(start + i, false);
     if (allocation.guarded) virtual_set(start - 1, false);
-    virtual_hint = start - size_t(allocation.guarded);
+    domains[mapping_domains + (start - size_t(allocation.guarded)) / arena_pages].hint = start - size_t(allocation.guarded);
     return true;
 }
 }
 
 namespace kernel::memory {
 bool paging_failure_self_test() {
-    VmGuard transaction;
+    drain_frame_caches();
     const auto before = pages.free_pages();
-    for (size_t budget = 0; budget < 5; ++budget) {
+    constexpr size_t budgets[] = {0, 1, 2, 3, 4, 35, 70, 150};
+    for (const size_t budget : budgets) {
         frame_budget = budget;
-        const auto allocation = allocate_pages(2, true);
+        const auto allocation = allocate_pages(budget + 64, true);
         frame_budget = SIZE_MAX;
+        drain_frame_caches();
         if (allocation.base || pages.free_pages() != before) return false;
+    }
+    // Small extents deliberately straddle both PT and arena boundaries. Failed
+    // preparation must unwind either side without losing the VA reservation.
+    constexpr size_t boundaries[] = {512, arena_pages};
+    for (const size_t boundary : boundaries) {
+        for (size_t budget = 0; budget < 9; ++budget) {
+            frame_budget = budget;
+            bool reserved = false;
+            const auto allocation = allocate_region(4, false, boundary - 2, boundary + 2, reserved);
+            frame_budget = SIZE_MAX;
+            if (!reserved || (allocation.base && !free_pages(allocation))) return false;
+            drain_frame_caches();
+            if (pages.free_pages() != before) return false;
+        }
     }
     if (!physical_pointer({0xfee00000})) {
         for (size_t budget = 0; budget < 3; ++budget) {
             frame_budget = budget;
             const auto mapping = map_device({0xfee00000}, 2);
             frame_budget = SIZE_MAX;
+            drain_frame_caches();
             if (mapping.base || pages.free_pages() != before) return false;
         }
     }
@@ -511,7 +692,7 @@ bool paging_failure_self_test() {
 extern "C" char ap_trampoline_start[], ap_trampoline_end[];
 namespace kernel::x86 {
 uint64_t prepare_ap_trampoline() {
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(0x8000));
     using namespace memory;
     const Range low{0x8000, 0x9000};
     if (!writable_context() || !boot_information().usable(low) || boot_information().overlaps_module(low) ||
@@ -528,8 +709,8 @@ uint64_t prepare_ap_trampoline() {
     return root;
 }
 void finish_ap_trampoline(uint64_t temporary_root) {
-    VmGuard transaction;
+    VmGuard transaction(domain_mask(0x8000));
     remove(0x8000);
-    memory::pages.release(temporary_root);
+    retire_frame(temporary_root);
 }
 }

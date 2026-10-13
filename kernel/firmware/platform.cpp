@@ -1,5 +1,6 @@
 #include <kernel/acpi.hpp>
 #include <kernel/virtual_memory.hpp>
+#include <kernel/frame_cache.hpp>
 #include <kernel/console.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/debug.hpp>
@@ -18,13 +19,13 @@ bool copy(void*, uint64_t address, void* output, size_t bytes) {
 const Platform& platform() { return discovered; }
 bool initialize() {
     if (ready) return true;
-    const auto before = memory::pages.free_pages();
+    const auto before = (memory::pages.free_pages() + memory::cached_frames());
     const auto error = discover(memory::boot_information().acpi_rsdp(), {nullptr, copy}, discovered);
     if (error != Error::none) {
         KLOG(error, "acpi", "discovery failed: %s", error_string(error));
         return false;
     }
-    if (memory::pages.free_pages() != before) return false;
+    if ((memory::pages.free_pages() + memory::cached_frames()) != before) return false;
     const auto& cpu = x86::current_cpu();
     bool found_bsp = false;
     for (size_t i = 0; i < discovered.processor_count; ++i)
