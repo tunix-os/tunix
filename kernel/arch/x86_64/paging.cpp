@@ -3,6 +3,7 @@
 #include <kernel/x86_memory.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/memory_lock.hpp>
 
 extern "C" char kernel_text_start[], kernel_text_end[], kernel_rodata_start[],
     kernel_rodata_end[], kernel_end[], stack_guard[];
@@ -12,6 +13,32 @@ constexpr uint64_t present = 1, writable = 2, huge = 1ull << 7, nx = 1ull << 63;
 constexpr uint64_t uncached = (1ull << 3) | (1ull << 4);
 constexpr uint64_t owned = 1ull << 9, first = 1ull << 10, last = 1ull << 11, guarded = 1ull << 52;
 constexpr uint64_t address_mask = 0x000ffffffffff000ull;
+kernel::SpinLock vm_lock;
+unsigned vm_depth[kernel::x86::max_cpus]{};
+// Public helpers nest inside transactions; recursion is private to this module
+// and pinned to a CPU. No callbacks or scheduler entry occur under this lock.
+class VmGuard {
+    kernel::x86::IrqState flags_;
+    unsigned* depth_;
+public:
+    VmGuard() : flags_(kernel::x86::irq_save()), depth_(&vm_depth[kernel::x86::current_cpu().id.value]) {
+        kernel::preempt::disable();
+        ++memory_pins[kernel::x86::current_cpu().id.value];
+        if ((*depth_)++ == 0) {
+            if (kernel::smp::online_count() > 1) kernel::x86::enable_interrupts();
+            vm_lock.lock();
+            ++memory_pins[kernel::x86::current_cpu().id.value];
+            kernel::x86::disable_interrupts();
+        }
+    }
+    VmGuard(const VmGuard&) = delete;
+    VmGuard& operator=(const VmGuard&) = delete;
+    ~VmGuard() {
+        auto& pins = memory_pins[kernel::x86::current_cpu().id.value];
+        if (--*depth_ == 0) { --pins; vm_lock.unlock(); }
+        --pins; kernel::preempt::enable(); kernel::x86::irq_restore(flags_);
+    }
+};
 uint64_t root_address, physical_end;
 Range retained_info;
 bool active;
@@ -34,7 +61,8 @@ void write_msr(uint32_t index, uint64_t value) {
 bool writable_context() {
     uint64_t flags;
     asm volatile("pushfq; popq %0" : "=r"(flags));
-    return active && !(flags & (1ull << 9)) && kernel::x86::current_cpu().id.value == 0;
+    const auto& cpu = kernel::x86::current_cpu();
+    return active && !(flags & (1ull << 9)) && !cpu.interrupt_depth && !cpu.draining_work;
 }
 bool canonical(uintptr_t va) { return va <= 0x00007fffffffffffull || va >= 0xffff800000000000ull; }
 uint64_t* table(uint64_t pa) { return reinterpret_cast<uint64_t*>((active ? direct_base : 0) + pa); }
@@ -260,6 +288,8 @@ bool paging_self_test() {
 }
 namespace kernel::memory {
 bool query(VirtualAddress va, Mapping& result) {
+    if (!allocation_context()) return false;
+    VmGuard transaction;
     unsigned shift;
     const auto* entry = find(va.value, shift);
     if (!entry) return false;
@@ -275,14 +305,20 @@ void* physical_pointer(PhysicalAddress pa) {
     return reinterpret_cast<void*>(direct_base + pa.value);
 }
 bool map_page(VirtualAddress va, PhysicalAddress pa, Access access, Cache cache) {
+    if (!allocation_context()) return false;
+    VmGuard transaction;
     if (!writable_context() || !dynamic_address(va.value) || !borrowed_allowed(pa.value, access, cache)) return false;
     return insert(va.value, pa.value, present | nx | (access == Access::read_write ? writable : 0) |
                   (cache == Cache::uncached ? uncached : 0));
 }
 bool unmap_page(VirtualAddress va) {
+    if (!allocation_context()) return false;
+    VmGuard transaction;
     return writable_context() && dynamic_address(va.value) && remove(va.value);
 }
 bool protect_page(VirtualAddress va, Access access) {
+    if (!allocation_context()) return false;
+    VmGuard transaction;
     if (!writable_context() || !dynamic_address(va.value) || !valid_access(access)) return false;
     unsigned shift;
     auto* entry = find(va.value, shift);
@@ -293,6 +329,8 @@ bool protect_page(VirtualAddress va, Access access) {
     return true;
 }
 bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count) {
+    if (!allocation_context()) return false;
+    VmGuard transaction;
     if (!count || !dynamic_address(va.value) || count > (device_mapping_base - va.value) / page_size ||
         pa.value >= physical_end || count > (physical_end - pa.value) / page_size) return false;
     size_t done = 0;
@@ -303,6 +341,8 @@ bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count) {
     return false;
 }
 DeviceMapping map_device(PhysicalAddress pa, size_t count) {
+    if (!allocation_context()) return {};
+    VmGuard transaction;
     constexpr auto end = mapping_end - page_size; // Private firmware scratch page.
     if (!writable_context() || !count || count > (end - device_mapping_base) / page_size ||
         pa.value >= physical_end || count > (physical_end - pa.value) / page_size) return {};
@@ -326,6 +366,8 @@ DeviceMapping map_device(PhysicalAddress pa, size_t count) {
     return {};
 }
 bool unmap_device(DeviceMapping mapping) {
+    if (!allocation_context()) return false;
+    VmGuard transaction;
     constexpr auto end = mapping_end - page_size;
     const auto base = reinterpret_cast<uintptr_t>(mapping.base);
     if (!writable_context() || base < device_mapping_base || base >= end || base % page_size ||
@@ -340,6 +382,8 @@ bool unmap_device(DeviceMapping mapping) {
     return true;
 }
 bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_t bytes) {
+    if (!allocation_context()) return false;
+    VmGuard transaction;
     constexpr uintptr_t scratch = mapping_end - page_size;
     if (!writable_context() || !output || !bytes || bytes > page_size ||
         pa.value >= physical_end || bytes > physical_end - pa.value) return false;
@@ -358,6 +402,8 @@ bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_
         Mapping alias;
         uint64_t flags = present | nx | uncached;
         if (page < direct_capacity && query({direct_base + page}, alias)) {
+    if (!allocation_context()) return false;
+    VmGuard transaction;
             if (alias.cache == Cache::write_back) flags &= ~uncached;
         }
         if (!insert(scratch, page, flags)) return false;
@@ -371,6 +417,8 @@ bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_
     return true;
 }
 PageAllocation allocate_pages(size_t count, bool guard) {
+    if (!allocation_context()) return {};
+    VmGuard transaction;
     if (!writable_context() || !count || count > allocation_pages - size_t(guard) || count > pages.free_pages()) return {};
     const auto total = count + size_t(guard);
     size_t start = allocation_pages;
@@ -410,6 +458,8 @@ PageAllocation allocate_pages(size_t count, bool guard) {
     return {reinterpret_cast<void*>(base), count, guard};
 }
 bool free_pages(PageAllocation allocation) {
+    if (!allocation_context()) return false;
+    VmGuard transaction;
     const auto base = reinterpret_cast<uintptr_t>(allocation.base);
     if (!writable_context() || base < allocation_base || base % page_size || !allocation.count ||
         base >= allocation_base + allocation_pages * page_size ||
@@ -438,6 +488,7 @@ bool free_pages(PageAllocation allocation) {
 
 namespace kernel::memory {
 bool paging_failure_self_test() {
+    VmGuard transaction;
     const auto before = pages.free_pages();
     for (size_t budget = 0; budget < 5; ++budget) {
         frame_budget = budget;
@@ -460,6 +511,7 @@ bool paging_failure_self_test() {
 extern "C" char ap_trampoline_start[], ap_trampoline_end[];
 namespace kernel::x86 {
 uint64_t prepare_ap_trampoline() {
+    VmGuard transaction;
     using namespace memory;
     const Range low{0x8000, 0x9000};
     if (!writable_context() || !boot_information().usable(low) || boot_information().overlaps_module(low) ||
@@ -476,6 +528,7 @@ uint64_t prepare_ap_trampoline() {
     return root;
 }
 void finish_ap_trampoline(uint64_t temporary_root) {
+    VmGuard transaction;
     remove(0x8000);
     memory::pages.release(temporary_root);
 }

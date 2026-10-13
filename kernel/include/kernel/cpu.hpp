@@ -29,12 +29,16 @@ struct alignas(4096) EmergencyStack {
     uint8_t storage[16384];
 };
 // Storage and hot state are private to one CPU. Index by dense CpuId, never by
-// firmware APIC IDs (which may be sparse).
+// firmware APIC IDs (which may be sparse). A thread retaining a CpuLocal
+// reference across instructions must mask IRQs or disable preemption; ordinary
+// runnable threads can migrate at an interrupt return.
 struct alignas(4096) CpuLocal {
     CpuLocal* self = nullptr; // GS:0; install after loading segment selectors.
     CpuId id{};
     ApicId apic_id{};
     unsigned interrupt_depth = 0;
+    unsigned preempt_count = 0;
+    bool need_resched = false;
     bool draining_work = false;
     irq::DeferredQueue deferred;
     CpuCapabilities capabilities;

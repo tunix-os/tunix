@@ -23,14 +23,20 @@ DISK_SIZE_MB ?= 64
 CPPFLAGS += -Iinclude -Ikernel/include
 LOG_LEVEL ?= 2
 SELF_TESTS ?= 1
+SCHED_DEBUG ?= 1
+FORCE_FXSAVE ?= 0
+FORCE_XSAVE ?= 0
+FORCE_MSR_TLS ?= 0
 FORCE_XAPIC ?= 0
 FORCE_REFERENCE_CLOCK ?= 0
 FORCE_COUNTDOWN ?= 0
 ifeq ($(filter $(LOG_LEVEL),0 1 2 3 4),)
 $(error LOG_LEVEL must be 0 (error) through 4 (trace))
 endif
-$(foreach option,SELF_TESTS FORCE_XAPIC FORCE_REFERENCE_CLOCK FORCE_COUNTDOWN,$(if $(filter $($(option)),0 1),,$(error $(option) must be 0 or 1)))
+$(foreach option,SELF_TESTS SCHED_DEBUG FORCE_FXSAVE FORCE_XSAVE FORCE_MSR_TLS FORCE_XAPIC FORCE_REFERENCE_CLOCK FORCE_COUNTDOWN,$(if $(filter $($(option)),0 1),,$(error $(option) must be 0 or 1)))
 CPPFLAGS += -DTUNIX_LOG_LEVEL=$(LOG_LEVEL) -DTUNIX_SELF_TESTS=$(SELF_TESTS)
+CPPFLAGS += -DTUNIX_SCHED_DEBUG=$(SCHED_DEBUG)
+CPPFLAGS += -DTUNIX_FORCE_FXSAVE=$(FORCE_FXSAVE) -DTUNIX_FORCE_XSAVE=$(FORCE_XSAVE) -DTUNIX_FORCE_MSR_TLS=$(FORCE_MSR_TLS)
 ifeq ($(FORCE_XAPIC),1)
 CPPFLAGS += -DTUNIX_FORCE_XAPIC
 endif
@@ -47,7 +53,7 @@ ifneq ($(INTERRUPT_FAULT_TEST),)
 CPPFLAGS += -DTUNIX_INTERRUPT_FAULT_TEST=$(INTERRUPT_FAULT_TEST)
 endif
 COMMON_FLAGS := -m64 -mcmodel=kernel -march=x86-64 -mno-red-zone -ffreestanding -fno-pie -fno-pic \
-  -fno-stack-protector -mno-sse -mno-sse2 -mno-mmx -msoft-float
+  -fno-stack-protector -msse2 -mfpmath=sse
 CXXFLAGS += $(COMMON_FLAGS) -std=c++20 -O2 -g -Wall -Wextra -Werror \
   -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 ASFLAGS += $(COMMON_FLAGS) -g

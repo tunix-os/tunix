@@ -1,8 +1,14 @@
 #include <kernel/memory.hpp>
+#if !__STDC_HOSTED__
+#include <kernel/memory_lock.hpp>
+#endif
 
 namespace kernel::memory {
 PageAllocator pages;
 namespace {
+#if !__STDC_HOSTED__
+SpinLock physical_lock;
+#endif
 bool overlaps(Range a, Range b) { return a.begin < b.end && b.begin < a.end; }
 }
 void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info) {
@@ -74,11 +80,15 @@ bool PageAllocator::expand(const BootInfo& boot, Range kernel, Range info,
     for (size_t i = 0; i < old_words; ++i) {
         used_[i] = old_used[i];
         auto bits = used_[i] & eligible_[i];
-        while (bits) { bits &= bits - 1; --free_pages_; }
+        while (bits) { bits &= bits - 1; __atomic_sub_fetch(&free_pages_, size_t(1), __ATOMIC_RELAXED); }
     }
     return true;
 }
 uint64_t PageAllocator::allocate(size_t count, size_t alignment, uint64_t minimum, uint64_t maximum) {
+#if !__STDC_HOSTED__
+    if (!allocation_context()) return 0;
+    LockedIrq guard(physical_lock);
+#endif
     if (!count || count > free_pages_ || !alignment || (alignment & (alignment - 1)) ||
         alignment > limit_ / page_size || minimum >= limit_) return 0;
     if (maximum > limit_) maximum = limit_;
@@ -93,7 +103,7 @@ uint64_t PageAllocator::allocate(size_t count, size_t alignment, uint64_t minimu
             if (!available) continue;
             const auto bit = __builtin_ctzll(available);
             used_[word] |= 1ull << bit;
-            --free_pages_;
+            __atomic_sub_fetch(&free_pages_, size_t(1), __ATOMIC_RELAXED);
             next_page_ = word * 64;
             return (word * 64 + bit) * page_size;
         }
@@ -108,7 +118,7 @@ uint64_t PageAllocator::allocate(size_t count, size_t alignment, uint64_t minimu
         }
         if (offset == count) {
             for (size_t i = page; i < page + count; ++i) used_[i / 64] |= 1ull << (i % 64);
-            free_pages_ -= count;
+            __atomic_sub_fetch(&free_pages_, count, __ATOMIC_RELAXED);
             return page * page_size;
         }
         page = (page + offset + alignment) & ~(alignment - 1);
@@ -116,13 +126,17 @@ uint64_t PageAllocator::allocate(size_t count, size_t alignment, uint64_t minimu
     return 0;
 }
 bool PageAllocator::release(uint64_t address, size_t count) {
+#if !__STDC_HOSTED__
+    if (!allocation_context()) return false;
+    LockedIrq guard(physical_lock);
+#endif
     if (!count || address % page_size || address >= limit_ || count > (limit_ - address) / page_size) return false;
     const size_t first = address / page_size;
     // Validate the entire run before changing any bits.
     for (size_t page = first; page < first + count; ++page)
         if (!(eligible_[page / 64] & used_[page / 64] & (1ull << (page % 64)))) return false;
     for (size_t page = first; page < first + count; ++page) used_[page / 64] &= ~(1ull << (page % 64));
-    free_pages_ += count;
+    __atomic_add_fetch(&free_pages_, count, __ATOMIC_RELAXED);
     next_page_ = first;
     return true;
 }

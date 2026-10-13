@@ -55,8 +55,8 @@ perform hardware task switching in 64-bit mode.
 All 256 IDT entries are present, DPL0 interrupt gates. Assembly normalizes
 hardware error codes, saves all general-purpose registers and an early CR2
 snapshot, clears DF, aligns the stack for SysV C++, and restores state with
-IRETQ. The build still forbids SIMD/FPU use, so interrupt entry does not save
-extended register state. `InterruptFrame` in `kernel/interrupts.hpp` describes
+IRETQ. Stage 3 also saves the enabled FP/vector state before calling C++ and
+restores it at interrupt return. `InterruptFrame` in `kernel/interrupts.hpp` describes
 the assembly layout. Callers may register handlers for vectors 32..255 with IF
 clear; device handlers clear their source and the APIC core owns EOI. Handlers
 must not enable nested interrupts. Unhandled vectors and exceptions print
@@ -84,7 +84,7 @@ The double-fault test requires the handler to verify that its frame is on IST1.
 ## Proposed interrupt and time subsystem
 
 All five bring-up stages and minimal kernel threads are implemented within the
-scope below. PCI/MSI, userspace, preemptive scheduling, and power-management
+scope below. PCI/MSI, userspace, and power-management
 extensions remain future work. The original design policy follows the current
 implementation notes; it includes longer-term goals beyond this milestone.
 
@@ -116,9 +116,9 @@ The final 16 MiB of the borrowed mapping window is reserved for managed device
 mappings and the scratch page. `map_device` allocates VA and UC/NX mappings;
 `unmap_device` validates the complete extent and frees only VA/page tables,
 never device frames. Public borrowed-map operations cannot modify these
-private mappings. Both firmware copies and mapping mutations remain bootstrap
-CPU operations with IF clear; page-table invalidation now synchronizes with
-online APs before recycling frames or table pages.
+private mappings. Firmware discovery remains a bootstrap operation. Mapping transactions now
+serialize concurrent process-context callers on all CPUs; page-table invalidation
+synchronizes with online APs before recycling frames or table pages.
 
 The bootstrap `CpuLocal` owns the GDT/TSS, guarded emergency stacks, vector
 handler table, interrupt depth, deferred queue, and CPUID capability metadata.
@@ -199,14 +199,15 @@ The external test uses a level-triggered HPET comparator on Q35 (including a
 controlled retrigger before clearing status) or an owned PIT one-shot on PC.
 
 `thread::create`, `yield`, `sleep_until`, `finished`, and `reap` provide minimal
-cooperative kernel threads. There are 64 thread slots, each with a guarded
-16-KiB stack, and one local runnable queue/idle context per CPU. Context switching
+kernel threads. Stage 3 extends these with interrupt-return preemption and
+extended state, described below. There are 64 thread slots, each with a guarded
+32-KiB stack, and one local runnable queue/idle context per CPU. Context switching
 preserves the SysV callee-saved registers, restores each thread's IF state through
 its suspension path, and updates TSS.RSP0. Exited stacks are not reclaimable until
-the scheduler has switched away. Creation and reclamation remain BSP operations;
-creation on an online AP publishes runnable work through its mailbox. There is
-no preemption, userspace, signal delivery, thread migration, or process address
-space yet. The build forbids SIMD/FPU use, so threads need no extended-state save.
+the scheduler has switched away. Stages 4–5 add concurrent creation/reclamation,
+wait primitives, workers, and migration, described below. There is no userspace,
+signal delivery, or isolated process address space yet. The build now permits SSE2 and floating-point code; every thread has
+a separately allocated extended-state image.
 Deferred callbacks must not yield or sleep. Idle uses a check-work/CLI/STI-HLT
 sequence to avoid losing wakeups.
 
@@ -221,12 +222,11 @@ mailboxes serialize synchronous process-context calls; callbacks execute with
 IF clear and cannot block, allocate, or make another cross-CPU call. Incoming
 IPIs remain serviceable while a caller waits. There is no CPU hotplug/offline API.
 
-Page-table mutation stays on the BSP with IF clear. Dedicated TLB IPIs flush
+Page-table mutations are serialized across CPUs. Dedicated TLB IPIs flush
 remote CR3s and acknowledge a generation before the writer releases old frames
-or page tables. APs may access shared mappings and run their own threads but may
-not mutate memory allocators. This deliberately avoids pretending that the
-existing physical allocator/heap is now safe for concurrent callers. Batched
-shootdowns and concurrent allocation are separate future memory-management work.
+or page tables. CPUs waiting for the memory locks service incoming IPIs. The
+heap and physical allocator are also protected; batched shootdowns and per-CPU
+allocation caches remain optimizations.
 
 Boot self-tests verify real self-IPIs, one-shot/periodic/cancelled timers,
 external delivery/EOI/masking/rearm, cooperative thread switching and sleep,
@@ -239,6 +239,252 @@ in addition to the existing firmware/memory/deferred tests. Existing protection
 and exception-fault tests remain required. QEMU TCG here does not expose x2APIC,
 TSC-deadline, or invariant TSC, and /dev/kvm is unavailable: those optimized
 backends are implemented but still require KVM or real-hardware validation.
+
+### Process/thread foundations and preemption rules (stages 1–2)
+
+Processes now own a stable PID, bounded name, address-space identity, thread
+membership, and reference lifetime. `process::create_kernel()` creates a group
+sharing the kernel address space; it does **not** provide isolation or ring 3.
+The permanent kernel process owns ordinary kernel threads. There are initially
+32 additional process slots and 64 thread slots. PIDs/TIDs increase across slot
+reuse, rather than exposing a slot number as identity. A thread owns its guarded
+stack, execution context, CPU affinity, sleep timer, and separate run-queue and
+process-membership links. FIFO queue ordering is isolated in `FifoPolicy`;
+state transitions, lifetime management, and context switching stay in the
+scheduler. Processes retain membership until threads are reaped, including
+retired threads awaiting collection.
+
+Creation returns an owning reference. `retain`/`release` manage additional
+references and require the caller already to own a live reference; IDs are not
+currently a lookup API, and a stale raw pointer cannot be retained. A running
+thread also has an execution reference. The scheduler drops that reference only
+after switching off the stack and publishes retirement with release ordering.
+`reap` consumes the sole remaining owning reference once timer callbacks are
+quiescent. Thus outstanding remote references prevent reuse. A process is
+retained by each member thread; `destroy` requires no members or additional
+references and consumes the owning reference. Final reclamation is supported from process/boot context on any CPU. Lookup tables and RAII user-facing
+handles can later wrap these lifetime rules without changing the scheduler.
+
+`preempt::disable/enable` nest independently of IF. Spinlocks disable preemption
+before attempting acquisition and restore it after release. `LockedIrq` also
+preserves and masks IF for locks shared with hard IRQs. Neither lock is allowed
+from NMI/IST; no blocking or context switch is allowed while holding a lock.
+`can_block()` requires a running thread, IF set, and zero interrupt, deferred,
+and preemption nesting. Yield and thread exit reject invalid contexts; sleep
+returns failure. Counter underflow/overflow and interrupt-handler imbalance
+always panic. The common dispatcher accounts for all interrupt entries,
+including spurious interrupts and the IST probes.
+
+`need_resched` is a local request; coalesced reschedule IPIs request it remotely. The outermost preemption enable,
+restoration of IF, or an explicit `checkpoint()` services it only in safe thread
+context. Stage 3 adds the outermost IRQ-return hook: a pending request schedules only
+after EOI and nesting teardown, with saved IF set and no exclusion active. IST
+returns never schedule. Scheduling clears a consumed request before dispatching
+the next thread. The minimal quantum implementation is described below. Raw `enable_interrupts()` is reserved for
+controlled boot, entry, and idle paths; ordinary code restores IF through the
+IRQ-state API to retain the safe-boundary contract.
+
+Clock epoch/TSC sampling is pinned. Bootstrap deferred drains are pinned; the
+per-CPU workers added in stage 4 are schedulable and singleton-affine. Timer queues still
+require local IRQ exclusion. IOAPIC control operations require BSP process/boot
+context and exclude local scheduling across the entire operation, including
+gaps between migration RPCs. Synchronous RPC rejects callers holding spinlocks
+or preemption exclusions, then pins its own caller while temporarily enabling
+IF; same-CPU callbacks use the same nonblocking interrupt-context contract as
+remote callbacks. RPC producer locks never protect anything its interrupt
+handler needs. Stage 5 lifts the BSP/IF-clear allocation restriction using
+serialized heap/VM/physical allocation and IPI-serviceable lock acquisition.
+Memory operations reject IRQ, deferred-callback, and caller-held spinlock or
+preemption-exclusion contexts. Their original IF state is restored.
+
+
+Boot tests exercise process grouping and membership, stable identities across
+reuse, references preventing process/thread reclamation, remote retain/release,
+nested preemption guards and IRQ guards, spinlock pinning, unsafe sleep/RPC
+rejection, pending requests from a software interrupt, and cooperative handoff
+at the final safe boundary. Existing multi-CPU timer, IRQ, and TLB tests continue
+to run with the new rules.
+
+### Stage 3: preemptive contexts and enabled FP/SIMD
+
+Ordinary kernel C++ now compiles with `-msse2 -mfpmath=sse`; MMX/x87 are no longer
+prohibited, and CPUID-gated assembly exercises AVX/AVX2 and optional AVX-512.
+Do not raise the global compiler architecture to AVX: boot and fallback paths
+must run before XCR0 is configured and on the diagnostic FXSAVE path. State
+initialization is compiled with `-mgeneral-regs-only`, and the save/restore and
+entry boundaries are assembly. BSP/AP boot establishes CR0.MP/NE, clears EM/TS,
+sets CR4.OSFXSR/OSXMMEXCPT, and initializes FCW/MXCSR before calling C++.
+
+The execution baselines remain Zen 1 and Skylake. The BSP selects a CPUID-based
+state configuration and every AP validates that configuration and the exact
+component layout before installing its IDT or becoming online. A weaker AP
+fails admission rather than silently corrupting contexts. There is no dynamic
+heterogeneous capability intersection or hotplug renegotiation yet. This is a
+common enabled-state contract; a future userspace capability API must also
+account for individual instruction feature bits and allowed CPUs.
+
+Each thread owns a CPUID-sized, page-backed, 64-byte-aligned standard-format
+image, separate from its guarded 32-KiB stack. Each CPU's boot/idle context also
+owns an image. All switches eagerly save and restore extended state; no CR0.TS
+lazy ownership or #NM handoff is used. The backend prefers XSAVEOPT64/XRSTOR64,
+then XSAVE64/XRSTOR64, with FXSAVE64/FXRSTOR64 as the legacy/testing fallback.
+Images begin with initialized FCW, MXCSR, zeroed data, and a valid standard
+header. XSAVEOPT is used only on persistent initialized context images.
+
+Enabled XCR0 state is limited to x87/MMX and SSE, plus AVX YMM upper halves when
+supported, and all three AVX-512 opmask/ZMM components when both CPUID AVX-512F
+and the complete dependent state set are available. SSE through SSE4.2 share
+XMM/MXCSR state; AVX2 adds no component beyond AVX. AVX-512 is optional and is
+never inferred from the Skylake name. MPX, PKRU, AMX, supervisor state, and
+compacted XSAVEC/XSAVES layouts are not enabled. Component offsets, sizes,
+overlap, supervisor flags, and the total size are validated. The current
+explicit image limit is 4096 bytes, sufficient for the selected architectural
+components; unexpected larger layouts fail instead of overrunning storage.
+
+Every interrupt entry saves the complete enabled state in a 64-byte-aligned
+image on its current stack **before any C++ handler runs**. Transient images use
+full XSAVE, with the header cleared, so modified-state optimization can never
+reuse unrelated stack contents. The handler receives a clean FP environment;
+on return, the interrupted environment is restored. Nested IRQ and IST entries
+get separate images on their respective stacks. Thus compiler-generated SIMD,
+x87 use, and different per-thread rounding modes are safe across interrupts.
+This deliberately pays the full state-save cost on interrupt entry; narrowing
+that cost would require a more restrictive handler SIMD contract.
+
+After dispatch has issued EOI and dropped interrupt nesting, the assembly return
+path calls the scheduler with IF still clear. With a pending request, saved IF
+set, no preemption or IRQ nesting, and a normal kernel-thread stack, the
+scheduler suspends that continuation through the existing callee-saved-register
+switch. Its complete GPR/IRET frame and interrupt xstate image remain on its own
+stack. On resumption it returns through the same assembly epilogue. Exceptions
+on IST, NMI, and machine-check returns never schedule. TSS.RSP0 follows the
+selected thread, and all processes still share the kernel CR3; isolated address
+spaces and userspace entry remain later work.
+
+To exercise actual asynchronous switching, the timer core now includes a fixed
+5-ms thread quantum in the minimum of software-timer and clock-maintenance
+deadlines. Expiration requests rescheduling directly in the hard IRQ, independently
+of deferred callbacks. If preemption is excluded, the request remains pending
+until the exclusion ends; an expired quantum does not produce an interrupt
+storm. Each dispatch starts a fresh quantum when runnable work competes; a sole
+runnable thread and idle CPU have no scheduler tick. Wakeups request immediate
+scheduling. FIFO ordering remains the policy; stages 4–5 add the synchronization
+and migration mechanisms below.
+
+The switch also preserves FS base and inactive user GS base. FSGSBASE handles FS
+when enumerated/enabled; otherwise MSRs are used. IA32_KERNEL_GS_BASE preserves
+the inactive GS value, while active kernel GS always identifies the local CPU.
+No ring-3 SWAPGS entry is exposed yet. Future syscall/user entry must protect the
+user's FP state before C++ and handle SWAPGS/NMI and user-controlled bases without
+pointer-sign heuristics. Kernel threads may use FP/SIMD directly under the current
+full-save contract; sharing a user's live register state with kernel code on a
+future syscall path will require an explicit ownership scope or entry save.
+
+MONITOR/MWAIT and MONITORX/MWAITX remain optional idle-policy work, not context
+save mechanisms. HLT remains the idle backend. Enabling deeper states requires
+monitor/arm/recheck ordering and proven clock-event/broadcast wakeup behavior;
+MWAITX's timeout is not substituted for APIC scheduling events.
+
+`make test-xstate` boots Skylake and EPYC models, plain XSAVE/MSR overrides, and
+FXSAVE/MSR overrides. Two threads per CPU run non-yielding rendezvous loops with
+live, distinct x87/MMX, XMM, YMM and (when exposed) ZMM/opmask patterns. They
+finish only through timer preemption. Tests compare architectural component
+contents and FP controls, verify TLS and GPR preservation, and deliberately
+clobber FP/SIMD state in nested C++ interrupt handlers. Separate compiler-generated
+SSE2 arithmetic crosses yield and sleep calls. A real timer expiration inside a
+preemption exclusion must remain pending until the guard ends. Host tests cover
+AVX-512 dependency selection and malformed layouts. FXSAVE reserved bytes and
+vendor-dependent legacy instruction/data-pointer fields are excluded from the
+register-pattern comparison.
+
+QEMU TCG in this environment exercises XSAVEOPT, XSAVE, FXSAVE, AVX/AVX2, and
+FSGSBASE/MSR switching. It masks AVX-512 even for a Skylake-Server model; the host
+also lacks AVX-512 and /dev/kvm. AVX-512 selection/layout tests pass, but live
+ZMM/opmask preservation remains to be verified on a capable emulator or machine.
+
+Architectural references: [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),
+[AMD64 system programming manual](https://docs.amd.com/v/u/en-US/24593_3.44_APM_Vol2),
+and [Intel FSGSBASE guidance](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/best-practices/guidance-enabling-fsgsbase.html).
+
+### Stages 4–5: waits, workers, and SMP scheduling
+
+Each CPU has an independently locked FIFO run queue and idle context. The
+scheduler tracks running-plus-queued load, chooses a lightly loaded allowed CPU
+for publication, and lets idle CPUs steal eligible queued threads. A steal holds
+only one run-queue lock; it releases that lock before acquiring the thread lock
+and revalidating affinity. IRQ-safe lock order is wait queue -> thread -> run
+queue. No lock crosses a context switch. IDs and slot allocation have short
+separate locks, released before allocation or TLB work.
+
+A yielding or blocking thread remains `on_cpu` until its old idle continuation
+has saved its context and switched stacks. Only that continuation can publish
+it as runnable. A remote wake before the switch records `wake_pending`; after
+the switch it enqueues the thread normally. This prevents simultaneous execution
+of one stack and closes the wake-before-park race. Queue membership checks remain
+under `SCHED_DEBUG`; active-stack publication is always rejected.
+
+`create()` without a CPU allows all currently online CPUs; an explicit CPU means
+singleton affinity. `set_affinity()` accepts a nonempty online CPU mask and
+requests asynchronous scheduling. Running stacks migrate only after switching
+off their CPU. Queued work is revalidated on dequeue. A blocked waiter temporarily
+stays on its timer CPU until cancellation and callback quiescence; it then honors
+the new mask. Workers have permanent singleton affinity. CPU hotplug is absent.
+Reschedule vector 0xe1 uses an atomic coalescing flag per CPU and does not wait
+for an acknowledgment. The synchronous control mailbox remains independent.
+
+`WaitQueue::wait` checks a caller predicate while holding the wait lock. Conditions
+must be published before `wake_one`/`wake_all`; predicates must be bounded and
+nonblocking. Wakeups recheck the predicate and cannot be assumed to transfer a
+resource. Wait queues and their contexts must outlive all waiters. Deadlines use
+absolute `clock::now()` nanoseconds. Timeout and signal compete under one queue
+lock, with exactly one result winning. A timed waiter cannot migrate or return
+until its owner-CPU timer is cancelled and any claimed callback completes.
+Untimed waiters use the same temporary migration pin for the park/resume handoff.
+
+`Completion` is sticky and wakes all waiters; callers serialize `reset()` against
+reuse. `Mutex` tracks its owning thread, sleeps under contention, supports a
+deadline, and rejects recursive locking. It allows barging and has no priority
+inheritance. `join()` retains its target through the wait, supports deadlines,
+and waits for off-stack retirement; it does not consume the caller's reference.
+`reap()` still consumes only the sole owner reference. Process slots and thread
+creation/reaping are available concurrently on every CPU. All process groups
+continue to share the kernel address space.
+
+One permanent kernel thread per CPU drains deferred work in batches of 32.
+Submission wakes it through an IRQ-safe wait queue. Callbacks are preemptible but
+must not block, allocate, or issue synchronous RPCs: a callback waiting for work
+on its own worker would deadlock. Deferred execution state follows the worker
+across switches, so preempting a callback does not prohibit blocking in unrelated
+threads. Bootstrap drains remain available before workers start; dispatch cannot
+strand queued bootstrap work behind a tickless, CPU-bound thread.
+
+Memory lock order is heap -> VM -> physical allocator. Transactions pin the
+caller, service incoming IPIs while acquiring heap/VM locks, then mask IRQs for
+the mutation. Even callers that entered with IF clear may temporarily service
+IPIs while waiting; they must hold no external spinlocks or preemption exclusions.
+The APIs enforce this context restriction and restore IF on return. Internal
+nested memory helpers track their own pins separately. Physical bitmap locking
+is short and never waits for IPIs. The VM transaction serializes shootdown
+senders; the receiver reloads CR3 and acknowledges without taking these locks.
+The sender skips itself, waits for all other online CPUs, and only then reclaims
+frames/tables. Query walks share VM serialization. Bootstrap allocator expansion
+remains initialization-only. These coarse memory locks prioritize correctness;
+per-CPU caches and batched invalidations can improve throughput independently.
+
+`clock::now()` clamps the per-CPU qualified clock to a common atomic monotonic
+value so moving a thread cannot move its deadline clock backwards. The cost is
+one shared cache line; a future common TSC epoch can eliminate that contention.
+Idle still uses CLI/check/STI-HLT. Optional MWAIT/MWAITX and deep idle require
+separate timer/broadcast validation and are not enabled by model name.
+
+Boot tests cover mutex contention across scheduling, remote completion wakeups,
+join/reaping and process creation on APs, concurrent heap/guarded-page allocation,
+IF-clear memory callers, actual idle stealing, timeout versus signal, affinity
+changes while parked, and cancellation while a preempted worker still owns a
+callback. A second live-register phase forces IRQ-return migration with x87,
+MMX, SSE/AVX and TLS state live (AVX-512 when detected). Smoke success is printed
+only after these tests finish. Existing `SELF_TESTS`, `SCHED_DEBUG`, and
+`LOG_LEVEL` controls apply without an independent scheduler logging convention.
 
 ### Debug and build controls
 
@@ -253,6 +499,16 @@ so an interrupted logger cannot deadlock emergency diagnostics. The banner and
 final boot marker remain visible even at LOG_LEVEL=0.
 
 `SELF_TESTS=0` disables runtime self-tests while retaining initialization checks.
+`SCHED_DEBUG=0` removes spinlock CPU-owner/recursion and run-queue membership
+checks (default 1). Essential lifetime and preemption safety checks stay enabled.
+Diagnostics use the existing `scheduler`, `thread`, `process`, `preempt`, `lock`,
+and `irq` components; no serial output is added to normal lock/switch paths.
+`FORCE_FXSAVE=1` disables XSAVE and AVX state for the legacy fallback test;
+`FORCE_XSAVE=1` disables only XSAVEOPT, selecting plain XSAVE when available.
+`FORCE_MSR_TLS=1` disables the FSGSBASE fast path. These switches never invent
+hardware support; FXSAVE takes precedence if both save overrides are specified.
+Startup logs identify the selected backend, image size, XCR0 mask, and TLS path.
+`SELF_TESTS=0` also omits the large SIMD test buffers and assembly probe.
 `FORCE_XAPIC=1`, `FORCE_REFERENCE_CLOCK=1`, and `FORCE_COUNTDOWN=1` disable optional
 backends without inventing unsupported capabilities. A firmware-enabled x2APIC
 cannot be downgraded by the override. Flags are tracked in the build directory,
@@ -512,9 +768,10 @@ these changes cannot silently regress the current foundation.
 Kernel physical allocation, virtual mappings, guarded page allocations, and a
 heap are implemented. The interfaces live in `memory.hpp`, `virtual_memory.hpp`,
 and `heap.hpp` under `kernel/include/kernel/`. All allocation/mutation interfaces
-require the bootstrap CPU with IF clear. They are not NMI-safe and do not
-provide concurrent allocator access. Page-table changes now use acknowledged
-remote TLB invalidation before reclaiming mappings or table pages.
+support concurrent process/boot callers on all CPUs, preserving IF. IRQ/deferred
+contexts and caller-held spinlocks/preemption exclusions are rejected. Memory
+lock acquisition may temporarily enable interrupts to service TLB IPIs; see the
+stages 4–5 contract above. Acknowledged remote invalidation precedes reclamation.
 
 ### Layout and initialization
 
@@ -646,9 +903,9 @@ Useful configurations: `make smoke QEMU_MEMORY=16M`,
 The kernel memory layer is ready for APIC/timer/device work. Future process
 support still needs separate address spaces, user-region/backing-object
 metadata, executable-loader policy, demand paging, copy-on-write, and recoverable
-user faults. Before concurrent callers, add interrupt exclusion/locking and
-per-CPU state. SMP additionally requires acknowledged TLB shootdowns before
-reusing unmapped frames or page tables. Buddy allocation, page-size promotion,
+user faults. Concurrent kernel allocation and acknowledged SMP TLB shootdowns
+are implemented; separate address spaces will need active-CPU tracking and
+address-space-specific invalidation. Buddy allocation, page-size promotion,
 boot-memory reclamation, and per-CPU slab caches are later optimizations rather
 than requirements of the current API.
 

@@ -109,9 +109,18 @@ bool initialize() {
     return true;
 }
 bool call(x86::CpuId target, Function function, void* context) {
-    if (target.value >= online_count() || !function || x86::current_cpu().interrupt_depth || x86::current_cpu().draining_work) return false;
+    x86::IrqGuard entry; // Validate CPU-local context before migration can occur.
+    if (target.value >= online_count() || !function || x86::current_cpu().interrupt_depth ||
+        x86::current_cpu().draining_work || preempt::depth()) return false;
+    preempt::Guard pin; // The RPC enables IF but must keep its caller CPU-affine.
     const auto state = x86::irq_save();
-    if (target.value == x86::current_cpu().id.value) { function(context); x86::irq_restore(state); return true; }
+    if (target.value == x86::current_cpu().id.value) {
+        ++x86::current_cpu().interrupt_depth;
+        function(context);
+        if (preempt::depth() != 1) debug::panic("smp", "local callback leaked preemption exclusion");
+        --x86::current_cpu().interrupt_depth;
+        x86::irq_restore(state); return true;
+    }
     // Permit incoming IPIs while waiting on another CPU or another producer.
     x86::enable_interrupts();
     auto& mailbox = mailboxes[target.value]; mailbox.producers.lock();
@@ -129,13 +138,13 @@ bool call(x86::CpuId target, Function function, void* context) {
 void shootdown() {
     const auto cpus = online_count();
     if (cpus <= 1) return;
-    if (x86::current_cpu().id.value) debug::panic("mm", "page-table mutation on AP");
+    const auto self = x86::current_cpu().id.value; // VM transaction serializes senders.
     const auto sequence = __atomic_add_fetch(&tlb_request, uint64_t(1), __ATOMIC_RELEASE);
-    for (uint32_t i = 1; i < cpus; ++i)
-        if (!apic::send(x86::cpu_at({i}).apic_id, apic::tlb_vector)) debug::panic("mm", "TLB IPI send failed");
+    for (uint32_t i = 0; i < cpus; ++i)
+        if (i != self && !apic::send(x86::cpu_at({i}).apic_id, apic::tlb_vector)) debug::panic("mm", "TLB IPI send failed");
     const auto limit = clock::reference_now() + 1000000000;
-    for (uint32_t i = 1; i < cpus; ++i)
-        while (__atomic_load_n(&mailboxes[i].tlb_done, __ATOMIC_ACQUIRE) != sequence) {
+    for (uint32_t i = 0; i < cpus; ++i)
+        while (i != self && __atomic_load_n(&mailboxes[i].tlb_done, __ATOMIC_ACQUIRE) != sequence) {
             if (clock::reference_now() >= limit) debug::panic("mm", "TLB shootdown timeout");
             x86::pause();
         }
@@ -152,15 +161,22 @@ bool self_test() {
         if (!call({i}, [](void* p) { *static_cast<uint32_t*>(p) = x86::current_cpu().id.value; }, &id) || id != i) return false;
     }
     if (cpus > 1) {
-        unsigned remote_thread = 0;
-        auto* t = thread::create([](void* p) {
-            thread::yield();
-            if (thread::sleep_until(clock::now() + 1000000)) *static_cast<unsigned*>(p) = x86::current_cpu().id.value;
+        auto* owner = process::create_kernel("smp-lifetime");
+        if (!owner) return false;
+        struct Probe { process::Process* owner; unsigned cpu = 0; } remote_thread{owner};
+        auto* t = thread::create(*owner, [](void* p) {
+            auto& probe = *static_cast<Probe*>(p);
+            preempt::disable(); preempt::request(); preempt::enable();
+            if (&thread::owner(*thread::current()) == probe.owner && preempt::can_block() &&
+                thread::sleep_until(clock::now() + 1000000)) probe.cpu = x86::current_cpu().id.value;
         }, &remote_thread, {1});
         if (!t) return false;
+        if (!call({1}, [](void* p) { thread::retain(*static_cast<thread::Thread*>(p)); }, t)) return false;
         const auto thread_limit = clock::reference_now() + 200000000;
         while (!thread::finished(*t) && clock::reference_now() < thread_limit) x86::pause();
-        if (!thread::finished(*t) || remote_thread != 1 || !thread::reap(*t)) return false;
+        if (!thread::finished(*t) || remote_thread.cpu != 1 || thread::reap(*t) || process::destroy(*owner)) return false;
+        if (!call({1}, [](void* p) { thread::release(*static_cast<thread::Thread*>(p)); }, t) ||
+            !thread::reap(*t) || !process::destroy(*owner)) return false;
         if (!irq::migration_self_test({1})) return false;
         // Populate a remote TLB, replace its PTE, and require the new frame.
         const auto a = memory::pages.allocate(), b = memory::pages.allocate();

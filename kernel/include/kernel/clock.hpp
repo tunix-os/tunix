@@ -15,7 +15,7 @@ uint64_t now();
 uint64_t reference_now();
 uint64_t tsc();
 void delay(uint64_t ns); // Bounded reference-counter polling, boot/control paths.
-void arm_event(uint64_t deadline);
+void arm_event(uint64_t deadline); // Owner CPU, IF clear; timer core only.
 void disarm_event();
 uint64_t maintenance_deadline();
 volatile uint64_t* hpet_registers();

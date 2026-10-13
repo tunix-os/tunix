@@ -1,7 +1,8 @@
 HOST_CXX ?= g++
 .PHONY: test test-faults test-interrupts
 # Host tests exercise the production parser and allocator with synthetic maps.
-test: $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+test: $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+	$(BUILD_DIR)/tests/xstate_test
 	$(BUILD_DIR)/tests/memory_test
 	$(BUILD_DIR)/tests/heap_test
 	$(BUILD_DIR)/tests/acpi_test
@@ -84,3 +85,17 @@ test-interrupts: smoke
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/fault-unhandled" INTERRUPT_FAULT_TEST=4
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/fault-unhandled/images/tunix.img" \
 	  --expect 'tunix: exception vector=0x00000000000000f1 error=0x0000000000000000'
+
+$(BUILD_DIR)/tests/xstate_test: tests/xstate_test.cpp kernel/include/kernel/xstate.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=undefined -fno-sanitize-recover=all tests/xstate_test.cpp -o "$@"
+
+.PHONY: test-xstate
+test-xstate: disk
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpus 4 --cpu Skylake-Client
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpus 4 --cpu EPYC
+	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/plain-xsave" FORCE_XSAVE=1 FORCE_FXSAVE=0 FORCE_MSR_TLS=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/plain-xsave/images/tunix.img" --cpus 4 --cpu Skylake-Client
+	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/fxsave" FORCE_FXSAVE=1 FORCE_XSAVE=0 FORCE_MSR_TLS=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/fxsave/images/tunix.img" --cpus 4 --cpu EPYC

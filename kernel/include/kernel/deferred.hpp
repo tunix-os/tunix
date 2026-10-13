@@ -41,7 +41,8 @@ private:
 // needs a future mailbox, not direct access to another CPU's queue.
 // Work must remain alive until all queued/running callbacks
 // finish. Requeue from a callback is permitted; recursive drains are rejected.
-// Callbacks run with the caller's IF state; no allocations in submission.
+// After startup, a pinned worker runs callbacks with IF set. Callbacks may be
+// preempted but cannot block or allocate. Submission never allocates.
 Submit defer(DeferredWork& work);
 size_t drain_deferred(size_t budget);
 }

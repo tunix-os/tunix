@@ -72,12 +72,18 @@ hard IRQs; interrupt handlers record counters. Changing build controls rebuilds
 the kernel automatically. Forced backends must be supported; an active
 firmware x2APIC mode is never forcibly downgraded.
 
-Kernel threads are cooperative and CPU-affine, with guarded stacks and
-timer-based sleep. Processes, preemption, userspace, PCI/MSI, and CPU hotplug
-remain future work. Memory mutation stays on the bootstrap CPU, with remote TLB
-acknowledgments before reclamation. Bring-up currently supports 16 CPUs and 64
-threads. QEMU TCG validates xAPIC/countdown and HPET/PM paths; x2APIC and
-TSC-deadline paths still need validation on KVM or physical hardware.
+Kernel threads support SMP preemption, CPU affinity and migration, per-CPU FIFO
+round-robin queues, idle stealing, and a 5-ms quantum when work competes.
+Wait queues, timed mutexes/completions, joins, and per-CPU deferred workers use
+protected thread lifetimes and guarded stacks. FP/SIMD is enabled, with eager
+extended-state preservation on switches and interrupt entry. Allocation and
+mapping updates work concurrently on all CPUs, with acknowledged TLB invalidation
+before reclamation. The current limits are 16 CPUs and 64 threads, including
+one permanent deferred worker per CPU.
+
+Isolated userspace processes, PCI/MSI, and CPU hotplug remain future work.
+QEMU TCG validates xAPIC/countdown and HPET/PM paths; x2APIC and TSC-deadline
+paths still need validation on KVM or physical hardware.
 
 The image is recreated when requested, so size overrides take effect. Outputs
 are `build/kernel/tunix.elf` (with symbols), `build/kernel/tunix.map`, and
@@ -94,7 +100,7 @@ kernel/
   irq/           Allocation-free deferred work and indexed software timer heap
   include/       Kernel interfaces
   mm/            Boot memory map, physical-page allocator, heap, memory self-tests
-  proc/          Cooperative kernel threads; process support remains a stub
+  proc/          Process ownership, preemptible threads, FP/SIMD context tests
   fs/            VFS stub
   sys/           Syscall stub
   ipc/           IPC stub for future services
@@ -114,3 +120,18 @@ build/           Generated artifacts (ignored by Git)
 `kernel/Makefile` and `tools/Makefile` delegate to the root build.
 `userspace/Makefile` is a placeholder; userspace source is not built or run yet.
 See [docs/design.md](docs/design.md) for boot details and scaffold boundaries.
+
+Process/thread foundations include explicit kernel process groups, stable
+PIDs/TIDs, reference-protected reclamation, a separate FIFO policy, and nested
+preemption exclusions. IRQ-return preemption preserves the interrupted frame,
+extended state, and TLS bases. Ordinary kernel C++ may use SSE2/FP; optional
+AVX/AVX2 and AVX-512 code is gated by runtime capabilities and enabled state.
+
+`make test-xstate` tests real non-yielding SMP threads, FP/vector patterns, nested
+interrupts, cross-CPU migration, TLS, compiler-generated arithmetic, and forced
+backend fallbacks. `make test-platform` also exercises timed waits, affinity
+changes while blocked, worker preemption, stealing, and concurrent allocation.
+`FORCE_FXSAVE=1`, `FORCE_XSAVE=1`, and `FORCE_MSR_TLS=1` select diagnostic paths;
+`SCHED_DEBUG=0` disables optional lock-owner and queue-membership checks. Live
+AVX-512 testing still needs capable hardware/emulation. See [the design](docs/design.md)
+for the Zen 1/Skylake contract, current limits, and remaining scheduling work.

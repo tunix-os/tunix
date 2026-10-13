@@ -2,6 +2,7 @@
 #include <kernel/interrupts.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/apic.hpp>
+#include <kernel/debug.hpp>
 #include <stddef.h>
 
 extern "C" char stack_top[];
@@ -16,6 +17,20 @@ bool on_interrupt_stack(unsigned index, uintptr_t address, size_t bytes);
 }
 namespace {
 using namespace kernel::x86;
+// Common accounting also covers exceptions/IST and spurious interrupts.
+// Assembly invokes the outermost-return scheduling hook after this scope.
+class InterruptScope {
+public:
+    InterruptScope() : cpu_(current_cpu()), preempt_(cpu_.preempt_count) { ++cpu_.interrupt_depth; }
+    ~InterruptScope() {
+        if (cpu_.preempt_count != preempt_)
+            kernel::debug::panic("irq", "handler leaked preemption exclusion");
+        --cpu_.interrupt_depth;
+    }
+private:
+    CpuLocal& cpu_;
+    unsigned preempt_;
+};
 struct [[gnu::packed]] Gate {
     uint16_t low, selector;
     uint8_t ist, attributes;
@@ -120,6 +135,7 @@ extern "C" void x86_interrupt_dispatch(kernel::x86::InterruptFrame& frame) {
     // Kernel GS already names CpuLocal. Userspace entry, SWAPGS/NMI handling,
     // and user return validation must be added together before exposing ring 3.
     if (frame.cs != kernel_code_selector || frame.vector >= 256) fatal(frame);
+    InterruptScope scope;
     if (probing && ((frame.vector == 2 && frame.rip == reinterpret_cast<uintptr_t>(x86_nmi_probe_return)) ||
                     (frame.vector == 18 && frame.rip == reinterpret_cast<uintptr_t>(x86_mc_probe_return)))) {
         if (!on_interrupt_stack(frame.vector == 2 ? 1 : 2,
@@ -130,9 +146,7 @@ extern "C" void x86_interrupt_dispatch(kernel::x86::InterruptFrame& frame) {
     auto& cpu = current_cpu();
     if (kernel::apic::dispatch(frame)) return;
     if (frame.vector >= 32 && cpu.handlers[frame.vector]) {
-        ++cpu.interrupt_depth;
         cpu.handlers[frame.vector](frame);
-        --cpu.interrupt_depth;
         return;
     }
     fatal(frame);

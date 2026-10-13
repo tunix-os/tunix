@@ -149,8 +149,14 @@ bool initialize_local() {
     return cpu.lapic_hz >= 10000;
 }
 uint64_t now() {
+    preempt::Guard pin; // Epoch and TSC must be read on the same CPU.
     const auto& cpu = x86::current_cpu();
-    return cpu.use_tsc ? cpu.clock_epoch + tsc_scale.ns(tsc() - cpu.tsc_epoch) : reference_now();
+    const auto value = cpu.use_tsc ? cpu.clock_epoch + tsc_scale.ns(tsc() - cpu.tsc_epoch) : reference_now();
+    static uint64_t latest;
+    auto seen = __atomic_load_n(&latest, __ATOMIC_RELAXED);
+    while (seen < value && !__atomic_compare_exchange_n(&latest, &seen, value, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    return seen > value ? seen : value; // Migration cannot move monotonic time backwards.
+
 }
 uint64_t maintenance_deadline() {
     // Extending a short reference requires sampling before wrap, even if TSC

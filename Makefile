@@ -23,10 +23,13 @@ help:
 	  'make test-faults      Verify paging, guards, aliases, and TLB protection in QEMU' \
 	  'make test-interrupts  Verify descriptor tables, interrupt return, and fatal exceptions' \
 	  'make test-platform   Verify SMP, Q35 HPET, PM fallback, and sparse CPU IDs' \
+	  'make test-xstate     Verify preemption, SIMD/TLS state and forced fallbacks' \
 	  'make check-tools      Check tools for build, images, and QEMU' \
 	  'make clean            Remove generated build artifacts' \
 	  'Overrides: CROSS=x86_64-elf- QEMU_MEMORY=128M QEMU_CPUS=4 DISK_SIZE_MB=64' \
-	  'Debug: LOG_LEVEL=0..4 SELF_TESTS=0|1 FORCE_XAPIC=1 FORCE_COUNTDOWN=1 FORCE_REFERENCE_CLOCK=1'
+	  'Debug: LOG_LEVEL=0..4 SELF_TESTS=0|1 SCHED_DEBUG=0|1' \
+	  'Fallbacks: FORCE_XAPIC=1 FORCE_COUNTDOWN=1 FORCE_REFERENCE_CLOCK=1' \
+	  'State: FORCE_FXSAVE=1 FORCE_XSAVE=1 FORCE_MSR_TLS=1'
 
 check-tools:
 	@for tool in "$(CXX)" "$(CC)" "$(LD)" "$(GRUB_FILE)" "$(GRUB_MKIMAGE)" "$(PYTHON)" "$(QEMU)"; do \

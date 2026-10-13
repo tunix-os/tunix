@@ -1,12 +1,37 @@
 #pragma once
 #include <kernel/cpu.hpp>
+#include <kernel/process.hpp>
 namespace kernel::thread {
 struct Thread;
+struct Id { uint64_t value; };
 using Function = void (*)(void*);
-// Minimal cooperative, CPU-affine kernel threads. Creation/reaping is BSP-only;
-// stacks are guarded, allocations happen outside interrupt context. Online AP
-// publication uses the call mailbox; threads do not migrate between CPUs.
-Thread* create(Function function, void* context, x86::CpuId cpu = {0});
+using CpuMask = uint64_t;
+constexpr x86::CpuId automatic_cpu{UINT32_MAX};
+// Explicit CPU selects singleton affinity; the default allows all online CPUs.
+Thread* create(Function function, void* context, x86::CpuId cpu = automatic_cpu);
+Thread* create(process::Process& owner, Function function, void* context, x86::CpuId cpu = automatic_cpu);
+// Asynchronous: pending waits finish timer cleanup on their previous CPU.
+// Workers reject affinity changes. Callers must own a live reference.
+bool set_affinity(Thread& thread, CpuMask mask);
+CpuMask affinity(const Thread& thread);
+x86::CpuId assigned_cpu(Thread& thread);
+void reschedule(); // Scheduler checkpoint, including preemptible deferred workers.
+bool start_workers();
+void wake_worker(); // Current CPU, IRQ-safe.
+bool is_worker();
+bool worker_started();
+bool in_deferred();
+void set_deferred(bool active);
+bool multitasking_self_test();
+Thread* current(); // Borrowed, current thread only. Null on the boot/idle stack.
+Id id(const Thread& thread);
+process::Process& owner(const Thread& thread);
+// create returns one owning reference; retain/release manage extra references.
+// reap consumes the sole owning reference after execution and callbacks stop.
+// Callers must own a live reference before retaining; raw stale pointers fail
+// that contract even if a later thread occupies the same slot.
+void retain(Thread& thread);
+void release(Thread& thread);
 void yield();
 bool sleep_until(uint64_t deadline);
 bool finished(const Thread& thread);
@@ -15,4 +40,8 @@ void initialize_local();
 bool run_one();
 [[noreturn]] void idle();
 bool self_test();
+uint64_t slice_deadline(); // Timer-core hooks; owner CPU, IF clear.
+void on_timer(uint64_t now);
+uint64_t preemptions();
+bool extended_state_self_test(bool migrate = false);
 }

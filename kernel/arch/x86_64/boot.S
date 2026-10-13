@@ -60,7 +60,8 @@ _start:
     jne 1b
 
     mov %cr4, %eax
-    or $(1 << 5), %eax           /* PAE */
+    and $~((1 << 18) | (1 << 16)), %eax
+    or $((1 << 5) | (1 << 9) | (1 << 10)), %eax           /* PAE */
     mov %eax, %cr4
     mov $pml4, %eax
     mov %eax, %cr3
@@ -70,6 +71,8 @@ _start:
     wrmsr
     lgdt gdt_pointer
     mov %cr0, %eax
+    and $~((1 << 2) | (1 << 3)), %eax
+    or $((1 << 1) | (1 << 5)), %eax
     or $(1 << 31), %eax          /* paging */
     mov %eax, %cr0
     ljmp $0x08, $long_mode
@@ -90,6 +93,11 @@ long_mode:
     mov %ax, %fs
     mov %ax, %gs
     movabs $stack_top, %rsp      /* high-half runtime stack */
+    fninit
+    sub $8, %rsp
+    movl $0x1f80, (%rsp)
+    ldmxcsr (%rsp)
+    add $8, %rsp
     mov %ebp, %edi               /* SysV: magic, info pointer */
     mov %esi, %esi               /* explicitly zero-extend the info pointer */
     xor %ebp, %ebp

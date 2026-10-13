@@ -16,9 +16,10 @@ $(KERNEL_ELF): $(KERNEL_OBJS) kernel/arch/$(ARCH)/linker.ld
 	  -Map "$(BUILD_DIR)/kernel/tunix.map" -o "$@" $(KERNEL_OBJS)
 	$(GRUB_FILE) --is-x86-multiboot2 "$@"
 
-$(BUILD_DIR)/kernel/%.o: kernel/%.cpp mk/config.mk $(BUILD_DIR)/kernel/flags
+# State enable/save/restore plumbing cannot itself use the state it manages.
+$(BUILD_DIR)/kernel/%.o: kernel/%.cpp mk/config.mk mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c "$<" -o "$@"
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter kernel/arch/x86_64/xstate.cpp,$<),-mgeneral-regs-only) -MMD -MP -c "$<" -o "$@"
 
 $(BUILD_DIR)/kernel/%.o: kernel/%.S mk/config.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"

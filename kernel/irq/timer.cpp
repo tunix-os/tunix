@@ -4,18 +4,22 @@
 #include <kernel/x86_io.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/apic.hpp>
+#include <kernel/thread.hpp>
 namespace kernel::timer {
 namespace {
 void reprogram() {
     auto* first = x86::current_cpu().timers.first();
     const auto maintenance = clock::maintenance_deadline();
-    if (!first && maintenance == UINT64_MAX) { clock::disarm_event(); return; }
-    clock::arm_event(first && first->deadline < maintenance ? first->deadline : maintenance);
+    auto deadline = first && first->deadline < maintenance ? first->deadline : maintenance;
+    if (thread::slice_deadline() < deadline) deadline = thread::slice_deadline();
+    if (deadline == UINT64_MAX) { clock::disarm_event(); return; }
+    clock::arm_event(deadline);
 }
 void interrupt(x86::InterruptFrame&) {
     auto& cpu = x86::current_cpu(); ++cpu.timer_interrupts;
     (void)clock::reference_now(); // Service reference wrap even with TSC reads.
     const auto now = clock::now();
+    thread::on_timer(now);
     for (unsigned budget = 0; budget < 32; ++budget) {
         auto* timer = cpu.timers.first();
         if (!timer || timer->deadline > now) break;
@@ -73,6 +77,7 @@ bool cancel(Timer& timer) {
     if (earliest) reprogram();
     return !busy;
 }
+void refresh() { reprogram(); }
 void initialize_local() {
     x86::current_cpu().handlers[apic::timer_vector] = interrupt;
     reprogram();

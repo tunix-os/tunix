@@ -27,7 +27,7 @@ private:
     size_t size_ = 0;
 };
 
-// Single CPU, IF clear. Physical frame ownership belongs to the caller.
+// SMP serialized; process/boot context. Physical frame ownership belongs to the caller.
 // Zero denotes failure. Contiguous allocations accept a power-of-two alignment
 // in pages, and optional physical bounds for DMA/bootstrap constraints.
 class PageAllocator {
@@ -44,7 +44,7 @@ public:
     uint64_t allocate(size_t count = 1, size_t alignment = 1,
                       uint64_t minimum = 0, uint64_t maximum = UINT64_MAX);
     bool release(uint64_t address, size_t count = 1);
-    size_t free_pages() const { return free_pages_; }
+    size_t free_pages() const { return __atomic_load_n(&free_pages_, __ATOMIC_RELAXED); }
     uint64_t limit() const { return limit_; }
 private:
     static constexpr size_t bootstrap_words = physical_limit / page_size / 64;

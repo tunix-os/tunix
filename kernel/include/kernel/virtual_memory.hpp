@@ -20,6 +20,8 @@ constexpr uintptr_t device_mapping_base = mapping_end - (16ull << 20);
 constexpr uintptr_t allocation_base = mapping_end;
 constexpr size_t allocation_pages = 262144; // 1 GiB of pageable kernel VA; RAM is not capped.
 
+// Process/boot context on any CPU; no caller-held spinlocks/preemption guards.
+// IF is preserved but may be enabled while waiting for serialized mutations.
 // Public mutations are confined to the mapping window. They borrow physical
 // frames; the caller owns their lifetime. Kernel/direct-map mappings are fixed.
 bool map_page(VirtualAddress va, PhysicalAddress pa, Access access,
@@ -42,7 +44,7 @@ bool free_pages(PageAllocation allocation);
 // The caller chooses a free address in the mapping window and owns unmapping.
 bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count);
 struct DeviceMapping { void* base = nullptr; size_t count = 0; };
-// Bootstrap CPU, IF clear. Owns VA/tables, borrows device frames. Page aligned.
+// Any CPU, process/boot context. Owns VA/tables, borrows device frames. Page aligned.
 DeviceMapping map_device(PhysicalAddress pa, size_t count);
 bool unmap_device(DeviceMapping mapping);
 // Bootstrap discovery only, IF clear. Copies at most 4096 bytes; never exposes

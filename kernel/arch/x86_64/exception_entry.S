@@ -38,9 +38,20 @@ interrupt_common:
     push %rax
     cld                         /* SysV requires DF=0; IRET restores saved DF. */
     mov %rsp, %rbp               /* Callee-saved anchor across stack alignment. */
+    mov x86_xstate_bytes(%rip), %eax
+    sub %rax, %rsp
+    and $-64, %rsp
+    mov %rsp, %r12               /* Per-entry image, also on nested IST stacks. */
     mov %rsp, %rdi
-    and $-16, %rsp
+    call x86_xstate_save_full
+    lea x86_initial_xstate(%rip), %rdi
+    call x86_xstate_restore      /* Clean x87/MXCSR/vector state for C++ handlers. */
+    mov %rbp, %rdi
     call x86_interrupt_dispatch
+    mov %rbp, %rdi
+    call x86_interrupt_return   /* IF remains clear; EOI/nesting already done. */
+    mov %r12, %rdi
+    call x86_xstate_restore
     mov %rbp, %rsp
     add $8, %rsp                 /* CR2 snapshot */
     pop %r15

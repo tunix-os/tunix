@@ -1,118 +1,262 @@
-#include <kernel/thread.hpp>
+#include "internal.hpp"
+#include <kernel/preempt.hpp>
+#include <kernel/spinlock.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/irq_state.hpp>
 #include <kernel/x86_io.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/apic.hpp>
 #include <new> // Placement construction only; no global allocating new/delete.
-extern "C" void x86_switch_context(uintptr_t* old_stack, uintptr_t new_stack);
+
 namespace kernel::thread {
-enum class State : uint8_t { free, ready, running, sleeping, dead, retired };
-struct Thread {
-    Thread() : sleeper(wake, this) {}
-    uintptr_t stack = 0;
-    memory::PageAllocation allocation;
-    Function function = nullptr;
-    void* context = nullptr;
-    Thread* next = nullptr;
-    x86::CpuId cpu{};
-    State state = State::free;
-    static void wake(void* pointer);
-    timer::Timer sleeper;
-};
 namespace {
 alignas(Thread) uint8_t storage[64][sizeof(Thread)];
 Thread* threads[64];
-struct Scheduler { uintptr_t idle_stack = 0, idle_top = 0; Thread* current = nullptr; Thread* head = nullptr; Thread* tail = nullptr; };
-Scheduler schedulers[x86::max_cpus];
+uint64_t next_id = 1;
+SpinLock pool_lock;
+struct Scheduler {
+    x86::xstate::Context idle;
+    alignas(64) uint8_t idle_image[x86::xstate::maximum_bytes]{};
+    uintptr_t idle_top = 0;
+    Thread* current = nullptr;
+    SpinLock lock;
+    FifoPolicy policy;
+    unsigned load = 0;
+    bool ipi_pending = false;
+    Thread* worker = nullptr;
+    WaitQueue work_wait;
+    uint64_t deadline = UINT64_MAX, preemptions = 0;
+};
+constinit Scheduler schedulers[x86::max_cpus]{};
+unsigned irq_probe_ok;
+void preemption_probe(x86::InterruptFrame&) {
+    __atomic_fetch_and(&irq_probe_ok, x86::current_cpu().interrupt_depth == 1 && !preempt::can_block() &&
+        !sleep_until(0) && !smp::call({0}, [](void*) {}, nullptr), __ATOMIC_RELAXED);
+    preempt::request(); // Outermost IRQ return must now perform the handoff.
+}
 Scheduler& scheduler() { return schedulers[x86::current_cpu().id.value]; }
-void enqueue(Scheduler& s, Thread& t) {
-    t.next = nullptr;
-    if (s.tail) s.tail->next = &t; else s.head = &t;
-    s.tail = &t; t.state = State::ready;
+uint64_t online_mask() { return (1ull << smp::online_count()) - 1; }
+void kick(x86::CpuId cpu) {
+    if (cpu.value == x86::current_cpu().id.value) { preempt::request(); return; }
+    if (!__atomic_load_n(&x86::cpu_at(cpu).online, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_exchange_n(&schedulers[cpu.value].ipi_pending, true, __ATOMIC_ACQ_REL) &&
+        !apic::send(x86::cpu_at(cpu).apic_id, apic::call_vector)) debug::panic("scheduler", "reschedule IPI failed");
+}
+x86::CpuId placement(Thread& t) {
+    if (t.migration_pins) return t.cpu;
+    auto best = t.cpu;
+    unsigned minimum = UINT32_MAX;
+    for (unsigned i = 0; i < x86::max_cpus; ++i) {
+        if (!(t.affinity & (1ull << i))) continue;
+        const auto load = __atomic_load_n(&schedulers[i].load, __ATOMIC_RELAXED);
+        if (load < minimum || (load == minimum && i == t.cpu.value)) { minimum = load; best = {i}; }
+    }
+    return best;
+}
+// Thread lock -> run queue lock. A dequeue drops the queue lock before taking
+// the thread lock. Only off-stack threads may enter a run queue.
+void enqueue(Thread& t) {
+    if (t.on_cpu) debug::panic("scheduler", "publishing active stack");
+    t.cpu = placement(t);
+    auto& s = schedulers[t.cpu.value];
+    { LockedIrq guard(s.lock);
+      __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
+      s.policy.enqueue(t); __atomic_add_fetch(&s.load, 1u, __ATOMIC_RELAXED); }
+    kick(t.cpu);
+}
+Thread* take(unsigned cpu, bool steal) {
+    auto& s = schedulers[cpu];
+    LockedIrq guard(s.lock);
+    auto* t = steal ? s.policy.steal(x86::current_cpu().id.value) : s.policy.pick_next();
+    if (t) __atomic_sub_fetch(&s.load, 1u, __ATOMIC_RELAXED);
+    return t;
+}
+void reschedule_interrupt(x86::InterruptFrame&) {
+    __atomic_store_n(&scheduler().ipi_pending, false, __ATOMIC_RELEASE);
+    preempt::request();
 }
 [[noreturn]] void enter() {
     x86::enable_interrupts();
-    auto* t = scheduler().current;
+    auto* t = current();
     t->function(t->context);
+    if (!preempt::can_block()) debug::panic("thread", "exit in atomic context");
     x86::disable_interrupts();
-    t->state = State::dead;
-    x86_switch_context(&t->stack, scheduler().idle_stack);
+    { LockedIrq guard(t->lock); __atomic_store_n(&t->state, State::dead, __ATOMIC_RELEASE); }
+    x86_switch_context(&t->machine, &scheduler().idle);
     debug::panic("thread", "returned to exited thread");
 }
 }
-void Thread::wake(void* pointer) {
-    auto& t = *static_cast<Thread*>(pointer);
-    x86::IrqGuard guard;
-    if (t.state == State::sleeping) enqueue(scheduler(), t);
+void initialize_local() {
+    x86::current_cpu().handlers[apic::call_vector] = reschedule_interrupt;
+    auto& s = scheduler();
+    s.idle_top = x86::current_cpu().tss.rsp[0];
+    s.idle.image = s.idle_image;
+    x86::xstate::initialize_image(s.idle_image);
 }
-void initialize_local() { scheduler().idle_top = x86::current_cpu().tss.rsp[0]; }
+Thread* current() { x86::IrqGuard guard; return scheduler().current; }
+Id id(const Thread& t) { return t.identity; }
+process::Process& owner(const Thread& t) { return *t.process; }
+void retain(Thread& t) {
+    auto n = __atomic_load_n(&t.references, __ATOMIC_RELAXED);
+    do {
+        if (!n || n == UINT32_MAX) debug::panic("thread", "invalid retain");
+    } while (!__atomic_compare_exchange_n(&t.references, &n, n + 1, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+void release(Thread& t) {
+    auto n = __atomic_load_n(&t.references, __ATOMIC_RELAXED);
+    do {
+        if (n <= 1) debug::panic("thread", "owning reference requires reap");
+    } while (!__atomic_compare_exchange_n(&t.references, &n, n - 1, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+}
 Thread* create(Function function, void* context, x86::CpuId cpu) {
+    return create(process::kernel_process(), function, context, cpu);
+}
+Thread* create(process::Process& owner, Function function, void* context, x86::CpuId cpu) {
     x86::IrqGuard guard;
-    if (x86::current_cpu().id.value || !function || cpu.value >= x86::max_cpus ||
-        x86::current_cpu().interrupt_depth) return nullptr;
-    if (cpu.value && x86::cpu_at(cpu).id.value != cpu.value) return nullptr;
-    for (size_t i = 0; i < 64; ++i) {
-        if (threads[i] && threads[i]->state != State::free) continue;
-        auto& t = *new (storage[i]) Thread;
-        threads[i] = &t;
-        t.allocation = memory::allocate_pages(4, true);
-        if (!t.allocation.base) return nullptr;
-        t.function = function; t.context = context; t.cpu = cpu;
-        auto* stack = reinterpret_cast<uintptr_t*>(static_cast<uint8_t*>(t.allocation.base) + 4 * 4096);
-        *--stack = 0; // SysV function-entry stack alignment (RSP mod 16 == 8).
-        *--stack = reinterpret_cast<uintptr_t>(enter);
-        for (unsigned i = 0; i < 6; ++i) *--stack = 0;
-        t.stack = reinterpret_cast<uintptr_t>(stack);
-        if (cpu.value && __atomic_load_n(&x86::cpu_at(cpu).online, __ATOMIC_ACQUIRE)) {
-            if (!smp::call(cpu, [](void* p) { enqueue(scheduler(), *static_cast<Thread*>(p)); }, &t)) {
-                memory::free_pages(t.allocation); return nullptr;
-            }
-        } else enqueue(schedulers[cpu.value], t);
-        return &t;
+    if (!function || x86::current_cpu().interrupt_depth || in_deferred() || preempt::depth()) return nullptr;
+    const bool automatic = cpu.value == UINT32_MAX;
+    if (!automatic && (cpu.value >= x86::max_cpus || (cpu.value && x86::cpu_at(cpu).id.value != cpu.value))) return nullptr;
+    Thread* result = nullptr;
+    {
+        LockedIrq pool(pool_lock);
+        for (size_t i = 0; i < 64; ++i) {
+            if (threads[i] && __atomic_load_n(&threads[i]->state, __ATOMIC_ACQUIRE) != State::free) continue;
+            result = new (storage[i]) Thread; threads[i] = result;
+            __atomic_store_n(&result->state, State::constructing, __ATOMIC_RELEASE);
+            if (!next_id) debug::panic("thread", "TID exhaustion");
+            result->identity = {next_id++}; break;
+        }
     }
-    return nullptr;
+    if (!result) return nullptr;
+    auto& t = *result;
+    t.allocation = memory::allocate_pages(8, true);
+    if (t.allocation.base) t.extended_state = memory::allocate_pages((x86::xstate::bytes() + 4095) / 4096);
+    if (!t.extended_state.base) {
+        if (t.allocation.base) memory::free_pages(t.allocation);
+        __atomic_store_n(&t.state, State::free, __ATOMIC_RELEASE); return nullptr;
+    }
+    t.machine.image = t.extended_state.base;
+    x86::xstate::initialize_image(t.machine.image);
+    process::attach(owner, t);
+    t.function = function; t.context = context;
+    t.cpu = automatic ? x86::current_cpu().id : cpu;
+    t.affinity = automatic ? online_mask() : 1ull << cpu.value;
+    auto* stack = reinterpret_cast<uintptr_t*>(static_cast<uint8_t*>(t.allocation.base) + t.allocation.count * 4096);
+    *--stack = 0;
+    *--stack = reinterpret_cast<uintptr_t>(enter);
+    for (unsigned i = 0; i < 6; ++i) *--stack = 0;
+    t.machine.stack = reinterpret_cast<uintptr_t>(stack);
+    { LockedIrq state(t.lock); enqueue(t); }
+    return &t;
+}
+void reschedule() {
+    const auto flags = x86::irq_save();
+    auto& s = scheduler(); auto* t = s.current;
+    if (!t || preempt::depth() || x86::current_cpu().interrupt_depth) debug::panic("thread", "atomic reschedule");
+    { LockedIrq guard(t->lock); __atomic_store_n(&t->state, State::yielding, __ATOMIC_RELEASE); }
+    x86_switch_context(&t->machine, &s.idle);
+    x86::irq_restore(flags);
 }
 void yield() {
-    const auto state = x86::irq_save();
-    auto& s = scheduler(); auto* t = s.current;
-    if (!t || x86::current_cpu().interrupt_depth || x86::current_cpu().draining_work)
-        debug::panic("thread", "yield outside thread context");
-    enqueue(s, *t);
-    x86_switch_context(&t->stack, s.idle_stack);
-    x86::irq_restore(state);
+    if (!preempt::can_block()) debug::panic("thread", "yield in atomic context");
+    reschedule();
+}
+void wake_locked(Thread& t) {
+    if (__atomic_load_n(&t.state, __ATOMIC_ACQUIRE) != State::sleeping) debug::panic("wait", "wake of non-waiting thread");
+    if (t.on_cpu) t.wake_pending = true; else enqueue(t);
+}
+void park_current() {
+    auto& s = scheduler();
+    x86_switch_context(&s.current->machine, &s.idle);
 }
 bool sleep_until(uint64_t deadline) {
-    const auto state = x86::irq_save();
-    auto& s = scheduler(); auto* t = s.current;
-    if (!t || x86::current_cpu().interrupt_depth || x86::current_cpu().draining_work || !timer::arm(t->sleeper, deadline)) {
-        x86::irq_restore(state); return false;
-    }
-    t->state = State::sleeping;
-    x86_switch_context(&t->stack, s.idle_stack);
-    x86::irq_restore(state); return true;
+    if (!preempt::can_block()) return false;
+    return current()->sleep_queue.wait([](void*) { return false; }, nullptr, deadline) == WaitResult::timed_out;
 }
 bool run_one() {
     x86::IrqGuard guard;
     auto& s = scheduler();
-    if (s.current || !s.head || x86::current_cpu().draining_work) return false;
-    auto* t = s.head; s.head = t->next;
-    if (!s.head) s.tail = nullptr;
-    t->next = nullptr; t->state = State::running; s.current = t;
+    if (s.current || x86::current_cpu().draining_work || x86::current_cpu().interrupt_depth || preempt::depth()) return false;
+    if (!worker_started() && x86::current_cpu().deferred.pending()) return false;
+    auto* t = take(x86::current_cpu().id.value, false);
+    if (!t) for (unsigned i = 0; i < smp::online_count(); ++i) {
+        if (i != x86::current_cpu().id.value && (t = take(i, true))) break;
+    }
+    if (!t) return false;
+    {
+        LockedIrq state(t->lock);
+        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != State::ready || t->on_cpu) debug::panic("scheduler", "invalid dequeue state");
+        if (!(t->affinity & (1ull << x86::current_cpu().id.value)) && !t->migration_pins) { enqueue(*t); return true; }
+        t->cpu = x86::current_cpu().id; t->on_cpu = true; __atomic_store_n(&t->state, State::running, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&x86::current_cpu().need_resched, false, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&s.load, 1u, __ATOMIC_RELAXED);
+    s.current = t; x86::current_cpu().draining_work = t->deferred_active;
     x86::set_kernel_entry_stack(reinterpret_cast<uintptr_t>(t->allocation.base) + t->allocation.count * 4096);
-    x86_switch_context(&s.idle_stack, t->stack);
-    s.current = nullptr;
+    s.deadline = __atomic_load_n(&s.load, __ATOMIC_RELAXED) > 1 ? clock::now() + 5000000 : UINT64_MAX;
+    timer::refresh();
+    x86_switch_context(&s.idle, &t->machine);
+    s.deadline = UINT64_MAX;
+    timer::refresh();
+    s.current = nullptr; x86::current_cpu().draining_work = false;
+    __atomic_sub_fetch(&s.load, 1u, __ATOMIC_RELAXED);
     x86::set_kernel_entry_stack(s.idle_top);
-    if (t->state == State::dead) __atomic_store_n(&t->state, State::retired, __ATOMIC_RELEASE);
+    bool dead;
+    {
+        LockedIrq state(t->lock);
+        t->on_cpu = false;
+        dead = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == State::dead;
+        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == State::yielding || (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == State::sleeping && t->wake_pending)) {
+            t->wake_pending = false; enqueue(*t);
+        }
+    }
+    if (dead) {
+        // Wake joiners under the execution reference; publish retirement last,
+        // after releasing it. No code may access t after that publication.
+        __atomic_store_n(&t->exited, true, __ATOMIC_RELEASE);
+        t->joiners.wake_all();
+        release(*t);
+        __atomic_store_n(&t->state, State::retired, __ATOMIC_RELEASE);
+    }
     return true;
+}
+uint64_t slice_deadline() { return scheduler().deadline; }
+void on_timer(uint64_t now) {
+    auto& s = scheduler();
+    if (s.current && now >= s.deadline) {
+        s.deadline = UINT64_MAX;
+        preempt::request();
+    }
+}
+uint64_t preemptions() { x86::IrqGuard guard; return scheduler().preemptions; }
+void interrupt_return(x86::InterruptFrame& frame) {
+    auto& cpu = x86::current_cpu();
+    if (frame.vector == 2 || frame.vector == 8 || frame.vector == 18 ||
+        !(frame.rflags & (1ull << 9)) || frame.cs != x86::kernel_code_selector ||
+        cpu.interrupt_depth || cpu.preempt_count || !preempt::pending()) return;
+    auto& s = scheduler();
+    if (!s.current) return;
+    __atomic_store_n(&cpu.need_resched, false, __ATOMIC_RELAXED);
+    ++s.preemptions;
+    auto* t = s.current;
+    { LockedIrq guard(t->lock); __atomic_store_n(&t->state, State::yielding, __ATOMIC_RELEASE); }
+    x86_switch_context(&t->machine, &s.idle);
 }
 bool finished(const Thread& thread) { return __atomic_load_n(&thread.state, __ATOMIC_ACQUIRE) == State::retired; }
 bool reap(Thread& t) {
     x86::IrqGuard guard;
-    if (x86::current_cpu().id.value || !finished(t) || t.sleeper.queued || t.sleeper.running || t.sleeper.index != SIZE_MAX) return false;
-    if (!memory::free_pages(t.allocation)) return false;
-    t.allocation = {}; t.sleeper.owner = UINT32_MAX; t.state = State::free; return true;
+    if (x86::current_cpu().interrupt_depth ||
+        x86::current_cpu().draining_work || preempt::depth() || !finished(t) ||
+        t.sleeper.queued || t.sleeper.running || t.sleeper.work.executing() || t.sleeper.index != SIZE_MAX) return false;
+    unsigned sole = 1;
+    if (!__atomic_compare_exchange_n(&t.references, &sole, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return false;
+    if (!memory::free_pages(t.allocation)) { __atomic_store_n(&t.references, 1u, __ATOMIC_RELEASE); return false; }
+    if (!memory::free_pages(t.extended_state)) debug::panic("thread", "extended-state reclamation failed");
+    t.extended_state = {};
+    process::detach(*t.process, t);
+    t.allocation = {}; t.sleeper.owner = UINT32_MAX; __atomic_store_n(&t.state, State::free, __ATOMIC_RELEASE); return true;
 }
 [[noreturn]] void idle() {
     x86::enable_interrupts();
@@ -120,33 +264,128 @@ bool reap(Thread& t) {
         irq::drain_deferred(32);
         if (run_one()) continue;
         x86::disable_interrupts();
-        if (scheduler().head || x86::current_cpu().deferred.pending()) { x86::enable_interrupts(); continue; }
+        if (__atomic_load_n(&scheduler().load, __ATOMIC_RELAXED) != 0 || x86::current_cpu().deferred.pending()) { x86::enable_interrupts(); continue; }
         asm volatile("sti; hlt" : : : "memory"); // No lost wakeup between checking and sleeping.
     }
 }
+CpuMask affinity(const Thread& t) { return __atomic_load_n(&t.affinity, __ATOMIC_RELAXED); }
+x86::CpuId assigned_cpu(Thread& t) { LockedIrq guard(t.lock); return t.cpu; }
+bool set_affinity(Thread& t, CpuMask mask) {
+    if (!mask || (mask & ~online_mask())) return false;
+    LockedIrq guard(t.lock);
+    if (t.worker || __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::dead || __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::retired || __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::free) return false;
+    __atomic_store_n(&t.affinity, mask, __ATOMIC_RELAXED);
+    kick(t.cpu);
+    // Wake idle CPUs so newly eligible queued work can be stolen.
+    for (unsigned i = 0; i < smp::online_count(); ++i) if (mask & (1ull << i)) kick({i});
+    return true;
+}
+bool in_deferred() { x86::IrqGuard guard; return x86::current_cpu().draining_work; }
+void set_deferred(bool active) {
+    if (current()) current()->deferred_active = active;
+    x86::current_cpu().draining_work = active;
+}
+bool is_worker() { return current() && current()->worker; }
+bool worker_started() { x86::IrqGuard guard; return __atomic_load_n(&scheduler().worker, __ATOMIC_ACQUIRE) != nullptr; }
+void wake_worker() {
+    scheduler().work_wait.wake_all();
+    if (!worker_started()) preempt::request(); // Bootstrap drains run on idle.
+}
+bool start_workers() {
+    for (unsigned i = 0; i < smp::online_count(); ++i) {
+        if (__atomic_load_n(&schedulers[i].worker, __ATOMIC_ACQUIRE)) return false;
+        auto* t = create([](void*) {
+            {
+                x86::IrqGuard guard;
+                current()->worker = true;
+                __atomic_store_n(&scheduler().worker, current(), __ATOMIC_RELEASE);
+            }
+            for (;;) {
+                scheduler().work_wait.wait([](void*) { return x86::current_cpu().deferred.pending() != 0; }, nullptr);
+                irq::drain_deferred(32);
+                yield();
+            }
+        }, nullptr, {i});
+        if (!t) return false;
+        __atomic_store_n(&schedulers[i].worker, t, __ATOMIC_RELEASE);
+    }
+    return true;
+}
 bool self_test() {
-    struct Probe { unsigned steps = 0; bool ok = true; } probe;
+    irq_probe_ok = true;
+    if (!x86::set_interrupt_handler(0xf2, preemption_probe)) return false;
+    auto* process = process::create_kernel("scheduler-test");
+    if (!process) return false;
+    const auto pid = process::id(*process);
+    struct Probe { unsigned steps = 0; unsigned ok = 1; process::Process* owner; } probe{0, true, process};
     auto fn = [](void* p) {
         auto& data = *static_cast<Probe*>(p);
-        for (unsigned i = 0; i < 8; ++i) { ++data.steps; yield(); }
+        __atomic_fetch_and(&data.ok, &owner(*current()) == data.owner && id(*current()).value != 0, __ATOMIC_RELAXED);
+        asm volatile("int $0xf2" : : : "memory");
+        __atomic_fetch_and(&data.ok, irq_probe_ok && !preempt::pending() && x86::current_cpu().interrupt_depth == 0, __ATOMIC_RELAXED);
+        preempt::checkpoint();
+        for (unsigned i = 0; i < 8; ++i) {
+            __atomic_add_fetch(&data.steps, 1u, __ATOMIC_RELAXED);
+            preempt::disable(); preempt::disable(); preempt::request();
+            __atomic_fetch_and(&data.ok, preempt::depth() == 2 && !preempt::can_block() && !sleep_until(0), __ATOMIC_RELAXED);
+            preempt::enable();
+            __atomic_fetch_and(&data.ok, preempt::depth() == 1 && preempt::pending(), __ATOMIC_RELAXED);
+            preempt::enable(); // Must yield, even without an explicit yield().
+            __atomic_fetch_and(&data.ok, preempt::depth() == 0 && !preempt::pending(), __ATOMIC_RELAXED);
+        }
+        SpinLock lock;
+        lock.lock();
+        preempt::request();
+        __atomic_fetch_and(&data.ok, preempt::depth() == 1 && !preempt::can_block() &&
+            !smp::call({0}, [](void*) {}, nullptr) && !sleep_until(0), __ATOMIC_RELAXED);
+        lock.unlock();
+        __atomic_fetch_and(&data.ok, preempt::depth() == 0 && !preempt::pending(), __ATOMIC_RELAXED);
+        {
+            x86::IrqGuard outer;
+            { x86::IrqGuard inner; preempt::request(); }
+            __atomic_fetch_and(&data.ok, preempt::pending() && !preempt::can_block() && !sleep_until(0), __ATOMIC_RELAXED);
+        }
+        __atomic_fetch_and(&data.ok, !preempt::pending(), __ATOMIC_RELAXED);
+        // A real timer expiration must stay pending while preemption is pinned.
+        preempt::disable();
+        const auto before = preemptions();
+        const bool armed = slice_deadline() != UINT64_MAX;
+        const auto hold_until = clock::reference_now() + 8000000;
+        while (clock::reference_now() < hold_until) x86::pause();
+        __atomic_fetch_and(&data.ok, (!armed || preempt::pending()) && preemptions() == before, __ATOMIC_RELAXED);
+        preempt::enable();
+        __atomic_fetch_and(&data.ok, !preempt::pending(), __ATOMIC_RELAXED);
         const auto deadline = clock::now() + 2000000;
         const auto slept = sleep_until(deadline); const auto woke = clock::now();
-        data.ok &= slept && woke >= deadline;
+        __atomic_fetch_and(&data.ok, slept && woke >= deadline, __ATOMIC_RELAXED);
     };
-    auto* a = create(fn, &probe); auto* b = create(fn, &probe);
+    auto* a = create(*process, fn, &probe); auto* b = create(*process, fn, &probe);
     if (!a || !b) { KLOG(error, "thread", "test allocation failed"); return false; }
+    if (process::thread_count(*process) != 2 || process::destroy(*process) ||
+        &process::address_space(*process) != &process::address_space(process::kernel_process()) || id(*a).value == id(*b).value) return false;
+    retain(*a);
+    process::retain(*process);
     x86::enable_interrupts();
     const auto limit = clock::now() + 200000000;
     while ((!finished(*a) || !finished(*b)) && clock::now() < limit) {
         irq::drain_deferred(32);
         if (!run_one()) {
             x86::disable_interrupts();
-            if (!scheduler().head && !x86::current_cpu().deferred.pending()) asm volatile("sti; hlt" : : : "memory");
+            if (__atomic_load_n(&scheduler().load, __ATOMIC_RELAXED) == 0 && !x86::current_cpu().deferred.pending()) asm volatile("sti; hlt" : : : "memory");
             else x86::enable_interrupts();
         }
     }
     x86::disable_interrupts();
     KLOG(debug, "thread", "self-test steps=%u success=%u", uint64_t(probe.steps), uint64_t(probe.ok));
-    return probe.ok && probe.steps == 16 && finished(*a) && finished(*b) && reap(*a) && reap(*b);
+    if (!probe.ok || probe.steps != 16 || !finished(*a) || !finished(*b) || reap(*a)) return false;
+    release(*a);
+    if (!reap(*a) || !reap(*b) || process::thread_count(*process) || process::destroy(*process)) return false;
+    process::release(*process);
+    if (!process::destroy(*process)) return false;
+    auto* reused = process::create_kernel("reused-slot");
+    x86::set_interrupt_handler(0xf2, nullptr);
+    return reused && process::id(*reused).value > pid.value && process::destroy(*reused);
 }
 }
+
+extern "C" void x86_interrupt_return(kernel::x86::InterruptFrame& frame) { kernel::thread::interrupt_return(frame); }

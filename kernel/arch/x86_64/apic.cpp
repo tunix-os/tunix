@@ -105,12 +105,11 @@ bool dispatch(x86::InterruptFrame& frame) {
     if (frame.vector == spurious_vector) { ++cpu.spurious_interrupts; return true; }
     const auto vector = unsigned(frame.vector);
     if (!(read(0x100 + (vector / 32) * 16) & (1u << (vector & 31)))) return false;
-    ++cpu.hardware_interrupts; ++cpu.interrupt_depth;
+    ++cpu.hardware_interrupts;
     if (cpu.handlers[vector]) cpu.handlers[vector](frame);
     else ++cpu.stray_interrupts;
     if (cpu.x2apic_mode) asm volatile("mfence; lfence" : : : "memory");
     write(0xb0, 0);
-    --cpu.interrupt_depth;
     return true;
 }
 bool self_test() {

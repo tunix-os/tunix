@@ -1,0 +1,100 @@
+#include "internal.hpp"
+#include <kernel/preempt.hpp>
+#include <kernel/clock.hpp>
+namespace kernel::thread {
+void Thread::wake(void* pointer) {
+    auto& t = *static_cast<Thread*>(pointer);
+    auto* queue = t.wait_queue; // Owner CPU, migration pinned until cancellation.
+    if (!queue) return;
+    LockedIrq guard(queue->lock_);
+    if (t.waiting) queue->wake(t, WaitResult::timed_out);
+}
+void WaitQueue::remove(Thread& t) {
+    Thread* previous = nullptr;
+    auto* node = head_;
+    while (node && node != &t) { previous = node; node = node->wait_next; }
+    if (!node) debug::panic("wait", "missing waiter");
+    if (previous) previous->wait_next = t.wait_next; else head_ = t.wait_next;
+    if (tail_ == &t) tail_ = previous;
+    t.wait_next = nullptr; t.waiting = false;
+}
+void WaitQueue::wake(Thread& t, WaitResult result) {
+    remove(t);
+    LockedIrq guard(t.lock);
+    t.wait_result = result;
+    wake_locked(t);
+}
+void WaitQueue::wake_one() { LockedIrq guard(lock_); if (head_) wake(*head_, WaitResult::ready); }
+void WaitQueue::wake_all() { LockedIrq guard(lock_); while (head_) wake(*head_, WaitResult::ready); }
+WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline) {
+    if (!predicate || !preempt::can_block()) return WaitResult::invalid;
+    auto* t = current();
+    for (;;) {
+        const auto flags = x86::irq_save();
+        lock_.lock();
+        if (predicate(context)) { lock_.unlock(); x86::irq_restore(flags); return WaitResult::ready; }
+        if (deadline != UINT64_MAX && clock::now() >= deadline) {
+            lock_.unlock(); x86::irq_restore(flags); return WaitResult::timed_out;
+        }
+        t->lock.lock();
+        __atomic_add_fetch(&t->migration_pins, 1u, __ATOMIC_RELAXED);
+        t->wait_queue = this; t->waiting = true; t->wake_pending = false;
+        t->wait_result = WaitResult::invalid; __atomic_store_n(&t->state, State::sleeping, __ATOMIC_RELEASE);
+        t->wait_next = nullptr;
+        if (tail_) tail_->wait_next = t; else head_ = t;
+        tail_ = t;
+        const bool timed = deadline != UINT64_MAX;
+        if (timed && !timer::arm(t->sleeper, deadline)) {
+            remove(*t); __atomic_store_n(&t->state, State::running, __ATOMIC_RELEASE); t->wait_queue = nullptr;
+            __atomic_sub_fetch(&t->migration_pins, 1u, __ATOMIC_RELAXED);
+            t->lock.unlock(); lock_.unlock(); x86::irq_restore(flags); return WaitResult::invalid;
+        }
+        t->lock.unlock(); lock_.unlock();
+        // IRQs remain masked until after parking. A remote wake records intent
+        // while on_cpu; the idle continuation alone publishes our saved stack.
+        park_current();
+        x86::irq_restore(flags);
+        if (timed) while (!timer::cancel(t->sleeper)) yield();
+        WaitResult result;
+        {
+            LockedIrq guard(t->lock);
+            result = t->wait_result; t->wait_queue = nullptr;
+            __atomic_sub_fetch(&t->migration_pins, 1u, __ATOMIC_RELAXED);
+            if (!(t->affinity & (1ull << t->cpu.value))) preempt::request();
+        }
+        if (result == WaitResult::timed_out) return result;
+        // Conditions are rechecked: wakeups need not transfer ownership.
+    }
+}
+WaitResult Completion::wait(uint64_t deadline) {
+    return queue_.wait([](void* p) { return __atomic_load_n(&static_cast<Completion*>(p)->done_, __ATOMIC_ACQUIRE); }, this, deadline);
+}
+void Completion::signal() { __atomic_store_n(&done_, true, __ATOMIC_RELEASE); queue_.wake_all(); }
+void Completion::reset() { __atomic_store_n(&done_, false, __ATOMIC_RELEASE); }
+bool Mutex::try_lock() {
+    if (!preempt::can_block()) return false;
+    Thread* empty = nullptr;
+    return __atomic_compare_exchange_n(&owner_, &empty, current(), false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+bool Mutex::lock(uint64_t deadline) {
+    if (!preempt::can_block()) return false;
+    if (__atomic_load_n(&owner_, __ATOMIC_RELAXED) == current()) debug::panic("mutex", "recursive mutex");
+    return queue_.wait([](void* p) {
+        Thread* empty = nullptr;
+        return __atomic_compare_exchange_n(&static_cast<Mutex*>(p)->owner_, &empty, current(), false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    }, this, deadline) == WaitResult::ready;
+}
+void Mutex::unlock() {
+    auto* self = current();
+    if (!self || !__atomic_compare_exchange_n(&owner_, &self, static_cast<Thread*>(nullptr), false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        debug::panic("mutex", "unlock by non-owner");
+    queue_.wake_one();
+}
+WaitResult join(Thread& t, uint64_t deadline) {
+    if (&t == current() || !preempt::can_block()) return WaitResult::invalid;
+    retain(t);
+    const auto result = t.joiners.wait([](void* p) { return __atomic_load_n(&static_cast<Thread*>(p)->exited, __ATOMIC_ACQUIRE); }, &t, deadline);
+    if (result == WaitResult::ready) while (!finished(t)) yield();
+    release(t); return result;
+}
+}

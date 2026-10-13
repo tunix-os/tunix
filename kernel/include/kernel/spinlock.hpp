@@ -1,15 +1,44 @@
 #pragma once
 #include <kernel/irq_state.hpp>
+#include <kernel/preempt.hpp>
+#if TUNIX_SCHED_DEBUG
+#include <kernel/cpu.hpp>
+#include <kernel/debug.hpp>
+#endif
 namespace kernel {
+// Thread-only locks pin the owner CPU but leave IF unchanged. If a hard IRQ
+// can touch the lock, use LockedIrq. Neither form may be acquired from NMI/IST,
+// held across a context switch, or held across synchronous smp::call().
 class SpinLock {
 public:
+    constexpr SpinLock() = default;
+    SpinLock(const SpinLock&) = delete;
+    SpinLock& operator=(const SpinLock&) = delete;
     void lock() {
+        preempt::disable();
+#if TUNIX_SCHED_DEBUG
+        if (__atomic_load_n(&owner_, __ATOMIC_RELAXED) == x86::current_cpu().id.value)
+            debug::panic("lock", "recursive spinlock or missing IRQ exclusion");
+#endif
         while (__atomic_exchange_n(&held_, true, __ATOMIC_ACQUIRE))
             while (__atomic_load_n(&held_, __ATOMIC_RELAXED)) asm volatile("pause");
+#if TUNIX_SCHED_DEBUG
+        __atomic_store_n(&owner_, x86::current_cpu().id.value, __ATOMIC_RELAXED);
+#endif
     }
-    void unlock() { __atomic_store_n(&held_, false, __ATOMIC_RELEASE); }
+    void unlock() {
+#if TUNIX_SCHED_DEBUG
+        if (__atomic_load_n(&owner_, __ATOMIC_RELAXED) != x86::current_cpu().id.value)
+            debug::panic("lock", "spinlock unlock on wrong CPU");
+        __atomic_store_n(&owner_, UINT32_MAX, __ATOMIC_RELAXED);
+#endif
+        __atomic_store_n(&held_, false, __ATOMIC_RELEASE); preempt::enable();
+    }
 private:
     bool held_ = false;
+#if TUNIX_SCHED_DEBUG
+    uint32_t owner_ = UINT32_MAX;
+#endif
 };
 class LockedIrq {
 public:

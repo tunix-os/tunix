@@ -25,6 +25,7 @@ bool arm(Timer& timer, uint64_t absolute_ns, uint64_t period_ns = 0);
 // is requested but the object is not quiescent. Retry from process context.
 bool cancel(Timer& timer);
 void initialize_local();
+void refresh(); // Owner CPU, IF clear; recompute timer/quantum/maintenance minimum.
 bool self_test();
 // Allocation-free indexed min-heap, caller supplies local interrupt exclusion.
 class Queue {

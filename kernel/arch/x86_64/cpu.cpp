@@ -1,5 +1,8 @@
 #include <kernel/cpu.hpp>
 #include <kernel/irq_state.hpp>
+#include <kernel/preempt.hpp>
+#include <kernel/xstate.hpp>
+#include <kernel/thread.hpp>
 
 namespace kernel::x86 {
 namespace {
@@ -47,20 +50,26 @@ void initialize_cpu_local(CpuLocal& cpu) {
     if (extended >= 0x80000007) caps.invariant_tsc = cpuid(0x80000007).d & (1u << 8);
     if (extended >= 0x8000001e && (cpuid(0x80000001).c & (1u << 22)))
         cpu.apic_id = {cpuid(0x8000001e).a};
+    xstate::initialize_local();
 }
 }
 
 namespace kernel::irq {
 Submit defer(DeferredWork& work) {
     x86::IrqGuard guard;
-    return x86::current_cpu().deferred.enqueue(work);
+    const auto result = x86::current_cpu().deferred.enqueue(work);
+    if (result == Submit::queued) thread::wake_worker();
+    return result;
 }
 size_t drain_deferred(size_t budget) {
+    if (thread::worker_started() && !thread::is_worker()) return 0;
+    const bool bootstrap = !thread::is_worker();
+    if (bootstrap) preempt::disable();
     auto& cpu = x86::current_cpu();
     {
         x86::IrqGuard guard;
-        if (cpu.interrupt_depth || cpu.draining_work) return 0;
-        cpu.draining_work = true;
+        if (cpu.interrupt_depth || cpu.draining_work) { if (bootstrap) preempt::enable(); return 0; }
+        thread::set_deferred(true);
     }
     size_t done = 0;
     while (done < budget) {
@@ -74,7 +83,8 @@ size_t drain_deferred(size_t budget) {
         { x86::IrqGuard guard; cpu.deferred.complete(*work); }
         ++done;
     }
-    { x86::IrqGuard guard; cpu.draining_work = false; }
+    { x86::IrqGuard guard; thread::set_deferred(false); }
+    if (bootstrap) preempt::enable();
     return done;
 }
 }

@@ -13,6 +13,10 @@ Controller controllers[acpi::Platform::max_io_apics];
 size_t controller_count;
 SpinLock window_lock;
 Route routes[64]; size_t route_count;
+bool control_context() {
+    const auto& cpu = x86::current_cpu();
+    return !cpu.id.value && !cpu.interrupt_depth && !cpu.draining_work && !preempt::depth();
+}
 uint32_t read(Controller& c, uint32_t reg) { c.registers[0] = reg; return c.registers[4]; }
 void write(Controller& c, uint32_t reg, uint32_t value) { c.registers[0] = reg; c.registers[4] = value; }
 Controller* controller(acpi::Gsi gsi) {
@@ -71,6 +75,7 @@ bool initialize() {
 }
 Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* context) {
     x86::IrqGuard guard;
+    if (!control_context()) return nullptr;
     auto& cpu = x86::current_cpu();
     if (cpu.id.value || !handler || !controller(gsi) || route_count == 64 || cpu.apic_id.value > 255) return nullptr;
     for (size_t i = 0; i < route_count; ++i) if (routes[i].gsi.value == gsi.value) return nullptr;
@@ -87,6 +92,8 @@ Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* contex
     ++route_count; return &route;
 }
 bool mask(Route& route) {
+    x86::IrqGuard exclusion;
+    if (!control_context()) return false;
     auto* c = controller(route.gsi);
     if (!c) return false;
     LockedIrq guard(window_lock);
@@ -95,6 +102,8 @@ bool mask(Route& route) {
     route.enabled = false; return true;
 }
 bool unmask(Route& route) {
+    x86::IrqGuard exclusion;
+    if (!control_context()) return false;
     // Migration supplies the destination through the controller high word.
     auto* c = controller(route.gsi);
     if (!c || !route.handler) return false;
@@ -105,6 +114,8 @@ bool unmask(Route& route) {
     route.enabled = true; return true;
 }
 bool migrate(Route& route, x86::CpuId target) {
+    x86::IrqGuard exclusion; // Entire control transaction, including RPC gaps.
+    if (!control_context()) return false;
     if (x86::current_cpu().id.value || target.value >= smp::online_count() ||
         x86::cpu_at(target).apic_id.value > 255 || !mask(route)) return false;
     if (target.value == route.cpu.value) return true;
@@ -142,6 +153,8 @@ bool migrate(Route& route, x86::CpuId target) {
     return false; // Original route remains masked; caller can retry safely.
 }
 bool retire(Route& route) {
+    x86::IrqGuard exclusion;
+    if (!control_context()) return false;
     if (x86::current_cpu().id.value || !mask(route)) return false;
     struct Retire { Route* route; bool ok; } request{&route, false};
     return smp::call(route.cpu, [](void* p) {

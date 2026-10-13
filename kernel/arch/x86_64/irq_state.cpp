@@ -1,4 +1,5 @@
 #include <kernel/irq_state.hpp>
+#include <kernel/preempt.hpp>
 namespace kernel::x86 {
 IrqState irq_save() {
     uint64_t flags;
@@ -6,7 +7,10 @@ IrqState irq_save() {
     return {flags};
 }
 void irq_restore(IrqState state) {
-    if (state.flags & (1ull << 9)) asm volatile("sti" : : : "memory");
+    if (state.flags & (1ull << 9)) {
+        asm volatile("sti" : : : "memory");
+        preempt::checkpoint();
+    }
     else asm volatile("cli" : : : "memory");
 }
 bool interrupts_enabled() {

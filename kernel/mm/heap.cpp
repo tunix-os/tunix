@@ -1,8 +1,23 @@
 #include <kernel/heap.hpp>
 #include <kernel/virtual_memory.hpp>
+#if !__STDC_HOSTED__
+#include <kernel/cpu.hpp>
+#include <kernel/memory_lock.hpp>
+#include <kernel/irq_state.hpp>
+#endif
 
 namespace kernel::memory {
 namespace {
+#if !__STDC_HOSTED__
+SpinLock heap_lock;
+#endif
+bool writable_context() {
+#if !__STDC_HOSTED__
+    return allocation_context();
+#else
+    return true; // Host tests provide single-threaded page-allocation stubs.
+#endif
+}
 struct Slab {
     Slab* previous;
     Slab* next;
@@ -20,7 +35,10 @@ Large* large_allocations;
 size_t rounded(size_t value, size_t alignment) { return (value + alignment - 1) & ~(alignment - 1); }
 }
 void* allocate(size_t bytes, size_t alignment) {
-    if (!bytes || !alignment || (alignment & (alignment - 1)) || alignment > page_size) return nullptr;
+    if (!writable_context() || !bytes || !alignment || (alignment & (alignment - 1)) || alignment > page_size) return nullptr;
+    #if !__STDC_HOSTED__
+    MutationGuard guard(heap_lock);
+    #endif
     size_t index = 0, slot = 16;
     while (index < 8 && (slot < bytes || slot < alignment)) { slot *= 2; ++index; }
     if (index < 8) {
@@ -67,6 +85,10 @@ void* allocate_zeroed(size_t count, size_t bytes, size_t alignment) {
 }
 bool deallocate(void* pointer) {
     if (!pointer) return true;
+    if (!writable_context()) return false;
+    #if !__STDC_HOSTED__
+    MutationGuard guard(heap_lock);
+    #endif
     const auto address = reinterpret_cast<uintptr_t>(pointer);
     // Traverse owned metadata rather than dereferencing an arbitrary pointer.
     for (size_t index = 0; index < 8; ++index) {

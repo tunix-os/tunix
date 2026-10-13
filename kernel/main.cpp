@@ -46,9 +46,13 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
                 if (TUNIX_SELF_TESTS && !kernel::irq::external_self_test()) kernel::debug::panic("irq", "external delivery failed");
                 kernel::thread::initialize_local();
                 if (TUNIX_SELF_TESTS && !kernel::thread::self_test()) kernel::debug::panic("thread", "yield/sleep test failed");
-                KLOG(info, "thread", "guarded stacks, yield, sleep and reaping ready");
+                KLOG(info, "thread", "process ownership, FIFO, full context and IRQ-return preemption ready");
                 if (!kernel::smp::initialize() || (TUNIX_SELF_TESTS && !kernel::smp::self_test())) kernel::debug::panic("smp", "bring-up or cross-CPU test failed");
                 KLOG(info, "smp", "CPUs=%u self-test=%s", uint64_t(kernel::smp::online_count()), TUNIX_SELF_TESTS ? "passed" : "disabled");
+                if (TUNIX_SELF_TESTS && !kernel::thread::extended_state_self_test()) kernel::debug::panic("xstate", "preemption/state test failed");
+                if (!kernel::thread::start_workers()) kernel::debug::panic("thread", "worker startup failed");
+                if (TUNIX_SELF_TESTS && !kernel::thread::multitasking_self_test()) kernel::debug::panic("thread", "SMP scheduler test failed");
+                if (TUNIX_SELF_TESTS && !kernel::thread::extended_state_self_test(true)) kernel::debug::panic("xstate", "migration/state test failed");
                 kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
                 kernel::thread::idle();
             }

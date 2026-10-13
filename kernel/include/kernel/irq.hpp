@@ -14,7 +14,9 @@ struct Route {
     uint8_t vectors[x86::max_cpus]{}; // Reserved for this source, even across migration.
 };
 bool initialize();
-// Control plane, BSP only. Source must be stopped before mask/migrate/retire.
+// Control plane, BSP process/boot context, no locks or preemption exclusions.
+// Calls preserve IF and exclude local scheduling across the whole transaction.
+// Source must be stopped before mask/migrate/retire.
 // IRQ core owns EOI. Handler must clear level sources before returning.
 Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* context);
 bool mask(Route& route);
