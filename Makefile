@@ -25,6 +25,8 @@ help:
 	  'make test-platform   Verify SMP, Q35 HPET, PM fallback, and sparse CPU IDs' \
 	  'make test-xstate     Verify preemption, SIMD/TLS state and forced fallbacks' \
 	  'make test-baseline   Verify rejection of CPUs below the minimum ISA' \
+	  'make test-kvm        Verify common TSC, TLB flushes, wakes and clock/HLT fallbacks' \
+	  'make test-kvm-monitor Verify native monitor waits (KVM cpu-pm opt-in)' \
 	  'make benchmark       Measure IRQ, clock and memory paths using host CPU/KVM' \
 	  'make check-tools      Check tools for build, images, and QEMU' \
 	  'make clean            Remove generated build artifacts' \

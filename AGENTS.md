@@ -1,0 +1,235 @@
+# Working on tunix
+
+This file gives a fresh development session the project's goals, conventions,
+and validation process. Read `README.md`, `docs/design.md`, and the relevant
+source before changing a subsystem. Source and Makefiles determine current
+behavior; keep these instructions updated when contracts or commands change.
+
+## Goals and scope
+
+- Build a clean, scalable, fast UNIX-like hobby OS, mostly in freestanding C++20
+  with x86_64 assembly for boot, interrupt entry, and context/state switching.
+- Start mostly monolithic, with subsystem boundaries that allow selected
+  components to become userspace services in a future hybrid design.
+- Require the common AMD Zen 1 / Intel Skylake hardware feature baseline.
+  Admission uses CPUID features, not CPU model names. Newer optional features,
+  including AVX-512, must remain usable through capability checks.
+- Keep the initial scheduler simple. Cache-aware, SMT-aware, NUMA-aware, and
+  more elaborate scheduling policies are future work, not current requirements.
+- Boot from raw disk sectors using BIOS GRUB and Multiboot2. A filesystem is
+  unnecessary for current boot; implementing ext2 or another filesystem is out
+  of scope for now and is reserved for future work, to be worked on when
+  the user asks.
+- Keep visible VGA output as well as COM1 serial/debug output. The kernel prints
+  `Hello world from tunix (x86_64 kernel)!` during boot.
+
+Current functionality includes protected higher-half paging, physical/virtual
+allocation, a heap, validated ACPI discovery, APIC interrupts and timers,
+preemptible SMP kernel threads, waits/mutexes/joins, deferred work, and full
+thread extended-state preservation. Userspace execution, separate user address
+spaces, syscall entry, IPC, VFS, filesystems, init, libc, and shell are stubs or
+future work. Do not describe those as implemented.
+
+## Collaboration and execution
+
+- For substantial changes, present the intended changes before implementation.
+  Ask about unresolved architectural choices; resolve routine implementation
+  details using existing contracts and the user's instructions.
+- Run commands directly on the host from the repository directory. The user
+  explicitly prefers this over Docker or a command sandbox. Follow the active
+  tool permissions when host execution requires a special invocation; do not
+  claim that the tool sandbox can be globally disabled by an agent.
+- Check host access to `/dev/kvm` before declaring KVM unavailable. A tool
+  sandbox can hide that device or supplementary groups even when the user's
+  terminal can run KVM. Report that distinction accurately.
+- Preserve unrelated worktree changes. Inspect `git status` before editing or
+  committing and stage only the intended work. Do not commit or push merely
+  because implementation is complete; follow the user's requested scope.
+- Keep changes readable, document material limits, and distinguish functional
+  emulator results from hardware performance measurements.
+
+## Repository map
+
+| Path | Responsibility |
+| --- | --- |
+| `Makefile`, `mk/` | Root targets; build configuration, kernel, images, QEMU, tests |
+| `kernel/main.cpp` | Boot initialization order and self-test orchestration |
+| `kernel/arch/x86_64/` | Boot/AP entry, CPU policy, descriptors, IRQ entry, APICs, clocks, paging, context and extended state |
+| `kernel/include/kernel/` | Kernel interfaces and hardware/concurrency contracts |
+| `kernel/mm/` | Boot memory map, sharded page allocation, frame caches, heap, safe scheduling checkpoints |
+| `kernel/proc/` | Process ownership, FIFO scheduler, preemption, waits and synchronization |
+| `kernel/irq/` | Timer queues, deferred queues and CPU-affine workers |
+| `kernel/firmware/` | ACPI parsing and platform discovery |
+| `kernel/drivers/` | VGA text and COM1 serial |
+| `kernel/tests/` | Boot self-tests and opt-in performance measurements |
+| `kernel/fs/`, `kernel/sys/`, `kernel/ipc/` | Future subsystem boundaries |
+| `include/tunix/` | Reserved kernel/userspace ABI |
+| `userspace/` | Init, libc, shell and future service stubs |
+| `tests/` | Host tests using production implementations or pure policy helpers |
+| `tools/` | Raw disk builder, bounded QEMU smoke runner, instruction audit, cleanup |
+| `docs/design.md` | Detailed architecture, ownership rules, limits and future work |
+
+Generated files stay under `BUILD_DIR` (default `build`):
+`kernel/tunix.elf`, `kernel/tunix.map`, and `images/tunix.img`.
+Do not add generated objects, images, or logs to Git.
+
+## Build, boot and debug
+
+On Debian/Ubuntu, the baseline dependencies are:
+
+```sh
+sudo apt install build-essential binutils grub-common grub-pc-bin qemu-system-x86 python3
+make check-tools
+make -j
+make disk
+make run
+```
+
+Native x86_64 GCC/binutils work without linking host libc or libstdc++.
+`CROSS=x86_64-elf-` selects a cross toolchain; `HOST_CXX` independently controls
+host tests. Only `ARCH=x86_64` is implemented. Override `GRUB_DIR` when the BIOS
+GRUB modules are installed somewhere other than `/usr/lib/grub/i386-pc`.
+
+`make run` (alias `make qemu`), `make run-headless`, and `make debug` default to
+`-cpu host -accel kvm`. They intentionally do not silently fall back to TCG.
+QEMU defaults to one CPU and 128 MiB RAM; use `QEMU_CPUS=4` for SMP and
+`QEMU_MEMORY=5G` for high-memory coverage. Ctrl-a x exits terminal QEMU.
+
+```sh
+make run QEMU_CPUS=4
+make run-headless QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client QEMU_CPUS=4
+make debug
+gdb build/kernel/tunix.elf
+# target remote :1234
+# break kernel_main
+# continue
+```
+
+The raw image defaults to 64 MiB (`DISK_SIZE_MB`). Sectors are 512 bytes; GRUB
+boot code occupies LBA 0, core.img starts at LBA 1, and the kernel ELF starts at
+LBA 2048. GRUB loads it through an embedded blocklist. Remaining bytes are unused.
+There is no partition table or filesystem, and image creation needs no mount,
+loop device, or installation of GRUB onto a host disk.
+
+## CPU and state contracts
+
+- The BSP and each AP run `cpu_policy.cpp` admission before modern C++ code.
+  Keep that early translation unit generic and GPR-only. The baseline is the
+  hardware portion of x86-64-v3 plus APIC, NX, PAT, RDTSCP, FSGSBASE, CLFLUSH,
+  and ADX; OSXSAVE is enabled by the kernel, not required as a firmware-set bit.
+- Production C++ uses `-mgeneral-regs-only`; modern scalar compiler options
+  include BMI1/BMI2, POPCNT, LZCNT, and ADX. `KERNEL_TUNE` defaults to `generic`
+  and changes tuning without changing the required ISA.
+- Ordinary IRQ handlers and their entire call chains must stay GPR-only.
+  Explicit SIMD handlers register with `HandlerState::simd` for private full
+  entry/exit state preservation. Thread switches eagerly preserve full state
+  even when the interrupt used the fast GPR path.
+- SIMD-capable test translation units are explicit exceptions in `mk/kernel.mk`.
+  Do not weaken production flags to support a test or an isolated SIMD routine.
+- XSAVEOPT is preferred, with XSAVEC/XSAVE fallbacks. Persistent state images
+  are initialized; transient images must not use modified-state skipping.
+  APs must agree with the BSP's enabled mask and state layout. AVX-512 requires
+  both CPUID support and its dependent XCR0 components; it is not mandatory.
+- PCID/INVPCID, CLFLUSHOPT, PREFETCHW, monitor waits, x2APIC and TSC-deadline use
+  runtime gating. PCID currently serves the shared kernel context, PCID 0;
+  process address spaces and PCID allocation/reuse remain future work.
+
+## Concurrency rules in the current design
+
+- Current limits are 16 CPUs, 64 threads, and 32 kernel process groups. Dense
+  CPU indexes differ from firmware APIC IDs. CPU-mask widths and backing storage
+  must be audited together when increasing limits, which will soon be needed.
+- Threads share one kernel CR3. Mapping retirement waits for acknowledged TLB
+  shootdowns before reclaiming frames or page tables. No global PTEs are used.
+- Lock order is wait queue -> thread -> run queue. No lock may span a context
+  switch, and an active stack must never be queued before switching away.
+- Spinlocks disable preemption; IRQ-shared locks also mask local interrupts.
+  NMI/IST paths do not acquire ordinary locks. Synchronous RPCs hold no caller
+  locks and service incoming IPIs while waiting.
+- Hard IRQs and deferred callbacks cannot use allocating/blocking memory APIs.
+  Deferred callbacks may be preempted but cannot block or issue synchronous RPCs.
+- Memory checkpoints may schedule/migrate only at safe ownership boundaries,
+  with no locks or retained page-table pointers. Detached prepared frames and
+  VA reservations must survive migration and rollback. Heap allocations retain
+  the originally selected pool owner even if backing preparation migrates.
+- Clock reads avoid globally contended timestamp writes. A common TSC epoch is
+  published only after per-CPU qualification and cross-CPU sampling; otherwise
+  use HPET/PM reference time. `reference_now()` supplies strict cross-CPU ordering.
+- Monitor idle uses a shallow hint, monitor/recheck, and adjacent STI/wait with
+  IF enabled. Do not add deep idle or assume optional interrupt-break support;
+  QEMU TCG has rejected nonzero MWAIT ECX despite advertising that capability.
+
+## Validation workflow
+
+Choose checks based on the changed contracts. For broad kernel/architecture work:
+
+```sh
+make -j4 test check-gpr disk
+make smoke QEMU_CPUS=4
+make test-platform test-baseline test-faults test-interrupts test-xstate
+make smoke check-gpr BUILD_DIR=build/production SELF_TESTS=0 SCHED_DEBUG=0 QEMU_CPUS=4
+git diff --check
+```
+
+| Target | Coverage |
+| --- | --- |
+| `test` | Host allocator, heap, ACPI, deferred work, timers, CPU admission and xstate tests; ASan/UBSan where configured; capability-gated real XSAVEC/XRSTOR round-trip |
+| `check-gpr` | Disassemble production C++ objects; reject FP/SIMD use and optional scalar instructions in early CPU admission |
+| `smoke` | Boot raw image and require the final bring-up serial marker; boot self-tests run by default |
+| `test-platform` | SMP, Q35/HPET, PM fallback, RAM above 4 GiB, sparse APIC IDs |
+| `test-baseline` | Explicit rejection of qemu64 and a CPU missing BMI2 |
+| `test-faults` | Null/guard/unmapped faults, write and NX protection, aliases and TLB behavior |
+| `test-interrupts` | Register return, IST double fault, GP, invalid opcode and unhandled-vector diagnostics |
+| `test-xstate` | SIMD/TLS preservation, SMP migration, forced XSAVE/FXSAVE backends, XSAVEC execution or explicit unavailable rejection |
+| `test-kvm` | Actual common-TSC selection, clock monotonicity/migration/timers, warmed TLB replacement and idle wakes; also forced reference-clock/HLT fallbacks |
+| `test-kvm-monitor` | Native monitor wait entry/return and IPI/timer/work wakeups; explicit QEMU cpu-pm opt-in; at least two CPUs |
+| `benchmark` | IRQ entry, concurrent clock reads, bulk allocation/free, shootdown/checkpoint counts and warmed heap; host/KVM by default |
+
+Smoke and regression targets use named **TCG** CPU models independently of
+interactive launch defaults. `QEMU_TEST_CPU` controls `make smoke`; the platform
+and xstate suites also select models explicitly. Setting `QEMU_ACCEL=kvm` on
+`make smoke` does not change its accelerator. For an actual host KVM smoke test:
+
+```sh
+make disk BUILD_DIR=build/kvm
+python3 tools/smoke.py --disk build/kvm/images/tunix.img --accel kvm --cpu host --cpus 4 --timeout 45
+make test-kvm test-kvm-monitor
+make benchmark QEMU_CPUS=4
+```
+
+The KVM test targets default to `KVM_TEST_CPU=host,migratable=off` and
+`KVM_TEST_CPUS=4`. QEMU's ordinary migratable host model masks invariant TSC;
+disabling VM migration exposes it without bypassing kernel qualification.
+Native monitor waits need `-overcommit cpu-pm=on` (`--cpu-pm` in the smoke tool),
+which disables selected KVM instruction exits and is an explicit test opt-in.
+`--require` enforces additional serial coverage markers at boot completion;
+successful fallback boot alone must not count as fast-path validation.
+
+`tools/smoke.py` uses a temporary directory, a snapshot overlay, a timeout, and
+terminates its QEMU child. A matching expected panic is success for intentional
+fault tests. An unavailable optional XSAVEC backend is not execution coverage.
+Use separate `BUILD_DIR` values for production, fault, and forced-backend builds.
+`SELF_TESTS=0` excludes boot test sources; `PERF_TESTS=1` enables benchmarks.
+
+Useful diagnostics: `FORCE_XAPIC=1`, `FORCE_COUNTDOWN=1`,
+`FORCE_REFERENCE_CLOCK=1`, `FORCE_MSR_TLS=1`, and `MONITOR_IDLE=0`.
+Only one of `FORCE_FXSAVE`, `FORCE_XSAVE`, and `FORCE_XSAVEC` may be set.
+If tracing/environment restrictions break LeakSanitizer, use
+`ASAN_OPTIONS=detect_leaks=0 make test`; retain ASan/UBSan. Do not disable leak
+detection by default on an unrestricted host.
+
+As of 2026-10-14, direct-host four- and sixteen-CPU KVM tests on a Ryzen 9950X passed common
+TSC qualification, monotonic reads across migration, timer deadlines, native
+MONITOR/MWAIT entry/return and IPI/timer/work wakeups, warmed TLB replacement,
+and acknowledged remote shootdowns. INVPCID type 1 with descriptor PCID=0 was
+executed on every CPU even though PCIDE was clear. Full SIMD/TLS tests with live
+AVX-512 components passed using XSAVEOPT and forced XSAVEC. Reference-clock/HLT
+fallbacks, the ACPI-PM reference variant, and production builds also passed;
+broad host/TCG tests remain useful.
+
+Active PCID is still unvalidated on capable hardware: native host and KVM CPUID
+both report it absent here, and forcing its advertisement in a disposable guest
+caused #GP at the CR4.PCIDE write. Keep the feature-based gate; do not infer
+support from AMD generation names or confuse INVPCID with PCID. Recheck
+capabilities on each machine and distinguish host access from tool sandbox
+visibility. TCG timing is not evidence of hardware performance.

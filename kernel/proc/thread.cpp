@@ -296,9 +296,20 @@ bool reap(Thread& t) {
             }
             // IF is enabled by the adjacent STI. ECX=0 needs no optional
             // interrupt-break extension and also works with TCG's MWAIT.
+#if TUNIX_SELF_TESTS
+            __atomic_add_fetch(&x86::current_cpu().idle_wait_entries, uint64_t(1), __ATOMIC_RELAXED);
+#endif
             if (caps.mwait) asm volatile("sti; mwait" : : "a"(0), "c"(0) : "memory");
             else asm volatile("sti; mwaitx" : : "a"(0), "c"(0), "b"(0) : "memory");
-        } else asm volatile("sti; hlt" : : : "memory");
+        } else {
+#if TUNIX_SELF_TESTS
+            __atomic_add_fetch(&x86::current_cpu().idle_wait_entries, uint64_t(1), __ATOMIC_RELAXED);
+#endif
+            asm volatile("sti; hlt" : : : "memory");
+        }
+#if TUNIX_SELF_TESTS
+        __atomic_add_fetch(&x86::current_cpu().idle_wait_returns, uint64_t(1), __ATOMIC_RELAXED);
+#endif
     }
 }
 CpuMask affinity(const Thread& t) { return __atomic_load_n(&t.affinity, __ATOMIC_RELAXED); }

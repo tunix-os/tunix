@@ -12,11 +12,13 @@ void initialize_pcid() {
     asm volatile("mov %0,%%cr4" : : "r"(cr4 | (1ull << 17)) : "memory");
     cpu.pcid_mode = true;
 }
+void invalidate_context0() {
+    const struct { uint64_t pcid, address; } descriptor{0, 0};
+    asm volatile("invpcid %0,%1" : : "m"(descriptor), "r"(uint64_t(1)) : "memory");
+}
 void flush_local_tlb() {
-    if (current_cpu().pcid_mode) {
-        const struct { uint64_t pcid, address; } descriptor{0, 0};
-        asm volatile("invpcid %0,%1" : : "m"(descriptor), "r"(uint64_t(1)) : "memory");
-    } else {
+    if (current_cpu().pcid_mode) invalidate_context0();
+    else {
         uint64_t root;
         asm volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(root) : : "memory");
     }

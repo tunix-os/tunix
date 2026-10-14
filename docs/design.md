@@ -196,9 +196,31 @@ rejection when the emulator masks that feature. Self-test source files live in
 full-state interrupt entry, simultaneous per-CPU clock reads, bulk alloc/free,
 shootdown/checkpoint counts, and warmed heap allocation. TCG is useful for
 functional checks and transaction counts, not hardware speed claims. The current
-sandbox lacks `/dev/kvm`; qualified common-TSC, PCID/INVPCID, monitor idle, and
-live AVX-512 paths require capable VM/hardware validation. XSAVEC's host
-round-trip and compacted-layout checks are separate from a full SMP kernel boot.
+KVM validation uses direct host execution. `make test-kvm` requires an actual
+common-TSC selection and runs clock monotonicity/migration/timer tests, warmed
+TLB replacement tests, and idle wakeup tests; it also boots forced reference/HLT
+fallbacks. `make test-kvm-monitor` opts into native monitor waits with QEMU
+`-overcommit cpu-pm=on` and verifies secondary CPUs enter and return from waits
+and wake for IPIs, timer deadlines, and runnable work. Wait counters exist only
+in self-test builds. Both targets use `host,migratable=off` to expose invariant
+TSC, which QEMU's default migratable host model masks. Serial coverage markers
+are mandatory in addition to successful boot. CPU-pm disables selected KVM
+instruction exits and remains an explicit opt-in for these tests.
+
+On a Ryzen 9950X, four- and sixteen-CPU KVM boots passed common-TSC, native MONITOR/MWAIT,
+and context-0 INVPCID tests, plus the existing SIMD/TLS/migration tests with
+live AVX-512 components enabled. Forced XSAVEC also passed a full SMP boot.
+The ACPI-PM reference variant and a production build without self-tests passed
+on KVM as well.
+The TLB test directly replaces a solely owned PTE after warming every CPU's
+translation, then tests both the production full shootdown and the exact
+INVPCID type-1 helper; descriptor PCID=0 works even with CR4.PCIDE clear.
+This host's native and KVM CPUID report PCID absent. A disposable guest with
+QEMU's forced PCID override raised #GP on the CR4.PCIDE write. Production
+continues to require PCID and INVPCID together before enabling PCID; an active
+PCID boot still needs a capable platform. Do not infer support from Zen model
+names or conflate INVPCID with PCID. The architectural tests verify behavior,
+not performance, and no process-PCID allocation/reuse policy exists yet.
 
 ## Raw disk layout
 
@@ -210,4 +232,6 @@ installation is involved. GRUB's embedded blocklist names the kernel's sectors.
 Architectural references: [GCC x86 options](https://gcc.gnu.org/onlinedocs/gcc/x86-Options.html),
 [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),
 [AMD system programming manual](https://docs.amd.com/v/u/en-US/24593_3.44_APM_Vol2),
-and [Multiboot2](https://www.gnu.org/software/grub/manual/multiboot2/multiboot.html).
+[Multiboot2](https://www.gnu.org/software/grub/manual/multiboot2/multiboot.html),
+[QEMU CPU models](https://www.qemu.org/docs/master/system/qemu-cpu-models.html),
+and [KVM API](https://www.kernel.org/doc/html/latest/virt/kvm/api.html).

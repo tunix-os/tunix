@@ -42,6 +42,8 @@ make test-baseline                   # reject missing minimum features
 make test-platform                   # SMP, firmware/timer variants, high RAM
 make test-faults test-interrupts      # protection faults, IST and register return
 make test-xstate                     # state preservation and forced backends
+make test-kvm                        # common TSC, TLB/wake tests and forced fallbacks
+make test-kvm-monitor                # native monitor waits; explicit KVM cpu-pm opt-in
 make benchmark QEMU_CPUS=4            # host/KVM performance measurements
 make benchmark QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client QEMU_CPUS=4
 make debug                           # paused KVM guest, GDB on localhost:1234
@@ -54,6 +56,14 @@ make clean
 
 If the host is traced, LeakSanitizer may be unavailable; use
 `ASAN_OPTIONS=detect_leaks=0 make test` in that environment. ASan/UBSan still run.
+
+QEMU's default `host` model masks invariant TSC to allow VM migration. These
+hobby VMs do not need migration between hosts; expose that feature with
+`QEMU_CPU=host,migratable=off`. Native monitor waits additionally need the QEMU
+`-overcommit cpu-pm=on` opt-in (`QEMU_FLAGS='-overcommit cpu-pm=on'`). The dedicated
+KVM tests set these options and verify the selected paths through serial markers.
+`test-kvm-monitor` requires at least two CPUs and native monitor support;
+`KVM_TEST_CPUS` defaults to 4, and `KVM_TEST_CPU` to `host,migratable=off`.
 
 ## Build controls
 
@@ -96,6 +106,8 @@ mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
 ```
 
 [docs/design.md](docs/design.md) describes the current contracts, limits,
-validation coverage, and work remaining. Hardware validation of common TSC,
-PCID, monitor idle, and live AVX-512 remains necessary; TCG throughput is not a
-hardware performance measurement. The host XSAVEC round-trip is tested separately.
+validation coverage, and work remaining. KVM tests on a Ryzen 9950X validate
+common TSC, native monitor idle, context-0 INVPCID, and live AVX-512 state
+preservation with XSAVEOPT and XSAVEC. This host does not advertise PCID;
+active PCID still needs a capable platform. TCG throughput is not a hardware
+performance measurement.

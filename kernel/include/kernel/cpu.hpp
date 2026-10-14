@@ -51,6 +51,9 @@ struct alignas(4096) CpuLocal {
     bool vector_used[256]{};
     bool apic_ready = false, x2apic_mode = false;
     bool pcid_mode = false;
+#if TUNIX_SELF_TESTS
+    uint64_t idle_wait_entries = 0, idle_wait_returns = 0;
+#endif
     uint64_t hardware_interrupts = 0, spurious_interrupts = 0, stray_interrupts = 0, apic_errors = 0;
     uint64_t tsc_epoch = 0, clock_epoch = 0, lapic_hz = 0;
     uint64_t clock_floor = 0;

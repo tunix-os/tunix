@@ -22,6 +22,31 @@ $(BUILD_DIR)/tests/xsavec_test: tests/xsavec_test.cpp kernel/arch/x86_64/xstate_
 	  tests/xsavec_test.cpp kernel/arch/x86_64/xstate_entry.S -o "$@"
 
 .PHONY: test-baseline benchmark
+KVM_TEST_CPU ?= host,migratable=off
+KVM_TEST_CPUS ?= 4
+.PHONY: test-kvm test-kvm-monitor
+test-kvm:
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/kvm" SELF_TESTS=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/kvm/images/tunix.img" \
+	  --accel kvm --cpu "$(KVM_TEST_CPU)" --cpus "$(KVM_TEST_CPUS)" --timeout 45 \
+	  --require 'hardware: clock source=common-TSC' --require 'hardware: TLB replacement/shootdown=passed' \
+	  --require 'hardware: idle IPI/timer/work wakeups=passed'
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/kvm-reference" SELF_TESTS=1 FORCE_REFERENCE_CLOCK=1 MONITOR_IDLE=0
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/kvm-reference/images/tunix.img" \
+	  --accel kvm --cpu "$(KVM_TEST_CPU)" --cpus "$(KVM_TEST_CPUS)" --timeout 45 \
+	  --require 'hardware: clock source=reference' --require 'hardware: TLB replacement/shootdown=passed' \
+	  --require 'hardware: idle IPI/timer/work wakeups=passed monitor-CPUs=0'
+
+# Native monitor waits are an explicit opt-in: cpu-pm disables selected KVM exits.
+# Run with at least two vCPUs so secondary idle entry/return can be observed.
+test-kvm-monitor:
+	@test "$(KVM_TEST_CPUS)" -ge 2 || { echo 'test-kvm-monitor needs KVM_TEST_CPUS >= 2' >&2; exit 1; }
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/kvm-monitor" SELF_TESTS=1 MONITOR_IDLE=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/kvm-monitor/images/tunix.img" \
+	  --accel kvm --cpu "$(KVM_TEST_CPU)" --cpu-pm --cpus "$(KVM_TEST_CPUS)" --timeout 45 \
+	  --require 'hardware: clock source=common-TSC' --require 'idle=MONITOR' \
+	  --require 'hardware: TLB replacement/shootdown=passed' --require 'hardware: idle IPI/timer/work wakeups=passed'
+
 test-baseline: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu qemu64 \
 	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'

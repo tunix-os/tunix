@@ -3,7 +3,7 @@ ifeq ($(PERF_TESTS),0)
 KERNEL_CPP := $(filter-out kernel/tests/performance.cpp,$(KERNEL_CPP))
 endif
 ifeq ($(SELF_TESTS),0)
-KERNEL_CPP := $(filter-out kernel/tests/memory.cpp kernel/tests/memory_scaling.cpp kernel/tests/scheduler.cpp kernel/tests/xstate.cpp kernel/tests/foundations.cpp,$(KERNEL_CPP))
+KERNEL_CPP := $(filter-out kernel/tests/memory.cpp kernel/tests/memory_scaling.cpp kernel/tests/scheduler.cpp kernel/tests/xstate.cpp kernel/tests/foundations.cpp kernel/tests/hardware.cpp,$(KERNEL_CPP))
 endif
 KERNEL_ASM := $(sort $(wildcard kernel/arch/$(ARCH)/*.S))
 KERNEL_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(KERNEL_CPP)) \
