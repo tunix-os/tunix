@@ -1,13 +1,37 @@
 HOST_CXX ?= g++
 .PHONY: test test-faults test-interrupts
 # Host tests exercise the production parser and allocator with synthetic maps.
-test: $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+test: $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+	$(BUILD_DIR)/tests/xsavec_test
+	$(BUILD_DIR)/tests/cpu_policy_test
 	$(BUILD_DIR)/tests/xstate_test
 	$(BUILD_DIR)/tests/memory_test
 	$(BUILD_DIR)/tests/heap_test
 	$(BUILD_DIR)/tests/acpi_test
 	$(BUILD_DIR)/tests/deferred_test
 	$(BUILD_DIR)/tests/timer_test
+
+$(BUILD_DIR)/tests/cpu_policy_test: tests/cpu_policy_test.cpp kernel/include/kernel/cpu_policy.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+$(BUILD_DIR)/tests/xsavec_test: tests/xsavec_test.cpp kernel/arch/x86_64/xstate_entry.S kernel/include/kernel/xstate.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -mno-red-zone -Ikernel/include \
+	  tests/xsavec_test.cpp kernel/arch/x86_64/xstate_entry.S -o "$@"
+
+.PHONY: test-baseline benchmark
+test-baseline: disk
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu qemu64 \
+	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu Skylake-Client,bmi2=off \
+	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
+
+benchmark:
+	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/benchmark" PERF_TESTS=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/benchmark/images/tunix.img" \
+	  --cpu "$(QEMU_CPU)" --accel "$(QEMU_ACCEL)" --cpus "$(QEMU_CPUS)" --timeout 60
 
 $(BUILD_DIR)/tests/timer_test: tests/timer_test.cpp kernel/irq/timer_queue.cpp kernel/include/kernel/timer.hpp kernel/include/kernel/deferred.hpp kernel/include/kernel/clock.hpp
 	@mkdir -p "$(@D)"
@@ -99,3 +123,6 @@ test-xstate: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/plain-xsave/images/tunix.img" --cpus 4 --cpu Skylake-Client
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/fxsave" FORCE_FXSAVE=1 FORCE_XSAVE=0 FORCE_MSR_TLS=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/fxsave/images/tunix.img" --cpus 4 --cpu EPYC
+	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/compacted" FORCE_FXSAVE=0 FORCE_XSAVE=0 FORCE_XSAVEC=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/compacted/images/tunix.img" --cpu Skylake-Client \
+	  --expect-any '[panic] xstate: forced XSAVEC unavailable'

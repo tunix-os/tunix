@@ -11,6 +11,15 @@ struct Scale {
 };
 bool initialize(); // BSP, IF clear; establishes a continuously running reference.
 bool initialize_local(); // Calibrate a CPU's LAPIC and qualify its TSC epoch.
+void finalize(); // BSP after AP admission: validate a common TSC epoch.
+bool common_tsc();
+// Bounds a remote sample by the sender's timestamp bracket. Invariant TSC
+// alone does not establish cross-CPU consistency.
+constexpr bool valid_tsc_sample(uint64_t before, uint64_t remote, uint64_t after,
+                                uint64_t maximum_round_trip) {
+    return after >= before && after - before <= maximum_round_trip &&
+           remote >= before && remote <= after;
+}
 uint64_t now();
 uint64_t reference_now();
 uint64_t tsc();

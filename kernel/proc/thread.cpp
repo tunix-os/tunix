@@ -8,6 +8,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/apic.hpp>
+#include <kernel/cpu_policy.hpp>
 #include <new> // Placement construction only; no global allocating new/delete.
 
 namespace kernel::thread {
@@ -37,7 +38,7 @@ void preemption_probe(x86::InterruptFrame&) {
     preempt::request(); // Outermost IRQ return must now perform the handoff.
 }
 Scheduler& scheduler() { return schedulers[x86::current_cpu().id.value]; }
-uint64_t online_mask() { return (1ull << smp::online_count()) - 1; }
+uint64_t online_mask() { return x86::cpu_bits(smp::online_count()); }
 void kick(x86::CpuId cpu) {
     if (cpu.value == x86::current_cpu().id.value) { preempt::request(); return; }
     if (!__atomic_load_n(&x86::cpu_at(cpu).online, __ATOMIC_ACQUIRE)) return;
@@ -94,6 +95,12 @@ void initialize_local() {
     s.idle_top = x86::current_cpu().tss.rsp[0];
     s.idle.image = s.idle_image;
     x86::xstate::initialize_image(s.idle_image);
+    const auto& cpu = x86::current_cpu();
+    const auto& caps = cpu.capabilities;
+    KLOG(info, "cpu", "PCID=%u CLFLUSHOPT=%u PREFETCHW=%u idle=%s", uint64_t(cpu.pcid_mode),
+         uint64_t(caps.clflushopt), uint64_t(caps.prefetchw),
+         TUNIX_MONITOR_IDLE && caps.arat && (caps.mwait || caps.mwaitx) ?
+             (caps.mwait ? "MONITOR/MWAIT" : "MONITORX/MWAITX") : "HLT");
 }
 Thread* current() { x86::IrqGuard guard; return scheduler().current; }
 Id id(const Thread& t) { return t.identity; }
@@ -231,6 +238,16 @@ void on_timer(uint64_t now) {
     }
 }
 uint64_t preemptions() { x86::IrqGuard guard; return scheduler().preemptions; }
+uint64_t clamp_time(uint64_t candidate) {
+    auto& cpu = x86::current_cpu();
+    auto* t = scheduler().current;
+    auto floor = cpu.clock_floor;
+    if (t && t->clock_floor > floor) floor = t->clock_floor;
+    if (candidate < floor) candidate = floor;
+    cpu.clock_floor = candidate;
+    if (t) t->clock_floor = candidate;
+    return candidate;
+}
 void interrupt_return(x86::InterruptFrame& frame) {
     auto& cpu = x86::current_cpu();
     if (frame.vector == 2 || frame.vector == 8 || frame.vector == 18 ||
@@ -265,7 +282,23 @@ bool reap(Thread& t) {
         if (run_one()) continue;
         x86::disable_interrupts();
         if (__atomic_load_n(&scheduler().load, __ATOMIC_RELAXED) != 0 || x86::current_cpu().deferred.pending()) { x86::enable_interrupts(); continue; }
-        asm volatile("sti; hlt" : : : "memory"); // No lost wakeup between checking and sleeping.
+        const auto& caps = x86::current_cpu().capabilities;
+        if (TUNIX_MONITOR_IDLE && caps.arat && (caps.mwait || caps.mwaitx)) {
+            // Only the shallow hint (0), never deep C-states. ARAT preserves
+            // local event delivery. Monitor, then recheck before the atomic
+            // STI/wait boundary; remote run-queue publication changes load.
+            const auto* wake = &scheduler().load;
+            if (caps.mwait) asm volatile("monitor" : : "a"(wake), "c"(0), "d"(0) : "memory");
+            else asm volatile("monitorx" : : "a"(wake), "c"(0), "d"(0) : "memory");
+            if (__atomic_load_n(wake, __ATOMIC_RELAXED) || x86::current_cpu().deferred.pending()) {
+                x86::enable_interrupts();
+                continue;
+            }
+            // IF is enabled by the adjacent STI. ECX=0 needs no optional
+            // interrupt-break extension and also works with TCG's MWAIT.
+            if (caps.mwait) asm volatile("sti; mwait" : : "a"(0), "c"(0) : "memory");
+            else asm volatile("sti; mwaitx" : : "a"(0), "c"(0), "b"(0) : "memory");
+        } else asm volatile("sti; hlt" : : : "memory");
     }
 }
 CpuMask affinity(const Thread& t) { return __atomic_load_n(&t.affinity, __ATOMIC_RELAXED); }

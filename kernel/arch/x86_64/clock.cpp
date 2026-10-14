@@ -6,6 +6,8 @@
 #include <kernel/irq_state.hpp>
 #include <kernel/spinlock.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/smp.hpp>
+#include <kernel/thread.hpp>
 namespace kernel::clock {
 namespace {
 volatile uint64_t* hpet;
@@ -16,6 +18,8 @@ Scale reference_scale, tsc_scale;
 SpinLock reference_lock;
 bool tsc_qualified;
 uint64_t tsc_hz;
+uint64_t reference_origin, common_cycles, common_ns;
+bool common_ready = false;
 uint64_t raw_reference() {
     if (hpet) return hpet[0xf0 / 8] & reference_mask;
     return (pm_memory ? *pm_memory : x86::in32(pm_port)) & reference_mask;
@@ -31,17 +35,14 @@ bool advancing() {
 }
 uint64_t tsc() {
     uint32_t a, d, c;
-    if (x86::current_cpu().capabilities.rdtscp)
-        asm volatile("rdtscp; lfence" : "=a"(a), "=d"(d), "=c"(c) : : "memory");
-    else {
-        uint32_t b;
-        asm volatile("cpuid; rdtsc" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0) : "memory");
-        uint32_t after_a, after_b, after_c, after_d;
-        asm volatile("cpuid" : "=a"(after_a), "=b"(after_b), "=c"(after_c), "=d"(after_d) : "a"(0) : "memory");
-    }
+    // RDTSCP is part of the admitted CPU contract.
+    asm volatile("rdtscp; lfence" : "=a"(a), "=d"(d), "=c"(c) : : "memory");
     return a | uint64_t(d) << 32;
 }
 uint64_t reference_now() {
+    // A 64-bit HPET needs neither wrap extension nor a shared write/lock.
+    if (reference_mask == UINT64_MAX)
+        return reference_scale.ns(raw_reference() - reference_origin);
     LockedIrq guard(reference_lock);
     const auto raw = raw_reference();
     extended += (raw - previous) & reference_mask;
@@ -92,7 +93,7 @@ bool initialize() {
         if (!advancing()) return false;
     }
     if (!reference_scale.initialize(reference_hz)) return false;
-    previous = raw_reference(); extended = 0;
+    reference_origin = previous = raw_reference(); extended = 0;
     uint64_t samples[3];
     for (auto& frequency : samples) {
         const auto start = reference_now(), cycles = tsc();
@@ -122,8 +123,7 @@ bool initialize() {
 }
 bool initialize_local() {
     auto& cpu = x86::current_cpu();
-    // Anchor each CPU to the common reference. Threads are CPU-affine; epoch
-    // uncertainty is bounded by the two reference reads, never assumed zero.
+    // Local calibration remains separate from global clocksource admission.
     const auto first = reference_now();
     cpu.tsc_epoch = tsc();
     const auto last = reference_now();
@@ -149,14 +149,35 @@ bool initialize_local() {
     return cpu.lapic_hz >= 10000;
 }
 uint64_t now() {
-    preempt::Guard pin; // Epoch and TSC must be read on the same CPU.
-    const auto& cpu = x86::current_cpu();
-    const auto value = cpu.use_tsc ? cpu.clock_epoch + tsc_scale.ns(tsc() - cpu.tsc_epoch) : reference_now();
-    static uint64_t latest;
-    auto seen = __atomic_load_n(&latest, __ATOMIC_RELAXED);
-    while (seen < value && !__atomic_compare_exchange_n(&latest, &seen, value, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
-    return seen > value ? seen : value; // Migration cannot move monotonic time backwards.
-
+    x86::IrqGuard guard;
+    const auto value = common_tsc() ? common_ns + tsc_scale.ns(tsc() - common_cycles) : reference_now();
+    // Local floors cover qualification uncertainty and migration without a
+    // globally contended cache line. Strict cross-CPU ordering uses reference_now.
+    return thread::clamp_time(value);
+}
+bool common_tsc() { return __atomic_load_n(&common_ready, __ATOMIC_ACQUIRE); }
+void finalize() {
+    bool valid = tsc_qualified;
+    for (unsigned cpu = 0; valid && cpu < smp::online_count(); ++cpu) {
+        valid = x86::cpu_at({cpu}).use_tsc;
+        for (unsigned round = 0; valid && cpu && round < 32; ++round) {
+            uint64_t remote = 0;
+            const auto before = tsc();
+            valid = smp::call({cpu}, [](void* p) { *static_cast<uint64_t*>(p) = tsc(); }, &remote);
+            const auto after = tsc();
+            valid &= valid_tsc_sample(before, remote, after, tsc_hz / 20000); // <=50 us
+        }
+    }
+    if (valid) {
+        const auto before = reference_now();
+        common_cycles = tsc();
+        const auto after = reference_now();
+        valid = after >= before && after - before <= 50000;
+        common_ns = before + (after - before) / 2;
+    }
+    __atomic_store_n(&common_ready, valid, __ATOMIC_RELEASE);
+    KLOG(info, "clock", "common source=%s reference-reads=%s", valid ? "validated-TSC" : "reference",
+         reference_mask == UINT64_MAX ? "read-only" : "locked-wrap-extension");
 }
 uint64_t maintenance_deadline() {
     // Extending a short reference requires sampling before wrap, even if TSC

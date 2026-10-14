@@ -45,6 +45,10 @@ ap_long:
     movl $0x1f80, (%rsp)
     ldmxcsr (%rsp)
     add $8, %rsp
+    sub $8, %rsp
+    movabs $x86_validate_boot_cpu, %rax
+    call *%rax
+    add $8, %rsp
     mov 0x8e18, %rdi
     mov 0x8e20, %rax
     xor %ebp, %ebp

@@ -6,6 +6,7 @@
 #include <kernel/memory_lock.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/frame_cache.hpp>
+#include <kernel/x86_features.hpp>
 
 extern "C" char kernel_text_start[], kernel_text_end[], kernel_rodata_start[],
     kernel_rodata_end[], kernel_end[], stack_guard[];
@@ -47,6 +48,7 @@ struct alignas(64) VmBatch {
     uint64_t retired[128]{};
     size_t count = 0, retired_count = 0;
     bool full = false;
+    bool preemptible = false;
 };
 VmBatch batches[kernel::x86::max_cpus];
 VmBatch& batch() { return batches[kernel::x86::current_cpu().id.value]; }
@@ -71,7 +73,36 @@ void complete_batch() {
     while (b.retired_count)
         release_frame(b.retired[--b.retired_count]);
 }
-void sync_batch() { unlock_vm(); complete_batch(); lock_vm(); }
+void checkpoint_vm() {
+    auto& current = batch();
+    if (!current.preemptible || current.depth != 1) return;
+    // Prepared frames and VA reservations remain privately owned. Detach the
+    // CPU slot before a scheduling boundary; no page-table pointers survive.
+    const auto domains = current.domains;
+    const auto prepared_count = current.prepared_count;
+    uint64_t prepared[3];
+    for (size_t i = 0; i < prepared_count; ++i) prepared[i] = current.prepared[i];
+    current.depth = 0;
+    current.domains = 0;
+    current.prepared_count = 0;
+    kernel::x86::enable_interrupts();
+    memory_checkpoint();
+    kernel::x86::disable_interrupts();
+    auto& resumed = batch();
+    if (resumed.depth || resumed.prepared_count || resumed.count || resumed.retired_count)
+        kernel::debug::panic("mm", "checkpoint found active VM slot");
+    resumed.depth = 1;
+    resumed.domains = domains;
+    resumed.preemptible = true;
+    resumed.prepared_count = prepared_count;
+    for (size_t i = 0; i < prepared_count; ++i) resumed.prepared[i] = prepared[i];
+}
+void sync_batch() {
+    unlock_vm();
+    complete_batch();
+    checkpoint_vm();
+    lock_vm();
+}
 void make_room() {
     // Called only before taking any page-table pointer. Lock reacquisition
     // requires a fresh walk; no parent pointers survive a shootdown wait.
@@ -87,7 +118,11 @@ class VmGuard {
 public:
     explicit VmGuard(uint64_t mask) : flags_(kernel::x86::irq_save()) {
         kernel::preempt::disable(); ++local_memory_pins();
-        if (batch().depth++ == 0) { batch().domains = mask; lock_vm(); }
+        if (batch().depth++ == 0) {
+            batch().domains = mask;
+            batch().preemptible = flags_.flags & (1ull << 9);
+            lock_vm();
+        }
         else if (mask & ~batch().domains) kernel::debug::panic("mm", "nested VM lock expansion");
     }
     VmGuard(const VmGuard&) = delete;
@@ -105,6 +140,7 @@ public:
         unlock_vm(); complete_batch();
         if (kernel::smp::online_count() > 1) kernel::x86::enable_interrupts();
         function();
+        checkpoint_vm();
         kernel::x86::disable_interrupts(); lock_vm();
     }
 };
@@ -113,10 +149,14 @@ Range retained_info;
 bool active;
 uint64_t virtual_used[allocation_pages / 64];
 uint64_t device_used[64]{}; // 16 MiB reservation persists through shootdown completion.
+#if TUNIX_SELF_TESTS
 size_t frame_budget = SIZE_MAX; // Boot self-test injects deterministic OOM.
+#endif
 uint64_t take_frame() {
+#if TUNIX_SELF_TESTS
     if (!frame_budget) return 0;
     if (frame_budget != SIZE_MAX) --frame_budget;
+#endif
     return allocate_frame();
 }
 uint64_t read_msr(uint32_t index) {
@@ -136,8 +176,9 @@ bool writable_context() {
 bool canonical(uintptr_t va) { return va <= 0x00007fffffffffffull || va >= 0xffff800000000000ull; }
 uint64_t* table(uint64_t pa) { return reinterpret_cast<uint64_t*>((active ? direct_base : 0) + pa); }
 void zero_page(uint64_t pa) {
-    auto* words = static_cast<volatile uint64_t*>(table(pa));
-    for (size_t i = 0; i < 512; ++i) words[i] = 0;
+    auto* destination = table(pa);
+    size_t words = page_size / sizeof(uint64_t);
+    asm volatile("rep stosq" : "+D"(destination), "+c"(words) : "a"(uint64_t(0)) : "memory");
 }
 void invalidate(uintptr_t va) {
     asm volatile("invlpg (%0)" : : "r"(va) : "memory");
@@ -381,6 +422,7 @@ bool initialize_paging(const memory::BootInfo& boot, memory::Range info) {
     asm volatile("mov %0, %%cr0" : : "r"(cr0 | (1ull << 16)) : "memory");
     flush();
     active = true;
+    initialize_pcid();
     return true;
 }
 bool paging_self_test() {
@@ -406,6 +448,7 @@ bool paging_self_test() {
 }
 }
 namespace kernel::memory {
+bool vm_transaction_active() { return batch().depth != 0; }
 bool query(VirtualAddress va, Mapping& result) {
     if (!allocation_context()) return false;
     VmGuard transaction(domain_mask(va.value));
@@ -635,6 +678,9 @@ bool free_pages(PageAllocation allocation) {
         if (!entry || shift != 12 || !(*entry & owned) ||
             bool(*entry & first) != (i == 0) || bool(*entry & last) != (i + 1 == allocation.count) ||
             bool(*entry & guarded) != allocation.guarded) return false;
+        // No entry pointer survives the boundary. The caller-owned extent
+        // stays reserved while peers and the scheduler make progress.
+        if ((i & 31) == 31) sync_batch();
     }
     for (size_t i = 0; i < allocation.count; ++i) {
         unsigned shift;
@@ -651,6 +697,7 @@ bool free_pages(PageAllocation allocation) {
 }
 
 namespace kernel::memory {
+#if TUNIX_SELF_TESTS
 bool paging_failure_self_test() {
     drain_frame_caches();
     const auto before = pages.free_pages();
@@ -687,6 +734,7 @@ bool paging_failure_self_test() {
     }
     return true;
 }
+#endif
 }
 
 extern "C" char ap_trampoline_start[], ap_trampoline_end[];

@@ -1,10 +1,12 @@
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 128M
-QEMU_CPU ?= qemu64
+QEMU_ACCEL ?= kvm
+QEMU_CPU ?= host
+QEMU_TEST_CPU ?= Skylake-Client
 QEMU_CPUS ?= 1
 QEMU_FLAGS ?=
 GDB_PORT ?= 1234
-QEMU_COMMON := -machine pc -m $(QEMU_MEMORY) -cpu $(QEMU_CPU) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
+QEMU_COMMON := -machine pc -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
 QEMU_DISK := -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot c
 
 .PHONY: run qemu run-headless debug smoke
@@ -20,4 +22,4 @@ debug: disk
 
 smoke: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" \
-	  --memory "$(QEMU_MEMORY)" --cpu "$(QEMU_CPU)" --cpus "$(QEMU_CPUS)"
+	  --memory "$(QEMU_MEMORY)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)"

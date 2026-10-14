@@ -7,6 +7,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/x86_io.hpp>
+#include <kernel/memory_lock.hpp>
 #if TUNIX_SELF_TESTS
 namespace kernel::memory {
 namespace {
@@ -87,6 +88,25 @@ void concurrent(void* pointer) {
 }
 }
 bool scaling_self_test() {
+    // Force a pending affinity handoff inside an active bulk transaction,
+    // including a heap allocation that selected its pool before migration.
+    if (smp::online_count() > 1) {
+        auto* task = thread::create([](void*) {
+            const auto source = x86::current_cpu().id.value;
+            const auto target = (source + 1) % smp::online_count();
+            MemoryPin pin;
+            require(thread::set_affinity(*thread::current(), 1ull << target));
+            preempt::request();
+            auto* object = allocate(129 * page_size);
+            require(object && x86::current_cpu().id.value == target);
+            *static_cast<uint64_t*>(object) = 0x55aa;
+            require(deallocate(object));
+            const auto region = allocate_pages(257, true);
+            require(region.base && free_pages(region));
+        }, nullptr, {0});
+        require(task && thread::join(*task, clock::now() + 5000000000) == thread::WaitResult::ready);
+        require(thread::reap(*task));
+    }
     trim_heap(); drain_frame_caches();
     const auto before = pages.free_pages();
     const auto cached = allocate_frame(); require(cached != 0);

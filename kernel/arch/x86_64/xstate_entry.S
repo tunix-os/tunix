@@ -1,7 +1,7 @@
 .section .text,"ax"
 .code64
-/* All helpers use only caller-saved GPRs. Images use the 64-bit standard layout.
- * Transient interrupt images always use full XSAVE, never modified-state skip. */
+/* All helpers use only caller-saved GPRs. Mode 3 uses compacted layout;
+ * transient images never use modified-state skipping. */
 .global x86_xstate_save_full
 x86_xstate_save_full:
     cmpl $0, x86_xstate_mode(%rip)
@@ -16,6 +16,8 @@ x86_xstate_save_full:
     movq $0, 568(%rdi)
     mov x86_xstate_mask(%rip), %eax
     mov x86_xstate_mask+4(%rip), %edx
+    cmpl $3, x86_xstate_mode(%rip)
+    je .Lxsavec
     xsave64 (%rdi)
     ret
 .global x86_xstate_save
@@ -24,12 +26,17 @@ x86_xstate_save:
     je .Lfxsave
     mov x86_xstate_mask(%rip), %eax
     mov x86_xstate_mask+4(%rip), %edx
+    cmpl $3, x86_xstate_mode(%rip)
+    je .Lxsavec
     cmpl $2, x86_xstate_mode(%rip)
     jne .Lxsave
     xsaveopt64 (%rdi)
     ret
 .Lxsave:
     xsave64 (%rdi)
+    ret
+.Lxsavec:
+    xsavec64 (%rdi)
     ret
 .Lfxsave:
     fxsave64 (%rdi)

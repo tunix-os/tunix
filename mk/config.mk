@@ -14,6 +14,7 @@ ifeq ($(origin LD),default)
 LD := $(CROSS)ld
 endif
 PYTHON ?= python3
+OBJDUMP ?= $(CROSS)objdump
 GRUB_FILE ?= grub-file
 GRUB_MKIMAGE ?= grub-mkimage
 GRUB_DIR ?= /usr/lib/grub/i386-pc
@@ -26,17 +27,27 @@ SELF_TESTS ?= 1
 SCHED_DEBUG ?= 1
 FORCE_FXSAVE ?= 0
 FORCE_XSAVE ?= 0
+FORCE_XSAVEC ?= 0
 FORCE_MSR_TLS ?= 0
 FORCE_XAPIC ?= 0
 FORCE_REFERENCE_CLOCK ?= 0
 FORCE_COUNTDOWN ?= 0
+PERF_TESTS ?= 0
+MONITOR_IDLE ?= 1
 ifeq ($(filter $(LOG_LEVEL),0 1 2 3 4),)
 $(error LOG_LEVEL must be 0 (error) through 4 (trace))
 endif
-$(foreach option,SELF_TESTS SCHED_DEBUG FORCE_FXSAVE FORCE_XSAVE FORCE_MSR_TLS FORCE_XAPIC FORCE_REFERENCE_CLOCK FORCE_COUNTDOWN,$(if $(filter $($(option)),0 1),,$(error $(option) must be 0 or 1)))
+$(foreach option,SELF_TESTS SCHED_DEBUG PERF_TESTS MONITOR_IDLE FORCE_FXSAVE FORCE_XSAVE FORCE_XSAVEC FORCE_MSR_TLS FORCE_XAPIC FORCE_REFERENCE_CLOCK FORCE_COUNTDOWN,$(if $(filter $($(option)),0 1),,$(error $(option) must be 0 or 1)))
+ifneq ($(words $(filter 1,$(FORCE_FXSAVE) $(FORCE_XSAVE) $(FORCE_XSAVEC))),0)
+ifneq ($(words $(filter 1,$(FORCE_FXSAVE) $(FORCE_XSAVE) $(FORCE_XSAVEC))),1)
+$(error Select only one forced extended-state backend)
+endif
+endif
 CPPFLAGS += -DTUNIX_LOG_LEVEL=$(LOG_LEVEL) -DTUNIX_SELF_TESTS=$(SELF_TESTS)
 CPPFLAGS += -DTUNIX_SCHED_DEBUG=$(SCHED_DEBUG)
-CPPFLAGS += -DTUNIX_FORCE_FXSAVE=$(FORCE_FXSAVE) -DTUNIX_FORCE_XSAVE=$(FORCE_XSAVE) -DTUNIX_FORCE_MSR_TLS=$(FORCE_MSR_TLS)
+CPPFLAGS += -DTUNIX_PERF_TESTS=$(PERF_TESTS)
+CPPFLAGS += -DTUNIX_MONITOR_IDLE=$(MONITOR_IDLE)
+CPPFLAGS += -DTUNIX_FORCE_FXSAVE=$(FORCE_FXSAVE) -DTUNIX_FORCE_XSAVE=$(FORCE_XSAVE) -DTUNIX_FORCE_XSAVEC=$(FORCE_XSAVEC) -DTUNIX_FORCE_MSR_TLS=$(FORCE_MSR_TLS)
 ifeq ($(FORCE_XAPIC),1)
 CPPFLAGS += -DTUNIX_FORCE_XAPIC
 endif
@@ -52,10 +63,12 @@ endif
 ifneq ($(INTERRUPT_FAULT_TEST),)
 CPPFLAGS += -DTUNIX_INTERRUPT_FAULT_TEST=$(INTERRUPT_FAULT_TEST)
 endif
-COMMON_FLAGS := -m64 -mcmodel=kernel -march=x86-64 -mno-red-zone -ffreestanding -fno-pie -fno-pic \
+KERNEL_TUNE ?= generic
+MODERN_GPR_FLAGS := -mbmi -mbmi2 -mpopcnt -mlzcnt -madx
+COMMON_FLAGS := -m64 -mcmodel=kernel -march=x86-64 -mtune=$(KERNEL_TUNE) -mno-red-zone -ffreestanding -fno-pie -fno-pic \
   -fno-stack-protector -msse2 -mfpmath=sse
 CXXFLAGS += $(COMMON_FLAGS) -std=c++20 -O2 -g -Wall -Wextra -Werror \
-  -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
+  -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 ASFLAGS += $(COMMON_FLAGS) -g
 
 KERNEL_ELF := $(BUILD_DIR)/kernel/tunix.elf

@@ -1,139 +1,101 @@
 # tunix
 
-A hobby UNIX-like OS scaffold: mostly C++, x86_64 assembly entry code, and a
-mostly monolithic kernel with room for future userspace services.
-
-The kernel boots through GRUB/Multiboot2, prints to VGA and serial, initializes
-a physical-page allocator and kernel heap, installs higher-half page tables and a runtime GDT,
-TSS, and IDT, discovers ACPI interrupt/timer resources, initializes CPU-local
-state and deferred work, brings up local/I/O APICs and timers, starts secondary
-CPUs, and enters per-CPU kernel-thread/idle loops. Boot tests exercise real
-interrupts, sleeping threads, IRQ affinity, and TLB shootdowns. There is no
-userspace or filesystem yet. The current
-paging policy requires an x86-64 CPU with NX and PAT support. Physical RAM above
-4 GiB is supported; memory and stack guards are enforced through all kernel aliases.
+A mostly C++ UNIX-like hobby kernel for the common AMD Zen 1 / Intel Skylake
+feature baseline, with x86_64 assembly entry code and future userspace services.
+It currently boots from raw disk bytes, prints to VGA and serial, and runs
+preemptible SMP kernel threads with protected memory and APIC timers. Userspace,
+filesystems, and syscalls remain stubs. The scheduler is deliberately simple.
 
 ## Build and run
 
-On Debian/Ubuntu, the required tools are available in these packages:
+On Debian/Ubuntu:
 
 ```sh
 sudo apt install build-essential binutils grub-common grub-pc-bin qemu-system-x86 python3
 make check-tools
 make -j
-make disk
-make run-headless
+make run
 ```
 
-Exit terminal QEMU with **Ctrl-a x**. `make run` opens a VM window and keeps serial
-output in the terminal. The hello message appears in both the VM window and the
-serial console; `make run-headless` shows only the serial console.
-`make qemu` aliases `make run`.
+`make run`, `make run-headless`, and `make debug` default to **`-cpu host -accel kvm`**.
+KVM must be available and accessible; these targets do not silently fall back.
+The guest must satisfy the CPUID feature contract even when launched with host
+features. Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
+
+For explicit software emulation:
 
 ```sh
-make help              # all shortcuts
-make test              # host memory, ACPI, deferred-work tests with sanitizers
-make smoke             # boot raw disk and verify memory/interrupt self-tests
-make test-faults       # separate kernels deliberately trigger protection faults
-make test-interrupts   # interrupt return, IST stacks, and fatal exception tests
-make test-platform    # SMP, Q35 HPET, PM fallback, and sparse APIC IDs
-make debug             # start paused with GDB listening on localhost port 1234
+make run QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client
+make run-headless QEMU_ACCEL=tcg QEMU_CPU=EPYC QEMU_CPUS=4
+make smoke QEMU_CPUS=4                # TCG with a Skylake model by default
+make smoke QEMU_TEST_CPU=EPYC QEMU_MEMORY=5G
+```
+
+Smoke/fault/platform tests use named TCG CPU models independently of interactive
+launch defaults. A legacy `qemu64` CPU now correctly fails admission.
+
+```sh
+make help
+make test                            # host tests with sanitizers
+make check-gpr                       # enforce production GPR-only objects
+make test-baseline                   # reject missing minimum features
+make test-platform                   # SMP, firmware/timer variants, high RAM
+make test-faults test-interrupts      # protection faults, IST and register return
+make test-xstate                     # state preservation and forced backends
+make benchmark QEMU_CPUS=4            # host/KVM performance measurements
+make benchmark QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client QEMU_CPUS=4
+make debug                           # paused KVM guest, GDB on localhost:1234
 gdb build/kernel/tunix.elf
-# in GDB:
 # target remote :1234
 # break kernel_main
 # continue
-make clean             # remove build artifacts
+make clean
 ```
 
-The debug target uses QEMU's GDB endpoint; see the
-[QEMU invocation reference](https://www.qemu.org/docs/master/system/qemu-manpage.html).
+If the host is traced, LeakSanitizer may be unavailable; use
+`ASAN_OPTIONS=detect_leaks=0 make test` in that environment. ASan/UBSan still run.
 
-Native x86_64 GCC/binutils work for this initial freestanding build. To use a
-cross toolchain, run `make CROSS=x86_64-elf-`. Assembly uses GNU assembler syntax,
-so NASM is not needed. Settings live in `mk/config.mk` and `mk/qemu.mk`; examples:
+## Build controls
 
 ```sh
+make CROSS=x86_64-elf-                # cross compiler instead of native GCC
 make disk DISK_SIZE_MB=128
-make run-headless QEMU_MEMORY=256M
-make smoke QEMU_MEMORY=2G QEMU_CPU=max
-make smoke QEMU_MEMORY=5G QEMU_CPU=max,pdpe1gb=off
-make smoke QEMU_CPUS=4
-python3 tools/smoke.py --disk build/images/tunix.img --machine q35 --cpus 4
-python3 tools/smoke.py --disk build/images/tunix.img --machine pc,hpet=off --cpu EPYC
-make debug GDB_PORT=1235
-make disk LOG_LEVEL=3                          # debug logs (0=error .. 4=trace)
-make disk BUILD_DIR=build/quiet LOG_LEVEL=0 SELF_TESTS=0
+make disk KERNEL_TUNE=znver1          # tuning; does not change required ISA
+make disk BUILD_DIR=build/production SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0
 make smoke FORCE_XAPIC=1 FORCE_COUNTDOWN=1 FORCE_REFERENCE_CLOCK=1
+make smoke FORCE_XSAVE=1
+make disk FORCE_XSAVEC=1              # requires actual XSAVEC support
+make smoke FORCE_FXSAVE=1 FORCE_MSR_TLS=1
+make run MONITOR_IDLE=0               # force HLT instead of shallow monitor waits
 ```
 
-Debug messages use `[info] cpu=0 component: message`. Routine logs run outside
-hard IRQs; interrupt handlers record counters. Changing build controls rebuilds
-the kernel automatically. Forced backends must be supported; an active
-firmware x2APIC mode is never forcibly downgraded.
+Only one state backend may be forced. Optional features are checked at runtime;
+AVX-512 is supported when enumerated and enabled, but is not a minimum requirement.
+Ordinary kernel C++ uses general registers plus modern scalar instructions;
+explicit SIMD code and opted-in handlers retain eager state preservation.
 
-Kernel threads support SMP preemption, CPU affinity and migration, per-CPU FIFO
-round-robin queues, idle stealing, and a 5-ms quantum when work competes.
-Wait queues, timed mutexes/completions, joins, and per-CPU deferred workers use
-protected thread lifetimes and guarded stacks. FP/SIMD is enabled, with eager
-extended-state preservation on switches and interrupt entry. Allocation and
-mapping updates work concurrently on all CPUs, with acknowledged TLB invalidation
-before reclamation. VM regions and physical allocator shards have independent
-locks. Batched shootdowns and frame preparation run outside VM locks; per-CPU
-frame caches, heap pools, and a sharded ownership index reduce shared traffic. The current limits are 16 CPUs and 64 threads, including
-one permanent deferred worker per CPU.
+Outputs live under `build/`: kernel ELF with symbols, link map, and a raw
+`tunix.img` disk (64 MiB by default). The kernel starts at LBA 2048 without a
+filesystem; space after it is reserved for future disk contents.
 
-Isolated userspace processes, PCI/MSI, and CPU hotplug remain future work.
-QEMU TCG validates xAPIC/countdown and HPET/PM paths; x2APIC and TSC-deadline
-paths still need validation on KVM or physical hardware.
-
-The image is recreated when requested, so size overrides take effect. Outputs
-are `build/kernel/tunix.elf` (with symbols), `build/kernel/tunix.map`, and
-`build/images/tunix.img` (64 MiB by default). Bytes after the kernel are unused
-space reserved for future disk contents.
-
-## Source layout
+## Layout
 
 ```text
-kernel/
-  arch/x86_64/    Boot/SMP, GDT/TSS/IDT, APICs, clocks, context switches, paging
-  drivers/       Working VGA text and COM1 serial consoles
-  firmware/      Validated ACPI topology and interrupt/timer resource discovery
-  irq/           Allocation-free deferred work and indexed software timer heap
-  include/       Kernel interfaces
-  mm/            Boot memory map, physical-page allocator, heap, memory self-tests
-  proc/          Process ownership, preemptible threads, FP/SIMD context tests
-  fs/            VFS stub
-  sys/           Syscall stub
-  ipc/           IPC stub for future services
-include/tunix/   Reserved shared kernel/userspace ABI
-userspace/
-  init/          PID 1 stub
-  libc/          libc/syscall wrapper stub
-  sh/            Shell stub
-  services/      Future userspace services
-mk/              Build, image, and QEMU Makefile fragments
-tools/           Raw disk builder and QEMU smoke check
-docs/            Design and raw disk layout
-tests/           Host memory, firmware-parser, and deferred-work tests
-build/           Generated artifacts (ignored by Git)
+kernel/arch/x86_64/   Boot/CPU policy, APICs, clocks, descriptors, paging, state
+kernel/mm/           Physical/virtual allocation, heap and scheduling checkpoints
+kernel/proc/         Process ownership, FIFO scheduler, preemption and waits
+kernel/irq/          Timers and CPU-affine deferred work
+kernel/firmware/     Validated ACPI discovery
+kernel/drivers/      VGA and COM1
+kernel/include/      Kernel interfaces and hardware policies
+kernel/tests/        Boot self-tests and opt-in performance measurements
+kernel/fs,sys,ipc/   Future subsystem boundaries
+include/tunix/       Reserved shared ABI
+userspace/           Init/libc/shell/service stubs
+mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
 ```
 
-`kernel/Makefile` and `tools/Makefile` delegate to the root build.
-`userspace/Makefile` is a placeholder; userspace source is not built or run yet.
-See [docs/design.md](docs/design.md) for boot details and scaffold boundaries.
-
-Process/thread foundations include explicit kernel process groups, stable
-PIDs/TIDs, reference-protected reclamation, a separate FIFO policy, and nested
-preemption exclusions. IRQ-return preemption preserves the interrupted frame,
-extended state, and TLS bases. Ordinary kernel C++ may use SSE2/FP; optional
-AVX/AVX2 and AVX-512 code is gated by runtime capabilities and enabled state.
-
-`make test-xstate` tests real non-yielding SMP threads, FP/vector patterns, nested
-interrupts, cross-CPU migration, TLS, compiler-generated arithmetic, and forced
-backend fallbacks. `make test-platform` also exercises timed waits, affinity
-changes while blocked, worker preemption, stealing, and concurrent allocation.
-`FORCE_FXSAVE=1`, `FORCE_XSAVE=1`, and `FORCE_MSR_TLS=1` select diagnostic paths;
-`SCHED_DEBUG=0` disables optional lock-owner and queue-membership checks. Live
-AVX-512 testing still needs capable hardware/emulation. See [the design](docs/design.md)
-for the Zen 1/Skylake contract, current limits, and remaining scheduling work.
+[docs/design.md](docs/design.md) describes the current contracts, limits,
+validation coverage, and work remaining. Hardware validation of common TSC,
+PCID, monitor idle, and live AVX-512 remains necessary; TCG throughput is not a
+hardware performance measurement. The host XSAVEC round-trip is tested separately.

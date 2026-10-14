@@ -7,6 +7,11 @@
 // Queue tests use the production heap without an architectural event backend.
 void kernel::timer::Timer::deliver(void*) {}
 int main() {
+    assert(kernel::clock::valid_tsc_sample(100, 105, 110, 20));
+    assert(!kernel::clock::valid_tsc_sample(100, 99, 110, 20));
+    assert(!kernel::clock::valid_tsc_sample(100, 111, 110, 20));
+    assert(!kernel::clock::valid_tsc_sample(100, 105, 110, 5));
+    assert(!kernel::clock::valid_tsc_sample(110, 105, 100, 20));
     using namespace kernel::timer;
     Queue queue;
     std::vector<std::unique_ptr<Timer>> nodes;

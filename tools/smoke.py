@@ -16,12 +16,14 @@ def main():
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=15)
     parser.add_argument("--memory", default="128M")
-    parser.add_argument("--cpu", default="qemu64")
+    parser.add_argument("--cpu", default="Skylake-Client")
+    parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--topology", help="QEMU -smp topology, e.g. 6,sockets=2,cores=3,threads=1")
     parser.add_argument("--machine", default="pc")
     parser.add_argument("--hpet-intcap", help="override QEMU HPET routing mask, e.g. 0x00f00000")
     parser.add_argument("--expect", default=EXPECTED.decode("ascii"))
+    parser.add_argument("--expect-any", action="append", default=[], help="additional acceptable result, for optional backends")
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("timeout must be positive")
@@ -34,7 +36,7 @@ def main():
             environment["TMPDIR"] = work
             extra = ["-global", f"hpet.hpet-intcap={args.hpet_intcap}"] if args.hpet_intcap else []
             process = subprocess.Popen([
-                args.qemu, "-machine", args.machine, "-accel", "tcg", "-m", args.memory,
+                args.qemu, "-machine", args.machine, "-accel", args.accel, "-m", args.memory,
                 "-smp", args.topology or str(args.cpus),
                 "-cpu", args.cpu,
                 "-drive", f"file={args.disk.resolve()},format=raw,if=ide,index=0",
@@ -47,7 +49,7 @@ def main():
                 output = b""
                 while time.monotonic() < deadline:
                     output = serial.read_bytes() if serial.exists() else b""
-                    if args.expect.encode("ascii") in output:
+                    if any(result.encode("ascii") in output for result in [args.expect, *args.expect_any]):
                         print(output.decode("ascii", errors="replace").strip())
                         print("PASS: raw disk boot produced expected serial result")
                         return

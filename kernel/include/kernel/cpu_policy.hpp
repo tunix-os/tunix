@@ -1,0 +1,32 @@
+#pragma once
+#include <stdint.h>
+
+namespace kernel::x86 {
+// Common Zen 1/Skylake instruction baseline: x86-64-v3 plus the platform
+// facilities used by this kernel. OSXSAVE is OS state, not a hardware gate.
+struct InstructionFeatures {
+    uint32_t one_c, one_d, seven_b, extended_c, extended_d;
+    uint64_t xsave_components;
+};
+constexpr uint32_t baseline_one_c = (1u << 0) | (1u << 9) | (1u << 12) |
+    (1u << 13) | (1u << 19) | (1u << 20) | (1u << 22) | (1u << 23) |
+    (1u << 26) | (1u << 28) | (1u << 29);
+constexpr uint32_t baseline_one_d = (1u << 0) | (1u << 9) | (1u << 16) | (1u << 19) |
+    (1u << 24) | (1u << 25) | (1u << 26);
+constexpr uint32_t baseline_seven_b = (1u << 0) | (1u << 3) | (1u << 5) | (1u << 8) | (1u << 19);
+constexpr uint32_t baseline_extended_c = (1u << 0) | (1u << 5);
+constexpr uint32_t baseline_extended_d = (1u << 11) | (1u << 20) | (1u << 27) | (1u << 29);
+constexpr bool supports_baseline(const InstructionFeatures& f) {
+    return (f.one_c & baseline_one_c) == baseline_one_c &&
+        (f.one_d & baseline_one_d) == baseline_one_d &&
+        (f.seven_b & baseline_seven_b) == baseline_seven_b &&
+        (f.extended_c & baseline_extended_c) == baseline_extended_c &&
+        (f.extended_d & baseline_extended_d) == baseline_extended_d &&
+        (f.xsave_components & 7) == 7;
+}
+// CPU-mask groundwork, without changing scheduling policy or CPU limits.
+constexpr uint64_t cpu_bits(unsigned count) {
+    return count >= 64 ? UINT64_MAX : (uint64_t(1) << count) - 1;
+}
+extern "C" void x86_validate_boot_cpu(); // Generic GPR code, before modern C++.
+}

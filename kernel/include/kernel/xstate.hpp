@@ -14,6 +14,7 @@ struct Features {
     bool fxsr = false, xsave = false, xsaveopt = false, fsgsbase = false;
     bool avx = false, avx2 = false, avx512 = false;
     uint64_t supported = 0;
+    bool xsavec = false;
 };
 // Pure selection policy, also exercised by host tests. AVX2 needs no extra state.
 constexpr uint64_t select_mask(const Features& f) {
@@ -23,7 +24,19 @@ constexpr uint64_t select_mask(const Features& f) {
     if (f.avx512 && (mask & 4) && (f.supported & 0xe0) == 0xe0) mask |= 0xe0;
     return mask;
 }
-struct Component { uint32_t bytes = 0, offset = 0; bool supervisor = false; };
+struct Component { uint32_t bytes = 0, offset = 0; bool supervisor = false, align64 = false; };
+constexpr uint32_t compact_layout(uint64_t mask, Component (&components)[8]) {
+    uint32_t end = 576;
+    for (unsigned i = 2; i < 8; ++i) {
+        if (!(mask & (1ull << i))) continue;
+        auto& c = components[i];
+        if (c.align64) end = (end + 63) & ~63u;
+        if (!c.bytes || c.supervisor || c.bytes > maximum_bytes - end) return 0;
+        c.offset = end;
+        end += c.bytes;
+    }
+    return end;
+}
 constexpr bool valid_layout(uint64_t mask, uint32_t bytes, const Component (&components)[8]) {
     if ((mask & 3) != 3 || (mask & ~0xe7ull) || bytes < 576 || bytes > maximum_bytes) return false;
     if ((mask & 0xe0) && (mask & 0xe7) != 0xe7) return false;

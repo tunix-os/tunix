@@ -1,4 +1,4 @@
-#include "internal.hpp"
+#include "../proc/internal.hpp"
 #include <kernel/preempt.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/heap.hpp>

@@ -145,7 +145,8 @@ PageAllocation backing(size_t count) {
 void* allocate(size_t bytes, size_t alignment) {
     if (!writable_context() || !bytes || !alignment || (alignment & (alignment - 1)) || alignment > page_size) return nullptr;
     [[maybe_unused]] Pin pin; // Preserve the pool choice, never hold its lock across VM work.
-    auto& pool = pools[local_pool()];
+    const auto owner = local_pool();
+    auto& pool = pools[owner]; // May become a remote pool across backing preparation.
     size_t index = 0, slot = 16;
     while (index < 8 && (slot < bytes || slot < alignment)) { slot *= 2; ++index; }
     if (index < 8) {
@@ -160,7 +161,7 @@ void* allocate(size_t bytes, size_t alignment) {
         if (slab.next) slab.next->previous = &slab;
         pool.slabs[index] = &slab;
         available_add(pool, index, slab);
-        index_add(slab, &slab, local_pool(), index);
+        index_add(slab, &slab, owner, index);
         return take(pool, index, slab);
     }
     const auto prefix = rounded(sizeof(Large), alignment);
@@ -174,14 +175,28 @@ void* allocate(size_t bytes, size_t alignment) {
     large->next = pool.large;
     if (large->next) large->next->previous = large;
     pool.large = large;
-    index_add(*large, large->pointer, local_pool(), 8);
+    index_add(*large, large->pointer, owner, 8);
     return large->pointer;
 }
 void* allocate_zeroed(size_t count, size_t bytes, size_t alignment) {
     if (!count || !bytes || bytes > SIZE_MAX / count) return nullptr;
-    auto* result = static_cast<volatile uint8_t*>(allocate(count * bytes, alignment));
-    if (result) for (size_t i = 0; i < count * bytes; ++i) result[i] = 0;
-    return const_cast<uint8_t*>(result);
+    auto* result = static_cast<uint8_t*>(allocate(count * bytes, alignment));
+    if (!result) return nullptr;
+    const auto total = count * bytes;
+    for (size_t offset = 0; offset < total;) {
+        const auto remaining = total - offset;
+        const size_t length = remaining < 32 * page_size ? remaining : 32 * page_size;
+        auto* destination = result + offset;
+        size_t words = length / sizeof(uint64_t), tail = length % sizeof(uint64_t);
+        // REP string operations use GPRs and avoid per-byte branch overhead.
+        asm volatile("rep stosq" : "+D"(destination), "+c"(words) : "a"(uint64_t(0)) : "memory");
+        asm volatile("rep stosb" : "+D"(destination), "+c"(tail) : "a"(uint8_t(0)) : "memory");
+        offset += length;
+#if !__STDC_HOSTED__
+        if (offset < total) memory_checkpoint();
+#endif
+    }
+    return result;
 }
 bool deallocate(void* pointer) {
     if (!pointer) return true;

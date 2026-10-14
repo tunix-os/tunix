@@ -18,6 +18,7 @@ struct Thread {
     Thread* process_next = nullptr;
     process::Process* process = nullptr;
     Id identity{};
+    uint64_t clock_floor = 0; // Running owner only, preserved across migration.
     unsigned references = 2; // Creator and execution lifetime.
     SpinLock lock;
     x86::CpuId cpu{};

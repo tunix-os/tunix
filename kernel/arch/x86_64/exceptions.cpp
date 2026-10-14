@@ -10,6 +10,7 @@ extern "C" void (*interrupt_entries[256])();
 extern "C" bool x86_interrupt_roundtrip_test();
 extern "C" void x86_ist_roundtrip_test();
 extern "C" char x86_nmi_probe_return[], x86_mc_probe_return[];
+extern "C" const uint32_t x86_handler_state_offset = offsetof(kernel::x86::CpuLocal, handler_state);
 namespace kernel::x86 {
 void initialize_descriptors(CpuLocal&, uintptr_t);
 bool descriptors_self_test();
@@ -100,9 +101,10 @@ void initialize_secondary_interrupts(CpuLocal& cpu, uintptr_t stack) {
     const Idtr descriptor{sizeof(idt) - 1, reinterpret_cast<uintptr_t>(idt)};
     asm volatile("lidt %0" : : "m"(descriptor) : "memory");
 }
-bool set_interrupt_handler(uint8_t vector, InterruptHandler handler) {
+bool set_interrupt_handler(uint8_t vector, InterruptHandler handler, HandlerState state) {
     if (vector < 32 || (flags() & (1u << 9))) return false;
     current_cpu().handlers[vector] = handler;
+    current_cpu().handler_state[vector] = handler ? state : HandlerState::general_registers;
     return true;
 }
 bool interrupts_self_test() {
@@ -144,6 +146,8 @@ extern "C" void x86_interrupt_dispatch(kernel::x86::InterruptFrame& frame) {
         return;
     }
     auto& cpu = current_cpu();
+    if (cpu.handler_state[frame.vector] == HandlerState::simd) ++cpu.simd_interrupts;
+    else ++cpu.general_interrupts;
     if (kernel::apic::dispatch(frame)) return;
     if (frame.vector >= 32 && cpu.handlers[frame.vector]) {
         cpu.handlers[frame.vector](frame);

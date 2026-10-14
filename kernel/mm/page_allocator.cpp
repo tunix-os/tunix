@@ -199,6 +199,9 @@ uint64_t PageAllocator::allocate_contiguous(size_t count, size_t alignment, uint
             }
         }
         page = (page + offset + alignment) & ~(alignment - 1);
+#if !__STDC_HOSTED__
+        if ((page & 511) == 0) memory_checkpoint();
+#endif
     }
     return 0;
 }

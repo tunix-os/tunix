@@ -10,6 +10,8 @@
 #include <kernel/spinlock.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/irq.hpp>
+#include <kernel/cpu_policy.hpp>
+#include <kernel/x86_features.hpp>
 namespace kernel::smp {
 namespace {
 constexpr uint8_t mailbox_vector = 0x2f; // Lower priority than device vectors: drains older pending delivery.
@@ -36,7 +38,7 @@ TlbRequest tlb_requests[x86::max_cpus];
 alignas(64) uint64_t tlb_seen[x86::max_cpus][x86::max_cpus]{};
 void invalidate_local(const uintptr_t* addresses, size_t length, bool full) {
     if (full) {
-        uint64_t root; asm volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(root) : : "memory");
+        x86::flush_local_tlb();
     } else for (size_t i = 0; i < length; ++i)
         asm volatile("invlpg (%0)" : : "r"(addresses[i]) : "memory");
 }
@@ -79,6 +81,7 @@ void worker(void*) {
 }
 extern "C" [[noreturn]] void secondary_main(x86::CpuLocal* cpu) {
     x86::initialize_secondary_interrupts(*cpu, boot_stacks[cpu->id.value]);
+    x86::initialize_pcid();
     if (!apic::initialize_local() || !clock::initialize_local()) debug::panic("smp", "AP initialization failed");
     timer::initialize_local(); install_handlers(); thread::initialize_local();
     __atomic_store_n(&cpu->online, true, __ATOMIC_RELEASE);
@@ -170,7 +173,8 @@ void shootdown(const uintptr_t* addresses, size_t length, bool full) {
     for (size_t i = 0; i < length; ++i) request.addresses[i] = addresses[i];
     invalidate_local(addresses, length, full);
     const auto cpus = online_count();
-    const uint32_t targets = ((1u << cpus) - 1) & ~(1u << self);
+    static_assert(x86::max_cpus <= 32, "TLB acknowledgment bitmap requires expansion");
+    const uint32_t targets = uint32_t(x86::cpu_bits(cpus)) & ~(1u << self);
     __atomic_store_n(&request.remaining, targets, __ATOMIC_RELAXED);
     const auto sequence = ++request.sequence;
     for (uint32_t i = 0; i < cpus; ++i)

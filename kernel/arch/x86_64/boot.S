@@ -98,6 +98,13 @@ long_mode:
     movl $0x1f80, (%rsp)
     ldmxcsr (%rsp)
     add $8, %rsp
+    /* Validate before any modern compiler-generated instructions. */
+    push %rsi
+    push %rbp
+    movabs $x86_validate_boot_cpu, %rax
+    call *%rax
+    pop %rbp
+    pop %rsi
     mov %ebp, %edi               /* SysV: magic, info pointer */
     mov %esi, %esi               /* explicitly zero-extend the info pointer */
     xor %ebp, %ebp

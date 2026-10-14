@@ -5,7 +5,7 @@
 // This translation unit is compiled with -mgeneral-regs-only. No C++ may run
 // between a state restore and the assembly return using SIMD implicitly.
 extern "C" {
-uint32_t x86_xstate_mode = 0; // 0=FXSAVE64, 1=XSAVE64, 2=XSAVEOPT64.
+uint32_t x86_xstate_mode = 0; // 0=FXSAVE64, 1=XSAVE64, 2=XSAVEOPT64, 3=XSAVEC64.
 uint32_t x86_xstate_bytes = 512;
 uint64_t x86_xstate_mask = 3;
 uint32_t x86_fsgsbase = 0;
@@ -32,6 +32,7 @@ Features detect() {
         const auto d = cpuid(0xd);
         f.supported = d.a | uint64_t(d.d) << 32;
         f.xsaveopt = cpuid(0xd, 1).a & 1;
+        f.xsavec = cpuid(0xd, 1).a & 2;
     }
     f.fsgsbase = seven.b & 1;
     f.avx = one.c & (1u << 28); f.avx2 = seven.b & (1u << 5); f.avx512 = seven.b & (1u << 16);
@@ -56,13 +57,22 @@ void initialize_local() {
         const auto selected = TUNIX_FORCE_FXSAVE ? 0 : select_mask(f);
         x86_xstate_mask = selected ? selected : 3;
         x86_xstate_mode = selected ? (f.xsaveopt && !TUNIX_FORCE_XSAVE ? 2 : 1) : 0;
+        if (selected && (TUNIX_FORCE_XSAVEC || (!f.xsaveopt && !TUNIX_FORCE_XSAVE && f.xsavec))) {
+            if (!f.xsavec) debug::panic("xstate", "forced XSAVEC unavailable");
+            x86_xstate_mode = 3;
+        }
         x86_fsgsbase = f.fsgsbase && !TUNIX_FORCE_MSR_TLS;
         use_avx2 = (x86_xstate_mask & 4) && f.avx2;
         x86_initial_xstate[0] = 0x7f; x86_initial_xstate[1] = 3; // FCW: all masked, nearest.
         x86_initial_xstate[24] = 0x80; x86_initial_xstate[25] = 0x1f; // MXCSR.
-        x86_initial_xstate[512] = 3; // Standard XSAVE image, initialized x87/SSE.
+        x86_initial_xstate[512] = 3; // Initialized x87/SSE, other components in init state.
+        if (x86_xstate_mode == 3) {
+            const auto compacted = (1ull << 63) | mask();
+            for (unsigned i = 0; i < 8; ++i) x86_initial_xstate[520 + i] = compacted >> (i * 8);
+        }
     } else if ((x86_xstate_mode && (select_mask(f) & mask()) != mask()) ||
                (x86_xstate_mode == 2 && !f.xsaveopt) || (x86_fsgsbase && !f.fsgsbase) ||
+               (x86_xstate_mode == 3 && !f.xsavec) ||
                (use_avx2 && !f.avx2)) {
         debug::panic("xstate", "AP lacks the selected common execution state");
     }
@@ -73,25 +83,30 @@ void initialize_local() {
     asm volatile("mov %0,%%cr4" : : "r"(cr4) : "memory");
     if (x86_xstate_mode) {
         asm volatile("xsetbv" : : "c"(0), "a"(uint32_t(mask())), "d"(uint32_t(mask() >> 32)) : "memory");
-        const auto size = cpuid(0xd).b;
+        auto size = cpuid(0xd).b;
         if (size < 576 || size > maximum_bytes) debug::panic("xstate", "unsupported XSAVE area size");
-        if (bsp) x86_xstate_bytes = size;
-        else if (size != bytes()) debug::panic("xstate", "AP XSAVE layout differs");
         Component components[8]{};
         for (unsigned i = 2; i < 8; ++i) {
             if (!(mask() & (1ull << i))) continue;
             const auto c = cpuid(0xd, i);
-            components[i] = {c.a, c.b, bool(c.c & 1)};
-            if (bsp) { component_sizes[i] = c.a; component_offsets[i] = c.b; }
-            else if (component_sizes[i] != c.a || component_offsets[i] != c.b)
+            components[i] = {c.a, c.b, bool(c.c & 1), bool(c.c & 2)};
+        }
+        if (x86_xstate_mode == 3) size = compact_layout(mask(), components);
+        if (!valid_layout(mask(), size, components)) debug::panic("xstate", "invalid XSAVE component layout");
+        if (bsp) x86_xstate_bytes = size;
+        else if (size != bytes()) debug::panic("xstate", "AP XSAVE layout differs");
+        for (unsigned i = 2; i < 8; ++i) {
+            if (!(mask() & (1ull << i))) continue;
+            const auto c = components[i];
+            if (bsp) { component_sizes[i] = c.bytes; component_offsets[i] = c.offset; }
+            else if (component_sizes[i] != c.bytes || component_offsets[i] != c.offset)
                 debug::panic("xstate", "AP XSAVE component differs");
         }
-        if (!valid_layout(mask(), size, components)) debug::panic("xstate", "invalid XSAVE component layout");
     }
     x86_xstate_restore(x86_initial_xstate);
     // Called before IDT installation; no optional instructions precede enablement.
     KLOG(info, "xstate", "save=%s bytes=%u mask=%x AVX2=%u TLS=%s",
-         x86_xstate_mode == 2 ? "XSAVEOPT" : x86_xstate_mode ? "XSAVE" : "FXSAVE",
+         x86_xstate_mode == 3 ? "XSAVEC" : x86_xstate_mode == 2 ? "XSAVEOPT" : x86_xstate_mode ? "XSAVE" : "FXSAVE",
          uint64_t(bytes()), mask(), uint64_t(use_avx2), x86_fsgsbase ? "FSGSBASE" : "MSR");
 }
 }

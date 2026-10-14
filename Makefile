@@ -15,7 +15,7 @@ help:
 	  'make                  Build the freestanding x86_64 kernel' \
 	  'make kernel           Build only the kernel ELF' \
 	  'make disk / image     Create a bootable raw disk; no filesystem' \
-	  'make run              Boot raw disk in a QEMU window; serial in terminal' \
+	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run-headless     Boot raw disk in terminal (Ctrl-a x exits)' \
 	  'make debug            Boot raw disk paused with GDB server on :1234' \
 	  'make smoke            Verify memory and interrupt self-tests in QEMU' \
@@ -24,12 +24,16 @@ help:
 	  'make test-interrupts  Verify descriptor tables, interrupt return, and fatal exceptions' \
 	  'make test-platform   Verify SMP, Q35 HPET, PM fallback, and sparse CPU IDs' \
 	  'make test-xstate     Verify preemption, SIMD/TLS state and forced fallbacks' \
+	  'make test-baseline   Verify rejection of CPUs below the minimum ISA' \
+	  'make benchmark       Measure IRQ, clock and memory paths using host CPU/KVM' \
 	  'make check-tools      Check tools for build, images, and QEMU' \
 	  'make clean            Remove generated build artifacts' \
 	  'Overrides: CROSS=x86_64-elf- QEMU_MEMORY=128M QEMU_CPUS=4 DISK_SIZE_MB=64' \
 	  'Debug: LOG_LEVEL=0..4 SELF_TESTS=0|1 SCHED_DEBUG=0|1' \
 	  'Fallbacks: FORCE_XAPIC=1 FORCE_COUNTDOWN=1 FORCE_REFERENCE_CLOCK=1' \
-	  'State: FORCE_FXSAVE=1 FORCE_XSAVE=1 FORCE_MSR_TLS=1'
+	  'State: FORCE_FXSAVE=1 FORCE_XSAVE=1 FORCE_XSAVEC=1 FORCE_MSR_TLS=1' \
+	  'Emulation: QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client; smoke uses QEMU_TEST_CPU' \
+	  'Tuning: KERNEL_TUNE=generic; MONITOR_IDLE=0 disables shallow monitor waits'
 
 check-tools:
 	@for tool in "$(CXX)" "$(CC)" "$(LD)" "$(GRUB_FILE)" "$(GRUB_MKIMAGE)" "$(PYTHON)" "$(QEMU)"; do \

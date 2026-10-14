@@ -43,5 +43,6 @@ bool self_test();
 uint64_t slice_deadline(); // Timer-core hooks; owner CPU, IF clear.
 void on_timer(uint64_t now);
 uint64_t preemptions();
+uint64_t clamp_time(uint64_t candidate); // Owner CPU, IF clear; no shared atomic.
 bool extended_state_self_test(bool migrate = false);
 }

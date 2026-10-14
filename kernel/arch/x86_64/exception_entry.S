@@ -38,6 +38,13 @@ interrupt_common:
     push %rax
     cld                         /* SysV requires DF=0; IRET restores saved DF. */
     mov %rsp, %rbp               /* Callee-saved anchor across stack alignment. */
+    xor %r12d, %r12d             /* Zero means the GPR-only fast path. */
+    mov %gs:0, %rax
+    mov x86_handler_state_offset(%rip), %edx
+    add %rdx, %rax
+    mov 128(%rbp), %rcx          /* normalized vector */
+    cmpb $0, (%rax,%rcx)
+    je .Lgeneral_handler
     mov x86_xstate_bytes(%rip), %eax
     sub %rax, %rsp
     and $-64, %rsp
@@ -46,12 +53,19 @@ interrupt_common:
     call x86_xstate_save_full
     lea x86_initial_xstate(%rip), %rdi
     call x86_xstate_restore      /* Clean x87/MXCSR/vector state for C++ handlers. */
+    jmp .Ldispatch
+.Lgeneral_handler:
+    and $-16, %rsp
+.Ldispatch:
     mov %rbp, %rdi
     call x86_interrupt_dispatch
     mov %rbp, %rdi
     call x86_interrupt_return   /* IF remains clear; EOI/nesting already done. */
+    test %r12, %r12
+    jz .Lrestore_gprs
     mov %r12, %rdi
     call x86_xstate_restore
+.Lrestore_gprs:
     mov %rbp, %rsp
     add $8, %rsp                 /* CR2 snapshot */
     pop %r15

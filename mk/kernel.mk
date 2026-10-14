@@ -1,25 +1,36 @@
 KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp))
+ifeq ($(PERF_TESTS),0)
+KERNEL_CPP := $(filter-out kernel/tests/performance.cpp,$(KERNEL_CPP))
+endif
+ifeq ($(SELF_TESTS),0)
+KERNEL_CPP := $(filter-out kernel/tests/memory.cpp kernel/tests/memory_scaling.cpp kernel/tests/scheduler.cpp kernel/tests/xstate.cpp kernel/tests/foundations.cpp,$(KERNEL_CPP))
+endif
 KERNEL_ASM := $(sort $(wildcard kernel/arch/$(ARCH)/*.S))
 KERNEL_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(KERNEL_CPP)) \
   $(patsubst %.S,$(BUILD_DIR)/%.o,$(KERNEL_ASM))
+GPR_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(filter-out kernel/tests/xstate.cpp kernel/tests/scheduler.cpp,$(KERNEL_CPP)))
+.PHONY: check-gpr
+check-gpr: $(GPR_OBJS)
+	$(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" $(GPR_OBJS)
 
 .PHONY: kernel force-kernel-flags
 $(BUILD_DIR)/kernel/flags: force-kernel-flags
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '$(CPPFLAGS) $(CXXFLAGS) $(ASFLAGS)' > "$@.tmp"
+	@printf '%s\n' '$(CPPFLAGS) $(CXXFLAGS) $(MODERN_GPR_FLAGS) $(ASFLAGS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 kernel: $(KERNEL_ELF)
 
 $(KERNEL_ELF): $(KERNEL_OBJS) kernel/arch/$(ARCH)/linker.ld
 	@mkdir -p "$(@D)"
-	$(LD) -m elf_x86_64 -nostdlib -T kernel/arch/$(ARCH)/linker.ld \
+	$(LD) -m elf_x86_64 -nostdlib --gc-sections -T kernel/arch/$(ARCH)/linker.ld \
 	  -Map "$(BUILD_DIR)/kernel/tunix.map" -o "$@" $(KERNEL_OBJS)
 	$(GRUB_FILE) --is-x86-multiboot2 "$@"
 
-# State enable/save/restore plumbing cannot itself use the state it manages.
+# Production C++ and its entire hard-IRQ call chain never implicitly use SIMD.
+# Explicit state tests are isolated SIMD code; their IRQ handlers opt in.
 $(BUILD_DIR)/kernel/%.o: kernel/%.cpp mk/config.mk mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter kernel/arch/x86_64/xstate.cpp,$<),-mgeneral-regs-only) -MMD -MP -c "$<" -o "$@"
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter kernel/arch/x86_64/cpu_policy.cpp,$<),,$(MODERN_GPR_FLAGS)) $(if $(filter kernel/tests/xstate.cpp kernel/tests/scheduler.cpp,$<),,-mgeneral-regs-only) -MMD -MP -c "$<" -o "$@"
 
 $(BUILD_DIR)/kernel/%.o: kernel/%.S mk/config.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"

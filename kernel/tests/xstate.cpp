@@ -93,12 +93,12 @@ bool extended_state_self_test(bool migrate) {
     for (auto& p : probes) { p.counters[0] = 0; p.counters[1] = 0; }
     for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
         if (!smp::call({cpu}, [](void*) {
-            x86::set_interrupt_handler(0xf4, nested_clobber);
-            x86::set_interrupt_handler(0xf5, clobber);
+            x86::set_interrupt_handler(0xf4, nested_clobber, x86::HandlerState::simd);
+            x86::set_interrupt_handler(0xf5, clobber, x86::HandlerState::simd);
             x86::set_interrupt_handler(0xf6, [](x86::InterruptFrame&) {
                 const auto next = (x86::current_cpu().id.value + 1) % smp::online_count();
                 if (!set_affinity(*current(), 1ull << next)) debug::panic("xstate", "migration request failed");
-            });
+            }, x86::HandlerState::simd);
         }, nullptr)) return false;
     }
     // Migrating probes can arrive on any CPU as soon as they are published.

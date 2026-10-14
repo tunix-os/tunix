@@ -1,6 +1,7 @@
 #include <kernel/vga.hpp>
 #include <stddef.h>
 #include <stdint.h>
+#include <kernel/irq_state.hpp>
 
 namespace {
 constexpr size_t width = 80;
@@ -9,6 +10,7 @@ constexpr uint16_t attribute = 0x0700; // light grey on black
 auto* const screen = reinterpret_cast<volatile uint16_t*>(0xb8000);
 size_t row = 0;
 size_t column = 0;
+bool writing = false;
 
 void newline() {
     column = 0;
@@ -34,6 +36,10 @@ void initialize() {
 }
 
 void write(const char* text) {
+    kernel::x86::IrqGuard guard;
+    // Fatal/NMI output can interrupt a logger or race another CPU. Never wait
+    // on that writer; console::write still sends the message to serial.
+    if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE)) return;
     for (; *text; ++text) {
         if (*text == '\n') {
             newline();
@@ -46,5 +52,6 @@ void write(const char* text) {
             }
         }
     }
+    __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
 }
 }

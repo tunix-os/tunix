@@ -14,6 +14,8 @@ struct CpuCapabilities {
     uint32_t tsc_denominator = 0, tsc_numerator = 0, crystal_hz = 0;
     bool apic = false, x2apic = false, tsc_deadline = false;
     bool invariant_tsc = false, rdtscp = false, arat = false;
+    bool pcid = false, invpcid = false, clflushopt = false, prefetchw = false;
+    bool mwait = false, mwaitx = false, mwait_interrupt_break = false;
 };
 struct [[gnu::packed]] Tss {
     uint32_t reserved0;
@@ -43,11 +45,15 @@ struct alignas(4096) CpuLocal {
     irq::DeferredQueue deferred;
     CpuCapabilities capabilities;
     InterruptHandler handlers[256]{};
+    HandlerState handler_state[256]{};
+    uint64_t general_interrupts = 0, simd_interrupts = 0;
     void* irq_routes[256]{};
     bool vector_used[256]{};
     bool apic_ready = false, x2apic_mode = false;
+    bool pcid_mode = false;
     uint64_t hardware_interrupts = 0, spurious_interrupts = 0, stray_interrupts = 0, apic_errors = 0;
     uint64_t tsc_epoch = 0, clock_epoch = 0, lapic_hz = 0;
+    uint64_t clock_floor = 0;
     bool use_tsc = false, deadline_timer = false;
     timer::Queue timers;
     uint64_t timer_interrupts = 0, timer_max_lateness = 0;
