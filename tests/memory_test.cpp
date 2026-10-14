@@ -6,48 +6,73 @@
 #include <atomic>
 
 using namespace kernel::memory;
+
 namespace {
-struct Region { uint64_t base, length; uint32_t type; };
+struct Region {
+    uint64_t base, length;
+    uint32_t type;
+};
+
 struct Fixture {
     std::vector<uint8_t> bytes = std::vector<uint8_t>(8);
+
     void put32(size_t offset, uint32_t value) {
-        for (unsigned i = 0; i < 4; ++i) bytes[offset + i] = value >> (i * 8);
+        for (unsigned i = 0; i < 4; ++i)
+            bytes[offset + i] = value >> (i * 8);
     }
+
     void put64(size_t offset, uint64_t value) {
-        put32(offset, value); put32(offset + 4, value >> 32);
+        put32(offset, value);
+        put32(offset + 4, value >> 32);
     }
+
     void map(std::initializer_list<Region> regions, size_t stride = 24) {
         const auto offset = bytes.size();
         bytes.resize(offset + 16 + regions.size() * stride);
-        put32(offset, 6); put32(offset + 4, 16 + regions.size() * stride);
+        put32(offset, 6);
+        put32(offset + 4, 16 + regions.size() * stride);
         put32(offset + 8, stride);
         size_t entry = offset + 16;
         for (const auto& region : regions) {
-            put64(entry, region.base); put64(entry + 8, region.length);
+            put64(entry, region.base);
+            put64(entry + 8, region.length);
             put32(entry + 16, region.type);
             entry += stride;
         }
         bytes.resize((bytes.size() + 7) & ~size_t(7));
     }
+
     void module(uint32_t begin, uint32_t end) {
         const auto offset = bytes.size();
         bytes.resize(offset + 24);
-        put32(offset, 3); put32(offset + 4, 17);
-        put32(offset + 8, begin); put32(offset + 12, end);
+        put32(offset, 3);
+        put32(offset + 4, 17);
+        put32(offset + 8, begin);
+        put32(offset + 12, end);
     }
+
     void acpi(uint32_t type, size_t payload) {
         const auto offset = bytes.size();
         bytes.resize(offset + ((payload + 15) & ~size_t(7)));
-        put32(offset, type); put32(offset + 4, payload + 8);
+        put32(offset, type);
+        put32(offset + 4, payload + 8);
         bytes[offset + 8] = type;
     }
+
     void finish() {
         const auto offset = bytes.size();
         bytes.resize(offset + 8);
-        put32(offset + 4, 8); put32(0, bytes.size());
+        put32(offset + 4, 8);
+        put32(0, bytes.size());
     }
-    bool parse(BootInfo& info) { return info.parse(bytes.data(), bytes.size()); }
+
+    bool parse(BootInfo& info) {
+        return info.parse(bytes.data(), bytes.size());
+    }
 };
+
+// Malformed tag sizes and overflowing ranges must fail before a borrowed
+// BootInfo view becomes visible to allocator or firmware consumers.
 void parser_tests() {
     BootInfo info;
     Fixture valid;
@@ -96,14 +121,15 @@ void parser_tests() {
     module.bytes[64] = 'x'; // Remove the only in-tag string terminator.
     assert(!module.parse(info));
 }
+
 void allocator_tests() {
     Fixture fixture;
     fixture.map({
-        {0, 0x100000, 1}, // All low memory must be reserved.
-        {0x100001, 0x10ffe, 1}, // Only fully covered pages: 101000..110000.
-        {0x100001, 0x10ffe, 1}, // Duplicate RAM must not inflate the count.
-        {0x105001, 1, 2}, // Even a one-byte reserved overlap wins.
-        {0x108000, 0, 2}, // Empty ranges do not reserve anything.
+        {0, 0x100000, 1},                // All low memory must be reserved.
+        {0x100001, 0x10ffe, 1},          // Only fully covered pages: 101000..110000.
+        {0x100001, 0x10ffe, 1},          // Duplicate RAM must not inflate the count.
+        {0x105001, 1, 2},                // Even a one-byte reserved overlap wins.
+        {0x108000, 0, 2},                // Empty ranges do not reserve anything.
         {physical_limit, 1ull << 32, 1}, // High RAM remains unmanaged.
     });
     fixture.module(0x107001, 0x108001); // Reserve two touched pages.
@@ -121,7 +147,8 @@ void allocator_tests() {
     while (const auto address = allocator.allocate()) {
         assert(address % page_size == 0);
         assert(address == 0x106000 || (address >= 0x109000 && address <= 0x10f000));
-        for (auto previous : allocated) assert(previous != address);
+        for (auto previous : allocated)
+            assert(previous != address);
         allocated.push_back(address);
     }
     assert(allocated.size() == 8 && allocator.free_pages() == 0);
@@ -149,13 +176,21 @@ void allocator_tests() {
     assert(!allocator.initialize(boot, {0, 0}, {0, 0}));
     assert(!allocator.allocate());
 }
+
 void firmware_tests() {
     BootInfo info;
     Fixture f;
-    f.map({{0, 0x9f000, 1}, {0xa0000, 0x60000, 2}, {0x100000, 0x100000, 1},
-           {0x200000, 0x10000, 2}, {0x210000, 0x10000, 3}, {0x220000, 0x10000, 4},
-           {0x228000, 1, 1}, {0x210800, 0, 1}});
-    f.acpi(14, 20); f.acpi(15, 36); f.finish();
+    f.map({{0, 0x9f000, 1},
+           {0xa0000, 0x60000, 2},
+           {0x100000, 0x100000, 1},
+           {0x200000, 0x10000, 2},
+           {0x210000, 0x10000, 3},
+           {0x220000, 0x10000, 4},
+           {0x228000, 1, 1},
+           {0x210800, 0, 1}});
+    f.acpi(14, 20);
+    f.acpi(15, 36);
+    f.finish();
     assert(f.parse(info));
     assert(info.acpi_rsdp().size == 36 && info.acpi_rsdp().data[0] == 15);
     assert(info.firmware({0xe0000, 0x100000}));
@@ -168,21 +203,30 @@ void firmware_tests() {
     assert(!info.firmware({0x300000, 0x301000}));
     assert(!info.firmware({0x210000, 0x210000}));
     Fixture old;
-    old.map({{0, 0x100000, 1}}); old.acpi(14, 20); old.finish();
+    old.map({{0, 0x100000, 1}});
+    old.acpi(14, 20);
+    old.finish();
     assert(old.parse(info) && info.acpi_rsdp().size == 20 && info.acpi_rsdp().data[0] == 14);
     Fixture duplicate;
-    duplicate.map({{0, 0x100000, 1}}); duplicate.acpi(15, 36); duplicate.acpi(15, 36); duplicate.finish();
+    duplicate.map({{0, 0x100000, 1}});
+    duplicate.acpi(15, 36);
+    duplicate.acpi(15, 36);
+    duplicate.finish();
     assert(!duplicate.parse(info) && !info.acpi_rsdp().data);
     Fixture short_tag;
-    short_tag.map({{0, 0x100000, 1}}); short_tag.acpi(15, 20); short_tag.finish();
+    short_tag.map({{0, 0x100000, 1}});
+    short_tag.acpi(15, 20);
+    short_tag.finish();
     assert(!short_tag.parse(info));
 }
+
+// Expand real allocator metadata into separate host storage and verify
+// that low-RAM ownership survives while high addresses become allocatable.
 void expanded_allocator_tests() {
     constexpr uint64_t high = 1ull << 32;
     constexpr uint64_t limit = high + 0x20000;
     Fixture fixture;
-    fixture.map({{0x100000, 0x100000, 1}, {high, 0x20000, 1},
-                 {high + 0x8001, 1, 2}});
+    fixture.map({{0x100000, 0x100000, 1}, {high, 0x20000, 1}, {high + 0x8001, 1, 2}});
     fixture.finish();
     BootInfo boot;
     assert(fixture.parse(boot));
@@ -196,7 +240,8 @@ void expanded_allocator_tests() {
     const auto before = allocator.free_pages();
     const auto bytes = PageAllocator::metadata_bytes(limit);
     std::vector<uint64_t> metadata(bytes / 8);
-    assert(!allocator.expand(boot, {0x100000, 0x101000}, {0, 0}, metadata.data(), bytes - 1, limit));
+    assert(
+        !allocator.expand(boot, {0x100000, 0x101000}, {0, 0}, metadata.data(), bytes - 1, limit));
     assert(allocator.limit() == physical_limit && allocator.free_pages() == before);
     assert(allocator.expand(boot, {0x100000, 0x101000}, {0, 0}, metadata.data(), bytes, limit));
     assert(allocator.free_pages() == before + 31);
@@ -232,46 +277,62 @@ void expanded_allocator_tests() {
         frames.push_back(address);
     }
     assert(frames.size() == 31);
-    for (const auto address : frames) assert(allocator.release(address));
+    for (const auto address : frames)
+        assert(allocator.release(address));
 }
+
+// Use hosted threads against the production shard logic. Unique ownership
+// and the final free count must survive parallel allocate/release traffic.
 void sharded_concurrency_tests() {
     Fixture fixture;
-    fixture.map({{0x100000, 64ull << 20, 1}}); fixture.finish();
-    BootInfo boot; assert(fixture.parse(boot));
-    PageAllocator allocator; assert(allocator.initialize(boot, {0, 0}, {0, 0}));
+    fixture.map({{0x100000, 64ull << 20, 1}});
+    fixture.finish();
+    BootInfo boot;
+    assert(fixture.parse(boot));
+    PageAllocator allocator;
+    assert(allocator.initialize(boot, {0, 0}, {0, 0}));
     const auto before = allocator.free_pages();
     std::vector<std::atomic<unsigned>> owners((65ull << 20) / page_size);
     std::vector<std::thread> workers;
-    for (unsigned cpu = 0; cpu < 8; ++cpu) workers.emplace_back([&, cpu] {
-        for (unsigned round = 0; round < 1000; ++round) {
-            uint64_t frames[32];
-            size_t count;
-            bool contiguous = round % 11 == 0;
-            if (contiguous) {
-                // This exact run straddles a 2-MiB shard boundary.
-                const auto begin = ((uint64_t(cpu) + 1) * (2ull << 20)) - 3 * page_size;
-                const auto base = allocator.allocate(7, 1, begin, begin + 7 * page_size);
-                if (!base) continue; // A concurrent scattered refill may own part.
-                count = 7;
-                for (size_t i = 0; i < count; ++i) frames[i] = base + i * page_size;
-            } else if (round & 1) {
-                count = allocator.allocate_batch(frames, 32); assert(count == 32);
-            } else {
-                const auto begin = (uint64_t(cpu) + 1) * (2ull << 20);
-                frames[0] = allocator.allocate(1, 1, begin, begin + (2ull << 20));
-                assert(frames[0]); count = 1;
+    for (unsigned cpu = 0; cpu < 8; ++cpu)
+        workers.emplace_back([&, cpu] {
+            for (unsigned round = 0; round < 1000; ++round) {
+                uint64_t frames[32];
+                size_t count;
+                bool contiguous = round % 11 == 0;
+                if (contiguous) {
+                    // This exact run straddles a 2-MiB shard boundary.
+                    const auto begin = ((uint64_t(cpu) + 1) * (2ull << 20)) - 3 * page_size;
+                    const auto base = allocator.allocate(7, 1, begin, begin + 7 * page_size);
+                    if (!base)
+                        continue; // A concurrent scattered refill may own part.
+                    count = 7;
+                    for (size_t i = 0; i < count; ++i)
+                        frames[i] = base + i * page_size;
+                } else if (round & 1) {
+                    count = allocator.allocate_batch(frames, 32);
+                    assert(count == 32);
+                } else {
+                    const auto begin = (uint64_t(cpu) + 1) * (2ull << 20);
+                    frames[0] = allocator.allocate(1, 1, begin, begin + (2ull << 20));
+                    assert(frames[0]);
+                    count = 1;
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    unsigned empty = 0;
+                    assert(owners[frames[i] / page_size].compare_exchange_strong(empty, cpu + 1));
+                }
+                std::this_thread::yield();
+                for (size_t i = 0; i < count; ++i)
+                    assert(owners[frames[i] / page_size].exchange(0) == cpu + 1);
+                if (contiguous)
+                    assert(allocator.release(frames[0], count));
+                else
+                    assert(allocator.release_batch(frames, count));
             }
-            for (size_t i = 0; i < count; ++i) {
-                unsigned empty = 0;
-                assert(owners[frames[i] / page_size].compare_exchange_strong(empty, cpu + 1));
-            }
-            std::this_thread::yield();
-            for (size_t i = 0; i < count; ++i) assert(owners[frames[i] / page_size].exchange(0) == cpu + 1);
-            if (contiguous) assert(allocator.release(frames[0], count));
-            else assert(allocator.release_batch(frames, count));
-        }
-    });
-    for (auto& worker : workers) worker.join();
+        });
+    for (auto& worker : workers)
+        worker.join();
     assert(allocator.free_pages() == before);
     // A mixed-shard invalid batch must not release any of its valid members.
     const auto a = allocator.allocate(1, 1, 2ull << 20, 4ull << 20);
@@ -283,11 +344,13 @@ void sharded_concurrency_tests() {
 }
 
 }
+
 int main() {
     parser_tests();
     firmware_tests();
     allocator_tests();
     expanded_allocator_tests();
     sharded_concurrency_tests();
-    std::puts("PASS: boot map validation, reservations, allocator exhaustion, reuse and concurrent shards");
+    std::puts(
+        "PASS: boot map validation, reservations, allocator exhaustion, reuse and concurrent shards");
 }

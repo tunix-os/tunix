@@ -11,40 +11,59 @@
 
 namespace kernel {
 namespace {
-struct alignas(64) Result { uint64_t cycles = 0; };
+struct alignas(64) Result {
+    uint64_t cycles = 0;
+};
+
 Result clocks[x86::max_cpus];
 thread::Completion start;
 bool success;
+
 void empty_irq(x86::InterruptFrame&) {}
+
+// Compare identical software INT dispatch with and without explicit SIMD
+// entry preservation. TSC ticks include loop/dispatch overhead, not just the entry stub.
 uint64_t irq_cost(bool simd) {
     x86::IrqGuard guard;
-    x86::set_interrupt_handler(0xf8, empty_irq, simd ? x86::HandlerState::simd : x86::HandlerState::general_registers);
+    x86::set_interrupt_handler(
+        0xf8, empty_irq, simd ? x86::HandlerState::simd : x86::HandlerState::general_registers);
     const auto begin = clock::tsc();
-    for (unsigned i = 0; i < 1000; ++i) asm volatile("int $0xf8" : : : "memory");
+    for (unsigned i = 0; i < 1000; ++i)
+        asm volatile("int $0xf8" : : : "memory");
     const auto elapsed = clock::tsc() - begin;
     x86::set_interrupt_handler(0xf8, nullptr);
     return elapsed / 1000;
 }
+
 void run(void*) {
     auto fast = irq_cost(false);
     auto simd = irq_cost(true);
     KLOG(info, "perf", "IRQ average TSC ticks: GPR=%u full-state=%u", fast, simd);
     thread::Thread* tasks[x86::max_cpus]{};
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
-        tasks[cpu] = thread::create([](void*) {
-            if (start.wait() != thread::WaitResult::ready) debug::panic("perf", "clock rendezvous failed");
-            preempt::Guard pin;
-            const auto cpu = x86::current_cpu().id.value;
-            const auto begin = clock::tsc();
-            for (unsigned i = 0; i < 10000; ++i) (void)clock::now();
-            clocks[cpu].cycles = clock::tsc() - begin;
-        }, nullptr, {cpu});
-        if (!tasks[cpu]) debug::panic("perf", "clock task allocation failed");
+        tasks[cpu] = thread::create(
+            [](void*) {
+                if (start.wait() != thread::WaitResult::ready)
+                    debug::panic("perf", "clock rendezvous failed");
+                preempt::Guard pin;
+                const auto cpu = x86::current_cpu().id.value;
+                const auto begin = clock::tsc();
+                for (unsigned i = 0; i < 10000; ++i)
+                    (void)clock::now();
+                clocks[cpu].cycles = clock::tsc() - begin;
+            },
+            nullptr, {cpu});
+        if (!tasks[cpu])
+            debug::panic("perf", "clock task allocation failed");
     }
+
+    // Release all readers after publication, then join before consuming their
+    // results. CPU pinning prevents the measurement from changing counters mid-loop.
     start.signal();
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
         if (thread::join(*tasks[cpu], clock::now() + 5000000000) != thread::WaitResult::ready ||
-            !thread::reap(*tasks[cpu])) debug::panic("perf", "clock task failed");
+            !thread::reap(*tasks[cpu]))
+            debug::panic("perf", "clock task failed");
         KLOG(info, "perf", "clock CPU=%u average TSC ticks=%u source=%s", uint64_t(cpu),
              clocks[cpu].cycles / 10000, clock::common_tsc() ? "common-TSC" : "reference");
     }
@@ -52,31 +71,39 @@ void run(void*) {
     const auto requests = smp::shootdown_count();
     const auto begin = clock::tsc();
     auto pages = memory::allocate_pages(257, true);
-    if (!pages.base || !memory::free_pages(pages)) debug::panic("perf", "bulk allocation failed");
+    if (!pages.base || !memory::free_pages(pages))
+        debug::panic("perf", "bulk allocation failed");
     KLOG(info, "perf", "257-page alloc/free TSC ticks=%u shootdowns=%u checkpoints=%u",
-         clock::tsc() - begin, smp::shootdown_count() - requests, memory::memory_checkpoints() - checkpoints);
+         clock::tsc() - begin, smp::shootdown_count() - requests,
+         memory::memory_checkpoints() - checkpoints);
     auto* warm = memory::allocate(96);
-    if (!warm || !memory::deallocate(warm)) debug::panic("perf", "heap warmup failed");
+    if (!warm || !memory::deallocate(warm))
+        debug::panic("perf", "heap warmup failed");
     const auto warm_begin = clock::tsc();
     for (unsigned i = 0; i < 4096; ++i) {
         auto* object = memory::allocate(96);
-        if (!object || !memory::deallocate(object)) debug::panic("perf", "heap allocation failed");
+        if (!object || !memory::deallocate(object))
+            debug::panic("perf", "heap allocation failed");
     }
-    KLOG(info, "perf", "warm heap alloc/free average TSC ticks=%u", (clock::tsc() - warm_begin) / 4096);
+    KLOG(info, "perf", "warm heap alloc/free average TSC ticks=%u",
+         (clock::tsc() - warm_begin) / 4096);
     uint64_t line = 0x55aa;
     x86::prefetch_write(&line);
     x86::flush_cache_line(&line);
     success = line == 0x55aa;
 }
 }
+
 bool performance_test() {
     start.reset();
     auto* task = thread::create(run, nullptr, {0});
-    if (!task) return false;
+    if (!task)
+        return false;
     x86::enable_interrupts();
     const auto limit = clock::reference_now() + 15000000000ull;
     while (!thread::finished(*task) && clock::reference_now() < limit) {
-        if (!thread::run_one()) asm volatile("pause");
+        if (!thread::run_one())
+            asm volatile("pause");
     }
     x86::disable_interrupts();
     return thread::finished(*task) && success && thread::reap(*task);

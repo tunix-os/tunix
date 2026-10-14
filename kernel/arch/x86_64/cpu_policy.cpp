@@ -1,13 +1,18 @@
 #include <kernel/cpu_policy.hpp>
 
 namespace {
-struct Cpuid { uint32_t a, b, c, d; };
+struct Cpuid {
+    uint32_t a, b, c, d;
+};
+
 Cpuid cpuid(uint32_t leaf) {
     Cpuid value;
-    asm volatile("cpuid" : "=a"(value.a), "=b"(value.b), "=c"(value.c), "=d"(value.d)
+    asm volatile("cpuid"
+                 : "=a"(value.a), "=b"(value.b), "=c"(value.c), "=d"(value.d)
                  : "a"(leaf), "c"(0));
     return value;
 }
+
 [[noreturn]] void unsupported() {
     // No GS, locks, SIMD, optional instructions, or runtime helpers yet.
     asm volatile("outb %0,%1" : : "a"(uint8_t(0x80)), "Nd"(uint16_t(0x3fb)));
@@ -17,15 +22,23 @@ Cpuid cpuid(uint32_t leaf) {
     const char* text = "tunix: CPU requires Zen 1/Skylake feature baseline\r\n";
     for (; *text; ++text) {
         uint8_t status;
-        do { asm volatile("inb %1,%0" : "=a"(status) : "Nd"(uint16_t(0x3fd))); } while (!(status & 0x20));
+        do {
+            asm volatile("inb %1,%0" : "=a"(status) : "Nd"(uint16_t(0x3fd)));
+        } while (!(status & 0x20));
         asm volatile("outb %0,%1" : : "a"(uint8_t(*text)), "Nd"(uint16_t(0x3f8)));
     }
-    for (;;) asm volatile("cli; hlt");
+    for (;;)
+        asm volatile("cli; hlt");
 }
 }
+
+// Assembly invokes this gate on BSP and AP before any compiler-generated
+// BMI/ADX code. Its failure path cannot depend on initialized kernel services.
 extern "C" void x86_validate_boot_cpu() {
-    if (cpuid(0).a < 0xd || cpuid(0x80000000).a < 0x80000008) unsupported();
+    if (cpuid(0).a < 0xd || cpuid(0x80000000).a < 0x80000008)
+        unsupported();
     const auto one = cpuid(1), seven = cpuid(7), extended = cpuid(0x80000001), state = cpuid(0xd);
-    if (!kernel::x86::supports_baseline({one.c, one.d, seven.b, extended.c, extended.d,
-                                       state.a | uint64_t(state.d) << 32})) unsupported();
+    if (!kernel::x86::supports_baseline(
+            {one.c, one.d, seven.b, extended.c, extended.d, state.a | uint64_t(state.d) << 32}))
+        unsupported();
 }

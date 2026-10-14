@@ -6,6 +6,9 @@
 x86_xstate_save_full:
     cmpl $0, x86_xstate_mode(%rip)
     je .Lfxsave
+
+    /* Fresh stack images can contain arbitrary header bytes. Clear the whole
+     * XSAVE header so reserved bits cannot later make XRSTOR fault. */
     movq $0, 512(%rdi)
     movq $0, 520(%rdi)
     movq $0, 528(%rdi)
@@ -21,6 +24,9 @@ x86_xstate_save_full:
     xsave64 (%rdi)
     ret
 .global x86_xstate_save
+
+/* Persistent thread images are initialized and may retain unchanged bytes
+     * under XSAVEOPT. Never use this shortcut for a fresh transient IRQ image. */
 x86_xstate_save:
     cmpl $0, x86_xstate_mode(%rip)
     je .Lfxsave
@@ -42,6 +48,9 @@ x86_xstate_save:
     fxsave64 (%rdi)
     ret
 .global x86_xstate_restore
+
+/* XRSTOR accepts either standard or compacted format from the image header.
+     * The enabled mask/layout was validated on BSP and AP before use. */
 x86_xstate_restore:
     cmpl $0, x86_xstate_mode(%rip)
     je .Lfxrestore

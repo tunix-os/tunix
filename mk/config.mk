@@ -22,6 +22,9 @@ BUILD_DIR ?= build
 DISK_SIZE_MB ?= 64
 
 CPPFLAGS += -Iinclude -Ikernel/include
+
+# Debug/test controls remain separate from the hardware admission contract.
+# Forced backends exercise fallback code; they do not lower the required ISA.
 LOG_LEVEL ?= 2
 SELF_TESTS ?= 1
 SCHED_DEBUG ?= 1
@@ -34,6 +37,9 @@ FORCE_REFERENCE_CLOCK ?= 0
 FORCE_COUNTDOWN ?= 0
 PERF_TESTS ?= 0
 MONITOR_IDLE ?= 1
+
+# Reject inconsistent overrides early rather than building a partially selected
+# xstate backend or silently accepting an invalid boolean option.
 ifeq ($(filter $(LOG_LEVEL),0 1 2 3 4),)
 $(error LOG_LEVEL must be 0 (error) through 4 (trace))
 endif
@@ -63,6 +69,9 @@ endif
 ifneq ($(INTERRUPT_FAULT_TEST),)
 CPPFLAGS += -DTUNIX_INTERRUPT_FAULT_TEST=$(INTERRUPT_FAULT_TEST)
 endif
+
+# Compiler tuning does not grant optional instructions. Only the admitted
+# scalar ISA is enabled globally; individual hardware helpers gate other use.
 KERNEL_TUNE ?= generic
 MODERN_GPR_FLAGS := -mbmi -mbmi2 -mpopcnt -mlzcnt -madx
 COMMON_FLAGS := -m64 -mcmodel=kernel -march=x86-64 -mtune=$(KERNEL_TUNE) -mno-red-zone -ffreestanding -fno-pie -fno-pic \

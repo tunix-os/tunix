@@ -6,8 +6,17 @@
 
 namespace kernel::x86 {
 constexpr uint32_t max_cpus = 16; // Explicit bring-up limit; firmware overflow fails.
-struct CpuId { uint32_t value; };
-struct ApicId { uint32_t value; };
+
+// CpuId is a dense kernel-array index. ApicId is a hardware destination ID;
+// the two may differ, especially with sparse firmware topology.
+struct CpuId {
+    uint32_t value;
+};
+
+struct ApicId {
+    uint32_t value;
+};
+
 struct CpuCapabilities {
     char vendor[13]{};
     uint32_t signature = 0;
@@ -17,6 +26,9 @@ struct CpuCapabilities {
     bool pcid = false, invpcid = false, clflushopt = false, prefetchw = false;
     bool mwait = false, mwaitx = false, mwait_interrupt_break = false;
 };
+
+// The processor reads this exact hardware layout. RSP0 tracks normal
+// entry stacks; IST slots supply independent emergency stacks.
 struct [[gnu::packed]] Tss {
     uint32_t reserved0;
     uint64_t rsp[3];
@@ -25,11 +37,14 @@ struct [[gnu::packed]] Tss {
     uint64_t reserved2;
     uint16_t reserved3, iomap_base;
 };
+
 static_assert(sizeof(Tss) == 104 && offsetof(Tss, ist) == 36 && offsetof(Tss, iomap_base) == 102);
+
 struct alignas(4096) EmergencyStack {
     uint8_t guard[4096];
     uint8_t storage[16384];
 };
+
 // Storage and hot state are private to one CPU. Index by dense CpuId, never by
 // firmware APIC IDs (which may be sparse). A thread retaining a CpuLocal
 // reference across instructions must mask IRQs or disable preemption; ordinary
@@ -40,10 +55,16 @@ struct alignas(4096) CpuLocal {
     ApicId apic_id{};
     unsigned interrupt_depth = 0;
     unsigned preempt_count = 0;
+
+    // Pending reschedules are consumed only after the outer IRQ/atomic
+    // exclusion ends; draining_work marks the callback execution restriction.
     bool need_resched = false;
     bool draining_work = false;
     irq::DeferredQueue deferred;
     CpuCapabilities capabilities;
+
+    // Assembly consults handler_state before entering C++; the dispatch
+    // table and SIMD opt-in must be updated together with IF clear.
     InterruptHandler handlers[256]{};
     HandlerState handler_state[256]{};
     uint64_t general_interrupts = 0, simd_interrupts = 0;
@@ -54,7 +75,11 @@ struct alignas(4096) CpuLocal {
 #if TUNIX_SELF_TESTS
     uint64_t idle_wait_entries = 0, idle_wait_returns = 0;
 #endif
-    uint64_t hardware_interrupts = 0, spurious_interrupts = 0, stray_interrupts = 0, apic_errors = 0;
+    uint64_t hardware_interrupts = 0, spurious_interrupts = 0, stray_interrupts = 0,
+             apic_errors = 0;
+
+    // Local calibration selects event hardware; the global common clock
+    // epoch is separate and published after all CPUs are qualified.
     uint64_t tsc_epoch = 0, clock_epoch = 0, lapic_hz = 0;
     uint64_t clock_floor = 0;
     bool use_tsc = false, deadline_timer = false;
@@ -65,15 +90,18 @@ struct alignas(4096) CpuLocal {
     alignas(16) uint64_t gdt[7]{};
     EmergencyStack emergency[3]{};
 };
+
 static_assert(offsetof(CpuLocal, self) == 0);
 CpuLocal& bootstrap_cpu();
 CpuLocal& cpu_at(CpuId id);
 void initialize_cpu_local(CpuLocal& cpu); // IF clear, after GDT load.
 void initialize_secondary_interrupts(CpuLocal& cpu, uintptr_t stack);
+
 inline CpuLocal& current_cpu() {
     CpuLocal* cpu;
     asm volatile("movq %%gs:0, %0" : "=r"(cpu) : : "memory");
     return *cpu;
 }
+
 bool foundations_self_test();
 }

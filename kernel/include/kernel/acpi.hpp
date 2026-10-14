@@ -2,10 +2,27 @@
 #include <kernel/memory.hpp>
 
 namespace kernel::acpi {
-struct Gsi { uint32_t value; };
-struct Processor { uint32_t uid, apic_id; bool enabled, online_capable; };
-struct IoApic { uint64_t address; Gsi base; uint8_t id; };
-struct Override { Gsi gsi; uint16_t flags; uint8_t source; };
+struct Gsi {
+    uint32_t value;
+};
+
+struct Processor {
+    uint32_t uid, apic_id;
+    bool enabled, online_capable;
+};
+
+struct IoApic {
+    uint64_t address;
+    Gsi base;
+    uint8_t id;
+};
+
+struct Override {
+    Gsi gsi;
+    uint16_t flags;
+    uint8_t source;
+};
+
 struct Nmi {
     uint32_t uid;
     Gsi gsi;
@@ -13,8 +30,21 @@ struct Nmi {
     uint8_t lint;
     bool local, all_processors;
 };
-struct Gas { uint64_t address; uint8_t space, width, offset, access; };
-struct Hpet { Gas registers; uint32_t block_id; uint16_t minimum_tick; uint8_t number, page_protection; };
+
+// Generic Address Structure values identify memory or I/O register access.
+// The parser validates width/offset/access before consumers map or read them.
+struct Gas {
+    uint64_t address;
+    uint8_t space, width, offset, access;
+};
+
+struct Hpet {
+    Gas registers;
+    uint32_t block_id;
+    uint16_t minimum_tick;
+    uint8_t number, page_protection;
+};
+
 // Explicit boot resource limits; overflow fails discovery, never truncates a
 // topology. IDs are firmware values, not array indices. No firmware pointers.
 struct Platform {
@@ -32,11 +62,24 @@ struct Platform {
     uint16_t boot_architecture;
     bool legacy_pic, has_fadt, pm_timer_32bit, used_xsdt;
 };
+
 // Reader must copy stable firmware bytes and reject inaccessible ranges. The
 // parser makes bounded reads (<=256 bytes), checks overflow before every call,
 // and never dereferences a firmware-provided address itself.
-struct Reader { void* context; bool (*copy)(void*, uint64_t, void*, size_t); };
-enum class Error { none, no_rsdp, malformed, checksum, inaccessible, limit, duplicate, missing_madt };
+struct Reader {
+    void* context;
+    bool (*copy)(void*, uint64_t, void*, size_t);
+};
+enum class Error {
+    none,
+    no_rsdp,
+    malformed,
+    checksum,
+    inaccessible,
+    limit,
+    duplicate,
+    missing_madt
+};
 Error discover(memory::ByteView rsdp, Reader reader, Platform& output);
 const char* error_string(Error error);
 bool initialize();

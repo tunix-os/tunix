@@ -1,5 +1,6 @@
 #pragma once
 #include <stddef.h>
+
 namespace kernel::memory {
 // Any CPU, process/boot context, no external spinlocks/preemption exclusions.
 // IF is preserved; contended memory locks may temporarily service interrupts.

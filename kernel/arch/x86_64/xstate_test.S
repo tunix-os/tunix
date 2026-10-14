@@ -49,6 +49,9 @@ x86_simd_probe:
     movq %rax, %mm7
     inc %rax
     paddq %mm1, %mm0
+
+/* Each operation changes live architectural state before the expected
+ * snapshot. AVX/AVX-512 instructions execute only for enabled components. */
 .Lvectors:
     paddq %xmm1, %xmm0
     addpd %xmm3, %xmm2
@@ -74,6 +77,9 @@ x86_simd_probe:
     mov 32(%r12), %r14
     mov $16, %r15
     int $0xf4
+
+/* Neither peer explicitly yields in this rendezvous. Timer-driven
+ * preemption must preserve GPRs, vectors, x87/MMX, and TLS for progress. */
 .Lround:
     btq $33, 40(%r12)
     jnc .Lstay

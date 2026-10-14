@@ -8,37 +8,50 @@
 #include <kernel/debug.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/thread.hpp>
+
 namespace kernel::clock {
 namespace {
 volatile uint64_t* hpet;
 volatile uint32_t* pm_memory;
 uint16_t pm_port;
+
+// Reference counters are the calibration and fallback authority. Short
+// counters need shared wrap extension; a 64-bit HPET only needs an origin.
 uint64_t reference_hz, reference_mask, previous, extended;
 Scale reference_scale, tsc_scale;
 SpinLock reference_lock;
 bool tsc_qualified;
 uint64_t tsc_hz;
+
+// The common TSC epoch becomes immutable before common_ready is published.
+// Readers acquire that publication before using the epoch and scale.
 uint64_t reference_origin, common_cycles, common_ns;
 bool common_ready = false;
+
 uint64_t raw_reference() {
-    if (hpet) return hpet[0xf0 / 8] & reference_mask;
+    if (hpet)
+        return hpet[0xf0 / 8] & reference_mask;
     return (pm_memory ? *pm_memory : x86::in32(pm_port)) & reference_mask;
 }
+
 bool advancing() {
     const auto first = raw_reference();
     for (unsigned i = 0; i < 1000000; ++i) {
-        if (raw_reference() != first) return true;
+        if (raw_reference() != first)
+            return true;
         x86::pause();
     }
     return false;
 }
 }
+
 uint64_t tsc() {
     uint32_t a, d, c;
     // RDTSCP is part of the admitted CPU contract.
     asm volatile("rdtscp; lfence" : "=a"(a), "=d"(d), "=c"(c) : : "memory");
     return a | uint64_t(d) << 32;
 }
+
 uint64_t reference_now() {
     // A 64-bit HPET needs neither wrap extension nor a shared write/lock.
     if (reference_mask == UINT64_MAX)
@@ -49,14 +62,19 @@ uint64_t reference_now() {
     previous = raw;
     return reference_scale.ns(extended);
 }
+
 void delay(uint64_t ns) {
     const auto begin = reference_now();
     for (uint64_t tries = 0; tries < 100000000; ++tries) {
-        if (reference_now() - begin >= ns) return;
+        if (reference_now() - begin >= ns)
+            return;
         x86::pause();
     }
     debug::panic("clock", "reference counter stalled");
 }
+
+// Prefer HPET, otherwise use the ACPI PM timer. Calibrate TSC against three
+// reference windows and admit it only when frequency and capability agree.
 bool initialize() {
     const auto& p = acpi::platform();
     if (p.hpet_count) {
@@ -72,48 +90,75 @@ bool initialize() {
                     const auto index = (0x100 + i * 0x20) / 8;
                     hpet[index] = hpet[index] & ~uint64_t((1u << 2) | (1u << 3) | (1u << 14));
                 }
-                hpet[0xf0 / 8] = 0; hpet[0x10 / 8] = 1; // Main counter on, legacy replacement off.
-                if (!advancing()) hpet = nullptr;
-            } else hpet = nullptr;
-            if (!hpet) memory::unmap_device(mapping);
+                hpet[0xf0 / 8] = 0;
+                hpet[0x10 / 8] = 1; // Main counter on, legacy replacement off.
+                if (!advancing())
+                    hpet = nullptr;
+            } else
+                hpet = nullptr;
+            if (!hpet)
+                memory::unmap_device(mapping);
         }
     }
+
     if (!hpet) {
         const auto timer = p.pm_timer;
-        if (!timer.address) return false;
-        if (timer.space == 1) pm_port = timer.address;
+        if (!timer.address)
+            return false;
+        if (timer.space == 1)
+            pm_port = timer.address;
         else {
-            const auto mapping = memory::map_device({timer.address & ~4095ull}, ((timer.address & 4095) + 4 + 4095) / 4096);
-            if (!mapping.base) return false;
-            pm_memory = reinterpret_cast<volatile uint32_t*>(reinterpret_cast<uintptr_t>(mapping.base) + (timer.address & 4095));
-            if (timer.address & 3) return false;
+            const auto mapping = memory::map_device({timer.address & ~4095ull},
+                                                    ((timer.address & 4095) + 4 + 4095) / 4096);
+            if (!mapping.base)
+                return false;
+            pm_memory = reinterpret_cast<volatile uint32_t*>(
+                reinterpret_cast<uintptr_t>(mapping.base) + (timer.address & 4095));
+            if (timer.address & 3)
+                return false;
         }
         reference_hz = 3579545;
         reference_mask = p.pm_timer_32bit ? UINT32_MAX : 0xffffff;
-        if (!advancing()) return false;
+        if (!advancing())
+            return false;
     }
-    if (!reference_scale.initialize(reference_hz)) return false;
-    reference_origin = previous = raw_reference(); extended = 0;
+
+    if (!reference_scale.initialize(reference_hz))
+        return false;
+    reference_origin = previous = raw_reference();
+    extended = 0;
+
     uint64_t samples[3];
     for (auto& frequency : samples) {
         const auto start = reference_now(), cycles = tsc();
         delay(5000000);
         const auto end_cycles = tsc(), end = reference_now();
-        if (end <= start || end_cycles <= cycles) return false;
+        if (end <= start || end_cycles <= cycles)
+            return false;
         frequency = (end_cycles - cycles) * 1000000000ull / (end - start);
     }
-    for (unsigned i = 0; i < 3; ++i) for (unsigned j = i + 1; j < 3; ++j)
-        if (samples[j] < samples[i]) { auto v = samples[j]; samples[j] = samples[i]; samples[i] = v; }
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = i + 1; j < 3; ++j)
+            if (samples[j] < samples[i]) {
+                auto v = samples[j];
+                samples[j] = samples[i];
+                samples[i] = v;
+            }
     tsc_hz = samples[1];
+
     auto& caps = x86::current_cpu().capabilities;
     tsc_qualified = caps.invariant_tsc && samples[2] - samples[0] < tsc_hz / 50;
     if (caps.crystal_hz && caps.tsc_numerator && caps.tsc_denominator) {
-        const auto enumerated = uint64_t(caps.crystal_hz) * caps.tsc_numerator / caps.tsc_denominator;
+        const auto enumerated =
+            uint64_t(caps.crystal_hz) * caps.tsc_numerator / caps.tsc_denominator;
         const auto difference = enumerated > tsc_hz ? enumerated - tsc_hz : tsc_hz - enumerated;
-        if (difference < tsc_hz / 20) tsc_hz = enumerated;
-        else tsc_qualified = false;
+        if (difference < tsc_hz / 20)
+            tsc_hz = enumerated;
+        else
+            tsc_qualified = false;
     }
-    if (!tsc_scale.initialize(tsc_hz)) tsc_qualified = false;
+    if (!tsc_scale.initialize(tsc_hz))
+        tsc_qualified = false;
 #ifdef TUNIX_FORCE_REFERENCE_CLOCK
     tsc_qualified = false;
 #endif
@@ -121,6 +166,9 @@ bool initialize() {
          reference_hz, tsc_qualified ? "invariant-TSC" : "reference", tsc_hz);
     return true;
 }
+
+// Every CPU separately checks TSC rate and LAPIC countdown frequency.
+// Event hardware remains local even when all clocks later share one TSC epoch.
 bool initialize_local() {
     auto& cpu = x86::current_cpu();
     // Local calibration remains separate from global clocksource admission.
@@ -136,26 +184,39 @@ bool initialize_local() {
     apic::write(0x320, (1u << 16) | apic::timer_vector);
     apic::write(0x3e0, 3); // Divide by 16; frequency below includes this divider.
     apic::write(0x380, UINT32_MAX);
-    const auto start = reference_now(), cycle_start = tsc(); delay(5000000);
+    const auto start = reference_now(), cycle_start = tsc();
+    delay(5000000);
     const auto cycle_end = tsc();
     const auto elapsed = UINT32_MAX - apic::read(0x390);
     const auto ns = reference_now() - start;
     apic::write(0x380, 0);
-    if (!elapsed || !ns) return false;
+    if (!elapsed || !ns)
+        return false;
     cpu.lapic_hz = uint64_t(elapsed) * 1000000000ull / ns;
     const auto measured_tsc = (cycle_end - cycle_start) * 1000000000ull / ns;
     const auto difference = measured_tsc > tsc_hz ? measured_tsc - tsc_hz : tsc_hz - measured_tsc;
-    if (difference > tsc_hz / 50) { cpu.use_tsc = false; cpu.deadline_timer = false; }
+    if (difference > tsc_hz / 50) {
+        cpu.use_tsc = false;
+        cpu.deadline_timer = false;
+    }
     return cpu.lapic_hz >= 10000;
 }
+
 uint64_t now() {
     x86::IrqGuard guard;
-    const auto value = common_tsc() ? common_ns + tsc_scale.ns(tsc() - common_cycles) : reference_now();
+    const auto value =
+        common_tsc() ? common_ns + tsc_scale.ns(tsc() - common_cycles) : reference_now();
     // Local floors cover qualification uncertainty and migration without a
     // globally contended cache line. Strict cross-CPU ordering uses reference_now.
     return thread::clamp_time(value);
 }
-bool common_tsc() { return __atomic_load_n(&common_ready, __ATOMIC_ACQUIRE); }
+
+bool common_tsc() {
+    return __atomic_load_n(&common_ready, __ATOMIC_ACQUIRE);
+}
+
+// Invariant rate alone does not prove cross-CPU agreement. Bracket remote
+// samples before publishing one common epoch; any failed check keeps fallback time.
 void finalize() {
     bool valid = tsc_qualified;
     for (unsigned cpu = 0; valid && cpu < smp::online_count(); ++cpu) {
@@ -176,23 +237,32 @@ void finalize() {
         common_ns = before + (after - before) / 2;
     }
     __atomic_store_n(&common_ready, valid, __ATOMIC_RELEASE);
-    KLOG(info, "clock", "common source=%s reference-reads=%s", valid ? "validated-TSC" : "reference",
+    KLOG(info, "clock", "common source=%s reference-reads=%s",
+         valid ? "validated-TSC" : "reference",
          reference_mask == UINT64_MAX ? "read-only" : "locked-wrap-extension");
 }
+
 uint64_t maintenance_deadline() {
     // Extending a short reference requires sampling before wrap, even if TSC
     // is the clocksource. Also bounds timer rechecks for long deadlines.
     return reference_mask == UINT64_MAX ? UINT64_MAX : now() + 100000000;
 }
+
 void disarm_event() {
-    if (x86::current_cpu().deadline_timer) x86::wrmsr(0x6e0, 0);
-    else apic::write(0x380, 0);
+    if (x86::current_cpu().deadline_timer)
+        x86::wrmsr(0x6e0, 0);
+    else
+        apic::write(0x380, 0);
 }
+
+// Convert an absolute software deadline into this CPU's selected one-shot
+// event backend. Clamp distant deadlines to keep maintenance and rechecks bounded.
 void arm_event(uint64_t deadline) {
     auto& cpu = x86::current_cpu();
     const auto current = now();
     uint64_t delta = deadline > current ? deadline - current : 1;
-    if (delta > 100000000) delta = 100000000;
+    if (delta > 100000000)
+        delta = 100000000;
     if (cpu.deadline_timer) {
         apic::write(0x320, (2u << 17) | apic::timer_vector);
         asm volatile("mfence" : : : "memory"); // xAPIC MMIO must precede deadline WRMSR.
@@ -200,12 +270,20 @@ void arm_event(uint64_t deadline) {
         x86::wrmsr(0x6e0, tsc() + (ticks ? ticks : 1));
     } else {
         auto ticks = delta * cpu.lapic_hz / 1000000000ull;
-        if (!ticks) ticks = 1;
-        if (ticks > UINT32_MAX) ticks = UINT32_MAX;
+        if (!ticks)
+            ticks = 1;
+        if (ticks > UINT32_MAX)
+            ticks = UINT32_MAX;
         apic::write(0x320, apic::timer_vector);
         apic::write(0x380, ticks);
     }
 }
-volatile uint64_t* hpet_registers() { return hpet; }
-uint64_t hpet_frequency() { return hpet ? reference_hz : 0; }
+
+volatile uint64_t* hpet_registers() {
+    return hpet;
+}
+
+uint64_t hpet_frequency() {
+    return hpet ? reference_hz : 0;
+}
 }

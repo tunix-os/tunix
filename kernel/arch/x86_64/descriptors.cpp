@@ -5,11 +5,18 @@
 
 extern "C" char stack_top[];
 extern "C" void x86_load_gdt(const void* descriptor);
+
 namespace kernel::x86 {
 namespace {
-struct [[gnu::packed]] TablePointer { uint16_t limit; uint64_t base; };
+struct [[gnu::packed]] TablePointer {
+    uint16_t limit;
+    uint64_t base;
+};
 
 }
+
+// Each CPU needs its own TSS and descriptor storage. Separate IST stacks
+// allow emergency entry even when the normal thread stack is damaged.
 void initialize_descriptors(CpuLocal& cpu, uintptr_t stack) {
     auto& gdt = cpu.gdt;
     auto& tss = cpu.tss;
@@ -22,36 +29,46 @@ void initialize_descriptors(CpuLocal& cpu, uintptr_t stack) {
     gdt[4] = 0x00affb000000ffffull;
     tss.rsp[0] = stack;
     for (unsigned i = 0; i < 3; ++i)
-        tss.ist[i] = reinterpret_cast<uintptr_t>(emergency[i].storage + sizeof(emergency[i].storage));
+        tss.ist[i] =
+            reinterpret_cast<uintptr_t>(emergency[i].storage + sizeof(emergency[i].storage));
     // Offset beyond the TSS limit means no I/O permission bitmap: ring 3 I/O
     // faults with IOPL=0. This is not a zero bitmap (which would grant access).
     tss.iomap_base = sizeof(Tss);
     const auto base = reinterpret_cast<uintptr_t>(&tss);
-    gdt[5] = (sizeof(Tss) - 1) | ((base & 0xffffff) << 16) |
-             (0x89ull << 40) | (((base >> 24) & 0xff) << 56);
+    gdt[5] = (sizeof(Tss) - 1) | ((base & 0xffffff) << 16) | (0x89ull << 40) |
+             (((base >> 24) & 0xff) << 56);
     gdt[6] = base >> 32;
     const TablePointer descriptor{sizeof(gdt) - 1, reinterpret_cast<uintptr_t>(gdt)};
     x86_load_gdt(&descriptor);
 }
+
+// RSP0 is the future ring-3 entry stack; callers update it with IF clear
+// before running a thread and restore the idle value after switching away.
 bool set_kernel_entry_stack(uintptr_t top) {
     const bool canonical = top <= 0x00007fffffffffffull || top >= 0xffff800000000000ull;
-    if (interrupts_enabled() || !top || (top & 15) || !canonical) return false;
+    if (interrupts_enabled() || !top || (top & 15) || !canonical)
+        return false;
     current_cpu().tss.rsp[0] = top;
     return true;
 }
+
 bool interrupt_stack_guard(uintptr_t address) {
     for (uint32_t i = 0; i < max_cpus; ++i)
         for (const auto& stack : cpu_at({i}).emergency)
-            if (address == reinterpret_cast<uintptr_t>(stack.guard)) return true;
+            if (address == reinterpret_cast<uintptr_t>(stack.guard))
+                return true;
     return false;
 }
+
 bool on_interrupt_stack(unsigned index, uintptr_t address, size_t bytes) {
     const auto& emergency = current_cpu().emergency;
-    if (index >= 3) return false;
+    if (index >= 3)
+        return false;
     const auto begin = reinterpret_cast<uintptr_t>(emergency[index].storage);
     return address >= begin && address <= begin + sizeof(emergency[index].storage) &&
            bytes <= begin + sizeof(emergency[index].storage) - address;
 }
+
 bool descriptors_self_test() {
     const auto& gdt = current_cpu().gdt;
     const auto& tss = current_cpu().tss;

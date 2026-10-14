@@ -1,15 +1,21 @@
 #pragma once
 #include <kernel/cpu.hpp>
 #include <kernel/process.hpp>
+
 namespace kernel::thread {
 struct Thread;
-struct Id { uint64_t value; };
+
+struct Id {
+    uint64_t value;
+};
+
 using Function = void (*)(void*);
 using CpuMask = uint64_t;
 constexpr x86::CpuId automatic_cpu{UINT32_MAX};
 // Explicit CPU selects singleton affinity; the default allows all online CPUs.
 Thread* create(Function function, void* context, x86::CpuId cpu = automatic_cpu);
-Thread* create(process::Process& owner, Function function, void* context, x86::CpuId cpu = automatic_cpu);
+Thread* create(process::Process& owner, Function function, void* context,
+               x86::CpuId cpu = automatic_cpu);
 // Asynchronous: pending waits finish timer cleanup on their previous CPU.
 // Workers reject affinity changes. Callers must own a live reference.
 bool set_affinity(Thread& thread, CpuMask mask);
@@ -34,9 +40,15 @@ void retain(Thread& thread);
 void release(Thread& thread);
 void yield();
 bool sleep_until(uint64_t deadline);
+
+// finished means the old stack is retired, not that storage was freed.
+// reap additionally requires sole ownership and quiescent timer/deferred state.
 bool finished(const Thread& thread);
 bool reap(Thread& thread);
 void initialize_local();
+
+// The boot/idle continuation calls run_one; a running thread uses yield or
+// wait instead. idle never returns and runs the CPU's scheduling/work loop.
 bool run_one();
 [[noreturn]] void idle();
 bool self_test();

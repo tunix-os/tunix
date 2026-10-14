@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+
 namespace kernel::debug {
 enum class Level : unsigned { error, warning, info, debug, trace };
 // Process/boot context only. No allocation; serialized across CPUs with IF saved.
@@ -10,7 +11,8 @@ void log(Level level, const char* component, const char* format, ...);
 #ifndef TUNIX_LOG_LEVEL
 #define TUNIX_LOG_LEVEL 2
 #endif
-#define KLOG(level, component, ...) do { \
-    if constexpr (unsigned(::kernel::debug::Level::level) <= TUNIX_LOG_LEVEL) \
-        ::kernel::debug::log(::kernel::debug::Level::level, component, __VA_ARGS__); \
-} while (0)
+#define KLOG(level, component, ...)                                                                \
+    do {                                                                                           \
+        if constexpr (unsigned(::kernel::debug::Level::level) <= TUNIX_LOG_LEVEL)                  \
+            ::kernel::debug::log(::kernel::debug::Level::level, component, __VA_ARGS__);           \
+    } while (0)

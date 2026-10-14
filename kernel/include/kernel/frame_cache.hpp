@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+
 namespace kernel::memory {
 // Internal single-frame ownership layer. Cached frames remain allocated in the
 // physical bitmap. Transfer a live frame exactly once; contents are unspecified.

@@ -2,15 +2,19 @@
 #include <cassert>
 #include <cstdio>
 using namespace kernel::x86;
+
+// Remove every required bit independently. Optional AVX-512 must not affect
+// admission, and CPU-mask boundary counts must avoid undefined shifts.
 int main() {
-    const InstructionFeatures baseline{baseline_one_c, baseline_one_d,
-        baseline_seven_b, baseline_extended_c, baseline_extended_d, 7};
+    const InstructionFeatures baseline{baseline_one_c,      baseline_one_d,      baseline_seven_b,
+                                       baseline_extended_c, baseline_extended_d, 7};
     assert(supports_baseline(baseline));
     for (unsigned field = 0; field < 5; ++field) {
         const uint32_t required[] = {baseline.one_c, baseline.one_d, baseline.seven_b,
-                                    baseline.extended_c, baseline.extended_d};
+                                     baseline.extended_c, baseline.extended_d};
         for (unsigned bit = 0; bit < 32; ++bit) {
-            if (!(required[field] & (1u << bit))) continue;
+            if (!(required[field] & (1u << bit)))
+                continue;
             auto f = baseline;
             uint32_t* fields[] = {&f.one_c, &f.one_d, &f.seven_b, &f.extended_c, &f.extended_d};
             *fields[field] &= ~(1u << bit);
@@ -18,9 +22,11 @@ int main() {
         }
     }
     auto newer = baseline;
-    newer.seven_b |= 1u << 16; newer.xsave_components = 0xe7;
+    newer.seven_b |= 1u << 16;
+    newer.xsave_components = 0xe7;
     assert(supports_baseline(newer)); // AVX-512 neither required nor rejected.
-    newer.xsave_components = 3; assert(!supports_baseline(newer));
+    newer.xsave_components = 3;
+    assert(!supports_baseline(newer));
     assert(cpu_bits(0) == 0 && cpu_bits(16) == 0xffff);
     assert(cpu_bits(32) == UINT32_MAX && cpu_bits(64) == UINT64_MAX);
     std::puts("PASS: CPU baseline admission, optional AVX-512, and CPU masks");

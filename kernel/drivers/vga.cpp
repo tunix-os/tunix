@@ -12,6 +12,8 @@ size_t row = 0;
 size_t column = 0;
 bool writing = false;
 
+// Scrolling copies rows upward and clears the final row. The row/column
+// cursor is protected by the nonblocking writer claim in write().
 void newline() {
     column = 0;
     if (++row < height) {
@@ -39,7 +41,8 @@ void write(const char* text) {
     kernel::x86::IrqGuard guard;
     // Fatal/NMI output can interrupt a logger or race another CPU. Never wait
     // on that writer; console::write still sends the message to serial.
-    if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
+        return;
     for (; *text; ++text) {
         if (*text == '\n') {
             newline();

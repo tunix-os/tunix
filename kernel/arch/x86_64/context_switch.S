@@ -12,6 +12,9 @@ x86_switch_context:
     push %r14
     push %r15
     mov %rsp, (%rdi)
+
+    /* Keep old/new context pointers in callee-saved registers across helper
+     * calls. Caller-saved GPRs are already represented by the suspended frame. */
     mov %rdi, %r12
     mov %rsi, %r13
     sub $8, %rsp
@@ -31,6 +34,9 @@ x86_switch_context:
     shl $32, %rdx
     or %rdx, %rax
     mov %rax, 24(%r12)
+
+    /* Restore the destination's TLS bases before resuming its saved stack.
+     * Inactive user GS uses its MSR; active kernel GS must remain CPU-local. */
     mov 16(%r13), %rax
     cmpl $0, x86_fsgsbase(%rip)
     je 3f
@@ -47,6 +53,9 @@ x86_switch_context:
     wrmsr
     mov 8(%r13), %rdi
     call x86_xstate_restore
+
+    /* The final stack swap resumes the destination's saved return address.
+     * Do not access the old stack after this point. */
     mov (%r13), %rsp
     pop %r15
     pop %r14

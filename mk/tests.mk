@@ -25,6 +25,9 @@ $(BUILD_DIR)/tests/xsavec_test: tests/xsavec_test.cpp kernel/arch/x86_64/xstate_
 KVM_TEST_CPU ?= host,migratable=off
 KVM_TEST_CPUS ?= 4
 .PHONY: test-kvm test-kvm-monitor
+
+# A completed boot is insufficient for feature validation: require the common
+# TSC marker, then independently verify the forced reference/HLT fallback.
 test-kvm:
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/kvm" SELF_TESTS=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/kvm/images/tunix.img" \

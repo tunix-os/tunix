@@ -3,6 +3,9 @@
 #include <kernel/debug.hpp>
 
 namespace kernel::memory {
+
+// A checkpoint may drop only internal memory exclusions. External locks,
+// IRQ/deferred execution, IF-clear callers, and active VM slots forbid it.
 void memory_checkpoint() {
     const auto flags = x86::irq_save();
     auto& cpu = x86::current_cpu();
@@ -18,6 +21,9 @@ void memory_checkpoint() {
     cpu.preempt_count = 0;
     // IRQ restore is the scheduling boundary. The thread may move to an AP.
     x86::irq_restore(flags);
+
+    // Reacquire CPU-local state after resuming: the saved cpu reference may
+    // belong to the old processor after an affinity handoff.
     const auto resumed = x86::irq_save();
     if (preempt::depth() || local_memory_pins())
         debug::panic("mm", "checkpoint resumed with foreign memory pins");
@@ -25,6 +31,7 @@ void memory_checkpoint() {
     x86::current_cpu().preempt_count = pins;
     x86::irq_restore(resumed);
 }
+
 uint64_t memory_checkpoints() {
     uint64_t total = 0;
     for (const auto& cpu : memory_nesting)

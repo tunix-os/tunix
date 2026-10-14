@@ -20,6 +20,9 @@ def main():
     parser.add_argument("--grub-dir", type=Path, default=Path("/usr/lib/grub/i386-pc"))
     parser.add_argument("--grub-mkimage", default="grub-mkimage")
     args = parser.parse_args()
+
+    # Size the fixed-sector blocklist from the ELF bytes before invoking GRUB.
+    # No filesystem metadata or host block-device operations are involved.
     kernel = args.kernel.read_bytes()
     kernel_sectors = (len(kernel) + SECTOR_SIZE - 1) // SECTOR_SIZE
     disk_size = args.size_mb * 1024 * 1024
@@ -40,6 +43,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="tunix-disk-", dir=args.output.parent) as work:
         work = Path(work)
         config = work / "grub.cfg"
+
+        # GRUB's (hd0) sector blocklist locates the kernel without a filesystem.
+        # Keep its sector count synchronized with the emitted image bytes.
         config.write_text(
             f"multiboot2 (hd0){KERNEL_LBA}+{kernel_sectors}\nboot\n",
             encoding="ascii",
@@ -70,6 +76,9 @@ def main():
             disk.write(core)
             disk.seek(KERNEL_LBA * SECTOR_SIZE)
             disk.write(kernel)
+
+        # Publish only a completely assembled image. The temporary file is on the
+        # same filesystem as the destination, so replacement is atomic.
         os.replace(image, args.output)
     print(f"{args.output}: {args.size_mb} MiB; GRUB LBA 1+{core_sectors}; "
           f"kernel LBA {KERNEL_LBA}+{kernel_sectors}; unused from LBA {KERNEL_LBA + kernel_sectors}")

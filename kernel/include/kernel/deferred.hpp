@@ -3,15 +3,23 @@
 
 namespace kernel::irq {
 class DeferredQueue;
+
+// Intrusive work must stay at a stable address throughout queue membership
+// and callback execution. A callback may be running and requeued simultaneously.
 struct DeferredWork {
     using Callback = void (*)(void*);
+
     constexpr explicit DeferredWork(Callback function, void* argument = nullptr)
         : callback(function), context(argument) {}
+
     DeferredWork(const DeferredWork&) = delete;
     DeferredWork& operator=(const DeferredWork&) = delete;
     const Callback callback;
     void* const context;
-    bool executing() const { return executing_; } // Owner CPU, with IRQ exclusion.
+
+    bool executing() const {
+        return executing_;
+    } // Owner CPU, with IRQ exclusion.
 private:
     friend class DeferredQueue;
     DeferredWork* next_ = nullptr;
@@ -19,6 +27,7 @@ private:
     bool executing_ = false;
 };
 enum class Submit { queued, coalesced, invalid };
+
 // Intrusive FIFO; callers serialize access. No fixed capacity or allocation:
 // each live node contributes its own queue storage. Never use from NMI.
 class DeferredQueue {
@@ -28,15 +37,29 @@ public:
     DeferredQueue& operator=(const DeferredQueue&) = delete;
     Submit enqueue(DeferredWork& work);
     DeferredWork* take();
-    void complete(DeferredWork& work) { work.executing_ = false; }
+
+    // Complete execution ownership only; a callback's self-requeued node
+    // remains independently owned by its queue.
+    void complete(DeferredWork& work) {
+        work.executing_ = false;
+    }
+
     bool remove(DeferredWork& work); // Cold cancellation path, O(n).
-    size_t pending() const { return count_; }
-    size_t high_water() const { return high_water_; }
+
+    size_t pending() const {
+        return count_;
+    }
+
+    size_t high_water() const {
+        return high_water_;
+    }
+
 private:
     DeferredWork* head_ = nullptr;
     DeferredWork* tail_ = nullptr;
     size_t count_ = 0, high_water_ = 0;
 };
+
 // Current CPU only; a node stays CPU-affine until quiescent. Remote submission
 // needs a future mailbox, not direct access to another CPU's queue.
 // Work must remain alive until all queued/running callbacks

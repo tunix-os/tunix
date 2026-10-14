@@ -5,18 +5,25 @@
 #include <vector>
 
 using namespace kernel::acpi;
+
 namespace {
 using Bytes = std::vector<uint8_t>;
+
 void put(Bytes& b, size_t offset, uint64_t value, size_t size = 4) {
-    for (size_t i = 0; i < size; ++i) b.at(offset + i) = value >> (8 * i);
+    for (size_t i = 0; i < size; ++i)
+        b.at(offset + i) = value >> (8 * i);
 }
+
 void checksum(Bytes& b, size_t field = 9, size_t count = 0) {
-    if (!count) count = b.size();
+    if (!count)
+        count = b.size();
     b.at(field) = 0;
     uint8_t sum = 0;
-    for (size_t i = 0; i < count; ++i) sum += b.at(i);
+    for (size_t i = 0; i < count; ++i)
+        sum += b.at(i);
     b.at(field) = -sum;
 }
+
 Bytes table(const char* name, size_t bytes) {
     Bytes result(bytes);
     std::memcpy(result.data(), name, 4);
@@ -24,6 +31,9 @@ Bytes table(const char* name, size_t bytes) {
     result[8] = 6;
     return result;
 }
+
+// Synthetic physical addresses map into host byte vectors. The Reader
+// rejects missing/short ranges just as the kernel firmware adapter must.
 struct Fixture {
     // Above 4 GiB, deliberately unaligned, and read in small bounded chunks.
     static constexpr uint64_t root_address = 0x100001ff1ull;
@@ -34,11 +44,17 @@ struct Fixture {
     Bytes fadt = table("FACP", 244), hpet = table("HPET", 56);
     bool deny = false;
     size_t reads = 0;
+
     Fixture() {
         std::memcpy(rsdp.data(), "RSD PTR ", 8);
-        rsdp[15] = 2; put(rsdp, 20, 36); put(rsdp, 24, root_address, 8);
-        put(root, 36, madt_address, 8); put(root, 44, fadt_address, 8); put(root, 52, hpet_address, 8);
-        put(madt, 36, 0xfee00000); put(madt, 40, 1);
+        rsdp[15] = 2;
+        put(rsdp, 20, 36);
+        put(rsdp, 24, root_address, 8);
+        put(root, 36, madt_address, 8);
+        put(root, 44, fadt_address, 8);
+        put(root, 52, hpet_address, 8);
+        put(madt, 36, 0xfee00000);
+        put(madt, 40, 1);
         add({0, 8, 7, 3, 1, 0, 0, 0});
         add({9, 16, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 9, 0, 0, 0}); // Sparse APIC 256, UID 9.
         add({1, 12, 2, 0, 0, 0, 0xc0, 0xfe, 24, 0, 0, 0});
@@ -47,44 +63,68 @@ struct Fixture {
         add({3, 8, 5, 0, 26, 0, 0, 0});
         add({10, 12, 15, 0, 9, 0, 0, 0, 0, 0, 0, 0});
         add({5, 12, 0, 0, 0, 0, 0xe0, 0xfe, 1, 0, 0, 0}); // 64-bit LAPIC override.
-        add({0xfe, 3, 0}); // Unknown records skipped by length.
-        put(fadt, 76, 0x408); fadt[91] = 4; put(fadt, 112, 1u << 8);
+        add({0xfe, 3, 0});                                // Unknown records skipped by length.
+        put(fadt, 76, 0x408);
+        fadt[91] = 4;
+        put(fadt, 112, 1u << 8);
         put(fadt, 109, 3, 2);
-        fadt[208] = 1; fadt[209] = 32; fadt[211] = 3; put(fadt, 212, 0x508, 8);
-        put(hpet, 36, 0x8086a201); put(hpet, 44, 0xfed00000, 8); put(hpet, 53, 128, 2);
+        fadt[208] = 1;
+        fadt[209] = 32;
+        fadt[211] = 3;
+        put(fadt, 212, 0x508, 8);
+        put(hpet, 36, 0x8086a201);
+        put(hpet, 44, 0xfed00000, 8);
+        put(hpet, 53, 128, 2);
         seal();
     }
-    void add(std::initializer_list<uint8_t> record) { madt.insert(madt.end(), record); }
+
+    void add(std::initializer_list<uint8_t> record) {
+        madt.insert(madt.end(), record);
+    }
+
     void seal() {
         put(madt, 4, madt.size());
-        checksum(root); checksum(madt); checksum(fadt); checksum(hpet);
-        checksum(rsdp, 8, 20); checksum(rsdp, 32);
+        checksum(root);
+        checksum(madt);
+        checksum(fadt);
+        checksum(hpet);
+        checksum(rsdp, 8, 20);
+        checksum(rsdp, 32);
     }
+
     static bool read(void* context, uint64_t address, void* dst, size_t size) {
         auto& self = *static_cast<Fixture*>(context);
         assert(size && size <= 256);
         ++self.reads;
-        if (self.deny) return false;
+        if (self.deny)
+            return false;
         const uint64_t addresses[] = {root_address, madt_address, fadt_address, hpet_address};
         const Bytes* tables[] = {&self.root, &self.madt, &self.fadt, &self.hpet};
         for (unsigned i = 0; i < 4; ++i) {
-            if (address < addresses[i]) continue;
+            if (address < addresses[i])
+                continue;
             const auto offset = address - addresses[i];
             if (offset <= tables[i]->size() && size <= tables[i]->size() - offset) {
-                std::memcpy(dst, tables[i]->data() + offset, size); return true;
+                std::memcpy(dst, tables[i]->data() + offset, size);
+                return true;
             }
         }
         return false;
     }
-    Error parse(Platform& p) { return discover({rsdp.data(), rsdp.size()}, {this, read}, p); }
+
+    Error parse(Platform& p) {
+        return discover({rsdp.data(), rsdp.size()}, {this, read}, p);
+    }
 };
+
 void good_tables() {
     Platform p;
     Fixture f;
     assert(f.parse(p) == Error::none);
     assert(p.used_xsdt && p.legacy_pic && p.local_apic_address == 0x1fee00000ull);
     assert(p.processor_count == 2 && p.processors[0].enabled && !p.processors[1].enabled);
-    assert(p.processors[1].apic_id == 256 && p.processors[1].uid == 9 && p.processors[1].online_capable);
+    assert(p.processors[1].apic_id == 256 && p.processors[1].uid == 9 &&
+           p.processors[1].online_capable);
     assert(p.io_apic_count == 1 && p.io_apics[0].base.value == 24);
     assert(p.override_count == 1 && p.overrides[0].source == 0 && p.overrides[0].gsi.value == 2);
     assert(p.nmi_count == 3 && p.nmis[0].all_processors && p.nmis[0].lint == 1);
@@ -92,11 +132,17 @@ void good_tables() {
     assert(p.pm_timer.address == 0x508 && p.pm_timer_32bit && p.boot_architecture == 3);
     assert(p.hpet_count == 1 && p.hpets[0].minimum_tick == 128);
     // Extended fields absent: legacy PM timer remains valid.
-    f.fadt.resize(116); put(f.fadt, 4, 116); f.seal();
+    f.fadt.resize(116);
+    put(f.fadt, 4, 116);
+    f.seal();
     assert(f.parse(p) == Error::none && p.pm_timer.address == 0x408);
-    put(f.fadt, 112, 1u << 20); f.seal();
+    put(f.fadt, 112, 1u << 20);
+    f.seal();
     assert(f.parse(p) == Error::none && !p.pm_timer.address);
 }
+
+// Mutate one firmware contract at a time, recomputing checksums where
+// needed so structural failures are not accidentally masked by checksum errors.
 void bad_tables() {
     Platform p;
     auto reject = [&](Fixture& f, Error expected) {
@@ -104,41 +150,103 @@ void bad_tables() {
         assert(!p.processor_count && !p.local_apic_address && !p.has_fadt && !p.hpet_count);
     };
     Fixture f;
-    f.rsdp[8]++; reject(f, Error::checksum);
-    f = Fixture(); f.rsdp[32]++; reject(f, Error::checksum);
-    f = Fixture(); f.root[9]++; reject(f, Error::checksum);
-    f = Fixture(); f.madt[9]++; reject(f, Error::checksum);
-    f = Fixture(); f.deny = true; reject(f, Error::inaccessible);
-    f = Fixture(); put(f.root, 36, UINT64_MAX - 8, 8); f.seal(); reject(f, Error::malformed);
-    f = Fixture(); put(f.madt, 4, 35); reject(f, Error::malformed);
-    f = Fixture(); put(f.madt, 4, 256 * 1024 + 1); reject(f, Error::limit);
-    f = Fixture(); f.madt[45] = 0; f.seal(); reject(f, Error::malformed);
-    f = Fixture(); f.madt[45] = 255; f.seal(); reject(f, Error::malformed);
-    f = Fixture(); f.add({0, 8, 8, 3, 1, 0, 0, 0}); f.seal(); reject(f, Error::duplicate);
-    f = Fixture(); f.add({2, 10, 0, 0, 3, 0, 0, 0, 0, 0}); f.seal(); reject(f, Error::duplicate);
-    f = Fixture(); f.add({4, 6, 1, 2, 0, 1}); f.seal(); reject(f, Error::malformed);
-    f = Fixture(); f.add({4, 6, 1, 0, 0, 2}); f.seal(); reject(f, Error::malformed);
-    f = Fixture(); f.fadt[210] = 1; f.seal(); reject(f, Error::malformed);
-    f = Fixture(); f.hpet[40] = 1; f.seal(); reject(f, Error::malformed);
-    f = Fixture(); put(f.root, 44, Fixture::madt_address, 8); f.seal(); reject(f, Error::duplicate);
-    f = Fixture(); std::memcpy(f.madt.data(), "TEST", 4); f.seal(); reject(f, Error::missing_madt);
+    f.rsdp[8]++;
+    reject(f, Error::checksum);
     f = Fixture();
-    for (unsigned i = 0; i < Platform::max_nmis; ++i) f.add({4, 6, 1, 0, 0, 1});
-    f.seal(); reject(f, Error::limit);
+    f.rsdp[32]++;
+    reject(f, Error::checksum);
+    f = Fixture();
+    f.root[9]++;
+    reject(f, Error::checksum);
+    f = Fixture();
+    f.madt[9]++;
+    reject(f, Error::checksum);
+    f = Fixture();
+    f.deny = true;
+    reject(f, Error::inaccessible);
+    f = Fixture();
+    put(f.root, 36, UINT64_MAX - 8, 8);
+    f.seal();
+    reject(f, Error::malformed);
+    f = Fixture();
+    put(f.madt, 4, 35);
+    reject(f, Error::malformed);
+    f = Fixture();
+    put(f.madt, 4, 256 * 1024 + 1);
+    reject(f, Error::limit);
+    f = Fixture();
+    f.madt[45] = 0;
+    f.seal();
+    reject(f, Error::malformed);
+    f = Fixture();
+    f.madt[45] = 255;
+    f.seal();
+    reject(f, Error::malformed);
+    f = Fixture();
+    f.add({0, 8, 8, 3, 1, 0, 0, 0});
+    f.seal();
+    reject(f, Error::duplicate);
+    f = Fixture();
+    f.add({2, 10, 0, 0, 3, 0, 0, 0, 0, 0});
+    f.seal();
+    reject(f, Error::duplicate);
+    f = Fixture();
+    f.add({4, 6, 1, 2, 0, 1});
+    f.seal();
+    reject(f, Error::malformed);
+    f = Fixture();
+    f.add({4, 6, 1, 0, 0, 2});
+    f.seal();
+    reject(f, Error::malformed);
+    f = Fixture();
+    f.fadt[210] = 1;
+    f.seal();
+    reject(f, Error::malformed);
+    f = Fixture();
+    f.hpet[40] = 1;
+    f.seal();
+    reject(f, Error::malformed);
+    f = Fixture();
+    put(f.root, 44, Fixture::madt_address, 8);
+    f.seal();
+    reject(f, Error::duplicate);
+    f = Fixture();
+    std::memcpy(f.madt.data(), "TEST", 4);
+    f.seal();
+    reject(f, Error::missing_madt);
+    f = Fixture();
+    for (unsigned i = 0; i < Platform::max_nmis; ++i)
+        f.add({4, 6, 1, 0, 0, 1});
+    f.seal();
+    reject(f, Error::limit);
     f = Fixture();
     for (unsigned i = 0; i < Platform::max_processors; ++i) {
         const auto offset = f.madt.size();
         f.add({9, 16, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0});
-        put(f.madt, offset + 4, 0x1000 + i); put(f.madt, offset + 12, 0x2000 + i);
+        put(f.madt, offset + 4, 0x1000 + i);
+        put(f.madt, offset + 12, 0x2000 + i);
     }
-    f.seal(); reject(f, Error::limit);
-    f = Fixture(); f.root.resize(36 + 257 * 8); put(f.root, 4, f.root.size());
-    f.seal(); reject(f, Error::limit);
-    f = Fixture(); f.root.push_back(0); put(f.root, 4, f.root.size());
-    f.seal(); reject(f, Error::malformed);
-    f = Fixture(); put(f.rsdp, 20, 35); f.seal(); reject(f, Error::malformed);
-    f = Fixture(); f.rsdp.resize(4097); put(f.rsdp, 20, f.rsdp.size());
-    f.seal(); reject(f, Error::limit);
+    f.seal();
+    reject(f, Error::limit);
+    f = Fixture();
+    f.root.resize(36 + 257 * 8);
+    put(f.root, 4, f.root.size());
+    f.seal();
+    reject(f, Error::limit);
+    f = Fixture();
+    f.root.push_back(0);
+    put(f.root, 4, f.root.size());
+    f.seal();
+    reject(f, Error::malformed);
+    f = Fixture();
+    put(f.rsdp, 20, 35);
+    f.seal();
+    reject(f, Error::malformed);
+    f = Fixture();
+    f.rsdp.resize(4097);
+    put(f.rsdp, 20, f.rsdp.size());
+    f.seal();
+    reject(f, Error::limit);
     f = Fixture();
     for (size_t size = 0; size < 36; ++size) {
         const auto error = discover({f.rsdp.data(), size}, {&f, Fixture::read}, p);
@@ -148,32 +256,47 @@ void bad_tables() {
     // Checksum-correct truncated records must not escape table bounds.
     for (size_t size = 44; size < f.madt.size(); ++size) {
         auto truncated = f;
-        truncated.madt.resize(size); truncated.seal();
+        truncated.madt.resize(size);
+        truncated.seal();
         const auto result = truncated.parse(p);
         assert(result == Error::none || result == Error::malformed);
     }
 }
+
 void rsdt() {
     // Separate small address-space fixture exercises ACPI 1.0 RSDT decoding.
     Bytes rsdp(20), root = table("RSDT", 40), madt = table("APIC", 52);
-    std::memcpy(rsdp.data(), "RSD PTR ", 8); put(rsdp, 16, 0x1000);
-    put(root, 36, 0x2000); put(madt, 36, 0xfee00000);
-    madt[44] = 0; madt[45] = 8; madt[47] = 2; madt[48] = 1;
-    checksum(rsdp, 8); checksum(root); checksum(madt);
+    std::memcpy(rsdp.data(), "RSD PTR ", 8);
+    put(rsdp, 16, 0x1000);
+    put(root, 36, 0x2000);
+    put(madt, 36, 0xfee00000);
+    madt[44] = 0;
+    madt[45] = 8;
+    madt[47] = 2;
+    madt[48] = 1;
+    checksum(rsdp, 8);
+    checksum(root);
+    checksum(madt);
     Bytes* tables[] = {&root, &madt};
     Reader reader{tables, [](void* ctx, uint64_t pa, void* out, size_t n) {
-        auto** t = static_cast<Bytes**>(ctx);
-        const auto i = pa / 4096;
-        const auto offset = pa % 4096;
-        if (i < 1 || i > 2 || offset > t[i - 1]->size() || n > t[i - 1]->size() - offset) return false;
-        std::memcpy(out, t[i - 1]->data() + offset, n); return true;
-    }};
+                      auto** t = static_cast<Bytes**>(ctx);
+                      const auto i = pa / 4096;
+                      const auto offset = pa % 4096;
+                      if (i < 1 || i > 2 || offset > t[i - 1]->size() ||
+                          n > t[i - 1]->size() - offset)
+                          return false;
+                      std::memcpy(out, t[i - 1]->data() + offset, n);
+                      return true;
+                  }};
     Platform p;
     assert(discover({rsdp.data(), rsdp.size()}, reader, p) == Error::none);
     assert(!p.used_xsdt && p.processor_count == 1 && p.processors[0].apic_id == 2);
 }
 }
+
 int main() {
-    good_tables(); bad_tables(); rsdt();
+    good_tables();
+    bad_tables();
+    rsdt();
     std::puts("PASS: ACPI discovery, sparse topology, timer metadata and malformed firmware");
 }

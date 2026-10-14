@@ -13,12 +13,26 @@ constexpr uint64_t physical_limit = 1ull << 30; // Bootstrap window only.
 constexpr uintptr_t kernel_base = 0xffffffff80000000ull;
 constexpr uintptr_t direct_base = 0xffff800000000000ull;
 constexpr uint64_t direct_capacity = 1ull << 46; // 64 TiB, four-level layout.
-struct Range { uint64_t begin, end; };
-struct ByteView { const uint8_t* data = nullptr; size_t size = 0; };
+
+// All memory ranges use a half-open [begin, end) interval. ByteView and
+// BootInfo borrow their storage; parsing does not allocate or copy it.
+struct Range {
+    uint64_t begin, end;
+};
+
+struct ByteView {
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+};
+
 class BootInfo {
 public:
     bool parse(const void* data, size_t available);
-    size_t size() const { return size_; }
+
+    size_t size() const {
+        return size_;
+    }
+
     size_t region_count() const;
     Range region(size_t index, uint32_t& type) const;
     bool overlaps_module(Range range) const;
@@ -26,6 +40,7 @@ public:
     uint64_t ram_end() const;
     ByteView acpi_rsdp() const;
     bool firmware(Range range) const;
+
 private:
     const uint8_t* data_ = nullptr;
     const uint8_t* map_ = nullptr;
@@ -44,10 +59,10 @@ public:
     static size_t metadata_bytes(uint64_t limit);
     // Storage must be mapped, 8-byte aligned, disjoint from existing bitmaps,
     // and permanently owned by the caller. Existing allocations are preserved.
-    bool expand(const BootInfo& boot, Range kernel, Range info,
-                void* storage, size_t bytes, uint64_t limit);
-    uint64_t allocate(size_t count = 1, size_t alignment = 1,
-                      uint64_t minimum = 0, uint64_t maximum = UINT64_MAX);
+    bool expand(const BootInfo& boot, Range kernel, Range info, void* storage, size_t bytes,
+                uint64_t limit);
+    uint64_t allocate(size_t count = 1, size_t alignment = 1, uint64_t minimum = 0,
+                      uint64_t maximum = UINT64_MAX);
     bool release(uint64_t address, size_t count = 1);
     // Scattered-frame refill/drain (at most 32), batched by physical shard.
     // Release validates the whole batch before transferring ownership.
@@ -55,13 +70,21 @@ public:
     bool release_batch(const uint64_t* frames, size_t count);
     // Excludes frames retained by the per-CPU frame caches.
     size_t free_pages() const;
-    uint64_t limit() const { return limit_; }
+
+    uint64_t limit() const {
+        return limit_;
+    }
+
 private:
     static constexpr size_t bootstrap_words = physical_limit / page_size / 64;
     uint64_t bootstrap_[bootstrap_words * 2]{};
+
+    // Eligibility is fixed after initialization/expansion; live ownership
+    // changes under the shard locks. A zero used bit alone does not mean RAM.
     uint64_t* eligible_ = nullptr;
     uint64_t* used_ = nullptr;
     static constexpr size_t shard_count = 16, shard_words = 8;
+
     struct alignas(64) Shard {
 #if __STDC_HOSTED__
         std::mutex lock;
@@ -70,17 +93,24 @@ private:
 #endif
         size_t free = 0, cursor = 0;
     };
+
     Shard shards_[shard_count];
     class ShardGuard;
-    static size_t shard_for(size_t word) { return (word / shard_words) % shard_count; }
+
+    static size_t shard_for(size_t word) {
+        return (word / shard_words) % shard_count;
+    }
+
     uint32_t release_mask(uint64_t address, size_t count) const;
     uint64_t take_single(size_t shard, uint64_t minimum, uint64_t maximum);
     size_t words_ = 0;
     uint64_t limit_ = 0;
-    uint64_t allocate_contiguous(size_t count, size_t alignment, uint64_t minimum, uint64_t maximum);
+    uint64_t allocate_contiguous(size_t count, size_t alignment, uint64_t minimum,
+                                 uint64_t maximum);
     bool release_unlocked(uint64_t address, size_t count);
     void populate(const BootInfo& boot, Range kernel, Range info);
 };
+
 extern PageAllocator pages;
 const BootInfo& boot_information();
 bool initialize(uintptr_t boot_info);

@@ -1,8 +1,12 @@
 #pragma once
 #include <kernel/acpi.hpp>
 #include <kernel/cpu.hpp>
+
 namespace kernel::irq {
 using Handler = void (*)(void*);
+
+// Routes have stable storage and retain per-CPU vector reservations after
+// migration. Retirement removes callback ownership, not those reservations.
 struct Route {
     acpi::Gsi gsi{};
     x86::CpuId cpu{};
@@ -13,6 +17,7 @@ struct Route {
     uint64_t deliveries = 0;
     uint8_t vectors[x86::max_cpus]{}; // Reserved for this source, even across migration.
 };
+
 bool initialize();
 // Control plane, BSP process/boot context, no locks or preemption exclusions.
 // Calls preserve IF and exclude local scheduling across the whole transaction.

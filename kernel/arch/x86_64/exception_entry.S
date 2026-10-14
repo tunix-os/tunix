@@ -18,6 +18,9 @@ interrupt_\number:
     handler %vector
     .set vector, vector + 1
 .endr
+
+/* This push order is the InterruptFrame ABI. Save all GPRs even though
+ * C++ follows SysV: interrupted code did not make an ordinary function call. */
 interrupt_common:
     push %rax
     push %rcx
@@ -34,11 +37,17 @@ interrupt_common:
     push %r13
     push %r14
     push %r15
+
+    /* Snapshot fault address before another exception can overwrite CR2.
+     * The frame anchor survives temporary alignment and optional SIMD storage. */
     mov %cr2, %rax
     push %rax
     cld                         /* SysV requires DF=0; IRET restores saved DF. */
     mov %rsp, %rbp               /* Callee-saved anchor across stack alignment. */
     xor %r12d, %r12d             /* Zero means the GPR-only fast path. */
+
+    /* The handler's opt-in metadata chooses entry cost. Ordinary IRQ code
+     * never touches SIMD; opted-in handlers need a full private state image. */
     mov %gs:0, %rax
     mov x86_handler_state_offset(%rip), %edx
     add %rdx, %rax
@@ -60,6 +69,9 @@ interrupt_common:
     mov %rbp, %rdi
     call x86_interrupt_dispatch
     mov %rbp, %rdi
+
+    /* Dispatch has already unwound nesting and completed hardware EOI.
+     * A preempted frame remains on this thread's stack until it resumes here. */
     call x86_interrupt_return   /* IF remains clear; EOI/nesting already done. */
     test %r12, %r12
     jz .Lrestore_gprs

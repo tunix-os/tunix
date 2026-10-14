@@ -1,6 +1,9 @@
 OUTPUT_FORMAT(elf64-x86-64)
 OUTPUT_ARCH(i386:x86-64)
 ENTRY(_start)
+
+/* Separate load segments describe intended boot/runtime permissions. The
+ * runtime page-table builder enforces page-granular write/NX protection. */
 PHDRS
 {
     boot PT_LOAD FLAGS(5);
@@ -20,6 +23,9 @@ SECTIONS
     } :boot
     .boot.bss : ALIGN(4K) { *(.boot.bss) } :boot_data
     . = ALIGN(4K);
+
+    /* Keep load addresses physical while linking runtime code in the high
+     * half. The bootstrap maps these virtual addresses to the same RAM. */
     . += KERNEL_BASE;
     kernel_start = .;
     kernel_text_start = .;
@@ -31,6 +37,9 @@ SECTIONS
     . = ALIGN(4K);
     kernel_rodata_end = .;
     .data : AT(ADDR(.data) - KERNEL_BASE) { *(.data .data.*) } :data
+
+    /* No hosted startup runs constructors. Reject accidental static dynamic
+     * initialization at link time; kernel initialization must be explicit. */
     .init_array : AT(ADDR(.init_array) - KERNEL_BASE) { *(.init_array .init_array.*) } :data
     ASSERT(SIZEOF(.init_array) == 0, "Global constructors are not supported; use explicit initialization")
     .bss ALIGN(4K) : AT(ADDR(.bss) - KERNEL_BASE) { *(COMMON) *(.bss .bss.*) } :data

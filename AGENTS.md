@@ -161,6 +161,14 @@ loop device, or installation of GRUB onto a host disk.
 
 ## Validation workflow
 
+Use the root `.clang-format` for C++ source and headers: four-space indentation,
+100-column code, unchanged include order, and expanded control-flow statements.
+Separate initialization, publication, rollback, and cleanup into readable blocks.
+Comments should explain ownership, invariants, ordering, hardware offsets, or test
+intent; keep them consistent with the implementation. Preserve assembly strings
+and entry layouts when making readability edits. Formatting needs no special
+compiler or runtime dependency; `clang-format` is a developer tool only.
+
 Choose checks based on the changed contracts. For broad kernel/architecture work:
 
 ```sh

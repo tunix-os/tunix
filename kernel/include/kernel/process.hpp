@@ -1,14 +1,29 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
-namespace kernel::thread { struct Thread; }
+
+namespace kernel::thread {
+struct Thread;
+}
+
 namespace kernel::process {
 struct Process;
-struct Id { uint64_t value; };
+
+struct Id {
+    uint64_t value;
+};
+
 // An address-space identity, deliberately distinct from a process identity.
-// All current processes use the shared kernel space; isolation comes in stage 6.
-struct AddressSpace { enum class Kind { kernel }; Kind kind; };
+// All current processes use the shared kernel space; userspace isolation remains future work.
+struct AddressSpace {
+    enum class Kind { kernel };
+    Kind kind;
+};
+
 Process& kernel_process();
+
+// Kernel groups provide identity and thread lifetime without address-space
+// isolation. The returned reference remains the caller's responsibility.
 Process* create_kernel(const char* name); // Any CPU, process/boot context.
 Id id(const Process& process);
 const char* name(const Process& process); // Valid while holding a reference.

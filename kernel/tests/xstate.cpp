@@ -8,6 +8,9 @@
 #if TUNIX_SELF_TESTS
 namespace kernel::thread {
 namespace {
+
+// Offsets are consumed by xstate_test.S and checked below. Images and
+// register seeds stay alive until every created worker is finished and reaped.
 struct Probe {
     void* initial;
     void* expected;
@@ -24,28 +27,42 @@ struct Probe {
     uint32_t cpu, slot;
     bool ok;
 };
+
 static_assert(offsetof(Probe, features) == 40 && offsetof(Probe, mmx) == 64);
 constinit Probe probes[x86::max_cpus * 2]{};
 Thread* workers[x86::max_cpus * 2];
 extern "C" bool x86_simd_probe(Probe*);
-void store16(uint8_t* p, uint16_t n) { p[0] = n; p[1] = n >> 8; }
-void store32(uint8_t* p, uint32_t n) { for (unsigned i = 0; i < 4; ++i) p[i] = n >> (8 * i); }
+
+void store16(uint8_t* p, uint16_t n) {
+    p[0] = n;
+    p[1] = n >> 8;
+}
+
+void store32(uint8_t* p, uint32_t n) {
+    for (unsigned i = 0; i < 4; ++i)
+        p[i] = n >> (8 * i);
+}
+
 void fill(uint8_t* p, size_t bytes, uint64_t seed) {
     for (size_t i = 0; i < bytes / 8; ++i) {
         // Distinct normal doubles and integer lane bits on every CPU/thread.
         const uint64_t n = 0x3ff0000000000000ull | ((seed + i) << 24);
-        for (unsigned j = 0; j < 8; ++j) p[i * 8 + j] = n >> (8 * j);
+        for (unsigned j = 0; j < 8; ++j)
+            p[i * 8 + j] = n >> (8 * j);
     }
 }
+
 bool equal(const Probe& p, size_t offset, size_t bytes) {
-    for (size_t i = 0; i < bytes; ++i) if (p.before[offset + i] != p.after[offset + i]) {
-        KLOG(error, "xstate", "CPU=%u thread=%u mode=%u mismatch byte=%u expected=%x got=%x",
-             uint64_t(p.cpu), uint64_t(p.slot), p.mmx, uint64_t(offset + i),
-             uint64_t(p.before[offset + i]), uint64_t(p.after[offset + i]));
-        return false;
-    }
+    for (size_t i = 0; i < bytes; ++i)
+        if (p.before[offset + i] != p.after[offset + i]) {
+            KLOG(error, "xstate", "CPU=%u thread=%u mode=%u mismatch byte=%u expected=%x got=%x",
+                 uint64_t(p.cpu), uint64_t(p.slot), p.mmx, uint64_t(offset + i),
+                 uint64_t(p.before[offset + i]), uint64_t(p.after[offset + i]));
+            return false;
+        }
     return true;
 }
+
 // Compiler-generated SSE2 arithmetic, with live values across ordinary C++
 // yield/sleep calls. Exact binary fractions avoid tolerance-dependent tests.
 [[gnu::noinline]] bool compiled_math(uint64_t seed) {
@@ -53,23 +70,34 @@ bool equal(const Probe& p, size_t offset, size_t bytes) {
     Pair value{double(seed), double(seed + 1)};
     for (unsigned i = 0; i < 16384; ++i) {
         value += Pair{0.5, 0.25};
-        if (!(i & 1023)) yield();
+        if (!(i & 1023))
+            yield();
     }
-    if (!sleep_until(clock::now() + 1000000)) return false;
+    if (!sleep_until(clock::now() + 1000000))
+        return false;
     return value[0] == double(seed) + 8192.0 && value[1] == double(seed + 1) + 4096.0;
 }
+
 void clobber(x86::InterruptFrame&) {
     // Deliberately use the FP/vector state in a C++ interrupt handler.
-    uint32_t mxcsr; uint16_t fcw;
+    uint32_t mxcsr;
+    uint16_t fcw;
     asm volatile("stmxcsr %0; fnstcw %1" : "=m"(mxcsr), "=m"(fcw));
-    if (mxcsr != 0x1f80 || fcw != 0x37f) debug::panic("xstate", "handler inherited thread FP controls");
+    if (mxcsr != 0x1f80 || fcw != 0x37f)
+        debug::panic("xstate", "handler inherited thread FP controls");
     asm volatile("fninit; fld1; pxor %%xmm0,%%xmm0; pxor %%xmm15,%%xmm15"
-                 : : : "xmm0", "xmm15", "st", "memory");
+                 :
+                 :
+                 : "xmm0", "xmm15", "st", "memory");
 }
+
 void nested_clobber(x86::InterruptFrame& f) {
     clobber(f);
     asm volatile("int $0xf5" : : : "memory");
 }
+
+// Compare architectural components instead of whole images: reserved bytes
+// and vendor-specific legacy instruction pointers are not preservation promises.
 void run(void* pointer) {
     auto& p = *static_cast<Probe*>(pointer);
     p.ok = compiled_math(p.slot + 1);
@@ -81,45 +109,68 @@ void run(void* pointer) {
         // Architectural state only: skip reserved bytes and instruction/data
         // pointer fields with vendor-specific legacy FXSAVE behavior.
         p.ok &= equal(p, 0, 5) && equal(p, 24, 4) && equal(p, 160, 256);
-        for (unsigned i = 0; i < 8; ++i) p.ok &= equal(p, 32 + i * 16, 10);
+        for (unsigned i = 0; i < 8; ++i)
+            p.ok &= equal(p, 32 + i * 16, 10);
         for (unsigned i = 2; i < 8; ++i)
             if (x86::xstate::mask() & (1ull << i))
                 p.ok &= equal(p, x86::xstate::component_offset(i), x86::xstate::component_bytes(i));
     }
 }
 }
+
 bool extended_state_self_test(bool migrate) {
     const auto cpus = smp::online_count();
-    for (auto& p : probes) { p.counters[0] = 0; p.counters[1] = 0; }
+    for (auto& p : probes) {
+        p.counters[0] = 0;
+        p.counters[1] = 0;
+    }
     for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
-        if (!smp::call({cpu}, [](void*) {
-            x86::set_interrupt_handler(0xf4, nested_clobber, x86::HandlerState::simd);
-            x86::set_interrupt_handler(0xf5, clobber, x86::HandlerState::simd);
-            x86::set_interrupt_handler(0xf6, [](x86::InterruptFrame&) {
-                const auto next = (x86::current_cpu().id.value + 1) % smp::online_count();
-                if (!set_affinity(*current(), 1ull << next)) debug::panic("xstate", "migration request failed");
-            }, x86::HandlerState::simd);
-        }, nullptr)) return false;
+        if (!smp::call(
+                {cpu},
+                [](void*) {
+                    x86::set_interrupt_handler(0xf4, nested_clobber, x86::HandlerState::simd);
+                    x86::set_interrupt_handler(0xf5, clobber, x86::HandlerState::simd);
+                    x86::set_interrupt_handler(
+                        0xf6,
+                        [](x86::InterruptFrame&) {
+                            const auto next =
+                                (x86::current_cpu().id.value + 1) % smp::online_count();
+                            if (!set_affinity(*current(), 1ull << next))
+                                debug::panic("xstate", "migration request failed");
+                        },
+                        x86::HandlerState::simd);
+                },
+                nullptr))
+            return false;
     }
     // Migrating probes can arrive on any CPU as soon as they are published.
     // Install every destination handler before creating the first worker.
     for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
         for (unsigned local = 0; local < 2; ++local) {
             const auto slot = cpu * 2 + local;
-            auto& p = probes[slot]; p.cpu = cpu; p.slot = slot;
-            p.initial = p.seed; p.expected = p.before; p.observed = p.after;
-            p.features = x86::xstate::mask() | (x86::xstate::avx2() ? (1ull << 32) : 0) | (migrate ? (1ull << 33) : 0);
-            p.fs = 0x100000 + slot * 4096; p.gs = 0x200000 + slot * 4096;
+            auto& p = probes[slot];
+            p.cpu = cpu;
+            p.slot = slot;
+            p.initial = p.seed;
+            p.expected = p.before;
+            p.observed = p.after;
+            p.features = x86::xstate::mask() | (x86::xstate::avx2() ? (1ull << 32) : 0) |
+                         (migrate ? (1ull << 33) : 0);
+            p.fs = 0x100000 + slot * 4096;
+            p.gs = 0x200000 + slot * 4096;
             x86::xstate::initialize_image(p.seed);
             store16(p.seed, 0x37f | ((local + 1) << 10));
             store32(p.seed + 24, 0x1f80 | ((local + 1) << 13));
             fill(p.seed + 160, 256, slot * 128 + 1);
-            if (x86::xstate::bytes() > 512) p.seed[512] = x86::xstate::mask();
+            if (x86::xstate::bytes() > 512)
+                p.seed[512] = x86::xstate::mask();
             for (unsigned i = 2; i < 8; ++i)
                 if (x86::xstate::mask() & (1ull << i))
-                    fill(p.seed + x86::xstate::component_offset(i), x86::xstate::component_bytes(i), slot * 128 + i * 32);
+                    fill(p.seed + x86::xstate::component_offset(i), x86::xstate::component_bytes(i),
+                         slot * 128 + i * 32);
             workers[slot] = create(run, &p, {cpu});
-            if (!workers[slot]) return false;
+            if (!workers[slot])
+                return false;
         }
     }
     x86::enable_interrupts();
@@ -129,29 +180,45 @@ bool extended_state_self_test(bool migrate) {
         irq::drain_deferred(32);
         run_one();
         all = true;
-        for (unsigned i = 0; i < cpus * 2; ++i) all &= finished(*workers[i]);
-        if (!all) x86::pause();
+        for (unsigned i = 0; i < cpus * 2; ++i)
+            all &= finished(*workers[i]);
+        if (!all)
+            x86::pause();
     } while (!all && clock::reference_now() < limit);
     x86::disable_interrupts();
-    if (!all) return false;
+    if (!all)
+        return false;
     for (unsigned i = 0; i < cpus * 2; ++i) {
-        if (!probes[i].ok || !reap(*workers[i])) return false;
+        if (!probes[i].ok || !reap(*workers[i]))
+            return false;
     }
     for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
         uint64_t count = 0;
-        if (!smp::call({cpu}, [](void* p) {
-            *static_cast<uint64_t*>(p) = preemptions();
-            x86::set_interrupt_handler(0xf4, nullptr);
-            x86::set_interrupt_handler(0xf5, nullptr);
-            x86::set_interrupt_handler(0xf6, nullptr);
-        }, &count) || count < 16) return false;
+        if (!smp::call(
+                {cpu},
+                [](void* p) {
+                    *static_cast<uint64_t*>(p) = preemptions();
+                    x86::set_interrupt_handler(0xf4, nullptr);
+                    x86::set_interrupt_handler(0xf5, nullptr);
+                    x86::set_interrupt_handler(0xf6, nullptr);
+                },
+                &count) ||
+            count < 16)
+            return false;
         KLOG(debug, "scheduler", "CPU=%u asynchronous handoffs=%u", uint64_t(cpu), count);
     }
-    KLOG(info, "xstate", "CPUs=%u migration=%u non-yielding x87/MMX/SIMD, nested IRQ, TLS and compiled FP tests passed", uint64_t(cpus), uint64_t(migrate));
+    KLOG(
+        info, "xstate",
+        "CPUs=%u migration=%u non-yielding x87/MMX/SIMD, nested IRQ, TLS and compiled FP tests passed",
+        uint64_t(cpus), uint64_t(migrate));
     return true;
 }
 }
 
 #else
-namespace kernel::thread { bool extended_state_self_test(bool) { return false; } }
+namespace kernel::thread {
+bool extended_state_self_test(bool) {
+    return false;
+}
+}
 #endif

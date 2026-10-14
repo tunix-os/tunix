@@ -1,1 +1,1 @@
-// TODO: syscall entry/dispatch and a shared userspace ABI once processes exist.
+// TODO: syscall entry/dispatch and a shared userspace ABI once userspace processes can execute.

@@ -1,4 +1,7 @@
 /* GRUB Multiboot2 enters in protected mode even for our ELF64 image. */
+
+/* The header is kept near the start of the ELF by linker.ld. GRUB requests
+ * a memory map and text console, then hands magic/address in EAX/EBX. */
 .section .multiboot,"a"
 .balign 8
 header:
@@ -27,6 +30,9 @@ _start:
     cld
     mov %eax, %ebp                /* save Multiboot2 magic */
     mov %ebx, %esi                /* save boot information address */
+
+    /* A low physical stack is needed before paging exists. EBP/ESI retain
+     * the Multiboot arguments while CPUID consumes EAX/EBX/ECX/EDX. */
     mov $bootstrap_stack_top, %esp
     mov $0x80000000, %eax
     cpuid
@@ -59,6 +65,9 @@ _start:
     cmp $512, %ecx
     jne 1b
 
+
+    /* PAE enables four-level paging; OSFXSR/OSXMMEXCPT permit legacy state.
+     * Leave OSXSAVE/FSGSBASE clear until the C++ feature policy enables them. */
     mov %cr4, %eax
     and $~((1 << 18) | (1 << 16)), %eax
     or $((1 << 5) | (1 << 9) | (1 << 10)), %eax           /* PAE */
@@ -75,6 +84,9 @@ _start:
     or $((1 << 1) | (1 << 5)), %eax
     or $(1 << 31), %eax          /* paging */
     mov %eax, %cr0
+
+    /* The far jump reloads CS with the long-mode descriptor. Enabling paging
+     * alone does not change the current code segment's execution mode. */
     ljmp $0x08, $long_mode
 
 unsupported_cpu:
@@ -92,6 +104,9 @@ long_mode:
     xor %eax, %eax
     mov %ax, %fs
     mov %ax, %gs
+
+    /* The high mapping aliases the same RAM but gives C++ its linked addresses.
+     * Runtime paging later removes the broad low identity mapping. */
     movabs $stack_top, %rsp      /* high-half runtime stack */
     fninit
     sub $8, %rsp
@@ -99,6 +114,9 @@ long_mode:
     ldmxcsr (%rsp)
     add $8, %rsp
     /* Validate before any modern compiler-generated instructions. */
+
+    /* Preserve the loader arguments across the generic admission call. Two
+     * pushes keep the stack aligned for the SysV call boundary. */
     push %rsi
     push %rbp
     movabs $x86_validate_boot_cpu, %rax

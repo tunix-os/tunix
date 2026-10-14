@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/cpu.hpp>
+
 namespace kernel::smp {
 using Function = void (*)(void*);
 bool initialize();

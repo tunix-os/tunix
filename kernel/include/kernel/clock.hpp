@@ -1,29 +1,44 @@
 #pragma once
 #include <stdint.h>
+
 namespace kernel::clock {
+
+// Use fixed-point integer conversion in production GPR-only code. The
+// 128-bit product avoids overflow before removing the 24 fractional bits.
 struct Scale {
     uint64_t multiplier = 0;
+
     bool initialize(uint64_t hz) {
-        if (hz < 100000 || hz > 100000000000ull) return false;
-        multiplier = (1000000000ull << 24) / hz; return multiplier != 0;
+        if (hz < 100000 || hz > 100000000000ull)
+            return false;
+        multiplier = (1000000000ull << 24) / hz;
+        return multiplier != 0;
     }
-    uint64_t ns(uint64_t ticks) const { return (static_cast<unsigned __int128>(ticks) * multiplier) >> 24; }
+
+    uint64_t ns(uint64_t ticks) const {
+        return (static_cast<unsigned __int128>(ticks) * multiplier) >> 24;
+    }
 };
-bool initialize(); // BSP, IF clear; establishes a continuously running reference.
+
+bool initialize();       // BSP, IF clear; establishes a continuously running reference.
 bool initialize_local(); // Calibrate a CPU's LAPIC and qualify its TSC epoch.
-void finalize(); // BSP after AP admission: validate a common TSC epoch.
+void finalize();         // BSP after AP admission: validate a common TSC epoch.
 bool common_tsc();
+
 // Bounds a remote sample by the sender's timestamp bracket. Invariant TSC
 // alone does not establish cross-CPU consistency.
 constexpr bool valid_tsc_sample(uint64_t before, uint64_t remote, uint64_t after,
                                 uint64_t maximum_round_trip) {
-    return after >= before && after - before <= maximum_round_trip &&
-           remote >= before && remote <= after;
+    return after >= before && after - before <= maximum_round_trip && remote >= before &&
+           remote <= after;
 }
+
+// Nanoseconds since boot. now clamps CPU/thread-local floors across
+// migration; reference_now supplies the shared reference for strict ordering.
 uint64_t now();
 uint64_t reference_now();
 uint64_t tsc();
-void delay(uint64_t ns); // Bounded reference-counter polling, boot/control paths.
+void delay(uint64_t ns);           // Bounded reference-counter polling, boot/control paths.
 void arm_event(uint64_t deadline); // Owner CPU, IF clear; timer core only.
 void disarm_event();
 uint64_t maintenance_deadline();

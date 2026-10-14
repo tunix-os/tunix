@@ -1,11 +1,17 @@
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 128M
+
+# Interactive launches expose host capabilities with hardware acceleration.
+# Regression tests choose named TCG models independently for reproducibility.
 QEMU_ACCEL ?= kvm
 QEMU_CPU ?= host
 QEMU_TEST_CPU ?= Skylake-Client
 QEMU_CPUS ?= 1
 QEMU_FLAGS ?=
 GDB_PORT ?= 1234
+
+# No guest network is needed for bring-up. Serial remains available whether
+# a graphical display is open or the guest is launched headlessly.
 QEMU_COMMON := -machine pc -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
 QEMU_DISK := -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot c
 

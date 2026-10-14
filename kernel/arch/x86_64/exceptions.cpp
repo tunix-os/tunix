@@ -11,62 +11,89 @@ extern "C" bool x86_interrupt_roundtrip_test();
 extern "C" void x86_ist_roundtrip_test();
 extern "C" char x86_nmi_probe_return[], x86_mc_probe_return[];
 extern "C" const uint32_t x86_handler_state_offset = offsetof(kernel::x86::CpuLocal, handler_state);
+
 namespace kernel::x86 {
 void initialize_descriptors(CpuLocal&, uintptr_t);
 bool descriptors_self_test();
 bool on_interrupt_stack(unsigned index, uintptr_t address, size_t bytes);
 }
+
 namespace {
 using namespace kernel::x86;
+
 // Common accounting also covers exceptions/IST and spurious interrupts.
 // Assembly invokes the outermost-return scheduling hook after this scope.
 class InterruptScope {
 public:
-    InterruptScope() : cpu_(current_cpu()), preempt_(cpu_.preempt_count) { ++cpu_.interrupt_depth; }
+    InterruptScope() : cpu_(current_cpu()), preempt_(cpu_.preempt_count) {
+        ++cpu_.interrupt_depth;
+    }
+
     ~InterruptScope() {
         if (cpu_.preempt_count != preempt_)
             kernel::debug::panic("irq", "handler leaked preemption exclusion");
         --cpu_.interrupt_depth;
     }
+
 private:
     CpuLocal& cpu_;
     unsigned preempt_;
 };
+
+// IDT entries and the IDTR operand are hardware layouts, not ordinary ABI
+// structs. Packing and the assertions below protect assembly/hardware offsets.
 struct [[gnu::packed]] Gate {
     uint16_t low, selector;
     uint8_t ist, attributes;
     uint16_t middle;
     uint32_t high, reserved;
 };
-struct [[gnu::packed]] Idtr { uint16_t limit; uint64_t base; };
+
+struct [[gnu::packed]] Idtr {
+    uint16_t limit;
+    uint64_t base;
+};
+
 static_assert(sizeof(Gate) == 16 && sizeof(Idtr) == 10);
 static_assert(sizeof(InterruptFrame) == 184 && offsetof(InterruptFrame, vector) == 128 &&
               offsetof(InterruptFrame, rip) == 144 && offsetof(InterruptFrame, rsp) == 168);
 alignas(16) Gate idt[256];
 unsigned probe_count, ist_count;
 bool probing, probe_ok;
+
 uint64_t flags() {
     uint64_t value;
     asm volatile("pushfq; popq %0" : "=r"(value));
     return value;
 }
+
 void hex(uint64_t value) {
     char buffer[19] = "0x0000000000000000";
     for (unsigned i = 0; i < 16; ++i)
         buffer[17 - i] = "0123456789abcdef"[(value >> (i * 4)) & 15];
     kernel::console::write(buffer);
 }
+
+// Fatal paths report directly without ordinary logger locks. No recoverable
+// page-fault or userspace exception-return policy is implemented yet.
 [[noreturn]] void fatal(const InterruptFrame& frame) {
     asm volatile("cli");
-    kernel::console::write("tunix: exception vector="); hex(frame.vector);
-    kernel::console::write(" error="); hex(frame.error);
-    kernel::console::write(" rip="); hex(frame.rip);
-    kernel::console::write(" cr2="); hex(frame.cr2);
-    if (frame.vector == 8 && on_interrupt_stack(0, reinterpret_cast<uintptr_t>(&frame), sizeof(frame)))
+    kernel::console::write("tunix: exception vector=");
+    hex(frame.vector);
+    kernel::console::write(" error=");
+    hex(frame.error);
+    kernel::console::write(" rip=");
+    hex(frame.rip);
+    kernel::console::write(" cr2=");
+    hex(frame.cr2);
+    if (frame.vector == 8 &&
+        on_interrupt_stack(0, reinterpret_cast<uintptr_t>(&frame), sizeof(frame)))
         kernel::console::write(" stack=IST1");
     kernel::console::write("\n");
-    for (;;) asm volatile("cli; hlt");
+    for (;;)
+        asm volatile("cli; hlt");
 }
+
 void probe(InterruptFrame& frame) {
     ++probe_count;
     probe_ok = frame.vector == 0xf0 && frame.error == 0 && frame.cs == kernel_code_selector &&
@@ -76,10 +103,16 @@ void probe(InterruptFrame& frame) {
     asm volatile("xor %%eax, %%eax; xor %%ecx, %%ecx; xor %%edx, %%edx;"
                  "xor %%esi, %%esi; xor %%edi, %%edi; xor %%r8d, %%r8d;"
                  "xor %%r9d, %%r9d; xor %%r10d, %%r10d; xor %%r11d, %%r11d"
-                 : : : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "cc");
+                 :
+                 :
+                 : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "cc");
 }
 }
+
 namespace kernel::x86 {
+
+// Install descriptors and GS before constructing the shared IDT. Every
+// gate stays kernel-only; ring-3 return and SWAPGS entry are future work.
 void initialize_interrupts() {
     asm volatile("cli" : : : "memory");
     // BIOS legacy PIC compatibility only. No IRQ is routed or enabled yet.
@@ -89,41 +122,53 @@ void initialize_interrupts() {
     for (unsigned i = 0; i < 256; ++i) {
         const auto address = reinterpret_cast<uintptr_t>(interrupt_entries[i]);
         const uint8_t ist = i == 8 ? 1 : i == 2 ? 2 : i == 18 ? 3 : 0;
-        idt[i] = {uint16_t(address), kernel_code_selector, ist, 0x8e,
+        idt[i] = {uint16_t(address),       kernel_code_selector,    ist, 0x8e,
                   uint16_t(address >> 16), uint32_t(address >> 32), 0};
     }
     const Idtr descriptor{sizeof(idt) - 1, reinterpret_cast<uintptr_t>(idt)};
     asm volatile("lidt %0" : : "m"(descriptor) : "memory");
 }
+
 void initialize_secondary_interrupts(CpuLocal& cpu, uintptr_t stack) {
     initialize_descriptors(cpu, stack);
     initialize_cpu_local(cpu);
     const Idtr descriptor{sizeof(idt) - 1, reinterpret_cast<uintptr_t>(idt)};
     asm volatile("lidt %0" : : "m"(descriptor) : "memory");
 }
+
 bool set_interrupt_handler(uint8_t vector, InterruptHandler handler, HandlerState state) {
-    if (vector < 32 || (flags() & (1u << 9))) return false;
+    if (vector < 32 || (flags() & (1u << 9)))
+        return false;
     current_cpu().handlers[vector] = handler;
     current_cpu().handler_state[vector] = handler ? state : HandlerState::general_registers;
     return true;
 }
+
 bool interrupts_self_test() {
     Idtr descriptor{};
     asm volatile("sidt %0" : "=m"(descriptor));
     if (!descriptors_self_test() || descriptor.base != reinterpret_cast<uintptr_t>(idt) ||
-        descriptor.limit != sizeof(idt) - 1 || (flags() & (1u << 9))) return false;
+        descriptor.limit != sizeof(idt) - 1 || (flags() & (1u << 9)))
+        return false;
     if (set_interrupt_handler(14, probe) || set_kernel_entry_stack(0) ||
-        set_kernel_entry_stack(1) || set_kernel_entry_stack(0x0000800000000000ull)) return false;
+        set_kernel_entry_stack(1) || set_kernel_entry_stack(0x0000800000000000ull))
+        return false;
     for (unsigned i = 0; i < 256; ++i) {
         const auto& gate = idt[i];
-        const auto address = uint64_t(gate.low) | uint64_t(gate.middle) << 16 | uint64_t(gate.high) << 32;
+        const auto address =
+            uint64_t(gate.low) | uint64_t(gate.middle) << 16 | uint64_t(gate.high) << 32;
         if (address != reinterpret_cast<uintptr_t>(interrupt_entries[i]) ||
             gate.attributes != 0x8e || gate.selector != kernel_code_selector || gate.reserved ||
-            gate.ist != (i == 8 ? 1 : i == 2 ? 2 : i == 18 ? 3 : 0)) return false;
+            gate.ist != (i == 8    ? 1
+                         : i == 2  ? 2
+                         : i == 18 ? 3
+                                   : 0))
+            return false;
     }
     probe_count = ist_count = 0;
     probe_ok = false;
-    if (!set_interrupt_handler(0xf0, probe)) return false;
+    if (!set_interrupt_handler(0xf0, probe))
+        return false;
     const bool restored = x86_interrupt_roundtrip_test();
     set_interrupt_handler(0xf0, nullptr);
     probing = true;
@@ -132,23 +177,32 @@ bool interrupts_self_test() {
     return restored && probe_ok && probe_count == 1 && ist_count == 2;
 }
 }
+
+// Account nesting before dispatch and finish device EOI before the assembly
+// return hook considers preemption. Unexpected vectors remain fatal.
 extern "C" void x86_interrupt_dispatch(kernel::x86::InterruptFrame& frame) {
     using namespace kernel::x86;
     // Kernel GS already names CpuLocal. Userspace entry, SWAPGS/NMI handling,
     // and user return validation must be added together before exposing ring 3.
-    if (frame.cs != kernel_code_selector || frame.vector >= 256) fatal(frame);
+    if (frame.cs != kernel_code_selector || frame.vector >= 256)
+        fatal(frame);
     InterruptScope scope;
-    if (probing && ((frame.vector == 2 && frame.rip == reinterpret_cast<uintptr_t>(x86_nmi_probe_return)) ||
-                    (frame.vector == 18 && frame.rip == reinterpret_cast<uintptr_t>(x86_mc_probe_return)))) {
-        if (!on_interrupt_stack(frame.vector == 2 ? 1 : 2,
-                                reinterpret_cast<uintptr_t>(&frame), sizeof(frame))) fatal(frame);
+    if (probing &&
+        ((frame.vector == 2 && frame.rip == reinterpret_cast<uintptr_t>(x86_nmi_probe_return)) ||
+         (frame.vector == 18 && frame.rip == reinterpret_cast<uintptr_t>(x86_mc_probe_return)))) {
+        if (!on_interrupt_stack(frame.vector == 2 ? 1 : 2, reinterpret_cast<uintptr_t>(&frame),
+                                sizeof(frame)))
+            fatal(frame);
         ++ist_count;
         return;
     }
     auto& cpu = current_cpu();
-    if (cpu.handler_state[frame.vector] == HandlerState::simd) ++cpu.simd_interrupts;
-    else ++cpu.general_interrupts;
-    if (kernel::apic::dispatch(frame)) return;
+    if (cpu.handler_state[frame.vector] == HandlerState::simd)
+        ++cpu.simd_interrupts;
+    else
+        ++cpu.general_interrupts;
+    if (kernel::apic::dispatch(frame))
+        return;
     if (frame.vector >= 32 && cpu.handlers[frame.vector]) {
         cpu.handlers[frame.vector](frame);
         return;

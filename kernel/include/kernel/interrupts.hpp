@@ -16,6 +16,7 @@ struct InterruptFrame {
     uint64_t rdi, rsi, rbp, rbx, rdx, rcx, rax;
     uint64_t vector, error, rip, cs, rflags, rsp, ss;
 };
+
 using InterruptHandler = void (*)(InterruptFrame&);
 
 // Bootstrap CPU only; call with IF clear, before initializing memory.

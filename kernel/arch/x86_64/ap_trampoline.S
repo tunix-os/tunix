@@ -4,6 +4,9 @@
 .balign 16
 .global ap_trampoline_start, ap_trampoline_end
 ap_trampoline_start:
+
+/* A SIPI starts execution in real mode at physical 0x8000. The BSP fills
+ * the shared parameter block at 0x8e00 before starting this AP. */
 .code16
     cli
     cld
@@ -16,6 +19,9 @@ ap_trampoline_start:
     and $~((1 << 18) | (1 << 16)), %eax
     or $((1 << 5) | (1 << 9) | (1 << 10)), %eax
     mov %eax, %cr4
+
+    /* Parameter slots: temporary CR3, runtime CR3, stack, CpuLocal pointer,
+     * and secondary_main address. The temporary root fits in 32 bits. */
     movl 0x8e00, %eax
     mov %eax, %cr3
     mov $0xc0000080, %ecx
@@ -37,6 +43,9 @@ ap_long:
     xor %eax, %eax
     mov %ax, %fs
     mov %ax, %gs
+
+    /* Long mode can now load the full runtime CR3 and high-half stack. Keep
+     * the trampoline identity leaf until every AP completes startup. */
     mov 0x8e08, %rax
     mov %rax, %cr3
     mov 0x8e10, %rsp
@@ -45,6 +54,9 @@ ap_long:
     movl $0x1f80, (%rsp)
     ldmxcsr (%rsp)
     add $8, %rsp
+
+    /* Align the validation call while retaining the final AP C++ entry stack
+     * shape. No modern compiler-generated code precedes CPU admission. */
     sub $8, %rsp
     movabs $x86_validate_boot_cpu, %rax
     call *%rax

@@ -33,6 +33,9 @@ def main():
         parser.error("cpus must be positive")
     if args.cpu_pm and args.accel != "kvm":
         parser.error("--cpu-pm requires --accel kvm")
+
+    # Each boot owns its serial log and QEMU snapshot overlay. Tests never
+    # mutate the shared input image while different configurations boot it.
     with tempfile.TemporaryDirectory(prefix="tunix-smoke-") as work:
         serial = Path(work) / "serial.log"
         with (Path(work) / "qemu.log").open("w+b") as log:
@@ -56,6 +59,9 @@ def main():
                 while time.monotonic() < deadline:
                     output = serial.read_bytes() if serial.exists() else b""
                     if any(result.encode("ascii") in output for result in [args.expect, *args.expect_any]):
+
+                        # Boot success is distinct from feature-path coverage. A fallback boot
+                        # cannot satisfy a requested common-TSC or native-monitor marker.
                         missing = [marker for marker in args.require if marker.encode("ascii") not in output]
                         if missing:
                             raise SystemExit("Boot completed without required markers: " + repr(missing)
@@ -69,6 +75,9 @@ def main():
                 log.seek(0)
                 raise SystemExit("Boot failed or timed out.\n" + log.read().decode(errors="replace")
                                  + "\nSerial:\n" + output.decode(errors="replace"))
+
+            # Always reap the child, including failed assertions and timeouts. A
+            # stuck VM must not leak vCPU threads into later tests.
             finally:
                 if process.poll() is None:
                     process.terminate()

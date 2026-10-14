@@ -2,10 +2,16 @@
 #include <kernel/memory.hpp>
 
 namespace kernel::memory {
-struct PhysicalAddress { uint64_t value; };
-struct VirtualAddress { uintptr_t value; };
+struct PhysicalAddress {
+    uint64_t value;
+};
+
+struct VirtualAddress {
+    uintptr_t value;
+};
 enum class Access { read_only, read_write }; // Dynamic mappings are always NX.
 enum class Cache { write_back, uncached };
+
 struct Mapping {
     PhysicalAddress physical;
     size_t page_bytes;
@@ -13,6 +19,7 @@ struct Mapping {
     Cache cache;
     bool executable;
 };
+
 constexpr uintptr_t mapping_base = 0xffffc00000000000ull;
 constexpr uintptr_t mapping_end = 0xffffd00000000000ull;
 // Last 16 MiB belongs to managed device mappings and one private firmware slot.
@@ -34,17 +41,26 @@ void* physical_pointer(PhysicalAddress pa); // Null for holes, MMIO, and guards.
 
 // Owns zeroed physical frames, page tables, and a contiguous virtual range.
 // Physical frames need not be contiguous. An optional lower guard is unmapped.
+
+// The handle describes one exact owned extent. Its optional guard consumes
+// VA immediately below base but owns no physical frame.
 struct PageAllocation {
     void* base = nullptr;
     size_t count = 0;
     bool guarded = false;
 };
+
 PageAllocation allocate_pages(size_t count, bool guard = false);
 bool free_pages(PageAllocation allocation);
 // MMIO mappings require page alignment and never alias RAM with a new type.
 // The caller chooses a free address in the mapping window and owns unmapping.
 bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count);
-struct DeviceMapping { void* base = nullptr; size_t count = 0; };
+
+struct DeviceMapping {
+    void* base = nullptr;
+    size_t count = 0;
+};
+
 // Any CPU, process/boot context. Owns VA/tables, borrows device frames. Page aligned.
 DeviceMapping map_device(PhysicalAddress pa, size_t count);
 bool unmap_device(DeviceMapping mapping);

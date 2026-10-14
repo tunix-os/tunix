@@ -1,4 +1,7 @@
 KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp))
+
+# Keep diagnostic code out of production images at source selection time.
+# Linker garbage collection additionally removes unused helpers and assembly.
 ifeq ($(PERF_TESTS),0)
 KERNEL_CPP := $(filter-out kernel/tests/performance.cpp,$(KERNEL_CPP))
 endif
@@ -14,12 +17,17 @@ check-gpr: $(GPR_OBJS)
 	$(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" $(GPR_OBJS)
 
 .PHONY: kernel force-kernel-flags
+
+# Reconsider effective flags on every invocation, but replace the stamp only
+# when they changed. Switching build controls then invalidates dependent objects.
 $(BUILD_DIR)/kernel/flags: force-kernel-flags
 	@mkdir -p "$(@D)"
 	@printf '%s\n' '$(CPPFLAGS) $(CXXFLAGS) $(MODERN_GPR_FLAGS) $(ASFLAGS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 kernel: $(KERNEL_ELF)
 
+# The linker script fixes physical/high-half addresses and rejects constructors.
+# Validate the ELF handoff before any raw image can include this kernel.
 $(KERNEL_ELF): $(KERNEL_OBJS) kernel/arch/$(ARCH)/linker.ld
 	@mkdir -p "$(@D)"
 	$(LD) -m elf_x86_64 -nostdlib --gc-sections -T kernel/arch/$(ARCH)/linker.ld \

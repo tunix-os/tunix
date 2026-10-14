@@ -10,18 +10,35 @@ namespace kernel::x86 {
 namespace {
 CpuLocal cpus[max_cpus];
 CpuLocal& bsp = cpus[0];
-struct Cpuid { uint32_t a, b, c, d; };
+
+struct Cpuid {
+    uint32_t a, b, c, d;
+};
+
 Cpuid cpuid(uint32_t leaf, uint32_t subleaf = 0) {
     Cpuid r;
     asm volatile("cpuid" : "=a"(r.a), "=b"(r.b), "=c"(r.c), "=d"(r.d) : "a"(leaf), "c"(subleaf));
     return r;
 }
+
 void wrmsr(uint32_t index, uint64_t value) {
-    asm volatile("wrmsr" : : "c"(index), "a"(uint32_t(value)), "d"(uint32_t(value >> 32)) : "memory");
+    asm volatile("wrmsr"
+                 :
+                 : "c"(index), "a"(uint32_t(value)), "d"(uint32_t(value >> 32))
+                 : "memory");
 }
 }
-CpuLocal& bootstrap_cpu() { return bsp; }
-CpuLocal& cpu_at(CpuId id) { return cpus[id.value]; }
+
+CpuLocal& bootstrap_cpu() {
+    return bsp;
+}
+
+CpuLocal& cpu_at(CpuId id) {
+    return cpus[id.value];
+}
+
+// GS points to this CPU's state before code uses locks, logging, or xstate.
+// Capabilities are local: APs must still pass the shared admission policy.
 void initialize_cpu_local(CpuLocal& cpu) {
     cpu.self = &cpu;
     wrmsr(0xc0000101, reinterpret_cast<uintptr_t>(&cpu)); // IA32_GS_BASE
@@ -29,7 +46,8 @@ void initialize_cpu_local(CpuLocal& cpu) {
     auto& caps = cpu.capabilities;
     const auto basic = cpuid(0);
     const uint32_t vendor[] = {basic.b, basic.d, basic.c};
-    for (unsigned i = 0; i < 12; ++i) caps.vendor[i] = vendor[i / 4] >> ((i % 4) * 8);
+    for (unsigned i = 0; i < 12; ++i)
+        caps.vendor[i] = vendor[i / 4] >> ((i % 4) * 8);
     const auto leaf1 = cpuid(1);
     const auto extended_max = cpuid(0x80000000).a;
     if (basic.a < 0xd || extended_max < 0x80000008)
@@ -37,8 +55,8 @@ void initialize_cpu_local(CpuLocal& cpu) {
     const auto seven = cpuid(7);
     const auto extended_features = cpuid(0x80000001);
     const auto state = cpuid(0xd);
-    if (!supports_baseline({leaf1.c, leaf1.d, seven.b, extended_features.c,
-                           extended_features.d, state.a | uint64_t(state.d) << 32}))
+    if (!supports_baseline({leaf1.c, leaf1.d, seven.b, extended_features.c, extended_features.d,
+                            state.a | uint64_t(state.d) << 32}))
         debug::panic("cpu", "Zen 1/Skylake feature baseline required");
     caps.signature = leaf1.a;
     caps.apic = leaf1.d & (1u << 9);
@@ -50,13 +68,19 @@ void initialize_cpu_local(CpuLocal& cpu) {
     caps.prefetchw = extended_features.c & (1u << 8);
     caps.mwait = leaf1.c & (1u << 3);
     caps.mwaitx = extended_features.c & (1u << 29);
-    if (basic.a >= 5) caps.mwait_interrupt_break = (cpuid(5).c & 3) == 3;
+    if (basic.a >= 5)
+        caps.mwait_interrupt_break = (cpuid(5).c & 3) == 3;
     cpu.apic_id = {leaf1.b >> 24};
+
+    // Firmware APIC IDs are not scheduler indexes. Prefer full topology IDs
+    // over the legacy eight-bit field when the CPU enumerates them.
     if (basic.a >= 0xb) {
         const auto topology = cpuid(0xb);
-        if (topology.b) cpu.apic_id = {topology.d};
+        if (topology.b)
+            cpu.apic_id = {topology.d};
     }
-    if (basic.a >= 6) caps.arat = cpuid(6).a & (1u << 2);
+    if (basic.a >= 6)
+        caps.arat = cpuid(6).a & (1u << 2);
     if (basic.a >= 0x15) {
         const auto ratio = cpuid(0x15);
         caps.tsc_denominator = ratio.a;
@@ -64,8 +88,10 @@ void initialize_cpu_local(CpuLocal& cpu) {
         caps.crystal_hz = ratio.c;
     }
     const auto extended = cpuid(0x80000000).a;
-    if (extended >= 0x80000001) caps.rdtscp = cpuid(0x80000001).d & (1u << 27);
-    if (extended >= 0x80000007) caps.invariant_tsc = cpuid(0x80000007).d & (1u << 8);
+    if (extended >= 0x80000001)
+        caps.rdtscp = cpuid(0x80000001).d & (1u << 27);
+    if (extended >= 0x80000007)
+        caps.invariant_tsc = cpuid(0x80000007).d & (1u << 8);
     if (extended >= 0x8000001e && (cpuid(0x80000001).c & (1u << 22)))
         cpu.apic_id = {cpuid(0x8000001e).a};
     xstate::initialize_local();

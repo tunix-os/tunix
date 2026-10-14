@@ -5,10 +5,25 @@
 #include <kernel/virtual_memory.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/xstate.hpp>
+
 namespace kernel::thread {
-enum class State : uint8_t { free, constructing, ready, running, yielding, sleeping, dead, retired };
+
+// Execution progresses ready -> running -> yielding/sleeping/dead. Only the
+// off-stack idle continuation publishes yielding work or final retirement.
+enum class State : uint8_t {
+    free,
+    constructing,
+    ready,
+    running,
+    yielding,
+    sleeping,
+    dead,
+    retired
+};
+
 struct Thread {
     Thread() : sleeper(wake, this) {}
+
     x86::xstate::Context machine;
     memory::PageAllocation extended_state;
     memory::PageAllocation allocation;
@@ -19,13 +34,19 @@ struct Thread {
     process::Process* process = nullptr;
     Id identity{};
     uint64_t clock_floor = 0; // Running owner only, preserved across migration.
-    unsigned references = 2; // Creator and execution lifetime.
+    unsigned references = 2;  // Creator and execution lifetime.
     SpinLock lock;
     x86::CpuId cpu{};
     uint64_t affinity = 1;
     unsigned migration_pins = 0;
+
+    // A remote wake records wake_pending while on_cpu is true. Publishing
+    // the same active stack to another run queue would permit double execution.
     bool on_cpu = false, wake_pending = false, deferred_active = false;
     bool worker = false, exited = false;
+
+    // Run, process, and wait queues use different intrusive links. A thread
+    // may belong to a process while independently queued for a wait or run.
     Thread* wait_next = nullptr;
     WaitQueue* wait_queue = nullptr;
     WaitResult wait_result = WaitResult::invalid;
@@ -38,41 +59,62 @@ struct Thread {
     static void wake(void* pointer);
     timer::Timer sleeper;
 };
+
 // Internal wait/scheduler boundary. Caller holds t.lock for wake_locked;
 // park_current requires IF clear, no held locks, and a prepared sleeping state.
 void wake_locked(Thread& t);
 void park_current();
+
 // Policy contains queue ordering only. State/lifetime/context switch stay in
 // the scheduler. Caller holds the owning run queue lock with IRQs masked.
 class FifoPolicy {
 public:
     void enqueue(Thread& thread) {
 #if TUNIX_SCHED_DEBUG
-        if (thread.on_run_queue) debug::panic("scheduler", "duplicate enqueue");
+        if (thread.on_run_queue)
+            debug::panic("scheduler", "duplicate enqueue");
         thread.on_run_queue = true;
 #endif
         thread.next = nullptr;
-        if (tail_) tail_->next = &thread; else head_ = &thread;
+        if (tail_)
+            tail_->next = &thread;
+        else
+            head_ = &thread;
         tail_ = &thread;
     }
+
     Thread* pick_next() {
         auto* t = head_;
-        if (t) { head_ = t->next; if (!head_) tail_ = nullptr; t->next = nullptr; }
+        if (t) {
+            head_ = t->next;
+            if (!head_)
+                tail_ = nullptr;
+            t->next = nullptr;
+        }
 #if TUNIX_SCHED_DEBUG
         if (t) {
-            if (!t->on_run_queue) debug::panic("scheduler", "missing queue membership");
+            if (!t->on_run_queue)
+                debug::panic("scheduler", "missing queue membership");
             t->on_run_queue = false;
         }
 #endif
         return t;
     }
+
+    // Scan for an eligible unpinned thread rather than moving a blocked
+    // timer owner. Queue ordering remains deliberately simple FIFO.
     Thread* steal(unsigned cpu) {
         Thread* previous = nullptr;
         for (auto* t = head_; t; previous = t, t = t->next) {
             if (!(__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) & (1ull << cpu)) ||
-                __atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED)) continue;
-            if (previous) previous->next = t->next; else head_ = t->next;
-            if (tail_ == t) tail_ = previous;
+                __atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED))
+                continue;
+            if (previous)
+                previous->next = t->next;
+            else
+                head_ = t->next;
+            if (tail_ == t)
+                tail_ = previous;
             t->next = nullptr;
 #if TUNIX_SCHED_DEBUG
             t->on_run_queue = false;
@@ -81,12 +123,17 @@ public:
         }
         return nullptr;
     }
-    bool empty() const { return !head_; }
+
+    bool empty() const {
+        return !head_;
+    }
+
 private:
     Thread* head_ = nullptr;
     Thread* tail_ = nullptr;
 };
 }
+
 namespace kernel::process {
 void attach(Process& process, thread::Thread& thread);
 void detach(Process& process, thread::Thread& thread);
