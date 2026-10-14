@@ -6,6 +6,14 @@
 #include <new>
 
 namespace kernel::user {
+// Anonymous zero-fill origin, shared by region slices and fork snapshots.
+// Resident page ownership remains in PTE/frame references in this eager stage;
+// demand/file backing will extend this object without changing region identity.
+struct Backing {
+    unsigned references = 1;
+    size_t bytes;
+};
+
 namespace {
 constexpr uint64_t present = 1, writable = 2, user = 4, cow = 1ull << 9;
 constexpr uint64_t inactive = 1ull << 10; // PROT_NONE retains ownership without a present leaf.
@@ -24,6 +32,7 @@ struct alignas(64) Bucket {
 
 Bucket buckets[64];
 #if TUNIX_SELF_TESTS
+size_t metadata_budget = SIZE_MAX;
 size_t frame_budget = SIZE_MAX; // Only bootstrap tests mutate this failpoint.
 #endif
 
@@ -41,6 +50,148 @@ public:
 private:
     thread::Mutex& mutex_;
 };
+
+void* metadata(size_t bytes) {
+#if TUNIX_SELF_TESTS
+    if (!metadata_budget) {
+        return nullptr;
+    }
+    if (metadata_budget != SIZE_MAX) {
+        --metadata_budget;
+    }
+#endif
+    return memory::allocate(bytes);
+}
+
+void retain_backing(Backing& backing) {
+    const auto previous = __atomic_fetch_add(&backing.references, 1u, __ATOMIC_RELAXED);
+    if (!previous || previous == UINT32_MAX) {
+        debug::panic("user-vm", "invalid backing reference");
+    }
+}
+
+void release_backing(Backing& backing) {
+    if (!__atomic_sub_fetch(&backing.references, 1u, __ATOMIC_ACQ_REL)) {
+        memory::deallocate(&backing);
+    }
+}
+
+Region* new_region(uintptr_t begin, uintptr_t end, unsigned permissions) {
+    auto* storage = metadata(sizeof(Region));
+    if (!storage) {
+        return nullptr;
+    }
+    auto* backing = static_cast<Backing*>(metadata(sizeof(Backing)));
+    if (!backing) {
+        memory::deallocate(storage);
+        return nullptr;
+    }
+    new (backing) Backing{1, end - begin};
+    return new (storage) Region{begin, end, 0, permissions, backing};
+}
+
+void release_region(Region* region) {
+    release_backing(*region->backing);
+    memory::deallocate(region);
+}
+
+void insert_region(Space& space, Region& region) {
+    if (!space.regions.insert(region)) {
+        debug::panic("user-vm", "overlapping region publication");
+    }
+}
+
+// At most two boundary splits are needed. Reserve both nodes before touching
+// topology; committing cannot allocate or fail. The caller holds space.mutex.
+class RegionSplits {
+    Space& space_;
+    Region* spare_[2]{};
+    uintptr_t boundaries_[2];
+
+public:
+    RegionSplits(Space& space, uintptr_t begin, uintptr_t end)
+        : space_(space), boundaries_{begin, end} {}
+
+    ~RegionSplits() {
+        for (auto* spare : spare_) {
+            if (spare) {
+                memory::deallocate(spare);
+            }
+        }
+    }
+
+    bool prepare() {
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto* region = space_.regions.find(boundaries_[i]);
+            if (region && region->begin != boundaries_[i]) {
+                auto* storage = metadata(sizeof(Region));
+                if (!storage) {
+                    return false;
+                }
+                spare_[i] = new (storage) Region;
+            }
+        }
+        return true;
+    }
+
+    void commit() {
+        for (unsigned i = 0; i < 2; ++i) {
+            auto* tail = spare_[i];
+            if (!tail) {
+                continue;
+            }
+            auto* region = space_.regions.find(boundaries_[i]);
+            *tail = {boundaries_[i], region->end, region->offset + boundaries_[i] - region->begin,
+                     region->permissions, region->backing};
+            retain_backing(*tail->backing);
+            space_.regions.remove(region->begin);
+            region->end = boundaries_[i];
+            insert_region(space_, *region);
+            insert_region(space_, *tail);
+            spare_[i] = nullptr;
+        }
+    }
+};
+
+void coalesce(Space& space, uintptr_t begin, uintptr_t end) {
+    auto* node = space.regions.find(begin - 1);
+    if (!node) {
+        node = space.regions.lower_bound(begin);
+    }
+    while (node && node->begin <= end) {
+        auto* next = space.regions.lower_bound(node->end);
+        if (!next) {
+            break;
+        }
+        if (node->end == next->begin && node->backing == next->backing &&
+            node->permissions == next->permissions &&
+            node->offset + node->end - node->begin == next->offset) {
+            space.regions.remove(node->begin);
+            space.regions.remove(next->begin);
+            node->end = next->end;
+            insert_region(space, *node);
+            release_region(next);
+        } else {
+            node = next;
+        }
+    }
+}
+
+bool clone_regions(Space& child, const Space& parent) {
+    for (auto* region = parent.regions.lower_bound(bottom); region;
+         region = parent.regions.lower_bound(region->end)) {
+        auto* storage = metadata(sizeof(Region));
+        if (!storage) {
+            return false;
+        }
+        auto* copy = new (storage) Region{region->begin, region->end, region->offset,
+                                          region->permissions, region->backing};
+        retain_backing(*copy->backing);
+        insert_region(child, *copy);
+    }
+    child.generation = parent.generation;
+    return true;
+}
 
 void copy(void* destination, const void* source, size_t bytes) {
     auto* d = static_cast<uint8_t*>(destination);
@@ -163,10 +314,12 @@ bool permissions_valid(unsigned permissions) {
 }
 
 bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
-    for (size_t offset = 0; offset < bytes; offset += 4096) {
-        auto* entry = leaf(space, address + offset);
-        if (entry && (*entry & (present | inactive)))
-            return false;
+    if (space.regions.first_overlap(address, address + bytes)) {
+        return false;
+    }
+    auto* region = new_region(address, address + bytes, permissions);
+    if (!region) {
+        return false;
     }
     size_t done = 0;
     for (; done < bytes; done += 4096) {
@@ -183,8 +336,11 @@ bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissi
                          __ATOMIC_RELEASE);
         ++space.page_count;
     }
-    if (done == bytes)
+    if (done == bytes) {
+        insert_region(space, *region);
+        ++space.generation;
         return true;
+    }
 
     // The unpublished extent is rolled back as one transaction. Even failed
     // mappings can have cached translations if another thread shares this root.
@@ -204,6 +360,7 @@ bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissi
             release_frame(frames[i]);
         space.page_count -= count;
     }
+    release_region(region);
     return false;
 }
 
@@ -363,7 +520,7 @@ Space* fork_space(Space& parent) {
     bool ok;
     {
         Guard guard(parent);
-        ok = clone_table(*child, parent.root, 39, 0);
+        ok = clone_regions(*child, parent) && clone_table(*child, parent.root, 39, 0);
         // This also completes partial write-protection when preparation fails.
         // The child cannot run before the parent's writable TLB entries drain.
         smp::shootdown(nullptr, 0, true, __atomic_load_n(&parent.active_cpus, __ATOMIC_ACQUIRE));
@@ -386,6 +543,11 @@ void release_space(Space& space) {
     if (__atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE))
         debug::panic("user-vm", "reclaiming active root");
     destroy_table(space.root, 39);
+    while (auto* region = space.regions.lower_bound(bottom)) {
+        space.regions.remove(region->begin);
+        release_region(region);
+    }
+    space.~Space();
     memory::deallocate(&space);
 }
 
@@ -404,49 +566,57 @@ uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned per
     auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
     if (!valid_range(address, bytes))
         address = space.hint;
-    while (valid_range(address, bytes)) {
-        size_t offset = 0;
-        for (; offset < bytes; offset += 4096) {
-            auto* entry = leaf(space, address + offset);
-            if (entry && (*entry & (present | inactive)))
-                break;
-        }
-        if (offset == bytes) {
-            if (!map_locked(space, address, bytes, permissions))
-                return 0;
-            space.hint = address + bytes + 4096;
-            return address;
-        }
-        address += offset + 4096;
+    auto chosen = space.regions.find_gap(address, top, bytes);
+    if (!chosen && address > bottom) {
+        chosen = space.regions.find_gap(bottom, address, bytes);
     }
-    return 0;
+    if (!chosen || !map_locked(space, chosen, bytes, permissions)) {
+        return 0;
+    }
+    space.hint = chosen + bytes < top ? chosen + bytes : bottom;
+    return chosen;
 }
 
 bool unmap(Space& space, uintptr_t address, size_t bytes) {
     if (!page_range(address, bytes))
         return false;
     Guard guard(space);
-    // Empty table pages stay with the address space; retaining them avoids
-    // racing hardware walks and makes remapping an inexpensive operation.
-    for (size_t offset = 0; offset < bytes;) {
-        uint64_t frames[32];
-        uintptr_t addresses[32];
-        size_t count = 0;
-        for (; offset < bytes && count < 32; offset += 4096) {
-            auto* entry = leaf(space, address + offset);
-            if (!entry || !(*entry & (present | inactive)))
-                continue;
-            addresses[count] = address + offset;
-            frames[count++] =
-                __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL) & address_mask;
-        }
-        if (count)
-            smp::shootdown(addresses, count, false,
-                           __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
-        for (size_t i = 0; i < count; ++i)
-            release_frame(frames[i]);
-        space.page_count -= count;
+    RegionSplits splits(space, address, address + bytes);
+    if (!splits.prepare()) {
+        return false;
     }
+    splits.commit();
+    // Walk reserved extents, not every page in the requested span. Sparse
+    // unmaps can cover terabytes of holes without scanning their absent PTEs.
+    while (auto* region = space.regions.first_overlap(address, address + bytes)) {
+        for (auto cursor = region->begin; cursor < region->end;) {
+            uint64_t frames[32];
+            uintptr_t addresses[32];
+            size_t count = 0;
+            for (; cursor < region->end && count < 32; cursor += 4096) {
+                auto* entry = leaf(space, cursor);
+                if (!entry || !(*entry & (present | inactive))) {
+                    continue;
+                }
+                addresses[count] = cursor;
+                frames[count++] =
+                    __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL) & address_mask;
+            }
+            if (count) {
+                smp::shootdown(addresses, count, false,
+                               __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+            }
+            for (size_t i = 0; i < count; ++i) {
+                release_frame(frames[i]);
+            }
+            space.page_count -= count;
+        }
+        // Ancestor table pages stay allocated until space exit for IRQ-masked
+        // futex readers. Region/backing references can retire after leaf flushes.
+        space.regions.remove(region->begin);
+        release_region(region);
+    }
+    ++space.generation;
     return true;
 }
 
@@ -454,10 +624,23 @@ bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions
     if (!page_range(address, bytes) || !permissions_valid(permissions))
         return false;
     Guard guard(space);
+    if (!space.regions.covered(address, address + bytes)) {
+        return false;
+    }
+    RegionSplits splits(space, address, address + bytes);
+    if (!splits.prepare()) {
+        return false;
+    }
     for (size_t offset = 0; offset < bytes; offset += 4096) {
         auto* entry = leaf(space, address + offset);
         if (!entry || !(*entry & (present | inactive)))
             return false;
+    }
+    splits.commit();
+    for (auto* region = space.regions.lower_bound(address);
+         region && region->begin < address + bytes;
+         region = space.regions.lower_bound(region->end)) {
+        region->permissions = permissions;
     }
     for (size_t offset = 0; offset < bytes; offset += 4096) {
         auto* entry = leaf(space, address + offset);
@@ -472,6 +655,8 @@ bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions
         __atomic_store_n(entry, value, __ATOMIC_RELEASE);
     }
     smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+    coalesce(space, address, address + bytes);
+    ++space.generation;
     return true;
 }
 
@@ -522,11 +707,92 @@ bool load_word(Space& space, uintptr_t address, uint32_t& value) {
     return true;
 }
 
+#if TUNIX_SELF_TESTS
+namespace {
+bool region_self_test() {
+    auto* space = create_space();
+    constexpr uintptr_t base = 0x2000000;
+    constexpr size_t bytes = 8 * 4096;
+    if (!space || !map(*space, base, bytes, read | write)) {
+        return false;
+    }
+    const uint32_t value = 0x11223344;
+    if (!copy_to(*space, base + 4 * 4096, &value, sizeof(value))) {
+        return false;
+    }
+    for (size_t budget = 0; budget < 2; ++budget) {
+        metadata_budget = budget;
+        const auto mapped = map(*space, base + bytes, 4096, read);
+        metadata_budget = SIZE_MAX;
+        if (mapped || space->regions.count() != 1 || space->page_count != bytes / 4096) {
+            return false;
+        }
+    }
+    const auto generation = space->generation;
+    const auto pages = space->page_count;
+    // Both edits need two splits of the same region. OOM at either reservation
+    // must leave topology, permissions, generation, resident data and counts intact.
+    for (size_t budget = 0; budget < 2; ++budget) {
+        metadata_budget = budget;
+        const auto protected_range = protect(*space, base + 4096, 2 * 4096, read);
+        metadata_budget = budget;
+        const auto unmapped_range = unmap(*space, base + 4096, 2 * 4096);
+        metadata_budget = SIZE_MAX;
+        if (protected_range || unmapped_range || space->regions.count() != 1 ||
+            space->generation != generation || space->page_count != pages ||
+            !copy_to(*space, base + 4096, &value, sizeof(value))) {
+            return false;
+        }
+    }
+    if (!protect(*space, base + 4096, 2 * 4096, read) || space->regions.count() != 3 ||
+        copy_to(*space, base + 4096, &value, sizeof(value)) ||
+        !protect(*space, base + 4096, 2 * 4096, read | write) || space->regions.count() != 1 ||
+        !unmap(*space, base + 4096, 2 * 4096) || space->regions.count() != 2 ||
+        space->regions.find(base + 3 * 4096)->offset != 3 * 4096 ||
+        protect(*space, base, bytes, read)) {
+        return false;
+    }
+    // The reservation index, not residual ancestor tables, controls gap reuse.
+    if (map_anonymous(*space, base + 4096, 2 * 4096, 0) != base + 4096 ||
+        space->regions.count() != 3 || !space->regions.covered(base, base + bytes)) {
+        return false;
+    }
+    for (size_t budget = 0; budget < 3; ++budget) {
+        metadata_budget = budget;
+        auto* failed = fork_space(*space);
+        metadata_budget = SIZE_MAX;
+        if (failed) {
+            release_space(*failed);
+            return false;
+        }
+    }
+    auto* child = fork_space(*space);
+    constexpr uintptr_t distant = 1ull << 40;
+    if (!child || child->regions.count() != 3 || !map(*space, distant, 4096, read) ||
+        !unmap(*space, base, distant + 4096 - base) || space->regions.count() ||
+        space->page_count) {
+        return false;
+    }
+    release_space(*space);
+    uint32_t observed = 0;
+    if (!copy_from(*child, &observed, base + 4 * 4096, sizeof(observed)) || observed != value ||
+        child->regions.find(base + 3 * 4096)->offset != 3 * 4096) {
+        return false;
+    }
+    release_space(*child);
+    return true;
+}
+}
+#endif
+
 bool memory_self_test() {
 #if TUNIX_SELF_TESTS
     memory::trim_heap();
     memory::drain_frame_caches();
     const auto before = memory::pages.free_pages();
+    if (!region_self_test()) {
+        return false;
+    }
     auto* parent = create_space();
     if (!parent || !map(*parent, 0x200000, 8192, read | write) || !map(*parent, 0x800000, 4096, 0))
         return false;

@@ -19,8 +19,9 @@ constexpr uint32_t baseline_one_c = (1u << 0) | (1u << 9) | (1u << 12) | (1u << 
 constexpr uint32_t baseline_one_d =
     (1u << 0) | (1u << 9) | (1u << 16) | (1u << 19) | (1u << 24) | (1u << 25) | (1u << 26);
 
-// CPUID.7.0 EBX: FSGSBASE, BMI1, AVX2, BMI2, and ADX.
-constexpr uint32_t baseline_seven_b = (1u << 0) | (1u << 3) | (1u << 5) | (1u << 8) | (1u << 19);
+// CPUID.7.0 EBX: FSGSBASE, BMI1, AVX2, SMEP, BMI2, ADX, and SMAP.
+constexpr uint32_t baseline_seven_b =
+    (1u << 0) | (1u << 3) | (1u << 5) | (1u << 7) | (1u << 8) | (1u << 19) | (1u << 20);
 
 // Extended CPUID.1 ECX: LAHF/SAHF and ABM/LZCNT.
 constexpr uint32_t baseline_extended_c = (1u << 0) | (1u << 5);

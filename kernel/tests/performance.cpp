@@ -8,6 +8,7 @@
 #include <kernel/memory_lock.hpp>
 #include <kernel/x86_features.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/user_regions.hpp>
 
 namespace kernel {
 namespace {
@@ -35,7 +36,29 @@ uint64_t irq_cost(bool simd) {
     return elapsed / 1000;
 }
 
+void region_cost() {
+    static user::Region nodes[4096];
+    user::RegionIndex regions;
+    for (size_t i = 0; i < 4096; ++i) {
+        nodes[i] = {0x10000 + i * 8192, 0x11000 + i * 8192};
+        if (!regions.insert(nodes[i])) {
+            debug::panic("perf", "region insertion failed");
+        }
+    }
+    const auto end = nodes[4095].end;
+    const auto begin = clock::tsc();
+    size_t visits = 0;
+    for (unsigned i = 0; i < 10000; ++i) {
+        if (regions.find_gap(0x10000, end + 8192, 8192, &visits) != end || visits != 1) {
+            debug::panic("perf", "fragmented region search failed");
+        }
+    }
+    KLOG(info, "perf", "4096-region fragmented gap average TSC ticks=%u visits=%u",
+         (clock::tsc() - begin) / 10000, uint64_t(visits));
+}
+
 void run(void*) {
+    region_cost();
     auto fast = irq_cost(false);
     auto simd = irq_cost(true);
     KLOG(info, "perf", "IRQ average TSC ticks: GPR=%u full-state=%u", fast, simd);

@@ -124,7 +124,11 @@ loop device, or installation of GRUB onto a host disk.
 - The BSP and each AP run `cpu_policy.cpp` admission before modern C++ code.
   Keep that early translation unit generic and GPR-only. The baseline is the
   hardware portion of x86-64-v3 plus APIC, NX, PAT, RDTSCP, FSGSBASE, CLFLUSH,
-  and ADX; OSXSAVE is enabled by the kernel, not required as a firmware-set bit.
+  ADX, SMEP, and SMAP; OSXSAVE is enabled by the kernel, not required as a firmware-set bit.
+- SMEP/SMAP are admission requirements; CR4 enablement and AC handling still
+  await entry hardening. KPTI is planned as always-on. Keep PCID and INVPCID
+  independent capability checks, including INVPCID-only and CR3-only systems.
+  Initial ASLR may use a non-cryptographic PRNG; secure seeding is deferred.
 - Production C++ uses `-mgeneral-regs-only`; modern scalar compiler options
   include BMI1/BMI2, POPCNT, LZCNT, and ADX. `KERNEL_TUNE` defaults to `generic`
   and changes tuning without changing the required ISA.
@@ -159,6 +163,11 @@ loop device, or installation of GRUB onto a host disk.
 - User lifecycle creator references belong to BSP maintenance. Publish thread
   retirement only after leaving its stack/root, and process status only after
   siblings, IRQ ownership and memory are quiescent. Wait claims survive copyout.
+- User VA reservations use an augmented AVL region index. Split metadata is
+  prepared before mutation, and partial unmap may return ENOMEM. Anonymous
+  backing origins are reference counted across splits/fork; resident pages are
+  still owned through PTE/frame references. The per-space sleeping mutex still
+  serializes complete transactions; finer-grained locking/demand paging are next.
 - Kernel code never dereferences a raw user pointer. Checked copies use locked
   direct aliases; futex word reads mask IRQs and require the current active space.
 - Signal dispositions use a sleeping mutex; per-thread pending/mask metadata and

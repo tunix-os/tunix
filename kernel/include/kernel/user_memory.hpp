@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/virtual_memory.hpp>
 #include <kernel/wait.hpp>
+#include <kernel/user_regions.hpp>
 
 namespace kernel::user {
 constexpr uintptr_t bottom = 0x10000;
@@ -13,6 +14,8 @@ enum Permission : unsigned { read = 1, write = 2, execute = 4 };
 // and acknowledged invalidation. IRQ/IPI handlers never acquire this lock.
 struct Space {
     thread::Mutex mutex;
+    RegionIndex regions;
+    uint64_t generation = 0; // Incremented on successful topology/permission edits.
     uint64_t root = 0;
     unsigned references = 1;
     uintptr_t hint = 0x10000000;

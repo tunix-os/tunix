@@ -121,9 +121,10 @@ long dispatch(x86::InterruptFrame& frame) {
             return address ? long(address) : -TU_ENOMEM;
         }
     case TU_MUNMAP:
-        if (!b || b > top - bottom - 4095 || (a & 4095))
+        if (!b || b > top - bottom - 4095 || (a & 4095) ||
+            !valid_range(a, (b + 4095) & ~uint64_t(4095)))
             return -TU_EINVAL;
-        return unmap(*p.space, a, (b + 4095) & ~uint64_t(4095)) ? 0 : -TU_EINVAL;
+        return unmap(*p.space, a, (b + 4095) & ~uint64_t(4095)) ? 0 : -TU_ENOMEM;
     case TU_MPROTECT:
         if (!b || b > top - bottom - 4095 || (a & 4095) || (c & ~7ull) || (c & 6) == 6)
             return -TU_EINVAL;

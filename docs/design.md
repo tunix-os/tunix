@@ -15,9 +15,11 @@ is deliberately a simple per-CPU FIFO policy; cache/SMT/NUMA policy is deferred.
 Every BSP/AP passes a generic, general-register-only CPUID gate before entering
 modern compiler-generated C++. Admission is feature-based, using the common
 Zen 1/Skylake instruction set: the hardware part of x86-64-v3 plus APIC, NX, PAT,
-RDTSCP, FSGSBASE, CLFLUSH, and ADX. OSXSAVE is configured by the kernel and is
+RDTSCP, FSGSBASE, CLFLUSH, ADX, SMEP, and SMAP. OSXSAVE is configured by the kernel and is
 not a hardware admission bit. CPU family names do not substitute for checks.
-Older CPUs missing any required feature stop with a serial diagnostic.
+Older CPUs missing any required feature stop with a serial diagnostic. SMEP/SMAP
+are now required by admission; enabling their protections is part of the upcoming
+entry hardening milestone.
 
 Production C++ uses `-mgeneral-regs-only`. After admission, the compiler may use
 BMI1/BMI2, POPCNT, LZCNT, and ADX. `KERNEL_TUNE` controls scheduling/tuning without

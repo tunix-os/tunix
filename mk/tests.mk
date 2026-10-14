@@ -11,6 +11,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: VM rollback/COW OOM passed' \
 	  --require 'userspace: fork/COW/faults/wait passed' \
 	  --require 'userspace: clone/TLS/SIMD/futex passed' \
+	  --require 'userspace: concurrent VM region split/coalesce passed' \
 	  --require 'userspace: signals/masks/restart/stop/continue passed' \
 	  --require 'userspace: exec/descriptor inheritance passed' \
 	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
@@ -23,7 +24,8 @@ test-keyboard:
 
 .PHONY: test test-faults test-interrupts
 # Host tests exercise the production parser and allocator with synthetic maps.
-test: $(BUILD_DIR)/tests/ps2_decoder_test $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+test: $(BUILD_DIR)/tests/user_regions_test $(BUILD_DIR)/tests/ps2_decoder_test $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+	$(BUILD_DIR)/tests/user_regions_test
 	$(BUILD_DIR)/tests/ps2_decoder_test
 	$(BUILD_DIR)/tests/console_test
 	$(BUILD_DIR)/tests/xsavec_test
@@ -91,6 +93,11 @@ test-baseline: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu qemu64 \
 	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu Skylake-Client,bmi2=off \
+	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
+
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu Skylake-Client,smep=off \
+	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu EPYC,smap=off \
 	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
 
 benchmark:
@@ -191,3 +198,9 @@ test-xstate: disk
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/compacted" FORCE_FXSAVE=0 FORCE_XSAVE=0 FORCE_XSAVEC=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/compacted/images/tunix.img" --cpu Skylake-Client \
 	  --expect-any '[panic] xstate: forced XSAVEC unavailable'
+
+$(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user_regions.cpp kernel/include/kernel/user_regions.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/user_regions_test.cpp kernel/mm/user_regions.cpp -o "$@"

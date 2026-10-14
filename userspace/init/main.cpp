@@ -164,7 +164,7 @@ void recover_fault(int signo, siginfo_t* info, void* pointer) {
 }
 
 void signal_tests() {
-    struct sigaction action {};
+    struct sigaction action{};
 
     action.sa_handler = handler;
     action.sa_flags = SA_RESTART;
@@ -310,6 +310,41 @@ struct Gate {
     uint32_t ready = 0, open = 0;
     pid_t tid = 0;
 };
+
+int region_worker(void*) {
+    for (unsigned round = 0; round < 32; ++round) {
+        auto* base = static_cast<uint8_t*>(
+            mmap(nullptr, 5 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        check(base != MAP_FAILED, "concurrent region map");
+        for (unsigned page = 0; page < 5; ++page) {
+            check(base[page * 4096] == 0, "region zero fill");
+            base[page * 4096] = uint8_t(round + page);
+        }
+        check(mprotect(base + 2 * 4096, 4096, PROT_READ) == 0, "region split protect");
+        sched_yield();
+        for (unsigned page = 0; page < 5; ++page) {
+            check(base[page * 4096] == round + page, "region contents");
+        }
+        check(mprotect(base + 2 * 4096, 4096, PROT_READ | PROT_WRITE) == 0,
+              "region coalescing protect");
+        check(munmap(base + 2 * 4096, 4096) == 0, "region split unmap");
+        // Release only our two surviving extents: another mmap may reuse the hole.
+        check(munmap(base, 2 * 4096) == 0 && munmap(base + 3 * 4096, 2 * 4096) == 0,
+              "region extent cleanup");
+    }
+    return 0;
+}
+
+void region_tests() {
+    TestThread workers[4];
+    for (auto& worker : workers) {
+        worker.start(region_worker, nullptr);
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    print("userspace: concurrent VM region split/coalesce passed\n");
+}
 
 int gated_thread(void* pointer) {
     auto& gate = *static_cast<Gate*>(pointer);
@@ -541,6 +576,7 @@ extern "C" int main(int argc, char** argv, char**) {
     check(tunix_syscall6(9999, 0, 0, 0, 0, 0, 0) == -ENOSYS, "unknown syscall");
     fork_tests();
     clone_tests();
+    region_tests();
     signal_tests();
     exec_tests();
     lifecycle_tests();

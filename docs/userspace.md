@@ -41,6 +41,24 @@ are never pruned, so subsequent kernel mappings remain visible in every process.
 VGA uses a supervisor high-half alias. User virtual addresses start at 64 KiB;
 kernel addresses, holes, and permission violations are rejected by checked copies.
 
+User reservations are now explicit half-open regions in an intrusive AVL index.
+Subtree gap summaries let mmap skip fragmented ranges without walking their page
+tables; unmap visits reserved extents and skips holes. Regions record permissions,
+a backing-origin reference and byte offset. Partial unmap/protect reserve up to
+two split nodes before mutation; OOM leaves the old region map intact. Compatible
+slices coalesce after protection changes. Fork copies region metadata and retains
+origins before copying COW leaves. A generation counts committed topology and
+permission edits.
+
+This is the eager VM foundation: anonymous origins describe zero-fill semantics,
+while resident frames still belong to PTE/frame references. One sleeping mutex
+still serializes each space's transactions and checked copies. Concurrent region
+readers, fine-grained page-table locks, pinned copy windows and demand population
+are subsequent steps, not implemented claims. Mapping failures reclaim region
+metadata; partial unmap can return ENOMEM if split preparation fails. Empty
+ancestor tables remain until address-space exit for the existing futex-read
+lifetime protocol.
+
 SYSCALL uses RAX for the operation and RDI/RSI/RDX/R10/R8/R9 for arguments.
 RCX/R11 are clobbered. Tunix defines its own ABI in `include/tunix/abi.h`; familiar
 Linux numbers/registers do not imply Linux binary compatibility. Kernel errors
@@ -158,6 +176,63 @@ Design references: [POSIX fork](https://pubs.opengroup.org/onlinepubs/9799919799
 [signal concepts](https://pubs.opengroup.org/onlinepubs/9799919799/functions/V2_chap02.html),
 [sigaction](https://pubs.opengroup.org/onlinepubs/9799919799/functions/sigaction.html),
 and [Linux clone extensions](https://man7.org/linux/man-pages/man2/clone.2.html).
+
+## Deferred userspace threading-library work
+
+The kernel already provides clone, per-thread TLS/state, thread-only exit,
+clear-child-TID notification, and futex WAIT/WAKE. The following library work
+remains deferred while user VM, demand paging, TLB caching, entry hardening,
+and PIE/dynamic loading are developed:
+
+- Implement pthread create/self/equal/exit/join/detach, return values, attributes,
+  guarded stack ownership, and safe joinable/detached thread reclamation.
+- Add userspace-fast-path mutexes, condition variables, and once initialization;
+  follow with semaphores and read/write locks. Specify timeout, signal,
+  destruction, and lifetime semantics and test contention and lost-wakeup races.
+- Integrate compiler-compatible ELF TLS with the thread runtime. PT_TLS and
+  startup TLS layout are dependencies of the loader work; per-thread allocation,
+  thread-specific keys/destructors, and future dynamic TLS need runtime support.
+- Replace bucket-wide futex queue wakes with targeted waiter wakeups. Add
+  hash-collision and many-contender tests; retain the atomic check/enqueue rule.
+- Define shared-backing futex keys before supporting process-shared primitives.
+  Robust-owner recovery, priority inheritance, requeue, cancellation, and full
+  pthread/POSIX conformance remain separate extensions.
+- Audit multithreaded fork/exec interactions with libc-owned locks and define
+  atfork handling before presenting the library as generally fork-safe.
+
+This is a TODO list, not a declaration of implemented pthread support.
+
+## Accepted VM, isolation, and loader roadmap
+
+These policies describe upcoming work, not enabled protections or loader support:
+
+- SMEP and SMAP are mandatory CPU admission features on BSP and APs. Their CR4
+  enablement and AC/entry-path audit belong to the isolation milestone; there
+  will be no unsupported-CPU fallback.
+- KPTI will always be enabled. Establish paired roots and a minimal entry area
+  with flushing CR3 transitions before adding PCID caching.
+- PCID tagging and INVPCID are independently detected capabilities. Support CPUs
+  with neither and CPUs with INVPCID but no PCID; flushing CR3 loads remain a
+  correct fallback. Never infer either capability from a CPU generation name.
+- The next VM steps are reader/writer topology synchronization, page-table lock
+  domains, bounded pinned copies, then anonymous demand-zero and immutable
+  file/shared backing. Futex predicates must remain nonfaulting/nonblocking.
+- Add per-CPU cached root pairs, generations and safe PCID reuse only after the
+  paired-root invalidation and reclamation protocol works without caching.
+- Extend the loader through PIE and compiler-compatible PT_TLS, then a native
+  userspace interpreter and bundled shared libraries using the existing VFS.
+  Persistent filesystems remain out of scope.
+- Initial ASLR may use a small fast non-cryptographic PRNG with explicit seed
+  policy and deterministic test controls. Do not describe its entropy or layouts
+  as cryptographically secure. A stronger generator and possible RDRAND seeding
+  are future work; cryptographic randomness is not a prerequisite for this stage.
+
+Host tests exercise the production region index against an independent interval
+oracle, including adversarial insertion/deletion, overflow and augmented gap
+search work. Boot failpoints cover metadata/split/fork rollback, coalescing and
+sparse unmap across a 1-TiB hole. The userspace suite requires concurrent region
+split/coalesce coverage. The opt-in benchmark reports fragmented-region search
+TSC ticks and visited nodes separately from functional tests.
 
 ## Userspace driver IRQ API
 

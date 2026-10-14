@@ -1,0 +1,53 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+namespace kernel::user {
+struct Backing;
+
+// Intrusive half-open ranges. RegionIndex owns neither nodes nor backing.
+// Callers serialize mutations and keep nodes alive for readers. Address fields
+// may only change while a node is detached; permissions do not affect ordering.
+struct Region {
+    uintptr_t begin = 0, end = 0;
+    uint64_t offset = 0;
+    unsigned permissions = 0;
+    Backing* backing = nullptr;
+    Region* left = nullptr;
+    Region* right = nullptr;
+    unsigned height = 1;
+    uintptr_t first = 0, last = 0;
+    size_t gap = 0;
+};
+
+// AVL ordering bounds lookup depth even for adversarial mmap layouts. Subtree
+// gaps permit allocation searches to skip densely populated address ranges.
+class RegionIndex {
+public:
+    RegionIndex() = default;
+    RegionIndex(const RegionIndex&) = delete;
+    RegionIndex& operator=(const RegionIndex&) = delete;
+    Region* find(uintptr_t address) const;
+    Region* lower_bound(uintptr_t address) const;
+    Region* first_overlap(uintptr_t begin, uintptr_t end) const;
+    bool covered(uintptr_t begin, uintptr_t end) const;
+    bool insert(Region& region);
+    Region* remove(uintptr_t begin);
+    // Zero denotes failure. visited is optional diagnostic work accounting,
+    // not a globally shared performance counter. All ranges must be nonzero.
+    uintptr_t find_gap(uintptr_t begin, uintptr_t end, size_t bytes,
+                       size_t* visited = nullptr) const;
+
+    size_t count() const {
+        return count_;
+    }
+
+    const Region* root() const {
+        return root_;
+    }
+
+private:
+    Region* root_ = nullptr;
+    size_t count_ = 0;
+};
+}
