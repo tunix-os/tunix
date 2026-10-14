@@ -1,7 +1,8 @@
 HOST_CXX ?= g++
 .PHONY: test test-faults test-interrupts
 # Host tests exercise the production parser and allocator with synthetic maps.
-test: $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+test: $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+	$(BUILD_DIR)/tests/console_test
 	$(BUILD_DIR)/tests/xsavec_test
 	$(BUILD_DIR)/tests/cpu_policy_test
 	$(BUILD_DIR)/tests/xstate_test
@@ -10,6 +11,14 @@ test: $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_
 	$(BUILD_DIR)/tests/acpi_test
 	$(BUILD_DIR)/tests/deferred_test
 	$(BUILD_DIR)/tests/timer_test
+
+$(BUILD_DIR)/tests/console_test: tests/console_test.cpp kernel/console.cpp kernel/debug.cpp \
+  kernel/include/kernel/console.hpp kernel/include/kernel/color.hpp kernel/include/kernel/debug.hpp \
+  kernel/include/kernel/cpu.hpp kernel/include/kernel/spinlock.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -DTUNIX_SCHED_DEBUG=0 -DTUNIX_LOG_LEVEL=4 -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all tests/console_test.cpp kernel/console.cpp kernel/debug.cpp -pthread -o "$@"
 
 $(BUILD_DIR)/tests/cpu_policy_test: tests/cpu_policy_test.cpp kernel/include/kernel/cpu_policy.hpp
 	@mkdir -p "$(@D)"

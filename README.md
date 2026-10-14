@@ -88,6 +88,27 @@ Outputs live under `build/`: kernel ELF with symbols, link map, and a raw
 `tunix.img` disk (64 MiB by default). The kernel starts at LBA 2048 without a
 filesystem; space after it is reserved for future disk contents.
 
+## Kernel console
+
+Kernel output supports the 16 VGA foreground colors, mirrored as ANSI colors
+on COM1. Debug tags use bright red for error/panic, yellow for warnings, light
+cyan for info, light green for debug, and dark gray for trace. Normal message
+bodies keep their default color. Smoke tests match text after stripping ANSI
+style codes, while displayed serial transcripts retain color.
+
+```cpp
+#include <kernel/console.hpp>
+
+kernel::console::printf("frame=%x\n", uint64_t(frame));
+kernel::console::printf(kernel::console::Color::light_red, "error: %s\n", reason);
+```
+
+The allocation-free formatter supports `%s %c %u %x %p %%`; `%u/%x` take
+`uint64_t` and `%p` takes `void*`. It has no width/precision/length modifiers.
+Ordinary printf/log records serialize across CPUs after GS initialization;
+emergency writes bypass record locking. Colors belong to each write and reset
+on serial afterward, so one message does not change another's foreground.
+
 ## Layout
 
 ```text

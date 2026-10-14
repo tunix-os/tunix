@@ -61,6 +61,7 @@ future work. Do not describe those as implemented.
 | `kernel/irq/` | Timer queues, deferred queues and CPU-affine workers |
 | `kernel/firmware/` | ACPI parsing and platform discovery |
 | `kernel/drivers/` | VGA text and COM1 serial |
+| `kernel/console.cpp`, `kernel/debug.cpp` | Scoped foreground colors, shared kernel formatter and serialized printf/log records |
 | `kernel/tests/` | Boot self-tests and opt-in performance measurements |
 | `kernel/fs/`, `kernel/sys/`, `kernel/ipc/` | Future subsystem boundaries |
 | `include/tunix/` | Reserved kernel/userspace ABI |
@@ -181,7 +182,7 @@ git diff --check
 
 | Target | Coverage |
 | --- | --- |
-| `test` | Host allocator, heap, ACPI, deferred work, timers, CPU admission and xstate tests; ASan/UBSan where configured; capability-gated real XSAVEC/XRSTOR round-trip |
+| `test` | Host console formatting/colors/record concurrency, allocator, heap, ACPI, deferred work, timers, CPU admission and xstate tests; ASan/UBSan where configured; capability-gated real XSAVEC/XRSTOR round-trip |
 | `check-gpr` | Disassemble production C++ objects; reject FP/SIMD use and optional scalar instructions in early CPU admission |
 | `smoke` | Boot raw image and require the final bring-up serial marker; boot self-tests run by default |
 | `test-platform` | SMP, Q35/HPET, PM fallback, RAM above 4 GiB, sparse APIC IDs |
@@ -212,6 +213,11 @@ Native monitor waits need `-overcommit cpu-pm=on` (`--cpu-pm` in the smoke tool)
 which disables selected KVM instruction exits and is an explicit test opt-in.
 `--require` enforces additional serial coverage markers at boot completion;
 successful fallback boot alone must not count as fast-path validation.
+Serial logs contain ANSI color codes; the smoke runner strips SGR for marker
+matching. `console::printf(Color, format, ...)` colors a whole formatted span;
+debug logs color their severity tag. The kernel formatter's `%u/%x` arguments
+are `uint64_t`, not hosted printf's unsigned-int convention. Ordinary formatted
+output requires CPU-local GS and cannot be used from IRQ/NMI/fatal paths.
 
 `tools/smoke.py` uses a temporary directory, a snapshot overlay, a timeout, and
 terminates its QEMU child. A matching expected panic is success for intentional

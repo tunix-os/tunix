@@ -6,7 +6,7 @@
 namespace {
 constexpr size_t width = 80;
 constexpr size_t height = 25;
-constexpr uint16_t attribute = 0x0700; // light grey on black
+constexpr uint16_t default_attribute = 0x0700; // light grey on black
 auto* const screen = reinterpret_cast<volatile uint16_t*>(0xb8000);
 size_t row = 0;
 size_t column = 0;
@@ -24,7 +24,7 @@ void newline() {
     }
     row = height - 1;
     for (size_t cell = row * width; cell < height * width; ++cell) {
-        screen[cell] = attribute | ' ';
+        screen[cell] = default_attribute | ' ';
     }
 }
 }
@@ -33,16 +33,20 @@ namespace kernel::vga {
 void initialize() {
     row = column = 0;
     for (size_t cell = 0; cell < width * height; ++cell) {
-        screen[cell] = attribute | ' ';
+        screen[cell] = default_attribute | ' ';
     }
 }
 
-void write(const char* text) {
+void write(const char* text, console::Color color) {
     kernel::x86::IrqGuard guard;
     // Fatal/NMI output can interrupt a logger or race another CPU. Never wait
     // on that writer; console::write still sends the message to serial.
     if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
         return;
+
+    // The attribute is private to this write. Interrupts or another CPU never
+    // change a global current color, and scrolling preserves existing cells.
+    const auto attribute = uint16_t(uint8_t(console::normalize_color(color))) << 8;
     for (; *text; ++text) {
         if (*text == '\n') {
             newline();

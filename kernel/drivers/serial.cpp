@@ -37,12 +37,28 @@ void initialize() {
 
 // Translate kernel newlines to the CR/LF pair expected by serial terminals.
 // The VGA sink independently interprets the original text controls.
-void write(const char* text) {
+void write(const char* text, console::Color color) {
+    color = console::normalize_color(color);
+    const bool colored = color != console::Color::light_gray && *text;
+    if (colored) {
+        // ANSI order differs from VGA's RGB bit order. Scope the terminal style
+        // to this span and reset afterward so ordinary output stays unchanged.
+        static constexpr const char* sequences[] = {
+            "\033[30m", "\033[34m", "\033[32m", "\033[36m", "\033[31m", "\033[35m",
+            "\033[33m", "\033[37m", "\033[90m", "\033[94m", "\033[92m", "\033[96m",
+            "\033[91m", "\033[95m", "\033[93m", "\033[97m",
+        };
+        for (const auto* code = sequences[uint8_t(color)]; *code; ++code)
+            put(*code);
+    }
     for (; *text; ++text) {
         if (*text == '\n') {
             put('\r');
         }
         put(*text);
     }
+    if (colored)
+        for (const auto* code = "\033[0m"; *code; ++code)
+            put(*code);
 }
 }

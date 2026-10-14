@@ -78,7 +78,7 @@ void hex(uint64_t value) {
 // page-fault or userspace exception-return policy is implemented yet.
 [[noreturn]] void fatal(const InterruptFrame& frame) {
     asm volatile("cli");
-    kernel::console::write("tunix: exception vector=");
+    kernel::console::write("tunix: exception vector=", kernel::console::Color::light_red);
     hex(frame.vector);
     kernel::console::write(" error=");
     hex(frame.error);

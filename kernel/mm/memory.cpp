@@ -109,7 +109,7 @@ bool initialize(uintptr_t boot_info) {
 #else
 #error Unknown TUNIX_MM_FAULT_TEST
 #endif
-    console::write("mm: deliberate fault unexpectedly returned\n");
+    console::write("mm: deliberate fault unexpectedly returned\n", console::Color::light_red);
     return false;
 #endif
     KLOG(info, "mm",

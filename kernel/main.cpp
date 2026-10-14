@@ -24,13 +24,16 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
     kernel::console::initialize();
     kernel::x86::initialize_interrupts();
     if (magic != 0x36d76289 || boot_info == 0) {
-        kernel::console::write("tunix: invalid Multiboot2 handoff\n");
+        kernel::console::write("tunix: invalid Multiboot2 handoff\n",
+                               kernel::console::Color::light_red);
     } else {
         kernel::console::write("Hello world from tunix (x86_64 kernel)!\n");
         if (!kernel::memory::initialize(boot_info)) {
-            kernel::console::write("tunix: memory initialization failed\n");
+            kernel::console::write("tunix: memory initialization failed\n",
+                                   kernel::console::Color::light_red);
         } else if (TUNIX_SELF_TESTS && !kernel::x86::interrupts_self_test()) {
-            kernel::console::write("tunix: interrupt self-test failed\n");
+            kernel::console::write("tunix: interrupt self-test failed\n",
+                                   kernel::console::Color::light_red);
         } else {
 #ifdef TUNIX_INTERRUPT_FAULT_TEST
             x86_interrupt_fault_test();
@@ -39,7 +42,8 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
                 KLOG(info, "irq", "GDT/TSS, IDT, register return and IST self-test passed");
             if ((TUNIX_SELF_TESTS && !kernel::x86::foundations_self_test()) ||
                 !kernel::acpi::initialize()) {
-                kernel::console::write("irq: stage 1 initialization failed\n");
+                kernel::console::write("irq: stage 1 initialization failed\n",
+                                       kernel::console::Color::light_red);
             } else {
                 KLOG(info, "irq", "ACPI, CPU-local state and deferred-work foundations ready");
                 if (!kernel::apic::prepare() || !kernel::apic::initialize_local() ||

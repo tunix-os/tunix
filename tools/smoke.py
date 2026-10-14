@@ -2,12 +2,14 @@
 """Boot the actual raw disk in QEMU and require kernel serial output."""
 import argparse
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 import time
 
 EXPECTED = b"tunix: interrupt and kthread bring-up complete"
+SGR = re.compile(rb"\x1b\[[0-9;]*m")
 
 
 def main():
@@ -58,11 +60,14 @@ def main():
                 output = b""
                 while time.monotonic() < deadline:
                     output = serial.read_bytes() if serial.exists() else b""
-                    if any(result.encode("ascii") in output for result in [args.expect, *args.expect_any]):
+                    # Match plain text while preserving ANSI colors in displayed logs.
+                    # A styled prefix must not split an expected diagnostic marker.
+                    plain_output = SGR.sub(b"", output)
+                    if any(result.encode("ascii") in plain_output for result in [args.expect, *args.expect_any]):
 
                         # Boot success is distinct from feature-path coverage. A fallback boot
                         # cannot satisfy a requested common-TSC or native-monitor marker.
-                        missing = [marker for marker in args.require if marker.encode("ascii") not in output]
+                        missing = [marker for marker in args.require if marker.encode("ascii") not in plain_output]
                         if missing:
                             raise SystemExit("Boot completed without required markers: " + repr(missing)
                                              + "\nSerial:\n" + output.decode(errors="replace"))

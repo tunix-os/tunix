@@ -5,6 +5,7 @@ namespace kernel::debug {
 enum class Level : unsigned { error, warning, info, debug, trace };
 // Process/boot context only. No allocation; serialized across CPUs with IF saved.
 // Formats: %s %c %u %x %p %% (integers are uint64_t, pointers are void*).
+// Severity tags are colored; the body retains the normal console foreground.
 void log(Level level, const char* component, const char* format, ...);
 [[noreturn]] void panic(const char* component, const char* message);
 }

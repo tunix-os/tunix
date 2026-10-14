@@ -53,6 +53,14 @@ or 2 MiB leaves and 4 KiB leaves at holes and protection boundaries. Physical
 address width and RAM coverage are validated. RAM above 4 GiB is supported;
 physical allocator metadata initially comes from the low bootstrap window.
 VGA text memory has its own UC mapping. Console output goes to VGA and COM1.
+The console's 16 foreground colors use VGA attributes and scoped ANSI SGR on
+serial. Debug severity colors affect only their initial tag; bodies remain in
+the normal foreground. `console::printf` and logs share an allocation-free
+formatter and record lock. The lock excludes local IRQ/preemption reentry;
+it must not be acquired from IRQ/NMI/fatal paths. Plain emergency writes bypass
+it and may interleave. A color is a call argument, never shared mutable state,
+so interrupting one write cannot change its VGA foreground. The smoke runner
+strips SGR only for matching diagnostics and preserves color in displayed logs.
 
 Each CPU owns a GDT, 104-byte TSS, guarded emergency stacks, GS-based local state,
 interrupt dispatch table, timers, and scheduler. Shared IDT entries are DPL0
