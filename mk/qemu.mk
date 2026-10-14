@@ -1,12 +1,12 @@
 QEMU ?= qemu-system-x86_64
-QEMU_MEMORY ?= 128M
+QEMU_MEMORY ?= 4096M
 
 # Interactive launches expose host capabilities with hardware acceleration.
 # Regression tests choose named TCG models independently for reproducibility.
 QEMU_ACCEL ?= kvm
 QEMU_CPU ?= host
 QEMU_TEST_CPU ?= Skylake-Client
-QEMU_CPUS ?= 1
+QEMU_CPUS ?= 4
 QEMU_FLAGS ?=
 GDB_PORT ?= 1234
 
