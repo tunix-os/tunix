@@ -28,8 +28,10 @@ allocation, a heap, validated ACPI discovery, APIC interrupts and timers,
 preemptible SMP kernel threads, waits/mutexes/joins, deferred work, and full
 thread extended-state preservation. Ring-3 execution, private address spaces,
 COW fork, clone, exec, exit/wait, basic POSIX-oriented signals, minimal libc/init,
-and driver-thread IRQ notifications are implemented. General IPC, VFS,
-filesystems and the shell remain future work. Read `docs/userspace.md` for the
+and driver-thread IRQ notifications are implemented. The kernel VFS provides an
+immutable embedded root, devfs and real open-file descriptions; PS/2 input feeds a terminal and
+userspace typing demo. General IPC, persistent filesystems and the shell remain
+future work. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
 ## Collaboration and execution
@@ -62,11 +64,13 @@ implemented subset and limits; do not claim full POSIX or Linux compatibility.
 | `kernel/proc/` | Process ownership, FIFO scheduler, preemption, waits and synchronization |
 | `kernel/irq/` | Timer queues, deferred queues and CPU-affine workers |
 | `kernel/firmware/` | ACPI parsing and platform discovery |
-| `kernel/drivers/` | VGA text and COM1 serial |
+| `kernel/drivers/` | VGA text, COM1 serial and kernel PS/2 keyboard |
+| `kernel/tty/` | Canonical/noncanonical terminal input and termios subset |
 | `kernel/console.cpp`, `kernel/debug.cpp` | Scoped foreground colors, shared kernel formatter and serialized printf/log records |
 | `kernel/tests/` | Boot self-tests and opt-in performance measurements |
 | `kernel/sys/` | Syscall dispatch, checked user buffers, console descriptors |
-| `kernel/fs/`, `kernel/ipc/` | Future filesystem and general IPC boundaries |
+| `kernel/fs/` | Kernel VFS, embedded root/devfs, file/descriptor ownership |
+| `kernel/ipc/` | Future general IPC boundary |
 | `include/tunix/` | Shared process, signal and IRQ ABI |
 | `userspace/` | Static init/libc, process tests, future shell/services |
 | `tests/` | Host tests using production implementations or pure policy helpers |
@@ -210,6 +214,7 @@ git diff --check
 | `test-xstate` | SIMD/TLS preservation, SMP migration, forced XSAVE/FXSAVE backends, XSAVEC execution or explicit unavailable rejection |
 | `test-kvm` | Actual common-TSC selection, clock monotonicity/migration/timers, warmed TLB replacement and idle wakes; also forced reference-clock/HLT fallbacks |
 | `test-userspace`, `test-user-irqs` | Native KVM ring 3, COW/rollback/OOM, clone/TLS/SIMD/futex, signals/suspend/fault context, fork/exit/exec SMP stress and real PIT daemon IRQs |
+| `test-keyboard` | QMP PS/2 make/break injection, VGA memory check, canonical/raw input, read signals/cleanup and VFS suite |
 | `test-kvm-monitor` | Native monitor wait entry/return and IPI/timer/work wakeups; explicit QEMU cpu-pm opt-in; at least two CPUs |
 | `benchmark` | IRQ entry, concurrent clock reads, bulk allocation/free, shootdown/checkpoint counts and warmed heap; host/KVM by default |
 
@@ -283,3 +288,31 @@ owner exit. Registration/ack/unbind retain the BSP-only controller policy; the
 hard handler only masks and publishes a sequence. MMIO grants, PCI/DMA/IOMMU,
 realtime/alternate-stack signals, full pthreads, sessions/job control, and
 generic IPC are deferred. Update these limits when implementing those features.
+
+## VFS and keyboard workflow
+
+`make run` launches `/bin/keytest` from init after boot tests. Focus QEMU's guest
+window to type; serial stdin does not emulate PS/2. Enter submits, Backspace
+edits, Ctrl-U clears a line, and Ctrl-D submits/returns EOF. Init reaps the demo
+when it exits and does not respawn it. `make test-keyboard` injects actual keys
+through QMP and validates serial output plus VGA text memory. USER_TEST_* overrides
+select KVM/TCG and SMP, as for test-userspace. A SELF_TESTS=0 image can use
+`tools/keyboard_test.py --disk ...` directly without --require-vfs-tests.
+
+Keep file descriptions shared across dup/fork and fd flags separate. CLONE_FILES
+shares tables; exec unshares before CLOEXEC. Pin descriptions under the short
+table lock, then invoke/release backends after unlocking. No global VFS lock
+spans lookup/device calls. Namespace nodes/dentries/mounts are currently permanent
+and immutable; mutable filesystems must add owning path references and locking.
+Cwd is independently inherited; CLONE_FS is unsupported. Read `docs/vfs.md` before
+extending the interface, rather than assuming full POSIX/Linux binary compatibility.
+
+Keyboard IRQ1 is kernel-owned and remains separate from the userspace PIT grant.
+The hard handler only drains into preallocated storage and wakes the permanent
+BSP keyboard worker. Decode/echo run in normal thread context. Preserve GPR-only
+IRQ chains, ACPI source overrides, bounded controller polling and IRQ-core EOI.
+Terminal waits hold no file/terminal mutex while sleeping; signals/termination
+wake readers, and checked EFAULT copies must not consume queued input.
+Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control, ISIG, USB/mouse,
+LED updates, extra layouts, poll/select, mutable namespaces, disk filesystems,
+generic IPC and actual userspace filesystem/device backends remain deferred.

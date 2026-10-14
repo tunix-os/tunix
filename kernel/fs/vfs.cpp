@@ -1,1 +1,612 @@
-// TODO: UNIX-like VFS and file descriptors. No filesystem driver in the scaffold.
+#include <kernel/vfs.hpp>
+#include <kernel/terminal.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/preempt.hpp>
+#include <new>
+
+extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start[],
+    tunix_child_end[], tunix_keytest_start[], tunix_keytest_end[];
+
+namespace kernel::vfs {
+struct Mount {
+    Dentry* root;
+    Dentry* covered;
+    uint64_t device;
+    const Filesystem* filesystem;
+};
+
+struct Node {
+    Mount* mount;
+    uint64_t inode;
+    uint32_t mode;
+    uint64_t device;
+    const uint8_t* data;
+    size_t bytes;
+    const Operations* operations;
+};
+
+struct Dentry {
+    const char* name;
+    Dentry* parent;
+    Node* node;
+    Mount* mounted = nullptr;
+};
+
+namespace {
+// Namespace and mounts are published once, before init starts. Lookup needs no
+// global lock. Future mutable directories must serialize lookup and pin paths.
+Node nodes[11];
+Dentry dentries[11];
+Mount root_mount{}, dev_mount{};
+bool initialized;
+
+bool equal(const char* a, const char* b) {
+    while (*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+size_t length(const char* text) {
+    size_t size = 0;
+    while (text[size])
+        ++size;
+    return size;
+}
+
+template <class T> T* make() {
+    auto* storage = memory::allocate(sizeof(T), alignof(T));
+    return storage ? new (storage) T : nullptr;
+}
+
+void retain_file(File& file) {
+    __atomic_add_fetch(&file.references, 1u, __ATOMIC_RELAXED);
+}
+
+long regular_read(File& file, Transfer& transfer, size_t bytes) {
+    if (!lock(file.position_lock))
+        return -TU_EINTR;
+    const auto offset = uint64_t(file.position);
+    const auto available = offset < file.node->bytes ? file.node->bytes - offset : 0;
+    const auto count = bytes < available ? bytes : available;
+    const bool copied =
+        !count || transfer.out(transfer.context, 0, file.node->data + offset, count);
+    if (copied)
+        file.position += int64_t(count);
+    file.position_lock.unlock();
+    return copied ? long(count) : -TU_EFAULT;
+}
+
+long null_read(File&, Transfer&, size_t) {
+    return 0;
+}
+
+long zero_read(File&, Transfer& transfer, size_t bytes) {
+    const uint8_t zeros[256]{};
+    size_t done = 0;
+    while (done < bytes) {
+        const auto count = bytes - done < sizeof(zeros) ? bytes - done : sizeof(zeros);
+        if (!transfer.out(transfer.context, done, zeros, count))
+            return done ? long(done) : -TU_EFAULT;
+        done += count;
+        if (thread::interruption_pending())
+            break;
+    }
+    return long(done);
+}
+
+long discard(File&, Transfer&, size_t bytes) {
+    return long(bytes);
+}
+
+long tty_read(File& file, Transfer& transfer, size_t bytes) {
+    return terminal::read(transfer, bytes,
+                          __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK);
+}
+
+long tty_write(File&, Transfer& transfer, size_t bytes) {
+    return terminal::write(transfer, bytes);
+}
+
+long tty_ioctl(File&, uint64_t command, Transfer& transfer, uint64_t argument) {
+    return terminal::ioctl(command, transfer, argument);
+}
+
+const Operations regular_ops{regular_read, nullptr, nullptr, nullptr};
+const Operations directory_ops{};
+const Operations null_ops{null_read, discard, nullptr, nullptr};
+const Operations zero_ops{zero_read, discard, nullptr, nullptr};
+const Operations tty_ops{tty_read, tty_write, tty_ioctl, nullptr};
+
+Dentry* follow_mount(Dentry* entry) {
+    return entry->mounted ? entry->mounted->root : entry;
+}
+
+Dentry* parent_of(Dentry& entry) {
+    const auto& mount = *entry.node->mount;
+    return mount.root == &entry && mount.covered ? mount.covered->parent : entry.parent;
+}
+
+long immutable_lookup(Dentry& directory, const char* name, Dentry*& result) {
+    for (auto& entry : dentries)
+        if (entry.name && &entry != &directory && entry.parent == &directory &&
+            equal(entry.name, name)) {
+            result = &entry;
+            return 0;
+        }
+    return -TU_ENOENT;
+}
+
+long immutable_entry(Dentry& directory, int64_t index, Dentry*& result, const char*& name) {
+    if (index < 0)
+        return -TU_EINVAL;
+    if (index < 2) {
+        result = index ? parent_of(directory) : &directory;
+        name = index ? ".." : ".";
+        return 1;
+    }
+    index -= 2;
+    for (auto& entry : dentries)
+        if (entry.name && &entry != &directory && entry.parent == &directory) {
+            if (!index--) {
+                result = follow_mount(&entry);
+                name = entry.name;
+                return 1;
+            }
+        }
+    return 0;
+}
+
+const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry};
+const Filesystem dev_fs{"devfs", immutable_lookup, immutable_entry};
+
+struct Device {
+    const char* name;
+    uint32_t major, minor;
+    const Operations* operations;
+};
+
+const Device devices[] = {{"console", 5, 1, &tty_ops},
+                          {"tty0", 4, 0, &tty_ops},
+                          {"null", 1, 3, &null_ops},
+                          {"zero", 1, 5, &zero_ops}};
+
+File* new_file(Dentry& entry, unsigned flags) {
+    auto* file = make<File>();
+    if (file) {
+        file->entry = &entry;
+        file->node = entry.node;
+        file->operations = entry.node->operations;
+        file->flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND);
+    }
+    return file;
+}
+
+long install(Files& files, File* file, bool cloexec) {
+    LockedIrq guard(files.lock);
+    for (unsigned i = 0; i < max_descriptors; ++i) {
+        if (files.entries[i])
+            continue;
+        files.entries[i] = file;
+        files.close_on_exec = (files.close_on_exec & ~(1u << i)) | (cloexec ? 1u << i : 0);
+        return i;
+    }
+    return -TU_EMFILE;
+}
+}
+
+bool initialize() {
+    if (initialized)
+        return false;
+    root_mount = {&dentries[0], nullptr, 1, &embedded_fs};
+    dev_mount = {&dentries[2], &dentries[10], 2, &dev_fs};
+    auto directory_node = [](unsigned index, const char* name, unsigned parent, Mount& mount,
+                             uint64_t inode) {
+        nodes[index] = {&mount, inode, TU_S_IFDIR | 0555, 0, nullptr, 0, &directory_ops};
+        dentries[index] = {name, &dentries[parent], &nodes[index]};
+    };
+    directory_node(0, "", 0, root_mount, 1);
+    directory_node(1, "bin", 0, root_mount, 2);
+    directory_node(10, "dev", 0, root_mount, 6);
+    directory_node(2, "dev", 2, dev_mount, 1);
+    dentries[10].mounted = &dev_mount;
+
+    struct Image {
+        const char* name;
+        const uint8_t* begin;
+        const uint8_t* end;
+    };
+
+    const Image images[] = {{"init", tunix_init_start, tunix_init_end},
+                            {"child", tunix_child_start, tunix_child_end},
+                            {"keytest", tunix_keytest_start, tunix_keytest_end}};
+    for (unsigned i = 0; i < 3; ++i) {
+        nodes[3 + i] = {&root_mount, 3 + i,           TU_S_IFREG | 0555,
+                        0,           images[i].begin, size_t(images[i].end - images[i].begin),
+                        &regular_ops};
+        dentries[3 + i] = {images[i].name, &dentries[1], &nodes[3 + i]};
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto& device = devices[i];
+        nodes[6 + i] = {
+            &dev_mount, 2 + i, TU_S_IFCHR | 0666, (uint64_t(device.major) << 32) | device.minor,
+            nullptr,    0,     device.operations};
+        dentries[6 + i] = {device.name, &dentries[2], &nodes[6 + i]};
+    }
+    initialized = true;
+    return true;
+}
+
+Dentry* root() {
+    return initialized ? &dentries[0] : nullptr;
+}
+
+bool directory(const Node& node) {
+    return (node.mode & TU_S_IFMT) == TU_S_IFDIR;
+}
+
+bool directory(const Dentry& entry) {
+    return directory(*entry.node);
+}
+
+long resolve(Dentry* base, const char* name, Dentry*& result) {
+    if (!name || !*name)
+        return -TU_ENOENT;
+    auto* node = *name == '/' ? root() : base;
+    if (!node)
+        return -TU_ENOENT;
+    while (*name) {
+        if (!directory(*node))
+            return -TU_ENOTDIR;
+        while (*name == '/')
+            ++name;
+        if (!*name)
+            break;
+        char component[64];
+        unsigned used = 0;
+        while (*name && *name != '/') {
+            if (used == sizeof(component) - 1)
+                return -TU_ENAMETOOLONG;
+            component[used++] = *name++;
+        }
+        component[used] = 0;
+        if (equal(component, "."))
+            continue;
+        if (equal(component, "..")) {
+            node = parent_of(*node);
+            continue;
+        }
+        Dentry* child = nullptr;
+        const auto error = node->node->mount->filesystem->lookup(*node, component, child);
+        if (error)
+            return error;
+        node = follow_mount(child);
+    }
+    result = node;
+    return 0;
+}
+
+long path(Dentry& node, char* output, size_t capacity) {
+    const Dentry* parts[16];
+    unsigned count = 0;
+    size_t bytes = 1;
+    for (auto* part = &node; part != root(); part = parent_of(*part)) {
+        if (count == 16)
+            return -TU_ENAMETOOLONG;
+        parts[count++] = part;
+        bytes += length(part->name) + 1;
+    }
+    if (!count)
+        ++bytes;
+    if (bytes > capacity)
+        return -TU_ERANGE;
+    size_t offset = 0;
+    if (!count)
+        output[offset++] = '/';
+    while (count) {
+        output[offset++] = '/';
+        auto* text = parts[--count]->name;
+        while (*text)
+            output[offset++] = *text++;
+    }
+    output[offset] = 0;
+    return long(offset + 1);
+}
+
+long image(Dentry* base, const char* name, const uint8_t*& data, size_t& bytes) {
+    Dentry* entry;
+    const auto error = resolve(base, name, entry);
+    if (error)
+        return error;
+    auto* node = entry->node;
+    if ((node->mode & TU_S_IFMT) != TU_S_IFREG || !(node->mode & 0111))
+        return -TU_EACCES;
+    // Immutable embedded backend only. A future remote image reader must stage
+    // executable bytes into owning storage before retiring any service handle.
+    data = node->data;
+    bytes = node->bytes;
+    return 0;
+}
+
+void stat(const Node& node, tunix_stat& output) {
+    output = {};
+    output.st_dev = node.mount->device;
+    output.st_ino = node.inode;
+    output.st_mode = node.mode;
+    output.st_nlink = directory(node) ? 2 : 1;
+    output.st_rdev = node.device;
+    output.st_size = int64_t(node.bytes);
+    output.st_blksize = 4096;
+    output.st_blocks = int64_t((node.bytes + 511) / 512);
+}
+
+void stat(const Dentry& entry, tunix_stat& output) {
+    stat(*entry.node, output);
+}
+
+Files* create_files() {
+    return make<Files>();
+}
+
+Files* copy_files(Files& source) {
+    auto* result = create_files();
+    if (!result)
+        return nullptr;
+    LockedIrq guard(source.lock);
+    for (unsigned i = 0; i < max_descriptors; ++i) {
+        result->entries[i] = source.entries[i];
+        if (result->entries[i])
+            retain_file(*result->entries[i]);
+    }
+    result->close_on_exec = source.close_on_exec;
+    return result;
+}
+
+void retain(Files& files) {
+    __atomic_add_fetch(&files.references, 1u, __ATOMIC_RELAXED);
+}
+
+void put(File* file) {
+    if (!file || __atomic_sub_fetch(&file->references, 1u, __ATOMIC_ACQ_REL))
+        return;
+    if (file->operations->release)
+        file->operations->release(*file);
+    memory::deallocate(file);
+}
+
+void release(Files* files) {
+    if (!files || __atomic_sub_fetch(&files->references, 1u, __ATOMIC_ACQ_REL))
+        return;
+    for (auto* file : files->entries)
+        put(file);
+    memory::deallocate(files);
+}
+
+bool attach_console(Files& files) {
+    return open(files, root(), "/dev/console", TU_O_RDONLY) == 0 &&
+           open(files, root(), "/dev/console", TU_O_WRONLY) == 1 &&
+           open(files, root(), "/dev/console", TU_O_WRONLY) == 2;
+}
+
+File* get(Files& files, int fd) {
+    LockedIrq guard(files.lock);
+    if (fd < 0 || unsigned(fd) >= max_descriptors || !files.entries[fd])
+        return nullptr;
+    retain_file(*files.entries[fd]);
+    return files.entries[fd];
+}
+
+long open(Files& files, Dentry* base, const char* name, unsigned flags) {
+    constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
+                                 TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC;
+    if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
+        return -TU_EINVAL;
+    if (flags & (TU_O_CREAT | TU_O_TRUNC))
+        return -TU_EROFS;
+    Dentry* node;
+    const auto error = resolve(base, name, node);
+    if (error)
+        return error;
+    if ((flags & TU_O_DIRECTORY) && !directory(*node))
+        return -TU_ENOTDIR;
+    if (directory(*node) && (flags & TU_O_ACCMODE) != TU_O_RDONLY)
+        return -TU_EISDIR;
+    if ((node->node->mode & TU_S_IFMT) == TU_S_IFREG && (flags & TU_O_ACCMODE) != TU_O_RDONLY)
+        return -TU_EROFS;
+    auto* file = new_file(*node, flags);
+    if (!file)
+        return -TU_ENOMEM;
+    const auto fd = install(files, file, flags & TU_O_CLOEXEC);
+    if (fd < 0)
+        put(file);
+    return fd;
+}
+
+long close(Files& files, int fd) {
+    File* old;
+    {
+        LockedIrq guard(files.lock);
+        if (fd < 0 || unsigned(fd) >= max_descriptors || !files.entries[fd])
+            return -TU_EBADF;
+        old = files.entries[fd];
+        files.entries[fd] = nullptr;
+        files.close_on_exec &= ~(1u << fd);
+    }
+    put(old); // Final release may block; the descriptor table is unlocked.
+    return 0;
+}
+
+void close_exec(Files& files) {
+    File* retired[max_descriptors]{};
+    {
+        LockedIrq guard(files.lock);
+        for (unsigned i = 0; i < max_descriptors; ++i)
+            if (files.close_on_exec & (1u << i)) {
+                retired[i] = files.entries[i];
+                files.entries[i] = nullptr;
+            }
+        files.close_on_exec = 0;
+    }
+    for (auto* file : retired)
+        put(file);
+}
+
+long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
+    File* retired = nullptr;
+    long result;
+    {
+        LockedIrq guard(files.lock);
+        if (fd < 0 || unsigned(fd) >= max_descriptors || !files.entries[fd])
+            return -TU_EBADF;
+        if (target >= 0) {
+            if (unsigned(target) >= max_descriptors)
+                return -TU_EBADF;
+            if (fd == target)
+                return fd;
+        } else {
+            if (minimum < 0 || unsigned(minimum) >= max_descriptors)
+                return -TU_EINVAL;
+            target = minimum;
+            while (unsigned(target) < max_descriptors && files.entries[target])
+                ++target;
+            if (unsigned(target) == max_descriptors)
+                return -TU_EMFILE;
+        }
+        retain_file(*files.entries[fd]);
+        retired = files.entries[target];
+        files.entries[target] = files.entries[fd];
+        files.close_on_exec =
+            (files.close_on_exec & ~(1u << target)) | (cloexec ? 1u << target : 0);
+        result = target;
+    }
+    put(retired);
+    return result;
+}
+
+long fcntl(Files& files, int fd, int command, uint64_t value) {
+    if (command == TU_F_DUPFD || command == TU_F_DUPFD_CLOEXEC)
+        return value > INT32_MAX
+                   ? -TU_EINVAL
+                   : duplicate(files, fd, int(value), -1, command == TU_F_DUPFD_CLOEXEC);
+    LockedIrq guard(files.lock);
+    if (fd < 0 || unsigned(fd) >= max_descriptors || !files.entries[fd])
+        return -TU_EBADF;
+    auto& file = *files.entries[fd];
+    switch (command) {
+    case TU_F_GETFD:
+        return (files.close_on_exec >> fd) & 1;
+    case TU_F_SETFD:
+        if (value & ~1ull)
+            return -TU_EINVAL;
+        files.close_on_exec = (files.close_on_exec & ~(1u << fd)) | (uint32_t(value) << fd);
+        return 0;
+    case TU_F_GETFL:
+        return __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE);
+    case TU_F_SETFL:
+        if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND))
+            return -TU_EINVAL;
+        __atomic_store_n(&file.flags,
+                         (__atomic_load_n(&file.flags, __ATOMIC_RELAXED) & TU_O_ACCMODE) |
+                             unsigned(value & (TU_O_NONBLOCK | TU_O_APPEND)),
+                         __ATOMIC_RELEASE);
+        return 0;
+    default:
+        return -TU_EINVAL;
+    }
+}
+
+bool lock(thread::Mutex& mutex) {
+    if (!preempt::can_block())
+        return false;
+    while (!mutex.try_lock()) {
+        if (thread::interruption_pending())
+            return false;
+        thread::yield();
+    }
+    return true;
+}
+
+long read(File& file, Transfer& transfer, size_t bytes) {
+    if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_WRONLY)
+        return -TU_EBADF;
+    if (directory(*file.node))
+        return -TU_EISDIR;
+    if (bytes > INT64_MAX)
+        return -TU_EINVAL;
+    if (!bytes)
+        return 0;
+    return file.operations->read ? file.operations->read(file, transfer, bytes) : -TU_EINVAL;
+}
+
+long write(File& file, Transfer& transfer, size_t bytes) {
+    if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_RDONLY)
+        return -TU_EBADF;
+    if (bytes > INT64_MAX)
+        return -TU_EINVAL;
+    if (!bytes)
+        return 0;
+    return file.operations->write ? file.operations->write(file, transfer, bytes) : -TU_EROFS;
+}
+
+long ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t value) {
+    return file.operations->ioctl ? file.operations->ioctl(file, command, transfer, value)
+                                  : -TU_ENOTTY;
+}
+
+long seek(File& file, int64_t offset, int origin) {
+    if ((file.node->mode & TU_S_IFMT) == TU_S_IFCHR)
+        return -TU_ESPIPE;
+    if (directory(*file.node) && (origin != TU_SEEK_SET || offset != 0))
+        return -TU_EINVAL;
+    if (!lock(file.position_lock))
+        return -TU_EINTR;
+    const int64_t base = origin == TU_SEEK_SET   ? 0
+                         : origin == TU_SEEK_CUR ? file.position
+                         : origin == TU_SEEK_END ? int64_t(file.node->bytes)
+                                                 : -1;
+    int64_t position;
+    const bool valid =
+        base >= 0 && !__builtin_add_overflow(base, offset, &position) && position >= 0;
+    if (valid)
+        file.position = position;
+    file.position_lock.unlock();
+    return valid ? position : -TU_EINVAL;
+}
+
+long entries(File& file, Transfer& transfer, size_t bytes) {
+    if (!directory(*file.node))
+        return -TU_ENOTDIR;
+    if (bytes < sizeof(tunix_dirent))
+        return -TU_EINVAL;
+    if (!lock(file.position_lock))
+        return -TU_EINTR;
+    size_t done = 0;
+    while (bytes - done >= sizeof(tunix_dirent)) {
+        Dentry* child;
+        const char* name;
+        const auto result =
+            file.node->mount->filesystem->entry(*file.entry, file.position, child, name);
+        if (result <= 0) {
+            file.position_lock.unlock();
+            return done ? long(done) : result;
+        }
+        tunix_dirent entry{};
+        entry.d_ino = child->node->inode;
+        entry.d_off = file.position + 1;
+        entry.d_reclen = sizeof(entry);
+        entry.d_type = uint8_t((child->node->mode & TU_S_IFMT) >> 12);
+        for (unsigned i = 0; name[i] && i < sizeof(entry.d_name) - 1; ++i)
+            entry.d_name[i] = name[i];
+        if (!transfer.out(transfer.context, done, &entry, sizeof(entry))) {
+            file.position_lock.unlock();
+            return done ? long(done) : -TU_EFAULT;
+        }
+        ++file.position;
+        done += sizeof(entry);
+    }
+    file.position_lock.unlock();
+    return long(done);
+}
+}

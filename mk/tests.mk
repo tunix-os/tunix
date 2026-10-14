@@ -2,7 +2,7 @@ HOST_CXX ?= g++
 USER_TEST_ACCEL ?= kvm
 USER_TEST_CPU ?= host,migratable=off
 USER_TEST_CPUS ?= 4
-.PHONY: test-userspace test-user-irqs
+.PHONY: test-userspace test-user-irqs test-keyboard
 test-userspace test-user-irqs:
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/userspace-test" SELF_TESTS=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/userspace-test/images/tunix.img" \
@@ -14,10 +14,17 @@ test-userspace test-user-irqs:
 	  --require 'userspace: signals/masks/restart/stop/continue passed' \
 	  --require 'userspace: exec/descriptor inheritance passed' \
 	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
-	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed'
+	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed' \
+	  --require 'userspace: VFS/devfs/descriptors passed'
+test-keyboard:
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/keyboard-test" SELF_TESTS=1
+	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/keyboard-test/images/tunix.img" \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --require-vfs-tests
+
 .PHONY: test test-faults test-interrupts
 # Host tests exercise the production parser and allocator with synthetic maps.
-test: $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+test: $(BUILD_DIR)/tests/ps2_decoder_test $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+	$(BUILD_DIR)/tests/ps2_decoder_test
 	$(BUILD_DIR)/tests/console_test
 	$(BUILD_DIR)/tests/xsavec_test
 	$(BUILD_DIR)/tests/cpu_policy_test
@@ -27,6 +34,11 @@ test: $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR
 	$(BUILD_DIR)/tests/acpi_test
 	$(BUILD_DIR)/tests/deferred_test
 	$(BUILD_DIR)/tests/timer_test
+
+$(BUILD_DIR)/tests/ps2_decoder_test: tests/ps2_decoder_test.cpp kernel/include/kernel/ps2_decoder.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
 
 $(BUILD_DIR)/tests/console_test: tests/console_test.cpp kernel/console.cpp kernel/debug.cpp \
   kernel/include/kernel/console.hpp kernel/include/kernel/color.hpp kernel/include/kernel/debug.hpp \

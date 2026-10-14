@@ -397,6 +397,111 @@ void exec_tests() {
     print("userspace: exec/descriptor inheritance passed\n");
 }
 
+int vfs_exec_child(void*) {
+    check(chdir("/dev") == 0 && dup(3) == 6, "shared file table/independent cwd");
+    return exec_thread(nullptr);
+}
+
+void vfs_tests() {
+    struct stat status;
+    check(stat("/", &status) == 0 && S_ISDIR(status.st_mode), "root stat");
+    check(stat("/dev/tty0", &status) == 0 && S_ISCHR(status.st_mode) && status.st_rdev,
+          "devfs stat");
+    check(stat("/missing", &status) == -1 && errno == ENOENT, "lookup ENOENT");
+    check(open("/bin/init/", O_RDONLY) == -1 && errno == ENOTDIR, "trailing slash");
+    check(open("/bin/init", O_WRONLY) == -1 && errno == EROFS, "immutable regular file");
+    check(open("/dev", O_RDWR) == -1 && errno == EISDIR, "directory write rejection");
+    check(open("/missing", O_CREAT | O_RDWR, 0600) == -1 && errno == EROFS, "creation unsupported");
+    auto fd = open("/bin/init", O_RDONLY);
+    check(fd == 3 && fstat(fd, &status) == 0 && status.st_size > 64, "regular open/stat");
+    char bytes[4];
+    check(read(fd, reinterpret_cast<void*>(1), 1) == -1 && errno == EFAULT, "file read EFAULT");
+    check(read(fd, bytes, 4) == 4 && bytes[0] == 0x7f && bytes[1] == 'E',
+          "regular contents/offset rollback");
+    auto other = dup(fd);
+    check(other == 4 && lseek(other, 0, SEEK_CUR) == 4, "dup shared offset");
+    auto independent = open("/bin/init", O_RDONLY);
+    check(independent == 5 && lseek(independent, 0, SEEK_CUR) == 0, "open independent offset");
+    auto child = fork();
+    if (!child) {
+        check(read(fd, bytes, 1) == 1, "fork descriptor read");
+        _exit(0);
+    }
+    check(child > 0 && WEXITSTATUS(collect(child)) == 0 && lseek(other, 0, SEEK_CUR) == 5,
+          "fork shares open description");
+    check(lseek(fd, -1, SEEK_SET) == -1 && errno == EINVAL, "negative seek");
+    check(fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && fcntl(other, F_GETFD) == 0,
+          "fd flags independent");
+    check(fcntl(fd, F_SETFL, O_NONBLOCK) == 0 && (fcntl(other, F_GETFL) & O_NONBLOCK),
+          "status flags shared");
+    auto* stack = static_cast<char*>(
+        mmap(nullptr, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(stack != MAP_FAILED, "file clone stack");
+    child = clone(vfs_exec_child, stack + 65536, int(TU_CLONE_FILES) | int(TU_SIGCHLD), nullptr,
+                  nullptr, nullptr, nullptr);
+    check(child > 0 && WEXITSTATUS(collect(child)) == 42, "CLONE_FILES exec unshare");
+    check(fcntl(fd, F_GETFD) == FD_CLOEXEC && fcntl(6, F_GETFD) == 0,
+          "shared table survives child exec");
+    close(6);
+    munmap(stack, 65536);
+    char inherited_cwd[8];
+    check(getcwd(inherited_cwd, sizeof(inherited_cwd)) && strlen(inherited_cwd) == 1,
+          "CLONE_FILES does not share cwd");
+    close(independent);
+    close(other);
+    close(fd);
+    fd = open("/dev/zero", O_RDONLY);
+    check(fd == 3 && read(fd, bytes, sizeof(bytes)) == 4 && !bytes[0] && !bytes[3], "zero device");
+    check(read(fd, reinterpret_cast<void*>(1), 1) == -1 && errno == EFAULT, "zero checked copy");
+    check(lseek(fd, 0, SEEK_SET) == -1 && errno == ESPIPE, "device seek");
+    check(!isatty(fd) && errno == ENOTTY, "nonterminal ioctl");
+    close(fd);
+    fd = open("/dev/null", O_RDWR);
+    check(read(fd, bytes, sizeof(bytes)) == 0 && write(fd, bytes, sizeof(bytes)) == 4,
+          "null device");
+    close(fd);
+    fd = open("/dev", O_DIRECTORY | O_RDONLY);
+    check(fd == 3, "directory open");
+    other = openat(fd, "./../dev/zero", O_RDONLY | O_CLOEXEC);
+    check(other == 4 && (fcntl(other, F_GETFD) & FD_CLOEXEC), "relative openat/mount crossing");
+    close(other);
+    other = openat(-999, "/dev/null", O_RDONLY);
+    check(other == 4, "absolute openat ignores dirfd");
+    close(other);
+    check(read(fd, bytes, 1) == -1 && errno == EISDIR, "directory read");
+    check(chdir("/dev") == 0, "chdir");
+    char cwd[32];
+    check(getcwd(cwd, sizeof(cwd)) == cwd && strlen(cwd) == 4 && cwd[1] == 'd', "getcwd");
+    check(getcwd(cwd, 1) == nullptr && errno == ERANGE, "small getcwd");
+    other = open("zero", O_RDONLY);
+    check(other == 4, "cwd relative open");
+    close(other);
+    check(chdir("..") == 0 && fchdir(fd) == 0 && chdir("/") == 0, "fchdir/cwd restore");
+    close(fd);
+    auto* directory = opendir("/dev");
+    check(directory != nullptr, "opendir");
+    unsigned count = 0;
+    bool found = false;
+    while (auto* entry = readdir(directory)) {
+        ++count;
+        if (strlen(entry->d_name) == 4 && entry->d_name[0] == 't')
+            found = true;
+    }
+    check(count == 6 && found, "devfs enumeration");
+    rewinddir(directory);
+    check(readdir(directory)->d_name[0] == '.', "directory rewind");
+    check(closedir(directory) == 0, "closedir");
+    int descriptors[29];
+    for (auto& descriptor : descriptors) {
+        descriptor = open("/dev/null", O_RDONLY);
+        check(descriptor >= 3, "fill descriptors");
+    }
+    check(open("/dev/null", O_RDONLY) == -1 && errno == EMFILE, "descriptor exhaustion");
+    for (auto descriptor : descriptors)
+        close(descriptor);
+    print("userspace: VFS/devfs/descriptors passed\n");
+}
+
 void irq_tests() {
     auto child = fork();
     if (!child) {
@@ -440,8 +545,17 @@ extern "C" int main(int argc, char** argv, char**) {
     exec_tests();
     lifecycle_tests();
     irq_tests();
+    vfs_tests();
     print("tunix: userspace process and IRQ tests passed\n");
 #endif
+    const auto keyboard_child = fork();
+    check(keyboard_child >= 0, "typing demo fork");
+    if (!keyboard_child) {
+        char name[] = "/bin/keytest";
+        char* arguments[] = {name, nullptr};
+        execve(name, arguments, nullptr);
+        fail("typing demo exec");
+    }
     // Init remains the orphan reaper. PID 1 exiting is a fatal system error.
     for (;;) {
         while (waitpid(-1, nullptr, WNOHANG) > 0) {

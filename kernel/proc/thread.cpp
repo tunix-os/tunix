@@ -13,6 +13,12 @@
 #include <new> // Placement construction only; no global allocating new/delete.
 
 namespace kernel::thread {
+
+bool interruption_pending() {
+    auto* thread = current();
+    return thread && __atomic_load_n(&thread->interrupt_requested, __ATOMIC_ACQUIRE);
+}
+
 namespace {
 alignas(Thread) uint8_t storage[64][sizeof(Thread)];
 Thread* threads[64];

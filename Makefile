@@ -30,6 +30,7 @@ help:
 	  'make test-kvm        Verify common TSC, TLB flushes, wakes and clock/HLT fallbacks' \
 	  'make test-kvm-monitor Verify native monitor waits (KVM cpu-pm opt-in)' \
 	  'make test-userspace   Validate process, COW, clone, signals, exec and device IRQs' \
+	  'make test-keyboard    Validate PS/2 IRQ input, VGA, devfs and terminal reads' \
 	  'make test-user-irqs   Run the userspace suite including a real PIT driver' \
 	  'make benchmark       Measure IRQ, clock and memory paths using host CPU/KVM' \
 	  'make check-tools      Check tools for build, images, and QEMU' \

@@ -25,6 +25,11 @@ void put(char c) {
 }
 
 namespace kernel::serial {
+void write_raw(const char* text) {
+    for (; *text; ++text)
+        put(*text);
+}
+
 void initialize() {
     out(com1 + 1, 0);    // interrupts disabled
     out(com1 + 3, 0x80); // divisor latch

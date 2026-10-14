@@ -1,0 +1,178 @@
+# VFS, device nodes, and keyboard input
+
+Tunix now has a kernel VFS with a small immutable in-memory root, a devfs mount,
+and a kernel PS/2 driver feeding a terminal. It is a POSIX-oriented subset;
+it does not implement a persistent filesystem or require changes to raw-sector
+GRUB boot. `make run` still uses host CPU features and KVM.
+
+## Try typing
+
+Run `make run`, focus QEMU's graphical guest window, and wait for
+`keytest: ready>`. Type a line and press Enter. The program reads stdin using
+`read()` and prints `keytest: received: ...` to stdout, visible on VGA and serial.
+Backspace erases the last character; Ctrl-U discards the unfinished line.
+Ctrl-D submits an unfinished line without a newline, or returns EOF when the
+line is empty. Init launches `/bin/keytest` and remains the orphan reaper.
+After Ctrl-D ends the program, init stays alive; it does not respawn the demo.
+
+The first keyboard layout is US ASCII. Shift, Caps Lock, Ctrl, repeat,
+press/release, keypad Enter/slash, and extended-prefix handling are supported.
+Arrow/function keys have no editing action. Caps Lock state is software-only;
+physical keyboard LED updates, USB/HID, mouse support, and layout selection
+remain future work. Serial output is a debug mirror; typing in the host serial
+terminal is not guest keyboard input. For a headless VM, use QMP key injection
+or the automated keyboard test.
+
+## Namespace and backends
+
+The embedded root contains `/bin/init`, `/bin/child`, and `/bin/keytest` as
+read-only executable regular files. Devfs covers `/dev` and publishes:
+
+| Path | Operations |
+| --- | --- |
+| `/dev/console` | Bootstrap terminal input and VGA/serial output |
+| `/dev/tty0` | Same terminal state, exposed as the first virtual terminal |
+| `/dev/null` | Read EOF, discard writes |
+| `/dev/zero` | Read zeros, discard writes |
+
+Directory entries, filesystem nodes, mounts, open-file descriptions, and
+per-process descriptor tables are separate objects. Pathname traversal handles
+absolute/relative names, repeated slashes, `.`, `..`, trailing slashes, and mount
+crossing. `..` at the devfs root returns to `/`; `..` at `/` stays there.
+
+The root and devfs are explicitly initialized before init. Directory entries,
+nodes and mounts have permanent lifetime and immutable metadata in this first
+version. Child lookup/enumeration scan the small bootstrap table; there is no
+namespace-wide runtime lock. `Filesystem` lookup/enumeration operations and
+file `Operations` are separate backend interfaces. A bootstrap device registry
+associates names and major/minor identifiers with character-device operations.
+
+Future userspace filesystem/device adapters will need IPC, authenticated service
+handles, cancellation, and server-death handling. The interfaces can block and
+return errors, and no descriptor-table spinlock spans a backend call. They do
+not yet implement remote services. Mutable namespaces will additionally need
+owning path/node references, directory mutation locks and cache invalidation.
+Exec currently obtains a permanent immutable image view from the embedded
+backend after VFS lookup; remote executable contents will need owned staging.
+
+There are no disk filesystems, writable files, creation/unlink/rename, symlinks,
+user mount/unmount calls, page cache, block I/O, or general permission/credential
+policy yet. Metadata reports uid/gid zero and fixed modes, not a multi-user
+security boundary. Major/minor device IDs use `(major << 32) | minor` in tunix's
+own ABI. Stat timestamps are zero because immutable embedded files have no
+persistent timestamps.
+
+## File and process semantics
+
+Libc supplies open/openat, read/write, close, dup/dup2, fcntl, stat/fstat/fstatat,
+lseek, chdir/fchdir/getcwd and opendir/readdir/rewinddir/closedir/dirfd. Directory
+reads use a tunix fixed-record getdents extension internally; ordinary read on
+a directory fails with EISDIR. Seeking directories supports rewind to offset
+zero only. Directory streams use an anonymous mapping for their small buffer.
+
+Each successful open creates a new reference-counted open-file description.
+Dup and fork share its offset and status flags. Each descriptor owns CLOEXEC
+independently. CLONE_FILES shares a descriptor table; exec unshares it before
+closing CLOEXEC entries. Cwd is independently inherited and retained across
+exec; CLONE_FS is not implemented. Init starts with descriptors 0, 1 and 2
+opened on `/dev/console` with read, write and write access respectively.
+
+Operation lookup takes an owning file reference under a short table spinlock;
+close detaches the slot and performs final release after unlocking. An operation
+already in progress can finish through its pin after another thread closes the
+slot. Shared regular-file offsets and directory cookies have per-description
+sleeping mutexes. Acquiring a contended operation mutex checks pending signals
+and yields, preventing an exec/exit dependency on an uninterruptible sibling.
+Terminal input waits own neither the file-position mutex nor the terminal-state
+mutex. Streams have no per-open input queue: competing readers consume the same
+terminal input, rather than receiving duplicate keystrokes.
+
+Checked transfer adapters keep raw user pointers out of backends. A failed
+terminal copy leaves its staged input available; failed directory copying does
+not advance that entry's cookie. Character devices reject lseek with ESPIPE.
+Unsupported creation/truncation fails with EROFS. Pathnames are limited to 1023
+bytes (exec currently 127), components to 63 bytes, and tables to 32 descriptors.
+Tunix's fixed-width stat, dirent and termios layouts are not Linux binary ABI.
+
+## Terminal behavior
+
+The terminal supports ICANON, ECHO, ECHOE, ECHOK, ECHONL, ICRNL and OPOST/ONLCR.
+VERASE, VKILL, VEOF and optional VEOL select canonical editing/boundaries.
+Canonical reads wait for a completed line or EOF boundary and return at most
+one such record, retaining the unread suffix for small buffers. EOF is a queue
+boundary, not a stored byte or permanent hangup. Echoed tabs expand to eight
+spaces with tracked erase width; raw input still contains the tab byte.
+
+Noncanonical input supports VMIN=1/VTIME=0 (wait for at least one byte) and
+VMIN=0/VTIME=0 (return available bytes immediately, or zero). O_NONBLOCK returns
+EAGAIN when no queued input is available, including in VMIN=0 mode. Unsupported
+termios flags, timers, baud controls and VMIN values fail with EINVAL rather
+than pretending to work. Keyboard control NUL is preserved in noncanonical reads.
+
+isatty, tcgetattr, tcsetattr and tcflush use terminal ioctls. Output is synchronous,
+so TCSADRAIN has no asynchronous transmit queue to wait for. TCSAFLUSH also
+flushes input. Changing canonical to noncanonical publishes an unfinished line;
+other queued input is retained. Mode changes do not retroactively reinterpret
+stored bytes. Terminal output applies newline processing before sending raw
+bytes to VGA and COM1; kernel logs retain their existing newline/color behavior.
+VGA supports carriage return, line feed, backspace, tabs, scrolling and a visible
+hardware cursor. NUL writes are counted but do not render a glyph.
+
+Terminal waits are interruptible. Signals produce EINTR or restart read with
+SA_RESTART; a killed/exec-retired reader releases its file operation pin before
+termination. Full controlling-terminal/session semantics, foreground groups,
+ISIG-generated signals, job control, timed noncanonical reads, poll/select,
+pseudoterminals and additional terminals remain future work.
+
+## IRQ and worker contracts
+
+The driver performs bounded controller/keyboard command polling, disables
+controller translation, selects scan-code set 2, and configures IRQ1 using ACPI
+interrupt overrides. Unsupported/missing hardware or initialization failure
+leaves input unavailable without an unbounded boot wait. The unused auxiliary
+port is disabled; a future mouse driver must coordinate shared controller access.
+
+The hard handler drains available bytes into a preallocated 256-byte queue and
+wakes a BSP kernel worker. The existing IRQ dispatcher owns LAPIC EOI. No user
+code, allocation, decoding, logging, terminal echo or blocking occurs in the
+hard handler. The worker decodes scan codes and feeds terminal input under a
+sleeping lock. Driver/route storage is kernel-owned and permanent; opening or
+closing a terminal does not change hardware ownership. It stays separate from
+the existing userspace PIT IRQ capability/API.
+
+Queue overflow/parity errors reset decoder modifier/prefix state and discard the
+unfinished terminal line. The terminal has a 4096-entry committed input queue
+and 256-byte line buffer (255 ordinary bytes plus a delimiter). Overflow drops
+a whole newly completed line; counters are internal diagnostics, not a public
+ioctl yet. These are bounded initial capacities, not unbounded buffering promises.
+
+## Validation
+
+```sh
+make -j6 test                     # includes sanitized production scan-code decoder
+make test-userspace              # includes VFS/descriptor/process tests
+make test-keyboard               # actual PS/2 keys injected through QMP; host KVM
+make test-keyboard USER_TEST_CPUS=16
+make test-keyboard BUILD_DIR=build/tcg USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC
+```
+
+The keyboard runner waits for the demo, sends real emulated make/break sequences,
+and checks both serial output and the physical VGA text buffer. It exercises
+Shift/Caps/Backspace, partial canonical reads, invalid buffers without losing
+input, EOF boundaries including queued newline/EOF, kill-line editing,
+noncanonical input without Enter, control NUL, VMIN=0, unsupported timers,
+EINTR/SA_RESTART and blocked-reader termination. Temporary QMP/log/overlay files
+are isolated and the QEMU child is always reaped.
+
+Userspace VFS tests cover paths, mount crossing, stat types, regular contents,
+shared/independent offsets, fork, CLONE_FILES/exec unsharing, CLOEXEC, cwd,
+/dev/null and /dev/zero, directory enumeration and descriptor exhaustion.
+Existing process, signal, SIMD/TLS and userspace IRQ tests remain required.
+Production validation can run `tools/keyboard_test.py` directly against a
+SELF_TESTS=0 image, omitting --require-vfs-tests. Existing kernel smoke alone
+still does not establish userspace/keyboard coverage.
+
+References: [POSIX open](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html),
+[terminal interface](https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap11.html),
+[QEMU monitor key injection](https://www.qemu.org/docs/master/system/monitor.html),
+[QEMU PS/2 implementation](https://github.com/qemu/qemu/blob/master/hw/input/ps2.c).

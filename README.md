@@ -5,8 +5,9 @@ feature baseline, with x86_64 assembly entry code and future userspace services.
 It currently boots from raw disk bytes, prints to VGA and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.
 Userspace supports COW fork, clone, exec, exit/wait, basic POSIX-oriented signals,
-and a driver-thread IRQ API. The scheduler is deliberately simple; filesystems
-and general IPC remain future work.
+and a driver-thread IRQ API. The scheduler is deliberately simple. A kernel VFS
+provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
+Persistent filesystems and general IPC remain future work.
 
 ## Build and run
 
@@ -46,7 +47,8 @@ make test-faults test-interrupts      # protection faults, IST and register retu
 make test-xstate                     # state preservation and forced backends
 make test-kvm                        # common TSC, TLB/wake tests and forced fallbacks
 make test-kvm-monitor                # native monitor waits; explicit KVM cpu-pm opt-in
-make test-userspace                  # native KVM processes, signals and real driver IRQs
+make test-userspace                  # native KVM processes, signals, VFS and real driver IRQs
+make test-keyboard                   # inject real PS/2 keys; verify VGA and terminal reads
 make test-userspace USER_TEST_CPUS=16 # full userspace suite with SMP stress
 make benchmark QEMU_CPUS=4            # host/KVM performance measurements
 make benchmark QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client QEMU_CPUS=4
@@ -121,15 +123,25 @@ kernel/mm/           Physical/virtual allocation, heap and scheduling checkpoint
 kernel/proc/         Process ownership, FIFO scheduler, preemption and waits
 kernel/irq/          Timers and CPU-affine deferred work
 kernel/firmware/     Validated ACPI discovery
-kernel/drivers/      VGA and COM1
+kernel/drivers/      VGA, COM1 and PS/2 keyboard
+kernel/fs/           Kernel VFS, embedded root, devfs and descriptor ownership
+kernel/tty/          Terminal editing, input waits and termios subset
 kernel/include/      Kernel interfaces and hardware policies
 kernel/tests/        Boot self-tests and opt-in performance measurements
 kernel/sys/         Syscall entry dispatch and user interfaces
-kernel/fs,ipc/      Future filesystem and general IPC boundaries
+kernel/ipc/          Future general IPC boundary
 include/tunix/       Shared syscall, signal and IRQ ABI
 userspace/           Static init/libc, process tests; future shell/services
 mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
 ```
+
+`make run` starts `/bin/keytest`: focus the QEMU guest window and type a line.
+Backspace edits, Enter submits, Ctrl-U clears the unfinished line, and Ctrl-D
+submits it or ends input when empty. Output appears on VGA and serial. Typing
+in the serial terminal does not feed the PS/2 keyboard; headless input can use QMP.
+
+[docs/vfs.md](docs/vfs.md) describes the VFS/device/terminal interfaces, ownership,
+future service boundaries, keyboard tests and current limits.
 
 [docs/userspace.md](docs/userspace.md) describes the process ABI, ownership,
 signal semantics, driver API, validation, and current POSIX limits.

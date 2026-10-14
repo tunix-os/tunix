@@ -1,8 +1,8 @@
-USER_ELFS := $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/child.elf
+USER_ELFS := $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/child.elf $(BUILD_DIR)/userspace/keytest.elf
 USER_FLAGS := -m64 -march=x86-64-v3 -mtune=$(KERNEL_TUNE) -ffreestanding -fno-pie -fno-pic \
   -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
-USER_COMMON := $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o
+USER_COMMON := $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o $(BUILD_DIR)/userspace/libc/directory.o
 ifeq ($(FORCE_FXSAVE),1)
 USER_FLAGS += -mno-avx -mno-avx2
 endif
@@ -22,8 +22,11 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/main.o $(BUILD_DIR)
 	$(LD) -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/child.elf: $(BUILD_DIR)/userspace/tests/child.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
+$(BUILD_DIR)/userspace/keytest.elf: $(BUILD_DIR)/userspace/keytest/main.o $(USER_COMMON) userspace/linker.ld
+	$(LD) -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS)
 	@mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
-	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' -c "$<" -o "$@"
--include $(USER_COMMON:.o=.d) $(BUILD_DIR)/userspace/init/main.d $(BUILD_DIR)/userspace/tests/child.d
+	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' \
+	  -DTUNIX_KEYTEST_ELF='"$(abspath $(word 3,$(USER_ELFS)))"' -c "$<" -o "$@"
+-include $(USER_COMMON:.o=.d) $(BUILD_DIR)/userspace/init/main.d $(BUILD_DIR)/userspace/tests/child.d $(BUILD_DIR)/userspace/keytest/main.d

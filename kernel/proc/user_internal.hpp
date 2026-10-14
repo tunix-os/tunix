@@ -3,6 +3,7 @@
 #include <kernel/user_memory.hpp>
 #include <kernel/userspace.hpp>
 #include <tunix/abi.h>
+#include <kernel/vfs.hpp>
 
 namespace kernel::user {
 constexpr unsigned max_processes = 32, max_signal_depth = 4;
@@ -54,12 +55,7 @@ private:
     thread::Mutex& lock_;
 };
 
-struct Files {
-    unsigned references = 1;
-    SpinLock lock;
-    uint8_t access[32]{}; // Bootstrap console: readable=1, writable=2.
-    uint32_t close_on_exec = 0;
-};
+using Files = vfs::Files;
 enum class State { building, live, exiting, zombie };
 
 struct Process {
@@ -82,6 +78,7 @@ struct Process {
     tunix_siginfo info[65]{};
     Actions* actions = nullptr;
     Files* files = nullptr;
+    vfs::Dentry* cwd = nullptr; // Permanent bootstrap node, independently inherited.
     uint64_t capabilities = 0;
     thread::WaitQueue events;
 };
@@ -126,6 +123,7 @@ bool no_zombie(Process& process);
 long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout);
 void futex_wake_address(Space& space, uintptr_t address);
 void wake_futex_waiters();
+long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
 long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c);
 void release_interrupts(int32_t pid);
 void wake_irq_waiters();

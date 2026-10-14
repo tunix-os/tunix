@@ -5,75 +5,6 @@
 
 namespace kernel::user {
 namespace {
-long write_console(int fd, uintptr_t address, size_t bytes) {
-    auto& p = *current_task()->process;
-    {
-        LockedIrq guard(p.files->lock);
-        if (fd < 0 || fd >= 32 || !(p.files->access[fd] & 2))
-            return -TU_EBADF;
-    }
-    if (bytes > INT64_MAX)
-        return -TU_EINVAL;
-    size_t done = 0;
-    while (done < bytes) {
-        char buffer[129];
-        const auto count = bytes - done < 128 ? bytes - done : 128;
-        if (!copy_from(*p.space, buffer, address + done, count))
-            return done ? long(done) : -TU_EFAULT;
-        buffer[count] = 0;
-        // The bootstrap console treats NUL as a nonprinting terminal control.
-        // Preserve subsequent spans, and emit each span without per-byte printf.
-        console::Record record;
-        size_t start = 0;
-        for (size_t i = 0; i <= count; ++i)
-            if (!buffer[i]) {
-                console::write(buffer + start);
-                start = i + 1;
-            }
-        done += count;
-    }
-    return long(done);
-}
-
-long file_call(int operation, int fd, int argument, uint64_t value) {
-    auto& files = *current_task()->process->files;
-    LockedIrq guard(files.lock);
-    if (fd < 0 || fd >= 32 || !files.access[fd])
-        return -TU_EBADF;
-    if (operation == TU_READ)
-        return (files.access[fd] & 1) ? 0 : -TU_EBADF;
-    if (operation == TU_CLOSE) {
-        files.access[fd] = 0;
-        files.close_on_exec &= ~(1u << fd);
-        return 0;
-    }
-    if (operation == TU_FCNTL) {
-        if (argument == 1)
-            return (files.close_on_exec >> fd) & 1; // F_GETFD.
-        if (argument == 2) {                        // F_SETFD / FD_CLOEXEC.
-            if (value & ~1ull)
-                return -TU_EINVAL;
-            files.close_on_exec = (files.close_on_exec & ~(1u << fd)) | (uint32_t(value) << fd);
-            return 0;
-        }
-        return -TU_EINVAL;
-    }
-    if (operation == TU_DUP2) {
-        if (argument < 0 || argument >= 32)
-            return -TU_EBADF;
-        if (fd == argument)
-            return fd;
-    } else {
-        for (argument = 0; argument < 32 && files.access[argument]; ++argument) {
-        }
-        if (argument == 32)
-            return -TU_EMFILE;
-    }
-    files.access[argument] = files.access[fd];
-    files.close_on_exec &= ~(1u << argument);
-    return argument;
-}
-
 long sleep(uintptr_t request, uintptr_t remainder) {
     auto& task = *current_task();
     tunix_timespec duration;
@@ -163,14 +94,24 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_YIELD:
         thread::yield();
         return 0;
+    case TU_OPEN:
+    case TU_OPENAT:
+    case TU_STAT:
+    case TU_FSTAT:
+    case TU_FSTATAT:
+    case TU_LSEEK:
+    case TU_IOCTL:
+    case TU_GETCWD:
+    case TU_CHDIR:
+    case TU_FCHDIR:
+    case TU_GETDENTS:
     case TU_WRITE:
-        return write_console(int(a), b, c);
     case TU_READ:
     case TU_CLOSE:
     case TU_DUP:
     case TU_DUP2:
     case TU_FCNTL:
-        return file_call(int(frame.rax), int(a), int(b), c);
+        return file_syscall(int(frame.rax), a, b, c, d);
     case TU_MMAP:
         if (d != (TU_MAP_PRIVATE | TU_MAP_ANONYMOUS) || int64_t(e) != -1 || frame.r9 ||
             (c & ~7ull) || (c & 6) == 6)

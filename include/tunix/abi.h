@@ -8,13 +8,18 @@
 enum tunix_syscall {
     TU_READ = 0,
     TU_WRITE = 1,
+    TU_OPEN = 2,
     TU_CLOSE = 3,
+    TU_STAT = 4,
+    TU_FSTAT = 5,
+    TU_LSEEK = 8,
     TU_MMAP = 9,
     TU_MPROTECT = 10,
     TU_MUNMAP = 11,
     TU_SIGACTION = 13,
     TU_SIGPROCMASK = 14,
     TU_SIGRETURN = 15,
+    TU_IOCTL = 16,
     TU_YIELD = 24,
     TU_PAUSE = 34,
     TU_SIGPENDING = 127,
@@ -30,6 +35,9 @@ enum tunix_syscall {
     TU_WAITPID = 61,
     TU_KILL = 62,
     TU_FCNTL = 72,
+    TU_GETCWD = 79,
+    TU_CHDIR = 80,
+    TU_FCHDIR = 81,
     TU_SETPGID = 109,
     TU_GETPPID = 110,
     TU_GETPGRP = 111,
@@ -40,6 +48,9 @@ enum tunix_syscall {
     TU_SET_TID_ADDRESS = 218,
     TU_EXIT_GROUP = 231,
     TU_TGKILL = 234,
+    TU_OPENAT = 257,
+    TU_FSTATAT = 262,
+    TU_GETDENTS = 518,
     TU_IRQ_BIND = 512,
     TU_IRQ_WAIT = 513,
     TU_IRQ_ACK = 514,
@@ -63,8 +74,15 @@ enum tunix_errno {
     TU_EACCES = 13,
     TU_EFAULT = 14,
     TU_EBUSY = 16,
+    TU_ENODEV = 19,
+    TU_ENOTDIR = 20,
+    TU_EISDIR = 21,
     TU_EINVAL = 22,
     TU_EMFILE = 24,
+    TU_ENOTTY = 25,
+    TU_ESPIPE = 29,
+    TU_EROFS = 30,
+    TU_ERANGE = 34,
     TU_ENOSYS = 38,
     TU_ENAMETOOLONG = 36,
     TU_ETIMEDOUT = 110
@@ -163,3 +181,86 @@ struct tunix_irq_event {
 /* Bootstrap grants init this PIT capability (ports 0x40..0x43 and IRQ0's
  * firmware-resolved GSI). Active IRQ ownership never propagates through fork. */
 enum { TU_DEVICE_PIT = 1 };
+
+/* File status belongs to an open description; CLOEXEC belongs to each fd.
+ * Unsupported creation/mutation flags fail explicitly on the bootstrap root. */
+enum {
+    TU_O_RDONLY = 0,
+    TU_O_WRONLY = 1,
+    TU_O_RDWR = 2,
+    TU_O_ACCMODE = 3,
+    TU_O_CREAT = 0x40,
+    TU_O_EXCL = 0x80,
+    TU_O_TRUNC = 0x200,
+    TU_O_APPEND = 0x400,
+    TU_O_NONBLOCK = 0x800,
+    TU_O_DIRECTORY = 0x10000,
+    TU_O_CLOEXEC = 0x80000,
+    TU_F_DUPFD = 0,
+    TU_F_GETFD = 1,
+    TU_F_SETFD = 2,
+    TU_F_GETFL = 3,
+    TU_F_SETFL = 4,
+    TU_F_DUPFD_CLOEXEC = 1030,
+    TU_AT_FDCWD = -100,
+    TU_AT_SYMLINK_NOFOLLOW = 0x100,
+    TU_SEEK_SET = 0,
+    TU_SEEK_CUR = 1,
+    TU_SEEK_END = 2,
+    TU_S_IFMT = 0170000,
+    TU_S_IFREG = 0100000,
+    TU_S_IFDIR = 0040000,
+    TU_S_IFCHR = 0020000
+};
+
+/* Fixed-width tunix layout, not a claim of Linux struct/binary compatibility. */
+struct tunix_stat {
+    uint64_t st_dev, st_ino, st_nlink, st_rdev;
+    uint32_t st_mode, st_uid, st_gid, reserved;
+    int64_t st_size, st_blksize, st_blocks;
+    struct tunix_timespec st_atim, st_mtim, st_ctim;
+};
+
+/* Fixed-size records make checked directory copying atomic per entry. */
+struct tunix_dirent {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type, reserved[5];
+    char d_name[64];
+};
+
+enum {
+    TU_NCCS = 8,
+    TU_VEOF = 0,
+    TU_VERASE = 1,
+    TU_VKILL = 2,
+    TU_VMIN = 3,
+    TU_VTIME = 4,
+    TU_VEOL = 5,
+    TU_ICRNL = 0x100,
+    TU_OPOST = 1,
+    TU_ONLCR = 4,
+    TU_ICANON = 2,
+    TU_ECHO = 8,
+    TU_ECHOE = 16,
+    TU_ECHOK = 32,
+    TU_ECHONL = 64,
+    TU_TCGETS = 0x5401,
+    TU_TCSETS = 0x5402,
+    TU_TCSETSW = 0x5403,
+    TU_TCSETSF = 0x5404,
+    TU_TCFLSH = 0x540b,
+    TU_TCSANOW = 0,
+    TU_TCSADRAIN = 1,
+    TU_TCSAFLUSH = 2,
+    TU_TCIFLUSH = 0,
+    TU_TCOFLUSH = 1,
+    TU_TCIOFLUSH = 2
+};
+
+struct tunix_termios {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    uint8_t c_cc[TU_NCCS];
+    uint32_t c_ispeed, c_ospeed;
+};

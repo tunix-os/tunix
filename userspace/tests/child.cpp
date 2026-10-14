@@ -19,7 +19,7 @@ extern "C" int main(int argc, char** argv, char** envp) {
     if (argc != 2 || !equal(argv[1], "test") || !envp[0] || !equal(envp[0], "TUNIX_TEST=1") ||
         getpid() != gettid())
         return 1;
-    if (write(3, "x", 1) != -1 || errno != EBADF)
+    if (fcntl(3, F_GETFD) != -1 || errno != EBADF || write(3, "x", 1) != -1 || errno != EBADF)
         return 2;
     return 42;
 }

@@ -34,7 +34,8 @@ bool worker_started();
 bool in_deferred();
 void set_deferred(bool active);
 bool multitasking_self_test();
-Thread* current(); // Borrowed, current thread only. Null on the boot/idle stack.
+Thread* current();           // Borrowed, current thread only. Null on the boot/idle stack.
+bool interruption_pending(); // Current-thread signal/termination flag; false without a thread.
 Id id(const Thread& thread);
 process::Process& owner(const Thread& thread);
 // create returns one owning reference; retain/release manage extra references.

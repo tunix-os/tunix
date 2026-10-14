@@ -131,13 +131,85 @@ int dup2(int fd, int newfd) {
 
 int fcntl(int fd, int op, ...) {
     unsigned arg = 0;
-    if (op == F_SETFD) {
+    if (op == F_SETFD || op == F_SETFL || op == F_DUPFD || op == F_DUPFD_CLOEXEC) {
         va_list ap;
         va_start(ap, op);
         arg = unsigned(va_arg(ap, int));
         va_end(ap);
     }
     return call(TU_FCNTL, fd, op, arg);
+}
+
+int open(const char* name, int flags, ...) {
+    return call(TU_OPEN, pointer(name), unsigned(flags));
+}
+
+int openat(int fd, const char* name, int flags, ...) {
+    return call(TU_OPENAT, fd, pointer(name), unsigned(flags));
+}
+
+int stat(const char* name, struct stat* result) {
+    static_assert(sizeof(struct stat) == sizeof(tunix_stat));
+    return call(TU_STAT, pointer(name), pointer(result));
+}
+
+int fstat(int fd, struct stat* result) {
+    return call(TU_FSTAT, fd, pointer(result));
+}
+
+int fstatat(int fd, const char* name, struct stat* result, int flags) {
+    return call(TU_FSTATAT, fd, pointer(name), pointer(result), unsigned(flags));
+}
+
+off_t lseek(int fd, off_t offset, int origin) {
+    return call(TU_LSEEK, fd, offset, origin);
+}
+
+char* getcwd(char* buffer, size_t bytes) {
+    if (!buffer || !bytes) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    return call(TU_GETCWD, pointer(buffer), bytes) < 0 ? nullptr : buffer;
+}
+
+int chdir(const char* name) {
+    return call(TU_CHDIR, pointer(name));
+}
+
+int fchdir(int fd) {
+    return call(TU_FCHDIR, fd);
+}
+
+int ioctl(int fd, unsigned long command, ...) {
+    va_list ap;
+    va_start(ap, command);
+    const uintptr_t argument =
+        command == TU_TCFLSH ? uintptr_t(va_arg(ap, int)) : pointer(va_arg(ap, void*));
+    va_end(ap);
+    return call(TU_IOCTL, fd, command, argument);
+}
+
+int tcgetattr(int fd, struct termios* result) {
+    static_assert(sizeof(struct termios) == sizeof(tunix_termios));
+    return call(TU_IOCTL, fd, TU_TCGETS, pointer(result));
+}
+
+int tcsetattr(int fd, int action, const struct termios* value) {
+    if (action < TCSANOW || action > TCSAFLUSH) {
+        errno = EINVAL;
+        return -1;
+    }
+    return call(TU_IOCTL, fd, TU_TCSETS + unsigned(action), pointer(value));
+}
+
+int tcflush(int fd, int queue) {
+    return call(TU_IOCTL, fd, TU_TCFLSH, queue);
+}
+
+int isatty(int fd) {
+    struct termios value;
+    return tcgetattr(fd, &value) == 0;
 }
 
 int nanosleep(const timespec* p, timespec* r) {

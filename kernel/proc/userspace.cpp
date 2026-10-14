@@ -4,10 +4,10 @@
 #include <kernel/clock.hpp>
 #include <kernel/x86_io.hpp>
 #include <new>
+#include <kernel/terminal.hpp>
+#include <kernel/keyboard.hpp>
 
 extern "C" [[noreturn]] void x86_enter_user(kernel::x86::InterruptFrame*);
-extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start[],
-    tunix_child_end[];
 
 namespace kernel::user {
 namespace {
@@ -16,13 +16,9 @@ Process* processes[max_processes]{};
 int32_t next_identity = 1;
 
 struct Image {
-    const char* name;
     const uint8_t* begin;
     const uint8_t* end;
 };
-
-const Image images[] = {{"/bin/init", tunix_init_start, tunix_init_end},
-                        {"/bin/child", tunix_child_start, tunix_child_end}};
 
 template <class T> T* object() {
     auto* storage = memory::allocate(sizeof(T), alignof(T));
@@ -39,16 +35,7 @@ void release_actions(Actions* actions) {
 }
 
 void release_files(Files* files) {
-    if (files && !__atomic_sub_fetch(&files->references, 1u, __ATOMIC_ACQ_REL))
-        memory::deallocate(files);
-}
-
-bool equal(const char* a, const char* b) {
-    while (*a && *a == *b) {
-        ++a;
-        ++b;
-    }
-    return *a == *b;
+    vfs::release(files);
 }
 
 bool lock_image(Process& p) {
@@ -112,7 +99,7 @@ Process* prepare_process(Process* parent, uint64_t flags) {
         return nullptr;
     }
     p->actions = object<Actions>();
-    p->files = object<Files>();
+    p->files = vfs::create_files();
     if (!p->actions || !p->files) {
         put(*p);
         return nullptr;
@@ -121,6 +108,7 @@ Process* prepare_process(Process* parent, uint64_t flags) {
         p->parent = parent->pid;
         p->group = __atomic_load_n(&parent->group, __ATOMIC_ACQUIRE);
         p->capabilities = parent->capabilities;
+        p->cwd = __atomic_load_n(&parent->cwd, __ATOMIC_ACQUIRE);
         if (flags & TU_CLONE_SIGHAND) {
             release_actions(p->actions);
             p->actions = parent->actions;
@@ -133,16 +121,21 @@ Process* prepare_process(Process* parent, uint64_t flags) {
         if (flags & TU_CLONE_FILES) {
             release_files(p->files);
             p->files = parent->files;
-            __atomic_add_fetch(&p->files->references, 1u, __ATOMIC_RELAXED);
+            vfs::retain(*p->files);
         } else {
-            LockedIrq guard(parent->files->lock);
-            for (unsigned i = 0; i < 32; ++i)
-                p->files->access[i] = parent->files->access[i];
-            p->files->close_on_exec = parent->files->close_on_exec;
+            release_files(p->files);
+            p->files = vfs::copy_files(*parent->files);
+            if (!p->files) {
+                put(*p);
+                return nullptr;
+            }
         }
     } else {
-        p->files->access[0] = 1;
-        p->files->access[1] = p->files->access[2] = 2;
+        p->cwd = vfs::root();
+        if (!vfs::attach_console(*p->files)) {
+            put(*p);
+            return nullptr;
+        }
         p->capabilities = 1ull << TU_DEVICE_PIT;
     }
     bool inserted = false;
@@ -815,12 +808,13 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     const auto path_error = string(*p.space, path, name, sizeof(name));
     if (path_error)
         return path_error;
-    const Image* image = nullptr;
-    for (const auto& candidate : images)
-        if (equal(name, candidate.name))
-            image = &candidate;
-    if (!image)
-        return -TU_ENOENT;
+    const uint8_t* data;
+    size_t bytes;
+    const auto lookup_error =
+        vfs::image(__atomic_load_n(&p.cwd, __ATOMIC_ACQUIRE), name, data, bytes);
+    if (lookup_error)
+        return lookup_error;
+    const Image image{data, data + bytes};
     auto* args = object<Arguments>();
     if (!args)
         return -TU_ENOMEM;
@@ -831,7 +825,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     }
     x86::InterruptFrame replacement;
     uintptr_t tls;
-    auto* space = load(*image, replacement, tls);
+    auto* space = load(image, replacement, tls);
     if (!space || !initial_stack(*space, replacement, *args)) {
         if (space)
             release_space(*space);
@@ -843,16 +837,10 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     // An exec must unshare CLONE_FILES before close-on-exec, otherwise it
     // would close descriptors belonging to a separate process sharing the table.
     if (__atomic_load_n(&p.files->references, __ATOMIC_ACQUIRE) > 1) {
-        auto* files = object<Files>();
+        auto* files = vfs::copy_files(*p.files);
         if (!files) {
             release_space(*space);
             return -TU_ENOMEM;
-        }
-        {
-            LockedIrq guard(p.files->lock);
-            for (unsigned i = 0; i < 32; ++i)
-                files->access[i] = p.files->access[i];
-            files->close_on_exec = p.files->close_on_exec;
         }
         replacement_files = files;
     }
@@ -911,13 +899,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
             if (action.handler > 1)
                 action = {};
     }
-    {
-        LockedIrq guard(p.files->lock);
-        for (unsigned i = 0; i < 32; ++i)
-            if (p.files->close_on_exec & (1u << i))
-                p.files->access[i] = 0;
-        p.files->close_on_exec = 0;
-    }
+    vfs::close_exec(*p.files);
     __atomic_store_n(&p.executed, true, __ATOMIC_RELEASE);
     frame = replacement;
     return 0;
@@ -930,12 +912,20 @@ bool start() {
                        debug::panic("user-vm", "COW/rollback/OOM self-test failed");
                    if (TUNIX_SELF_TESTS)
                        console::write("userspace: VM rollback/COW OOM passed\n");
+                   terminal::initialize();
+                   if (!vfs::initialize())
+                       debug::panic("vfs", "namespace initialization failed");
+                   (void)keyboard::initialize();
                    auto* p = prepare_process(nullptr, 0);
                    if (!p)
                        debug::panic("user", "init preparation failed");
                    x86::InterruptFrame frame;
                    uintptr_t tls;
-                   p->space = load(images[0], frame, tls);
+                   const uint8_t* data;
+                   size_t bytes;
+                   if (vfs::image(vfs::root(), "/bin/init", data, bytes))
+                       debug::panic("vfs", "init lookup failed");
+                   p->space = load({data, data + bytes}, frame, tls);
                    Arguments args;
                    const char* name = "/bin/init";
                    for (unsigned i = 0; name[i]; ++i)

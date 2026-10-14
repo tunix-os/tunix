@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <kernel/irq_state.hpp>
+#include <kernel/x86_io.hpp>
 
 namespace {
 constexpr size_t width = 80;
@@ -14,8 +15,9 @@ bool writing = false;
 
 // Scrolling copies rows upward and clears the final row. The row/column
 // cursor is protected by the nonblocking writer claim in write().
-void newline() {
-    column = 0;
+void newline(bool carriage_return = true) {
+    if (carriage_return)
+        column = 0;
     if (++row < height) {
         return;
     }
@@ -37,7 +39,7 @@ void initialize() {
     }
 }
 
-void write(const char* text, console::Color color) {
+void render(const char* text, console::Color color, bool kernel_newlines) {
     kernel::x86::IrqGuard guard;
     // Fatal/NMI output can interrupt a logger or race another CPU. Never wait
     // on that writer; console::write still sends the message to serial.
@@ -49,16 +51,43 @@ void write(const char* text, console::Color color) {
     const auto attribute = uint16_t(uint8_t(console::normalize_color(color))) << 8;
     for (; *text; ++text) {
         if (*text == '\n') {
-            newline();
+            newline(kernel_newlines);
         } else if (*text == '\r') {
             column = 0;
-        } else {
+        } else if (*text == '\b') {
+            if (column)
+                --column;
+            else if (row) {
+                --row;
+                column = width - 1;
+            }
+        } else if (*text == '\t') {
+            const auto spaces = 8 - column % 8;
+            for (size_t i = 0; i < spaces; ++i) {
+                screen[row * width + column] = attribute | ' ';
+                if (++column == width)
+                    newline();
+            }
+        } else if (static_cast<uint8_t>(*text) >= 32 && *text != 127) {
             screen[row * width + column] = attribute | static_cast<uint8_t>(*text);
             if (++column == width) {
                 newline();
             }
         }
     }
+    const auto cursor = uint16_t(row * width + column);
+    x86::out8(0x3d4, 0x0f);
+    x86::out8(0x3d5, uint8_t(cursor));
+    x86::out8(0x3d4, 0x0e);
+    x86::out8(0x3d5, uint8_t(cursor >> 8));
     __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
+}
+
+void write(const char* text, console::Color color) {
+    render(text, color, true);
+}
+
+void write_terminal(const char* text) {
+    render(text, console::Color::light_gray, false);
 }
 }

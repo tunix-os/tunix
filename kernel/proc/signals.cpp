@@ -1,4 +1,5 @@
 #include "user_internal.hpp"
+#include <kernel/terminal.hpp>
 #include <kernel/x86_io.hpp>
 #include <stddef.h>
 
@@ -71,6 +72,7 @@ void wake_interruptible(Process& p) {
     }
     wake_futex_waiters();
     wake_irq_waiters();
+    terminal::wake_readers();
 }
 
 bool no_zombie(Process& p) {
@@ -393,7 +395,7 @@ void deliver_signals(x86::InterruptFrame& frame) {
         }
         if (frame.vector == 256 && int64_t(frame.rax) == -TU_EINTR && (a.flags & TU_SA_RESTART) &&
             (task.syscall_number == TU_WAITPID || task.syscall_number == TU_FUTEX ||
-             task.syscall_number == TU_IRQ_WAIT)) {
+             task.syscall_number == TU_IRQ_WAIT || task.syscall_number == TU_READ)) {
             frame.rax = task.syscall_number;
             frame.rip -= 2; // Retry the two-byte SYSCALL after sigreturn.
         }

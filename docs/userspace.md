@@ -17,19 +17,21 @@ make test-userspace USER_TEST_CPUS=16
 make test-userspace USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC USER_TEST_CPUS=4
 ```
 
-`mk/userspace.mk` builds freestanding libc/startup and `/bin/init` and `/bin/child`.
+`mk/userspace.mk` builds freestanding libc/startup, `/bin/init`, `/bin/child`,
+and `/bin/keytest`.
 The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel
 and these payloads from the existing raw-sector image; no filesystem, mount,
 partition table, or host disk installation is involved. The executable catalog
-is deliberately small until VFS exists. `execve` resolves only these exact paths.
-The shell and general IPC remain future work.
+uses the immutable embedded filesystem backend. `execve` resolves bundled
+executables through the kernel VFS, including relative paths. `/bin/keytest` is also bundled. Persistent filesystems, the shell
+and general IPC remain future work.
 
 `SELF_TESTS=1` includes the userspace regression program. `SELF_TESTS=0` builds
-a small init that prints on VGA/serial and reaps adopted children. Init remains
-alive; its termination is a fatal system error. Console descriptors initially
-provide stdin EOF and unbuffered stdout/stderr. These are bootstrap console
-endpoints, not a terminal/keyboard stack or a general file implementation.
-Newlines follow console CR/LF processing and NUL is nonprinting.
+a small init that prints on VGA/serial, launches `/bin/keytest`, and reaps adopted
+children. Init remains alive; its termination is a fatal system error.
+Descriptors 0–2 open `/dev/console`; stdin now reads PS/2 terminal input.
+[VFS and keyboard design](vfs.md) documents shared open-file descriptions,
+devfs, pathname resolution, terminal controls, testing and remaining limits.
 
 ## Entry, memory, and ownership
 
@@ -139,7 +141,7 @@ and SA_NOCLDWAIT discard it. Stop and continue events have separate wait reporti
 Libc supplies sigaction, sigprocmask, pthread_sigmask, sigpending, sigsuspend,
 pause, signal, raise, kill, tgkill and signal-set helpers. SA_SIGINFO, SA_RESTART,
 SA_NODEFER, SA_RESETHAND, SA_NOCLDSTOP and SA_NOCLDWAIT are supported. Restart
-currently covers waitpid, futex and irq_wait; nanosleep returns EINTR/remainder.
+currently covers waitpid, futex, irq_wait and terminal read; nanosleep returns EINTR/remainder.
 Sigsuspend restores the original mask after its handler. Signal entry preserves
 the SysV red zone and uses a validated restorer trampoline.
 
@@ -148,7 +150,8 @@ saved in a protected kernel image and restored on sigreturn, avoiding untrusted
 XRSTOR encodings. Four nested handler frames are supported; exceeding this limit
 terminates the process with SIGSEGV. Alternate signal stacks, realtime queues,
 sigwait/sigtimedwait, editable SIMD ucontext and core files are deferred.
-Sessions/orphaned process-group job-control rules need the future terminal layer.
+Controlling-terminal sessions and orphaned process-group job-control rules remain
+future work; the initial terminal does not generate foreground-group signals.
 
 Design references: [POSIX fork](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html),
 [termination](https://pubs.opengroup.org/onlinepubs/9799919799/functions/_exit.html),

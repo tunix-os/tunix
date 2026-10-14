@@ -108,6 +108,123 @@ int close(int);
 int dup(int);
 int dup2(int, int);
 int fcntl(int, int, ...);
+typedef uint32_t mode_t;
+typedef uint32_t uid_t;
+typedef uint32_t gid_t;
+typedef uint64_t dev_t;
+typedef uint64_t ino_t;
+typedef uint64_t nlink_t;
+typedef uint32_t tcflag_t;
+typedef uint8_t cc_t;
+typedef uint32_t speed_t;
+
+struct stat {
+    uint64_t st_dev, st_ino, st_nlink, st_rdev;
+    uint32_t st_mode, st_uid, st_gid, reserved;
+    int64_t st_size, st_blksize, st_blocks;
+    struct timespec st_atim, st_mtim, st_ctim;
+};
+
+struct termios {
+    tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;
+    cc_t c_cc[TU_NCCS];
+    speed_t c_ispeed, c_ospeed;
+};
+
+struct dirent {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type, reserved[5];
+    char d_name[64];
+};
+typedef struct tunix_directory DIR;
+
+enum {
+    O_RDONLY = TU_O_RDONLY,
+    O_WRONLY = TU_O_WRONLY,
+    O_RDWR = TU_O_RDWR,
+    O_ACCMODE = TU_O_ACCMODE,
+    O_CREAT = TU_O_CREAT,
+    O_EXCL = TU_O_EXCL,
+    O_TRUNC = TU_O_TRUNC,
+    O_APPEND = TU_O_APPEND,
+    O_NONBLOCK = TU_O_NONBLOCK,
+    O_DIRECTORY = TU_O_DIRECTORY,
+    O_CLOEXEC = TU_O_CLOEXEC,
+    F_GETFL = TU_F_GETFL,
+    F_SETFL = TU_F_SETFL,
+    F_DUPFD = TU_F_DUPFD,
+    F_DUPFD_CLOEXEC = TU_F_DUPFD_CLOEXEC,
+    AT_FDCWD = TU_AT_FDCWD,
+    AT_SYMLINK_NOFOLLOW = TU_AT_SYMLINK_NOFOLLOW,
+    SEEK_SET = TU_SEEK_SET,
+    SEEK_CUR = TU_SEEK_CUR,
+    SEEK_END = TU_SEEK_END,
+    S_IFMT = TU_S_IFMT,
+    S_IFREG = TU_S_IFREG,
+    S_IFDIR = TU_S_IFDIR,
+    S_IFCHR = TU_S_IFCHR,
+    DT_DIR = 4,
+    DT_REG = 8,
+    DT_CHR = 2,
+    ENOTDIR = TU_ENOTDIR,
+    EISDIR = TU_EISDIR,
+    EROFS = TU_EROFS,
+    ENOTTY = TU_ENOTTY,
+    ESPIPE = TU_ESPIPE,
+    ERANGE = TU_ERANGE,
+    EMFILE = TU_EMFILE,
+    EACCES = TU_EACCES,
+    ENAMETOOLONG = TU_ENAMETOOLONG,
+    NCCS = TU_NCCS,
+    VEOF = TU_VEOF,
+    VERASE = TU_VERASE,
+    VKILL = TU_VKILL,
+    VMIN = TU_VMIN,
+    VTIME = TU_VTIME,
+    VEOL = TU_VEOL,
+    ICRNL = TU_ICRNL,
+    OPOST = TU_OPOST,
+    ONLCR = TU_ONLCR,
+    ICANON = TU_ICANON,
+    ECHO = TU_ECHO,
+    ECHOE = TU_ECHOE,
+    ECHOK = TU_ECHOK,
+    ECHONL = TU_ECHONL,
+    TCSANOW = TU_TCSANOW,
+    TCSADRAIN = TU_TCSADRAIN,
+    TCSAFLUSH = TU_TCSAFLUSH,
+    TCIFLUSH = TU_TCIFLUSH,
+    TCOFLUSH = TU_TCOFLUSH,
+    TCIOFLUSH = TU_TCIOFLUSH
+};
+
+#define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
+#define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
+#define S_ISCHR(m) (((m) & S_IFMT) == S_IFCHR)
+#define st_atime st_atim.tv_sec
+#define st_mtime st_mtim.tv_sec
+#define st_ctime st_ctim.tv_sec
+int open(const char*, int, ...);
+int openat(int, const char*, int, ...);
+int stat(const char*, struct stat*);
+int fstat(int, struct stat*);
+int fstatat(int, const char*, struct stat*, int);
+off_t lseek(int, off_t, int);
+char* getcwd(char*, size_t);
+int chdir(const char*);
+int fchdir(int);
+int ioctl(int, unsigned long, ...);
+int isatty(int);
+int tcgetattr(int, struct termios*);
+int tcsetattr(int, int, const struct termios*);
+int tcflush(int, int);
+DIR* opendir(const char*);
+struct dirent* readdir(DIR*);
+int closedir(DIR*);
+void rewinddir(DIR*);
+int dirfd(DIR*);
 int nanosleep(const struct timespec*, struct timespec*);
 int sched_yield(void);
 pid_t getpgrp(void);
