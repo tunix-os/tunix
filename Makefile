@@ -2,6 +2,7 @@
 .DELETE_ON_ERROR:
 
 include mk/config.mk
+include mk/userspace.mk
 include mk/kernel.mk
 include mk/images.mk
 include mk/qemu.mk
@@ -14,6 +15,7 @@ help:
 	@printf '%s\n' \
 	  'make                  Build the freestanding x86_64 kernel' \
 	  'make kernel           Build only the kernel ELF' \
+	  'make userspace        Build bundled static userspace ELF programs and libc' \
 	  'make disk / image     Create a bootable raw disk; no filesystem' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run-headless     Boot raw disk in terminal (Ctrl-a x exits)' \
@@ -27,6 +29,8 @@ help:
 	  'make test-baseline   Verify rejection of CPUs below the minimum ISA' \
 	  'make test-kvm        Verify common TSC, TLB flushes, wakes and clock/HLT fallbacks' \
 	  'make test-kvm-monitor Verify native monitor waits (KVM cpu-pm opt-in)' \
+	  'make test-userspace   Validate process, COW, clone, signals, exec and device IRQs' \
+	  'make test-user-irqs   Run the userspace suite including a real PIT driver' \
 	  'make benchmark       Measure IRQ, clock and memory paths using host CPU/KVM' \
 	  'make check-tools      Check tools for build, images, and QEMU' \
 	  'make clean            Remove generated build artifacts' \

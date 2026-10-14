@@ -1,0 +1,570 @@
+#include <kernel/user_memory.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/smp.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/frame_cache.hpp>
+#include <new>
+
+namespace kernel::user {
+namespace {
+constexpr uint64_t present = 1, writable = 2, user = 4, cow = 1ull << 9;
+constexpr uint64_t inactive = 1ull << 10; // PROT_NONE retains ownership without a present leaf.
+constexpr uint64_t nx = 1ull << 63, address_mask = 0x000ffffffffff000ull;
+
+struct Frame {
+    uint64_t physical;
+    unsigned references;
+    Frame* next;
+};
+
+struct alignas(64) Bucket {
+    SpinLock lock;
+    Frame* head = nullptr;
+};
+
+Bucket buckets[64];
+#if TUNIX_SELF_TESTS
+size_t frame_budget = SIZE_MAX; // Only bootstrap tests mutate this failpoint.
+#endif
+
+class Guard {
+public:
+    explicit Guard(Space& space) : mutex_(space.mutex) {
+        if (!mutex_.lock())
+            debug::panic("user-vm", "transaction outside thread context");
+    }
+
+    ~Guard() {
+        mutex_.unlock();
+    }
+
+private:
+    thread::Mutex& mutex_;
+};
+
+void copy(void* destination, const void* source, size_t bytes) {
+    auto* d = static_cast<uint8_t*>(destination);
+    auto* s = static_cast<const uint8_t*>(source);
+    for (size_t i = 0; i < bytes; ++i)
+        d[i] = s[i];
+}
+
+uint64_t* table(uint64_t physical) {
+    // Only allocator-owned RAM/table frames reach this helper. Their permanent
+    // direct-map alias needs no kernel-VM transaction (including futex reads).
+    return reinterpret_cast<uint64_t*>(memory::direct_base + physical);
+}
+
+uint64_t new_table() {
+#if TUNIX_SELF_TESTS
+    if (!frame_budget)
+        return 0;
+    if (frame_budget != SIZE_MAX)
+        --frame_budget;
+#endif
+    const auto physical = memory::pages.allocate();
+    if (physical) {
+        auto* words = table(physical);
+        for (unsigned i = 0; i < 512; ++i)
+            words[i] = 0;
+    }
+    return physical;
+}
+
+Bucket& bucket(uint64_t physical) {
+    return buckets[(physical >> 12) % 64];
+}
+
+uint64_t new_frame() {
+    auto* frame = static_cast<Frame*>(memory::allocate(sizeof(Frame)));
+    if (!frame)
+        return 0;
+    const auto physical = new_table();
+    if (!physical) {
+        memory::deallocate(frame);
+        return 0;
+    }
+    *frame = {physical, 1, nullptr};
+    auto& b = bucket(physical);
+    LockedIrq guard(b.lock);
+    frame->next = b.head;
+    b.head = frame;
+    return physical;
+}
+
+bool exclusive_frame(uint64_t physical) {
+    auto& b = bucket(physical);
+    LockedIrq guard(b.lock);
+    for (auto* frame = b.head; frame; frame = frame->next)
+        if (frame->physical == physical)
+            return frame->references == 1;
+    debug::panic("user-vm", "unowned exclusive frame");
+}
+
+void retain_frame(uint64_t physical) {
+    auto& b = bucket(physical);
+    LockedIrq guard(b.lock);
+    for (auto* f = b.head; f; f = f->next)
+        if (f->physical == physical) {
+            if (f->references == UINT32_MAX)
+                debug::panic("user-vm", "frame reference overflow");
+            ++f->references;
+            return;
+        }
+    debug::panic("user-vm", "unowned frame");
+}
+
+void release_frame(uint64_t physical) {
+    Frame* retired = nullptr;
+    auto& b = bucket(physical);
+    {
+        LockedIrq guard(b.lock);
+        auto** link = &b.head;
+        while (*link && (*link)->physical != physical)
+            link = &(*link)->next;
+        if (!*link)
+            debug::panic("user-vm", "double frame release");
+        if (!--(*link)->references) {
+            retired = *link;
+            *link = retired->next;
+        }
+    }
+    if (retired) {
+        if (!memory::pages.release(physical))
+            debug::panic("user-vm", "frame reclamation failed");
+        memory::deallocate(retired);
+    }
+}
+
+uint64_t* leaf(Space& space, uintptr_t address, bool prepare = false) {
+    auto* entries = table(space.root);
+    for (unsigned shift = 39; shift > 12; shift -= 9) {
+        auto& entry = entries[(address >> shift) & 511];
+        if (!(entry & present)) {
+            if (!prepare)
+                return nullptr;
+            const auto physical = new_table();
+            if (!physical)
+                return nullptr;
+            __atomic_store_n(&entry, physical | present | writable | user, __ATOMIC_RELEASE);
+        }
+        entries = table(entry & address_mask);
+    }
+    return &entries[(address >> 12) & 511];
+}
+
+bool page_range(uintptr_t address, size_t bytes) {
+    return bytes && !(address & 4095) && !(bytes & 4095) && valid_range(address, bytes);
+}
+
+bool permissions_valid(unsigned permissions) {
+    // x86 cannot expose writable/executable pages that are not readable.
+    return !(permissions & ~7u) && (permissions & (write | execute)) != (write | execute);
+}
+
+bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
+    for (size_t offset = 0; offset < bytes; offset += 4096) {
+        auto* entry = leaf(space, address + offset);
+        if (entry && (*entry & (present | inactive)))
+            return false;
+    }
+    size_t done = 0;
+    for (; done < bytes; done += 4096) {
+        auto* entry = leaf(space, address + done, true);
+        if (!entry)
+            break;
+        const auto physical = new_frame();
+        if (!physical)
+            break;
+        __atomic_store_n(entry,
+                         physical | (permissions ? present : inactive) | user |
+                             ((permissions & write) ? writable : 0) |
+                             ((permissions & execute) ? 0 : nx),
+                         __ATOMIC_RELEASE);
+        ++space.page_count;
+    }
+    if (done == bytes)
+        return true;
+
+    // The unpublished extent is rolled back as one transaction. Even failed
+    // mappings can have cached translations if another thread shares this root.
+    for (size_t offset = 0; offset < done;) {
+        uint64_t frames[32];
+        uintptr_t addresses[32];
+        size_t count = 0;
+        for (; offset < done && count < 32; offset += 4096) {
+            auto* entry = leaf(space, address + offset);
+            addresses[count] = address + offset;
+            frames[count++] =
+                __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL) & address_mask;
+        }
+        smp::shootdown(addresses, count, false,
+                       __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+        for (size_t i = 0; i < count; ++i)
+            release_frame(frames[i]);
+        space.page_count -= count;
+    }
+    return false;
+}
+
+bool cow_locked(Space& space, uintptr_t address) {
+    auto* entry = leaf(space, address);
+    if (!entry || !(*entry & present) || !(*entry & cow))
+        return false;
+    const auto old = *entry;
+    if (exclusive_frame(old & address_mask)) {
+        __atomic_store_n(entry, (old & ~cow) | writable, __ATOMIC_RELEASE);
+        address &= ~uintptr_t(4095);
+        smp::shootdown(&address, 1, false, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+        return true;
+    }
+    const auto physical = new_frame();
+    if (!physical)
+        return false;
+    copy(table(physical), table(old & address_mask), 4096);
+    __atomic_store_n(entry, physical | ((old & ~address_mask & ~cow) | writable), __ATOMIC_RELEASE);
+    // The old frame remains owned until every CPU drops any stale translation.
+    address &= ~uintptr_t(4095);
+    smp::shootdown(&address, 1, false, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+    release_frame(old & address_mask);
+    return true;
+}
+
+void destroy_table(uint64_t physical, unsigned shift) {
+    auto* entries = table(physical);
+    const unsigned count = shift == 39 ? 256 : 512;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto entry = entries[i];
+        if (!(entry & (present | (shift == 12 ? inactive : 0))))
+            continue;
+        if (shift == 12)
+            release_frame(entry & address_mask);
+        else
+            destroy_table(entry & address_mask, shift - 9);
+    }
+    memory::pages.release(physical);
+}
+
+bool clone_table(Space& child, uint64_t physical, unsigned shift, uintptr_t prefix) {
+    auto* entries = table(physical);
+    const unsigned count = shift == 39 ? 256 : 512;
+    for (unsigned i = 0; i < count; ++i) {
+        auto entry = __atomic_load_n(&entries[i], __ATOMIC_ACQUIRE);
+        if (!(entry & (present | (shift == 12 ? inactive : 0))))
+            continue;
+        const auto address = prefix | (uintptr_t(i) << shift);
+        if (shift != 12) {
+            if (!clone_table(child, entry & address_mask, shift - 9, address))
+                return false;
+            continue;
+        }
+        auto* destination = leaf(child, address, true);
+        if (!destination)
+            return false;
+        if (entry & writable) {
+            entry = (entry & ~writable) | cow;
+            __atomic_store_n(&entries[i], entry, __ATOMIC_RELEASE);
+        }
+        retain_frame(entry & address_mask);
+        *destination = entry;
+        ++child.page_count;
+    }
+    return true;
+}
+
+bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool output) {
+    if (!bytes)
+        return true;
+    if (!valid_range(address, bytes))
+        return false;
+    Guard guard(space);
+    // First validate the entire buffer. No kernel instruction dereferences an
+    // untrusted virtual pointer; the locked direct alias supplies each chunk.
+    for (size_t offset = 0; offset < bytes;) {
+        auto* entry = leaf(space, address + offset);
+        if (!entry || !(*entry & present) || (output && !(*entry & (writable | cow))))
+            return false;
+        const auto chunk = 4096 - ((address + offset) & 4095);
+        offset += chunk < bytes - offset ? chunk : bytes - offset;
+    }
+    auto* cursor = static_cast<uint8_t*>(buffer);
+    for (size_t offset = 0; offset < bytes;) {
+        auto* entry = leaf(space, address + offset);
+        if (output && (*entry & cow) && !cow_locked(space, address + offset))
+            return false;
+        auto* alias =
+            reinterpret_cast<uint8_t*>(table(*entry & address_mask)) + ((address + offset) & 4095);
+        auto chunk = size_t(4096 - ((address + offset) & 4095));
+        if (chunk > bytes - offset)
+            chunk = bytes - offset;
+        if (output)
+            copy(alias, cursor + offset, chunk);
+        else
+            copy(cursor + offset, alias, chunk);
+        offset += chunk;
+    }
+    return true;
+}
+}
+
+bool valid_range(uintptr_t address, size_t bytes) {
+    return address >= bottom && address < top && bytes <= top - address;
+}
+
+void prepare_entry(Space& space) {
+    auto& cpu = x86::current_cpu();
+    if (cpu.user_space)
+        debug::panic("user-vm", "nested space entry");
+    __atomic_fetch_or(&space.active_cpus, uint32_t(1u << cpu.id.value), __ATOMIC_ACQ_REL);
+    cpu.user_space = &space;
+    // A CPU missed by an earlier shootdown subsequently loads CR3 with a full
+    // flush. It cannot reuse translations from before this publication.
+}
+
+void finish_leave() {
+    auto& cpu = x86::current_cpu();
+    if (auto* space = cpu.user_space) {
+        cpu.user_space = nullptr;
+        __atomic_fetch_and(&space->active_cpus, ~(1u << cpu.id.value), __ATOMIC_RELEASE);
+    }
+}
+
+void replace_current(Space& space) {
+    auto& cpu = x86::current_cpu();
+    auto* previous = cpu.user_space;
+    __atomic_fetch_or(&space.active_cpus, uint32_t(1u << cpu.id.value), __ATOMIC_ACQ_REL);
+    asm volatile("mov %0, %%cr3" : : "r"(space.root) : "memory");
+    cpu.user_space = &space;
+    if (previous)
+        __atomic_fetch_and(&previous->active_cpus, ~(1u << cpu.id.value), __ATOMIC_RELEASE);
+}
+
+Space* create_space() {
+    auto* storage = memory::allocate(sizeof(Space));
+    if (!storage)
+        return nullptr;
+    auto* space = new (storage) Space;
+    space->root = new_table();
+    if (!space->root) {
+        memory::deallocate(space);
+        return nullptr;
+    }
+    auto* destination = table(space->root);
+    const auto* source = table(memory::kernel_root());
+    for (unsigned i = 256; i < 512; ++i)
+        destination[i] = source[i];
+    return space;
+}
+
+Space* fork_space(Space& parent) {
+    auto* child = create_space();
+    if (!child)
+        return nullptr;
+    bool ok;
+    {
+        Guard guard(parent);
+        ok = clone_table(*child, parent.root, 39, 0);
+        // This also completes partial write-protection when preparation fails.
+        // The child cannot run before the parent's writable TLB entries drain.
+        smp::shootdown(nullptr, 0, true, __atomic_load_n(&parent.active_cpus, __ATOMIC_ACQUIRE));
+        child->hint = parent.hint;
+    }
+    if (!ok) {
+        release_space(*child);
+        return nullptr;
+    }
+    return child;
+}
+
+void retain_space(Space& space) {
+    __atomic_add_fetch(&space.references, 1u, __ATOMIC_RELAXED);
+}
+
+void release_space(Space& space) {
+    if (__atomic_sub_fetch(&space.references, 1u, __ATOMIC_ACQ_REL))
+        return;
+    if (__atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE))
+        debug::panic("user-vm", "reclaiming active root");
+    destroy_table(space.root, 39);
+    memory::deallocate(&space);
+}
+
+bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
+    if (!page_range(address, bytes) || !permissions_valid(permissions))
+        return false;
+    Guard guard(space);
+    return map_locked(space, address, bytes, permissions);
+}
+
+uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
+    if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
+        return 0;
+    bytes = (bytes + 4095) & ~size_t(4095);
+    Guard guard(space);
+    auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
+    if (!valid_range(address, bytes))
+        address = space.hint;
+    while (valid_range(address, bytes)) {
+        size_t offset = 0;
+        for (; offset < bytes; offset += 4096) {
+            auto* entry = leaf(space, address + offset);
+            if (entry && (*entry & (present | inactive)))
+                break;
+        }
+        if (offset == bytes) {
+            if (!map_locked(space, address, bytes, permissions))
+                return 0;
+            space.hint = address + bytes + 4096;
+            return address;
+        }
+        address += offset + 4096;
+    }
+    return 0;
+}
+
+bool unmap(Space& space, uintptr_t address, size_t bytes) {
+    if (!page_range(address, bytes))
+        return false;
+    Guard guard(space);
+    // Empty table pages stay with the address space; retaining them avoids
+    // racing hardware walks and makes remapping an inexpensive operation.
+    for (size_t offset = 0; offset < bytes;) {
+        uint64_t frames[32];
+        uintptr_t addresses[32];
+        size_t count = 0;
+        for (; offset < bytes && count < 32; offset += 4096) {
+            auto* entry = leaf(space, address + offset);
+            if (!entry || !(*entry & (present | inactive)))
+                continue;
+            addresses[count] = address + offset;
+            frames[count++] =
+                __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL) & address_mask;
+        }
+        if (count)
+            smp::shootdown(addresses, count, false,
+                           __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+        for (size_t i = 0; i < count; ++i)
+            release_frame(frames[i]);
+        space.page_count -= count;
+    }
+    return true;
+}
+
+bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
+    if (!page_range(address, bytes) || !permissions_valid(permissions))
+        return false;
+    Guard guard(space);
+    for (size_t offset = 0; offset < bytes; offset += 4096) {
+        auto* entry = leaf(space, address + offset);
+        if (!entry || !(*entry & (present | inactive)))
+            return false;
+    }
+    for (size_t offset = 0; offset < bytes; offset += 4096) {
+        auto* entry = leaf(space, address + offset);
+        // A newly writable private mapping may still reference a fork sibling.
+        // Always take the COW fault rather than granting write to a shared frame.
+        auto value =
+            (*entry & ~(writable | cow | nx | present | inactive)) |
+            (permissions ? present : inactive) |
+            ((permissions & write) ? (exclusive_frame(*entry & address_mask) ? writable : cow)
+                                   : 0) |
+            ((permissions & execute) ? 0 : nx);
+        __atomic_store_n(entry, value, __ATOMIC_RELEASE);
+    }
+    smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes) {
+    return transfer(space, address, output, bytes, false);
+}
+
+bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes) {
+    return transfer(space, address, const_cast<void*>(input), bytes, true);
+}
+
+bool resolve_cow(Space& space, uintptr_t address) {
+    if (!valid_range(address, 1))
+        return false;
+    Guard guard(space);
+    const auto* entry = leaf(space, address);
+    if (entry && (*entry & present) && (*entry & writable))
+        return true; // Another CPU already resolved this stale write fault.
+    return cow_locked(space, address);
+}
+
+bool executable(Space& space, uintptr_t address) {
+    if (!valid_range(address, 1))
+        return false;
+    Guard guard(space);
+    const auto* entry = leaf(space, address);
+    return entry && (*entry & present) && !(*entry & nx);
+}
+
+bool load_word(Space& space, uintptr_t address, uint32_t& value) {
+    if ((address & 3) || !valid_range(address, 4))
+        return false;
+    // Page-table ancestors remain allocated for this space's lifetime. A
+    // removed leaf's frame cannot be reclaimed until this IRQ-masked reader
+    // acknowledges the targeted shootdown, after the four-byte load ends.
+    x86::IrqGuard guard;
+    if (x86::current_cpu().user_space != &space)
+        return false;
+    const auto* entry = leaf(space, address);
+    if (!entry)
+        return false;
+    const auto mapping = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+    if (!(mapping & present))
+        return false;
+    auto* pointer = reinterpret_cast<uint32_t*>(
+        reinterpret_cast<uint8_t*>(table(mapping & address_mask)) + (address & 4095));
+    value = __atomic_load_n(pointer, __ATOMIC_ACQUIRE);
+    return true;
+}
+
+bool memory_self_test() {
+#if TUNIX_SELF_TESTS
+    memory::trim_heap();
+    memory::drain_frame_caches();
+    const auto before = memory::pages.free_pages();
+    auto* parent = create_space();
+    if (!parent || !map(*parent, 0x200000, 8192, read | write) || !map(*parent, 0x800000, 4096, 0))
+        return false;
+    uint32_t value = 123;
+    if (!copy_to(*parent, 0x200000, &value, 4))
+        return false;
+    for (size_t budget = 0; budget < 4; ++budget) {
+        frame_budget = budget;
+        auto* failed = fork_space(*parent);
+        frame_budget = SIZE_MAX;
+        if (failed)
+            return false;
+        uint32_t observed;
+        if (!copy_from(*parent, &observed, 0x200000, 4) || observed != value)
+            return false;
+    }
+    auto* child = fork_space(*parent);
+    if (!child)
+        return false;
+    uint32_t changed = 456;
+    frame_budget = 0;
+    const auto failed_copy = copy_to(*child, 0x200000, &changed, 4);
+    frame_budget = SIZE_MAX;
+    if (failed_copy)
+        return false;
+    uint32_t observed;
+    if (!copy_from(*child, &observed, 0x200000, 4) || observed != value ||
+        !copy_to(*child, 0x200000, &changed, 4) || !copy_from(*parent, &observed, 0x200000, 4) ||
+        observed != value || !protect(*child, 0x800000, 4096, read | write) ||
+        !copy_to(*child, 0x800000, &changed, 4))
+        return false;
+    release_space(*child);
+    release_space(*parent);
+    memory::trim_heap();
+    memory::drain_frame_caches();
+    return memory::pages.free_pages() == before;
+#else
+    return true;
+#endif
+}
+}

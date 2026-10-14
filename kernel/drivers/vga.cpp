@@ -7,7 +7,7 @@ namespace {
 constexpr size_t width = 80;
 constexpr size_t height = 25;
 constexpr uint16_t default_attribute = 0x0700; // light grey on black
-auto* const screen = reinterpret_cast<volatile uint16_t*>(0xb8000);
+auto* const screen = reinterpret_cast<volatile uint16_t*>(0xffffffff800b8000ull);
 size_t row = 0;
 size_t column = 0;
 bool writing = false;

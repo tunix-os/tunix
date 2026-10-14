@@ -125,8 +125,24 @@ Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* contex
         cpu.apic_id.value > 255)
         return nullptr;
     for (size_t i = 0; i < route_count; ++i)
-        if (routes[i].gsi.value == gsi.value)
-            return nullptr;
+        if (routes[i].gsi.value == gsi.value) {
+            auto& route = routes[i];
+            if (route.handler || route.enabled || !route.vectors[0])
+                return nullptr;
+            route.cpu = {0};
+            route.vector = route.vectors[0];
+            route.level = level;
+            route.low = low;
+            route.handler = handler;
+            route.context = context;
+            if (!program(route, cpu.apic_id.value, false)) {
+                route.handler = nullptr;
+                route.context = nullptr;
+                return nullptr;
+            }
+            cpu.irq_routes[route.vector] = &route;
+            return &route;
+        }
     for (size_t i = 0; i < acpi::platform().nmi_count; ++i)
         if (!acpi::platform().nmis[i].local && acpi::platform().nmis[i].gsi.value == gsi.value)
             return nullptr;
@@ -151,6 +167,21 @@ Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* contex
 bool mask(Route& route) {
     x86::IrqGuard exclusion;
     if (!control_context())
+        return false;
+    auto* c = controller(route.gsi);
+    if (!c)
+        return false;
+    LockedIrq guard(window_lock);
+    const auto reg = 0x10 + 2 * (route.gsi.value - c->base);
+    write(*c, reg, read(*c, reg) | (1u << 16));
+    (void)read(*c, reg);
+    route.enabled = false;
+    return true;
+}
+
+bool mask_from_interrupt(Route& route) {
+    if (!x86::current_cpu().interrupt_depth || x86::interrupts_enabled() ||
+        route.cpu.value != x86::current_cpu().id.value)
         return false;
     auto* c = controller(route.gsi);
     if (!c)
@@ -291,6 +322,7 @@ bool retire(Route& route) {
                    auto& r = *static_cast<Retire*>(p);
                    r.ok = !apic::pending(r.route->vector);
                    if (r.ok) {
+                       x86::current_cpu().irq_routes[r.route->vector] = nullptr;
                        r.route->handler = nullptr;
                        r.route->context = nullptr;
                    }
@@ -422,5 +454,15 @@ bool external_self_test() {
 bool migration_self_test(x86::CpuId target) {
     return test_route && migrate(*test_route, target) && delivery() && migrate(*test_route, {0}) &&
            delivery() && retire(*test_route);
+}
+
+bool finish_self_tests() {
+    if (!test_route || !test_route->handler)
+        return true;
+    if (!using_pit) {
+        test_hpet[(0x100 + comparator * 0x20) / 8] = configuration;
+        test_hpet[0x20 / 8] = 1ull << comparator;
+    }
+    return retire(*test_route);
 }
 }

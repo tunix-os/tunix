@@ -19,7 +19,7 @@ struct Process {
 
 namespace {
 constinit AddressSpace kernel_space{AddressSpace::Kind::kernel};
-constinit Process kernel_owner{{1}, &kernel_space, "kernel", 1, {}, nullptr, 0};
+constinit Process kernel_owner{{0}, &kernel_space, "kernel", 1, {}, nullptr, 0};
 alignas(Process) uint8_t storage[32][sizeof(Process)];
 Process* processes[32];
 uint64_t next_id = 2;
@@ -35,6 +35,12 @@ Process& kernel_process() {
     return kernel_owner;
 }
 
+void initialize_kernel_space(uint64_t root) {
+    if (!root || kernel_space.root)
+        debug::panic("process", "kernel root initialized twice");
+    kernel_space.root = root;
+}
+
 Id id(const Process& p) {
     return p.identity;
 }
@@ -45,6 +51,10 @@ const char* name(const Process& p) {
 
 const AddressSpace& address_space(const Process& p) {
     return *p.space;
+}
+
+void set_address_space(Process& p, const AddressSpace& space) {
+    p.space = &space;
 }
 
 size_t thread_count(Process& p) {

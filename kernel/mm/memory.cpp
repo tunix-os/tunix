@@ -4,6 +4,7 @@
 #include <kernel/virtual_memory.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/x86_memory.hpp>
+#include <kernel/process.hpp>
 
 extern "C" char kernel_start[], kernel_phys_start[], kernel_phys_end[];
 
@@ -34,6 +35,7 @@ bool initialize(uintptr_t boot_info) {
         KLOG(error, "mm", "paging setup failed (NX/PAT, physical layout, or table memory)");
         return false;
     }
+    process::initialize_kernel_space(kernel_root());
     // The lower-half identity mapping is now gone. Rebase the retained boot view.
     if (!boot.parse(physical_pointer({boot_info}), info.end - info.begin))
         return false;

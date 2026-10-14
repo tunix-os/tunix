@@ -4,6 +4,10 @@
 #include <kernel/timer.hpp>
 #include <stddef.h>
 
+namespace kernel::user {
+struct Space;
+}
+
 namespace kernel::x86 {
 constexpr uint32_t max_cpus = 16; // Explicit bring-up limit; firmware overflow fails.
 
@@ -50,7 +54,10 @@ struct alignas(4096) EmergencyStack {
 // reference across instructions must mask IRQs or disable preemption; ordinary
 // runnable threads can migrate at an interrupt return.
 struct alignas(4096) CpuLocal {
-    CpuLocal* self = nullptr; // GS:0; install after loading segment selectors.
+    CpuLocal* self = nullptr;          // GS:0; install after loading segment selectors.
+    uintptr_t entry_stack = 0;         // GS:8, trusted SYSCALL stack; follows TSS.RSP0.
+    uintptr_t user_stack = 0;          // GS:16, scratch used only with IF clear on entry.
+    user::Space* user_space = nullptr; // IF-clear root-switch ownership handshake.
     CpuId id{};
     ApicId apic_id{};
     unsigned interrupt_depth = 0;
@@ -91,7 +98,8 @@ struct alignas(4096) CpuLocal {
     EmergencyStack emergency[3]{};
 };
 
-static_assert(offsetof(CpuLocal, self) == 0);
+static_assert(offsetof(CpuLocal, self) == 0 && offsetof(CpuLocal, entry_stack) == 8 &&
+              offsetof(CpuLocal, user_stack) == 16);
 CpuLocal& bootstrap_cpu();
 CpuLocal& cpu_at(CpuId id);
 void initialize_cpu_local(CpuLocal& cpu); // IF clear, after GDT load.

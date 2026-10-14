@@ -19,6 +19,24 @@ interrupt_\number:
     .set vector, vector + 1
 .endr
 
+.global x86_syscall_entry
+.type x86_syscall_entry,@function
+x86_syscall_entry:
+    /* SYSCALL does not change RSP. IF is masked by FMASK, and an NMI uses
+     * its IST stack if it arrives anywhere in this transition. */
+    swapgs
+    mov %rsp, %gs:16
+    mov %gs:8, %rsp
+    pushq $0x1b
+    pushq %gs:16
+    push %r11
+    pushq $0x23
+    push %rcx
+    pushq $0
+    pushq $256
+    jmp interrupt_common
+.size x86_syscall_entry, .-x86_syscall_entry
+
 /* This push order is the InterruptFrame ABI. Save all GPRs even though
  * C++ follows SysV: interrupted code did not make an ordinary function call. */
 interrupt_common:
@@ -45,6 +63,40 @@ interrupt_common:
     cld                         /* SysV requires DF=0; IRET restores saved DF. */
     mov %rsp, %rbp               /* Callee-saved anchor across stack alignment. */
     xor %r12d, %r12d             /* Zero means the GPR-only fast path. */
+    xor %r13d, %r13d             /* Whether this entry must undo SWAPGS. */
+    cmpq $256, 128(%rbp)
+    je .Lsyscall_gs
+    testb $3, 152(%rbp)
+    jz .Lkernel_gs
+    swapgs
+    mov $1, %r13d
+    jmp .Lgs_ready
+.Lsyscall_gs:
+    mov $1, %r13d                /* SYSCALL already swapped before the stack switch. */
+    jmp .Lgeneral_handler
+.Lkernel_gs:
+    cmpq $2, 128(%rbp)
+    je .Lparanoid_gs
+    cmpq $8, 128(%rbp)
+    je .Lparanoid_gs
+    cmpq $18, 128(%rbp)
+    jne .Lgs_ready
+.Lparanoid_gs:
+    /* Kernel CS alone is insufficient: an IST exception can interrupt the
+     * exit window after SWAPGS. Arbitrary user GS (even a negative address)
+     * makes sign tests unsafe. RDTSCP supplies our programmed CPU index. */
+    rdtscp
+    lea x86_cpu_bases(%rip), %rdi
+    mov (%rdi,%rcx,8), %rdi
+    mov $0xc0000101, %ecx
+    rdmsr
+    shl $32, %rdx
+    or %rdx, %rax
+    cmp %rdi, %rax
+    je .Lgs_ready
+    swapgs
+    mov $1, %r13d
+.Lgs_ready:
 
     /* The handler's opt-in metadata chooses entry cost. Ordinary IRQ code
      * never touches SIMD; opted-in handlers need a full private state image. */
@@ -68,17 +120,33 @@ interrupt_common:
 .Ldispatch:
     mov %rbp, %rdi
     call x86_interrupt_dispatch
+    test %r12, %r12
+    jz .Lstate_restored
+    mov %r12, %rdi
+    call x86_xstate_restore
+.Lstate_restored:
     mov %rbp, %rdi
 
     /* Dispatch has already unwound nesting and completed hardware EOI.
      * A preempted frame remains on this thread's stack until it resumes here. */
     call x86_interrupt_return   /* IF remains clear; EOI/nesting already done. */
-    test %r12, %r12
-    jz .Lrestore_gprs
-    mov %r12, %rdi
-    call x86_xstate_restore
 .Lrestore_gprs:
+    test %r13d, %r13d
+    jnz .Lrestore_user
     mov %rbp, %rsp
+    jmp .Lpop_kernel
+.Lrestore_user:
+    mov %rbp, %rsp
+    jmp .Lpop_user
+
+/* First entry uses the same validated frame as IRQ and syscall return. */
+.global x86_enter_user
+.type x86_enter_user,@function
+x86_enter_user:
+    cli
+    mov %rdi, %rsp
+.Lpop_user:
+    .macro pop_frame
     add $8, %rsp                 /* CR2 snapshot */
     pop %r15
     pop %r14
@@ -96,6 +164,12 @@ interrupt_common:
     pop %rcx
     pop %rax
     add $16, %rsp                /* vector and normalized error code */
+    .endm
+    pop_frame
+    swapgs
+    iretq
+.Lpop_kernel:
+    pop_frame
     iretq
 
 .section .rodata,"a"

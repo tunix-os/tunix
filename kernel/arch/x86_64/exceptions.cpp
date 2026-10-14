@@ -3,6 +3,7 @@
 #include <kernel/cpu.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/userspace.hpp>
 #include <stddef.h>
 
 extern "C" char stack_top[];
@@ -10,6 +11,7 @@ extern "C" void (*interrupt_entries[256])();
 extern "C" bool x86_interrupt_roundtrip_test();
 extern "C" void x86_ist_roundtrip_test();
 extern "C" char x86_nmi_probe_return[], x86_mc_probe_return[];
+extern "C" char x86_swapgs_probe_return[];
 extern "C" const uint32_t x86_handler_state_offset = offsetof(kernel::x86::CpuLocal, handler_state);
 
 namespace kernel::x86 {
@@ -21,7 +23,8 @@ bool on_interrupt_stack(unsigned index, uintptr_t address, size_t bytes);
 namespace {
 using namespace kernel::x86;
 
-// Common accounting also covers exceptions/IST and spurious interrupts.
+// Hard IRQ/kernel exception accounting includes IST and spurious interrupts.
+// Recoverable user faults execute separately in ordinary thread context.
 // Assembly invokes the outermost-return scheduling hook after this scope.
 class InterruptScope {
 public:
@@ -74,8 +77,8 @@ void hex(uint64_t value) {
     kernel::console::write(buffer);
 }
 
-// Fatal paths report directly without ordinary logger locks. No recoverable
-// page-fault or userspace exception-return policy is implemented yet.
+// Kernel faults and emergency IST exceptions report without ordinary locks.
+// Recoverable user faults are dispatched before entering this fatal path.
 [[noreturn]] void fatal(const InterruptFrame& frame) {
     asm volatile("cli");
     kernel::console::write("tunix: exception vector=", kernel::console::Color::light_red);
@@ -112,7 +115,7 @@ void probe(InterruptFrame& frame) {
 namespace kernel::x86 {
 
 // Install descriptors and GS before constructing the shared IDT. Every
-// gate stays kernel-only; ring-3 return and SWAPGS entry are future work.
+// gate stays kernel-only except INT3, which userspace debuggers may execute.
 void initialize_interrupts() {
     asm volatile("cli" : : : "memory");
     // BIOS legacy PIC compatibility only. No IRQ is routed or enabled yet.
@@ -124,6 +127,8 @@ void initialize_interrupts() {
         const uint8_t ist = i == 8 ? 1 : i == 2 ? 2 : i == 18 ? 3 : 0;
         idt[i] = {uint16_t(address),       kernel_code_selector,    ist, 0x8e,
                   uint16_t(address >> 16), uint32_t(address >> 32), 0};
+        if (i == 3)
+            idt[i].attributes = 0xee; // INT3 is the userspace breakpoint exception.
     }
     const Idtr descriptor{sizeof(idt) - 1, reinterpret_cast<uintptr_t>(idt)};
     asm volatile("lidt %0" : : "m"(descriptor) : "memory");
@@ -158,7 +163,8 @@ bool interrupts_self_test() {
         const auto address =
             uint64_t(gate.low) | uint64_t(gate.middle) << 16 | uint64_t(gate.high) << 32;
         if (address != reinterpret_cast<uintptr_t>(interrupt_entries[i]) ||
-            gate.attributes != 0x8e || gate.selector != kernel_code_selector || gate.reserved ||
+            gate.attributes != (i == 3 ? 0xee : 0x8e) || gate.selector != kernel_code_selector ||
+            gate.reserved ||
             gate.ist != (i == 8    ? 1
                          : i == 2  ? 2
                          : i == 18 ? 3
@@ -174,7 +180,7 @@ bool interrupts_self_test() {
     probing = true;
     x86_ist_roundtrip_test();
     probing = false;
-    return restored && probe_ok && probe_count == 1 && ist_count == 2;
+    return restored && probe_ok && probe_count == 1 && ist_count == 3;
 }
 }
 
@@ -182,13 +188,21 @@ bool interrupts_self_test() {
 // return hook considers preemption. Unexpected vectors remain fatal.
 extern "C" void x86_interrupt_dispatch(kernel::x86::InterruptFrame& frame) {
     using namespace kernel::x86;
-    // Kernel GS already names CpuLocal. Userspace entry, SWAPGS/NMI handling,
-    // and user return validation must be added together before exposing ring 3.
-    if (frame.cs != kernel_code_selector || frame.vector >= 256)
+    // Assembly established trusted CPU GS, including paranoid IST transitions.
+    if (frame.vector == 256 && frame.cs == user_code_selector) {
+        kernel::user::syscall(frame);
+        return;
+    }
+    if (frame.vector < 32 && frame.vector != 2 && frame.vector != 8 && frame.vector != 18 &&
+        frame.cs == user_code_selector && kernel::user::fault(frame))
+        return;
+    if ((frame.cs != kernel_code_selector && frame.cs != user_code_selector) || frame.vector >= 256)
         fatal(frame);
     InterruptScope scope;
     if (probing &&
-        ((frame.vector == 2 && frame.rip == reinterpret_cast<uintptr_t>(x86_nmi_probe_return)) ||
+        ((frame.vector == 2 &&
+          (frame.rip == reinterpret_cast<uintptr_t>(x86_nmi_probe_return) ||
+           frame.rip == reinterpret_cast<uintptr_t>(x86_swapgs_probe_return))) ||
          (frame.vector == 18 && frame.rip == reinterpret_cast<uintptr_t>(x86_mc_probe_return)))) {
         if (!on_interrupt_stack(frame.vector == 2 ? 1 : 2, reinterpret_cast<uintptr_t>(&frame),
                                 sizeof(frame)))

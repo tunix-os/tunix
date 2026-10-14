@@ -1,4 +1,20 @@
 HOST_CXX ?= g++
+USER_TEST_ACCEL ?= kvm
+USER_TEST_CPU ?= host,migratable=off
+USER_TEST_CPUS ?= 4
+.PHONY: test-userspace test-user-irqs
+test-userspace test-user-irqs:
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/userspace-test" SELF_TESTS=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/userspace-test/images/tunix.img" \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 60 \
+	  --expect 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: VM rollback/COW OOM passed' \
+	  --require 'userspace: fork/COW/faults/wait passed' \
+	  --require 'userspace: clone/TLS/SIMD/futex passed' \
+	  --require 'userspace: signals/masks/restart/stop/continue passed' \
+	  --require 'userspace: exec/descriptor inheritance passed' \
+	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
+	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed'
 .PHONY: test test-faults test-interrupts
 # Host tests exercise the production parser and allocator with synthetic maps.
 test: $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test

@@ -9,6 +9,7 @@
 #include <kernel/smp.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/cpu_policy.hpp>
+#include <kernel/userspace.hpp>
 #include <new> // Placement construction only; no global allocating new/delete.
 
 namespace kernel::thread {
@@ -126,6 +127,12 @@ void reschedule_interrupt(x86::InterruptFrame&) {
     x86::enable_interrupts();
     auto* t = current();
     t->function(t->context);
+    exit_current();
+}
+}
+
+[[noreturn]] void exit_current() {
+    auto* t = current();
     if (!preempt::can_block())
         debug::panic("thread", "exit in atomic context");
     x86::disable_interrupts();
@@ -136,13 +143,13 @@ void reschedule_interrupt(x86::InterruptFrame&) {
     x86_switch_context(&t->machine, &scheduler().idle);
     debug::panic("thread", "returned to exited thread");
 }
-}
 
 void initialize_local() {
     x86::current_cpu().handlers[apic::call_vector] = reschedule_interrupt;
     auto& s = scheduler();
     s.idle_top = x86::current_cpu().tss.rsp[0];
     s.idle.image = s.idle_image;
+    s.idle.cr3 = memory::kernel_root();
     x86::xstate::initialize_image(s.idle_image);
     const auto& cpu = x86::current_cpu();
     const auto& caps = cpu.capabilities;
@@ -190,7 +197,8 @@ Thread* create(Function function, void* context, x86::CpuId cpu) {
 
 // Reserve a slot before preparing stacks/state outside the pool lock.
 // Publish it to a run queue only after all execution state and ownership exist.
-Thread* create(process::Process& owner, Function function, void* context, x86::CpuId cpu) {
+static Thread* prepare(process::Process& owner, Function function, void* context, x86::CpuId cpu,
+                       bool runnable) {
     x86::IrqGuard guard;
     if (!function || x86::current_cpu().interrupt_depth || in_deferred() || preempt::depth())
         return nullptr;
@@ -226,6 +234,7 @@ Thread* create(process::Process& owner, Function function, void* context, x86::C
         return nullptr;
     }
     t.machine.image = t.extended_state.base;
+    t.machine.cr3 = memory::kernel_root();
     x86::xstate::initialize_image(t.machine.image);
     process::attach(owner, t);
     t.function = function;
@@ -242,11 +251,43 @@ Thread* create(process::Process& owner, Function function, void* context, x86::C
     for (unsigned i = 0; i < 6; ++i)
         *--stack = 0;
     t.machine.stack = reinterpret_cast<uintptr_t>(stack);
-    {
+    if (runnable) {
         LockedIrq state(t.lock);
         enqueue(t);
     }
     return &t;
+}
+
+Thread* create(process::Process& owner, Function function, void* context, x86::CpuId cpu) {
+    return prepare(owner, function, context, cpu, true);
+}
+
+Thread* create_suspended(process::Process& owner, Function function, void* context) {
+    return prepare(owner, function, context, automatic_cpu, false);
+}
+
+bool start(Thread& t) {
+    LockedIrq state(t.lock);
+    if (t.state != State::constructing)
+        return false;
+    enqueue(t);
+    return true;
+}
+
+void notify(Thread& t) {
+    LockedIrq guard(t.lock);
+    kick(t.cpu); // Running CPU-bound users need an IPI even with no timer due.
+}
+
+bool cancel(Thread& t) {
+    {
+        LockedIrq guard(t.lock);
+        if (t.state != State::constructing)
+            return false;
+        t.references = 1;
+        __atomic_store_n(&t.state, State::retired, __ATOMIC_RELEASE);
+    }
+    return reap(t);
 }
 
 // The suspended thread retains its entire call/IRQ frame on its own stack.
@@ -333,7 +374,9 @@ bool run_one() {
     s.deadline =
         __atomic_load_n(&s.load, __ATOMIC_RELAXED) > 1 ? clock::now() + 5000000 : UINT64_MAX;
     timer::refresh();
+    user::prepare_thread_entry(*t);
     x86_switch_context(&s.idle, &t->machine);
+    user::finish_thread_leave();
 
     // Execution has switched back onto the CPU's idle stack. Finish accounting
     // and remove the running marker before making the old thread stealable.
@@ -398,13 +441,13 @@ uint64_t clamp_time(uint64_t candidate) {
     return candidate;
 }
 
-// Preempt only a safe, outermost kernel return. IST/emergency frames and
+// Preempt only a safe, outermost kernel/user return. IST/emergency frames and
 // interrupted atomic regions must resume before any scheduling handoff.
 void interrupt_return(x86::InterruptFrame& frame) {
     auto& cpu = x86::current_cpu();
     if (frame.vector == 2 || frame.vector == 8 || frame.vector == 18 ||
-        !(frame.rflags & (1ull << 9)) || frame.cs != x86::kernel_code_selector ||
-        cpu.interrupt_depth || cpu.preempt_count || !preempt::pending())
+        !(frame.rflags & (1ull << 9)) || cpu.interrupt_depth || cpu.preempt_count ||
+        !preempt::pending())
         return;
     auto& s = scheduler();
     if (!s.current)
@@ -703,4 +746,6 @@ bool self_test() {
 
 extern "C" void x86_interrupt_return(kernel::x86::InterruptFrame& frame) {
     kernel::thread::interrupt_return(frame);
+    if (frame.cs == kernel::x86::user_code_selector)
+        kernel::user::return_to_user(frame);
 }

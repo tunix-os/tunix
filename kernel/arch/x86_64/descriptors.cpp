@@ -42,13 +42,14 @@ void initialize_descriptors(CpuLocal& cpu, uintptr_t stack) {
     x86_load_gdt(&descriptor);
 }
 
-// RSP0 is the future ring-3 entry stack; callers update it with IF clear
+// RSP0 is the ring-3 entry stack; callers update it with IF clear
 // before running a thread and restore the idle value after switching away.
 bool set_kernel_entry_stack(uintptr_t top) {
     const bool canonical = top <= 0x00007fffffffffffull || top >= 0xffff800000000000ull;
     if (interrupts_enabled() || !top || (top & 15) || !canonical)
         return false;
     current_cpu().tss.rsp[0] = top;
+    current_cpu().entry_stack = top;
     return true;
 }
 

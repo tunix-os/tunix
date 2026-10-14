@@ -78,6 +78,13 @@ x86_nmi_probe_return:
     int $18
 .global x86_mc_probe_return
 x86_mc_probe_return:
+    /* Simulate the exit window: kernel CS, inactive kernel GS, NMI IST.
+     * The paranoid entry must restore CPU GS and undo only its own swap. */
+    swapgs
+    int $2
+.global x86_swapgs_probe_return
+x86_swapgs_probe_return:
+    swapgs
     ret
 .size x86_ist_roundtrip_test, . - x86_ist_roundtrip_test
 

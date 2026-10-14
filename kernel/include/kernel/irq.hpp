@@ -25,9 +25,11 @@ bool initialize();
 // IRQ core owns EOI. Handler must clear level sources before returning.
 Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* context);
 bool mask(Route& route);
+bool mask_from_interrupt(Route& route); // Stable route, owner IRQ context, IF clear.
 bool unmask(Route& route);
 bool migrate(Route& route, x86::CpuId target);
 bool retire(Route& route);
 bool external_self_test();
 bool migration_self_test(x86::CpuId target);
+bool finish_self_tests(); // Stop/retire the disposable test source before user ownership.
 }

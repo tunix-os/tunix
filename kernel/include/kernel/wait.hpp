@@ -3,7 +3,7 @@
 #include <kernel/spinlock.hpp>
 
 namespace kernel::thread {
-enum class WaitResult { ready, timed_out, invalid };
+enum class WaitResult { ready, timed_out, invalid, interrupted };
 
 // Predicate executes under the queue lock, with IRQs masked; it must not block.
 // Publish the condition before wake*. Queue and predicate context must outlive
@@ -11,7 +11,8 @@ enum class WaitResult { ready, timed_out, invalid };
 class WaitQueue {
 public:
     using Predicate = bool (*)(void*);
-    WaitResult wait(Predicate predicate, void* context, uint64_t deadline = UINT64_MAX);
+    WaitResult wait(Predicate predicate, void* context, uint64_t deadline = UINT64_MAX,
+                    bool interruptible = false);
     void wake_one();
     void wake_all();
 

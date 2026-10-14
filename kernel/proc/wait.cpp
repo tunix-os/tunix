@@ -58,7 +58,8 @@ void WaitQueue::wake_all() {
 
 // Checking the predicate and publishing the waiter share one queue lock.
 // This closes the lost-wakeup window between checking and going to sleep.
-WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline) {
+WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline,
+                           bool interruptible) {
     if (!predicate || !preempt::can_block())
         return WaitResult::invalid;
 
@@ -66,6 +67,11 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
     for (;;) {
         const auto flags = x86::irq_save();
         lock_.lock();
+        if (interruptible && __atomic_load_n(&t->interrupt_requested, __ATOMIC_ACQUIRE)) {
+            lock_.unlock();
+            x86::irq_restore(flags);
+            return WaitResult::interrupted;
+        }
         if (predicate(context)) {
             lock_.unlock();
             x86::irq_restore(flags);

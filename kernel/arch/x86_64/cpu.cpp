@@ -6,6 +6,11 @@
 #include <kernel/cpu_policy.hpp>
 #include <kernel/debug.hpp>
 
+extern "C" void x86_syscall_entry();
+extern "C" {
+uintptr_t x86_cpu_bases[kernel::x86::max_cpus]{};
+}
+
 namespace kernel::x86 {
 namespace {
 CpuLocal cpus[max_cpus];
@@ -41,8 +46,18 @@ CpuLocal& cpu_at(CpuId id) {
 // Capabilities are local: APs must still pass the shared admission policy.
 void initialize_cpu_local(CpuLocal& cpu) {
     cpu.self = &cpu;
+    x86_cpu_bases[cpu.id.value] = reinterpret_cast<uintptr_t>(&cpu);
+    cpu.entry_stack = cpu.tss.rsp[0];
+    wrmsr(0xc0000103, cpu.id.value); // RDTSCP's trusted CPU index for paranoid entry.
     wrmsr(0xc0000101, reinterpret_cast<uintptr_t>(&cpu)); // IA32_GS_BASE
-    wrmsr(0xc0000102, 0); // No user GS or SWAPGS path is exposed yet.
+    wrmsr(0xc0000102, 0);
+    wrmsr(0xc0000081, uint64_t(kernel_code_selector) << 32);
+    wrmsr(0xc0000082, reinterpret_cast<uintptr_t>(x86_syscall_entry));
+    // Mask IF, TF, DF, NT and AC before touching the trusted stack.
+    wrmsr(0xc0000084, (1u << 9) | (1u << 8) | (1u << 10) | (1u << 14) | (1u << 18));
+    uint32_t efer_low, efer_high;
+    asm volatile("rdmsr" : "=a"(efer_low), "=d"(efer_high) : "c"(0xc0000080));
+    wrmsr(0xc0000080, (efer_low | uint64_t(efer_high) << 32) | 1); // EFER.SCE.
     auto& caps = cpu.capabilities;
     const auto basic = cpuid(0);
     const uint32_t vendor[] = {basic.b, basic.d, basic.c};

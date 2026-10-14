@@ -28,7 +28,7 @@ enum class HandlerState : uint8_t { general_registers, simd };
 // SIMD handlers receive a clean environment and full interrupted-state saving.
 bool set_interrupt_handler(uint8_t vector, InterruptHandler handler,
                            HandlerState state = HandlerState::general_registers);
-// Update before entering a future userspace task; its stack must be mapped.
+// Update before entering a userspace task; its kernel stack must be mapped.
 bool set_kernel_entry_stack(uintptr_t top);
 bool interrupt_stack_guard(uintptr_t address);
 bool interrupts_self_test();

@@ -12,6 +12,7 @@
 #include <kernel/smp.hpp>
 #include <kernel/performance.hpp>
 #include <kernel/x86_features.hpp>
+#include <kernel/userspace.hpp>
 #include <stdint.h>
 
 #ifdef TUNIX_INTERRUPT_FAULT_TEST
@@ -94,6 +95,9 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
                 if (TUNIX_PERF_TESTS && !kernel::performance_test())
                     kernel::debug::panic("perf", "measurement failed");
                 kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
+                if ((TUNIX_SELF_TESTS && !kernel::irq::finish_self_tests()) ||
+                    !kernel::user::start())
+                    kernel::debug::panic("user", "userspace startup failed");
                 kernel::thread::idle();
             }
         }

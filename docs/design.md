@@ -1,8 +1,10 @@
 # Kernel design
 
 The kernel is mostly monolithic, with separate process, memory, interrupt,
-firmware, driver, and IPC boundaries. Init, libc, a shell, userspace services,
-filesystem drivers, and syscall entry remain future work. The initial scheduler
+firmware, driver, and IPC boundaries. Static init/libc, private user address
+spaces, COW fork/clone/exec/exit/wait, basic signals and driver-thread IRQ delivery
+are implemented. Filesystems, a shell and general IPC remain future work.
+[Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The initial scheduler
 is deliberately a simple per-CPU FIFO policy; cache/SMT/NUMA policy is deferred.
 
 ## CPU and compilation contract
@@ -36,8 +38,9 @@ exceptions/RTTI, and no global constructors. Heap allocation is explicit through
 Cache flush helpers require valid mapped kernel storage and do not promise
 persistent-memory durability. Prefetch helpers are available for measured use;
 the kernel does not indiscriminately prefetch every allocation. PCID setup is
-foundational: distinct process address spaces, PCID allocation/reuse, active-CPU
-tracking, and user mappings are not implemented yet. No global PTEs are used.
+foundational: user mappings and active-CPU tracking exist, while process-PCID
+allocation/reuse is deferred. Every root currently uses tag 0 with flushing CR3
+loads. No global PTEs are used.
 
 ## Boot and protection
 
@@ -52,7 +55,7 @@ and unmapped guards through kernel aliases. The direct map uses suitable 1 GiB
 or 2 MiB leaves and 4 KiB leaves at holes and protection boundaries. Physical
 address width and RAM coverage are validated. RAM above 4 GiB is supported;
 physical allocator metadata initially comes from the low bootstrap window.
-VGA text memory has its own UC mapping. Console output goes to VGA and COM1.
+VGA text memory has a supervisor high-half UC mapping shared by user roots. Console output goes to VGA and COM1.
 The console's 16 foreground colors use VGA attributes and scoped ANSI SGR on
 serial. Debug severity colors affect only their initial tag; bodies remain in
 the normal foreground. `console::printf` and logs share an allocation-free
@@ -64,11 +67,12 @@ strips SGR only for matching diagnostics and preserves color in displayed logs.
 
 Each CPU owns a GDT, 104-byte TSS, guarded emergency stacks, GS-based local state,
 interrupt dispatch table, timers, and scheduler. Shared IDT entries are DPL0
-interrupt gates. Selectors are kernel code/data `0x08/0x10`, reserved user
+interrupt gates; INT3 is the sole DPL3 exception gate. Selectors are kernel code/data `0x08/0x10`, reserved user
 code/data `0x23/0x1b`, and TSS `0x28`. IST1/2/3 handle double fault/NMI/machine
-check. User return, SWAPGS/NMI entry, syscall ABI, and recoverable faults must be
-implemented together before ring 3 is exposed. Current unexpected exceptions
-and real NMI/machine-check events are fatal.
+check. SYSCALL/user IRQ entry establishes trusted GS and kernel stacks.
+Paranoid IST entry handles SWAPGS transition windows without trusting the sign
+of arbitrary user GS. IRETQ returns and signal contexts are validated. User
+faults become signals; kernel faults and real NMI/machine-check events are fatal.
 
 ## Interrupt and extended-state ownership
 
@@ -84,7 +88,9 @@ All thread switches eagerly save/restore FP/SIMD state regardless of the IRQ
 entry path. IRQ-return preemption leaves the interrupted frame on its thread
 stack, switches through the idle continuation, and resumes the same epilogue.
 FS and inactive user GS bases are preserved; active kernel GS remains CPU-local.
-RSP0 follows the selected thread. Threads currently share one kernel CR3.
+RSP0 and SYSCALL entry stacks follow the selected thread. Kernel threads share
+one CR3; user threads switch private roots and publish active-CPU membership.
+User invalidation targets that membership; shared kernel changes still broadcast.
 
 Persistent images are initialized before XSAVEOPT is used. Transient images
 never use modified-state skipping. XSAVE/XSAVEOPT use the standard layout;
@@ -234,7 +240,8 @@ not performance, and no process-PCID allocation/reuse policy exists yet.
 
 Sectors are 512 bytes. LBA 0 contains patched GRUB BIOS boot code; core.img
 starts at LBA 1, and the kernel ELF starts at LBA 2048. The remaining bytes are
-unused. No filesystem, partition table, mount, loop device, or privileged host
+unused. Static user ELF bytes are embedded in kernel read-only storage.
+No filesystem, partition table, mount, loop device, or privileged host
 installation is involved. GRUB's embedded blocklist names the kernel's sectors.
 
 Architectural references: [GCC x86 options](https://gcc.gnu.org/onlinedocs/gcc/x86-Options.html),

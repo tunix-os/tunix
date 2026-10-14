@@ -26,9 +26,11 @@ behavior; keep these instructions updated when contracts or commands change.
 Current functionality includes protected higher-half paging, physical/virtual
 allocation, a heap, validated ACPI discovery, APIC interrupts and timers,
 preemptible SMP kernel threads, waits/mutexes/joins, deferred work, and full
-thread extended-state preservation. Userspace execution, separate user address
-spaces, syscall entry, IPC, VFS, filesystems, init, libc, and shell are stubs or
-future work. Do not describe those as implemented.
+thread extended-state preservation. Ring-3 execution, private address spaces,
+COW fork, clone, exec, exit/wait, basic POSIX-oriented signals, minimal libc/init,
+and driver-thread IRQ notifications are implemented. General IPC, VFS,
+filesystems and the shell remain future work. Read `docs/userspace.md` for the
+implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
 ## Collaboration and execution
 
@@ -63,9 +65,10 @@ future work. Do not describe those as implemented.
 | `kernel/drivers/` | VGA text and COM1 serial |
 | `kernel/console.cpp`, `kernel/debug.cpp` | Scoped foreground colors, shared kernel formatter and serialized printf/log records |
 | `kernel/tests/` | Boot self-tests and opt-in performance measurements |
-| `kernel/fs/`, `kernel/sys/`, `kernel/ipc/` | Future subsystem boundaries |
-| `include/tunix/` | Reserved kernel/userspace ABI |
-| `userspace/` | Init, libc, shell and future service stubs |
+| `kernel/sys/` | Syscall dispatch, checked user buffers, console descriptors |
+| `kernel/fs/`, `kernel/ipc/` | Future filesystem and general IPC boundaries |
+| `include/tunix/` | Shared process, signal and IRQ ABI |
+| `userspace/` | Static init/libc, process tests, future shell/services |
 | `tests/` | Host tests using production implementations or pure policy helpers |
 | `tools/` | Raw disk builder, bounded QEMU smoke runner, instruction audit, cleanup |
 | `docs/design.md` | Detailed architecture, ownership rules, limits and future work |
@@ -93,7 +96,7 @@ GRUB modules are installed somewhere other than `/usr/lib/grub/i386-pc`.
 
 `make run` (alias `make qemu`), `make run-headless`, and `make debug` default to
 `-cpu host -accel kvm`. They intentionally do not silently fall back to TCG.
-QEMU defaults to one CPU and 128 MiB RAM; use `QEMU_CPUS=4` for SMP and
+QEMU defaults to four CPUs and 4096 MiB RAM; use `QEMU_CPUS=4` for SMP and
 `QEMU_MEMORY=5G` for high-memory coverage. Ctrl-a x exits terminal QEMU.
 
 ```sh
@@ -133,15 +136,30 @@ loop device, or installation of GRUB onto a host disk.
   both CPUID support and its dependent XCR0 components; it is not mandatory.
 - PCID/INVPCID, CLFLUSHOPT, PREFETCHW, monitor waits, x2APIC and TSC-deadline use
   runtime gating. PCID currently serves the shared kernel context, PCID 0;
-  process address spaces and PCID allocation/reuse remain future work.
+  all private user roots also use tag 0 with flushing CR3 loads; PCID
+  allocation/reuse remains future work.
 
 ## Concurrency rules in the current design
 
 - Current limits are 16 CPUs, 64 threads, and 32 kernel process groups. Dense
   CPU indexes differ from firmware APIC IDs. CPU-mask widths and backing storage
   must be audited together when increasing limits, which will soon be needed.
-- Threads share one kernel CR3. Mapping retirement waits for acknowledged TLB
-  shootdowns before reclaiming frames or page tables. No global PTEs are used.
+- Kernel threads share one CR3; user processes own private lower halves.
+  Permanent supervisor ancestors are shared by every root. User spaces publish
+  active-CPU membership before loading CR3 and clear it after leaving the root.
+  User invalidations target that mask; kernel mutations broadcast. Retirement
+  waits for acknowledgements before reclaiming frames. No global PTEs are used.
+- SYSCALL and user IRQ returns require trusted GS/stack entry and validated
+  IRETQ frames. Keep NMI/DF/MCE fatal; their IST stacks cannot be scheduled as
+  normal thread stacks. User fault recovery runs in ordinary thread context.
+- User lifecycle creator references belong to BSP maintenance. Publish thread
+  retirement only after leaving its stack/root, and process status only after
+  siblings, IRQ ownership and memory are quiescent. Wait claims survive copyout.
+- Kernel code never dereferences a raw user pointer. Checked copies use locked
+  direct aliases; futex word reads mask IRQs and require the current active space.
+- Signal dispositions use a sleeping mutex; per-thread pending/mask metadata and
+  membership use short spinlock scopes. Never hold those spinlocks across VM
+  allocation/copyout, blocking or RPCs. Exec must allow blocked siblings to retire.
 - Lock order is wait queue -> thread -> run queue. No lock may span a context
   switch, and an active stack must never be queued before switching away.
 - Spinlocks disable preemption; IRQ-shared locks also mask local interrupts.
@@ -191,6 +209,7 @@ git diff --check
 | `test-interrupts` | Register return, IST double fault, GP, invalid opcode and unhandled-vector diagnostics |
 | `test-xstate` | SIMD/TLS preservation, SMP migration, forced XSAVE/FXSAVE backends, XSAVEC execution or explicit unavailable rejection |
 | `test-kvm` | Actual common-TSC selection, clock monotonicity/migration/timers, warmed TLB replacement and idle wakes; also forced reference-clock/HLT fallbacks |
+| `test-userspace`, `test-user-irqs` | Native KVM ring 3, COW/rollback/OOM, clone/TLS/SIMD/futex, signals/suspend/fault context, fork/exit/exec SMP stress and real PIT daemon IRQs |
 | `test-kvm-monitor` | Native monitor wait entry/return and IPI/timer/work wakeups; explicit QEMU cpu-pm opt-in; at least two CPUs |
 | `benchmark` | IRQ entry, concurrent clock reads, bulk allocation/free, shootdown/checkpoint counts and warmed heap; host/KVM by default |
 
@@ -247,3 +266,20 @@ caused #GP at the CR4.PCIDE write. Keep the feature-based gate; do not infer
 support from AMD generation names or confuse INVPCID with PCID. Recheck
 capabilities on each machine and distinguish host access from tool sandbox
 visibility. TCG timing is not evidence of hardware performance.
+
+## Userspace-specific workflow
+
+`make userspace` builds bundled static ELFs; `make disk` embeds them in the
+kernel raw boot image. No filesystem is needed. `make test-userspace` defaults
+to direct-host KVM with host,migratable=off and four CPUs; USER_TEST_CPUS=16
+extends SMP coverage. Use USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC explicitly for
+TCG. Existing smoke stops at kernel bring-up and does not establish userspace
+coverage. Production validation must additionally require the ring-3 hello
+marker. Keep generated tooling, objects, ELFs, images and logs under BUILD_DIR.
+
+The bootstrap IRQ grant covers only PIT ports 0x40..0x43 and firmware IRQ0.
+Bindings belong to a process, never inherit through fork, and are retired on
+owner exit. Registration/ack/unbind retain the BSP-only controller policy; the
+hard handler only masks and publishes a sequence. MMIO grants, PCI/DMA/IOMMU,
+realtime/alternate-stack signals, full pthreads, sessions/job control, and
+generic IPC are deferred. Update these limits when implementing those features.

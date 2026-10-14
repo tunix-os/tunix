@@ -29,7 +29,9 @@ struct Thread {
     memory::PageAllocation allocation;
     Function function = nullptr;
     void* context = nullptr;
-    Thread* next = nullptr; // Run queue only.
+    void* user_data = nullptr;        // Owned by the userspace lifecycle/reaper.
+    bool interrupt_requested = false; // Interruptible waits only, release/acquire.
+    Thread* next = nullptr;           // Run queue only.
     Thread* process_next = nullptr;
     process::Process* process = nullptr;
     Id identity{};

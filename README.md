@@ -3,8 +3,10 @@
 A mostly C++ UNIX-like hobby kernel for the common AMD Zen 1 / Intel Skylake
 feature baseline, with x86_64 assembly entry code and future userspace services.
 It currently boots from raw disk bytes, prints to VGA and serial, and runs
-preemptible SMP kernel threads with protected memory and APIC timers. Userspace,
-filesystems, and syscalls remain stubs. The scheduler is deliberately simple.
+preemptible SMP kernel/user threads with protected memory and APIC timers.
+Userspace supports COW fork, clone, exec, exit/wait, basic POSIX-oriented signals,
+and a driver-thread IRQ API. The scheduler is deliberately simple; filesystems
+and general IPC remain future work.
 
 ## Build and run
 
@@ -44,6 +46,8 @@ make test-faults test-interrupts      # protection faults, IST and register retu
 make test-xstate                     # state preservation and forced backends
 make test-kvm                        # common TSC, TLB/wake tests and forced fallbacks
 make test-kvm-monitor                # native monitor waits; explicit KVM cpu-pm opt-in
+make test-userspace                  # native KVM processes, signals and real driver IRQs
+make test-userspace USER_TEST_CPUS=16 # full userspace suite with SMP stress
 make benchmark QEMU_CPUS=4            # host/KVM performance measurements
 make benchmark QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client QEMU_CPUS=4
 make debug                           # paused KVM guest, GDB on localhost:1234
@@ -120,11 +124,15 @@ kernel/firmware/     Validated ACPI discovery
 kernel/drivers/      VGA and COM1
 kernel/include/      Kernel interfaces and hardware policies
 kernel/tests/        Boot self-tests and opt-in performance measurements
-kernel/fs,sys,ipc/   Future subsystem boundaries
-include/tunix/       Reserved shared ABI
-userspace/           Init/libc/shell/service stubs
+kernel/sys/         Syscall entry dispatch and user interfaces
+kernel/fs,ipc/      Future filesystem and general IPC boundaries
+include/tunix/       Shared syscall, signal and IRQ ABI
+userspace/           Static init/libc, process tests; future shell/services
 mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
 ```
+
+[docs/userspace.md](docs/userspace.md) describes the process ABI, ownership,
+signal semantics, driver API, validation, and current POSIX limits.
 
 [docs/design.md](docs/design.md) describes the current contracts, limits,
 validation coverage, and work remaining. KVM tests on a Ryzen 9950X validate

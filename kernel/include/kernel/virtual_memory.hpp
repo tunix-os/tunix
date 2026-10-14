@@ -71,4 +71,5 @@ bool unmap_device(DeviceMapping mapping);
 bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_t bytes);
 bool virtual_memory_self_test();
 bool scaling_self_test();
+uint64_t kernel_root(); // Immutable root; supervisor branches remain shared.
 }

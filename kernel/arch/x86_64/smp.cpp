@@ -232,7 +232,7 @@ bool call(x86::CpuId target, Function function, void* context) {
 
 // The sender owns a request slot until every target clears its bit.
 // Published translations cannot be reclaimed before this function completes.
-void shootdown(const uintptr_t* addresses, size_t length, bool full) {
+void shootdown(const uintptr_t* addresses, size_t length, bool full, uint32_t cpu_mask) {
     if (x86::current_cpu().interrupt_depth || length > 32 || (length && !addresses))
         debug::panic("mm", "invalid shootdown context/request");
     const auto flags = x86::irq_save();
@@ -248,18 +248,18 @@ void shootdown(const uintptr_t* addresses, size_t length, bool full) {
     invalidate_local(addresses, length, full);
     const auto cpus = online_count();
     static_assert(x86::max_cpus <= 32, "TLB acknowledgment bitmap requires expansion");
-    const uint32_t targets = uint32_t(x86::cpu_bits(cpus)) & ~(1u << self);
+    const uint32_t targets = uint32_t(x86::cpu_bits(cpus)) & cpu_mask & ~(1u << self);
     __atomic_store_n(&request.remaining, targets, __ATOMIC_RELAXED);
     const auto sequence = ++request.sequence;
     for (uint32_t i = 0; i < cpus; ++i)
-        if (i != self)
+        if (targets & (1u << i))
             __atomic_store_n(&request.announced[i], sequence, __ATOMIC_RELEASE);
     __atomic_add_fetch(&request.transactions, uint64_t(1), __ATOMIC_RELAXED);
-    __atomic_add_fetch(&request.targets, uint64_t(cpus - 1), __ATOMIC_RELAXED);
-    if (cpus > 1) {
+    __atomic_add_fetch(&request.targets, uint64_t(__builtin_popcount(targets)), __ATOMIC_RELAXED);
+    if (targets) {
         x86::enable_interrupts(); // Concurrent senders must acknowledge each other.
         for (uint32_t i = 0; i < cpus; ++i)
-            if (i != self && !apic::send(x86::cpu_at({i}).apic_id, apic::tlb_vector))
+            if ((targets & (1u << i)) && !apic::send(x86::cpu_at({i}).apic_id, apic::tlb_vector))
                 debug::panic("mm", "TLB IPI send failed");
         const auto limit = clock::reference_now() + 1000000000;
         while (__atomic_load_n(&request.remaining, __ATOMIC_ACQUIRE)) {

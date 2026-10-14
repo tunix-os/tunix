@@ -1,1 +1,349 @@
-// TODO: freestanding libc and syscall wrappers after the ABI is defined.
+#include <tunix.h>
+#include <stdarg.h>
+
+extern "C" void __signal_restorer();
+extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
+
+extern "C" long tunix_syscall6(long number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d,
+                               uintptr_t e, uintptr_t f) {
+    register uintptr_t r10 asm("r10") = d;
+    register uintptr_t r8 asm("r8") = e;
+    register uintptr_t r9 asm("r9") = f;
+    long result;
+    asm volatile("syscall"
+                 : "=a"(result)
+                 : "a"(number), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
+                 : "rcx", "r11", "memory", "cc");
+    return result;
+}
+
+extern "C" int* __errno_location() {
+    uintptr_t self;
+    asm volatile("movq %%fs:0, %0" : "=r"(self));
+    return reinterpret_cast<int*>(self + 8);
+}
+
+namespace {
+long call(long operation, uintptr_t a = 0, uintptr_t b = 0, uintptr_t c = 0, uintptr_t d = 0,
+          uintptr_t e = 0, uintptr_t f = 0) {
+    const auto result = tunix_syscall6(operation, a, b, c, d, e, f);
+    if (result < 0 && result >= -4095) {
+        errno = int(-result);
+        return -1;
+    }
+    return result;
+}
+
+uintptr_t pointer(const void* p) {
+    return reinterpret_cast<uintptr_t>(p);
+}
+
+void (*exit_functions[32])();
+unsigned exit_count;
+bool exit_lock;
+
+void lock_exit() {
+    while (__atomic_exchange_n(&exit_lock, true, __ATOMIC_ACQUIRE))
+        sched_yield();
+}
+}
+
+extern "C" {
+pid_t fork() {
+    return call(TU_FORK);
+}
+
+pid_t getpid() {
+    return call(TU_GETPID);
+}
+
+pid_t getppid() {
+    return call(TU_GETPPID);
+}
+
+pid_t gettid() {
+    return call(TU_GETTID);
+}
+
+pid_t wait(int* s) {
+    return waitpid(-1, s, 0);
+}
+
+pid_t waitpid(pid_t pid, int* s, int options) {
+    return call(TU_WAITPID, pid, pointer(s), options);
+}
+
+[[noreturn]] void _exit(int s) {
+    call(TU_EXIT_GROUP, s);
+    for (;;)
+        asm volatile("ud2");
+}
+
+[[noreturn]] void _Exit(int s) {
+    _exit(s);
+}
+
+[[noreturn]] void exit(int s) {
+    for (;;) {
+        lock_exit();
+        if (!exit_count) {
+            __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
+            _exit(s); // Console writes are unbuffered; stdio is a later libc feature.
+        }
+        auto function = exit_functions[--exit_count];
+        __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
+        function(); // Callbacks may register another callback with atexit.
+    }
+}
+
+int atexit(void (*fn)()) {
+    if (!fn)
+        return -1;
+    lock_exit();
+    const auto result = exit_count < 32 ? (exit_functions[exit_count++] = fn, 0) : -1;
+    __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
+    return result;
+}
+
+int execve(const char* p, char* const a[], char* const e[]) {
+    return call(TU_EXECVE, pointer(p), pointer(a), pointer(e));
+}
+
+ssize_t write(int fd, const void* p, size_t n) {
+    return call(TU_WRITE, fd, pointer(p), n);
+}
+
+ssize_t read(int fd, void* p, size_t n) {
+    return call(TU_READ, fd, pointer(p), n);
+}
+
+int close(int fd) {
+    return call(TU_CLOSE, fd);
+}
+
+int dup(int fd) {
+    return call(TU_DUP, fd);
+}
+
+int dup2(int fd, int newfd) {
+    return call(TU_DUP2, fd, newfd);
+}
+
+int fcntl(int fd, int op, ...) {
+    unsigned arg = 0;
+    if (op == F_SETFD) {
+        va_list ap;
+        va_start(ap, op);
+        arg = unsigned(va_arg(ap, int));
+        va_end(ap);
+    }
+    return call(TU_FCNTL, fd, op, arg);
+}
+
+int nanosleep(const timespec* p, timespec* r) {
+    return call(TU_NANOSLEEP, pointer(p), pointer(r));
+}
+
+int sched_yield() {
+    return call(TU_YIELD);
+}
+
+pid_t getpgrp() {
+    return call(TU_GETPGRP);
+}
+
+pid_t getpgid(pid_t pid) {
+    return call(TU_GETPGID, pid);
+}
+
+int setpgid(pid_t pid, pid_t group) {
+    return call(TU_SETPGID, pid, group);
+}
+
+int kill(pid_t pid, int sig) {
+    return call(TU_KILL, pid, sig);
+}
+
+int tgkill(pid_t pid, pid_t tid, int sig) {
+    return call(TU_TGKILL, pid, tid, sig);
+}
+
+int sigaction(int sig, const struct sigaction* a, struct sigaction* previous) {
+    tunix_sigaction raw{}, old{};
+    if (a) {
+        const auto handler = (a->sa_flags & SA_SIGINFO)
+                                 ? reinterpret_cast<uintptr_t>(a->sa_sigaction)
+                                 : reinterpret_cast<uintptr_t>(a->sa_handler);
+        raw = {handler, unsigned(a->sa_flags), reinterpret_cast<uintptr_t>(__signal_restorer),
+               a->sa_mask};
+    }
+    const auto result =
+        call(TU_SIGACTION, sig, a ? pointer(&raw) : 0, previous ? pointer(&old) : 0, 8);
+    if (!result && previous) {
+        if (old.flags & SA_SIGINFO)
+            previous->sa_sigaction =
+                reinterpret_cast<void (*)(int, siginfo_t*, void*)>(old.handler);
+        else
+            previous->sa_handler = reinterpret_cast<void (*)(int)>(old.handler);
+        previous->sa_mask = old.mask;
+        previous->sa_flags = int(old.flags);
+    }
+    return result;
+}
+
+int sigprocmask(int how, const sigset_t* a, sigset_t* old) {
+    return call(TU_SIGPROCMASK, how, pointer(a), pointer(old), 8);
+}
+
+int pthread_sigmask(int how, const sigset_t* mask, sigset_t* previous) {
+    const auto result =
+        tunix_syscall6(TU_SIGPROCMASK, how, pointer(mask), pointer(previous), 8, 0, 0);
+    return result < 0 ? int(-result) : 0;
+}
+
+int sigpending(sigset_t* mask) {
+    return call(TU_SIGPENDING, pointer(mask), 8);
+}
+
+int sigsuspend(const sigset_t* mask) {
+    return call(TU_SIGSUSPEND, pointer(mask), 8);
+}
+
+int pause() {
+    return call(TU_PAUSE);
+}
+
+int raise(int signo) {
+    return tgkill(getpid(), gettid(), signo);
+}
+
+void (*signal(int signo, void (*handler)(int)))(int) {
+    struct sigaction replacement {
+    }, previous{};
+
+    replacement.sa_handler = handler;
+    replacement.sa_flags = SA_RESTART;
+    return sigaction(signo, &replacement, &previous) ? SIG_ERR : previous.sa_handler;
+}
+
+int sigemptyset(sigset_t* s) {
+    *s = 0;
+    return 0;
+}
+
+int sigfillset(sigset_t* s) {
+    *s = (1ull << 31) - 1;
+    return 0;
+}
+
+int sigaddset(sigset_t* s, int sig) {
+    if (sig < 1 || sig > 31) {
+        errno = EINVAL;
+        return -1;
+    }
+    *s |= 1ull << (sig - 1);
+    return 0;
+}
+
+int sigdelset(sigset_t* s, int sig) {
+    if (sig < 1 || sig > 31) {
+        errno = EINVAL;
+        return -1;
+    }
+    *s &= ~(1ull << (sig - 1));
+    return 0;
+}
+
+int sigismember(const sigset_t* s, int sig) {
+    if (sig < 1 || sig > 31) {
+        errno = EINVAL;
+        return -1;
+    }
+    return (*s >> (sig - 1)) & 1;
+}
+
+void* mmap(void* a, size_t n, int prot, int flags, int fd, off_t offset) {
+    return reinterpret_cast<void*>(
+        call(TU_MMAP, pointer(a), n, prot, flags, uintptr_t(int64_t(fd)), offset));
+}
+
+int munmap(void* a, size_t n) {
+    return call(TU_MUNMAP, pointer(a), n);
+}
+
+int mprotect(void* a, size_t n, int prot) {
+    return call(TU_MPROTECT, pointer(a), n, prot);
+}
+
+int clone(int (*fn)(void*), void* stack, int flags, void* arg, pid_t* ptid, void* tls,
+          pid_t* ctid) {
+    const auto result = __clone_raw(fn, stack, flags, arg, ptid, tls, ctid);
+    if (result < 0) {
+        errno = int(-result);
+        return -1;
+    }
+    return int(result);
+}
+
+int futex(uint32_t* a, int op, uint32_t value, const timespec* timeout) {
+    return call(TU_FUTEX, pointer(a), op, value, pointer(timeout));
+}
+
+long irq_bind(unsigned cap, unsigned source) {
+    return call(TU_IRQ_BIND, cap, source);
+}
+
+int irq_wait(uint64_t h, tunix_irq_event* e) {
+    return call(TU_IRQ_WAIT, h, pointer(e));
+}
+
+int irq_ack(uint64_t h, uint64_t seq) {
+    return call(TU_IRQ_ACK, h, seq);
+}
+
+int irq_unbind(uint64_t h) {
+    return call(TU_IRQ_UNBIND, h);
+}
+
+int device_write8(unsigned cap, unsigned port, unsigned value) {
+    return call(TU_DEVICE_WRITE8, cap, port, value);
+}
+
+int device_read8(unsigned cap, unsigned port) {
+    return call(TU_DEVICE_READ8, cap, port);
+}
+
+size_t strlen(const char* p) {
+    size_t n = 0;
+    while (p[n])
+        ++n;
+    return n;
+}
+
+void* memcpy(void* d, const void* s, size_t n) {
+    auto* dst = static_cast<uint8_t*>(d);
+    auto* src = static_cast<const uint8_t*>(s);
+    for (size_t i = 0; i < n; ++i)
+        dst[i] = src[i];
+    return d;
+}
+
+void* memset(void* d, int v, size_t n) {
+    auto* dst = static_cast<uint8_t*>(d);
+    for (size_t i = 0; i < n; ++i)
+        dst[i] = v;
+    return d;
+}
+
+void* memmove(void* d, const void* s, size_t n) {
+    auto* dst = static_cast<uint8_t*>(d);
+    auto* src = static_cast<const uint8_t*>(s);
+    if (dst < src)
+        return memcpy(d, s, n);
+    while (n) {
+        --n;
+        dst[n] = src[n];
+    }
+    return d;
+}
+}

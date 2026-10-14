@@ -1,1 +1,451 @@
-// TODO: PID 1, service startup, and child reaping once userspace can run.
+#include <tunix.h>
+
+namespace {
+void print(const char* text) {
+    write(1, text, strlen(text));
+}
+
+[[noreturn]] void fail(const char* test) {
+    print("userspace: FAILED ");
+    print(test);
+    print("\n");
+    _exit(255);
+}
+
+void check(bool condition, const char* test) {
+    if (!condition)
+        fail(test);
+}
+
+void delay(long nanoseconds) {
+    const timespec duration{0, nanoseconds};
+    nanosleep(&duration, nullptr);
+}
+
+[[maybe_unused]] int collect(pid_t pid, int options = 0) {
+    int status = 0;
+    pid_t result;
+    do {
+        result = waitpid(pid, &status, options);
+    } while (result < 0 && errno == EINTR);
+    check(result == pid, "waitpid");
+    return status;
+}
+
+#if TUNIX_SELF_TESTS
+volatile int isolated = 123;
+volatile int seen = 0;
+
+void handler(int signo) {
+    if (signo == SIGUSR1)
+        seen = seen + 1;
+}
+
+volatile int nested = 0;
+
+void recursive_handler(int) {
+    nested = nested + 1;
+    if (nested == 1)
+        kill(getpid(), SIGUSR1);
+}
+
+void fork_tests() {
+    auto* page = static_cast<volatile uint64_t*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(page != MAP_FAILED, "anonymous mmap");
+    *page = 0x12345678;
+    const auto parent = getpid();
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto child = fork();
+        check(child >= 0, "fork allocation");
+        if (!child) {
+            check(getpid() == gettid() && getppid() == parent, "fork identities");
+            check(isolated == 123 && *page == 0x12345678, "fork initial memory");
+            isolated = 456;
+            *page = 0x87654321;
+            _exit(42);
+        }
+        const auto status = collect(child);
+        check(WIFEXITED(status) && WEXITSTATUS(status) == 42, "fork exit status");
+        check(isolated == 123 && *page == 0x12345678, "COW isolation");
+    }
+    check(mprotect(const_cast<uint64_t*>(page), 4096, PROT_READ) == 0, "mprotect readonly");
+    auto child = fork();
+    if (!child) {
+        *page = 99;
+        _exit(1);
+    }
+    auto status = collect(child);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV, "user write protection fault");
+    check(mprotect(const_cast<uint64_t*>(page), 4096, PROT_READ | PROT_WRITE) == 0,
+          "mprotect writable");
+    *page = 9;
+    check(*page == 9, "mprotect COW write fault");
+    check(munmap(const_cast<uint64_t*>(page), 4096) == 0, "munmap");
+    child = fork();
+    if (!child) {
+        asm volatile("ud2");
+        _exit(1);
+    }
+    status = collect(child);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGILL, "user illegal instruction");
+    child = fork();
+    if (!child)
+        _exit(13);
+    check(waitpid(child, reinterpret_cast<int*>(1), 0) == -1 && errno == EFAULT,
+          "wait invalid status");
+    check(WEXITSTATUS(collect(child)) == 13, "EFAULT does not consume zombie");
+    print("userspace: fork/COW/faults/wait passed\n");
+}
+
+extern "C" int user_state_test(uint64_t pattern, unsigned signo = 0);
+
+struct CloneData {
+    pid_t pid;
+    volatile int ok;
+};
+
+int thread_main(void* pointer) {
+    auto& data = *static_cast<CloneData*>(pointer);
+    data.ok = getpid() == data.pid && gettid() != data.pid && errno == 0;
+    errno = 33;
+    if (!user_state_test(0x55667788))
+        data.ok = 0;
+    return 0;
+}
+
+void clone_tests() {
+    auto* stack = static_cast<uint8_t*>(
+        mmap(nullptr, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* tls = static_cast<uintptr_t*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(stack != MAP_FAILED && tls != MAP_FAILED, "clone storage");
+    tls[0] = reinterpret_cast<uintptr_t>(tls);
+    uint32_t child_tid = UINT32_MAX;
+    CloneData data{getpid(), 0};
+    errno = 77;
+    const auto tid = clone(
+        thread_main, stack + 65536,
+        TU_CLONE_VM | TU_CLONE_SIGHAND | TU_CLONE_THREAD | TU_CLONE_SETTLS |
+            TU_CLONE_PARENT_SETTID | TU_CLONE_CHILD_SETTID | TU_CLONE_CHILD_CLEARTID,
+        &data, reinterpret_cast<pid_t*>(&child_tid), tls, reinterpret_cast<pid_t*>(&child_tid));
+    check(tid > 0 && tid != getpid(), "clone TID");
+    const auto state = user_state_test(0x11223344);
+    check(state, "user extended state");
+    if (state == 3)
+        print("userspace: AVX-512 state preservation passed\n");
+    check(errno == 77, "parent TLS untouched by clone");
+    while (__atomic_load_n(&child_tid, __ATOMIC_ACQUIRE)) {
+        auto value = __atomic_load_n(&child_tid, __ATOMIC_ACQUIRE);
+        if (value)
+            futex(&child_tid, TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, value, nullptr);
+    }
+    check(data.ok, "clone TLS and shared memory");
+    // Arbitrary negative user GS must not confuse kernel entry ownership.
+    check(tunix_syscall6(TU_ARCH_PRCTL, 0x1001, 0xfffff00000000000ull, 0, 0, 0, 0) == 0,
+          "user GS base");
+    check(getpid() == 1 && user_state_test(1234), "negative GS syscall/IRQ return");
+    tunix_syscall6(TU_ARCH_PRCTL, 0x1001, 0, 0, 0, 0, 0);
+    munmap(stack, 65536);
+    munmap(tls, 4096);
+    print("userspace: clone/TLS/SIMD/futex passed\n");
+}
+
+void vector_handler(int) {
+    asm volatile("pxor %%xmm15, %%xmm15" : : : "xmm15");
+}
+
+void recover_fault(int signo, siginfo_t* info, void* pointer) {
+    auto& context = *static_cast<ucontext_t*>(pointer);
+    if (signo != SIGILL || info->si_addr != reinterpret_cast<void*>(context.rip))
+        _exit(99);
+    context.rip += 2;         // Skip the deliberately executed UD2 instruction.
+    context.rflags |= 0x3000; // Sigreturn must strip the requested IOPL elevation.
+}
+
+void signal_tests() {
+    struct sigaction action {};
+
+    action.sa_handler = handler;
+    action.sa_flags = SA_RESTART;
+    check(sigaction(SIGUSR1, &action, nullptr) == 0, "sigaction");
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR1);
+    sigaddset(&mask, SIGKILL);
+    check(sigprocmask(SIG_BLOCK, &mask, nullptr) == 0, "block signals");
+    sigset_t actual;
+    sigprocmask(SIG_SETMASK, nullptr, &actual);
+    check(!sigismember(&actual, SIGKILL), "SIGKILL unmaskable");
+    check(kill(getpid(), SIGUSR1) == 0 && seen == 0, "pending blocked signal");
+    sigset_t pending;
+    check(sigpending(&pending) == 0 && sigismember(&pending, SIGUSR1), "sigpending");
+    check(sigprocmask(SIG_UNBLOCK, &mask, nullptr) == 0 && seen == 1, "signal delivery/sigreturn");
+    auto child = fork();
+    if (!child) {
+        delay(10000000);
+        kill(getppid(), SIGUSR1);
+        delay(10000000);
+        _exit(7);
+    }
+    check(WEXITSTATUS(collect(child)) == 7 && seen == 2, "SA_RESTART wait");
+    action.sa_flags = 0;
+    sigaction(SIGUSR1, &action, nullptr);
+    child = fork();
+    if (!child) {
+        delay(10000000);
+        kill(getppid(), SIGUSR1);
+        delay(10000000);
+        _exit(8);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == -1 && errno == EINTR, "wait EINTR");
+    check(WEXITSTATUS(collect(child)) == 8, "wait after signal");
+    sigprocmask(SIG_BLOCK, &mask, nullptr);
+    sigset_t empty;
+    sigemptyset(&empty);
+    child = fork();
+    if (!child) {
+        delay(10000000);
+        kill(getppid(), SIGUSR1);
+        _exit(0);
+    }
+    check(sigsuspend(&empty) == -1 && errno == EINTR, "sigsuspend");
+    sigprocmask(SIG_SETMASK, nullptr, &actual);
+    check(sigismember(&actual, SIGUSR1), "sigsuspend restores mask");
+    collect(child);
+    sigprocmask(SIG_UNBLOCK, &mask, nullptr);
+    action.sa_handler = recursive_handler;
+    action.sa_flags = SA_NODEFER;
+    sigaction(SIGUSR1, &action, nullptr);
+    check(kill(getpid(), SIGUSR1) == 0 && nested == 2, "nested signal frames");
+    action.sa_handler = SIG_DFL;
+    action.sa_flags = 0;
+    sigaction(SIGUSR1, &action, nullptr);
+    child = fork();
+    if (!child) {
+        kill(getpid(), SIGSTOP);
+        delay(20000000);
+        _exit(9);
+    }
+    status = collect(child, WUNTRACED);
+    check(WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP, "SIGSTOP wait status");
+    check(kill(child, SIGCONT) == 0, "SIGCONT");
+    status = collect(child, WCONTINUED);
+    check(WIFCONTINUED(status), "continued wait status");
+    check(WEXITSTATUS(collect(child)) == 9, "continued process exit");
+    child = fork();
+    if (!child) {
+        for (;;)
+            delay(100000000);
+    }
+    check(kill(child, SIGKILL) == 0, "SIGKILL");
+    status = collect(child);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "killed process status");
+    child = fork();
+    if (!child)
+        for (;;)
+            asm volatile("pause" : : : "memory");
+    delay(10000000);
+    check(kill(child, SIGKILL) == 0, "CPU-bound remote SIGKILL");
+    status = collect(child);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "CPU-bound signal delivery IPI");
+    action.sa_handler = SIG_IGN;
+    sigaction(SIGCHLD, &action, nullptr);
+    child = fork();
+    if (!child)
+        _exit(3);
+    check(waitpid(child, &status, 0) == -1 && errno == ECHILD, "SIGCHLD ignore autoreap");
+    action.sa_handler = SIG_DFL;
+    sigaction(SIGCHLD, &action, nullptr);
+    action.sa_handler = vector_handler;
+    sigaction(SIGUSR2, &action, nullptr);
+    check(user_state_test(0x1122334455, SIGUSR2), "signal SIMD state restoration");
+    action.sa_handler = SIG_DFL;
+    sigaction(SIGUSR2, &action, nullptr);
+    child = fork();
+    if (!child) {
+        action.sa_sigaction = recover_fault;
+        action.sa_flags = SA_SIGINFO;
+        check(sigaction(SIGILL, &action, nullptr) == 0, "fault handler registration");
+        asm volatile("ud2");
+        uint64_t flags;
+        asm volatile("pushfq; popq %0" : "=r"(flags));
+        check(!(flags & 0x3000), "sigreturn privilege validation");
+        _exit(11);
+    }
+    check(WEXITSTATUS(collect(child)) == 11, "recoverable fault/siginfo/ucontext");
+    print("userspace: signals/masks/restart/stop/continue passed\n");
+}
+
+struct TestThread {
+    uint8_t* stack = nullptr;
+    uintptr_t* tls = nullptr;
+    uint32_t tid = UINT32_MAX;
+
+    void start(int (*function)(void*), void* argument) {
+        stack = static_cast<uint8_t*>(
+            mmap(nullptr, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        tls = static_cast<uintptr_t*>(
+            mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        check(stack != MAP_FAILED && tls != MAP_FAILED, "thread fixture storage");
+        tls[0] = reinterpret_cast<uintptr_t>(tls);
+        check(clone(function, stack + 65536,
+                    TU_CLONE_VM | TU_CLONE_THREAD | TU_CLONE_SIGHAND | TU_CLONE_SETTLS |
+                        TU_CLONE_PARENT_SETTID | TU_CLONE_CHILD_SETTID | TU_CLONE_CHILD_CLEARTID,
+                    argument, reinterpret_cast<pid_t*>(&tid), tls,
+                    reinterpret_cast<pid_t*>(&tid)) > 0,
+              "thread fixture clone");
+    }
+
+    void join() {
+        while (auto value = __atomic_load_n(&tid, __ATOMIC_ACQUIRE))
+            futex(&tid, TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, value, nullptr);
+        munmap(stack, 65536);
+        munmap(tls, 4096);
+    }
+};
+
+struct Gate {
+    uint32_t ready = 0, open = 0;
+    pid_t tid = 0;
+};
+
+int gated_thread(void* pointer) {
+    auto& gate = *static_cast<Gate*>(pointer);
+    gate.tid = gettid();
+    __atomic_store_n(&gate.ready, 1u, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&gate.open, __ATOMIC_ACQUIRE))
+        futex(&gate.open, TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, 0, nullptr);
+    return 0;
+}
+
+int exec_thread(void*) {
+    char name[] = "/bin/child", argument[] = "test", environment[] = "TUNIX_TEST=1";
+    char* argv[] = {name, argument, nullptr};
+    char* envp[] = {environment, nullptr};
+    execve(name, argv, envp);
+    fail("thread exec");
+}
+
+void lifecycle_tests() {
+    Gate gate;
+    TestThread thread;
+    thread.start(gated_thread, &gate);
+    while (!__atomic_load_n(&gate.ready, __ATOMIC_ACQUIRE))
+        sched_yield();
+    auto child = fork();
+    if (!child) {
+        check(getpid() == gettid() && tgkill(getpid(), gate.tid, 0) == -1,
+              "multithreaded fork duplicates only caller");
+        _exit(19);
+    }
+    check(WEXITSTATUS(collect(child)) == 19, "multithreaded fork");
+    __atomic_store_n(&gate.open, 1u, __ATOMIC_RELEASE);
+    futex(&gate.open, TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, 1, nullptr);
+    thread.join();
+    child = fork();
+    if (!child) {
+        Gate blocked;
+        TestThread sibling;
+        sibling.start(gated_thread, &blocked);
+        while (!__atomic_load_n(&blocked.ready, __ATOMIC_ACQUIRE))
+            sched_yield();
+        _exit(17); // Must wake and retire the blocked sibling too.
+    }
+    check(WEXITSTATUS(collect(child)) == 17, "exit_group retires siblings");
+    child = fork();
+    if (!child) {
+        TestThread sibling;
+        sibling.start(exec_thread, nullptr);
+        exec_thread(nullptr); // Two competing execs must not deadlock.
+    }
+    check(WEXITSTATUS(collect(child)) == 42, "concurrent exec/nonleader identity");
+
+    pid_t parents[6];
+    for (auto& pid : parents) {
+        pid = fork();
+        check(pid >= 0, "parallel fork");
+        if (!pid) {
+            for (unsigned i = 0; i < 12; ++i) {
+                const auto grandchild = fork();
+                check(grandchild >= 0, "parallel nested fork");
+                if (!grandchild)
+                    _exit(23);
+                check(WEXITSTATUS(collect(grandchild)) == 23, "parallel nested wait");
+            }
+            _exit(0);
+        }
+    }
+    for (auto pid : parents)
+        check(WEXITSTATUS(collect(pid)) == 0, "parallel parent wait");
+    print("userspace: SMP lifecycle/fork/exit/exec stress passed\n");
+}
+
+void exec_tests() {
+    auto child = fork();
+    if (!child) {
+        const auto fd = dup(1);
+        check(fd == 3 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, "exec descriptor setup");
+        char name[] = "/bin/child", argument[] = "test", environment[] = "TUNIX_TEST=1";
+        char* argv[] = {name, argument, nullptr};
+        char* envp[] = {environment, nullptr};
+        execve(name, argv, envp);
+        fail("execve");
+    }
+    check(WEXITSTATUS(collect(child)) == 42, "exec replacement/argv/envp/CLOEXEC");
+    print("userspace: exec/descriptor inheritance passed\n");
+}
+
+void irq_tests() {
+    auto child = fork();
+    if (!child) {
+        const auto binding = irq_bind(TU_DEVICE_PIT, 0);
+        check(binding > 0, "driver IRQ bind");
+        check(device_write8(TU_DEVICE_PIT, 0x20, 1) == -1, "device port confinement");
+        for (unsigned i = 0; i < 3; ++i) {
+            check(device_write8(TU_DEVICE_PIT, 0x43, 0x30) == 0 &&
+                      device_write8(TU_DEVICE_PIT, 0x40, 0xff) == 0 &&
+                      device_write8(TU_DEVICE_PIT, 0x40, 0x1f) == 0,
+                  "driver PIT programming");
+            tunix_irq_event event;
+            check(irq_wait(binding, &event) == 0, "driver IRQ wait");
+            check(irq_ack(binding, event.sequence + 1) == -1 && errno == EINVAL, "stale IRQ ack");
+            check(irq_ack(binding, event.sequence) == 0, "driver IRQ ack");
+        }
+        // Deliberately exit with ownership: the kernel must mask and drain it.
+        _exit(0);
+    }
+    check(WEXITSTATUS(collect(child)) == 0, "driver daemon exit");
+    const auto binding = irq_bind(TU_DEVICE_PIT, 0);
+    check(binding > 0 && irq_unbind(binding) == 0, "driver ownership reclaimed");
+    tunix_irq_event event;
+    check(irq_wait(binding, &event) == -1 && errno == EBADF, "stale IRQ handle");
+    print("userspace: hardware IRQ driver/wait/ack/exit passed\n");
+}
+#endif
+}
+
+extern "C" int main(int argc, char** argv, char**) {
+    check(argc == 1 && argv && getpid() == 1 && getppid() == 0 && gettid() == 1,
+          "init identity/stack");
+    print("Hello world from userspace (ring 3)!\n");
+#if TUNIX_SELF_TESTS
+    check(write(1, reinterpret_cast<void*>(0xffff800000000000ull), 8) == -1 && errno == EFAULT,
+          "kernel pointer rejection");
+    check(tunix_syscall6(9999, 0, 0, 0, 0, 0, 0) == -ENOSYS, "unknown syscall");
+    fork_tests();
+    clone_tests();
+    signal_tests();
+    exec_tests();
+    lifecycle_tests();
+    irq_tests();
+    print("tunix: userspace process and IRQ tests passed\n");
+#endif
+    // Init remains the orphan reaper. PID 1 exiting is a fatal system error.
+    for (;;) {
+        while (waitpid(-1, nullptr, WNOHANG) > 0) {
+        }
+        delay(100000000);
+    }
+}

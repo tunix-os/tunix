@@ -14,13 +14,16 @@ struct Id {
 };
 
 // An address-space identity, deliberately distinct from a process identity.
-// All current processes use the shared kernel space; userspace isolation remains future work.
+// Kernel groups share one root; user processes supply a private root whose
+// supervisor half borrows permanent kernel ancestors.
 struct AddressSpace {
-    enum class Kind { kernel };
+    enum class Kind { kernel, user };
     Kind kind;
+    uint64_t root = 0;
 };
 
 Process& kernel_process();
+void initialize_kernel_space(uint64_t root); // Bootstrap, before publishing any threads.
 
 // Kernel groups provide identity and thread lifetime without address-space
 // isolation. The returned reference remains the caller's responsibility.
@@ -35,4 +38,5 @@ size_t thread_count(Process& process);
 void retain(Process& process);
 void release(Process& process);
 bool destroy(Process& process); // False while referenced or nonempty.
+void set_address_space(Process& process, const AddressSpace& space);
 }

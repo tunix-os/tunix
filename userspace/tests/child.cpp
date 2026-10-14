@@ -1,0 +1,25 @@
+#include <tunix.h>
+
+namespace {
+bool equal(const char* a, const char* b) {
+    while (*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+}
+
+extern "C" int main(int argc, char** argv, char** envp) {
+    uint32_t mxcsr;
+    uint16_t control;
+    asm volatile("stmxcsr %0; fnstcw %1" : "=m"(mxcsr), "=m"(control));
+    if (mxcsr != 0x1f80 || control != 0x037f)
+        return 3;
+    if (argc != 2 || !equal(argv[1], "test") || !envp[0] || !equal(envp[0], "TUNIX_TEST=1") ||
+        getpid() != gettid())
+        return 1;
+    if (write(3, "x", 1) != -1 || errno != EBADF)
+        return 2;
+    return 42;
+}

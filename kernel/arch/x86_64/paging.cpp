@@ -272,7 +272,10 @@ void invalidate(uintptr_t va) {
 }
 
 void flush() {
-    asm volatile("mov %0, %%cr3" : : "r"(root_address) : "memory");
+    uint64_t current_root = root_address;
+    if (active)
+        asm volatile("mov %%cr3, %0" : "=r"(current_root));
+    asm volatile("mov %0, %%cr3" : : "r"(current_root) : "memory");
     if (active)
         batch().full = true;
 }
@@ -457,6 +460,10 @@ bool remove(uintptr_t va) {
     leaf = 0;
     invalidate(va);
     for (int level = 2; level >= 0; --level) {
+        // Private user roots borrow these PML4 entries. Their PDPT frames
+        // remain permanent even when the last dynamic leaf disappears.
+        if (level == 0 && va >= mapping_base && va < mapping_end)
+            break;
         // Managed arenas share permanent PD/PT ancestors, but never a PT page.
         if (level < 2 && va >= allocation_base &&
             va < allocation_base + allocation_pages * page_size)
@@ -561,6 +568,8 @@ bool initialize_paging(const memory::BootInfo& boot, memory::Range info) {
     // Keep only the console page in the lower half; discard bootstrap identity RAM.
     if (!insert(0xb8000, 0xb8000, present | writable | nx | uncached))
         return fail();
+    if (!insert(kernel_base + 0xb8000, 0xb8000, present | writable | nx | uncached))
+        return fail(); // Supervisor VGA alias is present in every private root.
     for (size_t i = 0; i < boot.region_count(); ++i) {
         uint32_t type;
         const auto range = boot.region(i, type);
@@ -610,6 +619,18 @@ bool initialize_paging(const memory::BootInfo& boot, memory::Range info) {
     zero_page(managed_pd);
     managed_root = managed_pdpt | present | writable;
     table(managed_pdpt)[(allocation_base >> 30) & 511] = managed_pd | present | writable;
+    // Publish every dynamic kernel branch before any private root can copy it.
+    // Subsequent mutations affect shared lower tables, never copied root slots.
+    for (auto va = mapping_base; va < mapping_end; va += 1ull << 39) {
+        auto& entry = table(root_address)[(va >> 39) & 511];
+        if (!entry) {
+            const auto frame = pages.allocate();
+            if (!frame)
+                return fail();
+            zero_page(frame);
+            entry = frame | present | writable;
+        }
+    }
     write_msr(0xc0000080, read_msr(0xc0000080) | (1ull << 11));
     uint64_t cr0;
     asm volatile("mov %%cr0, %0" : "=r"(cr0));
@@ -650,6 +671,10 @@ bool paging_self_test() {
 }
 
 namespace kernel::memory {
+uint64_t kernel_root() {
+    return root_address;
+}
+
 bool vm_transaction_active() {
     return batch().depth != 0;
 }
@@ -1032,7 +1057,7 @@ bool paging_failure_self_test() {
         }
     }
     if (!physical_pointer({0xfee00000})) {
-        for (size_t budget = 0; budget < 3; ++budget) {
+        for (size_t budget = 0; budget < 2; ++budget) {
             frame_budget = budget;
             const auto mapping = map_device({0xfee00000}, 2);
             frame_budget = SIZE_MAX;

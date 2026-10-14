@@ -4,7 +4,7 @@
 .type x86_switch_context,@function
 x86_switch_context:
     /* IF clear. The complete interrupted frame, if any, remains on its stack.
-     * Context = { stack, image, fs_base, inactive_user_gs_base }. */
+     * Context = { stack, image, fs_base, inactive_user_gs_base, cr3 }. */
     push %rbp
     push %rbx
     push %r12
@@ -12,6 +12,8 @@ x86_switch_context:
     push %r14
     push %r15
     mov %rsp, (%rdi)
+    mov %cr3, %rax
+    mov %rax, 32(%rdi)
 
     /* Keep old/new context pointers in callee-saved registers across helper
      * calls. Caller-saved GPRs are already represented by the suspended frame. */
@@ -53,6 +55,15 @@ x86_switch_context:
     wrmsr
     mov 8(%r13), %rdi
     call x86_xstate_restore
+
+    /* Every process shares the supervisor half, including both switch stacks.
+     * Never use the no-flush bit: PCID allocation is deliberately deferred. */
+    mov 32(%r13), %rax
+    mov %cr3, %rdx
+    cmp %rdx, %rax
+    je 5f
+    mov %rax, %cr3
+5:
 
     /* The final stack swap resumes the destination's saved return address.
      * Do not access the old stack after this point. */

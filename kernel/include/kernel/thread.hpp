@@ -16,6 +16,11 @@ constexpr x86::CpuId automatic_cpu{UINT32_MAX};
 Thread* create(Function function, void* context, x86::CpuId cpu = automatic_cpu);
 Thread* create(process::Process& owner, Function function, void* context,
                x86::CpuId cpu = automatic_cpu);
+Thread* create_suspended(process::Process& owner, Function function, void* context);
+bool start(Thread& thread);  // Publish fully prepared execution state once.
+bool cancel(Thread& thread); // Consume an unpublished creator reference.
+void notify(Thread& thread); // IRQ-safe reschedule kick; caller owns its lifetime.
+[[noreturn]] void exit_current();
 // Asynchronous: pending waits finish timer cleanup on their previous CPU.
 // Workers reject affinity changes. Callers must own a live reference.
 bool set_affinity(Thread& thread, CpuMask mask);

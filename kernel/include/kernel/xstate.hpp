@@ -11,10 +11,12 @@ struct Context {
     uintptr_t stack = 0;
     void* image = nullptr;
     uint64_t fs_base = 0, user_gs_base = 0;
+    uint64_t cr3 = 0; // Always PCID 0; loading a different root flushes translations.
 };
 
 static_assert(offsetof(Context, image) == 8 && offsetof(Context, fs_base) == 16 &&
-              offsetof(Context, user_gs_base) == 24 && sizeof(Context) == 32);
+              offsetof(Context, user_gs_base) == 24 && offsetof(Context, cr3) == 32 &&
+              sizeof(Context) == 40);
 
 struct Features {
     bool fxsr = false, xsave = false, xsaveopt = false, fsgsbase = false;
