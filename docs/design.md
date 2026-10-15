@@ -342,3 +342,12 @@ The general atfork/libc-lock audit remains stage 5. See
 [synchronization and measurements](synchronization.md) and
 [userspace contracts](userspace.md#thread-runtime-stages-13) for POSIX behavior,
 resource bounds, raw-clone interoperability, and supported API limits.
+
+Stages 5/6 add ordered atfork and explicit libc lock ownership across fork,
+including repair of vanished once initializers before stack reclamation. Read
+[the lifecycle audit](userspace.md#atfork-and-the-libc-lifecycle-audit-stage-5)
+before adding shared libc state. Opt-in thread accounting samples dispatch
+intervals locally and exports current-thread snapshots through checked copyout;
+SELF_TESTS=0/PERF_TESTS=0 omits the fields and accounting. It measures guest
+scheduled time, including IRQ/kernel work and host descheduling, not host CPU
+residency. Queue ordering, placement, affinity and scheduling quanta are unchanged.

@@ -37,7 +37,12 @@ struct Thread {
     process::Process* process = nullptr;
     Id identity{};
     uint64_t clock_floor = 0; // Running owner only, preserved across migration.
-    unsigned references = 2;  // Creator and execution lifetime.
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+    uint64_t execution_start = 0, scheduled_ns = 0, dispatches = 0;
+    uint64_t execution_preemptions = 0, migrations = 0, parks = 0;
+    unsigned last_execution_cpu = UINT32_MAX;
+#endif
+    unsigned references = 2; // Creator and execution lifetime.
     SpinLock lock;
     x86::CpuId cpu{};
     uint64_t affinity = 1;

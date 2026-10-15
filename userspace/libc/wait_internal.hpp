@@ -17,12 +17,12 @@ inline uint32_t load(const uint32_t* p) {
 struct Lock {
     uint32_t state;
 
-    void lock() {
+    void lock(bool handoff = false) {
         uint32_t expected = 0;
         if (__atomic_compare_exchange_n(&state, &expected, 1, false, __ATOMIC_ACQUIRE,
                                         __ATOMIC_RELAXED))
             return;
-        brief_wait(&state, expected);
+        brief_wait(&state, expected, handoff);
         while (__atomic_exchange_n(&state, 2, __ATOMIC_ACQUIRE))
             park(&state, 2);
     }

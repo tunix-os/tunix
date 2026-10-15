@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import resource
+import re
 import statistics
 import subprocess
 import sys
@@ -19,12 +21,16 @@ def summarize(text):
     groups = collections.defaultdict(list)
     configuration = None
     unavailable = []
+    runtime = collections.defaultdict(list)
     for line in text.splitlines():
         if line.startswith("sync-bench-config "):
             configuration = {k: int(v) for k, v in
                              (item.split("=", 1) for item in line.split()[1:])}
         elif line.startswith("sync-bench-unavailable "):
             unavailable.append(line.split("=", 1)[1])
+        elif line.startswith("runtime-bench "):
+            fields = dict(item.split("=", 1) for item in line.split()[1:])
+            runtime[fields.pop("case")].append({k: int(v) for k, v in fields.items()})
         elif line.startswith("sync-bench "):
             fields = dict(item.split("=", 1) for item in line.split()[1:])
             key = (fields.pop("mode"), fields.pop("case"), int(fields["threads"]))
@@ -42,8 +48,12 @@ def summarize(text):
             "mode": mode, "case": case, "threads": threads,
             "median_ns": statistics.median(elapsed), "maximum_ns": max(elapsed),
             "median_ns_per_op": statistics.median(r["ns"] / r["ops"] for r in rows),
+            "median_ops_per_second": statistics.median(r["ops"] * 1e9 / r["ns"] for r in rows),
             "median_sampled_p99_ns": statistics.median(tails) if tails else None,
             "waits_per_op": sum(r["waits"] for r in rows) / total_ops,
+            "scheduled_ns_per_op": sum(r["scheduled_ns"] for r in rows) / total_ops,
+            "dispatches_per_op": sum(r["dispatches"] for r in rows) / total_ops,
+            "parks_per_op": sum(r["parks"] for r in rows) / total_ops,
             "wake_calls": sum(r["wakes"] for r in rows),
             "hardware_attempts": sum(r["hardware"] for r in rows),
             "kernel_scanned": sum(r["scanned"] for r in rows),
@@ -51,7 +61,21 @@ def summarize(text):
         })
     if not results:
         raise ValueError("no benchmark samples")
-    return {"configuration": configuration, "unavailable": unavailable, "results": results}
+    for result in results:
+        if (result["mode"] == "auto" and result["case"] not in
+                ("cond-pingpong", "sem-pingpong") and result["hardware_attempts"]):
+            raise ValueError("AUTO lock policy unexpectedly used a hardware wait")
+    lifecycle = []
+    for case, rows in runtime.items():
+        if sorted(r["sample"] for r in rows) != list(range(configuration["samples"])):
+            raise ValueError(f"missing/duplicate runtime samples for {case}")
+        lifecycle.append({"case": case, "samples": rows,
+                          "median_ns_per_op": statistics.median(r["ns"] / r["ops"] for r in rows),
+                          "median_reclaim_ns": statistics.median(r["reclaim_ns"] for r in rows)})
+    if len(lifecycle) != 4:
+        raise ValueError("missing lifecycle/TLS benchmark coverage")
+    return {"configuration": configuration, "unavailable": unavailable, "results": results,
+            "runtime_results": lifecycle}
 
 
 def main():
@@ -71,13 +95,20 @@ def main():
                "userspace: synchronization benchmarks passed"]
     if args.cpu_pm:
         command.append("--cpu-pm")
+    usage_before = resource.getrusage(resource.RUSAGE_CHILDREN)
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (args.output / "serial.log").write_text(result.stdout)
     if result.returncode:
         print(result.stdout)
         return result.returncode
     data = summarize(result.stdout)
+    usage_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    xstate = re.search(r"xstate: save=(\S+) bytes=(\d+) mask=(0x[0-9a-fA-F]+)", result.stdout)
     data["environment"] = {
+        "xstate": ({"backend": xstate[1], "bytes": int(xstate[2]), "mask": xstate[3]}
+                   if xstate else None),
+        "host_child_cpu_seconds": (usage_after.ru_utime + usage_after.ru_stime -
+                                   usage_before.ru_utime - usage_before.ru_stime),
         "host": platform.platform(), "allowed_host_cpus": sorted(os.sched_getaffinity(0)),
         "host_cpuinfo": Path("/proc/cpuinfo").read_text().split("\n\n", 1)[0],
         "qemu_sha256": hashlib.sha256(QEMU.read_bytes()).hexdigest(),
@@ -97,6 +128,9 @@ def main():
         print(f'{r["mode"]:8} {r["case"]:18} {r["threads"]:7} '
               f'{r["median_ns_per_op"]:13.2f} {tail:>15} '
               f'{r["waits_per_op"]:15.4f}')
+    for row in data["runtime_results"]:
+        print(f'{row["case"]}: {row["median_ns_per_op"]:.2f} ns/op; '
+              f'reclamation observation {row["median_reclaim_ns"]:.0f} ns')
     print("Unavailable backends:", ", ".join(data["unavailable"]) or "none")
     print("Raw samples and host metadata:", args.output)
     return 0

@@ -2,6 +2,7 @@
 #include <tunix/futex_hash.hpp>
 extern "C" void pthread_tests();
 extern "C" void sync_tests();
+extern "C" void atfork_tests();
 extern "C" void wait_tests();
 extern "C" void sync_benchmarks();
 
@@ -929,6 +930,7 @@ extern "C" int main(int argc, char** argv, char**) {
     vfs_tests();
     pthread_tests();
     sync_tests();
+    atfork_tests();
     wait_tests();
     print("tunix: userspace process and IRQ tests passed\n");
 #endif

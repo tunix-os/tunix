@@ -1,6 +1,7 @@
 #include "thread_internal.hpp"
 #include <new>
 #include "wait_internal.hpp"
+#include <tunix/sync.h>
 extern "C" void __tunix_once_abandon();
 
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
@@ -36,9 +37,12 @@ Control* worker;
 uint32_t stop_worker;
 unsigned live;
 uint32_t reaper_event;
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+size_t mapped_bytes, peak_mapped_bytes;
+unsigned peak_live;
+#endif
 #if TUNIX_SELF_TESTS
 int allocation_failure = -1;
-size_t mapped_bytes;
 
 bool fail_allocation() {
     if (allocation_failure < 0)
@@ -131,6 +135,10 @@ bool publish(Control* c) {
             c->prefix.reserved = i + 1;
             __atomic_store_n(&slot.control, c, __ATOMIC_RELEASE);
             ++live;
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+            if (live > peak_live)
+                peak_live = live;
+#endif
             return true;
         }
     }
@@ -142,9 +150,12 @@ void* mapping(size_t bytes, unsigned protection = PROT_READ | PROT_WRITE) {
         return nullptr;
     const auto p = tunix_syscall6(TU_MMAP, 0, bytes, protection, MAP_PRIVATE | MAP_ANONYMOUS,
                                   uintptr_t(-1), 0);
-#if TUNIX_SELF_TESTS
-    if (p >= 0)
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+    if (p >= 0) {
         mapped_bytes += bytes;
+        if (mapped_bytes > peak_mapped_bytes)
+            peak_mapped_bytes = mapped_bytes;
+    }
 #endif
     return p < 0 ? nullptr : reinterpret_cast<void*>(p);
 }
@@ -156,7 +167,7 @@ void unmap(void* base, size_t bytes, bool tracked = true) {
         // split metadata is needed. Failure indicates a broken ownership contract.
         if (error)
             __builtin_trap();
-#if TUNIX_SELF_TESTS
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
         if (tracked)
             mapped_bytes -= bytes;
 #else
@@ -623,9 +634,8 @@ void* pthread_getspecific(pthread_key_t id) {
 }
 }
 
-// Only libc-owned lifecycle state is coordinated here. Public atfork handlers
-// and the complete libc lock audit remain stage 5. Raw clone children are not
-// silently treated as full TCBs.
+// Called after user prepare handlers and before the syscall wrapper locks once,
+// atexit and atfork state. Raw clone children are not treated as full TCBs.
 extern "C" void __tunix_thread_prefork() {
     transactions.lock();
     registry.lock();
@@ -663,16 +673,53 @@ extern "C" void __tunix_thread_postfork(long result) {
         live = 1;
         raw(TU_SET_TID_ADDRESS, uintptr_t(&survivor->kernel_tid));
     }
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+    peak_live = live;
+    peak_mapped_bytes = mapped_bytes;
+#endif
 }
 
 #if TUNIX_SELF_TESTS
 // Test-only observation does not reclaim anything: detached reclamation must
 // progress while the application uses only nanosleep and this snapshot.
+// Isolated-child test: exercise the final legal generation and permanent
+// exhaustion without billions of create/delete cycles or production hooks.
+extern "C" void __tunix_thread_generation_boundary() {
+    transactions.lock();
+    registry.lock();
+    bool first = true;
+    for (auto& slot : slots) {
+        if (!slot.control) {
+            slot.generation = (UINT64_MAX >> 8) - (first ? 1 : 0);
+            first = false;
+        }
+    }
+    first = true;
+    for (auto& key : keys) {
+        if (!key.identity) {
+            key.generation = (UINT64_MAX >> 8) - (first ? 1 : 0);
+            first = false;
+        }
+    }
+    registry.unlock();
+    transactions.unlock();
+}
+
 extern "C" size_t __tunix_thread_storage(int fail_after) {
     transactions.lock();
     allocation_failure = fail_after;
     const auto bytes = mapped_bytes;
     transactions.unlock();
     return bytes;
+}
+#endif
+
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+extern "C" void tunix_thread_runtime_stats(tunix_runtime_stats* out) {
+    transactions.lock();
+    registry.lock();
+    *out = {mapped_bytes, peak_mapped_bytes, live, peak_live};
+    registry.unlock();
+    transactions.unlock();
 }
 #endif

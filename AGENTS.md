@@ -402,13 +402,14 @@ retains its smaller prefix contract and is outside pthread lifetime accounting.
 also checks static PIE thread TLS. Keep allocation-failure/accounting hooks under
 SELF_TESTS. Stage 4 implements process-private mutex/condition/once/RW/semaphore
 APIs and explicit monotonic waits. Realtime timed waits return ENOTSUP; do not
-substitute boot time. Public atfork and the wider libc fork audit remain stage 5.
+substitute boot time. Stage 5 implements ordered atfork, atexit/once recovery and the libc fork audit.
 Read docs/synchronization.md before extending these contracts.
 
 Hardware-wait enumeration is distinct from CPL3 execution qualification. Libc
 probes before constructors, uses at most four independently bounded attempts,
 and parks promptly on one CPU. Qualified MWAITX is preferred for semaphore/condition
-handoffs based on native and VM measurements; other locks retain PAUSE/futex; WAITPKG remains diagnostic pending real hardware coverage.
+handoffs (including condition lock/mutex reacquisition) based on native and VM
+measurements; unrelated locks retain PAUSE/futex; WAITPKG remains diagnostic pending real hardware coverage.
 The current host executes MWAITX natively; KVM omits it from supported CPUID,
 but the QEMU fork permits gated native passthrough with cpu-pm=on and actual host
 support. CPL3 waits, store/timer behavior and KVM exit rates passed at 4/16 CPUs
@@ -421,5 +422,22 @@ selection/counters under SELF_TESTS or PERF_TESTS. Scheduler policy is unchanged
 
 For the account-independent continuation plan, read
 [docs/thread-runtime-handoff.md](docs/thread-runtime-handoff.md). It records the
-completed stages 1–4, remaining stages 5–6, CPU/state contracts, and reproduction
+completed stages 1–6, CPU/state contracts, optional-hardware limits, and reproduction
 commands. Follow the user's next instruction before advancing stages.
+
+## Thread runtime stages 5/6
+
+`pthread_atfork` snapshots up to 128 registrations and invokes prepare in reverse,
+parent/child in forward order, outside libc locks. Internal fork lock order is
+transactions -> thread/key registry -> active once frames -> atexit -> atfork.
+Repair sibling once initializers before reclaiming vanished stacks; preserve the
+caller's active initializer frames. Application locks are not automatically repaired.
+Read the lifecycle audit in docs/userspace.md before adding libc-owned shared state.
+
+`make test-thread-runtime` runs the functional matrix sequentially (1/4/16 CPUs,
+forced xstate, CET and production). `USER_TEST_CPU_PM=1` opts userspace tests and
+benchmarks into native waits. Stage-6 per-thread execution telemetry and runtime
+mapping/thread high-water snapshots compile only with SELF_TESTS or PERF_TESTS;
+production returns ENOTSUP for TU_ARCH_THREAD_STATS. Do not conflate guest scheduled
+wall time with host CPU residency, or mapped virtual bytes with RSS. The benchmark
+runner includes AUTO, lifecycle/TLS and xstate metadata; keep raw samples under BUILD_DIR.

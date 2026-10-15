@@ -2,12 +2,14 @@
 
 This is the continuation point for tunix's userspace threading, TLS, and fast
 synchronization work. Stages 1 and 2 are implemented and committed as `e2eee62`.
-Stage 3 is committed as `94932f6`. Stage 4 is implemented, including modest kernel futex improvements and measured
-per-primitive defaults: MWAITX for qualified semaphore/condition handoffs and
-PAUSE/futex for other locks.
-Stages 5 and 6 remain follow-up work. The user explicitly excluded scheduler
-policy changes and allowed small/medium kernel improvements; major core redesigns
-still require discussion.
+Stage 3 is committed as `94932f6`; stage 4 and measured wait defaults are committed
+as `c6219ed`, with the QEMU passthrough commit `4dbb133bcd` recorded by its gitlink.
+Stages 5 and 6 are complete: ordered atfork, audited
+libc/once recovery, diagnostic execution accounting, lifecycle/TLS benchmarks and
+a consolidated validation matrix. The final condition handoff policy also uses
+qualified waits for its internal lock and mutex reacquisition. The six-stage
+native subset is complete; optional hardware coverage and broader POSIX features
+remain explicit limits. Scheduler policy is unchanged.
 
 Read `AGENTS.md`, `README.md`, `docs/design.md`, `docs/userspace.md`, and the relevant
 source before editing. Source and Makefiles determine behavior. This handoff is
@@ -54,7 +56,7 @@ contracts, with limits recorded in `docs/userspace.md`.
 `userspace/include/pthread.h` reserves native version-1 opaque types, static
 initializers, attributes, lifecycle/key APIs, and core mutex/condition declarations.
 Stage 3 now defines the lifecycle/key/attribute functions. Public synchronization
-functions are now implemented in stage 4; atfork remains a declaration.
+functions are implemented in stage 4; atfork is implemented in stage 5.
 The previously implemented pthread_sigmask is available. Pthread-style functions
 return an error number directly; ordinary libc syscall wrappers use errno.
 
@@ -200,10 +202,9 @@ stage's design. Mutex/condition/once/RW/semaphore APIs, explicit monotonic waits
 bounded hardware helpers, diagnostics, `test-sync`, `benchmark-userspace` and
 native-host `test-user-waits` now exist. Realtime waits explicitly return ENOTSUP.
 Full-key futex hashing removes systematic 256-byte-stride collisions without
-changing the scheduler. MWAITX executed in the native host helper harness, but
-KVM exposes neither wait family here; guest MWAITX and all WAITPKG execution
-remain unavailable coverage. Do not mistake native helper measurements for a
-complete tunix runtime benchmark.
+changing the scheduler. MWAITX is validated both natively and inside KVM through
+the gated QEMU fork; WAITPKG remains unavailable on this host. Native helper
+measurements and complete tunix runtime measurements remain distinct evidence.
 
 Start with normal/error-checking/recursive mutexes, condition variables, and once
 initialization. Follow with semaphores and reader/writer locks. Extend header
@@ -251,7 +252,10 @@ bounds on spinning/hardware waiting, correct timeouts/signals, and measured
 contention scaling across independent and colliding objects. A fallback pass is
 not hardware-wait execution coverage.
 
-## Stage 5 integrate process lifecycle and security contracts
+## Stage 5 implemented process lifecycle and security contracts
+
+Implementation/audit: `docs/userspace.md#atfork-and-the-libc-lifecycle-audit-stage-5`.
+The design and acceptance requirements below are retained for future changes.
 
 CET/PKRU/xstate correctness is required from the first stage-3 change; this stage
 provides the full cross-subsystem audit, not permission to defer security fixes.
@@ -293,15 +297,18 @@ Stage 5 acceptance: multithreaded fork/exec stress, atfork order, no inherited
 stale libc lock/worker ownership, signal races, CET negative tests, PKRU isolation,
 and live extended-state preservation across all supported backends.
 
-## Stage 6 verification and benchmarking
+## Stage 6 implemented verification and benchmarking
+
+Implementation/measurement contracts: `docs/synchronization.md#consolidated-diagnostics-and-benchmarks-stage-6`.
+`make test-thread-runtime` consolidates the functional matrix. The requirements
+below remain the validation contract; optional hardware cannot be claimed when absent.
 
 Testing runs throughout stages 3–5. Stage 6 consolidates coverage and measurements.
 `test-pthreads` and `test-sync` alias the full userspace suite.
 `benchmark-userspace` now retains raw samples, summary JSON and machine metadata;
 `test-user-waits` separately exercises production assembly helpers on the host.
-Keep VM targets on the fixed local QEMU build. Stage 6 should extend statistical
-coverage and add per-thread CPU/scheduler telemetry rather than duplicate these
-runners.
+Keep VM targets on the fixed local QEMU build. Stage 6 extends statistical coverage with per-thread execution telemetry,
+lifecycle/TLS workloads and xstate configuration metadata in the existing runner.
 
 Correctness coverage should include allocation-failure injection; guarded and
 caller-supplied stacks; initial/detached thread teardown; competing join/detach;
@@ -397,8 +404,7 @@ ignored artifacts and may have been cleaned; do not rely on their presence.
 
 The current CET validation profile used XCR0=0x207 (x87/SSE/AVX/PKRU). AVX-512
 execution was validated in an earlier environment, not this profile. Active PCID
-still needs capable hardware. XSAVES and userspace hardware-wait execution have
-not been validated or implemented. Capability detection is not a performance result.
+still needs capable hardware. XSAVES is not implemented; MWAITX userspace execution was subsequently validated. Capability detection is not a performance result.
 
 ```sh
 make qemu-build                    # Required after a clean checkout/default clean
@@ -453,7 +459,36 @@ The QEMU change is committed separately before recording the superproject gitlin
 ## Suggested prompt for the next session
 
 > Read AGENTS.md and docs/thread-runtime-handoff.md in /home/timmy/Devel/tunix.
-> Stages 1–4 are implemented. Review the current tree, synchronization.md and
-> validation records before proposing stage 5: atfork and wider libc lifecycle integration.
+> Stages 1–6 are implemented. Review the working tree, synchronization.md and
+> validation records before changing scope. Stage 4 is committed as c6219ed;
+> stages 5/6 and the final condition-handoff refinement are also complete.
 > Preserve CET, PKRU and the enabled xstate contract. Discuss unresolved choices
 > before implementation; do not infer hardware-wait availability from CPUID alone.
+
+## Stages 5/6 validation record (2026-10-15)
+
+- Host ASan/UBSan tests and C/C++ ABI checks passed. Production GPR audits passed.
+- Userspace suites passed with native MWAITX at 1/4/16 vCPUs and with the fallback
+  at four. Atfork tests exercise reverse/forward ordering, registration during
+  callbacks, parent callbacks and errno on real fork resource exhaustion,
+  concurrent create/key churn, signal delivery, child thread/atexit/once recovery,
+  fork within an initializer and exec with a blocked initializer sibling.
+- Real thread/key generation boundaries were tested in isolated children: final
+  legal identities work, then exhausted slots remain unavailable. Current-thread
+  telemetry is monotonic across sleeping and checks invalid-copy EFAULT behavior.
+- The consolidated `make -j4 test-thread-runtime` passed, including forced XSAVE,
+  XSAVEC and FXSAVE, CET negative tests and SELF_TESTS=0/SCHED_DEBUG=0/LOG_LEVEL=0
+  production boot through ring 3/keytest. See `build/stage6-final-matrix.log`.
+- Benchmark runs at 1/4/16 CPUs and four-CPU XSAVE/XSAVEC/FXSAVE each retained 112
+  synchronization groups with nine samples, plus 36 lifecycle/TLS samples.
+  Results live under `build/stage6-bench/{final-1,final-4,final-16,XSAVE,XSAVEC,FXSAVE}`.
+  State widths were 2440 bytes / XCR0=0x207 for XSAVEOPT/XSAVE, 840 / 0x207 for
+  XSAVEC, and 576 / 0x3 with explicit PKRU for FXSAVE. Active PCID, AVX-512 and
+  WAITPKG remain unavailable current-host coverage. XSAVES remains separate work.
+- AUTO hardware waits are confined to condition/semaphore handoffs; parser checks
+  reject hardware attempts on AUTO mutex/RW workloads. The first matrix revealed
+  condition internal-lock/mutex-reacquisition waits also benefit. The refined
+  handoff policy is separately measured under `build/stage6-bench/handoff-*`.
+- No host kernel change or scheduler-policy change was made. Scheduled guest time
+  is not host CPU residency, and virtual storage high-water is not resident memory.
+  Timing variability is reported rather than used to pass correctness tests.

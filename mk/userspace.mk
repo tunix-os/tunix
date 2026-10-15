@@ -23,7 +23,7 @@ $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	$(CC) -m64 -g -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/main.o \
   $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/pthread.o \
-  $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/bench/sync.o $(USER_COMMON) userspace/linker.ld
+  $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/bench/sync.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/shared.o: userspace/tests/shared.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
@@ -46,5 +46,5 @@ $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S 
 -include $(USER_COMMON:.o=.d) $(BUILD_DIR)/userspace/init/main.d \
   $(BUILD_DIR)/userspace/tests/child.d $(BUILD_DIR)/userspace/keytest/main.d \
   $(BUILD_DIR)/userspace/ldso/main.d $(BUILD_DIR)/userspace/tests/pthread.d \
-  $(BUILD_DIR)/userspace/tests/sync.d $(BUILD_DIR)/userspace/tests/wait.d $(BUILD_DIR)/userspace/bench/sync.d \
+  $(BUILD_DIR)/userspace/tests/sync.d $(BUILD_DIR)/userspace/tests/wait.d $(BUILD_DIR)/userspace/tests/fork.d $(BUILD_DIR)/userspace/bench/sync.d \
   $(BUILD_DIR)/userspace/tests/shared.d

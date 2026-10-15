@@ -97,8 +97,10 @@ has the same four-attempt bound, including when common TSC qualification fails.
 
 Native and VM measurements favor MWAITX for semaphore/condition handoffs, so
 automatic selection prefers it there after CPL3 and common-TSC qualification.
-Mutexes, RW locks, once and internal metadata locks retain PAUSE/futex because
-the VM lock results were mixed. Explicit diagnostic modes still apply to all
+Unrelated mutexes, RW locks, once and internal metadata locks retain PAUSE/futex
+because the VM lock results were mixed. Condition metadata locking and its mutex
+reacquisition use the handoff preference: stage-6 comparisons demonstrated a
+consistent benefit for those specific lock paths. Explicit diagnostic modes still apply to all
 primitives; AUTO benchmarks exercise the production per-primitive selection.
 WAITPKG remains selectable in diagnostic builds pending real execution and timing
 coverage. Otherwise automatic selection uses PAUSE/futex. Diagnostic builds
@@ -273,7 +275,85 @@ binding/broadcast/ping-pong/timeout races and reacquisition, nested once exit re
 semaphore overflow/interruption/token accounting, recursive readers, timed RW locks and mixed RW
 exclusion, zero wait/wake calls on uncontended paths, actual futex collisions,
 forced available backends, and probe-fault recovery. Full lifecycle/TLS/CET/PKRU
-regressions remain required. Public atfork, wider libc fork safety, cancellation,
+regressions remain required. Arbitrary application post-fork safety, cancellation,
 robust/shared synchronization, priority protocols, named semaphores, wall time and
 fair RW policies remain deferred. Stage 6 can add larger statistical runs,
 per-thread scheduler/CPU-time telemetry and capable-hardware WAITPKG validation.
+
+## Consolidated diagnostics and benchmarks (stage 6)
+
+`make test-thread-runtime` runs the host checks, 1/4/16-vCPU userspace matrix,
+forced xstate backends, CET negative tests and production boot sequentially.
+`USER_TEST_CPU_PM=1` enables native waits for `test-userspace` and
+`benchmark-userspace`; unavailable optional backends remain explicit skips.
+AUTO is now benchmarked alongside forced park/PAUSE/MWAITX/WAITPKG. The runner
+rejects unexpected hardware attempts on AUTO mutex/RW/independent-lock workloads.
+
+`TU_ARCH_THREAD_STATS` is a read-only, versioned **current-thread** snapshot of
+scheduled nanoseconds, dispatches, IRQ-return preemptions, CPU migrations and
+parks. It returns ENOTSUP outside SELF_TESTS/PERF_TESTS. Accounting is local to
+the running thread/CPU, with IRQ exclusion for snapshots; no global timestamp or
+counter is updated on each switch. Each dispatch interval starts immediately
+before the context switch and ends on return to the idle continuation. It
+includes kernel/IRQ execution and host vCPU descheduling, but excludes guest
+blocked/run-queue time. It is guest scheduled wall time, not host CPU residency,
+user-only CPU time, host steal accounting or energy. Fields and switch-time reads
+compile out of production. No scheduler policy was changed.
+
+Synchronization samples now retain these per-worker deltas, throughput and
+wait/park/dispatch ratios. Kernel futex scans/matched wakes remain separate from
+actual dispatches; they do not directly count unrelated runnable-thread wakeups.
+The Python runner additionally records aggregate host child CPU seconds for the
+whole boot/benchmark/runner process tree, not per workload, plus xstate backend,
+mask and image bytes. Keep that distinction when comparing CPU cost.
+
+Lifecycle workloads report 32 create/join operations or a batch of 32 detached
+creations per sample, with 2 warmups and 9 recorded samples. They record sampled
+operation latency percentiles/max and time until runtime mappings return to a
+warmed baseline. Detached reclamation observation polls every 100 us and therefore
+includes polling/scheduling delay. Compiler TLS and key TLS each run 100,000
+accesses per sample; their distributions are sample means rather than per-access
+tail samples. Runtime snapshots report current/peak owned mapping bytes and live
+application threads (excluding the reaper); mapping bytes are reserved virtual
+storage, not RSS. Peaks are process-lifetime high-water marks, reset to surviving storage/live
+counts in a fork child. Every sample
+requires baseline recovery rather than accepting monotonically growing storage.
+
+SELF_TESTS additionally exercises the last legal thread/key generation and
+permanent exhaustion, telemetry monotonicity/park accounting and EFAULT handling.
+Existing tests cover stack guards, failure rollback, detached teardown, key
+reuse/destructors, signal/timeouts, exact futex keys and collisions, once exit,
+TLS, errno, fork/exec, CET and PKRU. Native helper tests remain separate from VM
+results. Timing variation is reported, not used as a synchronization correctness
+threshold; the dedicated MWAITX qualification experiment has its own explicit
+hardware-effectiveness thresholds.
+
+### Final policy and follow-up evidence
+
+The first stage-6 matrix isolated an additional condition-path gain: keeping
+condition metadata and mutex reacquisition on PAUSE made AUTO handoffs take
+~4–5 us while forced MWAITX took ~2.1 us. Extending the handoff preference to
+those specific lock acquisitions produced the following final-policy medians:
+
+| Guest CPUs | Workload | AUTO ns/op | Park ns/op | PAUSE ns/op |
+| --- | --- | ---: | ---: | ---: |
+| 4 | Semaphore ping-pong | 495 | 7154 | 6838 |
+| 4 | Condition ping-pong | 2185 | 7327 | 6836 |
+| 16 | Semaphore ping-pong | 568 | 6060 | 6014 |
+| 16 | Condition ping-pong | 2872 | 6057 | 6065 |
+
+Raw samples, telemetry and metadata are in `build/stage6-bench/handoff-{4,16}`.
+Unrelated mutex/RW results remain mixed, so their AUTO policy remains PAUSE/futex.
+The final handoff policy passed userspace tests at 1/4/16 CPUs and production
+boot (`build/stage6-handoff-test-*.log`, `build/stage6-production.log`).
+
+Create/join medians in the initial stage-6 matrix were ~1.08–1.40 ms/operation,
+while batched detached creation was ~56–630 us/operation with ~0.84–1.25 ms to
+observe final reclamation. There is a concrete underlying follow-up candidate:
+`kernel/proc/userspace.cpp::maintenance` sleeps for 1 ms between retirement scans.
+This is consistent with the join/reclamation quantization, not an isolated causal
+measurement. An event-driven notification after off-stack retirement could wake
+BSP maintenance promptly while retaining a periodic fallback and its exclusive
+creator-reference ownership. Measure that independently before attributing a
+speedup; it does not require changing scheduler policy. No retirement mechanism
+was changed as part of this six-stage implementation.

@@ -2,12 +2,13 @@ HOST_CXX ?= g++
 USER_TEST_ACCEL ?= kvm
 USER_TEST_CPU ?= host,migratable=off
 USER_TEST_CPUS ?= 4
+USER_TEST_CPU_PM ?= 0
 .PHONY: test-userspace test-user-irqs test-keyboard test-pthreads
 test-pthreads test-sync: test-userspace
 test-userspace test-user-irqs:
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/userspace-test" SELF_TESTS=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/userspace-test/images/tunix.img" \
-	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 60 \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
 	  --require 'tunix: userspace process and IRQ tests passed' \
 	  --require 'userspace: static PIE pthread TLS passed' \
@@ -19,6 +20,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: targeted futex/deadline/retirement tests passed' \
 	  --require 'userspace: pthread lifecycle/TLS/reclamation passed' \
 	  --require 'userspace: pthread synchronization passed' \
+	  --require 'userspace: atfork ordering/ownership/once passed' \
 	  --require 'userspace: PKRU thread/fork/signal preservation passed' \
 	  --require 'userspace: CET return/store/WRSS enforcement passed' \
 	  --require 'userspace: concurrent VM region split/coalesce passed' \
@@ -260,7 +262,7 @@ $(BUILD_DIR)/tests/thread_abi_test: tests/thread_abi_test.cpp userspace/include/
 benchmark-userspace: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/sync-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1
 	$(PYTHON) tools/sync_benchmark.py --disk "$(BUILD_DIR)/sync-benchmark/images/tunix.img" \
-	  --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" \
+	  --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --output "$(BUILD_DIR)/sync-benchmark/results-$(USER_TEST_CPUS)"
 
 .PHONY: test-user-waits
@@ -277,3 +279,17 @@ test-mwaitx: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/mwaitx-test" SELF_TESTS=1
 	$(PYTHON) tools/mwaitx_test.py --disk "$(BUILD_DIR)/mwaitx-test/images/tunix.img" \
 	  --cpus "$(USER_TEST_CPUS)" --output "$(BUILD_DIR)/mwaitx-results-$(USER_TEST_CPUS)"
+
+# Keep VM runs sequential: recursive builds rewrite their disk images.
+.PHONY: test-thread-runtime
+test-thread-runtime: check-qemu
+	$(MAKE) test
+	@for cpus in 1 4 16; do \
+	  $(MAKE) test-userspace USER_TEST_CPUS=$$cpus USER_TEST_CPU_PM=1 || exit 1; \
+	done
+	$(MAKE) test-xstate
+	$(MAKE) test-cet
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/thread-production" SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0
+	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/thread-production/images/tunix.img" \
+	  --cpus 4 --cpu-pm --timeout 60 --expect 'keytest: ready>' \
+	  --require 'Hello world from userspace (ring 3)!'

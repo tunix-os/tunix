@@ -2,7 +2,9 @@
 #include <kernel/user_deadline.hpp>
 #include <tunix/futex_hash.hpp>
 #include <semaphore.h>
+#include <tunix/sync.h>
 
+static_assert(sizeof(tunix_thread_stats) == 48 && sizeof(tunix_runtime_stats) == 32);
 static_assert(sizeof(pthread_t) == 8 && sizeof(pthread_key_t) == 8);
 static_assert(sizeof(pthread_mutex_t) == 32 && alignof(pthread_mutex_t) == 8);
 static_assert(sizeof(pthread_cond_t) == 64 && sizeof(pthread_rwlock_t) == 64);

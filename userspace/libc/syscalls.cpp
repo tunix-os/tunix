@@ -5,6 +5,8 @@
 extern "C" void __signal_restorer();
 extern "C" void __tunix_thread_prefork() __attribute__((weak));
 extern "C" void __tunix_thread_postfork(long) __attribute__((weak));
+extern "C" void __tunix_sync_prefork() __attribute__((weak));
+extern "C" void __tunix_sync_postfork(long) __attribute__((weak));
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
 
 extern "C" long tunix_syscall6(long number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d,
@@ -45,6 +47,26 @@ void (*exit_functions[32])();
 unsigned exit_count;
 bool exit_lock;
 
+struct ForkHandler {
+    void (*prepare)();
+    void (*parent)();
+    void (*child)();
+};
+
+constexpr unsigned fork_capacity = 128;
+ForkHandler fork_handlers[fork_capacity];
+unsigned fork_count;
+bool fork_lock;
+
+void lock_fork() {
+    while (__atomic_exchange_n(&fork_lock, true, __ATOMIC_ACQUIRE))
+        sched_yield();
+}
+
+void unlock_fork() {
+    __atomic_store_n(&fork_lock, false, __ATOMIC_RELEASE);
+}
+
 void lock_exit() {
     while (__atomic_exchange_n(&exit_lock, true, __ATOMIC_ACQUIRE))
         sched_yield();
@@ -52,20 +74,56 @@ void lock_exit() {
 }
 
 extern "C" {
+int pthread_atfork(void (*prepare)(), void (*parent)(), void (*child)()) {
+    lock_fork();
+    const int result = fork_count == fork_capacity ? ENOMEM : 0;
+    if (!result)
+        fork_handlers[fork_count++] = {prepare, parent, child};
+    unlock_fork();
+    return result;
+}
+
 pid_t fork() {
+    // Snapshot registrations before callbacks; callbacks may register handlers
+    // for subsequent forks. No libc lock spans application code.
+    ForkHandler handlers[fork_capacity];
+    lock_fork();
+    const auto count = fork_count;
+    for (unsigned i = 0; i < count; ++i)
+        handlers[i] = fork_handlers[i];
+    unlock_fork();
+    for (unsigned i = count; i; --i)
+        if (handlers[i - 1].prepare)
+            handlers[i - 1].prepare();
+
     sigset_t all, previous = 0;
     sigfillset(&all);
     const auto masked = pthread_sigmask(SIG_SETMASK, &all, &previous);
-    if (masked) {
-        errno = masked;
-        return -1;
+    long result = -masked;
+    if (!masked) {
+        // Lock order: runtime transactions/registry -> once -> atexit -> atfork.
+        // Signals cannot run application callbacks while these are held.
+        if (__tunix_thread_prefork)
+            __tunix_thread_prefork();
+        if (__tunix_sync_prefork)
+            __tunix_sync_prefork();
+        lock_exit();
+        lock_fork();
+        result = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
+        unlock_fork();
+        __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
+        // Once frames in vanished stacks must be repaired before reclamation.
+        if (__tunix_sync_postfork)
+            __tunix_sync_postfork(result);
+        if (__tunix_thread_postfork)
+            __tunix_thread_postfork(result);
+        pthread_sigmask(SIG_SETMASK, &previous, nullptr);
     }
-    if (__tunix_thread_prefork)
-        __tunix_thread_prefork();
-    const auto result = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
-    if (__tunix_thread_postfork)
-        __tunix_thread_postfork(result);
-    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    for (unsigned i = 0; i < count; ++i) {
+        auto callback = result == 0 ? handlers[i].child : handlers[i].parent;
+        if (callback)
+            callback();
+    }
     if (result < 0) {
         errno = int(-result);
         return -1;

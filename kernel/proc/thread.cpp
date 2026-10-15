@@ -379,6 +379,9 @@ void wake_locked(Thread& t) {
 
 void park_current() {
     auto& s = scheduler();
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+    ++s.current->parks;
+#endif
     x86_switch_context(&s.current->machine, &s.idle);
 }
 
@@ -430,7 +433,18 @@ bool run_one() {
     timer::refresh();
     x86::current_cpu().kernel_shadow_top = uintptr_t(t->shadow.base) + t->shadow.count * 4096 - 8;
     user::prepare_thread_entry(*t);
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+    const auto execution_cpu = x86::current_cpu().id.value;
+    if (t->dispatches && t->last_execution_cpu != execution_cpu)
+        ++t->migrations;
+    t->last_execution_cpu = execution_cpu;
+    ++t->dispatches;
+    t->execution_start = clock::now();
+#endif
     x86_switch_context(&s.idle, &t->machine);
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+    t->scheduled_ns += clock::now() - t->execution_start;
+#endif
     user::finish_thread_leave();
 
     // Execution has switched back onto the CPU's idle stack. Finish accounting
@@ -477,6 +491,26 @@ void on_timer(uint64_t now) {
     }
 }
 
+bool execution_statistics(tunix_thread_stats& out) {
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+    x86::IrqGuard guard;
+    auto* t = current();
+    if (!t)
+        return false;
+    out = {1,
+           sizeof(out),
+           t->scheduled_ns + clock::now() - t->execution_start,
+           t->dispatches,
+           t->execution_preemptions,
+           t->migrations,
+           t->parks};
+    return true;
+#else
+    (void)out;
+    return false;
+#endif
+}
+
 uint64_t preemptions() {
     x86::IrqGuard guard;
     return scheduler().preemptions;
@@ -512,6 +546,9 @@ void interrupt_return(x86::InterruptFrame& frame) {
     __atomic_store_n(&cpu.need_resched, false, __ATOMIC_RELAXED);
     ++s.preemptions;
     auto* t = s.current;
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+    ++t->execution_preemptions;
+#endif
     {
         LockedIrq guard(t->lock);
         __atomic_store_n(&t->state, State::yielding, __ATOMIC_RELEASE);

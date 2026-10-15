@@ -15,6 +15,7 @@ struct alignas(64) Worker {
     unsigned id;
     uint64_t begin, end;
     tunix_sync_stats stats;
+    tunix_thread_stats execution_before, execution_after;
     uint64_t latencies[iterations / 64];
 } workers[maximum_threads];
 
@@ -37,7 +38,7 @@ void check(bool ok) {
 }
 
 struct Line {
-    char buffer[512];
+    char buffer[1024];
     unsigned length = 0;
 
     void text(const char* s) {
@@ -125,6 +126,8 @@ void* run(void* pointer) {
     for (unsigned round = 0; round < warmups + samples; ++round) {
         check(!sem_wait(&w.start));
         tunix_sync_get_stats(&w.stats, 1);
+        check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_THREAD_STATS, uintptr_t(&w.execution_before),
+                              0, 0, 0, 0));
         w.begin = now();
         for (unsigned i = 0; i < iterations; ++i) {
             if (frequency && i % 64 == 0) {
@@ -139,6 +142,8 @@ void* run(void* pointer) {
                 operation(w, i);
         }
         w.end = now();
+        check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_THREAD_STATS, uintptr_t(&w.execution_after), 0,
+                              0, 0, 0));
         tunix_sync_get_stats(&w.stats, 0);
         check(!sem_post(&done));
     }
@@ -181,6 +186,7 @@ void benchmark(int mode, unsigned workload, unsigned threads) {
         check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_FUTEX_STATS, uintptr_t(&after), 0, 0, 0, 0));
         uint64_t begin = UINT64_MAX, end = 0, total = 0;
         tunix_sync_stats sum{};
+        tunix_thread_stats execution{};
         uint64_t latencies[maximum_threads * iterations / 64];
         unsigned latency_count = 0;
         for (unsigned i = 0; i < threads; ++i) {
@@ -189,6 +195,12 @@ void benchmark(int mode, unsigned workload, unsigned threads) {
                 begin = w.begin;
             if (w.end > end)
                 end = w.end;
+            execution.scheduled_ns +=
+                w.execution_after.scheduled_ns - w.execution_before.scheduled_ns;
+            execution.dispatches += w.execution_after.dispatches - w.execution_before.dispatches;
+            execution.preemptions += w.execution_after.preemptions - w.execution_before.preemptions;
+            execution.migrations += w.execution_after.migrations - w.execution_before.migrations;
+            execution.parks += w.execution_after.parks - w.execution_before.parks;
             sum.waits += w.stats.waits;
             sum.wakes += w.stats.wakes;
             sum.pauses += w.stats.pauses;
@@ -215,6 +227,11 @@ void benchmark(int mode, unsigned workload, unsigned threads) {
         line.field("sample", round - warmups);
         line.field("ns", end - begin);
         line.field("ops", uint64_t(iterations) * threads);
+        line.field("scheduled_ns", execution.scheduled_ns);
+        line.field("dispatches", execution.dispatches);
+        line.field("preemptions", execution.preemptions);
+        line.field("migrations", execution.migrations);
+        line.field("parks", execution.parks);
         line.field("waits", sum.waits);
         line.field("wakes", sum.wakes);
         line.field("hardware", sum.hardware_attempts);
@@ -237,6 +254,84 @@ void benchmark(int mode, unsigned workload, unsigned threads) {
         check(!sem_destroy(&workers[i].start));
     }
     check(!sem_destroy(&done) && !sem_destroy(&handoff[0]) && !sem_destroy(&handoff[1]));
+}
+
+__thread volatile uint64_t tls_word;
+
+void* empty_thread(void* value) {
+    return value;
+}
+
+void lifecycle_benchmarks() {
+    tunix_sync_set_wait(TUNIX_SYNC_AUTO);
+    pthread_t t;
+    check(!pthread_create(&t, nullptr, empty_thread, nullptr) && !pthread_join(t, nullptr));
+    tunix_runtime_stats baseline{};
+    tunix_thread_runtime_stats(&baseline);
+    pthread_attr_t attr;
+    check(!pthread_attr_init(&attr) &&
+          !pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED));
+    pthread_key_t key;
+    check(!pthread_key_create(&key, nullptr) &&
+          !pthread_setspecific(key, reinterpret_cast<void*>(17)));
+    const char* cases[] = {"create-join", "create-detach-reclaim", "compiler-tls", "key-tls"};
+    for (unsigned kind = 0; kind < 4; ++kind) {
+        const unsigned operations = kind < 2 ? 32 : 100000;
+        for (unsigned round = 0; round < warmups + samples; ++round) {
+            uint64_t operation_ns[32]{};
+            const auto begin = now();
+            for (unsigned i = 0; i < operations; ++i) {
+                if (kind < 2) {
+                    const auto operation_start = now();
+                    check(!pthread_create(&t, kind ? &attr : nullptr, empty_thread, nullptr));
+                    if (!kind)
+                        check(!pthread_join(t, nullptr));
+                    operation_ns[i] = now() - operation_start;
+                } else if (kind == 2) {
+                    uint64_t value = tls_word;
+                    asm volatile("" : "+r"(value));
+                    tls_word = value + 1;
+                } else {
+                    auto* value = pthread_getspecific(key);
+                    asm volatile("" : : "r"(value) : "memory");
+                    check(value == reinterpret_cast<void*>(17));
+                }
+            }
+            const auto completed = now();
+            tunix_runtime_stats runtime{};
+            tunix_thread_runtime_stats(&runtime);
+            const auto deadline = completed + 2000000000;
+            while (runtime.mapped_bytes != baseline.mapped_bytes || runtime.live_threads != 1) {
+                check(now() < deadline);
+                const timespec pause{0, 100000};
+                nanosleep(&pause, nullptr);
+                tunix_thread_runtime_stats(&runtime);
+            }
+            const auto end = now();
+            if (round < warmups)
+                continue;
+            Line line;
+            line.text("runtime-bench case=");
+            line.text(cases[kind]);
+            line.field("sample", round - warmups);
+            line.field("ops", operations);
+            line.field("ns", completed - begin);
+            line.field("reclaim_ns", kind == 1 ? end - completed : 0);
+            if (kind < 2) {
+                sort(operation_ns, 32);
+                line.field("p50_ns", operation_ns[15]);
+                line.field("p95_ns", operation_ns[29]);
+                line.field("p99_ns", operation_ns[30]);
+                line.field("max_ns", operation_ns[31]);
+            }
+            line.field("mapped_bytes", runtime.mapped_bytes);
+            line.field("peak_mapped_bytes", runtime.peak_mapped_bytes);
+            line.field("live_threads", runtime.live_threads);
+            line.field("peak_live_threads", runtime.peak_live_threads);
+            line.finish();
+        }
+    }
+    check(!pthread_key_delete(key) && !pthread_attr_destroy(&attr));
 }
 }
 
@@ -272,7 +367,7 @@ extern "C" void sync_benchmarks() {
             }
         }
     }
-    tunix_sync_set_wait(TUNIX_SYNC_AUTO);
+    lifecycle_benchmarks();
     const char passed[] = "userspace: synchronization benchmarks passed\n";
     write(1, passed, sizeof(passed) - 1);
 }

@@ -236,7 +236,7 @@ and [Linux clone extensions](https://man7.org/linux/man-pages/man2/clone.2.html)
 attributes, thread-specific keys and pthread_sigmask. Supported operations follow
 POSIX semantics; errors are returned directly without changing errno. The opaque
 layouts are native tunix ABI version 1, not Linux/glibc binary layouts. Public
-synchronization is implemented in stage 4; atfork remains a future declaration.
+synchronization is implemented in stage 4; ordered atfork handlers are implemented in stage 5.
 See [synchronization contracts and benchmarks](synchronization.md).
 
 Static executables, static PIE and the startup dynamic graph share a versioned
@@ -302,9 +302,9 @@ with libc fork. Ordinary registry scopes cover metadata only; fork freezes both
 locks across its snapshot. The child preserves the caller's pthread identity,
 TLS and key values, removes vanished runtime mappings, re-registers completion,
 and resets helper/lock bookkeeping. Exec replaces this state with the new image.
-This internal coordination is not general post-fork libc safety: pthread_atfork
-and the atexit/loader-wide lock audit remain stage 5. Pthread lifecycle calls are
-not async-signal-safe. No public scheduling-policy or affinity attributes,
+Stage 5 also coordinates atexit/atfork state and repairs unfinished once
+initializers owned by vanished threads. Pthread lifecycle calls and this fork
+wrapper are not async-signal-safe. No public scheduling-policy or affinity attributes,
 cancellation, robust/process-shared synchronization, or full POSIX conformance
 are claimed.
 
@@ -367,8 +367,8 @@ is not a hardware performance benchmark or a general allocator telemetry API.
 
 ## Deferred userspace threading-library work
 
-[Thread runtime handoff](thread-runtime-handoff.md) records completed stages 1–4 and the stages 5–6
-implementation plan, acceptance criteria, and continuation instructions.
+[Thread runtime handoff](thread-runtime-handoff.md) records completed stages 1–6,
+acceptance criteria, validation and remaining optional-hardware coverage.
 
 The kernel already provides clone, per-thread TLS/state, thread-only exit,
 clear-child-TID notification, and futex WAIT/WAKE. The following library work
@@ -379,8 +379,8 @@ remains deferred; the VM/isolation/loader foundations are now available:
 - Define shared-backing futex keys before supporting process-shared primitives.
   Robust-owner recovery, priority inheritance, requeue, cancellation, and full
   pthread/POSIX conformance remain separate extensions.
-- Audit multithreaded fork/exec interactions with libc-owned locks and define
-  atfork handling before presenting the library as generally fork-safe.
+- Extend the fork lock audit when adding buffered stdio, malloc or dynamic loading;
+  arbitrary application lock state and asynchronous fork are not supported.
 
 These extensions are outside the implemented process-private synchronization subset.
 
@@ -497,3 +497,43 @@ signal masks/pending/suspend/restart/nesting, signal SIMD restoration, recoverab
 faults and privilege sanitization, stop/continue/kill, exec arguments/environment
 and CLOEXEC, multithreaded fork/group exit, competing execs, concurrent nested
 fork/reap stress, and real PIT IRQ notification/ack/exit/rebinding.
+
+## Atfork and the libc lifecycle audit (stage 5)
+
+`pthread_atfork` supports 128 ordered registrations, returning ENOMEM when full
+without changing errno. Prepare handlers run in reverse registration order;
+parent/child handlers run in registration order. Parent handlers also run when
+fork fails, and fork returns the original syscall error after callbacks. A fork
+snapshots registrations before invoking callbacks; registration from a callback
+is allowed and takes effect on subsequent forks. Handlers run with the caller's
+signal mask and with no libc-owned locks held.
+
+After user prepare handlers, fork blocks supported signals and acquires locks in
+this order: lifecycle transactions, thread/key registry, active once frames,
+atexit table, atfork registrations. The child releases/rebuilds all internal
+ownership before restoring the mask and running child handlers. Once frames on
+vanished sibling stacks are reset before those stacks/TLS mappings are reclaimed;
+frames belonging to the caller survive, including fork from inside an initializer.
+Completed once objects retain their acquire/release publication. The active-frame
+list is touched only during initialization/abandonment/fork, not on completed calls.
+There is no wrapping fork-generation counter or indefinitely growing allocation.
+
+The startup TLS layout/templates and loader object graph are immutable after
+constructors begin; there is no dynamic-loader lock to inherit. Key-table and
+reaper metadata are protected by the lifecycle locks. Atexit callbacks are popped
+under their table lock but run outside it, as do key destructors and once
+initializers. Signal dispositions/masks reside in the kernel; synchronization
+wait policy is immutable apart from explicit diagnostic overrides. Directory
+streams have caller-owned buffers and no global libc registry; users serialize
+access to a shared stream. There is no buffered stdio or general malloc state.
+
+This is an audit of the implemented libc, not arbitrary post-fork application
+safety. Application mutexes/conditions/semaphores are not globally registered or
+repaired. Quiesce them with atfork handlers or exec before reusing state owned by
+vanished threads. Portable code still follows POSIX's post-multithreaded-fork
+async-signal-safe restrictions. Tunix tests its stronger internal recovery with
+child thread creation, key/atexit use and once recovery, without promising that
+all application library calls are safe. Fork/pthread locking in a signal handler,
+callback longjmp/unwinding/cancellation, alternate signal stacks, dynamic unloading
+of registered callbacks, and new allocator/loader lock domains remain unsupported.
+CET, PKRU, signal-entry rights and the full enabled xstate mask are unchanged.

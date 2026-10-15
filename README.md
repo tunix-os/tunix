@@ -67,6 +67,8 @@ make test-kvm-monitor                # native monitor waits; explicit KVM cpu-pm
 make test-userspace                  # native KVM processes, signals, VFS and real driver IRQs
 make test-pthreads                   # pthread lifecycle/TLS within the userspace suite
 make test-sync                       # mutex/condition/once/RW/semaphore regressions
+make test-thread-runtime             # full stages 1–6 validation matrix
+make benchmark-userspace USER_TEST_CPU_PM=1 # measured AUTO and forced native waits
 make benchmark-userspace             # synchronization samples and host metadata
 make test-user-waits                 # native-host hardware-wait helper tests
 make test-mwaitx                     # native guest MWAITX timing/store/VM-exit qualification
@@ -179,3 +181,8 @@ performance measurement.
 
 [docs/synchronization.md](docs/synchronization.md) records stage-4 primitive contracts,
 hardware-wait qualification, benchmark methodology, and current measurement limits.
+
+The implemented pthread subset now includes ordered atfork handlers and libc
+fork-state recovery. [The lifecycle audit](docs/userspace.md#atfork-and-the-libc-lifecycle-audit-stage-5)
+describes the supported contract and application responsibilities. Stage-6
+benchmarks report lifecycle/TLS costs, guest execution counters and storage peaks.

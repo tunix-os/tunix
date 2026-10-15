@@ -124,11 +124,20 @@ enum {
     TU_ARCH_WAIT_CAPS = 0x5100,
     TU_ARCH_WAIT_INFO = 0x5101,
     TU_ARCH_FUTEX_STATS = 0x5102,
+    TU_ARCH_THREAD_STATS = 0x5103,
     TU_WAIT_MWAITX = 1,
     TU_WAIT_WAITPKG = 2
 };
 
 /* System-wide read-only diagnostics; unavailable without PERF_TESTS. */
+/* Current-thread diagnostics, enabled only for SELF_TESTS/PERF_TESTS.
+ * Scheduled wall time includes kernel/IRQ work and host vCPU descheduling;
+ * it is not host CPU time, and excludes time on the guest's idle stack. */
+struct tunix_thread_stats {
+    uint32_t version, bytes;
+    uint64_t scheduled_ns, dispatches, preemptions, migrations, parks;
+};
+
 struct tunix_futex_stats {
     uint64_t admissions, wake_calls, scanned, matched;
 };

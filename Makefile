@@ -32,6 +32,7 @@ help:
 	  'make test-userspace   Validate process, COW, clone, signals, exec and device IRQs' \
 	  'make test-cet         Validate user CET/PKRU and deliberate kernel shadow faults' \
 	  'make test-pthreads    Validate pthread lifecycle, TLS, keys and reclamation' \
+	  'make test-thread-runtime  Validate all six pthread runtime stages' \
 	  'make test-sync        Validate process-private pthread synchronization' \
 	  'make test-user-waits  Qualify/measure optional user wait helpers on the host' \
 	  'make benchmark-userspace  Measure synchronization; retain samples/metadata' \

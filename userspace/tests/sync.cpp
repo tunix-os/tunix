@@ -353,7 +353,7 @@ extern "C" void sync_tests() {
         attributes();
         condition_races();
         const auto usable = tunix_sync_usable_waits();
-        for (int mode = TUNIX_SYNC_PARK; mode <= TUNIX_SYNC_WAITPKG; ++mode) {
+        for (int mode = TUNIX_SYNC_AUTO; mode <= TUNIX_SYNC_WAITPKG; ++mode) {
             if ((mode == TUNIX_SYNC_MWAITX && !(usable & TU_WAIT_MWAITX)) ||
                 (mode == TUNIX_SYNC_WAITPKG && !(usable & TU_WAIT_WAITPKG))) {
                 check(tunix_sync_set_wait(mode) == ENOTSUP, "unavailable backend rejection");

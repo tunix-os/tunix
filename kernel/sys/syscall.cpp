@@ -140,6 +140,12 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return protect(*p.space, a, (b + 4095) & ~uint64_t(4095), unsigned(c)) ? 0 : -TU_ENOMEM;
     case TU_ARCH_PRCTL:
+        if (a == TU_ARCH_THREAD_STATS) {
+            tunix_thread_stats stats;
+            if (!thread::execution_statistics(stats))
+                return -TU_ENOTSUP;
+            return copy_to(*p.space, b, &stats, sizeof(stats)) ? 0 : -TU_EFAULT;
+        }
         if (a == TU_ARCH_FUTEX_STATS) {
             tunix_futex_stats stats;
             if (!futex_statistics(stats))

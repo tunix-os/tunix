@@ -66,7 +66,8 @@ uint64_t identity() {
     return pthread_self();
 }
 
-int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* timeout) {
+int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* timeout,
+                  bool handoff = false) {
     if (!public_mutex)
         return EINVAL;
     auto& m = object<Mutex>(public_mutex);
@@ -88,7 +89,7 @@ int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* 
                                      __ATOMIC_RELAXED)) {
         if (try_only)
             return EBUSY;
-        brief_wait(&m.state, expected);
+        brief_wait(&m.state, expected, handoff);
         // State 2 records a wake obligation before futex admission. A barging
         // fast-path owner may reset it to 1; this waiter republishes 2 before
         // sleeping. Timeout never clears another waiter's obligation.
@@ -126,7 +127,7 @@ int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const ti
     if (m.kind == PTHREAD_MUTEX_RECURSIVE && m.depth != 1)
         return EINVAL;
     CondWaiter waiter;
-    c.lock.lock();
+    c.lock.lock(true);
     if (c.clock == destroyed || (c.binding && c.binding != mutex)) {
         c.lock.unlock();
         return EINVAL;
@@ -152,22 +153,36 @@ int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const ti
         if (error && error != EINTR && error != EAGAIN)
             break;
     }
-    c.lock.lock();
+    c.lock.lock(true);
     // Notification and timeout arbitrate while the stack node remains pinned.
     // The signaler completes its wake syscall before releasing this lock.
     error = load(&waiter.notified) ? 0 : error;
     remove(c, waiter);
     c.lock.unlock();
-    const int acquired = pthread_mutex_lock(mutex);
+    const int acquired = mutex_acquire(mutex, false, nullptr, true);
     return acquired ? acquired : error;
 }
 
 struct OnceFrame {
     pthread_once_t* once;
     OnceFrame* previous;
+    // A TLS address identifies the owner without taking the thread registry lock.
+    OnceFrame** owner;
+    OnceFrame *previous_active = nullptr, *next_active = nullptr;
 };
 
 __thread OnceFrame* initializing;
+Lock once_lock{};
+OnceFrame* active_once;
+
+void unlink_once(OnceFrame& frame) {
+    if (frame.previous_active)
+        frame.previous_active->next_active = frame.next_active;
+    else
+        active_once = frame.next_active;
+    if (frame.next_active)
+        frame.next_active->previous_active = frame.previous_active;
+}
 
 int sem_result(int error) {
     if (!error)
@@ -333,7 +348,7 @@ int pthread_cond_destroy(pthread_cond_t* public_cond) {
     if (!public_cond)
         return EINVAL;
     auto& c = object<Condition>(public_cond);
-    c.lock.lock();
+    c.lock.lock(true);
     const int error = c.clock == destroyed ? EINVAL : c.head ? EBUSY : 0;
     if (!error)
         c.clock = destroyed;
@@ -364,7 +379,7 @@ static int notify(pthread_cond_t* public_cond, bool broadcast) {
     if (!public_cond)
         return EINVAL;
     auto& c = object<Condition>(public_cond);
-    c.lock.lock();
+    c.lock.lock(true);
     const int error = c.clock == destroyed ? EINVAL : 0;
     if (!error) {
         for (auto* w = c.head; w; w = w->next) {
@@ -396,16 +411,25 @@ int pthread_once(pthread_once_t* once, void (*function)()) {
         if (value == 3)
             return 0;
         if (value == 0) {
+            once_lock.lock();
             if (__atomic_compare_exchange_n(once, &value, 1, false, __ATOMIC_ACQUIRE,
                                             __ATOMIC_RELAXED)) {
-                OnceFrame frame{once, initializing};
-                initializing = &frame;
+                OnceFrame frame{once, initializing, &initializing, nullptr, active_once};
+                if (active_once)
+                    active_once->previous_active = &frame;
+                active_once = initializing = &frame;
+                once_lock.unlock();
                 function();
+                once_lock.lock();
                 initializing = frame.previous;
-                if (__atomic_exchange_n(once, 3, __ATOMIC_RELEASE) == 2)
+                unlink_once(frame);
+                const auto old = __atomic_exchange_n(once, 3, __ATOMIC_RELEASE);
+                once_lock.unlock();
+                if (old == 2)
                     wake(once, all);
                 return 0;
             }
+            once_lock.unlock();
             continue;
         }
         if (value > 3)
@@ -424,10 +448,36 @@ void __tunix_once_abandon() {
     // here. Reset nested initializers before TLS destructors run; no cancellation
     // or C++ unwinding support is implied.
     while (initializing) {
-        auto* once = initializing->once;
-        initializing = initializing->previous;
-        if (__atomic_exchange_n(once, 0, __ATOMIC_RELEASE) == 2)
+        once_lock.lock();
+        auto* frame = initializing;
+        auto* once = frame->once;
+        initializing = frame->previous;
+        unlink_once(*frame);
+        const auto old = __atomic_exchange_n(once, 0, __ATOMIC_RELEASE);
+        once_lock.unlock();
+        if (old == 2)
             wake(once, all);
+    }
+}
+
+void __tunix_sync_prefork() {
+    once_lock.lock();
+}
+
+void __tunix_sync_postfork(long result) {
+    if (result == 0) {
+        for (auto* frame = active_once; frame;) {
+            auto* next = frame->next_active;
+            if (frame->owner != &initializing) {
+                __atomic_store_n(frame->once, 0, __ATOMIC_RELEASE);
+                unlink_once(*frame);
+            }
+            frame = next;
+        }
+        // The only remaining thread owns any surviving initializer frames.
+        once_lock.state = 0;
+    } else {
+        once_lock.unlock();
     }
 }
 
