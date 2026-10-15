@@ -1,10 +1,11 @@
 #pragma once
 #include <pthread.h>
 #include <tunix/tls.h>
+#include <tunix/tls_layout.hpp>
 
 namespace tunix::thread {
-// Private design contract for the next runtime stage. No FS-relative access
-// beyond Prefix is allowed until that stage installs and registers a full TCB.
+// Runtime-owned TCB. A registry match against the bootstrap prefix is required
+// before accessing this layout; raw clone may supply only the smaller prefix.
 enum class Life : uint32_t { preparing, running, exiting, exited, reclaimed };
 enum class Reclaimer : uint32_t { joinable, join_claimed, detached };
 
@@ -22,13 +23,21 @@ struct Control {
     size_t stack_bytes = 0;
     void* tls_mapping = nullptr;
     size_t tls_bytes = 0;
-    const void* tls_layout = nullptr; // Versioned immutable layout; stage 3.
-    void* specific = nullptr;
+    const tls::Layout* tls_layout = nullptr;
+    void* (*start)(void*) = nullptr;
+    void* argument = nullptr;
+    sigset_t signal_mask = 0;
+
+    struct Specific {
+        uint64_t generation;
+        const void* value;
+    } specific[128]{};
 };
 
 static_assert(offsetof(Control, prefix) == 0);
 static_assert(offsetof(Control, kernel_tid) % alignof(uint32_t) == 0);
-// Lifecycle and reclaimer fields require atomics; neither an exited result nor
-// a zero kernel_tid alone grants ownership. Join/detach claim exactly one owner.
+// Lifecycle, reclaimer and reference fields are protected by the registry lock.
+// kernel_tid is atomic: neither an exited result nor a zero completion word alone
+// grants ownership. Join/detach claim exactly one owner.
 // The completion word must remain mapped until the kernel has published zero.
 }

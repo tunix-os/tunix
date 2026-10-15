@@ -1,9 +1,31 @@
 #include <tunix.h>
+#include <pthread.h>
 
 extern "C" int shared_answer();
 __attribute__((used)) int (*const linked_function)() = shared_answer;
 
 namespace {
+int tls_anchor = 29;
+alignas(64) __thread uint64_t executable_tls = 0x123456789abcdef0ull;
+alignas(128) __thread uint8_t executable_zero[129];
+__thread int* executable_pointer = &tls_anchor;
+
+void* check_thread_tls(void*) {
+    if (executable_tls != 0x123456789abcdef0ull || errno || executable_pointer != &tls_anchor ||
+        *executable_pointer != 29 || (uintptr_t(executable_zero) & 127))
+        _exit(94);
+    for (auto byte : executable_zero)
+        if (byte)
+            _exit(95);
+    // The DSO constructor changed only the initial thread's TLS to 38. A new
+    // thread must see its pristine 37 while using a different module offset.
+    if (shared_answer() != 41)
+        _exit(96);
+    executable_tls = 17;
+    executable_zero[0] = 18;
+    return executable_pointer;
+}
+
 bool equal(const char* a, const char* b) {
     while (*a && *a == *b) {
         ++a;
@@ -35,5 +57,14 @@ extern "C" int main(int argc, char** argv, char** envp) {
         errno != EFAULT)
         return 4;
     close(zero);
+    executable_tls = 33;
+    executable_zero[0] = 34;
+    executable_pointer = nullptr;
+    pthread_t thread;
+    void* result;
+    if (pthread_create(&thread, nullptr, check_thread_tls, nullptr) ||
+        pthread_join(thread, &result) || result != &tls_anchor || executable_tls != 33 ||
+        executable_zero[0] != 34 || executable_pointer)
+        return 6;
     return linked_function();
 }

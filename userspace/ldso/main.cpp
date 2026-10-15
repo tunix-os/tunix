@@ -1,4 +1,5 @@
 #include <tunix/elf_properties.hpp>
+#include <tunix/tls_layout.hpp>
 #ifdef TUNIX_LDSO_TEST
 #include <cstdint>
 #include <cstring>
@@ -6,11 +7,6 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <fcntl.h>
-constexpr long TU_ARCH_PRCTL = 158;
-
-static long tunix_syscall6(long, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
-    return 0;
-}
 #else
 #include <tunix.h>
 #endif
@@ -76,6 +72,7 @@ struct Object {
 Object objects[16];
 unsigned object_count;
 size_t tls_bytes;
+const tunix::tls::Layout* tls_layout;
 unsigned initialized[16], initialized_count;
 
 [[noreturn]] void fail(const char* reason) {
@@ -317,13 +314,17 @@ void needed(const char* name) {
 }
 
 extern "C" void* __tunix_tls_get_addr(const size_t* index) {
-    if (!index[0] || index[0] > object_count)
-        fail("TLS module");
-    const auto& object = objects[index[0] - 1];
-    require(object.tls && index[1] < object.tls->memory_bytes, "TLS offset");
+    require(tls_layout, "TLS layout");
     uintptr_t tp;
     asm volatile("mov %%fs:0,%0" : "=r"(tp));
-    return reinterpret_cast<void*>(tp - object.tls_offset + index[1]);
+    for (unsigned i = 0; i < tls_layout->count; ++i) {
+        const auto& module = tls_layout->modules[i];
+        if (module.id == index[0]) {
+            require(index[1] < module.initialized + module.zero, "TLS offset");
+            return reinterpret_cast<void*>(tp - module.offset + index[1]);
+        }
+    }
+    fail("TLS module");
 }
 
 struct Definition {
@@ -477,6 +478,10 @@ void initialize_object(unsigned index) {
     initialized[initialized_count++] = index;
 }
 
+extern "C" void initialize_image() {
+    initialize_object(0);
+}
+
 extern "C" void finish_image() {
     for (unsigned i = initialized_count; i-- > 0;) {
         const auto& object = objects[initialized[i]];
@@ -513,9 +518,12 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
         ++cursor;
     ++cursor;
     uintptr_t entry = 0;
+    uintptr_t* layout_slot = nullptr;
     auto& main = objects[0];
     object_count = 1;
     for (unsigned i = 0; i < 32 && cursor[0]; ++i, cursor += 2) {
+        if (cursor[0] == tunix::tls::auxiliary)
+            layout_slot = cursor + 1;
         if (cursor[0] == 3)
             main.phdr = reinterpret_cast<const Phdr*>(cursor[1]);
         if (cursor[0] == 5)
@@ -539,23 +547,52 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
             if (object.dynamic[j].tag == 1)
                 needed(string(object, object.dynamic[j].value));
     }
-    const auto allocation = (tls_bytes + 4095) & ~size_t(4095);
-    auto* storage = static_cast<uint8_t*>(mmap(nullptr, allocation + 4096, PROT_READ | PROT_WRITE,
-                                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-    require(storage != MAP_FAILED, "TLS allocation");
-    const auto tp = uintptr_t(storage + allocation);
-    *reinterpret_cast<uintptr_t*>(tp) = tp;
+    require(layout_slot && *layout_slot, "TLS auxiliary vector");
+    const auto* bootstrap = reinterpret_cast<const tunix::tls::Layout*>(*layout_slot);
+    require(tunix::tls::valid(*bootstrap), "bootstrap layout");
+    size_t template_bytes = 0;
+    for (unsigned i = 0; i < object_count; ++i)
+        if (objects[i].tls)
+            template_bytes += objects[i].tls->file_bytes;
+    const size_t bytes = (sizeof(tunix::tls::Layout) + template_bytes + 4095) & ~size_t(4095);
+    auto* layout = static_cast<tunix::tls::Layout*>(
+        mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    require(layout != MAP_FAILED, "TLS descriptor allocation");
+    layout->version = tunix::tls::version;
+    layout->bytes = sizeof(*layout);
+    layout->extent = tls_bytes;
+    layout->bootstrap = bootstrap->bootstrap;
+    layout->bootstrap_bytes = bootstrap->bootstrap_bytes;
+    auto template_address = uintptr_t(layout + 1);
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
-        if (object.tls)
-            memcpy(reinterpret_cast<void*>(tp - object.tls_offset),
-                   reinterpret_cast<void*>(pointer(object, object.tls->address)),
-                   object.tls->file_bytes);
         relocate(object, object.rela, object.rela_bytes);
         relocate(object, object.plt, object.plt_bytes);
+        if (object.tls) {
+            const auto& t = *object.tls;
+            layout->modules[layout->count++] = {template_address,
+                                                t.file_bytes,
+                                                t.memory_bytes - t.file_bytes,
+                                                t.alignment ? t.alignment : 1,
+                                                object.tls_offset,
+                                                i + 1,
+                                                0};
+            memcpy(reinterpret_cast<void*>(template_address),
+                   reinterpret_cast<void*>(pointer(object, t.address)), t.file_bytes);
+            template_address += t.file_bytes;
+        }
         protect(object);
     }
-    require(tunix_syscall6(TU_ARCH_PRCTL, 0x1002, tp, 0, 0, 0, 0) == 0, "TLS install");
-    initialize_object(0);
+    require(tunix::tls::valid(*layout), "TLS layout bounds");
+    require(!mprotect(layout, bytes, PROT_READ), "TLS descriptor protection");
+    tls_layout = layout;
+    *layout_slot = uintptr_t(layout);
+    size_t bootstrap_templates = 0;
+    for (unsigned i = 0; i < bootstrap->count; ++i)
+        bootstrap_templates += bootstrap->modules[i].initialized;
+    const size_t bootstrap_bytes =
+        (sizeof(*bootstrap) + bootstrap_templates + 4095) & ~size_t(4095);
+    require(!munmap(const_cast<tunix::tls::Layout*>(bootstrap), bootstrap_bytes),
+            "bootstrap descriptor retirement");
     return entry;
 }

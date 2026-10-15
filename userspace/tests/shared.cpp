@@ -1,8 +1,26 @@
-#include <stdint.h>
+#include <pthread.h>
+__thread unsigned char shared_zero[33];
+
+static void* verify_tls(void*) {
+    if (shared_zero[0] || errno || !pthread_self())
+        _exit(91);
+    shared_zero[0] = 9;
+    extern __thread int shared_tls;
+    if (shared_tls != 37)
+        _exit(92);
+    shared_tls = 100;
+    return reinterpret_cast<void*>(0xabcdef9876543210ull);
+}
+
 __thread int shared_tls = 37;
 
 __attribute__((constructor)) static void initialize() {
     shared_tls = 38;
+    pthread_t thread;
+    void* result;
+    if (pthread_create(&thread, nullptr, verify_tls, nullptr) || pthread_join(thread, &result) ||
+        uintptr_t(result) != 0xabcdef9876543210ull || shared_tls != 38 || shared_zero[0])
+        _exit(93);
 }
 
 __attribute__((destructor)) static void finish() {

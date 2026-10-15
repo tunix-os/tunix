@@ -5,6 +5,7 @@ feature baseline, with x86_64 assembly entry code and future userspace services.
 It currently boots from raw disk bytes, prints to VGA and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.
 Userspace supports COW fork, clone, exec, exit/wait, targeted futex waits, basic POSIX-oriented signals,
+a native POSIX-oriented pthread lifecycle/TLS/key subset,
 and a driver-thread IRQ API. Memory uses demand paging, concurrent page domains,
 SMEP/SMAP, always-on KPTI, and kernel/userspace CET shadow stacks. INVPCID and
 PKU are required; PKRU is preserved per thread. The loader supports static/dynamic PIE, startup TLS
@@ -61,6 +62,7 @@ make test-xstate                     # state preservation and forced backends
 make test-kvm                        # common TSC, TLB/wake tests and forced fallbacks
 make test-kvm-monitor                # native monitor waits; explicit KVM cpu-pm opt-in
 make test-userspace                  # native KVM processes, signals, VFS and real driver IRQs
+make test-pthreads                   # pthread lifecycle/TLS within the userspace suite
 make test-keyboard                   # inject real PS/2 keys; verify VGA and terminal reads
 make test-userspace USER_TEST_CPUS=16 # full userspace suite with SMP stress
 make benchmark QEMU_CPUS=4            # host/KVM performance measurements

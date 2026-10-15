@@ -230,27 +230,87 @@ Design references: [POSIX fork](https://pubs.opengroup.org/onlinepubs/9799919799
 [sigaction](https://pubs.opengroup.org/onlinepubs/9799919799/functions/sigaction.html),
 and [Linux clone extensions](https://man7.org/linux/man-pages/man2/clone.2.html).
 
-## Thread runtime foundation (stages 1 and 2)
+## Thread runtime (stages 1–3)
 
-`<pthread.h>` now reserves version-1 native opaque types, initializers, lifecycle,
-attribute and core synchronization declarations. These declarations do **not**
-provide pthread_create/join/mutex implementations yet. Existing pthread_sigmask
-continues to work. These are native interfaces, not a glibc binary ABI.
-`<tunix/tls.h>` defines the shared FS:0 self / FS:8 errno prefix. Raw clone needs
-only that prefix; future libc must never assume a raw clone has a complete TCB.
-The private Control definition records lifecycle, reclamation ownership, kernel
-completion word, result, and ordinary-stack/TLS ownership for stage 3.
+`<pthread.h>` implements create/self/equal/exit/join/detach, stack/guard/detach
+attributes, thread-specific keys and pthread_sigmask. Supported operations follow
+POSIX semantics; errors are returned directly without changing errno. The opaque
+layouts are native tunix ABI version 1, not Linux/glibc binary layouts. Public
+mutex/condition/once/atfork declarations still reserve future implementations.
 
-The lifecycle contract is preparing -> running -> exiting -> exited -> reclaimed.
-Exit publishes the result after destructors, but result publication alone never
-permits reclamation. Join/detach must atomically choose one reclamation owner;
-that owner also waits for the kernel completion word to become zero. A detached
-thread cannot unmap its executing stack. The planned runtime reaper will own that
-cleanup. Thread identity is opaque and separate from kernel TIDs; stage 3 must
-prevent stale identities from accidentally naming recycled live descriptors.
-Caller-provided stacks stay caller-owned, and initial-thread storage needs its
-own ownership classification. The runtime must preserve CET call/return chains,
-inherit PKRU and FP environment, and retain the full enabled kernel xstate policy.
+Static executables, static PIE and the startup dynamic graph share a versioned
+`tunix::tls::Layout` through native auxv tag `0x54550001`. The descriptor contains
+at most 16 modules with checked initialized/zero sizes, alignment (up to 4096),
+module IDs and variant-II negative thread-pointer offsets. Initializer bytes are
+copied into immutable template storage, after static/dynamic relocations and before
+constructors. Every pthread receives fresh templates and zeroed .tbss. ld.so's
+`__tls_get_addr` uses that same immutable layout; dlopen/dlclose and growing TLS
+remain unsupported. Dynamic constructors run after libc registers the initial
+thread, so they can use pthread APIs. The initial bootstrap TLS mapping and the
+interpreter's superseded bootstrap descriptor are released during startup.
+
+The FS:0 self / FS:8 errno prefix remains valid for raw clone. The reserved prefix
+word is a registry-slot hint; libc validates the slot against FS:0 before reading
+any full TCB fields. pthread_self and get/setspecific require no registry lock or
+syscall. A raw-clone prefix is not automatically enrolled in the pthread runtime:
+pthread_self returns zero and pthread_create returns ENOSYS there. Raw clone
+continues to support its existing errno/TLS contract. Raw-clone threads do not
+participate in libc's application-thread count; applications mixing both APIs
+must coordinate process lifetime themselves rather than relying on raw threads
+to keep a process alive after its last pthread exits.
+
+Thread identities encode a registry slot and 56-bit generation, independently of
+kernel TIDs. There are 256 outstanding runtime records; the kernel's 64 total
+thread slots impose a lower live-thread limit including kernel workers. Exhausted
+generations retire their slot rather than wrapping. Default stacks are 256 KiB
+plus a 4-KiB low guard, with a 16-KiB minimum. Guards are rounded up to pages and
+are additional to usable stack size. Caller stacks need 16-byte base alignment;
+the caller owns their lifetime and protection, and guardsize is ignored for them.
+The loader-owned initial ordinary stack stays mapped for process lifetime; its
+runtime TLS can be reclaimed after retirement like other thread TLS.
+
+Lifecycle is preparing -> running -> exiting -> exited -> reclaimed. Creator
+references protect children that finish before pthread_create returns. Join and
+detach claim one reclamation owner under a short registry lock; reclamation also
+requires an acquire load of the kernel's zero completion word. Join retries
+interruption and never reports EINTR. Self-join returns EDEADLK, an existing
+join/detach claim returns EINVAL, and an absent/stale identity returns ESRCH.
+These diagnostics do not make concurrent destruction or stale handles portable
+POSIX usage. General join-cycle detection and cancellation are not implemented.
+
+One internal thread, started on the first successful worker initialization,
+reclaims detached threads without requiring subsequent pthread calls. It waits
+on a pending bit and on kernel completion, never unmaps an active stack, and does
+not own application lifetime. Its bounded stack/TLS remain until process teardown
+(or are discarded in a fork child). If helper startup succeeds but the following
+application clone fails, the creator stops the new helper, waits for its kernel
+retirement, and rolls back its storage too. Failed creation removes its registry
+entry and all newly allocated stack/TLS storage. The last application
+pthread_exit runs process atexit handlers via exit(0); returning from main retains
+normal process-wide exit behavior. This is distinct from ordinary thread exit.
+
+There are 128 keys with generation checks and four destructor passes. Each value
+is cleared before its destructor runs; callbacks may repopulate it. Deleting a
+key invokes no destructor, and reusing its slot cannot expose old values. No
+registry/key lock spans callbacks; destructor ordering across keys is unspecified.
+Compiler TLS and key values are separate facilities. C++ thread_local object
+constructors/destructors and unwinding are not provided by this freestanding ABI.
+
+A sleeping lifecycle transaction lock coordinates mapping publication/reclamation
+with libc fork. Ordinary registry scopes cover metadata only; fork freezes both
+locks across its snapshot. The child preserves the caller's pthread identity,
+TLS and key values, removes vanished runtime mappings, re-registers completion,
+and resets helper/lock bookkeeping. Exec replaces this state with the new image.
+This internal coordination is not general post-fork libc safety: pthread_atfork
+and the atexit/loader-wide lock audit remain stage 5. Pthread lifecycle calls are
+not async-signal-safe. No public scheduling-policy or affinity attributes,
+cancellation, robust/process-shared synchronization, or full POSIX conformance
+are claimed.
+
+Creation blocks supported signals until the child has a complete TCB, then
+restores the creator's mask. Genuine CALL/RET startup preserves CET, with kernel
+ownership of independent shadow stacks and retirement. Clone inherits the FP
+control environment and PKRU; scheduling retains the full enabled xstate mask.
 
 Futexes use 64 cache-line-aligned buckets keyed by address space and virtual
 address, with FIFO insertion and constant-time removal. Each stack-owned waiter
@@ -299,30 +359,40 @@ yet. Stage 4 will compare bounded MWAITX/UMWAIT against PAUSE and immediate fute
 parking using latency distributions, CPU consumption, syscall counts, colliding
 and independent addresses, and oversubscribed workloads.
 
+`make test-pthreads` currently aliases the complete userspace suite and requires
+the pthread and static-PIE markers before the keyboard prompt. Tests include
+aligned initialized/zero TLS, errno, full-width
+results, creator isolation, bounded destructors, stale keys/identities, guarded
+and caller-owned stacks, create failure injection, join/detach competition,
+autonomous detached reclamation, capacity exhaustion/recovery, initial-thread
+join/exit/atexit, fork and exec. Dynamic constructors create and join threads;
+the dynamic executable and DSO use separate aligned modules, and keytest checks
+static PIE thread TLS (including relocated pointers) before its ready prompt in
+self-test builds.
+Test-only accounting checks that runtime mapping bytes return to baseline; it
+is not a hardware performance benchmark or a general allocator telemetry API.
+
 ## Deferred userspace threading-library work
 
-[Thread runtime handoff](thread-runtime-handoff.md) records the detailed stages 3–6
+[Thread runtime handoff](thread-runtime-handoff.md) records the completed stage 3 and stages 4–6
 implementation plan, acceptance criteria, and continuation instructions.
 
 The kernel already provides clone, per-thread TLS/state, thread-only exit,
 clear-child-TID notification, and futex WAIT/WAKE. The following library work
 remains deferred; the VM/isolation/loader foundations are now available:
 
-- Implement pthread create/self/equal/exit/join/detach, return values, attributes,
-  guarded stack ownership, and safe joinable/detached thread reclamation.
 - Add userspace-fast-path mutexes, condition variables, and once initialization;
   follow with semaphores and read/write locks. Specify timeout, signal,
   destruction, and lifetime semantics and test contention and lost-wakeup races.
-- Integrate compiler-compatible ELF TLS with the thread runtime. Startup PT_TLS and
-  the initial interpreter TLS graph are implemented; per-thread allocation,
-  thread-specific keys/destructors, and future dynamic TLS need runtime support.
+- Extend the fixed startup TLS graph for future dynamic loading when that feature
+  is introduced; dlopen/dlclose and dynamic TLS expansion remain deferred.
 - Define shared-backing futex keys before supporting process-shared primitives.
   Robust-owner recovery, priority inheritance, requeue, cancellation, and full
   pthread/POSIX conformance remain separate extensions.
 - Audit multithreaded fork/exec interactions with libc-owned locks and define
   atfork handling before presenting the library as generally fork-safe.
 
-This is a TODO list, not a declaration of implemented pthread support.
+These are remaining extensions, not claims of implemented synchronization support.
 
 ## VM and loader follow-up work
 

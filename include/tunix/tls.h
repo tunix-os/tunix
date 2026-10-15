@@ -3,7 +3,8 @@
 #include <stddef.h>
 
 /* FS:0 and FS:8 remain compatible with the bootstrap loader and raw clone.
- * Raw clone promises only this prefix; it need not supply a full libc TCB. */
+ * Raw clone promises only this prefix; it need not supply a full libc TCB.
+ * libc uses reserved as a registry-slot hint, validated before any full-TCB read. */
 struct tunix_tcb_prefix {
     uintptr_t self;
     int32_t error;

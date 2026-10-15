@@ -2,7 +2,7 @@ USER_ELFS := $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/child.elf $(
 USER_FLAGS := -m64 -march=x86-64-v3 -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE \
   -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -fcf-protection=return -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
-USER_COMMON := $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o $(BUILD_DIR)/userspace/libc/directory.o
+USER_COMMON := $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o $(BUILD_DIR)/userspace/libc/directory.o $(BUILD_DIR)/userspace/libc/thread.o
 ifeq ($(FORCE_FXSAVE),1)
 USER_FLAGS += -mno-avx -mno-avx2
 endif
@@ -18,17 +18,17 @@ $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/user
 $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
-$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/main.o $(BUILD_DIR)/userspace/tests/state.o $(USER_COMMON) userspace/linker.ld
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/main.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/pthread.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/shared.o: userspace/tests/shared.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
-	$(CXX) $(USER_FLAGS) -fPIC -Iinclude -c "$<" -o "$@"
+	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/libtest.so: $(BUILD_DIR)/userspace/tests/shared.o
 	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtest.so -o "$@" "$<"
 $(BUILD_DIR)/userspace/ld.so: $(BUILD_DIR)/userspace/ldso/main.o $(BUILD_DIR)/userspace/ldso/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/child.elf: $(BUILD_DIR)/userspace/tests/child.o $(USER_COMMON) $(BUILD_DIR)/userspace/libtest.so
-	$(LD) -z shstk -pie --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /lib/ld-tunix.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
+	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /lib/ld-tunix.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
 $(BUILD_DIR)/userspace/keytest.elf: $(BUILD_DIR)/userspace/keytest/main.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS)
@@ -38,4 +38,4 @@ $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S 
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
 	  -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \
 	  -DTUNIX_KEYTEST_ELF='"$(abspath $(word 3,$(USER_ELFS)))"' -c "$<" -o "$@"
--include $(USER_COMMON:.o=.d) $(BUILD_DIR)/userspace/init/main.d $(BUILD_DIR)/userspace/tests/child.d $(BUILD_DIR)/userspace/keytest/main.d $(BUILD_DIR)/userspace/ldso/main.d
+-include $(USER_COMMON:.o=.d) $(BUILD_DIR)/userspace/init/main.d $(BUILD_DIR)/userspace/tests/child.d $(BUILD_DIR)/userspace/keytest/main.d $(BUILD_DIR)/userspace/ldso/main.d $(BUILD_DIR)/userspace/tests/pthread.d $(BUILD_DIR)/userspace/tests/shared.d

@@ -2,18 +2,22 @@ HOST_CXX ?= g++
 USER_TEST_ACCEL ?= kvm
 USER_TEST_CPU ?= host,migratable=off
 USER_TEST_CPUS ?= 4
-.PHONY: test-userspace test-user-irqs test-keyboard
+.PHONY: test-userspace test-user-irqs test-keyboard test-pthreads
+test-pthreads: test-userspace
 test-userspace test-user-irqs:
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/userspace-test" SELF_TESTS=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/userspace-test/images/tunix.img" \
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 60 \
-	  --expect 'tunix: userspace process and IRQ tests passed' \
+	  --expect 'keytest: ready>' \
+	  --require 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: static PIE pthread TLS passed' \
 	  --require 'userspace: VM rollback/COW OOM passed' \
 	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
 	  --require 'userspace: parallel demand/COW faults passed' \
 	  --require 'userspace: fork/COW/faults/wait passed' \
 	  --require 'userspace: clone/TLS/SIMD/futex passed' \
 	  --require 'userspace: targeted futex/deadline/retirement tests passed' \
+	  --require 'userspace: pthread lifecycle/TLS/reclamation passed' \
 	  --require 'userspace: PKRU thread/fork/signal preservation passed' \
 	  --require 'userspace: CET return/store/WRSS enforcement passed' \
 	  --require 'userspace: concurrent VM region split/coalesce passed' \
@@ -216,7 +220,7 @@ $(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/user_regions_test.cpp kernel/mm/user_regions.cpp -o "$@"
 
-$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp include/tunix/elf_properties.hpp
+$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp include/tunix/elf_properties.hpp include/tunix/tls_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all -Iinclude "$<" -o "$@"
@@ -243,7 +247,7 @@ test: $(BUILD_DIR)/tests/thread_abi_test
 
 $(BUILD_DIR)/tests/thread_abi_test: tests/thread_abi_test.cpp userspace/include/pthread.h \
   userspace/include/tunix.h userspace/libc/thread_internal.hpp include/tunix/tls.h \
-  include/tunix/abi.h kernel/include/kernel/user_deadline.hpp
+  include/tunix/abi.h include/tunix/tls_layout.hpp kernel/include/kernel/user_deadline.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Iuserspace/include -Iinclude \
 	  -Ikernel/include -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"

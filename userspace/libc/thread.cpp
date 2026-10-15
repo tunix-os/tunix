@@ -1,0 +1,674 @@
+#include "thread_internal.hpp"
+#include <new>
+
+extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
+
+namespace {
+using namespace tunix::thread;
+constexpr unsigned capacity = 256, key_capacity = 128;
+constexpr size_t page = 4096;
+constexpr uint64_t attr_magic = 0x5455415454520001;
+
+struct Attribute {
+    uint64_t magic;
+    size_t size, guard;
+    void* stack;
+    int detached;
+};
+
+static_assert(sizeof(Attribute) <= sizeof(pthread_attr_t));
+
+struct Slot {
+    Control* control;
+    uint64_t generation;
+} slots[capacity];
+
+struct Key {
+    uint64_t generation;
+    uint64_t identity; // Atomic publication; zero means deleted.
+    void (*destructor)(void*);
+} keys[key_capacity];
+
+const tunix::tls::Layout* layout;
+Control* worker;
+uint32_t stop_worker;
+unsigned live;
+uint32_t reaper_event;
+#if TUNIX_SELF_TESTS
+int allocation_failure = -1;
+size_t mapped_bytes;
+
+bool fail_allocation() {
+    if (allocation_failure < 0)
+        return false;
+    if (allocation_failure-- == 0) {
+        allocation_failure = -1;
+        return true;
+    }
+    return false;
+}
+#else
+constexpr bool fail_allocation() {
+    return false;
+}
+#endif
+
+long raw(long op, uintptr_t a = 0, uintptr_t b = 0, uintptr_t c = 0, uintptr_t d = 0) {
+    return tunix_syscall6(op, a, b, c, d, 0, 0);
+}
+
+void wake(uint32_t* word) {
+    raw(TU_FUTEX, uintptr_t(word), TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, 1);
+}
+
+void wait(uint32_t* word, uint32_t expected) {
+    raw(TU_FUTEX, uintptr_t(word), TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, expected);
+}
+
+// Internal sleeping locks bootstrap the lifecycle without depending on stage-4
+// public mutexes. State 2 records possible waiters before parking.
+struct Lock {
+    uint32_t state;
+
+    void lock() {
+        uint32_t expected = 0;
+        if (__atomic_compare_exchange_n(&state, &expected, 1, false, __ATOMIC_ACQUIRE,
+                                        __ATOMIC_RELAXED))
+            return;
+        while (__atomic_exchange_n(&state, 2, __ATOMIC_ACQUIRE))
+            wait(&state, 2);
+    }
+
+    void unlock() {
+        if (__atomic_exchange_n(&state, 0, __ATOMIC_RELEASE) == 2)
+            wake(&state);
+    }
+} registry, transactions;
+
+// transactions serializes mapping publication/reclamation with fork. Registry
+// protects only metadata during ordinary operations. Fork holds both across
+// its snapshot; the single-threaded child then resets all inherited ownership.
+void notify_reaper() {
+    // A pending bit cannot wrap while the helper is descheduled. Clear before
+    // scanning, then recheck atomically in futex admission before sleeping.
+    __atomic_store_n(&reaper_event, 1u, __ATOMIC_RELEASE);
+    wake(&reaper_event);
+}
+
+uintptr_t self_pointer() {
+    uintptr_t p;
+    asm volatile("mov %%fs:0,%0" : "=r"(p));
+    return p;
+}
+
+Control* current() {
+    const auto tp = self_pointer();
+    // The prefix is the entire raw-clone contract. Treat its reserved word as
+    // a hint only: a live registry match is required before touching full TCB
+    // fields. A running thread owns its storage until kernel retirement.
+    uint32_t hint;
+    asm volatile("movl %%fs:12,%0" : "=r"(hint));
+    if (!hint || hint > capacity)
+        return nullptr;
+    auto* c = __atomic_load_n(&slots[hint - 1].control, __ATOMIC_ACQUIRE);
+    return uintptr_t(c) == tp ? c : nullptr;
+}
+
+Control* lookup(pthread_t id) {
+    if (!id)
+        return nullptr;
+    auto& slot = slots[id & (capacity - 1)];
+    return slot.control && slot.generation == (id >> 8) ? slot.control : nullptr;
+}
+
+bool publish(Control* c) {
+    for (unsigned i = 0; i < capacity; ++i) {
+        auto& slot = slots[i];
+        if (!slot.control && slot.generation < (UINT64_MAX >> 8)) {
+            c->identity = (++slot.generation << 8) | i;
+            c->prefix.reserved = i + 1;
+            __atomic_store_n(&slot.control, c, __ATOMIC_RELEASE);
+            ++live;
+            return true;
+        }
+    }
+    return false;
+}
+
+void* mapping(size_t bytes, unsigned protection = PROT_READ | PROT_WRITE) {
+    if (fail_allocation())
+        return nullptr;
+    const auto p = tunix_syscall6(TU_MMAP, 0, bytes, protection, MAP_PRIVATE | MAP_ANONYMOUS,
+                                  uintptr_t(-1), 0);
+#if TUNIX_SELF_TESTS
+    if (p >= 0)
+        mapped_bytes += bytes;
+#endif
+    return p < 0 ? nullptr : reinterpret_cast<void*>(p);
+}
+
+void unmap(void* base, size_t bytes, bool tracked = true) {
+    if (base && bytes) {
+        const auto error = raw(TU_MUNMAP, uintptr_t(base), bytes);
+        // Runtime mappings are removed at their allocation boundaries, so no
+        // split metadata is needed. Failure indicates a broken ownership contract.
+        if (error)
+            __builtin_trap();
+#if TUNIX_SELF_TESTS
+        if (tracked)
+            mapped_bytes -= bytes;
+#else
+        (void)tracked;
+#endif
+    }
+}
+
+Control* allocate_tls() {
+    const size_t before = (layout->extent + page - 1) & ~(page - 1);
+    const size_t bytes = before + ((sizeof(Control) + page - 1) & ~(page - 1));
+    auto* storage = static_cast<uint8_t*>(mapping(bytes));
+    if (!storage)
+        return nullptr;
+    auto* c = new (storage + before) Control{};
+    // TLS storage is zero-filled by mmap; the complete TCB owns this mapping.
+    c->prefix.self = uintptr_t(c);
+    c->version = TUNIX_PTHREAD_ABI_VERSION;
+    c->bytes = sizeof(Control);
+    c->references = 1; // Creator pin; publication can race child retirement.
+    c->tls_mapping = storage;
+    c->tls_bytes = bytes;
+    c->tls_layout = layout;
+    for (unsigned i = 0; i < layout->count; ++i) {
+        const auto& m = layout->modules[i];
+        memcpy(reinterpret_cast<void*>(uintptr_t(c) - m.offset),
+               reinterpret_cast<const void*>(m.initializer), m.initialized);
+    }
+    return c;
+}
+
+void destroy(Control* c) {
+    void* tls = c->tls_mapping;
+    const size_t bytes = c->tls_bytes;
+    unmap(c->stack_mapping, c->stack_bytes);
+    unmap(tls, bytes);
+}
+
+void complete(Control* c) {
+    while (const auto tid = __atomic_load_n(&c->kernel_tid, __ATOMIC_ACQUIRE))
+        wait(&c->kernel_tid, tid);
+}
+
+[[noreturn]] void thread_exit() {
+    raw(TU_EXIT_THREAD, 0);
+    __builtin_trap();
+}
+
+int child(void* argument) {
+    auto* c = static_cast<Control*>(argument);
+    raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&c->signal_mask), 0, sizeof(sigset_t));
+    pthread_exit(c->start(c->argument));
+}
+
+int reaper(void*) {
+    for (;;) {
+        __atomic_exchange_n(&reaper_event, 0u, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&stop_worker, __ATOMIC_ACQUIRE))
+            thread_exit();
+        Control* victim = nullptr;
+        registry.lock();
+        const bool finished = live == 0;
+        for (auto& slot : slots) {
+            auto* c = slot.control;
+            if (c && c->life == Life::exited && c->reclaimer == Reclaimer::detached &&
+                c->references == 0) {
+                __atomic_add_fetch(&c->references, 1u, __ATOMIC_RELAXED);
+                victim = c;
+                break;
+            }
+        }
+        registry.unlock();
+        if (victim) {
+            complete(victim);
+            transactions.lock();
+            registry.lock();
+            __atomic_store_n(&slots[victim->identity & (capacity - 1)].control,
+                             static_cast<Control*>(nullptr), __ATOMIC_RELEASE);
+            registry.unlock();
+            destroy(victim);
+            transactions.unlock();
+            continue;
+        }
+        // A helper never owns process lifetime. Its last stack/TLS are reclaimed
+        // by address-space teardown. The last application thread runs exit handlers.
+        if (finished)
+            thread_exit();
+        wait(&reaper_event, 0);
+    }
+}
+
+long launch(Control* c, void* top, int (*fn)(void*)) {
+    constexpr int flags = TU_CLONE_VM | TU_CLONE_FILES | TU_CLONE_SIGHAND | TU_CLONE_THREAD |
+                          TU_CLONE_SETTLS | TU_CLONE_PARENT_SETTID | TU_CLONE_CHILD_CLEARTID;
+    if (fail_allocation())
+        return -TU_EAGAIN;
+    c->kernel_tid = UINT32_MAX;
+    return __clone_raw(fn, top, flags, c, reinterpret_cast<pid_t*>(&c->kernel_tid), c,
+                       reinterpret_cast<pid_t*>(&c->kernel_tid));
+}
+
+bool allocate_stack(Control* c, const Attribute& a, void*& top) {
+    if (a.stack) {
+        top = reinterpret_cast<void*>((uintptr_t(a.stack) + a.size) & ~uintptr_t(15));
+        return true;
+    }
+    const size_t size = (a.size + page - 1) & ~(page - 1);
+    const size_t guard = (a.guard + page - 1) & ~(page - 1);
+    c->stack_bytes = size + guard;
+    c->stack_mapping = mapping(c->stack_bytes, PROT_NONE);
+    if (!c->stack_mapping)
+        return false;
+    const auto bottom = uintptr_t(c->stack_mapping) + guard;
+    if (fail_allocation() || raw(TU_MPROTECT, bottom, size, PROT_READ | PROT_WRITE))
+        return false;
+    top = reinterpret_cast<void*>(bottom + size);
+    return true;
+}
+
+Attribute defaults() {
+    return {attr_magic, 256 * 1024, page, nullptr, PTHREAD_CREATE_JOINABLE};
+}
+
+bool attribute(const pthread_attr_t* source, Attribute& a) {
+    a = defaults();
+    if (source)
+        memcpy(&a, source, sizeof(a));
+    return a.magic == attr_magic && a.size >= PTHREAD_STACK_MIN && a.size <= SIZE_MAX / 2 &&
+           a.guard <= SIZE_MAX / 2 - 2 * page &&
+           (!a.stack ||
+            (uintptr_t(a.stack) % 16 == 0 && a.size <= UINTPTR_MAX - uintptr_t(a.stack))) &&
+           (a.detached == PTHREAD_CREATE_JOINABLE || a.detached == PTHREAD_CREATE_DETACHED);
+}
+
+bool ensure_worker() {
+    if (worker)
+        return true;
+    auto* c = allocate_tls();
+    if (!c)
+        return false;
+    void* top;
+    if (!allocate_stack(c, defaults(), top)) {
+        destroy(c);
+        return false;
+    }
+    if (launch(c, top, reaper) < 0) {
+        destroy(c);
+        return false;
+    }
+    worker = c;
+    return true;
+}
+
+void destructors(Control* c) {
+    for (unsigned pass = 0; pass < PTHREAD_DESTRUCTOR_ITERATIONS; ++pass) {
+        bool called = false;
+        for (unsigned i = 0; i < key_capacity; ++i) {
+            registry.lock();
+            auto& value = c->specific[i];
+            const void* argument = value.value;
+            auto fn = keys[i].identity && keys[i].generation == value.generation
+                          ? keys[i].destructor
+                          : nullptr;
+            value.value = nullptr;
+            registry.unlock();
+            if (argument && fn) {
+                called = true;
+                fn(const_cast<void*>(argument));
+            }
+        }
+        if (!called)
+            break;
+    }
+}
+}
+
+extern "C" void __tunix_thread_startup(uintptr_t* stack) {
+    auto* aux = stack + stack[0] + 2;
+    while (*aux)
+        ++aux;
+    for (++aux; *aux; aux += 2)
+        if (*aux == tunix::tls::auxiliary)
+            layout = reinterpret_cast<const tunix::tls::Layout*>(aux[1]);
+    if (!layout || !tunix::tls::valid(*layout))
+        _exit(127);
+    auto* c = allocate_tls();
+    if (!c)
+        _exit(127);
+    c->references = 0;
+    c->life = Life::running;
+    c->kernel_tid = gettid();
+    publish(c);
+    if (raw(TU_ARCH_PRCTL, 0x1002, uintptr_t(c)) ||
+        raw(TU_SET_TID_ADDRESS, uintptr_t(&c->kernel_tid)) < 0)
+        _exit(127);
+    unmap(reinterpret_cast<void*>(layout->bootstrap), layout->bootstrap_bytes, false);
+}
+
+extern "C" {
+pthread_t pthread_self() {
+    auto* c = current();
+    return c ? c->identity : 0;
+}
+
+int pthread_equal(pthread_t a, pthread_t b) {
+    return a == b;
+}
+
+int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*start)(void*),
+                   void* argument) {
+    Attribute a;
+    if (!result || !start || !attribute(attributes, a))
+        return EINVAL;
+    if (!pthread_self())
+        return ENOSYS;
+    // Signals cannot run application handlers on a partially published child.
+    sigset_t blocked, previous = 0;
+    sigfillset(&blocked);
+    const auto mask_error = raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&blocked),
+                                uintptr_t(&previous), sizeof(sigset_t));
+    if (mask_error < 0)
+        return int(-mask_error);
+    transactions.lock();
+    const bool had_worker = worker != nullptr;
+    auto* c = allocate_tls();
+    int error = EAGAIN;
+    void* top = nullptr;
+    if (c && allocate_stack(c, a, top) && ensure_worker()) {
+        c->start = start;
+        c->argument = argument;
+        c->signal_mask = previous;
+        c->reclaimer = a.detached ? Reclaimer::detached : Reclaimer::joinable;
+        c->life = Life::running;
+        registry.lock();
+        const bool published = publish(c);
+        registry.unlock();
+        if (published) {
+            const long tid = launch(c, top, child);
+            if (tid >= 0) {
+                *result = c->identity;
+                registry.lock();
+                __atomic_sub_fetch(&c->references, 1u, __ATOMIC_RELEASE);
+                registry.unlock();
+                wake(&c->references);
+                notify_reaper();
+                c = nullptr;
+                error = 0;
+            } else {
+                registry.lock();
+                __atomic_store_n(&slots[c->identity & (capacity - 1)].control,
+                                 static_cast<Control*>(nullptr), __ATOMIC_RELEASE);
+                --live;
+                registry.unlock();
+            }
+        }
+    }
+    if (c)
+        destroy(c);
+    if (error && worker && !had_worker) {
+        // No application clone succeeded and transactions excludes another
+        // creator. This new helper has no victims; stop and retire it before
+        // rolling back its storage, including a failure at the thread limit.
+        __atomic_store_n(&stop_worker, 1u, __ATOMIC_RELEASE);
+        notify_reaper();
+        complete(worker);
+        destroy(worker);
+        worker = nullptr;
+        __atomic_store_n(&stop_worker, 0u, __ATOMIC_RELEASE);
+    }
+    transactions.unlock();
+    raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&previous), 0, sizeof(sigset_t));
+    return error;
+}
+
+[[noreturn]] void pthread_exit(void* result) {
+    registry.lock();
+    auto* c = current();
+    if (c)
+        c->life = Life::exiting;
+    registry.unlock();
+    if (!c)
+        thread_exit();
+    destructors(c);
+    // No thread-key callbacks after publication. Completion remains the kernel's
+    // release store after both ordinary execution and shadow retirement.
+    sigset_t blocked;
+    sigfillset(&blocked);
+    raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&blocked), 0, sizeof(sigset_t));
+    registry.lock();
+    c->result = result;
+    c->life = Life::exited;
+    const bool last = --live == 0;
+    registry.unlock();
+    notify_reaper();
+    // POSIX last-thread termination runs process exit handlers. Raw clone
+    // threads are outside libc's application-thread accounting contract.
+    if (last)
+        exit(0);
+    thread_exit();
+}
+
+int pthread_join(pthread_t id, void** result) {
+    registry.lock();
+    auto* c = lookup(id);
+    int error = !c                                    ? ESRCH
+                : c == current()                      ? EDEADLK
+                : c->reclaimer != Reclaimer::joinable ? EINVAL
+                                                      : 0;
+    if (!error) {
+        c->reclaimer = Reclaimer::join_claimed;
+        __atomic_add_fetch(&c->references, 1u, __ATOMIC_RELAXED);
+    }
+    registry.unlock();
+    if (error)
+        return error;
+    complete(c);
+    while (const auto references = __atomic_load_n(&c->references, __ATOMIC_ACQUIRE)) {
+        if (references == 1)
+            break;
+        wait(&c->references, references);
+    }
+    if (result)
+        *result = c->result;
+    transactions.lock();
+    registry.lock();
+    __atomic_store_n(&slots[id & (capacity - 1)].control, static_cast<Control*>(nullptr),
+                     __ATOMIC_RELEASE);
+    registry.unlock();
+    destroy(c);
+    transactions.unlock();
+    return 0;
+}
+
+int pthread_detach(pthread_t id) {
+    registry.lock();
+    auto* c = lookup(id);
+    const int error = !c ? ESRCH : c->reclaimer != Reclaimer::joinable ? EINVAL : 0;
+    if (!error)
+        c->reclaimer = Reclaimer::detached;
+    registry.unlock();
+    if (!error)
+        notify_reaper();
+    return error;
+}
+
+int pthread_attr_init(pthread_attr_t* a) {
+    if (!a)
+        return EINVAL;
+    memset(a, 0, sizeof(*a));
+    const auto value = defaults();
+    memcpy(a, &value, sizeof(value));
+    return 0;
+}
+
+int pthread_attr_destroy(pthread_attr_t* a) {
+    Attribute value;
+    if (!a || !attribute(a, value))
+        return EINVAL;
+    memset(a, 0, sizeof(*a));
+    return 0;
+}
+
+#define ATTRIBUTE_GET(name, type, field)                                                           \
+    int pthread_attr_get##name(const pthread_attr_t* a, type* out) {                               \
+        Attribute v;                                                                               \
+        if (!a || !out || !attribute(a, v))                                                        \
+            return EINVAL;                                                                         \
+        *out = v.field;                                                                            \
+        return 0;                                                                                  \
+    }
+#define ATTRIBUTE_SET(name, type, field)                                                           \
+    int pthread_attr_set##name(pthread_attr_t* a, type in) {                                       \
+        Attribute v;                                                                               \
+        if (!a || !attribute(a, v))                                                                \
+            return EINVAL;                                                                         \
+        v.field = in;                                                                              \
+        pthread_attr_t candidate{};                                                                \
+        memcpy(&candidate, &v, sizeof(v));                                                         \
+        if (!attribute(&candidate, v))                                                             \
+            return EINVAL;                                                                         \
+        memcpy(a, &v, sizeof(v));                                                                  \
+        return 0;                                                                                  \
+    }
+ATTRIBUTE_GET(detachstate, int, detached)
+ATTRIBUTE_SET(detachstate, int, detached)
+ATTRIBUTE_GET(stacksize, size_t, size)
+ATTRIBUTE_SET(stacksize, size_t, size)
+ATTRIBUTE_GET(guardsize, size_t, guard)
+ATTRIBUTE_SET(guardsize, size_t, guard)
+#undef ATTRIBUTE_GET
+#undef ATTRIBUTE_SET
+
+int pthread_attr_setstack(pthread_attr_t* a, void* stack, size_t size) {
+    Attribute v;
+    if (!a || !stack || !attribute(a, v))
+        return EINVAL;
+    v.stack = stack;
+    v.size = size;
+    pthread_attr_t candidate{};
+    memcpy(&candidate, &v, sizeof(v));
+    if (!attribute(&candidate, v))
+        return EINVAL;
+    memcpy(a, &v, sizeof(v));
+    return 0;
+}
+
+int pthread_attr_getstack(const pthread_attr_t* a, void** stack, size_t* size) {
+    Attribute v;
+    if (!a || !stack || !size || !attribute(a, v))
+        return EINVAL;
+    *stack = v.stack;
+    *size = v.size;
+    return 0;
+}
+
+int pthread_key_create(pthread_key_t* result, void (*destructor)(void*)) {
+    if (!result)
+        return EINVAL;
+    registry.lock();
+    for (unsigned i = 0; i < key_capacity; ++i) {
+        auto& k = keys[i];
+        if (!k.identity && k.generation < (UINT64_MAX >> 8)) {
+            k.destructor = destructor;
+            *result = (++k.generation << 8) | i;
+            __atomic_store_n(&k.identity, *result, __ATOMIC_RELEASE);
+            registry.unlock();
+            return 0;
+        }
+    }
+    registry.unlock();
+    return EAGAIN;
+}
+
+int pthread_key_delete(pthread_key_t id) {
+    const auto i = id & 255;
+    registry.lock();
+    const bool valid = id && i < key_capacity && keys[i].identity == id;
+    if (valid)
+        __atomic_store_n(&keys[i].identity, uint64_t(0), __ATOMIC_RELEASE);
+    registry.unlock();
+    return valid ? 0 : EINVAL;
+}
+
+int pthread_setspecific(pthread_key_t id, const void* value) {
+    const auto i = id & 255;
+    auto* c = current();
+    if (!c || !id || i >= key_capacity ||
+        __atomic_load_n(&keys[i].identity, __ATOMIC_ACQUIRE) != id)
+        return EINVAL;
+    c->specific[i] = {id >> 8, value};
+    return 0;
+}
+
+void* pthread_getspecific(pthread_key_t id) {
+    const auto i = id & 255;
+    auto* c = current();
+    if (!c || !id || i >= key_capacity ||
+        __atomic_load_n(&keys[i].identity, __ATOMIC_ACQUIRE) != id ||
+        c->specific[i].generation != (id >> 8))
+        return nullptr;
+    return const_cast<void*>(c->specific[i].value);
+}
+}
+
+// Only libc-owned lifecycle state is coordinated here. Public atfork handlers
+// and the complete libc lock audit remain stage 5. Raw clone children are not
+// silently treated as full TCBs.
+extern "C" void __tunix_thread_prefork() {
+    transactions.lock();
+    registry.lock();
+}
+
+extern "C" void __tunix_thread_postfork(long result) {
+    if (result != 0) {
+        registry.unlock();
+        transactions.unlock();
+        return;
+    }
+    auto* survivor = current();
+    for (auto& slot : slots) {
+        if (slot.control && slot.control != survivor)
+            destroy(slot.control);
+        slot.control = nullptr;
+    }
+    if (worker)
+        destroy(worker);
+    worker = nullptr;
+    stop_worker = 0;
+    live = 0;
+    reaper_event = 0;
+    registry.state = transactions.state = 0;
+    if (survivor) {
+        survivor->references = 0;
+        survivor->life = Life::running;
+        if (survivor->reclaimer == Reclaimer::join_claimed)
+            survivor->reclaimer = Reclaimer::joinable;
+        survivor->kernel_tid = gettid();
+        // POSIX preserves the calling thread's identity across fork. All other
+        // slots retain their generation counters so vanished identities stay stale.
+        __atomic_store_n(&slots[survivor->identity & (capacity - 1)].control, survivor,
+                         __ATOMIC_RELEASE);
+        live = 1;
+        raw(TU_SET_TID_ADDRESS, uintptr_t(&survivor->kernel_tid));
+    }
+}
+
+#if TUNIX_SELF_TESTS
+// Test-only observation does not reclaim anything: detached reclamation must
+// progress while the application uses only nanosleep and this snapshot.
+extern "C" size_t __tunix_thread_storage(int fail_after) {
+    transactions.lock();
+    allocation_failure = fail_after;
+    const auto bytes = mapped_bytes;
+    transactions.unlock();
+    return bytes;
+}
+#endif

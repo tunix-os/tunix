@@ -1,8 +1,9 @@
 #pragma once
 #include <tunix.h>
 
-/* Native ABI version 1. Declarations reserve the interface; the pthread runtime
- * is implemented in the next stage. These are not Linux/glibc binary layouts.
+/* Native ABI version 1. Lifecycle, attributes and keys are implemented.
+ * Synchronization and atfork declarations reserve later stages.
+ * These are not Linux/glibc binary layouts.
  * Successful pthread operations return 0, failures return an errno value directly.
  * Object storage is private to libc and must not be copied while in use. */
 #define TUNIX_PTHREAD_ABI_VERSION 1
@@ -55,6 +56,7 @@ typedef uint32_t pthread_once_t;
 #define PTHREAD_ONCE_INIT 0
 #define PTHREAD_STACK_MIN 16384
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4
+#define PTHREAD_KEYS_MAX 128
 
 enum {
     PTHREAD_CREATE_JOINABLE = 0,

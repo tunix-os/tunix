@@ -7,6 +7,7 @@
 #include <kernel/terminal.hpp>
 #include <kernel/keyboard.hpp>
 #include <tunix/elf_properties.hpp>
+#include <tunix/tls_layout.hpp>
 
 extern "C" [[noreturn]] void x86_enter_user(kernel::x86::InterruptFrame*);
 
@@ -476,9 +477,48 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls) {
         if (!tls_base)
             goto fail;
         tls = tls_base + tls_bytes;
-        if (!copy_to(*space, tls, &tls, sizeof(tls)) ||
-            (main.tls &&
-             !copy_to(*space, tls - extent, image.begin + main.tls->offset, main.tls->file_bytes)))
+        if (!copy_to(*space, tls, &tls, sizeof(tls)))
+            goto fail;
+        tunix::tls::Layout layout{};
+        layout.version = tunix::tls::version;
+        layout.bytes = sizeof(layout);
+        layout.extent = extent;
+        layout.bootstrap = tls_base;
+        layout.bootstrap_bytes = tls_bytes + 4096;
+        const size_t template_bytes = main.tls ? main.tls->file_bytes : 0;
+        const size_t descriptor_bytes = (sizeof(layout) + template_bytes + 4095) & ~size_t(4095);
+        space->tls_layout = map_anonymous(*space, 0, descriptor_bytes, read | write);
+        if (!space->tls_layout)
+            goto fail;
+        if (main.tls) {
+            layout.count = 1;
+            layout.modules[0] = {space->tls_layout + sizeof(layout),
+                                 main.tls->file_bytes,
+                                 main.tls->memory_bytes - main.tls->file_bytes,
+                                 alignment,
+                                 extent,
+                                 1,
+                                 0};
+            // Static PIE TLS may contain relocated pointers. Snapshot the mapped
+            // image after relocation, not the original on-disk initializer bytes.
+            // Dynamic startup replaces this provisional descriptor in ld.so.
+            if (template_bytes && (main.tls->address > top - main.bias ||
+                                   !valid_range(main.bias + main.tls->address, template_bytes)))
+                goto fail;
+            uint8_t buffer[256];
+            for (size_t offset = 0; offset < template_bytes;) {
+                const size_t chunk = template_bytes - offset < sizeof(buffer)
+                                         ? template_bytes - offset
+                                         : sizeof(buffer);
+                if (!copy_from(*space, buffer, main.bias + main.tls->address + offset, chunk) ||
+                    !copy_to(*space, layout.modules[0].initializer + offset, buffer, chunk) ||
+                    !copy_to(*space, tls - extent + offset, buffer, chunk))
+                    goto fail;
+                offset += chunk;
+            }
+        }
+        if (!copy_to(*space, space->tls_layout, &layout, sizeof(layout)) ||
+            !protect(*space, space->tls_layout, descriptor_bytes, read))
             goto fail;
         frame = {};
         frame.rip = entry;
@@ -618,7 +658,7 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     const auto strings = frame.rsp - args.used;
     if (!copy_to(space, strings, args.data, args.used))
         return false;
-    uint64_t words[84]{};
+    uint64_t words[86]{};
     unsigned n = 0;
     words[n++] = args.argc;
     for (unsigned i = 0; i < args.argc; ++i)
@@ -639,6 +679,8 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     words[n++] = space.image_phnum;
     words[n++] = 7;
     words[n++] = space.interpreter_base;
+    words[n++] = tunix::tls::auxiliary;
+    words[n++] = space.tls_layout;
     words[n++] = 0;
     words[n++] = 0;
     frame.rsp = (strings - n * 8) & ~uintptr_t(15);

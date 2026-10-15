@@ -1,7 +1,10 @@
 #include <tunix.h>
+#include <pthread.h>
 
 namespace {
 __thread int static_tls_probe = 73;
+int static_value = 19;
+__thread int* static_tls_pointer = &static_value;
 
 void print(const char* text) {
     write(1, text, strlen(text));
@@ -79,7 +82,7 @@ void tests() {
     raw.c_cc[VMIN] = 1;
     check(tcsetattr(0, TCSAFLUSH, &raw) == 0, "restore blocking raw");
 
-    struct sigaction action{};
+    struct sigaction action {};
 
     action.sa_handler = signal_handler;
     check(sigaction(SIGUSR1, &action, nullptr) == 0, "read signal handler");
@@ -123,8 +126,29 @@ void tests() {
 }
 }
 
+#if TUNIX_SELF_TESTS
+static void* static_pie_thread(void*) {
+    check(static_tls_probe == 73 && errno == 0, "static PIE fresh thread TLS");
+    check(static_tls_pointer == &static_value && *static_tls_pointer == 19,
+          "static PIE relocated TLS template");
+    static_tls_probe = 91;
+    return reinterpret_cast<void*>(uintptr_t(91));
+}
+#endif
+
 extern "C" int main(int, char**, char**) {
     check(static_tls_probe++ == 73 && static_tls_probe == 74, "static PIE TLS");
+    check(static_tls_pointer == &static_value && *static_tls_pointer == 19,
+          "static PIE initial TLS relocation");
+    static_tls_pointer = nullptr;
+#if TUNIX_SELF_TESTS
+    pthread_t thread;
+    void* result;
+    check(!pthread_create(&thread, nullptr, static_pie_thread, nullptr) &&
+              !pthread_join(thread, &result) && uintptr_t(result) == 91 && static_tls_probe == 74,
+          "static PIE pthread TLS isolation");
+    print("userspace: static PIE pthread TLS passed\n");
+#endif
 
     print("keytest: type a line; Backspace edits, Enter submits, Ctrl-D ends input.\n");
     for (;;) {

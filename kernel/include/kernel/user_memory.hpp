@@ -33,6 +33,7 @@ struct Space {
     uintptr_t image_entry = 0, image_phdr = 0, image_base = 0, interpreter_base = 0;
     unsigned image_phnum = 0;
     uintptr_t initial_shadow = 0;
+    uintptr_t tls_layout = 0;
 };
 
 bool valid_range(uintptr_t address, size_t bytes);

@@ -7,6 +7,7 @@ _start:
     call link_image
     mov %r12, %rsp
     xor %ebp, %ebp
+    lea initialize_image(%rip), %rcx
     lea finish_image(%rip), %rdx
     jmp *%rax
 .section .note.GNU-stack,"",@progbits

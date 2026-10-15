@@ -31,6 +31,7 @@ help:
 	  'make test-kvm-monitor Verify native monitor waits (KVM cpu-pm opt-in)' \
 	  'make test-userspace   Validate process, COW, clone, signals, exec and device IRQs' \
 	  'make test-cet         Validate user CET/PKRU and deliberate kernel shadow faults' \
+	  'make test-pthreads    Validate pthread lifecycle, TLS, keys and reclamation' \
 	  'make test-keyboard    Validate PS/2 IRQ input, VGA, devfs and terminal reads' \
 	  'make test-user-irqs   Run the userspace suite including a real PIT driver' \
 	  'make benchmark       Measure IRQ, clock and memory paths using host CPU/KVM' \

@@ -324,3 +324,18 @@ Architectural references: [GCC x86 options](https://gcc.gnu.org/onlinedocs/gcc/x
 [Multiboot2](https://www.gnu.org/software/grub/manual/multiboot2/multiboot.html),
 [QEMU CPU models](https://www.qemu.org/docs/master/system/qemu-cpu-models.html),
 and [KVM API](https://www.kernel.org/doc/html/latest/virt/kvm/api.html).
+
+## Userspace thread runtime
+
+The stage-3 libc runtime provides 1:1 pthread lifecycle, attributes, and keys over
+clone/futex and retirement completion. Static and dynamic loaders publish the
+same immutable, versioned startup TLS layout; constructors run only after the
+initial TCB is registered. Thread identities use generations, and creator pins
+cover exit-before-create-return. Join or the detached helper owns reclamation and
+must observe kernel completion before removing ordinary stack/TLS mappings.
+The helper does not keep a process alive after its application threads finish.
+Fork coordinates runtime mapping mutations and rebuilds child ownership while
+preserving the caller's identity. Public synchronization, hardware-assisted waits,
+and the general atfork/libc-lock audit remain later stages. See
+[userspace contracts](userspace.md#thread-runtime-stages-13) for POSIX behavior,
+resource bounds, raw-clone interoperability, and supported API limits.

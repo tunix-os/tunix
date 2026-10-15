@@ -327,7 +327,7 @@ The bootstrap IRQ grant covers only PIT ports 0x40..0x43 and firmware IRQ0.
 Bindings belong to a process, never inherit through fork, and are retired on
 owner exit. Registration/ack/unbind retain the BSP-only controller policy; the
 hard handler only masks and publishes a sequence. MMIO grants, PCI/DMA/IOMMU,
-realtime/alternate-stack signals, full pthreads, sessions/job control, and
+realtime/alternate-stack signals, full pthread conformance, sessions/job control, and
 generic IPC are deferred. Update these limits when implementing those features.
 
 ## VFS and keyboard workflow
@@ -388,15 +388,23 @@ active PCID nor live AVX-512 was validated in this new CET profile. State-layout
 selection remains capability-gated. Public key allocation and coroutine/unwind
 APIs, shadow-stack demand growth/COW, and generic IPC remain deferred.
 
-Pthread stages 1/2 provide ABI declarations and a shared bootstrap TCB prefix,
-precise futex queues, CLOCK_MONOTONIC/absolute waits, and retirement completion.
-The pthread lifecycle/TLS allocator and synchronization implementations remain
-stage 3/4 work. Hardware-wait capability queries enumerate the all-CPU CPUID
-intersection; no libc MWAITX/WAITPKG execution or performance preference is enabled
-until the bounded wait policy is implemented and validated. See docs/userspace.md.
+Pthread stages 1–3 provide lifecycle/attribute/key APIs, reusable ELF TLS,
+generation identities, guarded stacks, and autonomous detached reclamation over
+precise futex queues and kernel retirement completion. Supported APIs follow POSIX
+semantics; the native ABI is not glibc binary compatible. Static/dynamic loaders
+share an immutable TLS descriptor through auxv; constructors run after initial
+TCB registration. The initial ordinary stack remains loader-owned. Raw clone
+retains its smaller prefix contract and is outside pthread lifetime accounting.
+`make test-pthreads` aliases the full userspace suite. Keytest's self-test startup
+also checks static PIE thread TLS. Keep allocation-failure/accounting hooks under
+SELF_TESTS. Public synchronization is stage 4; public atfork and the wider libc
+fork audit remain stage 5. See docs/userspace.md for limits and ownership.
+
+Hardware-wait capability queries enumerate the all-CPU CPUID intersection; no
+libc MWAITX/WAITPKG execution or performance preference is enabled until the
+bounded wait policy is implemented and validated.
 
 For the account-independent continuation plan, read
-[docs/thread-runtime-handoff.md](docs/thread-runtime-handoff.md). It records completed
-pthread stages 1/2, implementation and acceptance criteria for stages 3–6, CPU/state
-contracts, and reproduction commands. Implementation was intentionally paused after
-stage 2; follow the user's next instruction before advancing stages.
+[docs/thread-runtime-handoff.md](docs/thread-runtime-handoff.md). It records the
+completed stages 1–3, remaining stages 4–6, CPU/state contracts, and reproduction
+commands. Follow the user's next instruction before advancing stages.

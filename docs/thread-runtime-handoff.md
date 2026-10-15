@@ -2,9 +2,9 @@
 
 This is the continuation point for tunix's userspace threading, TLS, and fast
 synchronization work. Stages 1 and 2 are implemented and committed as `e2eee62`.
-Stages 3 through 6 below are agreed plans, not implemented features. The user
-explicitly requested a pause after stages 1 and 2; a new session should read this
-handoff and wait for, or follow, the user's next implementation instruction.
+Stage 3 is now implemented in the working tree following user authorization.
+Stages 4 through 6 remain plans. Continue only within the user's requested scope;
+completion of stage 3 does not authorize starting stage 4.
 
 Read `AGENTS.md`, `README.md`, `docs/design.md`, `docs/userspace.md`, and the relevant
 source before editing. Source and Makefiles determine behavior. This handoff is
@@ -49,7 +49,8 @@ contracts, with limits recorded in `docs/userspace.md`.
 
 `userspace/include/pthread.h` reserves native version-1 opaque types, static
 initializers, attributes, lifecycle/key APIs, and core mutex/condition declarations.
-This does not yet define pthread_create/join/exit or synchronization functions.
+Stage 3 now defines the lifecycle/key/attribute functions. Public synchronization
+functions remain declarations.
 The previously implemented pthread_sigmask is available. Pthread-style functions
 return an error number directly; ordinary libc syscall wrappers use errno.
 
@@ -63,12 +64,12 @@ version/size, opaque pthread identity, kernel completion TID, lifecycle,
 reclamation owner, result, ordinary-stack/TLS mappings, and future TLS/key data.
 The lifecycle is preparing -> running -> exiting -> exited -> reclaimed.
 Reclamation ownership is separate: joinable, join_claimed, or detached. These
-are definitions for the future implementation, not active runtime machinery.
+are now active stage-3 runtime machinery.
 
 On thread exit, BSP maintenance now publishes clear-child-TID only after the
 thread has left its stack/root, kernel thread storage is reaped, and its protected
 user shadow mapping is released. Publication uses an aligned atomic release
-store. A future joiner must acquire-load zero and independently own reclamation
+store. A joiner must acquire-load zero and independently own reclamation
 before freeing storage. Result publication alone is insufficient.
 
 `store_word` in `kernel/mm/user_memory.cpp` implements checked four-byte atomic
@@ -113,7 +114,25 @@ MWAITX and WAITPKG CPUID bits across all online CPUs. CPU hotplug is unsupported
 The query is hardware enumeration only: no libc hardware-wait backend, execution
 qualification, dispatch preference, or performance claim is implemented yet.
 
-## Stage 3 implement reusable TLS and pthread lifecycle
+## Stage 3 implemented reusable TLS and pthread lifecycle
+
+The requirements below are implemented. Concrete contracts and limits are in
+[docs/userspace.md](userspace.md#thread-runtime-stages-13). The native auxv TLS
+handoff is `0x54550001`; descriptors/templates are read-only, and constructors run
+after the initial runtime is installed. Lifecycle uses generation identities,
+creator pins, kernel retirement completion, and one futex-driven detached reaper.
+A pending bit avoids reaper event-counter wraparound. Self/key access avoids the
+registry lock. Runtime mappings are serialized with fork; the child's caller keeps
+its identity and key values while inherited helper/sibling resources are removed.
+The initial ordinary stack remains loader-owned; caller-provided stacks remain
+caller-owned. Last pthread exit invokes process atexit handlers. Raw-clone threads
+are not included in libc's application-thread count.
+
+Tests run throughout implementation. `make test-pthreads` now aliases the full
+userspace suite; static PIE thread TLS is checked at keytest startup and required by that suite.
+Failure injection and mapping-byte accounting are compiled only with SELF_TESTS.
+No hardware-wait backend or public mutex implementation was added.
+
 
 ### Loader and TLS allocation
 
@@ -262,8 +281,9 @@ and live extended-state preservation across all supported backends.
 ## Stage 6 verification and benchmarking
 
 Testing runs throughout stages 3–5. Stage 6 consolidates coverage and measurements.
-Add `test-pthreads`, `test-sync`, and `benchmark-userspace` targets; these names are
-planned and do not exist yet. Keep them on the fixed local QEMU build.
+`test-pthreads` exists as an alias of the full userspace suite. Add dedicated
+synchronization coverage through `test-sync` and `benchmark-userspace`; those two
+targets do not exist yet. Keep them on the fixed local QEMU build.
 
 Correctness coverage should include allocation-failure injection; guarded and
 caller-supplied stacks; initial/detached thread teardown; competing join/detach;
@@ -289,6 +309,40 @@ with negligible disabled cost. Avoid formatted logging on measured fast paths.
 Keep correctness pass/fail independent of noisy timing thresholds. Report host,
 CPU flags, QEMU/KVM version, vCPU topology and oversubscription. KVM results are
 virtualized hardware measurements; TCG timing is not hardware performance evidence.
+
+## Stage 3 validation record (2026-10-14)
+
+Direct-host validation used QEMU 11.1.2, KVM, `host,migratable=off`, and 1/4/16
+vCPUs. This session's host reports an AMD Ryzen 9 5950X with 32 logical CPUs and
+Linux 7.2.10-waffle-xanmod1. The guest passed feature-based admission and executed
+CET/PKRU tests; model names are not capability gates. This is functional coverage,
+not a performance measurement.
+
+- Host tests and public C/C++ header checks passed with ASan/UBSan where configured.
+- Production GPR audits passed. Pthread/userspace suites passed at 1, 4 and 16 CPUs,
+  through the static-PIE pthread marker and `keytest: ready>`.
+- The dynamic executable and DSO use distinct aligned TLS modules; constructors
+  and new threads check pristine templates. Static PIE tests include a relocated
+  pointer in TLS, which exposed and fixed the old pre-relocation template copy.
+- Failure injection covers TLS/stack mapping, guard protection, helper startup,
+  and application clone. A newly started helper is retired and reclaimed if the
+  application clone fails. Kernel thread-limit exhaustion also recovers storage.
+- Join/detach races, stale identities/keys, four-pass destructors, caller stacks,
+  guard faults, detached cleanup without later pthread calls, initial-thread
+  join/exit/atexit, fork identity preservation and blocked-sibling exec passed.
+- XSAVEOPT, forced XSAVE, forced XSAVEC and diagnostic FXSAVE suites passed;
+  XSAVEC executed rather than reporting unavailable. Normal/XSAVE/XSAVEC selected
+  XCR0=0x207; FXSAVE used explicit PKRU preservation. No new AVX-512 or active-PCID
+  coverage is claimed, and userspace hardware-wait instructions remain stage 4.
+- `make test-cet`, `make test-keyboard`, and production
+  `SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0` boot through the ring-3 hello and keyboard
+  prompt passed. Logs remain ignored artifacts under `build/stage3-*.log`.
+
+Useful stage-3 commands are `make test-pthreads USER_TEST_CPUS=1` (also 4 or 16),
+`make test-xstate`, `make test-cet`, and `make test-keyboard`. Use a separate image
+for concurrent runners; `make disk` rewrites its output even when objects are
+unchanged. The existing reproduction commands below retain earlier stage-1/2
+coverage; the pthread target now also requires static-PIE thread TLS.
 
 ## Existing validation and reproduction
 
@@ -348,8 +402,7 @@ different flags against one BUILD_DIR or rewrite an image while it is running.
 ## Suggested prompt for the next session
 
 > Read AGENTS.md and docs/thread-runtime-handoff.md in /home/timmy/Devel/tunix.
-> Stages 1 and 2 of pthread/TLS/synchronization are committed as e2eee62.
-> Review the current tree, then begin stage 3: reusable ELF TLS and pthread
-> lifecycle. Preserve CET, PKRU and all enabled xstate, follow the documented
-> ownership contracts, and test incrementally. Do not assume declarations are
-> implemented. Hardware-assisted synchronization selection belongs to stage 4.
+> Stages 1–3 are implemented. Review the current tree and validation record, then
+> propose stage 4: POSIX-oriented synchronization and bounded hardware waits.
+> Preserve CET, PKRU and the enabled xstate contract. Discuss unresolved choices
+> before implementation; do not infer hardware-wait availability from CPUID alone.

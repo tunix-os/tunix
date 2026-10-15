@@ -25,6 +25,49 @@ int main() {
         return 4;
     if (!wait_deadline({0, 0}, 100, true, deadline) || deadline != 0)
         return 5;
+    tunix::tls::Layout layout{};
+    layout.version = tunix::tls::version;
+    layout.bytes = sizeof(layout);
+    layout.extent = 256;
+    layout.count = 2;
+    layout.modules[0] = {0x10000, 8, 17, 32, 32, 1, 0};
+    layout.modules[1] = {0x20000, 16, 65, 64, 128, 3, 0};
+    if (!tunix::tls::valid(layout))
+        return 10;
+    for (unsigned mutation = 0; mutation < 9; ++mutation) {
+        auto invalid = layout;
+        switch (mutation) {
+        case 0:
+            invalid.version++;
+            break;
+        case 1:
+            invalid.count = 17;
+            break;
+        case 2:
+            invalid.modules[1].id = 1;
+            break;
+        case 3:
+            invalid.modules[1].offset = 64;
+            break;
+        case 4:
+            invalid.modules[1].alignment = 3;
+            break;
+        case 5:
+            invalid.modules[1].initialized = SIZE_MAX;
+            break;
+        case 6:
+            invalid.modules[1].initializer = UINTPTR_MAX - 3;
+            break;
+        case 7:
+            invalid.modules[1].zero = SIZE_MAX;
+            break;
+        case 8:
+            invalid.extent = 64;
+            break;
+        }
+        if (tunix::tls::valid(invalid))
+            return 11;
+    }
     pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
     pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
     pthread_rwlock_t rwlock = PTHREAD_RWLOCK_INITIALIZER;

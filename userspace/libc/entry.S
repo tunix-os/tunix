@@ -2,16 +2,21 @@
 .global _start
 _start:
     xor %ebp, %ebp
-    /* The native interpreter supplies its finalizer in RDX; static entry is 0. */
-    test %rdx, %rdx
-    jz 1f
-    mov %rdx, %rdi
-    call atexit
-1:
-    mov (%rsp), %rdi
-    lea 8(%rsp), %rsi
-    lea 16(%rsp,%rdi,8), %rdx
+    mov %rsp, %r12
+    mov %rdx, %r13
+    mov %rcx, %r14
+    mov %rsp, %rdi
     and $-16, %rsp
+    call __tunix_thread_startup
+    test %r13, %r13
+    jz 1f
+    mov %r13, %rdi
+    call atexit
+    call *%r14
+1:
+    mov (%r12), %rdi
+    lea 8(%r12), %rsi
+    lea 16(%r12,%rdi,8), %rdx
     call main
     mov %eax, %edi
     call exit

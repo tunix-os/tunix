@@ -83,6 +83,7 @@ enum tunix_errno {
     TU_ENOTTY = 25,
     TU_ESPIPE = 29,
     TU_EROFS = 30,
+    TU_EDEADLK = 35,
     TU_ERANGE = 34,
     TU_ENOSYS = 38,
     TU_ENAMETOOLONG = 36,

@@ -1,4 +1,5 @@
 #include <tunix.h>
+extern "C" void pthread_tests();
 
 namespace {
 void print(const char* text) {
@@ -904,6 +905,7 @@ extern "C" int main(int argc, char** argv, char**) {
     lifecycle_tests();
     irq_tests();
     vfs_tests();
+    pthread_tests();
     print("tunix: userspace process and IRQ tests passed\n");
 #endif
     const auto keyboard_child = fork();

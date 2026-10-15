@@ -3,6 +3,8 @@
 #include <tunix/tls.h>
 
 extern "C" void __signal_restorer();
+extern "C" void __tunix_thread_prefork() __attribute__((weak));
+extern "C" void __tunix_thread_postfork(long) __attribute__((weak));
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
 
 extern "C" long tunix_syscall6(long number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d,
@@ -51,7 +53,24 @@ void lock_exit() {
 
 extern "C" {
 pid_t fork() {
-    return call(TU_FORK);
+    sigset_t all, previous = 0;
+    sigfillset(&all);
+    const auto masked = pthread_sigmask(SIG_SETMASK, &all, &previous);
+    if (masked) {
+        errno = masked;
+        return -1;
+    }
+    if (__tunix_thread_prefork)
+        __tunix_thread_prefork();
+    const auto result = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
+    if (__tunix_thread_postfork)
+        __tunix_thread_postfork(result);
+    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    if (result < 0) {
+        errno = int(-result);
+        return -1;
+    }
+    return result;
 }
 
 pid_t getpid() {
