@@ -301,6 +301,9 @@ and independent addresses, and oversubscribed workloads.
 
 ## Deferred userspace threading-library work
 
+[Thread runtime handoff](thread-runtime-handoff.md) records the detailed stages 3–6
+implementation plan, acceptance criteria, and continuation instructions.
+
 The kernel already provides clone, per-thread TLS/state, thread-only exit,
 clear-child-TID notification, and futex WAIT/WAKE. The following library work
 remains deferred; the VM/isolation/loader foundations are now available:

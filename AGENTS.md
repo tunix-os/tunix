@@ -394,3 +394,9 @@ The pthread lifecycle/TLS allocator and synchronization implementations remain
 stage 3/4 work. Hardware-wait capability queries enumerate the all-CPU CPUID
 intersection; no libc MWAITX/WAITPKG execution or performance preference is enabled
 until the bounded wait policy is implemented and validated. See docs/userspace.md.
+
+For the account-independent continuation plan, read
+[docs/thread-runtime-handoff.md](docs/thread-runtime-handoff.md). It records completed
+pthread stages 1/2, implementation and acceptance criteria for stages 3–6, CPU/state
+contracts, and reproduction commands. Implementation was intentionally paused after
+stage 2; follow the user's next instruction before advancing stages.
