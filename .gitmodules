@@ -1,0 +1,3 @@
+[submodule "qemu-mwaitx"]
+	path = qemu
+	url = git@github.com:tim-memryx/qemu-mwaitx
