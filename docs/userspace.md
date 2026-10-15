@@ -185,6 +185,17 @@ publishes a zombie or automatically discards its status. Waiters claim status
 before copyout; EFAULT releases the claim without consuming it. Temporary lookup
 pins keep removed process objects alive for existing observers.
 
+Maintenance sleeps on a permanent wait queue without a polling deadline. The idle
+continuation caches whether a thread belongs to userspace before publishing
+retirement, then signals a coalesced pending bit without touching the retired
+thread again. The BSP consumes the bit before scanning; notifications during the
+scan request another pass, and the queue's predicate/park protocol closes the
+scan-to-sleep race. Release RMW publication and acquire consumption cover coalesced
+producers. Reparenting and SIGCHLD auto-reap disposition changes also notify, so
+already-visited zombies and concurrent status publication are revisited. The
+bounded registry scan and sole BSP reclamation ownership remain unchanged; no
+allocation or retired-pointer queue is introduced in the notification path.
+
 Fork/clone/exec serialize image preparation. A sibling waiting for that mutex
 checks termination, allowing competing execs and process-wide exit to retire it.
 Exec unshares CLONE_FILES before CLOEXEC processing and a nonleader becomes the

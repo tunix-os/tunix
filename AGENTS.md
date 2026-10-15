@@ -191,6 +191,9 @@ loop device, or installation of GRUB onto a host disk.
 - User lifecycle creator references belong to BSP maintenance. Publish thread
   retirement only after leaving its stack/root, and process status only after
   siblings, IRQ ownership and memory are quiescent. Wait claims survive copyout.
+  BSP maintenance uses a coalesced event with no polling timer. Notify after user
+  retirement publication without touching the retired object; reparenting and
+  auto-reap disposition changes also request a scan. Consume pending before scanning.
 - User VA reservations use an augmented AVL region index. Split metadata is
   prepared before mutation, and partial unmap may return ENOMEM. Anonymous
   and immutable image backing origins are reference counted across splits/fork.

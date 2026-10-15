@@ -17,6 +17,11 @@ SpinLock registry_lock;
 Process* processes[max_processes]{};
 int32_t next_identity = 1;
 
+// One BSP consumer scans the bounded process registry. No retired pointers are
+// queued: the registry/task lists retain ownership until maintenance claims it.
+alignas(64) bool maintenance_pending = false;
+thread::WaitQueue maintenance_events;
+
 struct Image {
     const uint8_t* begin;
     const uint8_t* end;
@@ -736,6 +741,9 @@ void reap_process(Process& p) {
                     if (child && child->parent == p.pid)
                         __atomic_store_n(&child->parent, int32_t(1), __ATOMIC_RELEASE);
             }
+            // A zombie child may already have been visited in this snapshot.
+            // Revisit it under its new parent's auto-reap disposition.
+            notify_maintenance();
             if (auto* init = lookup(1)) {
                 init->events.wake_all();
                 put(*init);
@@ -760,6 +768,10 @@ void reap_process(Process& p) {
 
 void maintenance(void*) {
     for (;;) {
+        // Consume before scanning: an event during the scan requests another
+        // pass. Acquire pairs with every producer's release RMW, even when
+        // multiple retirements coalesce into a single pending notification.
+        (void)__atomic_exchange_n(&maintenance_pending, false, __ATOMIC_ACQUIRE);
         Process* snapshot[max_processes]{};
         {
             LockedIrq guard(registry_lock);
@@ -787,7 +799,13 @@ void maintenance(void*) {
                 }
                 put(*p);
             }
-        thread::sleep_until(clock::now() + 1000000);
+        // Predicate inspection and waiter publication share the queue lock.
+        // An event between the scan and parking cannot be lost. No timer masks
+        // missing retirement/housekeeping notifications or wakes an idle BSP.
+        if (maintenance_events.wait(
+                [](void*) { return __atomic_load_n(&maintenance_pending, __ATOMIC_ACQUIRE); },
+                nullptr) != thread::WaitResult::ready)
+            debug::panic("user", "invalid maintenance wait");
     }
 }
 
@@ -799,6 +817,11 @@ bool matches(const Process& child, const Process& parent, int32_t pid) {
            (pid == 0 && child.group == parent.group) ||
            (pid < -1 && int64_t(child.group) == -int64_t(pid));
 }
+}
+
+void notify_maintenance() {
+    if (!__atomic_exchange_n(&maintenance_pending, true, __ATOMIC_RELEASE))
+        maintenance_events.wake_one();
 }
 
 Task* current_task() {
@@ -995,6 +1018,9 @@ void discard_child_statuses(Process& parent) {
             remove_process(*child);
         put(*child);
     }
+    // Close the race with maintenance publishing a zombie after this scan
+    // using the parent's previous disposition. Its next scan sees the update.
+    notify_maintenance();
     parent.events.wake_all();
 }
 

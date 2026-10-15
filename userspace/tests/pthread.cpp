@@ -250,10 +250,18 @@ extern "C" void pthread_tests() {
         }
         check(!pthread_attr_init(&a) && !pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED),
               "detached attributes");
-        gate = 1;
         for (unsigned round = 0; round < 32; ++round) {
-            for (unsigned i = 0; i < 4; ++i)
+            // Alternate immediate retirement during creation/scanning with
+            // simultaneous bursts after maintenance has had time to park.
+            // There is no kernel polling fallback to rescue a missed event.
+            __atomic_store_n(&gate, round & 1, __ATOMIC_RELEASE);
+            for (unsigned i = 0; i < 12; ++i)
                 check(!pthread_create(&t, &a, blocked, nullptr), "detached create");
+            if (!(round & 1)) {
+                const timespec idle{0, 2000000};
+                nanosleep(&idle, nullptr);
+                open_gate();
+            }
             unsigned attempts = 0;
             while (__tunix_thread_storage(-1) != baseline && attempts++ < 1000) {
                 const timespec pause{0, 1000000};

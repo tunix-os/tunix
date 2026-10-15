@@ -471,10 +471,15 @@ bool run_one() {
     if (dead) {
         // Wake joiners under the execution reference; publish retirement last,
         // after releasing it. No code may access t after that publication.
+        const bool user_task = t->user_data != nullptr;
         __atomic_store_n(&t->exited, true, __ATOMIC_RELEASE);
         t->joiners.wake_all();
         release(*t);
         __atomic_store_n(&t->state, State::retired, __ATOMIC_RELEASE);
+        // The BSP can reclaim t immediately. Use only the cached classification
+        // and permanent event storage after publishing retirement.
+        if (user_task)
+            user::notify_maintenance();
     }
     return true;
 }

@@ -264,6 +264,25 @@ void signal_tests() {
     check(waitpid(child, &status, 0) == -1 && errno == ECHILD, "SIGCHLD ignore autoreap");
     action.sa_handler = SIG_DFL;
     sigaction(SIGCHLD, &action, nullptr);
+    // Change auto-reap policy after creating the child, including delayed
+    // changes that encounter an already-published zombie. Concurrent exits
+    // must also finish without periodic maintenance rescuing a missed scan.
+    for (unsigned round = 0; round < 16; ++round) {
+        child = fork();
+        check(child >= 0, "autoreap policy race fork");
+        if (!child)
+            _exit(0);
+        if (round & 1)
+            delay(2000000);
+        action.sa_handler = (round & 2) ? SIG_IGN : SIG_DFL;
+        action.sa_flags = (round & 2) ? 0 : SA_NOCLDWAIT;
+        check(!sigaction(SIGCHLD, &action, nullptr), "change autoreap policy");
+        check(waitpid(child, &status, 0) == -1 && errno == ECHILD,
+              "changed policy discards child status");
+        action.sa_handler = SIG_DFL;
+        action.sa_flags = 0;
+        check(!sigaction(SIGCHLD, &action, nullptr), "restore child policy");
+    }
     action.sa_handler = vector_handler;
     sigaction(SIGUSR2, &action, nullptr);
     check(user_state_test(0x1122334455, SIGUSR2), "signal SIMD state restoration");

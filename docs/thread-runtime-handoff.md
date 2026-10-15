@@ -492,3 +492,58 @@ The QEMU change is committed separately before recording the superproject gitlin
 - No host kernel change or scheduler-policy change was made. Scheduled guest time
   is not host CPU residency, and virtual storage high-water is not resident memory.
   Timing variability is reported rather than used to pass correctness tests.
+
+## Event-driven retirement follow-up (2026-10-15)
+
+Interactive QEMU wait profiles are committed as `c6a7614`: `make run` enables
+native MWAITX passthrough by default; `QEMU_WAIT=waitpkg` exposes host WAITPKG
+without MWAITX, and `QEMU_WAIT=none` masks both. Capability/execution checks
+remain mandatory; WAITPKG AUTO policy awaits hardware measurements.
+
+The retirement follow-up replaces the BSP maintenance thread's 1 ms polling
+sleep with a permanent wait queue and coalesced pending flag. User retirement
+notifies only after the idle continuation publishes `State::retired`; it caches
+user-task classification beforehand and never accesses the thread afterward.
+Maintenance consumes pending before scanning. Notifications during scanning
+request another pass; predicate/park serialization closes the final sleep race.
+Reparenting and SIGCHLD auto-reap disposition changes request scans too. There
+is no fallback polling timer. BSP creator ownership, bounded registry scans,
+shadow-stack reclamation, clear-child-TID ordering and scheduler policy remain
+unchanged. No deferred task pointer or allocation is added to notification.
+
+Regression coverage alternates immediate detached exits with 12-thread exit
+bursts after an idle interval, and changes SIGCHLD ignore/NOCLDWAIT policy during
+child exit or after allowing zombie publication. Existing fork/exec, futex,
+shadow-stack, initial-thread exit and capacity-recovery tests remain applicable.
+
+Fresh sequential KVM comparisons use the same patched QEMU, host CPU model with
+migration disabled, native waits enabled, and nine measured samples per case.
+The retained pre-change image is `build/stage6-bench/images/tunix.img`; the new
+PERF_TESTS image is `build/retirement-perf/images/tunix.img`. Raw samples, image
+hashes and metadata are in `build/retirement-{before,after}-{1,4,16}/`.
+
+| vCPUs | Create/join median us/op before → after | Median sampled p99 us before → after | Detached final observation us before → after |
+| --- | --- | --- | --- |
+| 1 | 1080.73 → 66.08 | 1086.96 → 68.77 | 803.83 → 0.83 |
+| 4 | 1140.16 → 309.23 | 1197.03 → 330.22 | 984.28 → 327.18 |
+| 16 | 1401.74 → 818.89 | 1410.11 → 847.48 | 1358.60 → 521.27 |
+
+Detached batch ns/op is not uniformly improved: medians in us/op changed from
+56.66 to 60.67 (1 CPU), 235.10 to 267.00 (4), and 636.81 to 643.65 (16).
+Immediate cleanup competes with creation; do not describe this as a universal
+throughput gain. Final observation measures the time after creation until the
+benchmark observes its mapping baseline, not each thread's exact exit-to-free
+latency. Poll granularity and cleanup completed during creation affect it.
+Four-CPU AUTO condition/semaphore controls were 2143/434 ns before and 2091/451 ns
+after; compiler/key TLS stayed about 0.4/2.2 ns. These are VM observations, not
+bare-metal guarantees or proof of host CPU/energy savings. Maintenance no longer
+arms a periodic timer by construction; no new scan/wakeup counters were added.
+Scheduler policy and the cost of actual VM/shadow-stack cleanup remain unchanged.
+
+Validation: `make -j4 test-thread-runtime BUILD_DIR=build/retirement-matrix`
+passed (host sanitizer/ABI tests, 1/4/16-CPU native-wait userspace suites, forced
+XSAVE/XSAVEC/FXSAVE, CET negative tests, production ring-3/keytest boot and GPR
+audits). Log: `build/retirement-matrix.log`. Forced-backend tests also exercise
+the non-native-wait launch path. All runs use the event-driven implementation
+with no polling fallback. Formatting and `git diff --check` passed. The earlier
+four-CPU focused run is retained in `build/retirement-check-4.log`.
