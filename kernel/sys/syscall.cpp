@@ -2,6 +2,7 @@
 #include <kernel/console.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/x86_io.hpp>
+#include <kernel/smp.hpp>
 
 namespace kernel::user {
 namespace {
@@ -87,8 +88,17 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_FUTEX:
         return futex(a, int(b), uint32_t(c), d);
     case TU_SET_TID_ADDRESS:
+        if (a & 3)
+            return -TU_EINVAL;
         task.clear_tid = a;
         return task.tid;
+    case TU_CLOCK_GETTIME: {
+        if (a != TU_CLOCK_MONOTONIC)
+            return -TU_EINVAL;
+        const auto now = clock::now();
+        const tunix_timespec time{int64_t(now / 1000000000), int64_t(now % 1000000000)};
+        return copy_to(*p.space, b, &time, sizeof(time)) ? 0 : -TU_EFAULT;
+    }
     case TU_NANOSLEEP:
         return sleep(a, b);
     case TU_YIELD:
@@ -130,6 +140,19 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return protect(*p.space, a, (b + 4095) & ~uint64_t(4095), unsigned(c)) ? 0 : -TU_ENOMEM;
     case TU_ARCH_PRCTL:
+        if (a == TU_ARCH_WAIT_CAPS) {
+            // CPU hotplug is unsupported. Publish the immutable common set so
+            // later runtime dispatch cannot race migration onto a weaker CPU.
+            uint64_t features = TU_WAIT_MWAITX | TU_WAIT_WAITPKG;
+            for (unsigned i = 0; i < smp::online_count(); ++i) {
+                const auto& caps = x86::cpu_at({i}).capabilities;
+                if (!caps.mwaitx)
+                    features &= ~uint64_t(TU_WAIT_MWAITX);
+                if (!caps.waitpkg)
+                    features &= ~uint64_t(TU_WAIT_WAITPKG);
+            }
+            return copy_to(*p.space, b, &features, sizeof(features)) ? 0 : -TU_EFAULT;
+        }
         if (a == TU_ARCH_SHSTK_STATUS) {
             const uint64_t status = TU_SHSTK_ENABLED;
             return copy_to(*p.space, b, &status, sizeof(status)) ? 0 : -TU_EFAULT;

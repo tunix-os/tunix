@@ -1,5 +1,6 @@
 #include <tunix.h>
 #include <stdarg.h>
+#include <tunix/tls.h>
 
 extern "C" void __signal_restorer();
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
@@ -20,7 +21,7 @@ extern "C" long tunix_syscall6(long number, uintptr_t a, uintptr_t b, uintptr_t 
 extern "C" int* __errno_location() {
     uintptr_t self;
     asm volatile("movq %%fs:0, %0" : "=r"(self));
-    return reinterpret_cast<int*>(self + 8);
+    return &reinterpret_cast<tunix_tcb_prefix*>(self)->error;
 }
 
 namespace {
@@ -422,4 +423,12 @@ void* memmove(void* d, const void* s, size_t n) {
 
 extern "C" int shadow_stack_status(uint64_t* status) {
     return int(call(TU_ARCH_PRCTL, TU_ARCH_SHSTK_STATUS, pointer(status)));
+}
+
+int clock_gettime(clockid_t clock, timespec* value) {
+    return call(TU_CLOCK_GETTIME, clock, pointer(value));
+}
+
+int tunix_wait_capabilities(uint64_t* value) {
+    return call(TU_ARCH_PRCTL, TU_ARCH_WAIT_CAPS, pointer(value));
 }

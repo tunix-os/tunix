@@ -28,6 +28,7 @@ struct CpuCapabilities {
     bool apic = false, x2apic = false, tsc_deadline = false;
     bool invariant_tsc = false, rdtscp = false, arat = false;
     bool pcid = false, invpcid = false, clflushopt = false, prefetchw = false;
+    bool waitpkg = false;
     bool mwait = false, mwaitx = false, mwait_interrupt_break = false;
 };
 

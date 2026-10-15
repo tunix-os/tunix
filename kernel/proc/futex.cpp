@@ -1,5 +1,6 @@
 #include "user_internal.hpp"
 #include <kernel/clock.hpp>
+#include <kernel/user_deadline.hpp>
 
 namespace kernel::user {
 namespace {
@@ -9,12 +10,15 @@ struct Waiter {
     uint32_t expected;
     bool notified = false, invalid = false;
     Waiter* next = nullptr;
+    Waiter* previous = nullptr;
+    thread::Thread* owner;
+    thread::WaitQueue queue;
 };
 
-struct Bucket {
+struct alignas(64) Bucket {
     SpinLock lock;
     Waiter* waiters = nullptr;
-    thread::WaitQueue queue;
+    Waiter* tail = nullptr;
 };
 
 Bucket buckets[64];
@@ -31,11 +35,13 @@ long wake(Space& space, uintptr_t address, unsigned count) {
         for (auto* waiter = b.waiters; waiter && woke < count; waiter = waiter->next)
             if (waiter->space == &space && waiter->address == address && !waiter->notified) {
                 __atomic_store_n(&waiter->notified, true, __ATOMIC_RELEASE);
+                // Bucket membership pins this stack-owned queue until notification
+                // completes. Lock order is bucket -> queue -> thread -> run queue;
+                // predicates and timer callbacks never acquire the bucket lock.
+                waiter->queue.wake_one();
                 ++woke;
             }
     }
-    if (woke)
-        b.queue.wake_all();
     return woke;
 }
 }
@@ -54,7 +60,7 @@ long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) 
             return -TU_EINVAL;
         return wake(space, address, value);
     }
-    if (operation != TU_FUTEX_WAIT)
+    if (operation != TU_FUTEX_WAIT && operation != TU_FUTEX_WAIT_MONOTONIC)
         return -TU_ENOSYS;
     if (observed != value)
         return -TU_EAGAIN;
@@ -63,21 +69,25 @@ long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) 
         tunix_timespec duration;
         if (!copy_from(space, &duration, timeout, sizeof(duration)))
             return -TU_EFAULT;
-        const auto now = clock::now();
-        if (duration.tv_sec < 0 || duration.tv_nsec < 0 || duration.tv_nsec >= 1000000000 ||
-            uint64_t(duration.tv_sec) >
-                (UINT64_MAX - now - uint64_t(duration.tv_nsec)) / 1000000000)
+        if (!wait_deadline(duration, clock::now(), operation == TU_FUTEX_WAIT_MONOTONIC, deadline))
             return -TU_EINVAL;
-        deadline = now + uint64_t(duration.tv_sec) * 1000000000 + duration.tv_nsec;
+    } else if (operation == TU_FUTEX_WAIT_MONOTONIC) {
+        return -TU_EINVAL;
     }
-    Waiter waiter{&space, address, value};
+    Waiter waiter{&space, address, value, false, false, nullptr, nullptr, current_task()->thread,
+                  {}};
     auto& b = bucket(space, address);
     {
         LockedIrq guard(b.lock);
-        waiter.next = b.waiters;
-        b.waiters = &waiter;
+        // FIFO insertion avoids systematically preferring the newest contender.
+        waiter.previous = b.tail;
+        if (b.tail)
+            b.tail->next = &waiter;
+        else
+            b.waiters = &waiter;
+        b.tail = &waiter;
     }
-    const auto result = b.queue.wait(
+    const auto result = waiter.queue.wait(
         [](void* pointer) {
             auto& waiter = *static_cast<Waiter*>(pointer);
             if (__atomic_load_n(&waiter.notified, __ATOMIC_ACQUIRE))
@@ -92,18 +102,29 @@ long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) 
         &waiter, deadline, true);
     {
         LockedIrq guard(b.lock);
-        auto** link = &b.waiters;
-        while (*link != &waiter)
-            link = &(*link)->next;
-        *link = waiter.next;
+        if (waiter.previous)
+            waiter.previous->next = waiter.next;
+        else
+            b.waiters = waiter.next;
+        if (waiter.next)
+            waiter.next->previous = waiter.previous;
+        else
+            b.tail = waiter.previous;
     }
+    // Removal is the completion linearization point. A wake that claimed the
+    // waiter before removal wins over a concurrent timeout or interruption;
+    // otherwise those events consume no notification. Signals remain pending.
+    if (waiter.notified)
+        return 0;
+    if (result == thread::WaitResult::invalid)
+        return -TU_EINVAL;
     if (result == thread::WaitResult::interrupted)
         return -TU_EINTR;
     if (result == thread::WaitResult::timed_out)
         return -TU_ETIMEDOUT;
     if (waiter.invalid)
         return -TU_EFAULT;
-    return waiter.notified ? 0 : -TU_EAGAIN;
+    return -TU_EAGAIN;
 }
 
 void futex_wake_address(Space& space, uintptr_t address) {
@@ -111,7 +132,11 @@ void futex_wake_address(Space& space, uintptr_t address) {
 }
 
 void wake_futex_waiters() {
-    for (auto& b : buckets)
-        b.queue.wake_all();
+    for (auto& b : buckets) {
+        LockedIrq guard(b.lock);
+        for (auto* waiter = b.waiters; waiter; waiter = waiter->next)
+            if (__atomic_load_n(&waiter->owner->interrupt_requested, __ATOMIC_ACQUIRE))
+                waiter->queue.wake_one();
+    }
 }
 }

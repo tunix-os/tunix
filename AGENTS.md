@@ -181,6 +181,10 @@ loop device, or installation of GRUB onto a host disk.
   SWAPGS/IRETQ; ordinary frames move to thread stacks after switching roots.
   Keep NMI/DF/MCE fatal; their IST stacks cannot be scheduled as
   normal thread stacks. User fault recovery runs in ordinary thread context.
+- Clear-child-TID is an aligned atomic release store after thread and shadow-stack
+  reclamation. Completion storage stays mapped until an acquire load sees zero.
+  Futex bucket locks pin private waiter queues; order is bucket -> wait queue ->
+  thread -> run queue. Timer callbacks/predicates never take the bucket lock.
 - User lifecycle creator references belong to BSP maintenance. Publish thread
   retirement only after leaving its stack/root, and process status only after
   siblings, IRQ ownership and memory are quiescent. Wait claims survive copyout.
@@ -383,3 +387,10 @@ reported PCID absent. Earlier AVX-512 results above are historical; neither
 active PCID nor live AVX-512 was validated in this new CET profile. State-layout
 selection remains capability-gated. Public key allocation and coroutine/unwind
 APIs, shadow-stack demand growth/COW, and generic IPC remain deferred.
+
+Pthread stages 1/2 provide ABI declarations and a shared bootstrap TCB prefix,
+precise futex queues, CLOCK_MONOTONIC/absolute waits, and retirement completion.
+The pthread lifecycle/TLS allocator and synchronization implementations remain
+stage 3/4 work. Hardware-wait capability queries enumerate the all-CPU CPUID
+intersection; no libc MWAITX/WAITPKG execution or performance preference is enabled
+until the bounded wait policy is implemented and validated. See docs/userspace.md.

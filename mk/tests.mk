@@ -13,6 +13,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: parallel demand/COW faults passed' \
 	  --require 'userspace: fork/COW/faults/wait passed' \
 	  --require 'userspace: clone/TLS/SIMD/futex passed' \
+	  --require 'userspace: targeted futex/deadline/retirement tests passed' \
 	  --require 'userspace: PKRU thread/fork/signal preservation passed' \
 	  --require 'userspace: CET return/store/WRSS enforcement passed' \
 	  --require 'userspace: concurrent VM region split/coalesce passed' \
@@ -30,6 +31,7 @@ test-keyboard:
 .PHONY: test test-faults test-interrupts
 # Host tests exercise the production parser and allocator with synthetic maps.
 test: $(BUILD_DIR)/tests/ldso_test $(BUILD_DIR)/tests/user_regions_test $(BUILD_DIR)/tests/ps2_decoder_test $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+	$(BUILD_DIR)/tests/thread_abi_test
 	$(BUILD_DIR)/tests/ldso_test
 	$(BUILD_DIR)/tests/user_regions_test
 	$(BUILD_DIR)/tests/ps2_decoder_test
@@ -235,3 +237,15 @@ test-cet: test-userspace
 # Every emulator suite shares the pinned local build, including recursive variants.
 test-userspace test-user-irqs test-keyboard test-kvm test-kvm-monitor test-baseline \
 benchmark test-platform test-faults test-interrupts test-xstate test-cet: check-qemu
+
+# Public C ABI plus production timeout arithmetic (including overflow/sentinel edges).
+test: $(BUILD_DIR)/tests/thread_abi_test
+
+$(BUILD_DIR)/tests/thread_abi_test: tests/thread_abi_test.cpp userspace/include/pthread.h \
+  userspace/include/tunix.h userspace/libc/thread_internal.hpp include/tunix/tls.h \
+  include/tunix/abi.h kernel/include/kernel/user_deadline.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Iuserspace/include -Iinclude \
+	  -Ikernel/include -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iuserspace/include -Iinclude \
+	  -x c -fsyntax-only -include pthread.h /dev/null

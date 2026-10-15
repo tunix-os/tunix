@@ -17,6 +17,10 @@ typedef struct {
 } siginfo_t;
 typedef struct tunix_context ucontext_t;
 
+typedef int clockid_t;
+
+enum { CLOCK_MONOTONIC = TU_CLOCK_MONOTONIC };
+
 struct timespec {
     int64_t tv_sec, tv_nsec;
 };
@@ -225,6 +229,8 @@ struct dirent* readdir(DIR*);
 int closedir(DIR*);
 void rewinddir(DIR*);
 int dirfd(DIR*);
+int clock_gettime(clockid_t, struct timespec*);
+int tunix_wait_capabilities(uint64_t*);
 int nanosleep(const struct timespec*, struct timespec*);
 int sched_yield(void);
 pid_t getpgrp(void);

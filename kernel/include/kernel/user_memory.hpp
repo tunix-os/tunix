@@ -68,6 +68,9 @@ bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes);
 bool resolve_fault(Space& space, uintptr_t address, uint64_t error);
 bool executable(Space& space, uintptr_t address);
 bool load_word(Space& space, uintptr_t address, uint32_t& value);
+// Process-context atomic release store, with topology/page leases and COW.
+// Requires four-byte alignment; never writes through a shadow-stack alias.
+bool store_word(Space& space, uintptr_t address, uint32_t value);
 bool memory_self_test();            // Bootstrap maintenance thread, before user tasks exist.
 void prepare_entry(Space& space);   // IF clear, publish before the CR3 load.
 void finish_leave();                // IF clear, called after the idle/kernel CR3 has loaded.

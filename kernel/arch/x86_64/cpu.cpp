@@ -92,6 +92,7 @@ void initialize_cpu_local(CpuLocal& cpu) {
     caps.prefetchw = extended_features.c & (1u << 8);
     caps.mwait = leaf1.c & (1u << 3);
     caps.mwaitx = extended_features.c & (1u << 29);
+    caps.waitpkg = seven.c & (1u << 5);
     if (basic.a >= 5)
         caps.mwait_interrupt_break = (cpuid(5).c & 3) == 3;
     cpu.apic_id = {leaf1.b >> 24};

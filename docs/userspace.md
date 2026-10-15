@@ -157,7 +157,8 @@ AVX in userspace and tests the available SSE state instead.
 | `wait`, `waitpid` | Child/group selectors, WNOHANG, WUNTRACED, WCONTINUED, status decoding, one reaper |
 | `execve` | Prepare replacement before commit, retire siblings, reset caught handlers/FP state, close CLOEXEC descriptors |
 | `getpgrp`, `getpgid`, `setpgid` | Basic process-group membership and wait/kill selection |
-| `futex` | WAIT/WAKE, optional private flag, relative timeout, atomic check/enqueue handshake |
+| `futex` | Targeted WAIT/WAKE, relative WAIT timeout or native absolute-monotonic WAIT, atomic check/enqueue handshake |
+| `clock_gettime` | CLOCK_MONOTONIC nanoseconds since boot; other clock IDs rejected |
 | `nanosleep`, `sched_yield` | Interruptible sleep with remaining time; explicit scheduling yield |
 | `read`, `write`, `close`, `dup`, `dup2`, `fcntl` | Bootstrap console descriptors; F_GETFD/F_SETFD/CLOEXEC |
 
@@ -166,7 +167,13 @@ PARENT_SETTID, CHILD_SETTID, and CHILD_CLEARTID. Thread creation requires VM and
 SIGHAND sharing and exit signal 0. Separate-process clone requires SIGCHLD and
 does not accept SIGHAND sharing. Other flags/combinations are rejected. Active
 signal frames propagate through fork, but not onto a new shared-VM thread stack.
-Clear-child-TID stores zero and wakes futex joiners before thread exit. Threads
+On thread exit, clear-child-TID publishes zero with an aligned atomic release store only after
+the task has retired, kernel thread storage is reaped, and its shadow mapping is
+released; it then wakes futex joiners. The completion word must remain writable
+and mapped until zero is observed with acquire ordering. TID pointers must be
+four-byte aligned. An invalid/unmapped completion word cannot provide notification.
+Exec clears the old image's completion word separately during replacement; this
+is not a joinable pthread exit and must not be interpreted as one. Threads
 are not individually waitpid children. Full pthread lifecycle/cancellation,
 vfork, namespaces, sessions, and terminal job control are deferred.
 
@@ -223,6 +230,75 @@ Design references: [POSIX fork](https://pubs.opengroup.org/onlinepubs/9799919799
 [sigaction](https://pubs.opengroup.org/onlinepubs/9799919799/functions/sigaction.html),
 and [Linux clone extensions](https://man7.org/linux/man-pages/man2/clone.2.html).
 
+## Thread runtime foundation (stages 1 and 2)
+
+`<pthread.h>` now reserves version-1 native opaque types, initializers, lifecycle,
+attribute and core synchronization declarations. These declarations do **not**
+provide pthread_create/join/mutex implementations yet. Existing pthread_sigmask
+continues to work. These are native interfaces, not a glibc binary ABI.
+`<tunix/tls.h>` defines the shared FS:0 self / FS:8 errno prefix. Raw clone needs
+only that prefix; future libc must never assume a raw clone has a complete TCB.
+The private Control definition records lifecycle, reclamation ownership, kernel
+completion word, result, and ordinary-stack/TLS ownership for stage 3.
+
+The lifecycle contract is preparing -> running -> exiting -> exited -> reclaimed.
+Exit publishes the result after destructors, but result publication alone never
+permits reclamation. Join/detach must atomically choose one reclamation owner;
+that owner also waits for the kernel completion word to become zero. A detached
+thread cannot unmap its executing stack. The planned runtime reaper will own that
+cleanup. Thread identity is opaque and separate from kernel TIDs; stage 3 must
+prevent stale identities from accidentally naming recycled live descriptors.
+Caller-provided stacks stay caller-owned, and initial-thread storage needs its
+own ownership classification. The runtime must preserve CET call/return chains,
+inherit PKRU and FP environment, and retain the full enabled kernel xstate policy.
+
+Futexes use 64 cache-line-aligned buckets keyed by address space and virtual
+address, with FIFO insertion and constant-time removal. Each stack-owned waiter
+has a private parking queue. A wake notifies only matching waiters, never every
+sleeper in a colliding bucket. Bucket ownership pins each queue through wake;
+lock order is bucket -> queue -> thread -> run queue. Wait predicates and timer
+callbacks never acquire the bucket lock. Registration before the nonfaulting
+value recheck closes the store/wake/enqueue race. Signal notifications visit only
+waiters whose thread has a pending interrupt request.
+
+Completion is arbitrated under the bucket lock: a notification claimed before
+removal wins over concurrent timeout/interruption, so a counted wake is not lost
+to a timeout return. Timer callbacks drain before the private queue leaves scope.
+Unmap/reuse requires application lifetime coordination; the kernel does not infer
+object lifetime from a recycled virtual address. Process-shared keys remain
+unsupported; supported waits are keyed to a single Space even without PRIVATE.
+
+`TU_FUTEX_WAIT_MONOTONIC` is a native operation (256, optionally PRIVATE). Its
+required timespec is an absolute CLOCK_MONOTONIC deadline; relative WAIT remains
+available. Invalid/overflowing durations and the internal untimed sentinel are
+rejected. Value mismatch returns EAGAIN before timeout handling. Automatic signal
+restart preserves absolute deadlines; legacy relative waits can restart their
+relative interval. No CLOCK_REALTIME behavior is implied.
+
+`tunix_wait_capabilities` returns the immutable intersection of CPUID MWAITX and
+WAITPKG bits across online CPUs via TU_ARCH_WAIT_CAPS. This is hardware enumeration,
+not execution authorization or performance qualification. Stage 4 will add bounded
+monitor/recheck/wait attempts (MONITORX/MWAITX or UMONITOR/UMWAIT), then futex parking;
+PAUSE remains the simple fallback. Neither instruction family parks a scheduler
+thread or substitutes for acquire/release ordering. Every wait must tolerate
+spurious returns, preemption/migration, and monitor state lost across a context
+switch. Timers must bound each hardware attempt even if the monitored store was
+missed. Select by usable capabilities and measured latency/CPU cost, not vendor
+or model names, and respect UMWAIT OS controls and virtualization restrictions.
+No hardware wait instructions execute in libc at this stage.
+
+Host tests compile the public ABI as C and C++ and check deadline overflow edges.
+The userspace suite exercises hash collisions, wake-one counts, wake/timeout
+arbitration, signal interruption/restart deadlines, and immediate stack/TLS
+reclamation after completion. VM boot tests cover atomic-store COW, allocation
+failure, alignment, permission and shadow-stack rejection. Direct-host KVM runs
+at 1, 4 and 16 CPUs passed, including forced XSAVE/XSAVEC/FXSAVE backends and a
+production build. The current host exercises x87/SSE/AVX/PKRU; it does not provide
+new AVX-512 or XSAVES execution coverage. Hardware-wait dispatch is not benchmarked
+yet. Stage 4 will compare bounded MWAITX/UMWAIT against PAUSE and immediate futex
+parking using latency distributions, CPU consumption, syscall counts, colliding
+and independent addresses, and oversubscribed workloads.
+
 ## Deferred userspace threading-library work
 
 The kernel already provides clone, per-thread TLS/state, thread-only exit,
@@ -237,8 +313,6 @@ remains deferred; the VM/isolation/loader foundations are now available:
 - Integrate compiler-compatible ELF TLS with the thread runtime. Startup PT_TLS and
   the initial interpreter TLS graph are implemented; per-thread allocation,
   thread-specific keys/destructors, and future dynamic TLS need runtime support.
-- Replace bucket-wide futex queue wakes with targeted waiter wakeups. Add
-  hash-collision and many-contender tests; retain the atomic check/enqueue rule.
 - Define shared-backing futex keys before supporting process-shared primitives.
   Robust-owner recovery, priority inheritance, requeue, cancellation, and full
   pthread/POSIX conformance remain separate extensions.

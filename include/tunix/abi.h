@@ -45,6 +45,7 @@ enum tunix_syscall {
     TU_ARCH_PRCTL = 158,
     TU_GETTID = 186,
     TU_FUTEX = 202,
+    TU_CLOCK_GETTIME = 228,
     TU_SET_TID_ADDRESS = 218,
     TU_EXIT_GROUP = 231,
     TU_TGKILL = 234,
@@ -105,7 +106,18 @@ enum { TU_PROT_READ = 1, TU_PROT_WRITE = 2, TU_PROT_EXEC = 4 };
 
 enum { TU_MAP_PRIVATE = 2, TU_MAP_ANONYMOUS = 0x20 };
 
-enum { TU_FUTEX_WAIT = 0, TU_FUTEX_WAKE = 1, TU_FUTEX_PRIVATE = 128 };
+enum {
+    TU_FUTEX_WAIT = 0,
+    TU_FUTEX_WAKE = 1,
+    TU_FUTEX_PRIVATE = 128,
+    /* Tunix extension: timeout is an absolute CLOCK_MONOTONIC deadline. */
+    TU_FUTEX_WAIT_MONOTONIC = 256
+};
+
+enum { TU_CLOCK_MONOTONIC = 1 };
+
+/* Hardware enumeration common to every online CPU; not execution authorization. */
+enum { TU_ARCH_WAIT_CAPS = 0x5100, TU_WAIT_MWAITX = 1, TU_WAIT_WAITPKG = 2 };
 
 enum { TU_ARCH_SHSTK_STATUS = 0x5005, TU_SHSTK_ENABLED = 1 };
 

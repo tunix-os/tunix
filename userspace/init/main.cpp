@@ -306,6 +306,144 @@ struct TestThread {
     }
 };
 
+uint64_t monotonic_ns() {
+    timespec value;
+    check(clock_gettime(CLOCK_MONOTONIC, &value) == 0, "monotonic clock");
+    return uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
+}
+
+struct FutexProbe {
+    uint32_t* word;
+    uint32_t ready = 0, done = 0;
+    int result = -2, error = 0;
+    timespec deadline{};
+};
+
+int futex_probe(void* argument) {
+    auto& probe = *static_cast<FutexProbe*>(argument);
+    __atomic_store_n(&probe.ready, 1u, __ATOMIC_RELEASE);
+    probe.result =
+        futex(probe.word, TU_FUTEX_WAIT_MONOTONIC | TU_FUTEX_PRIVATE, 0, &probe.deadline);
+    probe.error = errno;
+    __atomic_store_n(&probe.done, 1u, __ATOMIC_RELEASE);
+    return 0;
+}
+
+void futex_handler(int) {}
+
+void futex_tests() {
+    uint64_t capabilities = UINT64_MAX;
+    check(tunix_wait_capabilities(&capabilities) == 0 &&
+              !(capabilities & ~(uint64_t(TU_WAIT_MWAITX | TU_WAIT_WAITPKG))),
+          "common hardware wait capability query");
+    check(tunix_wait_capabilities(nullptr) == -1 && errno == EFAULT, "wait caps bad pointer");
+    timespec value;
+    check(clock_gettime(-1, &value) == -1 && errno == EINVAL, "unsupported clock");
+    check(clock_gettime(CLOCK_MONOTONIC, nullptr) == -1 && errno == EFAULT, "clock bad pointer");
+    alignas(64) uint32_t words[128]{};
+    // Addresses 256 bytes apart collide in the current 64-bucket hash.
+    timespec expired{};
+    check(futex(words, TU_FUTEX_WAIT_MONOTONIC, 0, &expired) == -1 && errno == ETIMEDOUT,
+          "expired absolute futex deadline");
+    check(futex(words, TU_FUTEX_WAIT_MONOTONIC, 1, &expired) == -1 && errno == EAGAIN,
+          "value mismatch precedes deadline");
+    check(futex(words, TU_FUTEX_WAIT_MONOTONIC, 0, nullptr) == -1 && errno == EINVAL,
+          "absolute wait requires deadline");
+    timespec invalid{0, 1000000000};
+    check(futex(words, TU_FUTEX_WAIT, 0, &invalid) == -1 && errno == EINVAL,
+          "invalid futex duration");
+    TestThread workers[8];
+    FutexProbe probes[8];
+    const auto until = monotonic_ns() + 5000000000ull;
+    for (unsigned i = 0; i < 8; ++i) {
+        probes[i].word = words + (i < 4 ? 0 : 64);
+        probes[i].deadline = {int64_t(until / 1000000000), int64_t(until % 1000000000)};
+        workers[i].start(futex_probe, &probes[i]);
+    }
+    for (auto& probe : probes)
+        while (!__atomic_load_n(&probe.ready, __ATOMIC_ACQUIRE))
+            sched_yield();
+    check(futex(words, TU_FUTEX_WAKE, 0, nullptr) == 0, "zero futex wake");
+    unsigned woke = 0;
+    while (!woke && monotonic_ns() < until)
+        woke += futex(words, TU_FUTEX_WAKE, 1, nullptr);
+    check(woke == 1, "single targeted wake");
+    unsigned complete = 0;
+    do {
+        complete = 0;
+        for (unsigned i = 0; i < 4; ++i)
+            complete += __atomic_load_n(&probes[i].done, __ATOMIC_ACQUIRE);
+        sched_yield();
+    } while (!complete && monotonic_ns() < until);
+    check(complete == 1, "wake count respected");
+    for (unsigned i = 4; i < 8; ++i)
+        check(!__atomic_load_n(&probes[i].done, __ATOMIC_ACQUIRE), "hash collision isolation");
+    while (woke < 4 && monotonic_ns() < until) {
+        const auto count = futex(words, TU_FUTEX_WAKE, 4 - woke, nullptr);
+        check(count >= 0, "wake remaining contenders");
+        woke += count;
+        sched_yield();
+    }
+    check(woke == 4, "all matching waiters notified");
+    unsigned other = 0;
+    while (other < 4 && monotonic_ns() < until) {
+        const auto count = futex(words + 64, TU_FUTEX_WAKE, 4 - other, nullptr);
+        check(count >= 0, "wake colliding contenders");
+        other += count;
+        sched_yield();
+    }
+    check(other == 4, "colliding waiters preserved");
+    for (unsigned i = 0; i < 8; ++i) {
+        workers[i].join();
+        check(probes[i].result == 0, "futex notification result");
+    }
+    check(futex(words, TU_FUTEX_WAKE, 8, nullptr) == 0, "retired waiter removal");
+    // Force wake/expiry competition. A counted notification must produce success;
+    // a completed timeout must never consume a wake intended for another waiter.
+    for (unsigned i = 0; i < 24; ++i) {
+        const auto end = monotonic_ns() + 1000000;
+        FutexProbe probe{words};
+        probe.deadline = {int64_t(end / 1000000000), int64_t(end % 1000000000)};
+        TestThread worker;
+        worker.start(futex_probe, &probe);
+        unsigned notified = 0;
+        while (!__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE)) {
+            if (i & 1)
+                notified += futex(words, TU_FUTEX_WAKE, 1, nullptr);
+            sched_yield();
+        }
+        worker.join();
+        check(notified <= 1 &&
+                  (notified ? probe.result == 0 : probe.result == -1 && probe.error == ETIMEDOUT),
+              "futex wake/timeout completion arbitration");
+    }
+    // Interrupt a parked waiter, then verify automatic syscall restarts preserve
+    // an absolute deadline rather than extending it after every signal.
+    for (unsigned restart = 0; restart < 2; ++restart) {
+        struct sigaction action {
+        }, previous{};
+
+        action.sa_handler = futex_handler;
+        action.sa_flags = restart ? SA_RESTART : 0;
+        check(sigaction(SIGUSR1, &action, &previous) == 0, "futex signal handler");
+        const auto end = monotonic_ns() + (restart ? 200000000 : 1000000000);
+        FutexProbe probe{words};
+        probe.deadline = {int64_t(end / 1000000000), int64_t(end % 1000000000)};
+        TestThread worker;
+        worker.start(futex_probe, &probe);
+        while (!__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE)) {
+            if (__atomic_load_n(&probe.ready, __ATOMIC_ACQUIRE))
+                tgkill(getpid(), __atomic_load_n(&worker.tid, __ATOMIC_ACQUIRE), SIGUSR1);
+            delay(100000);
+        }
+        worker.join();
+        check(probe.result == -1 && probe.error == (restart ? ETIMEDOUT : EINTR),
+              "futex interrupt/restart result");
+        check(sigaction(SIGUSR1, &previous, nullptr) == 0, "restore futex signal handler");
+    }
+    print("userspace: targeted futex/deadline/retirement tests passed\n");
+}
+
 extern "C" void user_shadow_bad_return();
 extern "C" void user_shadow_bad_store();
 extern "C" void user_shadow_bad_wrss();
@@ -756,6 +894,7 @@ extern "C" int main(int argc, char** argv, char**) {
     check(tunix_syscall6(9999, 0, 0, 0, 0, 0, 0) == -ENOSYS, "unknown syscall");
     fork_tests();
     clone_tests();
+    futex_tests();
     shadow_tests();
     pkru_tests();
     region_tests();

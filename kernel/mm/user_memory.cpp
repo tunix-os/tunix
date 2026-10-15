@@ -1008,6 +1008,20 @@ bool executable(Space& space, uintptr_t address) {
     return region && (region->permissions & execute);
 }
 
+bool store_word(Space& space, uintptr_t address, uint32_t value) {
+    if ((address & 3) || !valid_range(address, sizeof(value)))
+        return false;
+    Guard guard(space, true);
+    PageGuard page(space, address);
+    if (!populate_locked(space, address, true))
+        return false;
+    const auto* entry = leaf(space, address);
+    auto* pointer = reinterpret_cast<uint32_t*>(
+        reinterpret_cast<uint8_t*>(table(*entry & address_mask)) + (address & 4095));
+    __atomic_store_n(pointer, value, __ATOMIC_RELEASE);
+    return true;
+}
+
 bool load_word(Space& space, uintptr_t address, uint32_t& value) {
     if ((address & 3) || !valid_range(address, 4))
         return false;
@@ -1128,7 +1142,8 @@ bool shadow_memory_self_test() {
         return false;
     uint64_t contents = UINT64_MAX;
     if (!copy_from(*space, &contents, base + 4096, sizeof(contents)) || contents ||
-        copy_to(*space, base + 4096, &contents, sizeof(contents)))
+        copy_to(*space, base + 4096, &contents, sizeof(contents)) ||
+        store_word(*space, base + 4096, 0))
         return false;
     const auto original = *leaf(*space, base + 4096);
     memory::Mapping alias;
@@ -1269,6 +1284,24 @@ bool memory_self_test() {
     frame_budget = SIZE_MAX;
     if (failed_copy)
         return false;
+    // Atomic TID publication shares the checked-copy COW/permission contract.
+    // The second page starts absent in both roots, then becomes shared by fork.
+    if (!store_word(*parent, 0x201000, 0x12345678) || store_word(*parent, 0x201001, 0) ||
+        store_word(*parent, 0x800000, 0))
+        return false;
+    auto* atomic_child = fork_space(*parent);
+    if (!atomic_child)
+        return false;
+    frame_budget = 0;
+    const auto failed_store = store_word(*atomic_child, 0x201000, 0);
+    frame_budget = SIZE_MAX;
+    uint32_t atomic_observed;
+    if (failed_store || !store_word(*atomic_child, 0x201000, 0) ||
+        !copy_from(*parent, &atomic_observed, 0x201000, 4) || atomic_observed != 0x12345678 ||
+        !copy_from(*atomic_child, &atomic_observed, 0x201000, 4) || atomic_observed != 0 ||
+        !protect(*atomic_child, 0x201000, 4096, read) || store_word(*atomic_child, 0x201000, 1))
+        return false;
+    release_space(*atomic_child);
     uint32_t observed;
     if (!copy_from(*child, &observed, 0x200000, 4) || observed != value ||
         !copy_to(*child, 0x200000, &changed, 4) || !copy_from(*parent, &observed, 0x200000, 4) ||

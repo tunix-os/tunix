@@ -669,6 +669,13 @@ void reap_process(Process& p) {
             debug::panic("user", "retired task not reclaimable");
         if (!release_shadow_stack(*p.space, retired->shadow_base))
             debug::panic("user", "retired task shadow stack not reclaimable");
+        // Publish userspace reclamation only after leaving the thread's root,
+        // reclaiming its kernel state and releasing its protected shadow stack.
+        // No subsequent access to this task's userspace storage is permitted.
+        if (retired->clear_tid) {
+            if (store_word(*p.space, retired->clear_tid, 0))
+                futex_wake_address(*p.space, retired->clear_tid);
+        }
         memory::deallocate(retired);
         // Exec waits for sole ownership before replacing p.space. Keep this
         // task counted until all cleanup using that space has completed.
@@ -823,6 +830,9 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         ((flags & TU_CLONE_VM) && (!valid_range(stack - 1, 1) || (stack & 15))) ||
         ((flags & TU_CLONE_SETTLS) && !valid_range(tls, 1)))
         return -TU_EINVAL;
+    if (((flags & TU_CLONE_PARENT_SETTID) && (parent_tid & 3)) ||
+        ((flags & (TU_CLONE_CHILD_SETTID | TU_CLONE_CHILD_CLEARTID)) && (child_tid & 3)))
+        return -TU_EINVAL;
     if (!lock_image(parent))
         return -TU_EAGAIN;
     Process* child = same_process ? &parent : prepare_process(&parent, flags);
@@ -862,9 +872,10 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     if (flags & TU_CLONE_CHILD_CLEARTID)
         task->clear_tid = child_tid;
     const auto tid = task->tid;
-    bool ok = !(flags & TU_CLONE_PARENT_SETTID) || copy_to(*parent.space, parent_tid, &tid, 4);
+    bool ok =
+        !(flags & TU_CLONE_PARENT_SETTID) || store_word(*parent.space, parent_tid, uint32_t(tid));
     if (ok && (flags & TU_CLONE_CHILD_SETTID))
-        ok = copy_to(*child->space, child_tid, &tid, 4);
+        ok = store_word(*child->space, child_tid, uint32_t(tid));
     if (!ok) {
         discard_task(*task);
         if (!same_process)
@@ -899,11 +910,6 @@ void terminate(Process& p, int status) {
     if (group)
         terminate(p, status);
     task.exit_status = status;
-    if (task.clear_tid) {
-        const uint32_t zero = 0;
-        copy_to(*p.space, task.clear_tid, &zero, 4);
-        futex_wake_address(*p.space, task.clear_tid);
-    }
     {
         LockedIrq guard(p.tasks_lock);
         task.exiting = true;
@@ -1147,9 +1153,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     }
     auto* old = p.space;
     if (task.clear_tid) {
-        const uint32_t zero = 0;
-        copy_to(*old, task.clear_tid, &zero, 4);
-        futex_wake_address(*old, task.clear_tid);
+        if (store_word(*old, task.clear_tid, 0))
+            futex_wake_address(*old, task.clear_tid);
     }
     // Publish the root and shadow owner as one nonpreemptible transition.
     // Scheduling between p.space publication and CR3 replacement would pair
