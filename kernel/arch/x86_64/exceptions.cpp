@@ -85,6 +85,13 @@ void hex(uint64_t value) {
     hex(frame.vector);
     kernel::console::write(" error=");
     hex(frame.error);
+    if (frame.vector == 21) {
+        constexpr const char* reasons[] = {"unknown",       "near-return",      "far-return/iret",
+                                           "restore-token", "supervisor-token", "indirect-branch"};
+        const auto reason = frame.error & 0x7fff;
+        kernel::console::write(" control-protection=");
+        kernel::console::write(reason < 6 ? reasons[reason] : reasons[0]);
+    }
     kernel::console::write(" rip=");
     hex(frame.rip);
     kernel::console::write(" cr2=");

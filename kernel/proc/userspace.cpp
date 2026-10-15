@@ -6,6 +6,7 @@
 #include <new>
 #include <kernel/terminal.hpp>
 #include <kernel/keyboard.hpp>
+#include <tunix/elf_properties.hpp>
 
 extern "C" [[noreturn]] void x86_enter_user(kernel::x86::InterruptFrame*);
 
@@ -181,7 +182,8 @@ void enter(void* context) {
     x86_enter_user(&frame);
 }
 
-Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* source = nullptr) {
+Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* source = nullptr,
+                   bool fresh_stack = false) {
     auto* task = object<Task>();
     if (!task)
         return nullptr;
@@ -190,6 +192,16 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
         memory::deallocate(task);
         return nullptr;
     }
+    task->shadow_base = source && !fresh_stack ? source->shadow_base
+                        : source               ? map_shadow_stack(*p.space)
+                                               : p.space->initial_shadow;
+    if (!task->shadow_base) {
+        thread::cancel(*t);
+        memory::deallocate(task);
+        return nullptr;
+    }
+    t->machine.user_ssp =
+        source && !fresh_stack ? x86::rdmsr(0x6a7) : task->shadow_base + 4096 + shadow_stack_bytes;
     task->process = &p;
     task->thread = t;
     task->initial = frame;
@@ -231,10 +243,12 @@ void discard_task(Task& task) {
             link = &(*link)->next;
         if (*link)
             *link = task.next;
-        __atomic_sub_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
     }
+    if (!release_shadow_stack(*p.space, task.shadow_base))
+        debug::panic("user", "discarded task shadow stack not reclaimable");
     thread::cancel(*task.thread);
     memory::deallocate(&task);
+    __atomic_sub_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
     put(p);
 }
 
@@ -273,6 +287,8 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
         elf.ehsize != sizeof(Elf) || elf.phentsize != sizeof(Segment) || !elf.phnum ||
         elf.phnum > 32 || elf.phoff > bytes ||
         size_t(elf.phnum) * sizeof(Segment) > bytes - elf.phoff)
+        return false;
+    if (!tunix::elf::shadow_stack_property(image.begin, bytes, elf.phoff, elf.phnum, elf.phentsize))
         return false;
     result.elf = &elf;
     result.bias = elf.type == 3 ? 0x2000000000ull + ((layout_random() & 0xffff) << 21) : 0;
@@ -474,6 +490,9 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls) {
             frame.rsp - 16 * 4096)
             goto fail;
     }
+    space->initial_shadow = map_shadow_stack(*space);
+    if (!space->initial_shadow)
+        goto fail;
     return space;
 fail:
     release_space(*space);
@@ -495,11 +514,16 @@ bool loader_self_test() {
               0,
               sizeof(Elf),
               sizeof(Segment),
-              1,
+              2,
               0,
               0,
               0};
     segment = {1, 5, 0, 0x400000, 0, sizeof(bytes), 4096, 4096};
+    auto& property = *reinterpret_cast<Segment*>(bytes + sizeof(Elf) + sizeof(Segment));
+    property = {0x6474e553, 4, 192, 0, 0, 32, 32, 8};
+    const uint32_t note[] = {4, 16, 5, 0x00554e47, 0xc0000002, 4, 2, 0};
+    for (unsigned i = 0; i < sizeof(note); ++i)
+        bytes[192 + i] = reinterpret_cast<const uint8_t*>(note)[i];
     for (unsigned variant = 0; variant < 11; ++variant) {
         const auto saved_header = header;
         const auto saved_segment = segment;
@@ -633,7 +657,6 @@ void reap_process(Process& p) {
                 if (thread::finished(*(*link)->thread)) {
                     retired = *link;
                     *link = retired->next;
-                    __atomic_sub_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
                     break;
                 }
                 link = &(*link)->next;
@@ -644,7 +667,12 @@ void reap_process(Process& p) {
         const auto last_status = retired->exit_status;
         if (!thread::reap(*retired->thread))
             debug::panic("user", "retired task not reclaimable");
+        if (!release_shadow_stack(*p.space, retired->shadow_base))
+            debug::panic("user", "retired task shadow stack not reclaimable");
         memory::deallocate(retired);
+        // Exec waits for sole ownership before replacing p.space. Keep this
+        // task counted until all cleanup using that space has completed.
+        __atomic_sub_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
         put(p);
         p.events.wake_all();
         if (!__atomic_load_n(&p.task_count, __ATOMIC_ACQUIRE)) {
@@ -820,7 +848,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     initial.rax = 0;
     if (stack)
         initial.rsp = stack;
-    auto* task = prepare_task(*child, initial, &caller);
+    auto* task = prepare_task(*child, initial, &caller, stack != 0);
     if (!task) {
         if (!same_process)
             remove_process(*child);
@@ -1123,11 +1151,16 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         copy_to(*old, task.clear_tid, &zero, 4);
         futex_wake_address(*old, task.clear_tid);
     }
+    // Publish the root and shadow owner as one nonpreemptible transition.
+    // Scheduling between p.space publication and CR3 replacement would pair
+    // the new active-space mask with a saved old root/SSP.
+    x86::disable_interrupts();
     p.space = space;
     p.descriptor.root = space->root;
     task.thread->machine.cr3 = space->root;
-    x86::disable_interrupts();
     replace_current(*space);
+    task.shadow_base = space->initial_shadow;
+    x86::wrmsr(0x6a7, task.shadow_base + 4096 + shadow_stack_bytes);
     x86::wrmsr(0xc0000100, tls);
     x86::wrmsr(0xc0000102, 0);
     x86::xstate::initialize_image(task.thread->machine.image);

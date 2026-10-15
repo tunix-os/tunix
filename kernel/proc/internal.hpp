@@ -27,6 +27,7 @@ struct Thread {
     x86::xstate::Context machine;
     memory::PageAllocation extended_state;
     memory::PageAllocation allocation;
+    memory::PageAllocation shadow;
     Function function = nullptr;
     void* context = nullptr;
     void* user_data = nullptr;        // Owned by the userspace lifecycle/reaper.

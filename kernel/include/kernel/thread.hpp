@@ -51,6 +51,7 @@ bool sleep_until(uint64_t deadline);
 // reap additionally requires sole ownership and quiescent timer/deferred state.
 bool finished(const Thread& thread);
 bool reap(Thread& thread);
+void prepare_cpu_shadows(x86::CpuLocal& cpu); // BSP, before AP startup.
 void initialize_local();
 
 // The boot/idle continuation calls run_one; a running thread uses yield or

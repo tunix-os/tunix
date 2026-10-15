@@ -135,9 +135,8 @@ User invalidations target that mask; shared kernel changes still broadcast to al
 online CPUs. Without PCID, both entry/exit CR3 loads flush. With PCID, each CPU
 recycles tag 0 for full roots and tag 1 for its current restricted root. Scheduler
 admission invalidates tag 1 before reuse; entry/exit can then use no-flush loads.
-Both tags are invalidated on shootdown. INVPCID is independently detected and
-also serves context-0 flushes when PCID is absent. PCID without INVPCID uses a
-PCIDE-clear flush while executing under kernel tag 0. Multiple cached process
+Both tags are invalidated on shootdown. INVPCID is required and also serves
+context-0 flushes when PCID is absent. Multiple cached process
 pairs and generation-based retention across scheduling remain future optimization.
 Active PCID execution still needs validation on genuinely capable hardware.
 
@@ -307,12 +306,51 @@ reused for the same source after retirement. The existing BSP-only routing contr
 plane is preserved by temporary thread affinity; IRQ delivery itself does not
 allocate, block or perform synchronous RPCs.
 
+## Shadow stacks and PKRU
+
+Every native executable, interpreter and DSO must advertise the GNU SHSTK property.
+The bundled toolchain uses `-fcf-protection=return` and marks the audited assembly
+with the linker's `-z shstk` contract. Both loaders reject missing, malformed or
+incompatible properties. IBT is not required and there is no CET-disable API.
+`shadow_stack_status(uint64_t*)` reports `TU_SHSTK_ENABLED` through
+`TU_ARCH_PRCTL/TU_ARCH_SHSTK_STATUS`; hardware CPUID exposes PKU availability.
+
+Each user thread has an independent guarded 64-KiB shadow stack. Clone with a
+new ordinary stack starts a fresh shadow chain; fork copies shadow contents
+instead of sharing writable shadow backing. Exec replaces it. Kernel ownership
+blocks ordinary mmap/protect/unmap/copyout from altering shadow regions. SSPs are preserved explicitly on scheduling, independently of SIMD. CET policy
+is immutable per CPU. Return validates the live task-owned reservation bounds
+without a VM lock; only exec/retirement can replace/release that reservation.
+Retirement releases mappings after the thread has left its stack and root.
+
+Signals save SSP and extended state in kernel-owned nesting records. Delivery
+pushes the handler restorer through a checked WRUSS helper, using a topology/page
+lease and IRQ exclusion to pin the active root. A normal handler RET consumes that
+entry; sigreturn verifies the expected SSP and restores the saved PKRU. Handlers
+start with PKRU=0, as do exec and initial tasks. Fork/clone inherit current PKRU;
+nested handlers restore their interrupted handler's rights. PKRU writes made by
+the handler do not escape signal return. CET failures report SIGSEGV with
+TU_SEGV_CPERR; protection-key faults report TU_SEGV_PKERR. Kernel CET faults are fatal.
+
+All public mappings currently use key 0. Key allocation/assignment, public shadow
+stack allocation for coroutines, setjmp/longjmp, language exception unwinding,
+and alternate signal stacks remain unimplemented. Future APIs must coordinate
+ordinary stack, SSP, PKRU and signal restoration. PKU is data-access control, not
+instruction-fetch protection or an IPC authorization mechanism. Checked kernel
+copies use supervisor aliases and currently bypass PKRU while enforcing VM
+permissions; driver/service isolation continues to use process boundaries.
+
+`make test-cet` runs userspace CET/PKRU tests and intentional kernel return,
+shadow-store, direct-alias-store and shadow-guard violations. `test-xstate` checks
+userspace PKRU preservation under all save backends. Success on a CPU without
+PCID does not validate active PCID.
+
 ## Validation
 
 `make test-userspace` and its `test-user-irqs` alias build an isolated self-test
 image and require the final userspace marker plus subsystem markers. They default
-to direct-host KVM, host,migratable=off and four CPUs; explicit TCG models remain
-available through USER_TEST_* overrides. Existing smoke stops at kernel bring-up;
+to direct-host KVM, host,migratable=off and four CPUs. QEMU 11+ and KVM CET
+virtualization are required; older TCG models cannot execute this baseline. Existing smoke stops at kernel bring-up;
 it alone does not prove userspace execution.
 
 The suite covers deterministic VM allocation-failure rollback and COW OOM,

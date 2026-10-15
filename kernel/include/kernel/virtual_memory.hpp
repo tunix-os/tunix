@@ -36,6 +36,9 @@ bool map_page(VirtualAddress va, PhysicalAddress pa, Access access,
               Cache cache = Cache::write_back);
 bool unmap_page(VirtualAddress va);
 bool protect_page(VirtualAddress va, Access access);
+// Exclusive fresh-frame owner only; no other writable aliases may exist.
+// Protection may split direct-map huge pages. Unprotect before allocator reuse.
+bool protect_shadow_backing(PhysicalAddress pa, bool protect);
 bool query(VirtualAddress va, Mapping& result);
 void* physical_pointer(PhysicalAddress pa); // Null for holes, MMIO, and guards.
 
@@ -52,6 +55,10 @@ struct PageAllocation {
 
 PageAllocation allocate_pages(size_t count, bool guard = false);
 bool free_pages(PageAllocation allocation);
+bool seal_shadow_pages(
+    PageAllocation allocation); // Exclusive unpublished owner; initialized tokens.
+bool free_shadow_pages(
+    PageAllocation allocation); // Retired owner only; no active SSP or stale users.
 // MMIO mappings require page alignment and never alias RAM with a new type.
 // The caller chooses a free address in the mapping window and owns unmapping.
 bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count);

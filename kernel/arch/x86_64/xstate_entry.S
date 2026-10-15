@@ -46,6 +46,9 @@ x86_xstate_save:
     ret
 .Lfxsave:
     fxsave64 (%rdi)
+    xor %ecx, %ecx
+    rdpkru
+    mov %eax, 512(%rdi)
     ret
 .global x86_xstate_restore
 
@@ -60,5 +63,9 @@ x86_xstate_restore:
     ret
 .Lfxrestore:
     fxrstor64 (%rdi)
+    mov 512(%rdi), %eax
+    xor %ecx, %ecx
+    xor %edx, %edx
+    wrpkru
     ret
 .section .note.GNU-stack,"",@progbits

@@ -109,6 +109,27 @@ interrupt_common:
     clac
     testb $3, 152(%rbp)
     jz .Lthread_stack
+    /* Fatal user-origin IST entries keep their emergency stack pair. */
+    cmpq $2, 128(%rbp)
+    je .Lthread_stack
+    cmpq $8, 128(%rbp)
+    je .Lthread_stack
+    cmpq $18, 128(%rbp)
+    je .Lthread_stack
+    cmpq $256, 128(%rbp)
+    je .Lactivate_thread_shadow
+    mov %gs:72, %rax
+    clrssbsy (%rax)              /* Release the entry token acquired by hardware. */
+.Lactivate_thread_shadow:
+    /* SYSCALL starts with SSP=0. No CALL occurs before this activation.
+     * A user transition starts a fresh kernel call chain on its thread stack. */
+    mov %gs:56, %rax
+    mov %rax, %rdx
+    or $1, %rdx
+    wrssq %rdx, -8(%rax)
+    rstorssp -8(%rax)
+    mov $1, %eax
+    incsspq %rax                 /* Discard the previous SSP, no continuation. */
     mov %rbp, %rsi
     mov %gs:24, %rdi
     sub $192, %rdi
@@ -179,6 +200,7 @@ x86_enter_user:
     cld
     rep movsq
     mov %rbp, %rsp
+    setssbsy                    /* Entry token lives in both KPTI roots. */
     mov %gs:40, %rax
     mov %rax, %cr3
     .macro pop_frame

@@ -107,21 +107,25 @@ void tlbs() {
     unsigned pcid_cpus = 0, invpcid_cpus = 0;
     for (unsigned cpu = 0; cpu < count; ++cpu) {
         struct State {
-            uint64_t cr4, cr3;
+            uint64_t cr4, cr3, ssp;
         } state{};
 
         check(smp::call(
             {cpu},
             [](void* p) {
                 auto& s = *static_cast<State*>(p);
-                asm volatile("mov %%cr4,%0; mov %%cr3,%1" : "=r"(s.cr4), "=r"(s.cr3));
+                asm volatile("mov %%cr4,%0; mov %%cr3,%1; rdsspq %2"
+                             : "=r"(s.cr4), "=r"(s.cr3), "=r"(s.ssp));
             },
             &state));
         const auto& local = cpu_at({cpu});
         check(bool(state.cr4 & (1ull << 17)) == local.pcid_mode && !(state.cr3 & 0xfff));
+        check(state.ssp && local.cet_active && (state.cr4 & (1ull << 22)) &&
+              (state.cr4 & (1ull << 23)));
         pcid_cpus += local.pcid_mode;
         invpcid_cpus += local.capabilities.invpcid;
     }
+    KLOG(info, "hardware", "CET/PKU enabled on all CPUs=%u", uint64_t(count));
     for (unsigned round = 0; round < 8; ++round) {
         const auto frame = round & 1 ? a : b;
         const auto expected = round & 1 ? 0x1234u : 0x5678u;

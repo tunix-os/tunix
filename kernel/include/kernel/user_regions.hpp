@@ -4,6 +4,7 @@
 
 namespace kernel::user {
 struct Backing;
+enum class RegionKind : uint8_t { ordinary, shadow_stack };
 
 // Intrusive half-open ranges. RegionIndex owns neither nodes nor backing.
 // Callers serialize mutations and keep nodes alive for readers. Address fields
@@ -13,6 +14,8 @@ struct Region {
     uint64_t offset = 0;
     unsigned permissions = 0;
     Backing* backing = nullptr;
+    uint8_t protection_key = 0; // Address-space key; PKRU permissions are per thread.
+    RegionKind kind = RegionKind::ordinary;
     Region* left = nullptr;
     Region* right = nullptr;
     unsigned height = 1;

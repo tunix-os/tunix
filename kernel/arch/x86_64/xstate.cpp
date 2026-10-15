@@ -25,7 +25,7 @@ Cpuid cpuid(uint32_t leaf, uint32_t sub = 0) {
 }
 
 bool use_avx2;
-uint32_t component_sizes[8], component_offsets[8];
+uint32_t component_sizes[component_count], component_offsets[component_count];
 
 // Query hardware state support before enabling OSXSAVE/XCR0. AVX instruction
 // support and storage-component support are checked separately.
@@ -43,6 +43,7 @@ Features detect() {
         f.xsavec = cpuid(0xd, 1).a & 2;
     }
     f.fsgsbase = seven.b & 1;
+    f.pku = seven.c & (1u << 3);
     f.avx = one.c & (1u << 28);
     f.avx2 = seven.b & (1u << 5);
     f.avx512 = seven.b & (1u << 16);
@@ -67,11 +68,11 @@ bool fsgsbase() {
 }
 
 size_t component_offset(unsigned i) {
-    return i < 8 ? component_offsets[i] : 0;
+    return i < component_count ? component_offsets[i] : 0;
 }
 
 size_t component_bytes(unsigned i) {
-    return i < 8 ? component_sizes[i] : 0;
+    return i < component_count ? component_sizes[i] : 0;
 }
 
 void initialize_image(void* image) {
@@ -84,6 +85,8 @@ void initialize_image(void* image) {
 // validate that choice so a migrating thread can keep the same saved image.
 void initialize_local() {
     const auto f = detect();
+    if (!f.pku || !(f.supported & (1ull << 9)))
+        debug::panic("xstate", "PKU and PKRU state required");
     if (!f.fxsr)
         debug::panic("xstate", "FPU/FXSR/SSE2 required");
 
@@ -103,7 +106,10 @@ void initialize_local() {
         x86_initial_xstate[1] = 3; // FCW: all masked, nearest.
         x86_initial_xstate[24] = 0x80;
         x86_initial_xstate[25] = 0x1f; // MXCSR.
-        x86_initial_xstate[512] = 3;   // Initialized x87/SSE, other components in init state.
+        if (!x86_xstate_mode)
+            x86_xstate_bytes = 576; // FXSAVE plus explicit PKRU at offset 512.
+        x86_initial_xstate[512] =
+            x86_xstate_mode ? 3 : 0; // Initialized x87/SSE, other components in init state.
         if (x86_xstate_mode == 3) {
             const auto compacted = (1ull << 63) | mask();
             for (unsigned i = 0; i < 8; ++i)
@@ -119,6 +125,7 @@ void initialize_local() {
     // extended image. Diagnostic backends deliberately keep disabled controls clear.
     uint64_t cr4;
     asm volatile("mov %%cr4,%0" : "=r"(cr4));
+    cr4 |= 1ull << 22; // CR4.PKE, including the diagnostic FXSAVE backend.
     cr4 &= ~((1ull << 18) | (1ull << 16));
     if (x86_xstate_mode)
         cr4 |= 1ull << 18;
@@ -136,8 +143,8 @@ void initialize_local() {
 
         // CPUID component offsets describe the standard layout. XSAVEC packs
         // the enabled components in order with each advertised alignment.
-        Component components[8]{};
-        for (unsigned i = 2; i < 8; ++i) {
+        Component components[component_count]{};
+        for (unsigned i = 2; i < component_count; ++i) {
             if (!(mask() & (1ull << i)))
                 continue;
             const auto c = cpuid(0xd, i);
@@ -151,7 +158,7 @@ void initialize_local() {
             x86_xstate_bytes = size;
         else if (size != bytes())
             debug::panic("xstate", "AP XSAVE layout differs");
-        for (unsigned i = 2; i < 8; ++i) {
+        for (unsigned i = 2; i < component_count; ++i) {
             if (!(mask() & (1ull << i)))
                 continue;
             const auto c = components[i];

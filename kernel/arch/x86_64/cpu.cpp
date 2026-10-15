@@ -70,13 +70,18 @@ void initialize_cpu_local(CpuLocal& cpu) {
     const auto leaf1 = cpuid(1);
     const auto extended_max = cpuid(0x80000000).a;
     if (basic.a < 0xd || extended_max < 0x80000008)
-        debug::panic("cpu", "Zen 1/Skylake feature baseline required");
+        debug::panic("cpu", "Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK) required");
     const auto seven = cpuid(7);
     const auto extended_features = cpuid(0x80000001);
     const auto state = cpuid(0xd);
-    if (!supports_baseline({leaf1.c, leaf1.d, seven.b, extended_features.c, extended_features.d,
-                            state.a | uint64_t(state.d) << 32}))
-        debug::panic("cpu", "Zen 1/Skylake feature baseline required");
+    if (!supports_baseline({leaf1.c, leaf1.d, seven.b, seven.c, extended_features.c,
+                            extended_features.d, state.a | uint64_t(state.d) << 32}))
+        debug::panic("cpu", "Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK) required");
+    // Establish a known CET policy before CR4.CET is enabled after paging.
+    // Native user shadow stacks are always on; only PL3_SSP varies by thread.
+    wrmsr(0x6a2, 0); // Supervisor activation uses a fresh bootstrap continuation.
+    wrmsr(0x6a0, 1); // User SH_STK_EN, never user WRSS or IBT.
+    wrmsr(0x6a7, 0);
     caps.signature = leaf1.a;
     caps.apic = leaf1.d & (1u << 9);
     caps.x2apic = leaf1.c & (1u << 21);

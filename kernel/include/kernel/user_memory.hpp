@@ -32,6 +32,7 @@ struct Space {
     uint32_t active_cpus = 0;
     uintptr_t image_entry = 0, image_phdr = 0, image_base = 0, interpreter_base = 0;
     unsigned image_phnum = 0;
+    uintptr_t initial_shadow = 0;
 };
 
 bool valid_range(uintptr_t address, size_t bytes);
@@ -45,6 +46,21 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
                const uint8_t* data, size_t file_bytes, size_t page_offset);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
+constexpr size_t shadow_stack_bytes = 64 * 1024;
+constexpr size_t shadow_reservation_bytes = shadow_stack_bytes + 8192;
+// Returns the reserved range start; both end pages are guards. SSP starts at
+// base + 4096 + shadow_stack_bytes. Ordinary mmap/protect/copyout cannot mutate it.
+uintptr_t map_shadow_stack(Space& space);
+bool release_shadow_stack(Space& space, uintptr_t base);
+bool write_shadow_stack(Space& space, uintptr_t address, uint64_t value);
+
+// Caller owns a live task's shadow reservation. Only that task's exec/retirement
+// can replace/release it; ordinary unmap/protect cannot. No VM lock on return.
+constexpr bool valid_shadow_stack(uintptr_t base, uintptr_t ssp) {
+    return base >= bottom && base <= top - shadow_reservation_bytes && !(ssp & 7) &&
+           ssp >= base + 4096 && ssp <= base + 4096 + shadow_stack_bytes;
+}
+
 bool unmap(Space& space, uintptr_t address, size_t bytes);
 bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes);

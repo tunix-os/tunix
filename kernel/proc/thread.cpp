@@ -31,6 +31,7 @@ struct Scheduler {
     x86::xstate::Context idle;
     alignas(64) uint8_t idle_image[x86::xstate::maximum_bytes]{};
     uintptr_t idle_top = 0;
+    memory::PageAllocation idle_shadow;
     Thread* current = nullptr;
     SpinLock lock;
     FifoPolicy policy;
@@ -150,12 +151,41 @@ void reschedule_interrupt(x86::InterruptFrame&) {
     debug::panic("thread", "returned to exited thread");
 }
 
+// BSP prepares AP mappings before SIPI: AP startup cannot wait for a TLB
+// acknowledgment from the BSP while it is polling with interrupts masked.
+void prepare_cpu_shadows(x86::CpuLocal& cet_cpu) {
+    auto& s = schedulers[cet_cpu.id.value];
+    if (s.idle_shadow.base)
+        return;
+    for (unsigned i = 0; i < 5; ++i) {
+        auto allocation = memory::allocate_pages(i == 0 ? 8 : 4, true);
+        if (!allocation.base)
+            debug::panic("cet", "CPU shadow allocation failed");
+        auto top = uintptr_t(allocation.base) + allocation.count * 4096 - 8;
+        *reinterpret_cast<uint64_t*>(top) = top; // Available supervisor token.
+        if (!memory::seal_shadow_pages(allocation))
+            debug::panic("cet", "CPU shadow protection failed");
+        if (i == 0) {
+            s.idle_shadow = allocation;
+            cet_cpu.kernel_shadow_top = top;
+        } else if (i == 1) {
+            cet_cpu.entry_shadow_top = top;
+        } else {
+            cet_cpu.interrupt_ssp[i - 1] = top;
+        }
+    }
+}
+
 void initialize_local() {
     x86::current_cpu().handlers[apic::call_vector] = reschedule_interrupt;
     auto& s = scheduler();
     s.idle_top = x86::current_cpu().tss.rsp[0];
     s.idle.image = s.idle_image;
     s.idle.cr3 = memory::kernel_root();
+    auto& cet_cpu = x86::current_cpu();
+    if (!s.idle_shadow.base)
+        prepare_cpu_shadows(cet_cpu);
+    x86::wrmsr(0x6a8, uintptr_t(cet_cpu.interrupt_ssp));
     x86::xstate::initialize_image(s.idle_image);
     const auto& cpu = x86::current_cpu();
     const auto& caps = cpu.capabilities;
@@ -236,6 +266,24 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     if (!t.extended_state.base) {
         if (t.allocation.base)
             memory::free_pages(t.allocation);
+        __atomic_store_n(&t.state, State::free, __ATOMIC_RELEASE);
+        return nullptr;
+    }
+    t.shadow = memory::allocate_pages(8, true);
+    if (t.shadow.base) {
+        const auto top = uintptr_t(t.shadow.base) + t.shadow.count * 4096 - 8;
+        auto* words = reinterpret_cast<uint64_t*>(top);
+        words[-1] = uintptr_t(enter);
+        words[-2] = (top - 8) | 1; // RSTORSSP token; RET consumes enter().
+        t.machine.kernel_ssp = top - 16;
+        if (!memory::seal_shadow_pages(t.shadow)) {
+            memory::free_pages(t.shadow);
+            t.shadow = {};
+        }
+    }
+    if (!t.shadow.base) {
+        memory::free_pages(t.extended_state);
+        memory::free_pages(t.allocation);
         __atomic_store_n(&t.state, State::free, __ATOMIC_RELEASE);
         return nullptr;
     }
@@ -380,6 +428,7 @@ bool run_one() {
     s.deadline =
         __atomic_load_n(&s.load, __ATOMIC_RELAXED) > 1 ? clock::now() + 5000000 : UINT64_MAX;
     timer::refresh();
+    x86::current_cpu().kernel_shadow_top = uintptr_t(t->shadow.base) + t->shadow.count * 4096 - 8;
     user::prepare_thread_entry(*t);
     x86_switch_context(&s.idle, &t->machine);
     user::finish_thread_leave();
@@ -392,6 +441,8 @@ bool run_one() {
     x86::current_cpu().draining_work = false;
     __atomic_sub_fetch(&s.load, 1u, __ATOMIC_RELAXED);
     x86::set_kernel_entry_stack(s.idle_top);
+    x86::current_cpu().kernel_shadow_top =
+        uintptr_t(s.idle_shadow.base) + s.idle_shadow.count * 4096 - 8;
     bool dead;
     {
         LockedIrq state(t->lock);
@@ -488,6 +539,8 @@ bool reap(Thread& t) {
         __atomic_store_n(&t.references, 1u, __ATOMIC_RELEASE);
         return false;
     }
+    if (!memory::free_shadow_pages(t.shadow))
+        debug::panic("cet", "thread shadow retirement failed");
     if (!memory::free_pages(t.extended_state))
         debug::panic("thread", "extended-state reclamation failed");
     t.extended_state = {};

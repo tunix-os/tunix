@@ -3,7 +3,8 @@
 #include <stddef.h>
 
 namespace kernel::x86::xstate {
-constexpr size_t maximum_bytes = 4096; // x87/SSE/AVX/AVX-512 only; no AMX/MPX/PKRU.
+constexpr size_t maximum_bytes = 4096; // x87/SSE/AVX/AVX-512 and PKRU; no AMX/MPX.
+constexpr unsigned component_count = 10;
 
 // Offsets are shared with context_switch.S. The context owns a saved stack
 // and an aligned image; active kernel GS is CPU-local and is never migrated.
@@ -11,18 +12,22 @@ struct Context {
     uintptr_t stack = 0;
     void* image = nullptr;
     uint64_t fs_base = 0, user_gs_base = 0;
-    uint64_t cr3 = 0; // Always PCID 0; loading a different root flushes translations.
+    uint64_t cr3 = 0;         // Always PCID 0; loading a different root flushes translations.
+    uint64_t user_ssp = 0;    // Explicit PL3_SSP; CET policy is immutable per CPU.
+    uintptr_t kernel_ssp = 0; // Restore-token address when suspended.
 };
 
 static_assert(offsetof(Context, image) == 8 && offsetof(Context, fs_base) == 16 &&
               offsetof(Context, user_gs_base) == 24 && offsetof(Context, cr3) == 32 &&
-              sizeof(Context) == 40);
+              offsetof(Context, user_ssp) == 40 && offsetof(Context, kernel_ssp) == 48 &&
+              sizeof(Context) == 56);
 
 struct Features {
     bool fxsr = false, xsave = false, xsaveopt = false, fsgsbase = false;
     bool avx = false, avx2 = false, avx512 = false;
     uint64_t supported = 0;
     bool xsavec = false;
+    bool pku = false;
 };
 
 // Pure selection policy, also exercised by host tests. AVX2 needs no extra state.
@@ -34,6 +39,8 @@ constexpr uint64_t select_mask(const Features& f) {
         mask |= 4;
     if (f.avx512 && (mask & 4) && (f.supported & 0xe0) == 0xe0)
         mask |= 0xe0;
+    if (f.pku && (f.supported & (1ull << 9)))
+        mask |= 1ull << 9;
     return mask;
 }
 
@@ -44,9 +51,9 @@ struct Component {
 
 // XSAVEC stores selected components consecutively after the 576-byte
 // legacy/header prefix. Honor each component's CPUID alignment requirement.
-constexpr uint32_t compact_layout(uint64_t mask, Component (&components)[8]) {
+constexpr uint32_t compact_layout(uint64_t mask, Component (&components)[component_count]) {
     uint32_t end = 576;
-    for (unsigned i = 2; i < 8; ++i) {
+    for (unsigned i = 2; i < component_count; ++i) {
         if (!(mask & (1ull << i)))
             continue;
         auto& c = components[i];
@@ -62,13 +69,14 @@ constexpr uint32_t compact_layout(uint64_t mask, Component (&components)[8]) {
 
 // Reject unsupported components, overlapping storage, and incomplete AVX-512
 // dependencies before any instruction reads or writes the state image.
-constexpr bool valid_layout(uint64_t mask, uint32_t bytes, const Component (&components)[8]) {
-    if ((mask & 3) != 3 || (mask & ~0xe7ull) || bytes < 576 || bytes > maximum_bytes)
+constexpr bool valid_layout(uint64_t mask, uint32_t bytes,
+                            const Component (&components)[component_count]) {
+    if ((mask & 3) != 3 || (mask & ~0x2e7ull) || bytes < 576 || bytes > maximum_bytes)
         return false;
     if ((mask & 0xe0) && (mask & 0xe7) != 0xe7)
         return false;
     uint32_t end = 576;
-    for (unsigned i = 2; i < 8; ++i) {
+    for (unsigned i = 2; i < component_count; ++i) {
         if (!(mask & (1ull << i)))
             continue;
         const auto c = components[i];
@@ -78,6 +86,18 @@ constexpr bool valid_layout(uint64_t mask, uint32_t bytes, const Component (&com
         end = c.offset + c.bytes;
     }
     return true;
+}
+
+// PKRU is thread state even before public protection-key allocation exists.
+// Key 0 remains usable in the initial environment and in signal handlers.
+inline uint32_t read_pkru() {
+    uint32_t value, unused;
+    asm volatile("rdpkru" : "=a"(value), "=d"(unused) : "c"(0));
+    return value;
+}
+
+inline void write_pkru(uint32_t value) {
+    asm volatile("wrpkru" : : "a"(value), "c"(0), "d"(0) : "memory");
 }
 
 void initialize_local(); // Before installing this CPU's IDT, IF clear.

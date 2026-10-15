@@ -2,6 +2,7 @@
 #include "../userspace/ldso/main.cpp"
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 
 template <class F> void rejected(F function) {
     bool failed = false;
@@ -14,6 +15,30 @@ template <class F> void rejected(F function) {
 }
 
 int main() {
+    uint8_t file[128]{};
+    const auto put = [&](unsigned offset, uint64_t value, unsigned bytes) {
+        for (unsigned i = 0; i < bytes; ++i)
+            file[offset + i] = value >> (i * 8);
+    };
+    put(0, 0x6474e553, 4);
+    put(8, 64, 8);
+    put(32, 32, 8);
+    put(64, 4, 4);
+    put(68, 16, 4);
+    put(72, 5, 4);
+    put(76, 0x00554e47, 4);
+    put(80, 0xc0000002, 4);
+    put(84, 4, 4);
+    put(88, 2, 4);
+    assert(tunix::elf::shadow_stack_property(file, sizeof(file), 0, 1, 56));
+    for (unsigned length = 0; length < 96; ++length)
+        assert(!tunix::elf::shadow_stack_property(file, length, 0, 1, 56));
+    for (auto offset : {0u, 8u, 32u, 64u, 68u, 72u, 76u, 80u, 84u, 88u}) {
+        const auto saved = file[offset];
+        file[offset] ^= offset == 88 ? 2 : 0x80;
+        assert(!tunix::elf::shadow_stack_property(file, sizeof(file), 0, 1, 56));
+        file[offset] = saved;
+    }
     alignas(4096) uint8_t bytes[4096]{};
     Phdr headers[] = {{1, 6, 0, 0, 0, 4096, 4096, 4096},
                       {2, 6, 128, 128, 0, 128, 128, 8},

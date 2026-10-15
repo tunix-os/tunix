@@ -12,14 +12,17 @@ EXPECTED = b"tunix: interrupt and kthread bring-up complete"
 SGR = re.compile(rb"\x1b\[[0-9;]*m")
 
 
+LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qemu-system-x86_64"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--qemu", default=str(LOCAL_QEMU))
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=15)
     parser.add_argument("--memory", default="128M")
-    parser.add_argument("--cpu", default="Skylake-Client")
-    parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
+    parser.add_argument("--cpu", default="host,migratable=off")
+    parser.add_argument("--accel", choices=("tcg", "kvm"), default="kvm")
     parser.add_argument("--cpu-pm", action="store_true", help="enable KVM native monitor waits (QEMU cpu-pm)")
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--topology", help="QEMU -smp topology, e.g. 6,sockets=2,cores=3,threads=1")

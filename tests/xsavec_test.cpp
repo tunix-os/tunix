@@ -41,5 +41,34 @@ int main() {
         assert(observed[160 + i] == pattern[i]);
     x86_xstate_save(image);
     x86_xstate_restore(image);
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+    if ((c & (1u << 4)) && (low & (1u << 9))) {
+        const auto original = kernel::x86::xstate::read_pkru();
+        // Only alter key 15; all host test storage retains its ordinary key.
+        const auto pattern_pkru = original ^ (3u << 30);
+        for (uint32_t mode = 0; mode <= 3; ++mode) {
+            if (mode == 2) {
+                asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0xd), "c"(1));
+                if (!(a & 1))
+                    continue;
+            }
+            x86_xstate_mode = mode;
+            x86_xstate_mask = (low & 7) | (1ull << 9);
+            kernel::x86::xstate::write_pkru(pattern_pkru);
+            x86_xstate_save_full(image);
+            kernel::x86::xstate::write_pkru(original);
+            x86_xstate_restore(image);
+            assert(kernel::x86::xstate::read_pkru() == pattern_pkru);
+            x86_xstate_save(image);
+            kernel::x86::xstate::write_pkru(original);
+            x86_xstate_restore(image);
+            assert(kernel::x86::xstate::read_pkru() == pattern_pkru);
+            kernel::x86::xstate::write_pkru(original);
+        }
+        std::puts(
+            "PASS: real PKRU preservation with FXSAVE, XSAVE, XSAVEOPT (if available), XSAVEC");
+    } else {
+        std::puts("SKIP: host PKRU state unavailable");
+    }
     std::puts("PASS: real host XSAVEC full/persistent save and XRSTOR compacted image");
 }

@@ -54,14 +54,18 @@ struct alignas(4096) EmergencyStack {
 // reference across instructions must mask IRQs or disable preemption; ordinary
 // runnable threads can migrate at an interrupt return.
 struct alignas(4096) CpuLocal {
-    CpuLocal* self = nullptr;   // GS:0; install after loading segment selectors.
-    uintptr_t entry_stack = 0;  // GS:8, permanent KPTI entry stack.
-    uintptr_t user_stack = 0;   // GS:16, scratch used only with IF clear on entry.
-    uintptr_t kernel_stack = 0; // GS:24, current thread stack.
-    uint64_t kernel_cr3 = 0;    // GS:32, full root (entry-safe).
-    uint64_t user_cr3 = 0;      // GS:40, restricted return root.
-    uint64_t entry_flags = 0;   // GS:48, CR3 no-flush when PCIDE is enabled.
-    uint8_t entry_padding[4096 - 56]{};
+    CpuLocal* self = nullptr;        // GS:0; install after loading segment selectors.
+    uintptr_t entry_stack = 0;       // GS:8, permanent KPTI entry stack.
+    uintptr_t user_stack = 0;        // GS:16, scratch used only with IF clear on entry.
+    uintptr_t kernel_stack = 0;      // GS:24, current thread stack.
+    uint64_t kernel_cr3 = 0;         // GS:32, full root (entry-safe).
+    uint64_t user_cr3 = 0;           // GS:40, restricted return root.
+    uint64_t entry_flags = 0;        // GS:48, CR3 no-flush when PCIDE is enabled.
+    uintptr_t kernel_shadow_top = 0; // GS:56, selected thread's empty supervisor SSP.
+    uint64_t cet_active = 0;         // GS:64, bootstrap transition completed.
+    uintptr_t entry_shadow_top = 0;  // GS:72, permanent supervisor entry token.
+    uint64_t interrupt_ssp[8]{};     // GS:80, hardware IST-indexed shadow pointers.
+    uint8_t entry_padding[4096 - 144]{};
     user::Space* user_space = nullptr; // IF-clear root-switch ownership handshake.
     CpuId id{};
     ApicId apic_id{};
@@ -107,7 +111,10 @@ struct alignas(4096) CpuLocal {
 static_assert(offsetof(CpuLocal, self) == 0 && offsetof(CpuLocal, entry_stack) == 8 &&
               offsetof(CpuLocal, user_stack) == 16 && offsetof(CpuLocal, kernel_stack) == 24 &&
               offsetof(CpuLocal, kernel_cr3) == 32 && offsetof(CpuLocal, user_cr3) == 40 &&
-              offsetof(CpuLocal, entry_flags) == 48 && offsetof(CpuLocal, user_space) == 4096);
+              offsetof(CpuLocal, entry_flags) == 48 &&
+              offsetof(CpuLocal, kernel_shadow_top) == 56 && offsetof(CpuLocal, cet_active) == 64 &&
+              offsetof(CpuLocal, entry_shadow_top) == 72 &&
+              offsetof(CpuLocal, interrupt_ssp) == 80 && offsetof(CpuLocal, user_space) == 4096);
 CpuLocal& bootstrap_cpu();
 CpuLocal& cpu_at(CpuId id);
 void initialize_cpu_local(CpuLocal& cpu); // IF clear, after GDT load.

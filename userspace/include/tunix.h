@@ -248,6 +248,7 @@ int sigismember(const sigset_t*, int);
 void* mmap(void*, size_t, int, int, int, off_t);
 int munmap(void*, size_t);
 int mprotect(void*, size_t, int);
+int shadow_stack_status(uint64_t*); /* Always enabled for native tasks; no disable API. */
 /* Clone callers supply an aligned stack and TLS {self pointer, errno}. */
 int clone(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
 int futex(uint32_t*, int, uint32_t, const struct timespec*);

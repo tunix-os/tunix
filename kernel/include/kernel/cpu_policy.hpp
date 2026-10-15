@@ -2,10 +2,10 @@
 #include <stdint.h>
 
 namespace kernel::x86 {
-// Common Zen 1/Skylake instruction baseline: x86-64-v3 plus the platform
+// Common Zen 3/Tiger Lake instruction baseline: x86-64-v3 plus the platform
 // facilities used by this kernel. OSXSAVE is OS state, not a hardware gate.
 struct InstructionFeatures {
-    uint32_t one_c, one_d, seven_b, extended_c, extended_d;
+    uint32_t one_c, one_d, seven_b, seven_c, extended_c, extended_d;
     uint64_t xsave_components;
 };
 
@@ -19,9 +19,13 @@ constexpr uint32_t baseline_one_c = (1u << 0) | (1u << 9) | (1u << 12) | (1u << 
 constexpr uint32_t baseline_one_d =
     (1u << 0) | (1u << 9) | (1u << 16) | (1u << 19) | (1u << 24) | (1u << 25) | (1u << 26);
 
-// CPUID.7.0 EBX: FSGSBASE, BMI1, AVX2, SMEP, BMI2, ADX, and SMAP.
-constexpr uint32_t baseline_seven_b =
-    (1u << 0) | (1u << 3) | (1u << 5) | (1u << 7) | (1u << 8) | (1u << 19) | (1u << 20);
+// CPUID.7.0 EBX: FSGSBASE, BMI1, AVX2, SMEP, BMI2, INVPCID, ADX, and SMAP.
+constexpr uint32_t baseline_seven_b = (1u << 0) | (1u << 3) | (1u << 5) | (1u << 7) | (1u << 8) |
+                                      (1u << 10) | (1u << 19) | (1u << 20);
+
+// CPUID.7.0 ECX: PKU and CET shadow stacks. OSPKE is OS state.
+constexpr uint32_t baseline_seven_c = (1u << 3) | (1u << 7);
+constexpr uint64_t baseline_xsave_components = 7 | (1ull << 9);
 
 // Extended CPUID.1 ECX: LAHF/SAHF and ABM/LZCNT.
 constexpr uint32_t baseline_extended_c = (1u << 0) | (1u << 5);
@@ -33,9 +37,10 @@ constexpr bool supports_baseline(const InstructionFeatures& f) {
     return (f.one_c & baseline_one_c) == baseline_one_c &&
            (f.one_d & baseline_one_d) == baseline_one_d &&
            (f.seven_b & baseline_seven_b) == baseline_seven_b &&
+           (f.seven_c & baseline_seven_c) == baseline_seven_c &&
            (f.extended_c & baseline_extended_c) == baseline_extended_c &&
            (f.extended_d & baseline_extended_d) == baseline_extended_d &&
-           (f.xsave_components & 7) == 7;
+           (f.xsave_components & baseline_xsave_components) == baseline_xsave_components;
 }
 
 // CPU-mask groundwork, without changing scheduling policy or CPU limits.

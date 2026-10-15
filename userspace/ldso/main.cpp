@@ -1,3 +1,4 @@
+#include <tunix/elf_properties.hpp>
 #ifdef TUNIX_LDSO_TEST
 #include <cstdint>
 #include <cstring>
@@ -263,6 +264,8 @@ void needed(const char* name) {
                 elf.phnum <= 32 && elf.phoff <= bytes &&
                 elf.phnum * sizeof(Phdr) <= bytes - elf.phoff,
             "dependency ELF");
+    require(tunix::elf::shadow_stack_property(file, bytes, elf.phoff, elf.phnum, elf.phentsize),
+            "dependency requires SHSTK property");
     auto* phdr = reinterpret_cast<const Phdr*>(file + elf.phoff);
     uintptr_t end = 0;
     for (unsigned i = 0; i < elf.phnum; ++i) {

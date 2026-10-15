@@ -419,3 +419,7 @@ void* memmove(void* d, const void* s, size_t n) {
     return d;
 }
 }
+
+extern "C" int shadow_stack_status(uint64_t* status) {
+    return int(call(TU_ARCH_PRCTL, TU_ARCH_SHSTK_STATUS, pointer(status)));
+}

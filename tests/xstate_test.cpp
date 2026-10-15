@@ -30,7 +30,7 @@ int main() {
     f.xsave = true;
     f.supported = 1;
     assert(select_mask(f) == 0);
-    Component c[8]{};
+    Component c[component_count]{};
     c[2] = {256, 576, false};
     c[5] = {64, 1088, false};
     c[6] = {512, 1152, false};
@@ -58,6 +58,18 @@ int main() {
     assert(compact_layout(0xe7, c) == 2432);
     assert(c[5].offset == 832 && c[6].offset == 896 && c[7].offset == 1408);
     assert(valid_layout(0xe7, 2432, c));
+    f = Features{true, true, true, true, true, true, true, 0x2e7};
+    f.pku = true;
+    assert(select_mask(f) == 0x2e7);
+    f.supported &= ~(1ull << 9);
+    assert(select_mask(f) == 0xe7);
+    c[9] = {8, 2688, false};
+    assert(valid_layout(0x2e7, 2696, c));
+    assert(compact_layout(0x2e7, c) == 2440);
+    assert(c[9].offset == 2432);
+    assert(valid_layout(0x2e7, 2440, c));
+    c[9].supervisor = true;
+    assert(!valid_layout(0x2e7, 2440, c));
     c[7].bytes = UINT32_MAX;
     assert(compact_layout(0xe7, c) == 0);
     std::puts("PASS: xstate feature dependencies, AVX-512 selection and bounded standard layouts");

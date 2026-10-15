@@ -106,4 +106,20 @@ user_state_test:
     pop %r12
     pop %rbx
     ret
+.global user_shadow_bad_return
+user_shadow_bad_return:
+    xorq $8, (%rsp)
+    ret
+.global user_shadow_bad_store
+user_shadow_bad_store:
+    xor %eax, %eax
+    rdsspq %rax
+    movq $0, (%rax)
+    ret
+.global user_shadow_bad_wrss
+user_shadow_bad_wrss:
+    xor %eax, %eax
+    rdsspq %rax
+    wrssq %rax, (%rax)
+    ret
 .section .note.GNU-stack,"",@progbits

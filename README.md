@@ -1,12 +1,13 @@
 # tunix
 
-A mostly C++ UNIX-like hobby kernel for the common AMD Zen 1 / Intel Skylake
+A mostly C++ UNIX-like hobby kernel for the common AMD Zen 3 / Intel Tiger Lake
 feature baseline, with x86_64 assembly entry code and future userspace services.
 It currently boots from raw disk bytes, prints to VGA and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.
 Userspace supports COW fork, clone, exec, exit/wait, basic POSIX-oriented signals,
 and a driver-thread IRQ API. Memory uses demand paging, concurrent page domains,
-SMEP/SMAP and always-on KPTI. The loader supports static/dynamic PIE, startup TLS
+SMEP/SMAP, always-on KPTI, and kernel/userspace CET shadow stacks. INVPCID and
+PKU are required; PKRU is preserved per thread. The loader supports static/dynamic PIE, startup TLS
 and non-cryptographic ASLR. The scheduler is deliberately simple. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
 Persistent filesystems and general IPC remain future work.
@@ -16,7 +17,9 @@ Persistent filesystems and general IPC remain future work.
 On Debian/Ubuntu:
 
 ```sh
-sudo apt install build-essential binutils grub-common grub-pc-bin qemu-system-x86 python3
+sudo apt install build-essential binutils grub-common grub-pc-bin python3 python3-venv \
+  curl xz-utils ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
+make qemu-build
 make check-tools
 make -j
 make run
@@ -27,17 +30,25 @@ KVM must be available and accessible; these targets do not silently fall back.
 The guest must satisfy the CPUID feature contract even when launched with host
 features. Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
 
-For explicit software emulation:
+Building the local **QEMU 11.1.2 is a prerequisite** for running or testing the OS.
+`make qemu-build` runs `tools/build-qemu.sh`, downloads the pinned release from
+QEMU, verifies its SHA-256 checksum, and builds x86-64 KVM/TCG binaries with GTK
+support. The first build needs network access, including QEMU's Python build
+dependencies. Set `QEMU_BUILD_JOBS=4 make qemu-build` to limit build parallelism
+(default: 8). Repeated invocations reuse downloaded sources and compiled objects.
 
-```sh
-make run QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client
-make run-headless QEMU_ACCEL=tcg QEMU_CPU=EPYC QEMU_CPUS=4
-make smoke QEMU_CPUS=4                # TCG with a Skylake model by default
-make smoke QEMU_TEST_CPU=EPYC QEMU_MEMORY=5G
-```
+All Makefile VM targets use `build/tools/qemu-build/qemu-system-x86_64`, even with
+alternate `BUILD_DIR` values; a `QEMU` environment/command-line override cannot
+select the system emulator. Direct Python test runners default to the same path.
+Nothing is installed system-wide. `make clean` removes the default `build/` tree,
+including QEMU; run `make qemu-build` again afterward. Cleaning an individual
+variant, such as `make clean BUILD_DIR=build/production`, preserves the shared tool.
 
-Smoke/fault/platform tests use named TCG CPU models independently of interactive
-launch defaults. A legacy `qemu64` CPU now correctly fails admission.
+CET execution also requires a KVM host exposing shadow stacks, PKU, and INVPCID.
+Kaby Lake lacks CET and is not supported.
+
+Smoke/fault/platform tests now use KVM and `host,migratable=off`. TCG is retained
+for intentional CPU rejection tests; it is not CET execution coverage.
 
 ```sh
 make help
@@ -53,7 +64,6 @@ make test-userspace                  # native KVM processes, signals, VFS and re
 make test-keyboard                   # inject real PS/2 keys; verify VGA and terminal reads
 make test-userspace USER_TEST_CPUS=16 # full userspace suite with SMP stress
 make benchmark QEMU_CPUS=4            # host/KVM performance measurements
-make benchmark QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client QEMU_CPUS=4
 make debug                           # paused KVM guest, GDB on localhost:1234
 gdb build/kernel/tunix.elf
 # target remote :1234

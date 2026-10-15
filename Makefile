@@ -30,19 +30,21 @@ help:
 	  'make test-kvm        Verify common TSC, TLB flushes, wakes and clock/HLT fallbacks' \
 	  'make test-kvm-monitor Verify native monitor waits (KVM cpu-pm opt-in)' \
 	  'make test-userspace   Validate process, COW, clone, signals, exec and device IRQs' \
+	  'make test-cet         Validate user CET/PKRU and deliberate kernel shadow faults' \
 	  'make test-keyboard    Validate PS/2 IRQ input, VGA, devfs and terminal reads' \
 	  'make test-user-irqs   Run the userspace suite including a real PIT driver' \
 	  'make benchmark       Measure IRQ, clock and memory paths using host CPU/KVM' \
+	  'make qemu-build       Build the required local QEMU 11.1.2 (GTK/KVM/TCG)' \
 	  'make check-tools      Check tools for build, images, and QEMU' \
 	  'make clean            Remove generated build artifacts' \
 	  'Overrides: CROSS=x86_64-elf- QEMU_MEMORY=128M QEMU_CPUS=4 DISK_SIZE_MB=64' \
 	  'Debug: LOG_LEVEL=0..4 SELF_TESTS=0|1 SCHED_DEBUG=0|1' \
 	  'Fallbacks: FORCE_XAPIC=1 FORCE_COUNTDOWN=1 FORCE_REFERENCE_CLOCK=1' \
 	  'State: FORCE_FXSAVE=1 FORCE_XSAVE=1 FORCE_XSAVEC=1 FORCE_MSR_TLS=1' \
-	  'Emulation: QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client; smoke uses QEMU_TEST_CPU' \
+	  'VMs: make qemu-build first; local QEMU 11 with CET-capable KVM' \
 	  'Tuning: KERNEL_TUNE=generic; MONITOR_IDLE=0 disables shallow monitor waits'
 
-check-tools:
+check-tools: check-qemu
 	@for tool in "$(CXX)" "$(CC)" "$(LD)" "$(GRUB_FILE)" "$(GRUB_MKIMAGE)" "$(PYTHON)" "$(QEMU)"; do \
 	  command -v "$$tool" >/dev/null || { echo "Missing tool: $$tool" >&2; exit 1; }; \
 	done

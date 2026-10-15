@@ -13,6 +13,8 @@ test-userspace test-user-irqs:
 	  --require 'userspace: parallel demand/COW faults passed' \
 	  --require 'userspace: fork/COW/faults/wait passed' \
 	  --require 'userspace: clone/TLS/SIMD/futex passed' \
+	  --require 'userspace: PKRU thread/fork/signal preservation passed' \
+	  --require 'userspace: CET return/store/WRSS enforcement passed' \
 	  --require 'userspace: concurrent VM region split/coalesce passed' \
 	  --require 'userspace: signals/masks/restart/stop/continue passed' \
 	  --require 'userspace: exec/descriptor inheritance passed' \
@@ -94,15 +96,13 @@ test-kvm-monitor:
 	  --require 'hardware: TLB replacement/shootdown=passed' --require 'hardware: idle IPI/timer/work wakeups=passed'
 
 test-baseline: disk
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu qemu64 \
-	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu Skylake-Client,bmi2=off \
-	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
-
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu Skylake-Client,smep=off \
-	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpu EPYC,smap=off \
-	  --expect 'tunix: CPU requires Zen 1/Skylake feature baseline'
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --accel tcg --cpu qemu64 \
+	  --expect 'tunix: CPU requires Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK)'
+	@for feature in bmi2 smep smap invpcid pku cet-ss; do \
+	  $(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" \
+	    --accel kvm --cpu "$(KVM_TEST_CPU),$$feature=off" \
+	    --expect 'tunix: CPU requires Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK)' || exit 1; \
+	done
 
 benchmark:
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/benchmark" PERF_TESTS=1
@@ -118,8 +118,8 @@ $(BUILD_DIR)/tests/timer_test: tests/timer_test.cpp kernel/irq/timer_queue.cpp k
 .PHONY: test-platform
 test-platform: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpus 4
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --machine q35 --cpus 4 --cpu Skylake-Client
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --machine pc,hpet=off --cpus 4 --cpu EPYC --memory 5G
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --machine q35 --cpus 4 --cpu "$(KVM_TEST_CPU)"
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --machine pc,hpet=off --cpus 4 --cpu "$(KVM_TEST_CPU)" --memory 5G
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --topology 6,sockets=2,cores=3,threads=1
 
 $(BUILD_DIR)/tests/acpi_test: tests/acpi_test.cpp kernel/firmware/acpi.cpp kernel/include/kernel/acpi.hpp kernel/include/kernel/memory.hpp
@@ -193,15 +193,20 @@ $(BUILD_DIR)/tests/xstate_test: tests/xstate_test.cpp kernel/include/kernel/xsta
 
 .PHONY: test-xstate
 test-xstate: disk
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpus 4 --cpu Skylake-Client
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpus 4 --cpu EPYC
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpus 4 --cpu "$(KVM_TEST_CPU)" \
+	  --timeout 60 --expect 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: PKRU thread/fork/signal preservation passed'
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/plain-xsave" FORCE_XSAVE=1 FORCE_FXSAVE=0 FORCE_MSR_TLS=1
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/plain-xsave/images/tunix.img" --cpus 4 --cpu Skylake-Client
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/plain-xsave/images/tunix.img" --cpus 4 --cpu "$(KVM_TEST_CPU)" \
+	  --timeout 60 --expect 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: PKRU thread/fork/signal preservation passed'
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/fxsave" FORCE_FXSAVE=1 FORCE_XSAVE=0 FORCE_MSR_TLS=1
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/fxsave/images/tunix.img" --cpus 4 --cpu EPYC
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/fxsave/images/tunix.img" --cpus 4 --cpu "$(KVM_TEST_CPU)" \
+	  --timeout 60 --expect 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: PKRU thread/fork/signal preservation passed'
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/compacted" FORCE_FXSAVE=0 FORCE_XSAVE=0 FORCE_XSAVEC=1
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/compacted/images/tunix.img" --cpu Skylake-Client \
-	  --expect-any '[panic] xstate: forced XSAVEC unavailable'
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/compacted/images/tunix.img" --cpus 4 --cpu "$(KVM_TEST_CPU)" --timeout 60 \
+	  --expect 'tunix: userspace process and IRQ tests passed' --expect-any '[panic] xstate: forced XSAVEC unavailable'
 
 $(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user_regions.cpp kernel/include/kernel/user_regions.hpp
 	@mkdir -p "$(@D)"
@@ -209,7 +214,24 @@ $(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/user_regions_test.cpp kernel/mm/user_regions.cpp -o "$@"
 
-$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp
+$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp include/tunix/elf_properties.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-	  -fno-sanitize-recover=all "$<" -o "$@"
+	  -fno-sanitize-recover=all -Iinclude "$<" -o "$@"
+
+.PHONY: test-cet
+test-cet: test-userspace
+	@for variant in 1 2 3 4; do \
+	  $(MAKE) disk BUILD_DIR="$(BUILD_DIR)/cet-fault-$$variant" CET_FAULT_TEST=$$variant || exit 1; \
+	  case $$variant in \
+	    1) expected='tunix: exception vector=0x0000000000000015';; \
+	    2|3) expected='tunix: exception vector=0x000000000000000e error=0x0000000000000003';; \
+	    4) expected='stack=IST1';; \
+	  esac; \
+	  $(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/cet-fault-$$variant/images/tunix.img" \
+	    --cpu "$(KVM_TEST_CPU)" --expect "$$expected" || exit 1; \
+	done
+
+# Every emulator suite shares the pinned local build, including recursive variants.
+test-userspace test-user-irqs test-keyboard test-kvm test-kvm-monitor test-baseline \
+benchmark test-platform test-faults test-interrupts test-xstate test-cet: check-qemu

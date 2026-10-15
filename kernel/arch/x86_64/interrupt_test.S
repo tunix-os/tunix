@@ -110,4 +110,24 @@ x86_interrupt_fault_test:
     ud2
 .size x86_interrupt_fault_test, . - x86_interrupt_fault_test
 #endif
+#ifdef TUNIX_CET_FAULT_TEST
+.global x86_cet_fault_test
+x86_cet_fault_test:
+#if TUNIX_CET_FAULT_TEST == 1
+    xorq $8, (%rsp)
+    ret
+#elif TUNIX_CET_FAULT_TEST == 2
+    rdsspq %rax
+    movq $0, (%rax)
+#elif TUNIX_CET_FAULT_TEST == 3
+    movq $0, (%rdi)
+#elif TUNIX_CET_FAULT_TEST == 4
+    lea 9(%rdi), %rax
+    wrssq %rax, (%rdi)           /* Valid restore token at the lowest stack word. */
+    rstorssp (%rdi)
+    call .Lcet_overflow          /* Shadow push hits the lower guard. */
+.Lcet_overflow:
+#endif
+    ud2
+#endif
 .section .note.GNU-stack,"",@progbits

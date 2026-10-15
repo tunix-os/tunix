@@ -14,8 +14,9 @@ is deliberately a simple per-CPU FIFO policy; cache/SMT/NUMA policy is deferred.
 
 Every BSP/AP passes a generic, general-register-only CPUID gate before entering
 modern compiler-generated C++. Admission is feature-based, using the common
-Zen 1/Skylake instruction set: the hardware part of x86-64-v3 plus APIC, NX, PAT,
-RDTSCP, FSGSBASE, CLFLUSH, ADX, SMEP, and SMAP. OSXSAVE is configured by the kernel and is
+Zen 3/Tiger Lake-class feature set: the hardware part of x86-64-v3 plus APIC, NX, PAT,
+RDTSCP, FSGSBASE, CLFLUSH, ADX, SMEP, SMAP, INVPCID, PKU, and CET shadow stacks.
+PKRU storage (XCR0 component 9) is required. Kaby Lake lacks CET. OSXSAVE is configured by the kernel and is
 not a hardware admission bit. CPU family names do not substitute for checks.
 Older CPUs missing any required feature stop with a serial diagnostic. SMEP/SMAP
 are required by admission and enabled on every CPU. Always-on KPTI uses paired
@@ -34,7 +35,7 @@ exceptions/RTTI, and no global constructors. Heap allocation is explicit through
 | AVX/AVX2, optional AVX-512 | Explicit code only; CPUID and enabled XCR0 state gate use |
 | Extended-state saves | Prefer XSAVEOPT; XSAVEC if XSAVEOPT is absent; otherwise XSAVE |
 | FSGSBASE | Used for FS switching; diagnostic MSR fallback remains available |
-| PCID/INVPCID | Independently gated; per-CPU kernel/user tags 0/1, invalidated before reuse |
+| PCID/INVPCID | PCID optional, INVPCID mandatory; per-CPU kernel/user tags 0/1, invalidated before reuse |
 | CLFLUSHOPT | Explicit gated helper, CLFLUSH fallback, completion fence |
 | PREFETCHW | Explicit gated helper, PREFETCHT0 fallback |
 | MONITOR/MWAIT or MONITORX/MWAITX | Shallow idle only, with ARAT and IF-enabled wakeups |
@@ -104,11 +105,63 @@ never use modified-state skipping. XSAVE/XSAVEOPT use the standard layout;
 XSAVEC uses the compacted layout, including XCOMP_BV and CPUID-specified component
 alignment. XRSTOR accepts both. The BSP selects the format, mask, and size, and
 APs validate the exact common layout. Enabled state includes x87/SSE, AVX when
-available, and all dependent AVX-512 components when enumerated. MPX, PKRU, AMX,
-and supervisor state are excluded. Images are limited to 4096 bytes.
+available, all dependent AVX-512 components when enumerated, and PKRU (component 9).
+MPX, AMX, and supervisor XSAVE state are excluded. User and kernel SSPs have explicit context-switch ownership. CET policy is
+immutable per CPU, avoiding redundant policy MSR writes on switches. FXSAVE diagnostics preserve PKRU
+separately at offset 512 in a 576-byte image. Images are limited to 4096 bytes.
 `FORCE_FXSAVE`, `FORCE_XSAVE`, and `FORCE_XSAVEC` are mutually exclusive diagnostics;
 forcing an unavailable backend fails explicitly. The hardware admission gate
 still applies to diagnostic builds.
+
+## CET and protection-key state
+
+CET shadow stacks are mandatory in supervisor and user execution after bootstrap;
+IBT and PKS are separate features and are not enabled. CR4.CET is set only after
+CR0.WP. Each BSP/AP activates supervisor CET through a fresh, nonreturning assembly
+continuation, avoiding returns through pre-CET call frames. Ordinary C++ stays
+GPR-only; CALL/RET checking needs no compiler-inserted software shadow stores.
+
+Each kernel thread owns a guarded 32-KiB shadow stack and a saved restore-token
+address. Context switching uses RSTORSSP/SAVEPREVSSP, preserving suspended IRQ
+frames and allowing SMP migration. Each CPU owns a 32-KiB idle shadow stack and
+four 16-KiB entry/IST shadow stacks. The BSP prepares AP mappings before SIPI;
+AP startup must not wait for a TLB acknowledgment from the polling BSP.
+
+SYSCALL leaves supervisor SSP zero. After loading the full root, assembly creates
+a fresh thread restore token before its first CALL. User-origin interrupts release
+the hardware-acquired entry token before the same transition. Kernel interrupts
+retain hardware CS/RIP/SSP frames. User return acquires the per-CPU entry token
+with SETSSBSY before loading the restricted root; IRET releases it. Restricted
+roots map only entry/IST shadow pages and the IST-indexed SSP table, never thread
+shadow stacks. Fatal IST paths retain their emergency stack pair.
+
+Supervisor WRSS is enabled for audited token initialization; userspace WRSS is
+always disabled. Shadow backing has no writable direct-map alias. Direct-map
+huge pages split under 15 physical-domain locks (one lock per hashed 1-GiB range);
+split tables remain permanent, so concurrent snapshot walks need no reclamation.
+Initialized private allocations are sealed before publication, and aliases become
+writable again only after stack retirement. Ordinary RO/COW mappings clear dirty
+when removing write permission: RO+dirty is the architectural shadow-stack type.
+CET-capable CPUs do not race a hardware dirty update into an RO PTE (Intel SDM
+Volume 3A, Accessed and Dirty Flags).
+
+Retired user tasks remain counted until their shadow mappings are reclaimed.
+Exec waits for sole ownership before replacing the process address space, so
+retirement cannot accidentally reclaim a sibling's stack from the new image.
+
+PKRU is per-thread state in all save backends; CR4.PKE is enabled on every CPU.
+Region metadata carries a key, initially zero, and preserves it across splits,
+coalescing, demand faults, protection changes and fork/COW. There are no public
+key-allocation syscalls yet. Checked copies through supervisor aliases intentionally
+follow VM permissions rather than PKRU; future compartment APIs must explicitly
+choose and implement their copy authorization policy. PKU is not a security
+boundary against arbitrary WRPKRU instructions in mutually hostile code.
+
+The first version uses eager kernel/user shadow backing and eager fork copies,
+including inherited inactive thread shadow mappings. User shadow stacks are fixed
+at 64 KiB with guards at both ends. Dynamic growth, shadow-stack COW, public
+coroutine/nonlocal-unwind APIs and fine-grained service compartments are deferred.
+General IPC remains future work; message delivery never transfers an SSP.
 
 ## Firmware, IRQs, and clocks
 
@@ -215,8 +268,7 @@ rejection when the emulator masks that feature. Self-test source files live in
 
 `make benchmark` defaults to host CPU/KVM and reports TSC ticks for general vs
 full-state interrupt entry, simultaneous per-CPU clock reads, bulk alloc/free,
-shootdown/checkpoint counts, and warmed heap allocation. TCG is useful for
-functional checks and transaction counts, not hardware speed claims. The current
+shootdown/checkpoint counts, and warmed heap allocation. TCG is used for baseline rejection; CET execution tests require QEMU 11+ with KVM. The current
 KVM validation uses direct host execution. `make test-kvm` requires an actual
 common-TSC selection and runs clock monotonicity/migration/timer tests, warmed
 TLB replacement tests, and idle wakeup tests; it also boots forced reference/HLT
@@ -238,11 +290,25 @@ translation, then tests both the production full shootdown and the exact
 INVPCID type-1 helper; descriptor PCID=0 works even with CR4.PCIDE clear.
 This host's native and KVM CPUID report PCID absent. A disposable guest with
 QEMU's forced PCID override raised #GP on the CR4.PCIDE write. Production
-now gates PCID independently and provides a PCIDE-clear invalidation fallback; an active
+gates PCID independently and requires INVPCID for invalidation; an active
 PCID boot still needs a capable platform. Do not infer support from Zen model
 names or conflate INVPCID with PCID. The architectural tests verify behavior,
 not performance. The initial tag pair is recycled on scheduler admission rather
 than retained for inactive processes.
+
+Build the pinned local emulator with `make qemu-build` before any VM validation;
+all Makefile VM targets use that binary across BUILD_DIR variants. See
+[build prerequisites](../README.md#build-and-run) for dependencies and cleanup behavior.
+
+The CET baseline was validated with local QEMU 11.0.0/KVM at 1, 4 and 16 CPUs,
+including user/kernel enforcement, allocation rollback, signal nesting, and
+XSAVE/XSAVEC/FXSAVE PKRU preservation. Production builds, PS/2/VGA tests,
+xAPIC/countdown/reference-clock fallback, native monitor wakes, and platform/fault
+regressions passed. The current KVM profile exposes XCR0=0x207 and no PCID;
+AVX-512 execution and active PCID are not coverage claims for this CET run.
+The four-CPU KVM microbenchmark reported approximately 2160/2855 TSC ticks for
+GPR/full-state IRQ entry and 1754–2732 ticks for a shared-space 256-byte copyout/in.
+These are single-run measurements, not an isolated measurement of CET overhead.
 
 ## Raw disk layout
 

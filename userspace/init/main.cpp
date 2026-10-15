@@ -164,7 +164,7 @@ void recover_fault(int signo, siginfo_t* info, void* pointer) {
 }
 
 void signal_tests() {
-    struct sigaction action{};
+    struct sigaction action {};
 
     action.sa_handler = handler;
     action.sa_flags = SA_RESTART;
@@ -305,6 +305,131 @@ struct TestThread {
         munmap(tls, 4096);
     }
 };
+
+extern "C" void user_shadow_bad_return();
+extern "C" void user_shadow_bad_store();
+extern "C" void user_shadow_bad_wrss();
+
+void shadow_tests() {
+    uint64_t status = 0;
+    check(shadow_stack_status(&status) == 0 && status == TU_SHSTK_ENABLED,
+          "shadow stack status API");
+    uintptr_t ssp = 0;
+    asm volatile("rdsspq %0" : "+r"(ssp));
+    check(ssp != 0, "userspace shadow stack enabled");
+    check(mprotect(reinterpret_cast<void*>(ssp & ~uintptr_t(4095)), 4096, PROT_READ | PROT_WRITE) ==
+              -1,
+          "shadow mprotect denied");
+    check(munmap(reinterpret_cast<void*>(ssp & ~uintptr_t(4095)), 4096) == -1,
+          "active shadow unmap denied");
+    const int zero = open("/dev/zero", O_RDONLY);
+    check(zero >= 0 && read(zero, reinterpret_cast<void*>(ssp), 8) == -1 && errno == EFAULT,
+          "shadow copyout denied");
+    close(zero);
+    void (*const violations[])() = {user_shadow_bad_return, user_shadow_bad_store,
+                                    user_shadow_bad_wrss};
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto child = fork();
+        check(child >= 0, "shadow violation fork");
+        if (!child) {
+            violations[i]();
+            _exit(99);
+        }
+        const auto status = collect(child);
+        check(WIFSIGNALED(status) && WTERMSIG(status) == (i == 2 ? SIGILL : SIGSEGV),
+              "shadow hardware violation");
+    }
+    print("userspace: CET return/store/WRSS enforcement passed\n");
+}
+
+uint32_t pkru_read() {
+    uint32_t value, unused;
+    asm volatile("rdpkru" : "=a"(value), "=d"(unused) : "c"(0));
+    return value;
+}
+
+void pkru_write(uint32_t value) {
+    asm volatile("wrpkru" : : "a"(value), "c"(0), "d"(0) : "memory");
+}
+
+volatile unsigned pkru_depth = 0;
+
+void pkru_handler(int) {
+    check(pkru_read() == 0, "signal initial PKRU");
+    pkru_write(1u << 28);
+    pkru_depth = pkru_depth + 1;
+    if (pkru_depth == 1) {
+        raise(SIGUSR2);
+        check(pkru_read() == (1u << 28), "nested signal PKRU restoration");
+    }
+    pkru_depth = pkru_depth - 1;
+}
+
+int pkru_worker(void* argument) {
+    check(pkru_read() == (1u << 30), "clone PKRU inheritance");
+    const auto value = uint32_t(reinterpret_cast<uintptr_t>(argument));
+    pkru_write(value);
+    for (unsigned i = 0; i < 128; ++i) {
+        sched_yield();
+        check(pkru_read() == value, "thread PKRU preservation");
+    }
+    return 0;
+}
+
+void protection_fault(int signo, siginfo_t* info, void*) {
+    _exit(signo == SIGSEGV && info->si_code == TU_SEGV_PKERR ? 0 : 90);
+}
+
+void pkru_tests() {
+    check(pkru_read() == 0, "initial PKRU");
+    pkru_write(1u << 30);
+    TestThread threads[4];
+    for (unsigned i = 0; i < 4; ++i)
+        threads[i].start(pkru_worker, reinterpret_cast<void*>(uintptr_t((i + 1) << 20)));
+    for (auto& thread : threads)
+        thread.join();
+    check(pkru_read() == (1u << 30), "parent PKRU preservation");
+    auto pid = fork();
+    if (!pid)
+        _exit(pkru_read() == (1u << 30) ? 0 : 1);
+    check(WEXITSTATUS(collect(pid)) == 0, "fork PKRU inheritance");
+
+    struct sigaction action {};
+
+    action.sa_handler = pkru_handler;
+    action.sa_flags = SA_NODEFER;
+    check(sigaction(SIGUSR2, &action, nullptr) == 0, "PKRU signal registration");
+    check(raise(SIGUSR2) == 0, "PKRU signal delivery");
+    check(pkru_read() == (1u << 30), "signal PKRU restoration");
+    action.sa_handler = SIG_DFL;
+    sigaction(SIGUSR2, &action, nullptr);
+    pkru_write(0);
+    for (unsigned rights = 1; rights <= 2; ++rights) {
+        pid = fork();
+        check(pid >= 0, "PKU fault fork");
+        if (!pid) {
+            action.sa_sigaction = protection_fault;
+            action.sa_flags = SA_SIGINFO;
+            check(sigaction(SIGSEGV, &action, nullptr) == 0, "PKU fault handler");
+            if (rights == 1) {
+                asm volatile("wrpkru; movl (%3), %%eax"
+                             : "+a"(rights)
+                             : "c"(0), "d"(0), "r"(&isolated)
+                             : "memory");
+            } else {
+                asm volatile("wrpkru; movl $1, (%3)"
+                             :
+                             : "a"(rights), "c"(0), "d"(0), "r"(&isolated)
+                             : "memory");
+            }
+            pkru_write(0);
+            _exit(99);
+        }
+        check(WEXITSTATUS(collect(pid)) == 0, "PKU hardware access/write fault and signal code");
+    }
+    print("userspace: PKRU thread/fork/signal preservation passed\n");
+    print("userspace: PKU access/write enforcement passed\n");
+}
 
 struct Gate {
     uint32_t ready = 0, open = 0;
@@ -631,6 +756,8 @@ extern "C" int main(int argc, char** argv, char**) {
     check(tunix_syscall6(9999, 0, 0, 0, 0, 0, 0) == -ENOSYS, "unknown syscall");
     fork_tests();
     clone_tests();
+    shadow_tests();
+    pkru_tests();
     region_tests();
     demand_tests();
     signal_tests();

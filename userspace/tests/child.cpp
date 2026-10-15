@@ -14,6 +14,10 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    uint32_t pkru, unused;
+    asm volatile("rdpkru" : "=a"(pkru), "=d"(unused) : "c"(0));
+    if (pkru)
+        return 5;
     uint32_t mxcsr;
     uint16_t control;
     asm volatile("stmxcsr %0; fnstcw %1" : "=m"(mxcsr), "=m"(control));

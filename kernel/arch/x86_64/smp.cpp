@@ -13,6 +13,8 @@
 #include <kernel/cpu_policy.hpp>
 #include <kernel/x86_features.hpp>
 
+extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* argument);
+
 namespace kernel::smp {
 namespace {
 constexpr uint8_t mailbox_vector =
@@ -99,6 +101,12 @@ void worker(void*) {
     __atomic_store_n(&worker_ok[id], ok, __ATOMIC_RELEASE);
 }
 
+[[noreturn]] void secondary_ready(void* pointer) {
+    auto* cpu = static_cast<x86::CpuLocal*>(pointer);
+    __atomic_store_n(&cpu->online, true, __ATOMIC_RELEASE);
+    thread::idle();
+}
+
 // Publish online only after CPU-local IRQ, clock, timer, and scheduler state
 // is ready. The BSP then admits this CPU to placement and shootdown masks.
 extern "C" [[noreturn]] void secondary_main(x86::CpuLocal* cpu) {
@@ -109,8 +117,7 @@ extern "C" [[noreturn]] void secondary_main(x86::CpuLocal* cpu) {
     timer::initialize_local();
     install_handlers();
     thread::initialize_local();
-    __atomic_store_n(&cpu->online, true, __ATOMIC_RELEASE);
-    thread::idle();
+    x86_cet_start(secondary_ready, cpu);
 }
 }
 
@@ -135,6 +142,7 @@ bool initialize() {
         auto& cpu = x86::cpu_at({expected});
         cpu.id = {expected};
         cpu.apic_id = {processor.apic_id};
+        thread::prepare_cpu_shadows(cpu);
         const auto stack = memory::allocate_pages(4, true);
         if (!stack.base)
             return false;

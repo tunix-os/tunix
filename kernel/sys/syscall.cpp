@@ -130,6 +130,10 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return protect(*p.space, a, (b + 4095) & ~uint64_t(4095), unsigned(c)) ? 0 : -TU_ENOMEM;
     case TU_ARCH_PRCTL:
+        if (a == TU_ARCH_SHSTK_STATUS) {
+            const uint64_t status = TU_SHSTK_ENABLED;
+            return copy_to(*p.space, b, &status, sizeof(status)) ? 0 : -TU_EFAULT;
+        }
         if (a == 0x1001 || a == 0x1002) {
             if (b > 0x00007fffffffffff && b < 0xffff800000000000ull)
                 return -TU_EINVAL;

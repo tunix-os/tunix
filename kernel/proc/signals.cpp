@@ -287,8 +287,8 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         if (!p)
             continue;
         const bool selected =
-            pid == 0    ? __atomic_load_n(&p->group, __ATOMIC_ACQUIRE) ==
-                              __atomic_load_n(&caller.process->group, __ATOMIC_ACQUIRE)
+            pid == 0 ? __atomic_load_n(&p->group, __ATOMIC_ACQUIRE) ==
+                           __atomic_load_n(&caller.process->group, __ATOMIC_ACQUIRE)
             : pid == -1 ? p->pid != 1
                         : int64_t(__atomic_load_n(&p->group, __ATOMIC_ACQUIRE)) == -int64_t(pid);
         if (selected) {
@@ -328,6 +328,11 @@ long signal_return(x86::InterruptFrame& frame) {
     --task.signal_depth;
     // User-supplied XRSTOR headers/MXCSR could fault in ring 0. The protected
     // image restores the interrupted state without trusting those encodings.
+    if (x86::rdmsr(0x6a7) != save.shadow_ssp ||
+        !valid_shadow_stack(task.shadow_base, save.shadow_ssp)) {
+        terminate(p, TU_SIGSEGV);
+        return -TU_EFAULT;
+    }
     x86_xstate_restore(save.image);
     frame = replacement;
     return long(frame.rax);
@@ -402,6 +407,13 @@ void deliver_signals(x86::InterruptFrame& frame) {
         auto& save = task.signals[task.signal_depth];
         save.frame = frame;
         save.mask = task.suspended_mask ? task.previous_mask : task.mask;
+        save.shadow_ssp = x86::rdmsr(0x6a7);
+        if (!valid_shadow_stack(task.shadow_base, save.shadow_ssp) ||
+            save.shadow_ssp < task.shadow_base + 4096 + 8 ||
+            !write_shadow_stack(*p.space, save.shadow_ssp - 8, a.restorer)) {
+            terminate(p, TU_SIGSEGV);
+            continue;
+        }
         x86_xstate_save_full(save.image);
         // Preserve the SysV red zone and make handler RSP % 16 == 8.
         if (frame.rsp < bottom + 128 + sizeof(tunix_signal_frame)) {
@@ -427,6 +439,10 @@ void deliver_signals(x86::InterruptFrame& frame) {
                          (task.mask | a.mask | ((a.flags & TU_SA_NODEFER) ? 0 : bit(signo))) &
                              ~unmaskable,
                          __ATOMIC_RELEASE);
+        // Signals start with access to key 0, including their ordinary stack.
+        // sigreturn restores the interrupted PKRU from the kernel-held image.
+        x86::xstate::write_pkru(0);
+        x86::wrmsr(0x6a7, save.shadow_ssp - 8);
         frame.rsp = save.address;
         frame.rip = a.handler;
         frame.rdi = signo;
@@ -456,8 +472,12 @@ bool fault(x86::InterruptFrame& frame) {
         terminate(*task->process, signo);
     else
         post_signal(*task->process, signo,
-                    {signo, frame.vector == 14 && (frame.error & 1) ? 2 : 1, task->process->pid, 0,
-                     frame.vector == 14 ? frame.cr2 : frame.rip},
+                    {signo,
+                     frame.vector == 21                         ? TU_SEGV_CPERR
+                     : frame.vector == 14 && (frame.error & 32) ? TU_SEGV_PKERR
+                     : frame.vector == 14 && (frame.error & 1)  ? TU_SEGV_ACCERR
+                                                                : TU_SEGV_MAPERR,
+                     task->process->pid, 0, frame.vector == 14 ? frame.cr2 : frame.rip},
                     task);
     x86::disable_interrupts();
     return true;
@@ -469,7 +489,8 @@ void return_to_user(x86::InterruptFrame& frame) {
     x86::enable_interrupts();
     deliver_signals(frame);
     auto& p = *current_task()->process;
-    if (!valid_context(p, frame)) {
+    if (!valid_context(p, frame) ||
+        !valid_shadow_stack(current_task()->shadow_base, x86::rdmsr(0x6a7))) {
         terminate(p, TU_SIGSEGV);
         exit_task(TU_SIGSEGV, false);
     }

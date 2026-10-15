@@ -11,6 +11,7 @@ struct Process;
 
 struct SignalSave {
     uintptr_t address = 0;
+    uintptr_t shadow_ssp = 0;
     x86::InterruptFrame frame{};
     uint64_t mask = 0;
     alignas(64) uint8_t image[x86::xstate::maximum_bytes]{};
@@ -27,6 +28,7 @@ struct Task {
     uint64_t previous_mask = 0;
     tunix_siginfo info[65]{};
     uintptr_t clear_tid = 0;
+    uintptr_t shadow_base = 0;
     bool terminate = false, exiting = false;
     int exit_status = 0;
     unsigned signal_depth = 0;

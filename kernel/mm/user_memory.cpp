@@ -5,6 +5,7 @@
 #include <kernel/frame_cache.hpp>
 #include <kernel/x86_features.hpp>
 #include <new>
+#include <kernel/xstate.hpp>
 
 extern "C" char entry_text_start[], entry_text_end[], entry_data_start[], entry_data_end[];
 
@@ -28,6 +29,7 @@ struct Frame {
     uint64_t physical;
     unsigned references;
     Frame* next;
+    bool shadow = false;
 };
 
 struct alignas(64) Bucket {
@@ -173,8 +175,12 @@ public:
                 continue;
             }
             auto* region = space_.regions.find(boundaries_[i]);
-            *tail = {boundaries_[i], region->end, region->offset + boundaries_[i] - region->begin,
-                     region->permissions, region->backing};
+            *tail = {boundaries_[i],
+                     region->end,
+                     region->offset + boundaries_[i] - region->begin,
+                     region->permissions,
+                     region->backing,
+                     region->protection_key};
             retain_backing(*tail->backing);
             space_.regions.remove(region->begin);
             region->end = boundaries_[i];
@@ -197,6 +203,7 @@ void coalesce(Space& space, uintptr_t begin, uintptr_t end) {
         }
         if (node->end == next->begin && node->backing == next->backing &&
             node->permissions == next->permissions &&
+            node->protection_key == next->protection_key && node->kind == next->kind &&
             node->offset + node->end - node->begin == next->offset) {
             space.regions.remove(node->begin);
             space.regions.remove(next->begin);
@@ -216,8 +223,10 @@ bool clone_regions(Space& child, const Space& parent) {
         if (!storage) {
             return false;
         }
-        auto* copy = new (storage) Region{region->begin, region->end, region->offset,
-                                          region->permissions, region->backing};
+        auto* copy =
+            new (storage) Region{region->begin,       region->end,     region->offset,
+                                 region->permissions, region->backing, region->protection_key,
+                                 region->kind};
         retain_backing(*copy->backing);
         insert_region(child, *copy);
     }
@@ -275,6 +284,19 @@ uint64_t new_frame() {
     return physical;
 }
 
+bool seal_shadow_frame(uint64_t physical) {
+    if (!memory::protect_shadow_backing({physical}, true))
+        return false;
+    auto& b = bucket(physical);
+    LockedIrq guard(b.lock);
+    for (auto* frame = b.head; frame; frame = frame->next)
+        if (frame->physical == physical) {
+            frame->shadow = true;
+            return true;
+        }
+    debug::panic("user-vm", "unowned shadow frame");
+}
+
 bool exclusive_frame(uint64_t physical) {
     auto& b = bucket(physical);
     LockedIrq guard(b.lock);
@@ -313,6 +335,8 @@ void release_frame(uint64_t physical) {
         }
     }
     if (retired) {
+        if (retired->shadow && !memory::protect_shadow_backing({physical}, false))
+            debug::panic("user-vm", "shadow alias reclamation failed");
         if (!memory::pages.release(physical))
             debug::panic("user-vm", "frame reclamation failed");
         memory::deallocate(retired);
@@ -467,6 +491,10 @@ bool populate_locked(Space& space, uintptr_t address, bool output, bool instruct
     if (!region || !region->permissions || (output && !(region->permissions & write)) ||
         (instruction && !(region->permissions & execute)))
         return false;
+    if (region->kind == RegionKind::shadow_stack) {
+        const auto* entry = leaf(space, address);
+        return !output && !instruction && entry && (*entry & present);
+    }
     auto* entry = leaf(space, address, true);
     if (!entry)
         return false;
@@ -483,7 +511,7 @@ bool populate_locked(Space& space, uintptr_t address, bool output, bool instruct
             copy(reinterpret_cast<uint8_t*>(table(physical)) + begin - offset,
                  backing.data + begin - backing.page_offset, end - begin);
         __atomic_store_n(entry,
-                         physical | present | user |
+                         physical | present | user | (uint64_t(region->protection_key) << 59) |
                              ((region->permissions & write) ? writable : 0) |
                              ((region->permissions & execute) ? 0 : nx),
                          __ATOMIC_RELEASE);
@@ -523,8 +551,22 @@ bool clone_table(Space& child, uint64_t physical, unsigned shift, uintptr_t pref
         auto* destination = leaf(child, address, true);
         if (!destination)
             return false;
+        const auto* region = child.regions.find(address);
+        if (region && region->kind == RegionKind::shadow_stack) {
+            const auto physical = new_frame();
+            if (!physical)
+                return false;
+            copy(table(physical), table(entry & address_mask), 4096);
+            if (!seal_shadow_frame(physical)) {
+                release_frame(physical);
+                return false;
+            }
+            *destination = physical | (entry & ~address_mask);
+            ++child.page_count;
+            continue;
+        }
         if (entry & writable) {
-            entry = (entry & ~writable) | cow;
+            entry = (entry & ~(writable | (1ull << 6))) | cow;
             __atomic_store_n(&entries[i], entry, __ATOMIC_RELEASE);
         }
         retain_frame(entry & address_mask);
@@ -620,7 +662,7 @@ void replace_current(Space& space) {
 
 namespace {
 bool entry_mapping(Space& space, uintptr_t begin, uintptr_t end, bool writable_page,
-                   bool executable_page) {
+                   bool executable_page, bool shadow = false) {
     for (auto address = begin; address < end; address += 4096) {
         auto* entries = table(space.user_root);
         for (unsigned shift = 39; shift > 12; shift -= 9) {
@@ -638,7 +680,7 @@ bool entry_mapping(Space& space, uintptr_t begin, uintptr_t end, bool writable_p
             return false;
         entries[(address >> 12) & 511] = (mapping.physical.value & address_mask) | present |
                                          (writable_page ? writable : 0) |
-                                         (executable_page ? 0 : nx);
+                                         (executable_page ? 0 : nx) | (shadow ? (1ull << 6) : 0);
     }
     return true;
 }
@@ -655,6 +697,11 @@ bool build_entry_root(Space& space) {
         if (!entry_mapping(space, base, base + 4096, true, false) ||
             !entry_mapping(space, descriptors, descriptors + 4096, true, false))
             return false;
+        const uintptr_t shadow_tops[] = {cpu.entry_shadow_top, cpu.interrupt_ssp[1],
+                                         cpu.interrupt_ssp[2], cpu.interrupt_ssp[3]};
+        for (auto top : shadow_tops)
+            if (!top || !entry_mapping(space, top + 8 - 16384, top + 8, false, false, true))
+                return false;
         x86::EmergencyStack* stacks[] = {&cpu.entry, &cpu.emergency[0], &cpu.emergency[1],
                                          &cpu.emergency[2]};
         for (auto* stack : stacks) {
@@ -785,10 +832,18 @@ uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned per
     return chosen;
 }
 
-bool unmap(Space& space, uintptr_t address, size_t bytes) {
+static bool unmap_range(Space& space, uintptr_t address, size_t bytes, bool shadow) {
     if (!page_range(address, bytes))
         return false;
     Guard guard(space);
+    for (auto* region = space.regions.first_overlap(address, address + bytes);
+         region && region->begin < address + bytes;
+         region = space.regions.lower_bound(region->end)) {
+        if ((region->kind == RegionKind::shadow_stack) != shadow)
+            return false;
+        if (shadow && (region->begin != address || region->end != address + bytes))
+            return false;
+    }
     RegionSplits splits(space, address, address + bytes);
     if (!splits.prepare()) {
         return false;
@@ -828,10 +883,73 @@ bool unmap(Space& space, uintptr_t address, size_t bytes) {
     return true;
 }
 
+bool unmap(Space& space, uintptr_t address, size_t bytes) {
+    return unmap_range(space, address, bytes, false);
+}
+
+bool release_shadow_stack(Space& space, uintptr_t base) {
+    return unmap_range(space, base, shadow_reservation_bytes, true);
+}
+
+uintptr_t map_shadow_stack(Space& space) {
+    uintptr_t base = 0;
+    bool ok = true;
+    {
+        Guard guard(space);
+        base = space.regions.find_gap(space.hint, top, shadow_reservation_bytes);
+        if (!base)
+            base = space.regions.find_gap(bottom, top, shadow_reservation_bytes);
+        if (!base || !map_locked(space, base, shadow_reservation_bytes, read, true))
+            return 0;
+        space.regions.find(base)->kind = RegionKind::shadow_stack;
+        for (auto address = base + 4096; address < base + 4096 + shadow_stack_bytes;
+             address += 4096) {
+            auto* entry = leaf(space, address, true);
+            const auto physical = entry ? new_frame() : 0;
+            if (!physical || !seal_shadow_frame(physical)) {
+                if (physical)
+                    release_frame(physical);
+                ok = false;
+                break;
+            }
+            *entry = physical | present | user | nx | (1ull << 6);
+            ++space.page_count;
+        }
+    }
+    if (!ok) {
+        release_shadow_stack(space, base);
+        return 0;
+    }
+    return base;
+}
+
+bool write_shadow_stack(Space& space, uintptr_t address, uint64_t value) {
+    Guard guard(space, true);
+    PageGuard page(space, address);
+    const auto* region = space.regions.find(address);
+    if (!region || region->kind != RegionKind::shadow_stack || (address & 7) ||
+        address < region->begin + 4096 || address >= region->end - 4096)
+        return false;
+    // Only this audited helper accesses user virtual storage directly. The
+    // topology/page leases prevent unmapping; IRQ exclusion pins the active CR3.
+    x86::IrqGuard irq;
+    if (x86::current_cpu().user_space != &space)
+        return false;
+    const auto pkru = x86::xstate::read_pkru();
+    x86::xstate::write_pkru(0);
+    asm volatile("wrussq %1,(%0)" : : "r"(address), "r"(value) : "memory");
+    x86::xstate::write_pkru(pkru);
+    return true;
+}
+
 bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
     if (!page_range(address, bytes) || !permissions_valid(permissions))
         return false;
     Guard guard(space);
+    for (auto* region = space.regions.first_overlap(address, address + bytes);
+         region && region->begin < address + bytes; region = space.regions.lower_bound(region->end))
+        if (region->kind != RegionKind::ordinary)
+            return false;
     if (!space.regions.covered(address, address + bytes)) {
         return false;
     }
@@ -852,7 +970,7 @@ bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions
         // A newly writable private mapping may still reference a fork sibling.
         // Always take the COW fault rather than granting write to a shared frame.
         auto value =
-            (*entry & ~(writable | cow | nx | present | inactive)) |
+            (*entry & ~(writable | (1ull << 6) | cow | nx | present | inactive)) |
             (permissions ? present : inactive) |
             ((permissions & write) ? (exclusive_frame(*entry & address_mask) ? writable : cow)
                                    : 0) |
@@ -952,9 +1070,12 @@ bool demand_self_test() {
     constexpr size_t bytes = 1ull << 40;
     if (!space || map_anonymous(*space, base, bytes, read | write) != base || space->page_count)
         return false;
+    // No public key-assignment API yet. Exercise metadata/PTE propagation with
+    // an inactive synthetic space, so this does not change a running task's rights.
+    space->regions.find(base)->protection_key = 7;
     auto* child = fork_space(*space);
-    if (!child || child->page_count || !protect(*space, base, bytes, read) ||
-        !protect(*space, base, bytes, read | write))
+    if (!child || child->regions.find(base)->protection_key != 7 || child->page_count ||
+        !protect(*space, base, bytes, read) || !protect(*space, base, bytes, read | write))
         return false;
     uint32_t word = 99;
     // No table/frame allocation during mmap; each fault preparation failure
@@ -968,13 +1089,58 @@ bool demand_self_test() {
         if (space->page_count || word != 99)
             return false;
     }
-    if (!copy_from(*space, &word, base, sizeof(word)) || word || space->page_count != 1)
+    if (!copy_from(*space, &word, base, sizeof(word)) || word || space->page_count != 1 ||
+        ((*leaf(*space, base) >> 59) & 15) != 7)
         return false;
+    auto* resident = fork_space(*space);
     word = 42;
+    if (!resident || !copy_to(*resident, base, &word, sizeof(word)) ||
+        ((*leaf(*resident, base) >> 59) & 15) != 7 ||
+        resident->regions.find(base)->protection_key != 7)
+        return false;
+    release_space(*resident);
     if (!copy_to(*child, base, &word, sizeof(word)) ||
         !copy_from(*space, &word, base, sizeof(word)) || word || !protect(*space, base, 4096, 0) ||
         resolve_fault(*space, base, 4) || resolve_fault(*space, base + 4096, 20) ||
         !unmap(*space, base, bytes) || space->page_count || space->regions.count())
+        return false;
+    release_space(*space);
+    release_space(*child);
+    return true;
+}
+
+bool shadow_memory_self_test() {
+    auto* space = create_space();
+    if (!space)
+        return false;
+    for (size_t budget = 0; budget < shadow_stack_bytes / 4096; ++budget) {
+        frame_budget = budget;
+        const auto base = map_shadow_stack(*space);
+        frame_budget = SIZE_MAX;
+        if (base || space->page_count || space->regions.count())
+            return false;
+    }
+    const auto base = map_shadow_stack(*space);
+    if (!base || space->page_count != shadow_stack_bytes / 4096 ||
+        protect(*space, base + 4096, 4096, read | write) ||
+        unmap(*space, base, shadow_reservation_bytes) || resolve_fault(*space, base, 4) ||
+        resolve_fault(*space, base + shadow_reservation_bytes - 1, 4))
+        return false;
+    uint64_t contents = UINT64_MAX;
+    if (!copy_from(*space, &contents, base + 4096, sizeof(contents)) || contents ||
+        copy_to(*space, base + 4096, &contents, sizeof(contents)))
+        return false;
+    const auto original = *leaf(*space, base + 4096);
+    memory::Mapping alias;
+    if ((original & (writable | (1ull << 6))) != (1ull << 6) ||
+        !memory::query({memory::direct_base + (original & address_mask)}, alias) ||
+        alias.access != memory::Access::read_only)
+        return false;
+    auto* child = fork_space(*space);
+    if (!child || (*leaf(*child, base + 4096) & address_mask) == (original & address_mask) ||
+        child->regions.find(base)->kind != RegionKind::shadow_stack)
+        return false;
+    if (!release_shadow_stack(*space, base) || space->page_count || space->regions.count())
         return false;
     release_space(*space);
     release_space(*child);
@@ -1059,6 +1225,10 @@ bool region_self_test() {
 
 bool memory_self_test() {
 #if TUNIX_SELF_TESTS
+    // Direct-map splits are permanent; exercise shadow OOM before the existing
+    // exact allocator-balance checks take their baseline.
+    if (!shadow_memory_self_test())
+        return false;
     memory::trim_heap();
     memory::drain_frame_caches();
     const auto before = memory::pages.free_pages();

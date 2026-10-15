@@ -4,7 +4,7 @@
 .type x86_switch_context,@function
 x86_switch_context:
     /* IF clear. The complete interrupted frame, if any, remains on its stack.
-     * Context = { stack, image, fs_base, inactive_user_gs_base, cr3 }. */
+     * Context = { stack, image, fs_base, inactive_user_gs_base, cr3, user_ssp, kernel_ssp }. */
     push %rbp
     push %rbx
     push %r12
@@ -37,6 +37,17 @@ x86_switch_context:
     or %rdx, %rax
     mov %rax, 24(%r12)
 
+    mov $0x6a7, %ecx           /* User SSP captured by SYSCALL/interrupt entry. */
+    rdmsr
+    shl $32, %rdx
+    or %rdx, %rax
+    mov %rax, 40(%r12)
+    mov 40(%r13), %rax
+    mov %rax, %rdx
+    shr $32, %rdx
+    mov $0x6a7, %ecx
+    wrmsr
+
     /* Restore the destination's TLS bases before resuming its saved stack.
      * Inactive user GS uses its MSR; active kernel GS must remain CPU-local. */
     mov 16(%r13), %rax
@@ -68,6 +79,12 @@ x86_switch_context:
 
     /* The final stack swap resumes the destination's saved return address.
      * Do not access the old stack after this point. */
+    rdsspq %rax
+    sub $8, %rax
+    mov %rax, 48(%r12)
+    mov 48(%r13), %rax
+    rstorssp (%rax)
+    saveprevssp
     mov (%r13), %rsp
     pop %r15
     pop %r14
@@ -77,4 +94,31 @@ x86_switch_context:
     pop %rbp
     ret
 .size x86_switch_context, .-x86_switch_context
+/* Start a fresh, nonreturning kernel continuation after stack/table setup.
+ * Never return through call frames created before supervisor CET was enabled. */
+.global x86_cet_start
+.type x86_cet_start,@function
+x86_cet_start:
+    cli
+    mov %rdi, %r8
+    mov %rsi, %r9
+    mov %gs:56, %rax
+    mov %rax, %rdx
+    shr $32, %rdx
+    mov $0x6a4, %ecx
+    wrmsr
+    mov $3, %eax                 /* SH_STK_EN and privileged WRSS helpers. */
+    xor %edx, %edx
+    mov $0x6a2, %ecx
+    wrmsr
+    setssbsy
+    movq $1, %gs:64
+    mov %gs:72, %rax
+    mov %rax, %rdx
+    shr $32, %rdx
+    mov $0x6a4, %ecx
+    wrmsr
+    mov %r9, %rdi
+    jmp *%r8
+.size x86_cet_start, .-x86_cet_start
 .section .note.GNU-stack,"",@progbits

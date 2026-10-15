@@ -22,7 +22,9 @@ constexpr uint64_t owned = 1ull << 9, first = 1ull << 10, last = 1ull << 11, gua
 constexpr uint64_t address_mask = 0x000ffffffffff000ull;
 constexpr size_t mapping_domains = 32, allocation_domains = 16;
 constexpr size_t arena_pages = allocation_pages / allocation_domains;
-constexpr size_t domain_count = mapping_domains + allocation_domains + 1;
+constexpr size_t legacy_domain = mapping_domains + allocation_domains;
+constexpr size_t direct_domains = 15;
+constexpr size_t domain_count = legacy_domain + 1 + direct_domains;
 
 // Borrowed mappings are locked by PML4 branch; managed allocations use
 // smaller VA arenas. A transaction acquires all intersected domains in order.
@@ -52,7 +54,7 @@ uint64_t domain_mask(uintptr_t va, size_t bytes = 1) {
         mask |= ((1ull << (last - first + 1)) - 1) << (mapping_domains + first);
     }
     if (va < (1ull << 39))
-        mask |= 1ull << (domain_count - 1);
+        mask |= 1ull << legacy_domain;
     return mask;
 }
 
@@ -683,16 +685,25 @@ bool query(VirtualAddress va, Mapping& result) {
     if (!allocation_context())
         return false;
     VmGuard transaction(domain_mask(va.value));
-    unsigned shift;
-    const auto* entry = find(va.value, shift);
-    if (!entry)
+    if (!root_address || !canonical(va.value))
         return false;
+    auto* entries = table(root_address);
+    uint64_t value = 0;
+    unsigned shift;
+    for (shift = 39; shift >= 12; shift -= 9) {
+        value = __atomic_load_n(&entries[(va.value >> shift) & 511], __ATOMIC_ACQUIRE);
+        if (!(value & present))
+            return false;
+        if (shift == 12 || (shift != 39 && (value & huge)))
+            break;
+        entries = table(value & address_mask);
+    }
     const uint64_t span = 1ull << shift;
-    result = {{(*entry & address_mask) + (va.value & (span - 1))},
+    result = {{(value & address_mask) + (va.value & (span - 1))},
               size_t(span),
-              (*entry & writable) ? Access::read_write : Access::read_only,
-              (*entry & uncached) ? Cache::uncached : Cache::write_back,
-              !(*entry & nx)};
+              (value & writable) ? Access::read_write : Access::read_only,
+              (value & uncached) ? Cache::uncached : Cache::write_back,
+              !(value & nx)};
     return true;
 }
 
@@ -734,13 +745,78 @@ bool protect_page(VirtualAddress va, Access access) {
         !borrowed_allowed(*entry & address_mask, access,
                           (*entry & uncached) ? Cache::uncached : Cache::write_back))
         return false;
-    // Preserve hardware-updated accessed/dirty bits during permission changes.
+    // Clear dirty when removing write: RO+dirty is a CET shadow-stack encoding.
     if (access == Access::read_write)
         __atomic_fetch_or(entry, writable, __ATOMIC_RELAXED);
     else
-        __atomic_fetch_and(entry, ~writable, __ATOMIC_RELAXED);
+        __atomic_fetch_and(entry, ~(writable | (1ull << 6)), __ATOMIC_RELAXED);
     invalidate(va.value);
     return true;
+}
+
+// The caller exclusively owns a fresh frame with no borrowed aliases. Splits
+// are permanent: readers can walk old or new ancestors without reclamation races.
+// Each 1-GiB physical domain serializes its possible huge-page split.
+bool protect_shadow_backing(PhysicalAddress pa, bool protect) {
+    if (!allocation_context() || !pa.value || pa.value % page_size || pa.value >= direct_capacity)
+        return false;
+    Mapping original;
+    if (!query({direct_base + pa.value}, original) || original.physical.value != pa.value ||
+        original.cache != Cache::write_back || original.executable)
+        return false;
+    uint64_t prepared[2]{};
+    if (protect) {
+        const unsigned first_split = original.page_bytes == (1ull << 30)   ? 0
+                                     : original.page_bytes == (1ull << 21) ? 1
+                                                                           : 2;
+        for (unsigned i = first_split; i < 2; ++i) {
+            auto& frame = prepared[i];
+            frame = allocate_frame();
+            if (!frame) {
+                for (auto remaining : prepared)
+                    if (remaining)
+                        release_frame(remaining);
+                return false;
+            }
+        }
+    }
+    bool ok = false;
+    {
+        VmGuard transaction(1ull << (legacy_domain + 1 + ((pa.value >> 30) % direct_domains)));
+        const auto address = direct_base + pa.value;
+        unsigned shift;
+        auto* entry = find(address, shift);
+        if (entry && !(*entry & uncached) && (*entry & nx)) {
+            while (shift > 12 && protect) {
+                const auto frame = prepared[shift == 30 ? 0 : 1];
+                if (!frame)
+                    break;
+                prepared[shift == 30 ? 0 : 1] = 0;
+                const auto original = *entry;
+                const auto start = original & address_mask;
+                const auto flags = original & ~address_mask & ~huge;
+                auto* children = table(frame);
+                for (unsigned i = 0; i < 512; ++i)
+                    children[i] =
+                        (start + (uint64_t(i) << (shift - 9))) | flags | (shift == 30 ? huge : 0);
+                __atomic_store_n(entry, frame | present | writable, __ATOMIC_RELEASE);
+                batch().full = true;
+                entry = find(address, shift);
+            }
+            if (shift == 12 && (*entry & address_mask) == pa.value) {
+                if (protect)
+                    __atomic_fetch_and(entry, ~(writable | (1ull << 6)), __ATOMIC_RELEASE);
+                else
+                    __atomic_fetch_or(entry, writable, __ATOMIC_RELEASE);
+                invalidate(address);
+                ok = true;
+            }
+        }
+    }
+    for (auto frame : prepared)
+        if (frame)
+            release_frame(frame);
+    return ok;
 }
 
 bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count) {
@@ -977,6 +1053,51 @@ PageAllocation allocate_pages(size_t count, bool guard) {
     // Preserve large contiguous VA extents, including runs spanning arenas.
     bool reserved = false;
     return allocate_region(count, guard, 0, allocation_pages, reserved);
+}
+
+// Caller owns this unpublished allocation. Initialize tokens before sealing;
+// afterwards only architectural shadow-stack stores may update its contents.
+bool seal_shadow_pages(PageAllocation allocation) {
+    if (!allocation.base || !allocation.count)
+        return false;
+    const auto base = reinterpret_cast<uintptr_t>(allocation.base);
+    size_t done = 0;
+    for (; done < allocation.count; ++done) {
+        Mapping mapping;
+        if (!query({base + done * page_size}, mapping) ||
+            !protect_shadow_backing(mapping.physical, true))
+            break;
+    }
+    if (done != allocation.count) {
+        while (done) {
+            Mapping mapping;
+            query({base + --done * page_size}, mapping);
+            if (!protect_shadow_backing(mapping.physical, false))
+                kernel::debug::panic("cet", "shadow rollback failed");
+        }
+        return false;
+    }
+    VmGuard transaction(domain_mask(base, allocation.count * page_size));
+    for (size_t i = 0; i < allocation.count; ++i) {
+        unsigned shift;
+        auto* entry = find(base + i * page_size, shift);
+        if (!entry || shift != 12 || !(*entry & owned))
+            kernel::debug::panic("cet", "invalid owned shadow allocation");
+        __atomic_store_n(entry, (*entry & ~writable) | (1ull << 6), __ATOMIC_RELEASE);
+        invalidate(base + i * page_size);
+    }
+    return true;
+}
+
+bool free_shadow_pages(PageAllocation allocation) {
+    const auto base = reinterpret_cast<uintptr_t>(allocation.base);
+    for (size_t i = 0; i < allocation.count; ++i) {
+        Mapping mapping;
+        if (!query({base + i * page_size}, mapping) ||
+            !protect_shadow_backing(mapping.physical, false))
+            return false;
+    }
+    return free_pages(allocation);
 }
 
 // Validate the entire owned extent before removing any mapping. Do not

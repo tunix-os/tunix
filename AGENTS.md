@@ -11,7 +11,7 @@ behavior; keep these instructions updated when contracts or commands change.
   with x86_64 assembly for boot, interrupt entry, and context/state switching.
 - Start mostly monolithic, with subsystem boundaries that allow selected
   components to become userspace services in a future hybrid design.
-- Require the common AMD Zen 1 / Intel Skylake hardware feature baseline.
+- Require the common AMD Zen 3 / Intel Tiger Lake hardware feature baseline.
   Admission uses CPUID features, not CPU model names. Newer optional features,
   including AVX-512, must remain usable through capability checks.
 - Keep the initial scheduler simple. Cache-aware, SMT-aware, NUMA-aware, and
@@ -86,12 +86,19 @@ Do not add generated objects, images, or logs to Git.
 On Debian/Ubuntu, the baseline dependencies are:
 
 ```sh
-sudo apt install build-essential binutils grub-common grub-pc-bin qemu-system-x86 python3
+sudo apt install build-essential binutils grub-common grub-pc-bin python3 python3-venv \
+  curl xz-utils ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
+make qemu-build
 make check-tools
 make -j
 make disk
 make run
 ```
+
+`make qemu-build` is a required setup step. `tools/build-qemu.sh` downloads and
+checksum-verifies QEMU 11.1.2, then builds GTK/KVM/TCG support without a system
+install. It defaults to eight build jobs (`QEMU_BUILD_JOBS` overrides this).
+`make clean` with the default BUILD_DIR also deletes this tool; rebuild it afterward.
 
 Native x86_64 GCC/binutils work without linking host libc or libstdc++.
 `CROSS=x86_64-elf-` selects a cross toolchain; `HOST_CXX` independently controls
@@ -105,7 +112,7 @@ QEMU defaults to four CPUs and 4096 MiB RAM; use `QEMU_CPUS=4` for SMP and
 
 ```sh
 make run QEMU_CPUS=4
-make run-headless QEMU_ACCEL=tcg QEMU_CPU=Skylake-Client QEMU_CPUS=4
+make run-headless QEMU_CPUS=4 # QEMU 11+ and CET-capable KVM required
 make debug
 gdb build/kernel/tunix.elf
 # target remote :1234
@@ -124,11 +131,12 @@ loop device, or installation of GRUB onto a host disk.
 - The BSP and each AP run `cpu_policy.cpp` admission before modern C++ code.
   Keep that early translation unit generic and GPR-only. The baseline is the
   hardware portion of x86-64-v3 plus APIC, NX, PAT, RDTSCP, FSGSBASE, CLFLUSH,
-  ADX, SMEP, and SMAP; OSXSAVE is enabled by the kernel, not required as a firmware-set bit.
-- SMEP/SMAP are admission requirements; CR4 enablement and AC handling still
-  await entry hardening. KPTI is planned as always-on. Keep PCID and INVPCID
-  independent capability checks, including INVPCID-only and CR3-only systems.
-  Initial ASLR may use a non-cryptographic PRNG; secure seeding is deferred.
+  ADX, SMEP, SMAP, INVPCID, PKU, and CET shadow stacks; OSXSAVE is enabled by the kernel, not required as a firmware-set bit.
+- SMEP/SMAP, INVPCID, PKU and CET shadow stacks are mandatory on BSP/AP.
+  CR4.CET requires CR0.WP. KPTI is always enabled. PCID remains optional;
+  no-PCID roots use flushing CR3 transitions, but local context flush uses INVPCID.
+  IBT and PKS are independent and are not enabled. Kaby Lake does not support CET.
+  Initial ASLR uses a non-cryptographic PRNG; secure seeding is deferred.
 - Production C++ uses `-mgeneral-regs-only`; modern scalar compiler options
   include BMI1/BMI2, POPCNT, LZCNT, and ADX. `KERNEL_TUNE` defaults to `generic`
   and changes tuning without changing the required ISA.
@@ -142,12 +150,19 @@ loop device, or installation of GRUB onto a host disk.
   are initialized; transient images must not use modified-state skipping.
   APs must agree with the BSP's enabled mask and state layout. AVX-512 requires
   both CPUID support and its dependent XCR0 components; it is not mandatory.
-- PCID/INVPCID, CLFLUSHOPT, PREFETCHW, monitor waits, x2APIC and TSC-deadline use
-  runtime gating. With PCID, full roots use tag 0 and restricted user roots use
-  tag 1, recycled per CPU at scheduler admission. Entry/exit can use no-flush CR3;
-  shootdowns invalidate both tags. INVPCID is independently gated, including
-  context-0 invalidation without PCID. No-PCID machines use flushing CR3 loads;
-  PCID without INVPCID uses a PCIDE-clear flush under kernel tag 0.
+- PKRU (XCR0 component 9) is preserved by XSAVE backends. FXSAVE diagnostics
+  save it explicitly at offset 512 in a 576-byte image. User/kernel SSPs are saved explicitly; CET enablement is immutable per CPU; do not add supervisor CET components to XCR0.
+- PCID, CLFLUSHOPT, PREFETCHW, monitor waits, x2APIC and TSC-deadline are gated.
+  With PCID, full roots use tag 0 and restricted roots tag 1, recycled before reuse.
+  Shootdowns invalidate both tags through mandatory INVPCID. Keep xAPIC fallback.
+- Kernel/user shadow stacks are always active after controlled boot continuations.
+  All schedulable threads own shadow storage; CPU entry/IST storage is separate.
+  AP shadows are prepared on the BSP before SIPI. Only entry/IST shadow pages and
+  the SSP table appear in KPTI user roots. Never retain a writable backing alias.
+  Read-only ordinary/COW PTEs must clear dirty to avoid shadow-stack encoding.
+- Native ELF/interpreter/DSO SHSTK properties are required. User WRSS is disabled.
+  Signals save trusted SSP/PKRU; handlers start with PKRU=0 and sigreturn restores
+  interrupted permissions. Keys currently remain zero; assignment APIs are deferred.
 
 ## Concurrency rules in the current design
 
@@ -227,9 +242,10 @@ git diff --check
 | `check-gpr` | Disassemble production C++ objects; reject FP/SIMD use and optional scalar instructions in early CPU admission |
 | `smoke` | Boot raw image and require the final bring-up serial marker; boot self-tests run by default |
 | `test-platform` | SMP, Q35/HPET, PM fallback, RAM above 4 GiB, sparse APIC IDs |
-| `test-baseline` | Explicit rejection of qemu64 and a CPU missing BMI2 |
+| `test-baseline` | Reject qemu64 and independently missing BMI2/SMEP/SMAP/INVPCID/PKU/CET |
 | `test-faults` | Null/guard/unmapped faults, write and NX protection, aliases and TLB behavior |
 | `test-interrupts` | Register return, IST double fault, GP, invalid opcode and unhandled-vector diagnostics |
+| `test-cet` | User CET/PKRU enforcement and kernel return/store/alias/guard violations |
 | `test-xstate` | SIMD/TLS preservation, SMP migration, forced XSAVE/FXSAVE backends, XSAVEC execution or explicit unavailable rejection |
 | `test-kvm` | Actual common-TSC selection, clock monotonicity/migration/timers, warmed TLB replacement and idle wakes; also forced reference-clock/HLT fallbacks |
 | `test-userspace`, `test-user-irqs` | Native KVM ring 3, COW/rollback/OOM, clone/TLS/SIMD/futex, signals/suspend/fault context, fork/exit/exec SMP stress and real PIT daemon IRQs |
@@ -237,10 +253,13 @@ git diff --check
 | `test-kvm-monitor` | Native monitor wait entry/return and IPI/timer/work wakeups; explicit QEMU cpu-pm opt-in; at least two CPUs |
 | `benchmark` | IRQ entry, concurrent clock reads, bulk allocation/free, shootdown/checkpoint counts and warmed heap; host/KVM by default |
 
-Smoke and regression targets use named **TCG** CPU models independently of
-interactive launch defaults. `QEMU_TEST_CPU` controls `make smoke`; the platform
-and xstate suites also select models explicitly. Setting `QEMU_ACCEL=kvm` on
-`make smoke` does not change its accelerator. For an actual host KVM smoke test:
+Smoke and regression targets now default to **KVM** with `host,migratable=off`.
+CET virtualization needs QEMU 11+ and a supporting host kernel; QEMU 8.2 masks CET
+on this host even though `/dev/kvm` advertises it. Build the pinned emulator first
+with `make qemu-build`; every VM target uses `build/tools/qemu-build/qemu-system-x86_64`
+independently of `BUILD_DIR` and ignores `QEMU` overrides.
+Never fake CPUID support. TCG is retained for intentional baseline rejection.
+`QEMU_TEST_CPU`/`QEMU_TEST_ACCEL` control smoke. For a direct KVM smoke test:
 
 ```sh
 make disk BUILD_DIR=build/kvm
@@ -282,7 +301,7 @@ and acknowledged remote shootdowns. INVPCID type 1 with descriptor PCID=0 was
 executed on every CPU even though PCIDE was clear. Full SIMD/TLS tests with live
 AVX-512 components passed using XSAVEOPT and forced XSAVEC. Reference-clock/HLT
 fallbacks, the ACPI-PM reference variant, and production builds also passed;
-broad host/TCG tests remain useful.
+host tests remain useful; this predates the mandatory CET baseline.
 
 Active PCID is still unvalidated on capable hardware: native host and KVM CPUID
 both report it absent here, and forcing its advertisement in a disposable guest
@@ -296,8 +315,7 @@ visibility. TCG timing is not evidence of hardware performance.
 `make userspace` builds bundled static/dynamic ELFs and the native interpreter; `make disk` embeds them in the
 kernel raw boot image. No filesystem is needed. `make test-userspace` defaults
 to direct-host KVM with host,migratable=off and four CPUs; USER_TEST_CPUS=16
-extends SMP coverage. Use USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC explicitly for
-TCG. Existing smoke stops at kernel bring-up and does not establish userspace
+extends SMP coverage. Use USER_TEST_* to select a compatible KVM CPU and topology. Existing smoke stops at kernel bring-up and does not establish userspace
 coverage. Production validation must additionally require the ring-3 hello
 marker. Keep generated tooling, objects, ELFs, images and logs under BUILD_DIR.
 
@@ -315,7 +333,7 @@ window to type; serial stdin does not emulate PS/2. Enter submits, Backspace
 edits, Ctrl-U clears a line, and Ctrl-D submits/returns EOF. Init reaps the demo
 when it exits and does not respawn it. `make test-keyboard` injects actual keys
 through QMP and validates serial output plus VGA text memory. USER_TEST_* overrides
-select KVM/TCG and SMP, as for test-userspace. A SELF_TESTS=0 image can use
+select compatible KVM CPUs and SMP, as for test-userspace. A SELF_TESTS=0 image can use
 `tools/keyboard_test.py --disk ...` directly without --require-vfs-tests.
 
 Keep file descriptions shared across dup/fork and fd flags separate. CLONE_FILES
@@ -348,3 +366,20 @@ Host tests include the production interpreter parser/relocation validation.
 Userspace tests require demand/COW race and KPTI/ELF markers. Use a boot requiring
 keytest: ready> to include static PIE/TLS coverage. Active PCID still requires
 capable hardware; do not count forced CPUID or successful no-PCID boot as coverage.
+
+## CET/PKU validation update (2026-10-14)
+
+The installed QEMU 8.2.2 masks CET. A local QEMU 11.0.0 was built under
+`build/tools/qemu-build/qemu-system-x86_64`; the build script now pins 11.1.2
+at that same fixed path for execution tests. The host KVM API exposes CET and its MSRs. One-, four-, and
+sixteen-CPU boots exercised supervisor/user shadow stacks, protected IST return,
+PKRU preservation and faults, clone/fork/exec/signals, and driver IRQ waits.
+Forced FXSAVE (explicit PKRU), XSAVE and XSAVEC userspace tests passed. Kernel
+return/store/direct-alias/guard faults were rejected as intended. Production
+SELF_TESTS=0/SCHED_DEBUG=0/LOG_LEVEL=0 reaches ring 3 and the keyboard prompt.
+
+This CET test profile selected XCR0=0x207 (x87/SSE/AVX/PKRU), not AVX-512, and
+reported PCID absent. Earlier AVX-512 results above are historical; neither
+active PCID nor live AVX-512 was validated in this new CET profile. State-layout
+selection remains capability-gated. Public key allocation and coroutine/unwind
+APIs, shadow-stack demand growth/COW, and generic IPC remain deferred.

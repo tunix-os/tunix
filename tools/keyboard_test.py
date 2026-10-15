@@ -11,9 +11,12 @@ import tempfile
 import time
 
 
+LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qemu-system-x86_64"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--qemu', default='qemu-system-x86_64')
+    parser.add_argument('--qemu', default=str(LOCAL_QEMU))
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
     parser.add_argument('--cpu', default='host,migratable=off')

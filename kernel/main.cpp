@@ -13,11 +13,68 @@
 #include <kernel/performance.hpp>
 #include <kernel/x86_features.hpp>
 #include <kernel/userspace.hpp>
+#include <kernel/virtual_memory.hpp>
 #include <stdint.h>
 
 #ifdef TUNIX_INTERRUPT_FAULT_TEST
 extern "C" [[noreturn]] void x86_interrupt_fault_test();
 #endif
+
+#ifdef TUNIX_CET_FAULT_TEST
+extern "C" [[noreturn]] void x86_cet_fault_test(uintptr_t address);
+#endif
+
+extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* argument);
+
+[[noreturn]] static void kernel_run(void*) {
+    uintptr_t ssp = 0;
+    asm volatile("rdsspq %0" : "+r"(ssp));
+    if (!ssp || !kernel::x86::current_cpu().cet_active)
+        kernel::debug::panic("cet", "supervisor shadow stack inactive");
+#ifdef TUNIX_CET_FAULT_TEST
+    uintptr_t target = kernel::x86::current_cpu().kernel_shadow_top + 8 - 8 * 4096;
+#if TUNIX_CET_FAULT_TEST == 3
+    kernel::memory::Mapping mapping;
+    if (!kernel::memory::query({ssp}, mapping))
+        kernel::debug::panic("cet", "shadow alias lookup failed");
+    target = kernel::memory::direct_base + mapping.physical.value;
+#endif
+    x86_cet_fault_test(target);
+#endif
+    if (TUNIX_SELF_TESTS && !kernel::x86::interrupts_self_test())
+        kernel::debug::panic("cet", "protected IRQ/IST return failed");
+    KLOG(info, "cet", "supervisor shadow stack and protected IRQ/IST return ready");
+    if (TUNIX_SELF_TESTS && !kernel::thread::self_test())
+        kernel::debug::panic("thread", "yield/sleep test failed");
+    KLOG(info, "thread", "process ownership, FIFO, full context and IRQ-return preemption ready");
+
+    // Admit APs before finalizing the common clock epoch. Cross-CPU tests
+    // then exercise the same ownership rules used by normal execution.
+    if (!kernel::smp::initialize() || (TUNIX_SELF_TESTS && !kernel::smp::self_test()))
+        kernel::debug::panic("smp", "bring-up or cross-CPU test failed");
+    kernel::clock::finalize();
+    KLOG(info, "smp", "CPUs=%u self-test=%s", uint64_t(kernel::smp::online_count()),
+         TUNIX_SELF_TESTS ? "passed" : "disabled");
+    if (TUNIX_SELF_TESTS && !kernel::thread::extended_state_self_test())
+        kernel::debug::panic("xstate", "preemption/state test failed");
+
+    // Publish deferred workers before tests that block on timer callbacks.
+    // The final idle loop becomes the normal scheduler entry point.
+    if (!kernel::thread::start_workers())
+        kernel::debug::panic("thread", "worker startup failed");
+    if (TUNIX_SELF_TESTS && !kernel::x86::hardware_self_test())
+        kernel::debug::panic("hardware", "feature test failed");
+    if (TUNIX_SELF_TESTS && !kernel::thread::multitasking_self_test())
+        kernel::debug::panic("thread", "SMP scheduler test failed");
+    if (TUNIX_SELF_TESTS && !kernel::thread::extended_state_self_test(true))
+        kernel::debug::panic("xstate", "migration/state test failed");
+    if (TUNIX_PERF_TESTS && !kernel::performance_test())
+        kernel::debug::panic("perf", "measurement failed");
+    kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
+    if ((TUNIX_SELF_TESTS && !kernel::irq::finish_self_tests()) || !kernel::user::start())
+        kernel::debug::panic("user", "userspace startup failed");
+    kernel::thread::idle();
+}
 
 // Boot proceeds with explicit subsystem dependencies: CPU/IRQ state first,
 // protected memory next, then firmware/controllers/clocks, threads, and SMP.
@@ -67,38 +124,7 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
                 if (TUNIX_SELF_TESTS && !kernel::irq::external_self_test())
                     kernel::debug::panic("irq", "external delivery failed");
                 kernel::thread::initialize_local();
-                if (TUNIX_SELF_TESTS && !kernel::thread::self_test())
-                    kernel::debug::panic("thread", "yield/sleep test failed");
-                KLOG(info, "thread",
-                     "process ownership, FIFO, full context and IRQ-return preemption ready");
-
-                // Admit APs before finalizing the common clock epoch. Cross-CPU tests
-                // then exercise the same ownership rules used by normal execution.
-                if (!kernel::smp::initialize() || (TUNIX_SELF_TESTS && !kernel::smp::self_test()))
-                    kernel::debug::panic("smp", "bring-up or cross-CPU test failed");
-                kernel::clock::finalize();
-                KLOG(info, "smp", "CPUs=%u self-test=%s", uint64_t(kernel::smp::online_count()),
-                     TUNIX_SELF_TESTS ? "passed" : "disabled");
-                if (TUNIX_SELF_TESTS && !kernel::thread::extended_state_self_test())
-                    kernel::debug::panic("xstate", "preemption/state test failed");
-
-                // Publish deferred workers before tests that block on timer callbacks.
-                // The final idle loop becomes the normal scheduler entry point.
-                if (!kernel::thread::start_workers())
-                    kernel::debug::panic("thread", "worker startup failed");
-                if (TUNIX_SELF_TESTS && !kernel::x86::hardware_self_test())
-                    kernel::debug::panic("hardware", "feature test failed");
-                if (TUNIX_SELF_TESTS && !kernel::thread::multitasking_self_test())
-                    kernel::debug::panic("thread", "SMP scheduler test failed");
-                if (TUNIX_SELF_TESTS && !kernel::thread::extended_state_self_test(true))
-                    kernel::debug::panic("xstate", "migration/state test failed");
-                if (TUNIX_PERF_TESTS && !kernel::performance_test())
-                    kernel::debug::panic("perf", "measurement failed");
-                kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
-                if ((TUNIX_SELF_TESTS && !kernel::irq::finish_self_tests()) ||
-                    !kernel::user::start())
-                    kernel::debug::panic("user", "userspace startup failed");
-                kernel::thread::idle();
+                x86_cet_start(kernel_run, nullptr);
             }
         }
     }

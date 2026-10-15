@@ -70,6 +70,13 @@ ifneq ($(INTERRUPT_FAULT_TEST),)
 CPPFLAGS += -DTUNIX_INTERRUPT_FAULT_TEST=$(INTERRUPT_FAULT_TEST)
 endif
 
+ifneq ($(CET_FAULT_TEST),)
+ifeq ($(filter $(CET_FAULT_TEST),1 2 3 4),)
+$(error CET_FAULT_TEST must be 1 (return), 2 (store), 3 (alias), or 4 (guard))
+endif
+CPPFLAGS += -DTUNIX_CET_FAULT_TEST=$(CET_FAULT_TEST)
+endif
+
 # Compiler tuning does not grant optional instructions. Only the admitted
 # scalar ISA is enabled globally; individual hardware helpers gate other use.
 KERNEL_TUNE ?= generic
