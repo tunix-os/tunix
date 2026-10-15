@@ -26,10 +26,18 @@ make -j
 make run
 ```
 
-`make run`, `make run-headless`, and `make debug` default to **`-cpu host -accel kvm`**.
+`make run`, `make run-headless`, and `make debug` default to **`-cpu host,migratable=off -accel kvm`**.
 KVM must be available and accessible; these targets do not silently fall back.
 The guest must satisfy the CPUID feature contract even when launched with host
-features. Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
+features. Interactive launches default to `QEMU_WAIT=mwaitx`, enabling native
+MWAITX passthrough with `cpu-pm=on` for the Zen 3 development host. Use
+`make run QEMU_WAIT=waitpkg` on a WAITPKG host or `make run QEMU_WAIT=none`
+to disable both user wait extensions. These profiles mask the other extension;
+they never force unsupported features on. Migration remains disabled.
+WAITPKG exposure enables qualification and diagnostic tests; libc AUTO retains
+PAUSE/futex until WAITPKG performance is validated on real hardware.
+Regression and benchmark targets retain their separate wait opt-ins.
+Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
 
 Building the local **QEMU fork based on v11.1.2 is a prerequisite** for running
 or testing the OS. `make qemu-build` builds the `qemu/` submodule with x86-64

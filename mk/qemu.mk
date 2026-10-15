@@ -16,16 +16,33 @@ QEMU_MEMORY ?= 4096M
 # Interactive launches expose host capabilities with hardware acceleration.
 # CET execution needs KVM and QEMU 11 or newer. TCG is used for rejection tests.
 QEMU_ACCEL ?= kvm
-QEMU_CPU ?= host
+# Keep native-only features (invariant TSC and opted-in MWAITX) visible.
+QEMU_CPU ?= host,migratable=off
 QEMU_TEST_CPU ?= host,migratable=off
 QEMU_TEST_ACCEL ?= kvm
 QEMU_CPUS ?= 4
 QEMU_FLAGS ?=
 GDB_PORT ?= 1234
 
+# Interactive native-wait profile. Only mask unwanted features: host/KVM
+# enumeration and libc's CPL3 probe still decide whether execution is usable.
+QEMU_WAIT ?= mwaitx
+ifeq ($(QEMU_WAIT),mwaitx)
+QEMU_WAIT_CPU := ,waitpkg=off
+QEMU_WAIT_FLAGS := -overcommit cpu-pm=on
+else ifeq ($(QEMU_WAIT),waitpkg)
+QEMU_WAIT_CPU := ,mwaitx=off
+QEMU_WAIT_FLAGS := -overcommit cpu-pm=off
+else ifeq ($(QEMU_WAIT),none)
+QEMU_WAIT_CPU := ,mwaitx=off,waitpkg=off
+QEMU_WAIT_FLAGS := -overcommit cpu-pm=off
+else
+$(error QEMU_WAIT must be mwaitx, waitpkg, or none)
+endif
+
 # No guest network is needed for bring-up. Serial remains available whether
 # a graphical display is open or the guest is launched headlessly.
-QEMU_COMMON := -machine pc -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
+QEMU_COMMON := -machine pc -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
 QEMU_DISK := -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot c
 
 .PHONY: run qemu run-headless debug smoke

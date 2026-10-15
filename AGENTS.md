@@ -106,8 +106,11 @@ host tests. Only `ARCH=x86_64` is implemented. Override `GRUB_DIR` when the BIOS
 GRUB modules are installed somewhere other than `/usr/lib/grub/i386-pc`.
 
 `make run` (alias `make qemu`), `make run-headless`, and `make debug` default to
-`-cpu host -accel kvm`. They intentionally do not silently fall back to TCG.
-QEMU defaults to four CPUs and 4096 MiB RAM; use `QEMU_CPUS=4` for SMP and
+`-cpu host,migratable=off -accel kvm`. They intentionally do not silently fall back to TCG.
+Interactive targets default to `QEMU_WAIT=mwaitx` with `cpu-pm=on`;
+select `QEMU_WAIT=waitpkg` for WAITPKG exposure or `QEMU_WAIT=none` to mask both.
+Neither profile forces unsupported features; WAITPKG remains diagnostic in libc.
+Test/benchmark opt-ins are independent. QEMU defaults to four CPUs and 4096 MiB RAM; use `QEMU_CPUS=4` for SMP and
 `QEMU_MEMORY=5G` for high-memory coverage. Ctrl-a x exits terminal QEMU.
 
 ```sh
