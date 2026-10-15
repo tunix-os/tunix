@@ -26,7 +26,9 @@ or the automated keyboard test.
 ## Namespace and backends
 
 The embedded root contains `/bin/init`, `/bin/child`, and `/bin/keytest` as
-read-only executable regular files. Devfs covers `/dev` and publishes:
+read-only executable regular files. /lib contains ld-tunix.so and libtest.so;
+these permanent immutable payloads support the initial dynamic loader without a
+disk filesystem. Devfs covers `/dev` and publishes:
 
 | Path | Operations |
 | --- | --- |

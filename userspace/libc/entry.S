@@ -2,6 +2,12 @@
 .global _start
 _start:
     xor %ebp, %ebp
+    /* The native interpreter supplies its finalizer in RDX; static entry is 0. */
+    test %rdx, %rdx
+    jz 1f
+    mov %rdx, %rdi
+    call atexit
+1:
     mov (%rsp), %rdi
     lea 8(%rsp), %rsi
     lea 16(%rsp,%rdi,8), %rdx

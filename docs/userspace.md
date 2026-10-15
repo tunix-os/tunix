@@ -1,6 +1,6 @@
 # Userspace, processes, signals, and driver interrupts
 
-Tunix boots static ELF64 programs in ring 3. Init is userspace PID 1 and adopts
+Tunix boots static and dynamically linked ELF64 programs in ring 3. Init is userspace PID 1 and adopts
 orphaned children. The kernel ownership process is ID 0; internal kernel-thread
 and ownership-group IDs are separate from the public userspace PID/TID namespace.
 Public IDs are positive signed 32-bit values and are never recycled during a boot.
@@ -18,7 +18,7 @@ make test-userspace USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC USER_TEST_CPUS=4
 ```
 
 `mk/userspace.mk` builds freestanding libc/startup, `/bin/init`, `/bin/child`,
-and `/bin/keytest`.
+`/bin/keytest`, `/lib/ld-tunix.so`, and `/lib/libtest.so`.
 The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel
 and these payloads from the existing raw-sector image; no filesystem, mount,
 partition table, or host disk installation is involved. The executable catalog
@@ -35,8 +35,9 @@ devfs, pathname resolution, terminal controls, testing and remaining limits.
 
 ## Entry, memory, and ownership
 
-Each address space owns its lower-half PML4 branches and borrows the supervisor
-half. Dynamic kernel PML4 branches are allocated before private roots exist and
+Each address space owns paired roots sharing its lower-half tables. The full
+root borrows permanent supervisor branches; the restricted root maps only the
+entry trampoline, IDT, per-CPU entry metadata, GDT/TSS, entry stacks and IST stacks. Dynamic kernel PML4 branches are allocated before private roots exist and
 are never pruned, so subsequent kernel mappings remain visible in every process.
 VGA uses a supervisor high-half alias. User virtual addresses start at 64 KiB;
 kernel addresses, holes, and permission violations are rejected by checked copies.
@@ -50,14 +51,32 @@ slices coalesce after protection changes. Fork copies region metadata and retain
 origins before copying COW leaves. A generation counts committed topology and
 permission edits.
 
-This is the eager VM foundation: anonymous origins describe zero-fill semantics,
-while resident frames still belong to PTE/frame references. One sleeping mutex
-still serializes each space's transactions and checked copies. Concurrent region
-readers, fine-grained page-table locks, pinned copy windows and demand population
-are subsequent steps, not implemented claims. Mapping failures reclaim region
-metadata; partial unmap can return ENOMEM if split preparation fails. Empty
-ancestor tables remain until address-space exit for the existing futex-read
-lifetime protocol.
+Anonymous mmap reserves zero-fill regions without allocating data pages. Immutable
+ELF segments populate file bytes and zero-fill partial pages/BSS on demand.
+Backing metadata is shared across fork/splits; resident frames belong to
+reference-counted PTEs. Fork shares resident pages COW; untouched pages remain
+absent. No swap, reclaim, writable file mappings or cross-process file-page cache
+is implemented. Fault allocation failure currently becomes SIGSEGV.
+
+A writer-preferring sleeping topology lock protects region/ancestor lifetimes.
+Uncontended readers use per-CPU counters; their lease tokens retain the original
+counter across migration. Writers close admission before draining every counter.
+Faults and checked copies hold shared leases, then one of 32 page-address-striped
+sleeping mutexes. Independent page domains can populate, COW and copy concurrently;
+same-page operations serialize through shootdown and alias access. Ancestor
+publication uses compare/exchange; losers release their private prepared table.
+Mapping edits, fork and permission changes require an exclusive topology lease.
+No copy retains an alias after its page lock, and copyout retains topology through
+the complete operation so fork cannot write-protect its frame mid-copy.
+A valid buffer can still receive a partial copy if later page population runs out
+of memory. Futex admission populates before taking queue locks; wait predicates
+remain IRQ-masked, nonfaulting reads. Empty ancestors persist until space exit.
+
+Unmap/protect seek resident leaves, so a terabyte of untouched reservation costs
+a bounded page-table walk. Metadata splits are prepared before mutation; partial
+unmap can return ENOMEM without changing topology. Remaining scalability work
+includes preparing topology mutations outside the exclusive lease, smaller copy
+leases, empty-table reclamation and shared file-page caches.
 
 SYSCALL uses RAX for the operation and RDI/RSI/RDX/R10/R8/R9 for arguments.
 RCX/R11 are clobbered. Tunix defines its own ABI in `include/tunix/abi.h`; familiar
@@ -65,7 +84,11 @@ Linux numbers/registers do not imply Linux binary compatibility. Kernel errors
 are negative errno; libc returns -1 and sets errno in the calling thread's TLS.
 Bootstrap TLS contains a self pointer at offset 0 and errno at offset 8.
 
-Entry switches to a trusted kernel stack before C++. Interrupt entry establishes
+KPTI is always enabled. Entry saves state on a mapped per-CPU stack, loads the
+full root, clears AC, and transfers ordinary user frames to the current thread
+stack before C++. Return copies the frame back before loading the restricted
+root. SMEP and SMAP are required and enabled on every CPU; kernel user copies use
+supervisor direct aliases and require no STAC window. Interrupt entry establishes
 CPU-local GS; paranoid IST entry uses the kernel-programmed RDTSCP CPU index and
 compares the actual GS base with the expected CPU pointer. User GS may be any
 canonical value, including a negative address. A software IST probe exercises
@@ -76,8 +99,26 @@ Returns initially use IRETQ. Signal contexts cannot import privileged selectors,
 IOPL, NT, or VM flags. User RIP must be executable; ordinary user pages obey W^X.
 Anonymous `mmap`, `munmap`, and `mprotect`, including PROT_NONE, are supported.
 The loader checks ELF sizes, ranges, alignment, segment permissions, and entry.
-Only static ET_EXEC is supported; interpreters, dynamic linking, PT_TLS and ASLR
-are deferred. Initial stacks supply argc, argv, envp, AT_PAGESZ and AT_ENTRY.
+ET_EXEC and ET_DYN/PIE are supported. The kernel handles static relative
+relocations and PT_TLS, and maps PT_INTERP through the immutable VFS. Main images,
+the interpreter, library mappings, stack and bootstrap TLS use layout randomization;
+ET_EXEC text retains its specified address. Entropy is deliberately non-cryptographic:
+a mixed atomic sequence and TSC, with no security-strength claim or RDRAND dependency.
+Stacks supply argc, argv, envp, AT_PAGESZ, AT_ENTRY, AT_PHDR, AT_PHENT, AT_PHNUM
+and AT_BASE. Static TLS uses x86 variant II before FS:0; the bootstrap TCB preserves
+self/errno at offsets 0/8.
+
+The native interpreter supports up to 16 startup objects in an acyclic dependency
+graph, loaded from /lib. It validates bounded ELF64/SysV symbol and RELA tables,
+resolves symbols eagerly, applies RELATIVE/64/GLOB_DAT/JUMP_SLOT and classic TLS
+relocations, installs TLS, enforces segment W^X and GNU_RELRO, and runs dependency
+constructors/finalizers. Compiler global-dynamic TLS uses its __tls_get_addr;
+local/initial-exec offsets use the same startup layout. It rejects text relocations,
+IFUNC, REL/RELR, symbol versions and unsupported relocation types. GNU-hash-only
+libraries, dlopen/dlclose, TLS expansion, audit/interposition controls, preinit arrays,
+cyclic dependency initialization and general ELF/Linux ABI compatibility remain
+outside this initial contract. Library image staging uses read plus anonymous
+mappings; main/interpreter segments use the kernel's demand-backed image API.
 Argument/environment storage is limited to 8192 bytes and 64 combined strings.
 
 Fork shares reference-counted data frames and marks writable leaves COW in both
@@ -91,8 +132,14 @@ Each space tracks CPUs that may use its root. Entry publishes membership before
 the flushing CR3 load; leaving clears membership after loading the kernel root.
 A CPU entering after a shootdown's mask snapshot cannot reuse old translations.
 User invalidations target that mask; shared kernel changes still broadcast to all
-online CPUs. All roots currently use PCID 0 with flushing CR3 loads. PCID allocation
-and reuse are deferred, and correctness does not require hardware PCID support.
+online CPUs. Without PCID, both entry/exit CR3 loads flush. With PCID, each CPU
+recycles tag 0 for full roots and tag 1 for its current restricted root. Scheduler
+admission invalidates tag 1 before reuse; entry/exit can then use no-flush loads.
+Both tags are invalidated on shootdown. INVPCID is independently detected and
+also serves context-0 flushes when PCID is absent. PCID without INVPCID uses a
+PCIDE-clear flush while executing under kernel tag 0. Multiple cached process
+pairs and generation-based retention across scheduling remain future optimization.
+Active PCID execution still needs validation on genuinely capable hardware.
 
 Ordinary kernel and IRQ code stays GPR-only. Switches eagerly preserve full
 enabled extended state and TLS, including AVX-512 when available. Exec restores
@@ -181,16 +228,15 @@ and [Linux clone extensions](https://man7.org/linux/man-pages/man2/clone.2.html)
 
 The kernel already provides clone, per-thread TLS/state, thread-only exit,
 clear-child-TID notification, and futex WAIT/WAKE. The following library work
-remains deferred while user VM, demand paging, TLB caching, entry hardening,
-and PIE/dynamic loading are developed:
+remains deferred; the VM/isolation/loader foundations are now available:
 
 - Implement pthread create/self/equal/exit/join/detach, return values, attributes,
   guarded stack ownership, and safe joinable/detached thread reclamation.
 - Add userspace-fast-path mutexes, condition variables, and once initialization;
   follow with semaphores and read/write locks. Specify timeout, signal,
   destruction, and lifetime semantics and test contention and lost-wakeup races.
-- Integrate compiler-compatible ELF TLS with the thread runtime. PT_TLS and
-  startup TLS layout are dependencies of the loader work; per-thread allocation,
+- Integrate compiler-compatible ELF TLS with the thread runtime. Startup PT_TLS and
+  the initial interpreter TLS graph are implemented; per-thread allocation,
   thread-specific keys/destructors, and future dynamic TLS need runtime support.
 - Replace bucket-wide futex queue wakes with targeted waiter wakeups. Add
   hash-collision and many-contender tests; retain the atomic check/enqueue rule.
@@ -202,37 +248,31 @@ and PIE/dynamic loading are developed:
 
 This is a TODO list, not a declaration of implemented pthread support.
 
-## Accepted VM, isolation, and loader roadmap
+## VM and loader follow-up work
 
-These policies describe upcoming work, not enabled protections or loader support:
+The five foundation areas above are implemented with explicit limits. Next
+extensions include shared file-page caching/reclaim, shorter topology leases,
+multiple retained PCID pairs per CPU, and a stronger ASLR generator/seed source.
+The current PCID pair is safely reused at each scheduling admission; it does not
+retain translations for inactive processes. No PCID-capable hardware is available
+on the current host, so execution of that optional path remains unvalidated.
 
-- SMEP and SMAP are mandatory CPU admission features on BSP and APs. Their CR4
-  enablement and AC/entry-path audit belong to the isolation milestone; there
-  will be no unsupported-CPU fallback.
-- KPTI will always be enabled. Establish paired roots and a minimal entry area
-  with flushing CR3 transitions before adding PCID caching.
-- PCID tagging and INVPCID are independently detected capabilities. Support CPUs
-  with neither and CPUs with INVPCID but no PCID; flushing CR3 loads remain a
-  correct fallback. Never infer either capability from a CPU generation name.
-- The next VM steps are reader/writer topology synchronization, page-table lock
-  domains, bounded pinned copies, then anonymous demand-zero and immutable
-  file/shared backing. Futex predicates must remain nonfaulting/nonblocking.
-- Add per-CPU cached root pairs, generations and safe PCID reuse only after the
-  paired-root invalidation and reclamation protocol works without caching.
-- Extend the loader through PIE and compiler-compatible PT_TLS, then a native
-  userspace interpreter and bundled shared libraries using the existing VFS.
-  Persistent filesystems remain out of scope.
-- Initial ASLR may use a small fast non-cryptographic PRNG with explicit seed
-  policy and deterministic test controls. Do not describe its entropy or layouts
-  as cryptographically secure. A stronger generator and possible RDRAND seeding
-  are future work; cryptographic randomness is not a prerequisite for this stage.
+Host ASan/UBSan tests now also exercise the production interpreter's malformed
+metadata, relocation bounds, unsupported formats, weak symbols and TLS offsets.
+Boot checks cover sparse demand reservations, restricted-root exclusions,
+SMEP/SMAP and ELF rejection. Userspace races first-touch/COW faults and repeatedly
+executes a dynamic PIE with shared-library TLS and constructors/finalizers.
+Keytest independently exercises static PIE and compiler TLS.
 
 Host tests exercise the production region index against an independent interval
 oracle, including adversarial insertion/deletion, overflow and augmented gap
 search work. Boot failpoints cover metadata/split/fork rollback, coalescing and
 sparse unmap across a 1-TiB hole. The userspace suite requires concurrent region
 split/coalesce coverage. The opt-in benchmark reports fragmented-region search
-TSC ticks and visited nodes separately from functional tests.
+TSC ticks and visited nodes separately from functional tests. It also reports
+concurrent 256-byte copyout/copyin costs for one shared space, with one worker
+per CPU. These samples measure the current implementation; they do not establish
+a speedup over the old lock or hardware performance from TCG.
 
 ## Userspace driver IRQ API
 

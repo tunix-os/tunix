@@ -1,4 +1,4 @@
-.section .text,"ax"
+.section .entry.text,"ax"
 .code64
 .extern x86_interrupt_dispatch
 .altmacro
@@ -73,7 +73,7 @@ interrupt_common:
     jmp .Lgs_ready
 .Lsyscall_gs:
     mov $1, %r13d                /* SYSCALL already swapped before the stack switch. */
-    jmp .Lgeneral_handler
+    jmp .Lgs_ready
 .Lkernel_gs:
     cmpq $2, 128(%rbp)
     je .Lparanoid_gs
@@ -97,9 +97,30 @@ interrupt_common:
     swapgs
     mov $1, %r13d
 .Lgs_ready:
-
+    /* Entry data and this code are supervisor-only in the restricted root.
+     * No ordinary kernel data/stack is accessed before loading the full root. */
+    mov %gs:32, %rax
+    mov %cr3, %rdx
+    cmp %rax, %rdx
+    je .Lfull_root
+    or %gs:48, %rax
+    mov %rax, %cr3
+.Lfull_root:
+    clac
+    testb $3, 152(%rbp)
+    jz .Lthread_stack
+    mov %rbp, %rsi
+    mov %gs:24, %rdi
+    sub $192, %rdi
+    mov %rdi, %rbp
+    mov $23, %ecx
+    rep movsq
+    mov %rbp, %rsp
+.Lthread_stack:
     /* The handler's opt-in metadata chooses entry cost. Ordinary IRQ code
      * never touches SIMD; opted-in handlers need a full private state image. */
+    cmpq $256, 128(%rbp)
+    je .Lgeneral_handler
     mov %gs:0, %rax
     mov x86_handler_state_offset(%rip), %edx
     add %rdx, %rax
@@ -137,6 +158,8 @@ interrupt_common:
     jmp .Lpop_kernel
 .Lrestore_user:
     mov %rbp, %rsp
+    testb $3, 152(%rbp)
+    jz .Lpop_swapped_kernel
     jmp .Lpop_user
 
 /* First entry uses the same validated frame as IRQ and syscall return. */
@@ -146,6 +169,18 @@ x86_enter_user:
     cli
     mov %rdi, %rsp
 .Lpop_user:
+    /* Copy the entire saved frame while the full root is installed. GPRs are
+     * restored from this per-CPU stack only after switching to the user root. */
+    mov %rsp, %rsi
+    mov %gs:8, %rdi
+    sub $192, %rdi
+    mov %rdi, %rbp
+    mov $23, %ecx
+    cld
+    rep movsq
+    mov %rbp, %rsp
+    mov %gs:40, %rax
+    mov %rax, %cr3
     .macro pop_frame
     add $8, %rsp                 /* CR2 snapshot */
     pop %r15
@@ -165,6 +200,10 @@ x86_enter_user:
     pop %rax
     add $16, %rsp                /* vector and normalized error code */
     .endm
+    pop_frame
+    swapgs
+    iretq
+.Lpop_swapped_kernel:
     pop_frame
     swapgs
     iretq

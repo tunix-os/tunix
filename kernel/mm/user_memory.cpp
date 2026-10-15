@@ -3,15 +3,20 @@
 #include <kernel/smp.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/frame_cache.hpp>
+#include <kernel/x86_features.hpp>
 #include <new>
 
+extern "C" char entry_text_start[], entry_text_end[], entry_data_start[], entry_data_end[];
+
 namespace kernel::user {
-// Anonymous zero-fill origin, shared by region slices and fork snapshots.
-// Resident page ownership remains in PTE/frame references in this eager stage;
-// demand/file backing will extend this object without changing region identity.
+// Zero-fill or permanent immutable image origin, shared by slices and fork.
+// Resident frame ownership is independent and remains in reference-counted PTEs.
 struct Backing {
     unsigned references = 1;
     size_t bytes;
+    const uint8_t* data = nullptr;
+    size_t file_bytes = 0;
+    size_t page_offset = 0;
 };
 
 namespace {
@@ -38,17 +43,44 @@ size_t frame_budget = SIZE_MAX; // Only bootstrap tests mutate this failpoint.
 
 class Guard {
 public:
-    explicit Guard(Space& space) : mutex_(space.mutex) {
-        if (!mutex_.lock())
+    explicit Guard(Space& space, bool shared = false) : lock_(space.topology), shared_(shared) {
+        if (!(shared_ ? lock_.lock_shared(token_) : lock_.lock()))
             debug::panic("user-vm", "transaction outside thread context");
     }
 
     ~Guard() {
-        mutex_.unlock();
+        if (shared_)
+            lock_.unlock_shared(token_);
+        else
+            lock_.unlock();
     }
 
 private:
-    thread::Mutex& mutex_;
+    thread::RwLock& lock_;
+    bool shared_;
+    unsigned token_ = 0;
+    Guard(const Guard&) = delete;
+    Guard& operator=(const Guard&) = delete;
+};
+
+// A topology lease always precedes a domain. Never hold two domains: adjacent
+// copies can cross stripes without deadlock, and fork waits for the whole lease.
+class PageGuard {
+    thread::Mutex& lock_;
+
+public:
+    PageGuard(Space& space, uintptr_t address)
+        : lock_(space.domains[(address >> 12) % Space::domain_count].mutex) {
+        if (!lock_.lock())
+            debug::panic("user-vm", "page access outside thread context");
+    }
+
+    ~PageGuard() {
+        lock_.unlock();
+    }
+
+    PageGuard(const PageGuard&) = delete;
+    PageGuard& operator=(const PageGuard&) = delete;
 };
 
 void* metadata(size_t bytes) {
@@ -102,7 +134,7 @@ void insert_region(Space& space, Region& region) {
 }
 
 // At most two boundary splits are needed. Reserve both nodes before touching
-// topology; committing cannot allocate or fail. The caller holds space.mutex.
+// topology; committing cannot allocate or fail. The caller holds the exclusive topology lease.
 class RegionSplits {
     Space& space_;
     Region* spare_[2]{};
@@ -291,17 +323,52 @@ uint64_t* leaf(Space& space, uintptr_t address, bool prepare = false) {
     auto* entries = table(space.root);
     for (unsigned shift = 39; shift > 12; shift -= 9) {
         auto& entry = entries[(address >> shift) & 511];
-        if (!(entry & present)) {
+        auto value = __atomic_load_n(&entry, __ATOMIC_ACQUIRE);
+        if (!(value & present)) {
             if (!prepare)
                 return nullptr;
             const auto physical = new_table();
             if (!physical)
                 return nullptr;
-            __atomic_store_n(&entry, physical | present | writable | user, __ATOMIC_RELEASE);
+            const auto prepared = physical | present | writable | user;
+            // Different leaf domains may share an absent ancestor. Publish a
+            // fully zeroed table once; the loser retires only its private frame.
+            if (__atomic_compare_exchange_n(&entry, &value, prepared, false, __ATOMIC_RELEASE,
+                                            __ATOMIC_ACQUIRE))
+                value = prepared;
+            else
+                memory::pages.release(physical);
         }
-        entries = table(entry & address_mask);
+        if (shift == 39 && space.user_root)
+            __atomic_store_n(&table(space.user_root)[(address >> 39) & 511], value,
+                             __ATOMIC_RELEASE);
+        entries = table(value & address_mask);
     }
     return &entries[(address >> 12) & 511];
+}
+
+// Seek only resident leaves; large untouched reservations cost no page scan.
+// Ancestors stay live under the caller's topology lease.
+uintptr_t next_resident(uint64_t physical, unsigned shift, uintptr_t prefix, uintptr_t begin,
+                        uintptr_t end) {
+    auto* entries = table(physical);
+    const auto span = uintptr_t(1) << shift;
+    unsigned first = begin > prefix ? unsigned((begin - prefix) >> shift) : 0;
+    const unsigned count = shift == 39 ? 256 : 512;
+    for (unsigned i = first; i < count; ++i) {
+        const auto address = prefix + uintptr_t(i) * span;
+        if (address >= end)
+            break;
+        const auto value = __atomic_load_n(&entries[i], __ATOMIC_ACQUIRE);
+        if (!(value & (present | (shift == 12 ? inactive : 0))))
+            continue;
+        if (shift == 12)
+            return address;
+        const auto found = next_resident(value & address_mask, shift - 9, address, begin, end);
+        if (found != end)
+            return found;
+    }
+    return end;
 }
 
 bool page_range(uintptr_t address, size_t bytes) {
@@ -313,13 +380,19 @@ bool permissions_valid(unsigned permissions) {
     return !(permissions & ~7u) && (permissions & (write | execute)) != (write | execute);
 }
 
-bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
+bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
+                bool lazy = false) {
     if (space.regions.first_overlap(address, address + bytes)) {
         return false;
     }
     auto* region = new_region(address, address + bytes, permissions);
     if (!region) {
         return false;
+    }
+    if (lazy) {
+        insert_region(space, *region);
+        ++space.generation;
+        return true;
     }
     size_t done = 0;
     for (; done < bytes; done += 4096) {
@@ -387,6 +460,38 @@ bool cow_locked(Space& space, uintptr_t address) {
     return true;
 }
 
+// Caller owns topology shared/exclusive plus this page's domain. Permission
+// validation uses reservations, including pages with no resident PTE yet.
+bool populate_locked(Space& space, uintptr_t address, bool output, bool instruction = false) {
+    const auto* region = space.regions.find(address);
+    if (!region || !region->permissions || (output && !(region->permissions & write)) ||
+        (instruction && !(region->permissions & execute)))
+        return false;
+    auto* entry = leaf(space, address, true);
+    if (!entry)
+        return false;
+    if (!(__atomic_load_n(entry, __ATOMIC_ACQUIRE) & present)) {
+        const auto physical = new_frame();
+        if (!physical)
+            return false;
+        const auto& backing = *region->backing;
+        const auto offset = region->offset + (address & ~uintptr_t(4095)) - region->begin;
+        const auto begin = offset > backing.page_offset ? offset : backing.page_offset;
+        const auto file_end = backing.page_offset + backing.file_bytes;
+        const auto end = offset + 4096 < file_end ? offset + 4096 : file_end;
+        if (backing.data && begin < end)
+            copy(reinterpret_cast<uint8_t*>(table(physical)) + begin - offset,
+                 backing.data + begin - backing.page_offset, end - begin);
+        __atomic_store_n(entry,
+                         physical | present | user |
+                             ((region->permissions & write) ? writable : 0) |
+                             ((region->permissions & execute) ? 0 : nx),
+                         __ATOMIC_RELEASE);
+        __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
+    }
+    return !output || !(*entry & cow) || cow_locked(space, address);
+}
+
 void destroy_table(uint64_t physical, unsigned shift) {
     auto* entries = table(physical);
     const unsigned count = shift == 39 ? 256 : 512;
@@ -434,21 +539,22 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
         return true;
     if (!valid_range(address, bytes))
         return false;
-    Guard guard(space);
-    // First validate the entire buffer. No kernel instruction dereferences an
-    // untrusted virtual pointer; the locked direct alias supplies each chunk.
+    Guard guard(space, true);
+    // Hold topology through the complete copy: fork/protect/unmap cannot change
+    // permissions or ownership while the kernel writes a direct alias.
     for (size_t offset = 0; offset < bytes;) {
-        auto* entry = leaf(space, address + offset);
-        if (!entry || !(*entry & present) || (output && !(*entry & (writable | cow))))
+        const auto* region = space.regions.find(address + offset);
+        if (!region || !region->permissions || (output && !(region->permissions & write)))
             return false;
-        const auto chunk = 4096 - ((address + offset) & 4095);
+        const auto chunk = region->end - (address + offset);
         offset += chunk < bytes - offset ? chunk : bytes - offset;
     }
     auto* cursor = static_cast<uint8_t*>(buffer);
     for (size_t offset = 0; offset < bytes;) {
-        auto* entry = leaf(space, address + offset);
-        if (output && (*entry & cow) && !cow_locked(space, address + offset))
+        PageGuard page(space, address + offset);
+        if (!populate_locked(space, address + offset, output))
             return false;
+        auto* entry = leaf(space, address + offset);
         auto* alias =
             reinterpret_cast<uint8_t*>(table(*entry & address_mask)) + ((address + offset) & 4095);
         auto chunk = size_t(4096 - ((address + offset) & 4095));
@@ -464,6 +570,17 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
 }
 }
 
+uint64_t layout_random() {
+    static uint64_t sequence = 0x9e3779b97f4a7c15ull;
+    uint32_t low, high;
+    asm volatile("rdtsc" : "=a"(low), "=d"(high));
+    auto value = __atomic_fetch_add(&sequence, 0x9e3779b97f4a7c15ull, __ATOMIC_RELAXED) ^
+                 (uint64_t(high) << 32 | low);
+    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
+    value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
+    return value ^ (value >> 31);
+}
+
 bool valid_range(uintptr_t address, size_t bytes) {
     return address >= bottom && address < top && bytes <= top - address;
 }
@@ -474,6 +591,8 @@ void prepare_entry(Space& space) {
         debug::panic("user-vm", "nested space entry");
     __atomic_fetch_or(&space.active_cpus, uint32_t(1u << cpu.id.value), __ATOMIC_ACQ_REL);
     cpu.user_space = &space;
+    x86::recycle_user_tag();
+    cpu.user_cr3 = space.user_root | (cpu.pcid_mode ? (1ull << 63) | 1 : 0);
     // A CPU missed by an earlier shootdown subsequently loads CR3 with a full
     // flush. It cannot reuse translations from before this publication.
 }
@@ -490,19 +609,92 @@ void replace_current(Space& space) {
     auto& cpu = x86::current_cpu();
     auto* previous = cpu.user_space;
     __atomic_fetch_or(&space.active_cpus, uint32_t(1u << cpu.id.value), __ATOMIC_ACQ_REL);
+    cpu.kernel_cr3 = space.root;
+    x86::recycle_user_tag();
+    cpu.user_cr3 = space.user_root | (cpu.pcid_mode ? (1ull << 63) | 1 : 0);
     asm volatile("mov %0, %%cr3" : : "r"(space.root) : "memory");
     cpu.user_space = &space;
     if (previous)
         __atomic_fetch_and(&previous->active_cpus, ~(1u << cpu.id.value), __ATOMIC_RELEASE);
 }
 
+namespace {
+bool entry_mapping(Space& space, uintptr_t begin, uintptr_t end, bool writable_page,
+                   bool executable_page) {
+    for (auto address = begin; address < end; address += 4096) {
+        auto* entries = table(space.user_root);
+        for (unsigned shift = 39; shift > 12; shift -= 9) {
+            auto& entry = entries[(address >> shift) & 511];
+            if (!entry) {
+                const auto physical = new_table();
+                if (!physical)
+                    return false;
+                entry = physical | present | writable;
+            }
+            entries = table(entry & address_mask);
+        }
+        memory::Mapping mapping;
+        if (!memory::query({address}, mapping))
+            return false;
+        entries[(address >> 12) & 511] = (mapping.physical.value & address_mask) | present |
+                                         (writable_page ? writable : 0) |
+                                         (executable_page ? 0 : nx);
+    }
+    return true;
+}
+
+bool build_entry_root(Space& space) {
+    if (!entry_mapping(space, uintptr_t(entry_text_start), uintptr_t(entry_text_end), false,
+                       true) ||
+        !entry_mapping(space, uintptr_t(entry_data_start), uintptr_t(entry_data_end), true, false))
+        return false;
+    for (unsigned i = 0; i < smp::online_count(); ++i) {
+        auto& cpu = x86::cpu_at({i});
+        const auto base = reinterpret_cast<uintptr_t>(&cpu);
+        const auto descriptors = reinterpret_cast<uintptr_t>(&cpu.tss);
+        if (!entry_mapping(space, base, base + 4096, true, false) ||
+            !entry_mapping(space, descriptors, descriptors + 4096, true, false))
+            return false;
+        x86::EmergencyStack* stacks[] = {&cpu.entry, &cpu.emergency[0], &cpu.emergency[1],
+                                         &cpu.emergency[2]};
+        for (auto* stack : stacks) {
+            const auto start = reinterpret_cast<uintptr_t>(stack->storage);
+            if (!entry_mapping(space, start, start + sizeof(stack->storage), true, false))
+                return false;
+        }
+    }
+    return true;
+}
+
+// User-root supervisor leaves borrow permanent entry storage. Only their page
+// tables are owned here; the lower half belongs to the full root.
+void destroy_entry_tables(uint64_t physical, unsigned shift) {
+    if (shift > 12) {
+        const auto* entries = table(physical);
+        for (unsigned i = shift == 39 ? 256 : 0; i < 512; ++i)
+            if (entries[i] & present)
+                destroy_entry_tables(entries[i] & address_mask, shift - 9);
+    }
+    memory::pages.release(physical);
+}
+}
+
 Space* create_space() {
-    auto* storage = memory::allocate(sizeof(Space));
+    auto* storage = memory::allocate(sizeof(Space), alignof(Space));
     if (!storage)
         return nullptr;
     auto* space = new (storage) Space;
+    space->hint = 0x1000000000ull + ((layout_random() & 0xffff) << 12);
     space->root = new_table();
     if (!space->root) {
+        memory::deallocate(space);
+        return nullptr;
+    }
+    space->user_root = new_table();
+    if (!space->user_root || !build_entry_root(*space)) {
+        if (space->user_root)
+            destroy_entry_tables(space->user_root, 39);
+        memory::pages.release(space->root);
         memory::deallocate(space);
         return nullptr;
     }
@@ -542,6 +734,7 @@ void release_space(Space& space) {
         return;
     if (__atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE))
         debug::panic("user-vm", "reclaiming active root");
+    destroy_entry_tables(space.user_root, 39);
     destroy_table(space.root, 39);
     while (auto* region = space.regions.lower_bound(bottom)) {
         space.regions.remove(region->begin);
@@ -549,6 +742,21 @@ void release_space(Space& space) {
     }
     space.~Space();
     memory::deallocate(&space);
+}
+
+bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
+               const uint8_t* data, size_t file_bytes, size_t page_offset) {
+    if (!page_range(address, bytes) || !permissions_valid(permissions) || page_offset > bytes ||
+        file_bytes > bytes - page_offset || (!data && file_bytes))
+        return false;
+    Guard guard(space);
+    if (!map_locked(space, address, bytes, permissions, true))
+        return false;
+    auto& backing = *space.regions.find(address)->backing;
+    backing.data = data;
+    backing.file_bytes = file_bytes;
+    backing.page_offset = page_offset;
+    return true;
 }
 
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
@@ -570,7 +778,7 @@ uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned per
     if (!chosen && address > bottom) {
         chosen = space.regions.find_gap(bottom, address, bytes);
     }
-    if (!chosen || !map_locked(space, chosen, bytes, permissions)) {
+    if (!chosen || !map_locked(space, chosen, bytes, permissions, true)) {
         return 0;
     }
     space.hint = chosen + bytes < top ? chosen + bytes : bottom;
@@ -594,10 +802,10 @@ bool unmap(Space& space, uintptr_t address, size_t bytes) {
             uintptr_t addresses[32];
             size_t count = 0;
             for (; cursor < region->end && count < 32; cursor += 4096) {
+                cursor = next_resident(space.root, 39, 0, cursor, region->end);
+                if (cursor == region->end)
+                    break;
                 auto* entry = leaf(space, cursor);
-                if (!entry || !(*entry & (present | inactive))) {
-                    continue;
-                }
                 addresses[count] = cursor;
                 frames[count++] =
                     __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL) & address_mask;
@@ -631,19 +839,16 @@ bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions
     if (!splits.prepare()) {
         return false;
     }
-    for (size_t offset = 0; offset < bytes; offset += 4096) {
-        auto* entry = leaf(space, address + offset);
-        if (!entry || !(*entry & (present | inactive)))
-            return false;
-    }
     splits.commit();
     for (auto* region = space.regions.lower_bound(address);
          region && region->begin < address + bytes;
          region = space.regions.lower_bound(region->end)) {
         region->permissions = permissions;
     }
-    for (size_t offset = 0; offset < bytes; offset += 4096) {
-        auto* entry = leaf(space, address + offset);
+    const auto end = address + bytes;
+    for (auto cursor = next_resident(space.root, 39, 0, address, end); cursor < end;
+         cursor = next_resident(space.root, 39, 0, cursor + 4096, end)) {
+        auto* entry = leaf(space, cursor);
         // A newly writable private mapping may still reference a fork sibling.
         // Always take the COW fault rather than granting write to a shared frame.
         auto value =
@@ -668,22 +873,21 @@ bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes) {
     return transfer(space, address, const_cast<void*>(input), bytes, true);
 }
 
-bool resolve_cow(Space& space, uintptr_t address) {
-    if (!valid_range(address, 1))
+bool resolve_fault(Space& space, uintptr_t address, uint64_t error) {
+    // User page faults only; reject reserved-bit and unsupported error classes.
+    if (!valid_range(address, 1) || !(error & 4) || (error & ~uint64_t(0x17)))
         return false;
-    Guard guard(space);
-    const auto* entry = leaf(space, address);
-    if (entry && (*entry & present) && (*entry & writable))
-        return true; // Another CPU already resolved this stale write fault.
-    return cow_locked(space, address);
+    Guard guard(space, true);
+    PageGuard page(space, address);
+    return populate_locked(space, address, error & 2, error & 16);
 }
 
 bool executable(Space& space, uintptr_t address) {
     if (!valid_range(address, 1))
         return false;
-    Guard guard(space);
-    const auto* entry = leaf(space, address);
-    return entry && (*entry & present) && !(*entry & nx);
+    Guard guard(space, true);
+    const auto* region = space.regions.find(address);
+    return region && (region->permissions & execute);
 }
 
 bool load_word(Space& space, uintptr_t address, uint32_t& value) {
@@ -709,6 +913,74 @@ bool load_word(Space& space, uintptr_t address, uint32_t& value) {
 
 #if TUNIX_SELF_TESTS
 namespace {
+uint64_t root_mapping(uint64_t root, uintptr_t address) {
+    for (unsigned shift = 39;; shift -= 9) {
+        const auto value = table(root)[(address >> shift) & 511];
+        if (!(value & present) || shift == 12)
+            return value;
+        root = value & address_mask;
+    }
+}
+
+bool isolation_self_test() {
+    auto* space = create_space();
+    if (!space)
+        return false;
+    uint64_t cr4;
+    asm volatile("mov %%cr4, %0" : "=r"(cr4));
+    const auto code = root_mapping(space->user_root, uintptr_t(entry_text_start));
+    const auto data = root_mapping(space->user_root, uintptr_t(entry_data_start));
+    bool ok = (cr4 & ((1ull << 20) | (1ull << 21))) == ((1ull << 20) | (1ull << 21)) &&
+              (code & present) && !(code & (user | writable | nx)) &&
+              (data & (present | writable | nx)) == (present | writable | nx) && !(data & user) &&
+              !root_mapping(space->user_root, uintptr_t(memory::direct_base + space->root)) &&
+              !root_mapping(space->user_root, uintptr_t(&isolation_self_test)) &&
+              !root_mapping(space->user_root, uintptr_t(&space));
+    for (unsigned i = 0; i < smp::online_count(); ++i) {
+        auto& cpu = x86::cpu_at({i});
+        ok = ok && !root_mapping(space->user_root, uintptr_t(&cpu.user_space)) &&
+             !root_mapping(space->user_root, uintptr_t(cpu.entry.guard)) &&
+             !root_mapping(space->user_root, uintptr_t(cpu.emergency[0].guard));
+    }
+    release_space(*space);
+    return ok;
+}
+
+bool demand_self_test() {
+    auto* space = create_space();
+    constexpr uintptr_t base = 0x100000000;
+    constexpr size_t bytes = 1ull << 40;
+    if (!space || map_anonymous(*space, base, bytes, read | write) != base || space->page_count)
+        return false;
+    auto* child = fork_space(*space);
+    if (!child || child->page_count || !protect(*space, base, bytes, read) ||
+        !protect(*space, base, bytes, read | write))
+        return false;
+    uint32_t word = 99;
+    // No table/frame allocation during mmap; each fault preparation failure
+    // must leave the reservation usable, with no partially published data page.
+    for (size_t budget = 0; budget < 4; ++budget) {
+        frame_budget = budget;
+        const bool ok = copy_from(*space, &word, base, sizeof(word));
+        frame_budget = SIZE_MAX;
+        if (ok)
+            break; // Earlier attempts may have installed reusable empty ancestors.
+        if (space->page_count || word != 99)
+            return false;
+    }
+    if (!copy_from(*space, &word, base, sizeof(word)) || word || space->page_count != 1)
+        return false;
+    word = 42;
+    if (!copy_to(*child, base, &word, sizeof(word)) ||
+        !copy_from(*space, &word, base, sizeof(word)) || word || !protect(*space, base, 4096, 0) ||
+        resolve_fault(*space, base, 4) || resolve_fault(*space, base + 4096, 20) ||
+        !unmap(*space, base, bytes) || space->page_count || space->regions.count())
+        return false;
+    release_space(*space);
+    release_space(*child);
+    return true;
+}
+
 bool region_self_test() {
     auto* space = create_space();
     constexpr uintptr_t base = 0x2000000;
@@ -790,7 +1062,7 @@ bool memory_self_test() {
     memory::trim_heap();
     memory::drain_frame_caches();
     const auto before = memory::pages.free_pages();
-    if (!region_self_test()) {
+    if (!region_self_test() || !demand_self_test() || !isolation_self_test()) {
         return false;
     }
     auto* parent = create_space();
@@ -799,16 +1071,25 @@ bool memory_self_test() {
     uint32_t value = 123;
     if (!copy_to(*parent, 0x200000, &value, 4))
         return false;
-    for (size_t budget = 0; budget < 4; ++budget) {
+    // Include the restricted-root preparation cost, then walk failures through
+    // partial resident-table cloning instead of stopping at a fixed early budget.
+    bool completed = false;
+    for (size_t budget = 0; budget < 128; ++budget) {
         frame_budget = budget;
-        auto* failed = fork_space(*parent);
+        auto* attempt = fork_space(*parent);
         frame_budget = SIZE_MAX;
-        if (failed)
-            return false;
+        if (attempt) {
+            release_space(*attempt);
+            completed = true;
+        }
         uint32_t observed;
         if (!copy_from(*parent, &observed, 0x200000, 4) || observed != value)
             return false;
+        if (completed)
+            break;
     }
+    if (!completed)
+        return false;
     auto* child = fork_space(*parent);
     if (!child)
         return false;

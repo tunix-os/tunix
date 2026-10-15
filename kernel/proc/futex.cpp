@@ -45,7 +45,8 @@ long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) 
     uint32_t observed;
     if ((address & 3))
         return -TU_EINVAL;
-    if (!load_word(space, address, observed))
+    // Populate outside the wait-queue spinlock; its predicate remains nonfaulting.
+    if (!copy_from(space, &observed, address, sizeof(observed)))
         return -TU_EFAULT;
     operation &= ~TU_FUTEX_PRIVATE; // All supported mappings are private anonymous.
     if (operation == TU_FUTEX_WAKE) {

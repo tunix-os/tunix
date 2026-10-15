@@ -3,6 +3,7 @@
 #include <kernel/wait.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/virtual_memory.hpp>
+#include <kernel/user_memory.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/debug.hpp>
@@ -72,6 +73,120 @@ void stress(void* pointer) {
     check(child && join(*child, clock::now() + 2000000000) == WaitResult::ready);
     check(reap(*child) && process::destroy(*process));
     __atomic_add_fetch(&test.done, 1u, __ATOMIC_RELEASE);
+}
+
+// Explicit gates prove overlapping readers and writer preference without
+// relying on timing or on multiple physical CPUs being available.
+struct RwProbe {
+    RwLock lock;
+    Completion entered;
+    Completion release;
+    unsigned order = 0;
+    unsigned value = 0;
+};
+
+void await_sleep(Thread& task) {
+    const auto limit = clock::now() + 2000000000;
+    for (;;) {
+        {
+            LockedIrq guard(task.lock);
+            if (__atomic_load_n(&task.state, __ATOMIC_ACQUIRE) == State::sleeping)
+                return;
+        }
+        check(clock::now() < limit);
+        yield();
+    }
+}
+
+void rw_tests(unsigned cpus) {
+    RwProbe probe;
+    unsigned token;
+    check(probe.lock.lock_shared(token));
+    auto* reader = create(
+        [](void* p) {
+            auto& probe = *static_cast<RwProbe*>(p);
+            unsigned token;
+            check(probe.lock.lock_shared(token));
+            probe.entered.signal();
+            check(probe.release.wait() == WaitResult::ready);
+            probe.lock.unlock_shared(token);
+        },
+        &probe, {cpus - 1});
+    check(reader && probe.entered.wait(clock::now() + 2000000000) == WaitResult::ready);
+    auto* writer = create(
+        [](void* p) {
+            auto& probe = *static_cast<RwProbe*>(p);
+            check(probe.lock.lock());
+            check(probe.order == 0);
+            probe.order = 1;
+            probe.value = 42;
+            yield(); // Sleeping ownership can survive migration/preemption.
+            probe.lock.unlock();
+        },
+        &probe, {cpus - 1});
+    check(writer);
+    await_sleep(*writer); // Writer registration must precede the late reader.
+    auto* late = create(
+        [](void* p) {
+            auto& probe = *static_cast<RwProbe*>(p);
+            unsigned token;
+            check(probe.lock.lock_shared(token));
+            check(probe.order == 1 && probe.value == 42);
+            probe.lock.unlock_shared(token);
+        },
+        &probe, {0});
+    check(late);
+    await_sleep(*late);
+    if (cpus > 1) {
+        const auto origin = x86::current_cpu().id.value;
+        check(set_affinity(*current(), 1ull << ((origin + 1) % cpus)));
+        yield();
+        check(x86::current_cpu().id.value != origin);
+    }
+    probe.lock.unlock_shared(token);
+    check(set_affinity(*current(), (1ull << cpus) - 1));
+    // The first reader still owns a lease; releasing it must wake the writer.
+    probe.release.signal();
+    Thread* tasks[] = {reader, writer, late};
+    for (auto* task : tasks) {
+        check(join(*task, clock::now() + 2000000000) == WaitResult::ready);
+        check(reap(*task));
+    }
+    // Exercise the production VM read paths while another reader owns a lease.
+    // An accidental exclusive acquisition in either path would deadlock here.
+    auto* space = user::create_space();
+    constexpr uintptr_t address = 0x100000;
+    check(space && user::map(*space, address, 8192, user::read | user::write));
+    const uint64_t expected = 0x123456789abcdef0;
+    check(user::copy_to(*space, address, &expected, sizeof(expected)));
+    check(user::protect(*space, address, 4096, user::read | user::execute));
+    check(space->topology.lock_shared(token));
+    auto* copier = create(
+        [](void* p) {
+            auto& space = *static_cast<user::Space*>(p);
+            uint64_t value = 0;
+            check(user::copy_from(space, &value, address, sizeof(value)));
+            check(value == expected && user::executable(space, address));
+        },
+        space, {cpus - 1});
+    check(copier && join(*copier, clock::now() + 2000000000) == WaitResult::ready);
+    check(reap(*copier));
+    auto& domain = space->domains[(address >> 12) % user::Space::domain_count].mutex;
+    check(domain.lock());
+    auto* writer_other_page = create(
+        [](void* p) {
+            const uint64_t value = 42;
+            check(user::copy_to(*static_cast<user::Space*>(p), address + 4096, &value,
+                                sizeof(value)));
+        },
+        space, {cpus - 1});
+    check(writer_other_page &&
+          join(*writer_other_page, clock::now() + 2000000000) == WaitResult::ready);
+    check(reap(*writer_other_page));
+    domain.unlock();
+    space->topology.unlock_shared(token);
+    user::release_space(*space);
+    KLOG(info, "scheduler", "RW lock concurrent readers/writer admission/wakeups passed");
 }
 
 struct CallbackProbe {
@@ -188,6 +303,7 @@ void orchestrate(void*) {
     check(memory::scaling_self_test());
     steal_test(cpus);
     wait_tests(cpus);
+    rw_tests(cpus);
     {
         preempt::Guard pin;
         check(!memory::allocate(32) && !memory::allocate_pages(1).base &&

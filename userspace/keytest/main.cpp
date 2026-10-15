@@ -1,6 +1,8 @@
 #include <tunix.h>
 
 namespace {
+__thread int static_tls_probe = 73;
+
 void print(const char* text) {
     write(1, text, strlen(text));
 }
@@ -77,7 +79,7 @@ void tests() {
     raw.c_cc[VMIN] = 1;
     check(tcsetattr(0, TCSAFLUSH, &raw) == 0, "restore blocking raw");
 
-    struct sigaction action {};
+    struct sigaction action{};
 
     action.sa_handler = signal_handler;
     check(sigaction(SIGUSR1, &action, nullptr) == 0, "read signal handler");
@@ -122,6 +124,8 @@ void tests() {
 }
 
 extern "C" int main(int, char**, char**) {
+    check(static_tls_probe++ == 73 && static_tls_probe == 74, "static PIE TLS");
+
     print("keytest: type a line; Backspace edits, Enter submits, Ctrl-D ends input.\n");
     for (;;) {
         print("keytest: ready> ");

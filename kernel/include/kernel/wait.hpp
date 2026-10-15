@@ -50,6 +50,32 @@ private:
     WaitQueue queue_;
 };
 
+// Sleeping, writer-preferring topology lock. No recursion, upgrades, timed
+// acquisition, or IRQ callers. A pending writer closes admission to new readers.
+// Read leases return a counter token that must survive migration until unlock.
+// Callers must pair each successful acquisition with the matching unlock.
+class RwLock {
+public:
+    bool lock();
+    void unlock();
+    bool lock_shared(unsigned& token);
+    void unlock_shared(unsigned token);
+
+private:
+    SpinLock state_lock_;
+    bool blocked_ = false;
+
+    struct alignas(64) Readers {
+        unsigned count = 0;
+    };
+
+    Readers readers_[x86::max_cpus];
+    unsigned writers_ = 0;
+    Thread* owner_ = nullptr;
+    WaitQueue readers_queue_;
+    WaitQueue writers_queue_;
+};
+
 // The caller owns a live thread reference. Joining temporarily adds another
 // reference and waits for execution retirement, but does not reap storage.
 WaitResult join(Thread& thread, uint64_t deadline = UINT64_MAX);

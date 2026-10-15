@@ -1,5 +1,8 @@
 #include <tunix.h>
 
+extern "C" int shared_answer();
+__attribute__((used)) int (*const linked_function)() = shared_answer;
+
 namespace {
 bool equal(const char* a, const char* b) {
     while (*a && *a == *b) {
@@ -21,5 +24,12 @@ extern "C" int main(int argc, char** argv, char** envp) {
         return 1;
     if (fcntl(3, F_GETFD) != -1 || errno != EBADF || write(3, "x", 1) != -1 || errno != EBADF)
         return 2;
-    return 42;
+    const int zero = open("/dev/zero", O_RDONLY);
+    if (zero < 0 ||
+        read(zero, const_cast<void*>(static_cast<const void*>(&linked_function)),
+             sizeof(linked_function)) != -1 ||
+        errno != EFAULT)
+        return 4;
+    close(zero);
+    return linked_function();
 }

@@ -14,4 +14,14 @@ tunix_child_end:
 tunix_keytest_start:
 .incbin TUNIX_KEYTEST_ELF
 tunix_keytest_end:
+.balign 16
+.global tunix_ldso_start, tunix_ldso_end
+tunix_ldso_start:
+.incbin TUNIX_LDSO_ELF
+tunix_ldso_end:
+.balign 16
+.global tunix_testso_start, tunix_testso_end
+tunix_testso_start:
+.incbin TUNIX_TESTSO_ELF
+tunix_testso_end:
 .section .note.GNU-stack,"",@progbits

@@ -18,8 +18,8 @@ Zen 1/Skylake instruction set: the hardware part of x86-64-v3 plus APIC, NX, PAT
 RDTSCP, FSGSBASE, CLFLUSH, ADX, SMEP, and SMAP. OSXSAVE is configured by the kernel and is
 not a hardware admission bit. CPU family names do not substitute for checks.
 Older CPUs missing any required feature stop with a serial diagnostic. SMEP/SMAP
-are now required by admission; enabling their protections is part of the upcoming
-entry hardening milestone.
+are required by admission and enabled on every CPU. Always-on KPTI uses paired
+roots, with supervisor-only entry code/data/stacks in the restricted user root.
 
 Production C++ uses `-mgeneral-regs-only`. After admission, the compiler may use
 BMI1/BMI2, POPCNT, LZCNT, and ADX. `KERNEL_TUNE` controls scheduling/tuning without
@@ -34,7 +34,7 @@ exceptions/RTTI, and no global constructors. Heap allocation is explicit through
 | AVX/AVX2, optional AVX-512 | Explicit code only; CPUID and enabled XCR0 state gate use |
 | Extended-state saves | Prefer XSAVEOPT; XSAVEC if XSAVEOPT is absent; otherwise XSAVE |
 | FSGSBASE | Used for FS switching; diagnostic MSR fallback remains available |
-| PCID/INVPCID | Enable together when enumerated; shared kernel context uses PCID 0 |
+| PCID/INVPCID | Independently gated; per-CPU kernel/user tags 0/1, invalidated before reuse |
 | CLFLUSHOPT | Explicit gated helper, CLFLUSH fallback, completion fence |
 | PREFETCHW | Explicit gated helper, PREFETCHT0 fallback |
 | MONITOR/MWAIT or MONITORX/MWAITX | Shallow idle only, with ARAT and IF-enabled wakeups |
@@ -43,9 +43,10 @@ exceptions/RTTI, and no global constructors. Heap allocation is explicit through
 Cache flush helpers require valid mapped kernel storage and do not promise
 persistent-memory durability. Prefetch helpers are available for measured use;
 the kernel does not indiscriminately prefetch every allocation. PCID setup is
-foundational: user mappings and active-CPU tracking exist, while process-PCID
-allocation/reuse is deferred. Every root currently uses tag 0 with flushing CR3
-loads. No global PTEs are used.
+per CPU: full roots use tag 0 and restricted roots tag 1. User tags are invalidated
+before scheduler reuse; entry/exit uses no-flush only with PCID. No-PCID machines
+flush on both root transitions. INVPCID also accelerates context-0 invalidation
+without PCID. Multiple cached process pairs remain future work. No global PTEs are used.
 
 ## Boot and protection
 
@@ -93,7 +94,8 @@ All thread switches eagerly save/restore FP/SIMD state regardless of the IRQ
 entry path. IRQ-return preemption leaves the interrupted frame on its thread
 stack, switches through the idle continuation, and resumes the same epilogue.
 FS and inactive user GS bases are preserved; active kernel GS remains CPU-local.
-RSP0 and SYSCALL entry stacks follow the selected thread. Kernel threads share
+RSP0 and SYSCALL use permanent per-CPU entry stacks; frames move to the selected
+thread stack after loading its full root. Kernel threads share
 one CR3; user threads switch private roots and publish active-CPU membership.
 User invalidation targets that membership; shared kernel changes still broadcast.
 
@@ -236,16 +238,17 @@ translation, then tests both the production full shootdown and the exact
 INVPCID type-1 helper; descriptor PCID=0 works even with CR4.PCIDE clear.
 This host's native and KVM CPUID report PCID absent. A disposable guest with
 QEMU's forced PCID override raised #GP on the CR4.PCIDE write. Production
-continues to require PCID and INVPCID together before enabling PCID; an active
+now gates PCID independently and provides a PCIDE-clear invalidation fallback; an active
 PCID boot still needs a capable platform. Do not infer support from Zen model
 names or conflate INVPCID with PCID. The architectural tests verify behavior,
-not performance, and no process-PCID allocation/reuse policy exists yet.
+not performance. The initial tag pair is recycled on scheduler admission rather
+than retained for inactive processes.
 
 ## Raw disk layout
 
 Sectors are 512 bytes. LBA 0 contains patched GRUB BIOS boot code; core.img
 starts at LBA 1, and the kernel ELF starts at LBA 2048. The remaining bytes are
-unused. Static user ELF bytes are embedded in kernel read-only storage.
+unused. User executable/interpreter/library ELF bytes are embedded in kernel read-only storage.
 No filesystem, partition table, mount, loop device, or privileged host
 installation is involved. GRUB's embedded blocklist names the kernel's sectors.
 

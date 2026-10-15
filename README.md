@@ -5,7 +5,9 @@ feature baseline, with x86_64 assembly entry code and future userspace services.
 It currently boots from raw disk bytes, prints to VGA and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.
 Userspace supports COW fork, clone, exec, exit/wait, basic POSIX-oriented signals,
-and a driver-thread IRQ API. The scheduler is deliberately simple. A kernel VFS
+and a driver-thread IRQ API. Memory uses demand paging, concurrent page domains,
+SMEP/SMAP and always-on KPTI. The loader supports static/dynamic PIE, startup TLS
+and non-cryptographic ASLR. The scheduler is deliberately simple. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
 Persistent filesystems and general IPC remain future work.
 

@@ -191,6 +191,102 @@ void Mutex::unlock() {
     queue_.wake_one();
 }
 
+bool RwLock::lock_shared(unsigned& token) {
+    if (!preempt::can_block())
+        return false;
+    bool retry = false;
+    {
+        x86::IrqGuard pin;
+        if (!__atomic_load_n(&blocked_, __ATOMIC_SEQ_CST)) {
+            token = x86::current_cpu().id.value;
+            __atomic_add_fetch(&readers_[token].count, 1u, __ATOMIC_SEQ_CST);
+            // Either the writer observes our counter, or we observe its closed
+            // admission gate before accessing protected data. SC order closes
+            // the store/load race across these two different cache lines.
+            if (!__atomic_load_n(&blocked_, __ATOMIC_SEQ_CST))
+                return true;
+            __atomic_sub_fetch(&readers_[token].count, 1u, __ATOMIC_SEQ_CST);
+            retry = true;
+        }
+    }
+    if (retry)
+        writers_queue_.wake_one(); // A writer may have seen the transient reader.
+
+    struct Reader {
+        RwLock* lock;
+        unsigned* token;
+    } context{this, &token};
+
+    return readers_queue_.wait(
+               [](void* p) {
+                   auto& reader = *static_cast<Reader*>(p);
+                   auto& lock = *reader.lock;
+                   LockedIrq guard(lock.state_lock_);
+                   if (__atomic_load_n(&lock.blocked_, __ATOMIC_RELAXED))
+                       return false;
+                   *reader.token = x86::current_cpu().id.value;
+                   __atomic_add_fetch(&lock.readers_[*reader.token].count, 1u, __ATOMIC_SEQ_CST);
+                   return true;
+               },
+               &context) == WaitResult::ready;
+}
+
+bool RwLock::lock() {
+    if (!preempt::can_block())
+        return false;
+    {
+        LockedIrq guard(state_lock_);
+        if (owner_ == current())
+            debug::panic("rwlock", "recursive writer");
+        ++writers_;
+        __atomic_store_n(&blocked_, true, __ATOMIC_SEQ_CST);
+    }
+    const auto result = writers_queue_.wait(
+        [](void* p) {
+            auto& lock = *static_cast<RwLock*>(p);
+            LockedIrq guard(lock.state_lock_);
+            if (lock.owner_)
+                return false;
+            for (const auto& readers : lock.readers_)
+                if (__atomic_load_n(&readers.count, __ATOMIC_SEQ_CST))
+                    return false;
+            --lock.writers_;
+            lock.owner_ = current();
+            return true;
+        },
+        this);
+    // Untimed, uninterruptible waits cannot fail after the context check.
+    if (result != WaitResult::ready)
+        debug::panic("rwlock", "invalid writer wait");
+    return true;
+}
+
+void RwLock::unlock_shared(unsigned token) {
+    if (token >= x86::max_cpus || !__atomic_fetch_sub(&readers_[token].count, 1u, __ATOMIC_SEQ_CST))
+        debug::panic("rwlock", "unbalanced reader unlock");
+    // Releasing on another CPU still decrements the acquisition counter. Wake
+    // through the queue after publication, without holding the writer-state lock.
+    if (__atomic_load_n(&blocked_, __ATOMIC_SEQ_CST))
+        writers_queue_.wake_one();
+}
+
+void RwLock::unlock() {
+    bool writers;
+    {
+        LockedIrq guard(state_lock_);
+        if (!owner_ || owner_ != current())
+            debug::panic("rwlock", "unlock by non-owner");
+        owner_ = nullptr;
+        writers = writers_ != 0;
+        if (!writers)
+            __atomic_store_n(&blocked_, false, __ATOMIC_SEQ_CST);
+    }
+    if (writers)
+        writers_queue_.wake_one();
+    else
+        readers_queue_.wake_all();
+}
+
 // Keep an owning reference across the wait. exited wakes joiners before
 // retirement is published, so wait for the idle continuation to finish too.
 WaitResult join(Thread& t, uint64_t deadline) {

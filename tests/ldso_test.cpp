@@ -1,0 +1,100 @@
+#define TUNIX_LDSO_TEST
+#include "../userspace/ldso/main.cpp"
+#include <cassert>
+#include <cstdio>
+
+template <class F> void rejected(F function) {
+    bool failed = false;
+    try {
+        function();
+    } catch (const char*) {
+        failed = true;
+    }
+    assert(failed);
+}
+
+int main() {
+    alignas(4096) uint8_t bytes[4096]{};
+    Phdr headers[] = {{1, 6, 0, 0, 0, 4096, 4096, 4096},
+                      {2, 6, 128, 128, 0, 128, 128, 8},
+                      {7, 4, 32, 32, 0, 4, 4, 4}};
+    auto* dynamic = reinterpret_cast<Dynamic*>(bytes + 128);
+    dynamic[0] = {4, 256};
+    dynamic[1] = {5, 288};
+    dynamic[2] = {6, 320};
+    dynamic[3] = {10, 16};
+    reinterpret_cast<uint32_t*>(bytes + 256)[1] = 2;
+    memcpy(bytes + 289, "value", 6);
+    auto* symbols = reinterpret_cast<Symbol*>(bytes + 320);
+    symbols[1] = {1, 0x11, 0, 1, 64, 8};
+    auto fresh = [&] {
+        tls_bytes = 0;
+        Object object;
+        object.base = uintptr_t(bytes);
+        object.phdr = headers;
+        object.count = 3;
+        return object;
+    };
+    auto object = fresh();
+    inspect(object);
+    assert(object.symbol_count == 2 && object.tls_offset == 4);
+    object_count = 1;
+    objects[0] = object;
+    Rela relocation{448, 8, 12};
+    relocate(object, &relocation, sizeof(relocation));
+    assert(*reinterpret_cast<uint64_t*>(bytes + 448) == uintptr_t(bytes) + 12);
+    relocation.info = (1ull << 32) | 6;
+    relocate(object, &relocation, sizeof(relocation));
+    assert(*reinterpret_cast<uint64_t*>(bytes + 448) == uintptr_t(bytes) + 64);
+    relocation.offset = 4092;
+    rejected([&] { relocate(object, &relocation, sizeof(relocation)); });
+    relocation.offset = 448;
+    relocation.info = (2ull << 32) | 6;
+    rejected([&] { relocate(object, &relocation, sizeof(relocation)); });
+    relocation.info = (1ull << 32) | 37;
+    rejected([&] { relocate(object, &relocation, sizeof(relocation)); });
+    symbols[1].section = 0;
+    rejected([&] { resolve(object, 1); });
+    symbols[1].info = 0x21;
+    assert(!resolve(object, 1).value); // Unresolved weak symbols resolve to zero.
+    symbols[1].section = 1;
+    symbols[1].info = 0x16;
+    symbols[1].value = 0;
+    relocation.info = (1ull << 32) | 18;
+    relocation.addend = 0;
+    relocate(object, &relocation, sizeof(relocation));
+    assert(*reinterpret_cast<uint64_t*>(bytes + 448) == uint64_t(-4));
+    for (unsigned mutation = 0; mutation < 7; ++mutation) {
+        auto candidate = fresh();
+        const auto saved = dynamic[0];
+        const auto saved_header = headers[2];
+        switch (mutation) {
+        case 0:
+            dynamic[0].value = UINT64_MAX;
+            break;
+        case 1:
+            dynamic[0].value = 4092;
+            break;
+        case 2:
+            dynamic[0].tag = 22;
+            break; // TEXTREL.
+        case 3:
+            headers[2].alignment = 3;
+            break;
+        case 4:
+            headers[2].memory_bytes = 2;
+            break;
+        case 5:
+            candidate.count = 1;
+            break; // Missing dynamic table.
+        case 6:
+            dynamic[0].tag = 0x6ffffff0;
+            break; // Unsupported symbol versions.
+        }
+        rejected([&] { inspect(candidate); });
+        dynamic[0] = saved;
+        headers[2] = saved_header;
+    }
+    assert(!range(object, UINTPTR_MAX - 3, 8));
+    puts("ld.so production parser/relocation bounds and TLS tests passed");
+}

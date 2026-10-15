@@ -1,0 +1,12 @@
+.section .text,"ax"
+.global _start
+_start:
+    mov %rsp, %r12
+    mov %rsp, %rdi
+    and $-16, %rsp
+    call link_image
+    mov %r12, %rsp
+    xor %ebp, %ebp
+    lea finish_image(%rip), %rdx
+    jmp *%rax
+.section .note.GNU-stack,"",@progbits

@@ -60,7 +60,7 @@ struct [[gnu::packed]] Idtr {
 static_assert(sizeof(Gate) == 16 && sizeof(Idtr) == 10);
 static_assert(sizeof(InterruptFrame) == 184 && offsetof(InterruptFrame, vector) == 128 &&
               offsetof(InterruptFrame, rip) == 144 && offsetof(InterruptFrame, rsp) == 168);
-alignas(16) Gate idt[256];
+__attribute__((section(".entry.data"), aligned(4096))) Gate idt[256];
 unsigned probe_count, ist_count;
 bool probing, probe_ok;
 

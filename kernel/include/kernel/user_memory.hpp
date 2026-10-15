@@ -10,17 +10,28 @@ constexpr uintptr_t stack_top = top - 4096;
 
 enum Permission : unsigned { read = 1, write = 2, execute = 4 };
 
-// The sleeping lock serializes complete VM transactions, including preparation
-// and acknowledged invalidation. IRQ/IPI handlers never acquire this lock.
+// Topology writers exclude faults/copies; shared leases pin regions and ancestors.
+// Within a shared lease, acquire at most one page domain, through copy/shootdown.
+// IRQ/IPI handlers never acquire this lock.
 struct Space {
-    thread::Mutex mutex;
+    thread::RwLock topology;
+    static constexpr unsigned domain_count = 32;
+
+    struct alignas(64) PageDomain {
+        thread::Mutex mutex;
+    };
+
+    PageDomain domains[domain_count];
     RegionIndex regions;
     uint64_t generation = 0; // Incremented on successful topology/permission edits.
     uint64_t root = 0;
+    uint64_t user_root = 0; // Shared lower tables, private restricted supervisor tables.
     unsigned references = 1;
     uintptr_t hint = 0x10000000;
     size_t page_count = 0;
     uint32_t active_cpus = 0;
+    uintptr_t image_entry = 0, image_phdr = 0, image_base = 0, interpreter_base = 0;
+    unsigned image_phnum = 0;
 };
 
 bool valid_range(uintptr_t address, size_t bytes);
@@ -28,13 +39,17 @@ Space* create_space();
 Space* fork_space(Space& parent);
 void retain_space(Space& space);
 void release_space(Space& space); // Last reference requires all CPUs off this root.
+uint64_t layout_random();         // Fast non-cryptographic layout entropy; no security guarantee.
+// File bytes must belong to a permanent immutable image (currently embedded VFS).
+bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
+               const uint8_t* data, size_t file_bytes, size_t page_offset);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
 bool unmap(Space& space, uintptr_t address, size_t bytes);
 bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes);
 bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes);
-bool resolve_cow(Space& space, uintptr_t address);
+bool resolve_fault(Space& space, uintptr_t address, uint64_t error);
 bool executable(Space& space, uintptr_t address);
 bool load_word(Space& space, uintptr_t address, uint32_t& value);
 bool memory_self_test();            // Bootstrap maintenance thread, before user tasks exist.

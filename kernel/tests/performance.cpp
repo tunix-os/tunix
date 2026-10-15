@@ -9,6 +9,7 @@
 #include <kernel/x86_features.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/user_regions.hpp>
+#include <kernel/user_memory.hpp>
 
 namespace kernel {
 namespace {
@@ -57,8 +58,60 @@ void region_cost() {
          (clock::tsc() - begin) / 10000, uint64_t(visits));
 }
 
+struct VmSample {
+    user::Space* space;
+    uintptr_t address;
+    thread::Completion* start;
+    uint64_t ticks = 0;
+};
+
+void vm_cost() {
+    auto* space = user::create_space();
+    const auto cpus = smp::online_count();
+    const auto base =
+        space ? user::map_anonymous(*space, 0, cpus * 4096, user::read | user::write) : 0;
+    if (!base)
+        debug::panic("perf", "VM sample allocation failed");
+    thread::Completion gate;
+    VmSample samples[x86::max_cpus]{};
+    thread::Thread* tasks[x86::max_cpus]{};
+    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
+        samples[cpu] = {space, base + cpu * 4096, &gate};
+        tasks[cpu] = thread::create(
+            [](void* pointer) {
+                auto& sample = *static_cast<VmSample*>(pointer);
+                uint64_t words[32]{};
+                if (!user::copy_to(*sample.space, sample.address, words, sizeof(words)) ||
+                    sample.start->wait() != thread::WaitResult::ready)
+                    debug::panic("perf", "VM sample preparation failed");
+                const auto begin = clock::tsc();
+                for (unsigned i = 0; i < 1000; ++i) {
+                    words[0] = i;
+                    if (!user::copy_to(*sample.space, sample.address, words, sizeof(words)) ||
+                        !user::copy_from(*sample.space, words, sample.address, sizeof(words)) ||
+                        words[0] != i)
+                        debug::panic("perf", "VM checked copy failed");
+                }
+                sample.ticks = clock::tsc() - begin;
+            },
+            &samples[cpu], {cpu});
+        if (!tasks[cpu])
+            debug::panic("perf", "VM sample thread allocation failed");
+    }
+    gate.signal();
+    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
+        if (thread::join(*tasks[cpu], clock::now() + 5000000000) != thread::WaitResult::ready ||
+            !thread::reap(*tasks[cpu]))
+            debug::panic("perf", "VM sample join failed");
+        KLOG(info, "perf", "VM shared-space CPU=%u 256-byte copyout/in average TSC ticks=%u",
+             uint64_t(cpu), samples[cpu].ticks / 1000);
+    }
+    user::release_space(*space);
+}
+
 void run(void*) {
     region_cost();
+    vm_cost();
     auto fast = irq_cost(false);
     auto simd = irq_cost(true);
     KLOG(info, "perf", "IRQ average TSC ticks: GPR=%u full-state=%u", fast, simd);

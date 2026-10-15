@@ -29,6 +29,10 @@ SECTIONS
     . += KERNEL_BASE;
     kernel_start = .;
     kernel_text_start = .;
+    entry_text_start = .;
+    .entry.text : AT(ADDR(.entry.text) - KERNEL_BASE) { *(.entry.text) } :text
+    . = ALIGN(4K);
+    entry_text_end = .;
     .text : AT(ADDR(.text) - KERNEL_BASE) { *(.text .text.*) } :text
     . = ALIGN(4K);
     kernel_text_end = .;
@@ -36,6 +40,10 @@ SECTIONS
     .rodata : AT(ADDR(.rodata) - KERNEL_BASE) { *(.rodata .rodata.*) } :rodata
     . = ALIGN(4K);
     kernel_rodata_end = .;
+    entry_data_start = .;
+    .entry.data : AT(ADDR(.entry.data) - KERNEL_BASE) { *(.entry.data) } :data
+    . = ALIGN(4K);
+    entry_data_end = .;
     .data : AT(ADDR(.data) - KERNEL_BASE) { *(.data .data.*) } :data
 
     /* No hosted startup runs constructors. Reject accidental static dynamic

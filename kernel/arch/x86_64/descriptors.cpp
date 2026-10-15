@@ -42,22 +42,24 @@ void initialize_descriptors(CpuLocal& cpu, uintptr_t stack) {
     x86_load_gdt(&descriptor);
 }
 
-// RSP0 is the ring-3 entry stack; callers update it with IF clear
-// before running a thread and restore the idle value after switching away.
+// RSP0 stays on the isolated per-CPU entry stack. With IF clear, select the
+// thread stack to which the trampoline transfers ordinary user frames.
 bool set_kernel_entry_stack(uintptr_t top) {
     const bool canonical = top <= 0x00007fffffffffffull || top >= 0xffff800000000000ull;
     if (interrupts_enabled() || !top || (top & 15) || !canonical)
         return false;
-    current_cpu().tss.rsp[0] = top;
-    current_cpu().entry_stack = top;
+    current_cpu().kernel_stack = top;
     return true;
 }
 
 bool interrupt_stack_guard(uintptr_t address) {
-    for (uint32_t i = 0; i < max_cpus; ++i)
+    for (uint32_t i = 0; i < max_cpus; ++i) {
+        if (address == reinterpret_cast<uintptr_t>(cpu_at({i}).entry.guard))
+            return true;
         for (const auto& stack : cpu_at({i}).emergency)
             if (address == reinterpret_cast<uintptr_t>(stack.guard))
                 return true;
+    }
     return false;
 }
 
@@ -82,6 +84,6 @@ bool descriptors_self_test() {
            descriptor.limit == sizeof(gdt) - 1 && tr == tss_selector && ldt == 0 &&
            cs == kernel_code_selector && ss == kernel_data_selector &&
            ((gdt[5] >> 40) & 15) == 11 && // LTR marked the TSS busy.
-           tss.iomap_base == sizeof(Tss) && tss.rsp[0] == reinterpret_cast<uintptr_t>(stack_top);
+           tss.iomap_base == sizeof(Tss) && tss.rsp[0] == current_cpu().entry_stack;
 }
 }

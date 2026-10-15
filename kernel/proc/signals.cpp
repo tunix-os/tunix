@@ -287,8 +287,8 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         if (!p)
             continue;
         const bool selected =
-            pid == 0 ? __atomic_load_n(&p->group, __ATOMIC_ACQUIRE) ==
-                           __atomic_load_n(&caller.process->group, __ATOMIC_ACQUIRE)
+            pid == 0    ? __atomic_load_n(&p->group, __ATOMIC_ACQUIRE) ==
+                              __atomic_load_n(&caller.process->group, __ATOMIC_ACQUIRE)
             : pid == -1 ? p->pid != 1
                         : int64_t(__atomic_load_n(&p->group, __ATOMIC_ACQUIRE)) == -int64_t(pid);
         if (selected) {
@@ -442,8 +442,7 @@ bool fault(x86::InterruptFrame& frame) {
     if (!task)
         return false;
     x86::enable_interrupts();
-    if (frame.vector == 14 && (frame.error & 7) == 7 && !(frame.error & (1u << 3)) &&
-        resolve_cow(*task->process->space, frame.cr2)) {
+    if (frame.vector == 14 && resolve_fault(*task->process->space, frame.cr2, frame.error)) {
         x86::disable_interrupts();
         return true;
     }

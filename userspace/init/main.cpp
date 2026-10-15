@@ -346,6 +346,60 @@ void region_tests() {
     print("userspace: concurrent VM region split/coalesce passed\n");
 }
 
+struct DemandProbe {
+    uint64_t* pages;
+    unsigned ready = 0;
+    unsigned next = 0;
+};
+
+int demand_worker(void* pointer) {
+    auto& probe = *static_cast<DemandProbe*>(pointer);
+    const auto slot = __atomic_fetch_add(&probe.next, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&probe.ready, 1u, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&probe.ready, __ATOMIC_ACQUIRE) != 4)
+        sched_yield();
+    // Same-page faults race publication; neighboring pages race ancestor setup.
+    // Each thread then writes a distinct word, avoiding a userspace data race.
+    for (unsigned page = 0; page < 64; ++page) {
+        auto* word = probe.pages + page * 512 + slot;
+        check(*word == 0, "demand zero fill");
+        *word = 0x123400 + slot;
+    }
+    return 0;
+}
+
+void demand_tests() {
+    constexpr size_t bytes = 64 * 4096;
+    auto* pages =
+        static_cast<uint64_t*>(mmap(reinterpret_cast<void*>(0x400000000000ull), bytes,
+                                    PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(pages != MAP_FAILED, "demand reservation");
+    // Populate one page before fork and leave the others absent. The child must
+    // handle concurrent COW and first-touch faults without changing the parent.
+    pages[511] = 19;
+    const auto child = fork();
+    check(child >= 0, "demand fork");
+    if (!child) {
+        DemandProbe probe{pages};
+        TestThread threads[4];
+        for (auto& thread : threads)
+            thread.start(demand_worker, &probe);
+        for (auto& thread : threads)
+            thread.join();
+        for (unsigned page = 0; page < 64; ++page)
+            for (unsigned slot = 0; slot < 4; ++slot)
+                check(pages[page * 512 + slot] == 0x123400 + slot, "parallel fault data");
+        _exit(0);
+    }
+    const auto status = collect(child);
+    check(WIFEXITED(status) && !WEXITSTATUS(status), "parallel faults child");
+    for (unsigned page = 0; page < 64; ++page)
+        for (unsigned slot = 0; slot < 4; ++slot)
+            check(pages[page * 512 + slot] == 0, "untouched fork page isolation");
+    check(pages[511] == 19 && munmap(pages, bytes) == 0, "demand cleanup");
+    print("userspace: parallel demand/COW faults passed\n");
+}
+
 int gated_thread(void* pointer) {
     auto& gate = *static_cast<Gate*>(pointer);
     gate.tid = gettid();
@@ -430,6 +484,7 @@ void exec_tests() {
     }
     check(WEXITSTATUS(collect(child)) == 42, "exec replacement/argv/envp/CLOEXEC");
     print("userspace: exec/descriptor inheritance passed\n");
+    print("userspace: dynamic PIE/TLS/RELRO passed\n");
 }
 
 int vfs_exec_child(void*) {
@@ -577,6 +632,7 @@ extern "C" int main(int argc, char** argv, char**) {
     fork_tests();
     clone_tests();
     region_tests();
+    demand_tests();
     signal_tests();
     exec_tests();
     lifecycle_tests();

@@ -57,8 +57,9 @@ x86_switch_context:
     call x86_xstate_restore
 
     /* Every process shares the supervisor half, including both switch stacks.
-     * Never use the no-flush bit: PCID allocation is deliberately deferred. */
+     * Scheduling flushes tag 0; only the isolated entry trampoline uses no-flush. */
     mov 32(%r13), %rax
+    mov %rax, %gs:32
     mov %cr3, %rdx
     cmp %rdx, %rax
     je 5f

@@ -143,9 +143,11 @@ loop device, or installation of GRUB onto a host disk.
   APs must agree with the BSP's enabled mask and state layout. AVX-512 requires
   both CPUID support and its dependent XCR0 components; it is not mandatory.
 - PCID/INVPCID, CLFLUSHOPT, PREFETCHW, monitor waits, x2APIC and TSC-deadline use
-  runtime gating. PCID currently serves the shared kernel context, PCID 0;
-  all private user roots also use tag 0 with flushing CR3 loads; PCID
-  allocation/reuse remains future work.
+  runtime gating. With PCID, full roots use tag 0 and restricted user roots use
+  tag 1, recycled per CPU at scheduler admission. Entry/exit can use no-flush CR3;
+  shootdowns invalidate both tags. INVPCID is independently gated, including
+  context-0 invalidation without PCID. No-PCID machines use flushing CR3 loads;
+  PCID without INVPCID uses a PCIDE-clear flush under kernel tag 0.
 
 ## Concurrency rules in the current design
 
@@ -153,21 +155,29 @@ loop device, or installation of GRUB onto a host disk.
   CPU indexes differ from firmware APIC IDs. CPU-mask widths and backing storage
   must be audited together when increasing limits, which will soon be needed.
 - Kernel threads share one CR3; user processes own private lower halves.
-  Permanent supervisor ancestors are shared by every root. User spaces publish
+  Full roots share permanent supervisor ancestors. Always-on KPTI user roots
+  share lower tables but expose only isolated entry code/data/descriptors/stacks.
+  SMEP/SMAP are required and enabled; entry clears AC before ordinary kernel code. User spaces publish
   active-CPU membership before loading CR3 and clear it after leaving the root.
   User invalidations target that mask; kernel mutations broadcast. Retirement
   waits for acknowledgements before reclaiming frames. No global PTEs are used.
 - SYSCALL and user IRQ returns require trusted GS/stack entry and validated
-  IRETQ frames. Keep NMI/DF/MCE fatal; their IST stacks cannot be scheduled as
+  IRETQ frames. Per-CPU entry stacks and restricted roots must be active before
+  SWAPGS/IRETQ; ordinary frames move to thread stacks after switching roots.
+  Keep NMI/DF/MCE fatal; their IST stacks cannot be scheduled as
   normal thread stacks. User fault recovery runs in ordinary thread context.
 - User lifecycle creator references belong to BSP maintenance. Publish thread
   retirement only after leaving its stack/root, and process status only after
   siblings, IRQ ownership and memory are quiescent. Wait claims survive copyout.
 - User VA reservations use an augmented AVL region index. Split metadata is
   prepared before mutation, and partial unmap may return ENOMEM. Anonymous
-  backing origins are reference counted across splits/fork; resident pages are
-  still owned through PTE/frame references. The per-space sleeping mutex still
-  serializes complete transactions; finer-grained locking/demand paging are next.
+  and immutable image backing origins are reference counted across splits/fork.
+  mmap/image reservations populate on demand; resident pages belong to PTE/frame
+  references. Lock order is topology lease -> one of 32 page domains -> frame
+  bucket. Shared leases carry their original per-CPU reader counter token across
+  migration. Copies/faults take shared topology; fork/unmap/protect take exclusive.
+  Never retain a direct alias beyond its page domain or drop topology mid-copy.
+  Futex predicates remain nonfaulting; admission populates outside queue locks.
 - Kernel code never dereferences a raw user pointer. Checked copies use locked
   direct aliases; futex word reads mask IRQs and require the current active space.
 - Signal dispositions use a sleeping mutex; per-thread pending/mask metadata and
@@ -213,7 +223,7 @@ git diff --check
 
 | Target | Coverage |
 | --- | --- |
-| `test` | Host console formatting/colors/record concurrency, allocator, heap, ACPI, deferred work, timers, CPU admission and xstate tests; ASan/UBSan where configured; capability-gated real XSAVEC/XRSTOR round-trip |
+| `test` | Host loader bounds/relocations, region index, console formatting/colors/record concurrency, allocator, heap, ACPI, deferred work, timers, CPU admission and xstate tests; ASan/UBSan where configured; capability-gated real XSAVEC/XRSTOR round-trip |
 | `check-gpr` | Disassemble production C++ objects; reject FP/SIMD use and optional scalar instructions in early CPU admission |
 | `smoke` | Boot raw image and require the final bring-up serial marker; boot self-tests run by default |
 | `test-platform` | SMP, Q35/HPET, PM fallback, RAM above 4 GiB, sparse APIC IDs |
@@ -283,7 +293,7 @@ visibility. TCG timing is not evidence of hardware performance.
 
 ## Userspace-specific workflow
 
-`make userspace` builds bundled static ELFs; `make disk` embeds them in the
+`make userspace` builds bundled static/dynamic ELFs and the native interpreter; `make disk` embeds them in the
 kernel raw boot image. No filesystem is needed. `make test-userspace` defaults
 to direct-host KVM with host,migratable=off and four CPUs; USER_TEST_CPUS=16
 extends SMP coverage. Use USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC explicitly for
@@ -325,3 +335,16 @@ wake readers, and checked EFAULT copies must not consume queued input.
 Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control, ISIG, USB/mouse,
 LED updates, extra layouts, poll/select, mutable namespaces, disk filesystems,
 generic IPC and actual userspace filesystem/device backends remain deferred.
+
+## VM/isolation/loader validation additions
+
+Anonymous mmap and embedded ELF segments populate on demand. The native
+interpreter lives at /lib/ld-tunix.so, with an initial SysV-hash/RELA startup
+contract documented in docs/userspace.md. Child is a dynamic PIE using libtest.so;
+keytest is a static PIE with compiler TLS. ASLR uses a non-cryptographic mixed
+counter/TSC generator; no security-strength entropy claim is made.
+
+Host tests include the production interpreter parser/relocation validation.
+Userspace tests require demand/COW race and KPTI/ELF markers. Use a boot requiring
+keytest: ready> to include static PIE/TLS coverage. Active PCID still requires
+capable hardware; do not count forced CPUID or successful no-PCID boot as coverage.

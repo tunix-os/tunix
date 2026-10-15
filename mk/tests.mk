@@ -9,11 +9,14 @@ test-userspace test-user-irqs:
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 60 \
 	  --expect 'tunix: userspace process and IRQ tests passed' \
 	  --require 'userspace: VM rollback/COW OOM passed' \
+	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
+	  --require 'userspace: parallel demand/COW faults passed' \
 	  --require 'userspace: fork/COW/faults/wait passed' \
 	  --require 'userspace: clone/TLS/SIMD/futex passed' \
 	  --require 'userspace: concurrent VM region split/coalesce passed' \
 	  --require 'userspace: signals/masks/restart/stop/continue passed' \
 	  --require 'userspace: exec/descriptor inheritance passed' \
+	  --require 'userspace: dynamic PIE/TLS/RELRO passed' \
 	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
 	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed' \
 	  --require 'userspace: VFS/devfs/descriptors passed'
@@ -24,7 +27,8 @@ test-keyboard:
 
 .PHONY: test test-faults test-interrupts
 # Host tests exercise the production parser and allocator with synthetic maps.
-test: $(BUILD_DIR)/tests/user_regions_test $(BUILD_DIR)/tests/ps2_decoder_test $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+test: $(BUILD_DIR)/tests/ldso_test $(BUILD_DIR)/tests/user_regions_test $(BUILD_DIR)/tests/ps2_decoder_test $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+	$(BUILD_DIR)/tests/ldso_test
 	$(BUILD_DIR)/tests/user_regions_test
 	$(BUILD_DIR)/tests/ps2_decoder_test
 	$(BUILD_DIR)/tests/console_test
@@ -204,3 +208,8 @@ $(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/user_regions_test.cpp kernel/mm/user_regions.cpp -o "$@"
+
+$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all "$<" -o "$@"

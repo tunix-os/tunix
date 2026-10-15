@@ -8,7 +8,8 @@
 
 extern "C" void x86_syscall_entry();
 extern "C" {
-uintptr_t x86_cpu_bases[kernel::x86::max_cpus]{};
+__attribute__((section(".entry.data"),
+               aligned(4096))) uintptr_t x86_cpu_bases[kernel::x86::max_cpus]{};
 }
 
 namespace kernel::x86 {
@@ -47,7 +48,10 @@ CpuLocal& cpu_at(CpuId id) {
 void initialize_cpu_local(CpuLocal& cpu) {
     cpu.self = &cpu;
     x86_cpu_bases[cpu.id.value] = reinterpret_cast<uintptr_t>(&cpu);
-    cpu.entry_stack = cpu.tss.rsp[0];
+    cpu.kernel_stack = cpu.tss.rsp[0];
+    cpu.entry_stack = reinterpret_cast<uintptr_t>(cpu.entry.storage + sizeof(cpu.entry.storage));
+    cpu.tss.rsp[0] = cpu.entry_stack;
+    asm volatile("mov %%cr3, %0" : "=r"(cpu.kernel_cr3));
     wrmsr(0xc0000103, cpu.id.value); // RDTSCP's trusted CPU index for paranoid entry.
     wrmsr(0xc0000101, reinterpret_cast<uintptr_t>(&cpu)); // IA32_GS_BASE
     wrmsr(0xc0000102, 0);

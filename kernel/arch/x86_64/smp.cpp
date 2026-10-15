@@ -50,7 +50,7 @@ void invalidate_local(const uintptr_t* addresses, size_t length, bool full) {
         x86::flush_local_tlb();
     } else
         for (size_t i = 0; i < length; ++i)
-            asm volatile("invlpg (%0)" : : "r"(addresses[i]) : "memory");
+            x86::invalidate_page(addresses[i]);
 }
 
 uintptr_t boot_stacks[x86::max_cpus];

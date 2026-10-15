@@ -254,66 +254,302 @@ struct [[gnu::packed]] Segment {
 
 static_assert(sizeof(Elf) == 64 && sizeof(Segment) == 56);
 
-// Static ET_EXEC only. Prepare the entire replacement before touching the old
-// process. Every load range is bounded, page aligned, and ultimately W^X.
-Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls) {
+struct Loaded {
+    uintptr_t bias = 0, entry = 0, phdr = 0, dynamic = 0;
+    size_t dynamic_bytes = 0;
+    const Elf* elf = nullptr;
+    const Segment* tls = nullptr;
+    char interpreter[128]{};
+};
+
+bool load_object(Space& space, const Image& image, Loaded& result, bool interpreter) {
     const auto bytes = size_t(image.end - image.begin);
     if (bytes < sizeof(Elf))
-        return nullptr;
+        return false;
     const auto& elf = *reinterpret_cast<const Elf*>(image.begin);
     if (elf.ident[0] != 0x7f || elf.ident[1] != 'E' || elf.ident[2] != 'L' || elf.ident[3] != 'F' ||
-        elf.ident[4] != 2 || elf.ident[5] != 1 || elf.type != 2 || elf.machine != 62 ||
-        elf.version != 1 || elf.ehsize != sizeof(Elf) || elf.phentsize != sizeof(Segment) ||
-        !elf.phnum || elf.phnum > 32 || elf.phoff > bytes ||
+        elf.ident[4] != 2 || elf.ident[5] != 1 || elf.ident[6] != 1 ||
+        (elf.type != 2 && elf.type != 3) || elf.machine != 62 || elf.version != 1 ||
+        elf.ehsize != sizeof(Elf) || elf.phentsize != sizeof(Segment) || !elf.phnum ||
+        elf.phnum > 32 || elf.phoff > bytes ||
         size_t(elf.phnum) * sizeof(Segment) > bytes - elf.phoff)
-        return nullptr;
-    auto* space = create_space();
-    if (!space)
-        return nullptr;
+        return false;
+    result.elf = &elf;
+    result.bias = elf.type == 3 ? 0x2000000000ull + ((layout_random() & 0xffff) << 21) : 0;
+    if (elf.type == 3) {
+        uintptr_t span = 0;
+        for (unsigned i = 0; i < elf.phnum; ++i) {
+            const auto& p =
+                *reinterpret_cast<const Segment*>(image.begin + elf.phoff + i * sizeof(Segment));
+            if (p.type != 1)
+                continue;
+            if (p.address > (1ull << 30) || p.memory_bytes > (1ull << 30) - p.address)
+                return false;
+            if (p.address + p.memory_bytes > span)
+                span = p.address + p.memory_bytes;
+        }
+        if (!span)
+            return false;
+        // The replacement space is unpublished: avoid main/interpreter overlap
+        // without taking a second VM lock or relying on a random collision rate.
+        while (auto* overlap = space.regions.first_overlap(result.bias, result.bias + span))
+            result.bias = (overlap->end + 0x1fffff) & ~uintptr_t(0x1fffff);
+        if (!valid_range(result.bias, span))
+            return false;
+    }
     for (unsigned i = 0; i < elf.phnum; ++i) {
         const auto& segment =
             *reinterpret_cast<const Segment*>(image.begin + elf.phoff + i * sizeof(Segment));
-        if (segment.type != 1) {
-            if (segment.type == 3 || segment.type == 2 || segment.type == 7)
-                goto fail;
-            continue;
+        if (segment.offset > bytes || segment.file_bytes > bytes - segment.offset ||
+            segment.file_bytes > segment.memory_bytes)
+            return false;
+        if (segment.type == 3) {
+            if (interpreter || result.interpreter[0] || segment.file_bytes < 2 ||
+                segment.file_bytes > sizeof(result.interpreter) ||
+                image.begin[segment.offset + segment.file_bytes - 1])
+                return false;
+            for (size_t j = 0; j < segment.file_bytes; ++j)
+                result.interpreter[j] = image.begin[segment.offset + j];
+            if (result.interpreter[0] != '/')
+                return false;
+        } else if (segment.type == 7) {
+            if (result.tls || segment.memory_bytes > 65536 || segment.alignment > 4096 ||
+                (segment.alignment && ((segment.alignment & (segment.alignment - 1)) ||
+                                       segment.address % segment.alignment)))
+                return false;
+            result.tls = &segment;
+        } else if (segment.type == 2) {
+            if (result.dynamic || segment.memory_bytes > 65536 ||
+                segment.address > top - result.bias)
+                return false;
+            result.dynamic = result.bias + segment.address;
+            result.dynamic_bytes = segment.memory_bytes;
         }
-        if (!segment.memory_bytes)
+        if (segment.type != 1 || !segment.memory_bytes)
             continue;
-        if (segment.file_bytes > segment.memory_bytes || segment.offset > bytes ||
-            segment.file_bytes > bytes - segment.offset ||
-            !valid_range(segment.address, segment.memory_bytes) ||
-            (segment.address & 4095) != (segment.offset & 4095) || (segment.flags & 3) == 3 ||
-            !(segment.flags & 4) ||
+        if (segment.address > top - result.bias)
+            return false;
+        const auto address = result.bias + segment.address;
+        if (!valid_range(address, segment.memory_bytes) ||
+            (address & 4095) != (segment.offset & 4095) || (segment.flags & 3) == 3 ||
+            !(segment.flags & 4) || segment.alignment > 0x200000 ||
             (segment.alignment > 1 &&
              ((segment.alignment & (segment.alignment - 1)) ||
-              (segment.address % segment.alignment != segment.offset % segment.alignment))))
+              address % segment.alignment != segment.offset % segment.alignment)))
+            return false;
+        const auto base = address & ~uintptr_t(4095);
+        const auto end = (address + segment.memory_bytes + 4095) & ~uintptr_t(4095);
+        if (!map_image(space, base, end - base,
+                       read | ((segment.flags & 2) ? unsigned(write) : 0u) |
+                           ((segment.flags & 1) ? unsigned(execute) : 0u),
+                       image.begin + segment.offset, segment.file_bytes, address - base))
+            return false;
+        const auto phbytes = size_t(elf.phnum) * sizeof(Segment);
+        if (elf.phoff >= segment.offset && elf.phoff - segment.offset <= segment.file_bytes &&
+            phbytes <= segment.file_bytes - (elf.phoff - segment.offset))
+            result.phdr = address + elf.phoff - segment.offset;
+    }
+    if (elf.entry > top - result.bias)
+        return false;
+    result.entry = elf.entry + result.bias;
+    return executable(space, result.entry);
+}
+
+bool seal_relro(Space& space, const Loaded& object) {
+    for (unsigned i = 0; i < object.elf->phnum; ++i) {
+        const auto& p = *reinterpret_cast<const Segment*>(
+            reinterpret_cast<const uint8_t*>(object.elf) + object.elf->phoff + i * sizeof(Segment));
+        if (p.type != 0x6474e552)
+            continue;
+        if (p.address > top - object.bias || !valid_range(object.bias + p.address, p.memory_bytes))
+            return false;
+        const auto begin = (object.bias + p.address) & ~uintptr_t(4095);
+        const auto end = (object.bias + p.address + p.memory_bytes) & ~uintptr_t(4095);
+        if (end > begin && !protect(space, begin, end - begin, read))
+            return false;
+    }
+    return true;
+}
+
+// Static PIE requires only relative relocations. Symbol resolution belongs to
+// the native userspace interpreter; unsupported static relocation forms fail.
+bool relocate_static(Space& space, const Loaded& object) {
+    if (!object.dynamic)
+        return seal_relro(space, object);
+
+    struct Dynamic {
+        int64_t tag;
+        uint64_t value;
+    };
+
+    uintptr_t rela = 0;
+    size_t bytes = 0, stride = 24;
+    bool terminated = false;
+    for (size_t offset = 0; offset + sizeof(Dynamic) <= object.dynamic_bytes;
+         offset += sizeof(Dynamic)) {
+        Dynamic d;
+        if (!copy_from(space, &d, object.dynamic + offset, sizeof(d)))
+            return false;
+        if (!d.tag) {
+            terminated = true;
+            break;
+        }
+        if (d.tag == 1 || d.tag == 17 || d.tag == 22 || d.tag == 23 || d.tag == 35)
+            return false; // NEEDED, REL, TEXTREL, JMPREL and RELR need ld.so.
+        if (d.tag == 7) {
+            if (d.value > top - object.bias)
+                return false;
+            rela = object.bias + d.value;
+        }
+        if (d.tag == 8)
+            bytes = d.value;
+        if (d.tag == 9)
+            stride = d.value;
+    }
+    if (!terminated || stride != 24 || bytes % 24 || bytes > 1048576 || (bytes && !rela))
+        return false;
+    for (size_t offset = 0; offset < bytes; offset += 24) {
+        struct Rela {
+            uint64_t address, info;
+            int64_t addend;
+        } r;
+
+        if (!copy_from(space, &r, rela + offset, sizeof(r)) || r.info != 8 ||
+            r.address > top - object.bias)
+            return false;
+        const auto value = object.bias + uint64_t(r.addend);
+        if (!copy_to(space, object.bias + r.address, &value, sizeof(value)))
+            return false;
+    }
+    return seal_relro(space, object);
+}
+
+Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls) {
+    auto* space = create_space();
+    if (!space)
+        return nullptr;
+    Loaded main, interpreter;
+    uintptr_t entry = 0;
+    if (!load_object(*space, image, main, false))
+        goto fail;
+    space->image_entry = main.entry;
+    space->image_phdr = main.phdr;
+    space->image_phnum = main.elf->phnum;
+    space->image_base = main.bias;
+    entry = main.entry;
+    if (main.interpreter[0]) {
+        const uint8_t* data;
+        size_t bytes;
+        if (!main.phdr || vfs::image(vfs::root(), main.interpreter, data, bytes) ||
+            !load_object(*space, {data, data + bytes}, interpreter, true) ||
+            !relocate_static(*space, interpreter))
             goto fail;
-        const auto base = segment.address & ~uintptr_t(4095);
-        const auto end = (segment.address + segment.memory_bytes + 4095) & ~uintptr_t(4095);
-        if (!map(*space, base, end - base, read | write) ||
-            !copy_to(*space, segment.address, image.begin + segment.offset, segment.file_bytes) ||
-            !protect(*space, base, end - base,
-                     read | ((segment.flags & 2) ? unsigned(write) : 0u) |
-                         ((segment.flags & 1) ? unsigned(execute) : 0u)))
+        entry = interpreter.entry;
+        space->interpreter_base = interpreter.bias;
+    } else if (!relocate_static(*space, main)) {
+        goto fail;
+    }
+    {
+        // Variant-II static TLS precedes the thread pointer. The existing
+        // bootstrap TCB keeps self at FS:0 and errno at FS:8.
+        const size_t alignment = main.tls && main.tls->alignment ? main.tls->alignment : 1;
+        const auto extent =
+            main.tls ? (main.tls->memory_bytes + alignment - 1) & ~(alignment - 1) : 0;
+        const auto tls_bytes = (extent + 4095) & ~size_t(4095);
+        const auto tls_base = map_anonymous(*space, 0, tls_bytes + 4096, read | write);
+        if (!tls_base)
+            goto fail;
+        tls = tls_base + tls_bytes;
+        if (!copy_to(*space, tls, &tls, sizeof(tls)) ||
+            (main.tls &&
+             !copy_to(*space, tls - extent, image.begin + main.tls->offset, main.tls->file_bytes)))
+            goto fail;
+        frame = {};
+        frame.rip = entry;
+        frame.cs = x86::user_code_selector;
+        frame.ss = x86::user_data_selector;
+        frame.rflags = 0x202;
+        frame.rsp = stack_top - ((layout_random() & 0xffff) << 12);
+        if (map_anonymous(*space, frame.rsp - 16 * 4096, 16 * 4096, read | write) !=
+            frame.rsp - 16 * 4096)
             goto fail;
     }
-    tls = 0x60000000;
-    if (!executable(*space, elf.entry) ||
-        !map(*space, stack_top - 16 * 4096, 16 * 4096, read | write) ||
-        !map(*space, tls, 4096, read | write) || !copy_to(*space, tls, &tls, sizeof(tls)))
-        goto fail;
-    frame = {};
-    frame.rip = elf.entry;
-    frame.cs = x86::user_code_selector;
-    frame.ss = x86::user_data_selector;
-    frame.rflags = 0x202;
-    frame.rsp = stack_top;
     return space;
 fail:
     release_space(*space);
     return nullptr;
 }
+
+#if TUNIX_SELF_TESTS
+bool loader_self_test() {
+    alignas(16) uint8_t bytes[256]{};
+    auto& header = *reinterpret_cast<Elf*>(bytes);
+    auto& segment = *reinterpret_cast<Segment*>(bytes + sizeof(Elf));
+    header = {{0x7f, 'E', 'L', 'F', 2, 1, 1},
+              2,
+              62,
+              1,
+              0x400000,
+              sizeof(Elf),
+              0,
+              0,
+              sizeof(Elf),
+              sizeof(Segment),
+              1,
+              0,
+              0,
+              0};
+    segment = {1, 5, 0, 0x400000, 0, sizeof(bytes), 4096, 4096};
+    for (unsigned variant = 0; variant < 11; ++variant) {
+        const auto saved_header = header;
+        const auto saved_segment = segment;
+        switch (variant) {
+        case 1:
+            header.phoff = UINT64_MAX;
+            break;
+        case 2:
+            header.type = 1;
+            break;
+        case 3:
+            header.machine = 3;
+            break;
+        case 4:
+            header.phnum = 33;
+            break;
+        case 5:
+            segment.file_bytes = sizeof(bytes) + 1;
+            break;
+        case 6:
+            segment.flags = 7;
+            break;
+        case 7:
+            segment.address = top - 4096;
+            segment.memory_bytes = 8192;
+            break;
+        case 8:
+            segment.alignment = 3;
+            break;
+        case 9:
+            header.entry = 0x500000;
+            break;
+        case 10:
+            segment.offset = 1;
+            break;
+        }
+        auto* space = create_space();
+        if (!space)
+            return false;
+        Loaded object;
+        const auto accepted = load_object(*space, {bytes, bytes + sizeof(bytes)}, object, false);
+        release_space(*space);
+        header = saved_header;
+        segment = saved_segment;
+        if (accepted != (variant == 0))
+            return false;
+    }
+    return true;
+}
+#endif
 
 // Bounded argv/envp copying is independent of the old virtual addresses. The
 // replacement receives a SysV argc/argv/envp/auxv stack with 16-byte alignment.
@@ -355,10 +591,10 @@ long arguments(Space& space, uintptr_t argv, uintptr_t envp, Arguments& result) 
 }
 
 bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& args) {
-    const auto strings = stack_top - args.used;
+    const auto strings = frame.rsp - args.used;
     if (!copy_to(space, strings, args.data, args.used))
         return false;
-    uint64_t words[74]{};
+    uint64_t words[84]{};
     unsigned n = 0;
     words[n++] = args.argc;
     for (unsigned i = 0; i < args.argc; ++i)
@@ -370,7 +606,15 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     words[n++] = 6;
     words[n++] = 4096; // AT_PAGESZ.
     words[n++] = 9;
-    words[n++] = frame.rip; // AT_ENTRY.
+    words[n++] = space.image_entry; // AT_ENTRY, even when starting in ld.so.
+    words[n++] = 3;
+    words[n++] = space.image_phdr;
+    words[n++] = 4;
+    words[n++] = sizeof(Segment);
+    words[n++] = 5;
+    words[n++] = space.image_phnum;
+    words[n++] = 7;
+    words[n++] = space.interpreter_base;
     words[n++] = 0;
     words[n++] = 0;
     frame.rsp = (strings - n * 8) & ~uintptr_t(15);
@@ -908,6 +1152,9 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
 bool start() {
     return thread::create(
                [](void*) {
+                   const auto& cpu = x86::current_cpu();
+                   KLOG(info, "user-vm", "KPTI=on SMEP=on SMAP=on PCID=%u INVPCID=%u",
+                        uint64_t(cpu.pcid_mode), uint64_t(cpu.capabilities.invpcid));
                    if (TUNIX_SELF_TESTS && !memory_self_test())
                        debug::panic("user-vm", "COW/rollback/OOM self-test failed");
                    if (TUNIX_SELF_TESTS)
@@ -915,6 +1162,13 @@ bool start() {
                    terminal::initialize();
                    if (!vfs::initialize())
                        debug::panic("vfs", "namespace initialization failed");
+                   if (TUNIX_SELF_TESTS) {
+#if TUNIX_SELF_TESTS
+                       if (!loader_self_test())
+                           debug::panic("user", "ELF validation test failed");
+#endif
+                       console::write("userspace: demand paging/KPTI/ELF validation passed\n");
+                   }
                    (void)keyboard::initialize();
                    auto* p = prepare_process(nullptr, 0);
                    if (!p)

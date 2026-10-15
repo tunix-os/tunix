@@ -6,7 +6,8 @@
 #include <new>
 
 extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start[],
-    tunix_child_end[], tunix_keytest_start[], tunix_keytest_end[];
+    tunix_child_end[], tunix_keytest_start[], tunix_keytest_end[], tunix_ldso_start[],
+    tunix_ldso_end[], tunix_testso_start[], tunix_testso_end[];
 
 namespace kernel::vfs {
 struct Mount {
@@ -36,8 +37,8 @@ struct Dentry {
 namespace {
 // Namespace and mounts are published once, before init starts. Lookup needs no
 // global lock. Future mutable directories must serialize lookup and pin paths.
-Node nodes[11];
-Dentry dentries[11];
+Node nodes[14];
+Dentry dentries[14];
 Mount root_mount{}, dev_mount{};
 bool initialized;
 
@@ -235,6 +236,17 @@ bool initialize() {
             nullptr,    0,     device.operations};
         dentries[6 + i] = {device.name, &dentries[2], &nodes[6 + i]};
     }
+    directory_node(11, "lib", 0, root_mount, 20);
+    nodes[12] = {&root_mount,       21,
+                 TU_S_IFREG | 0555, 0,
+                 tunix_ldso_start,  size_t(tunix_ldso_end - tunix_ldso_start),
+                 &regular_ops};
+    dentries[12] = {"ld-tunix.so", &dentries[11], &nodes[12]};
+    nodes[13] = {&root_mount,        22,
+                 TU_S_IFREG | 0555,  0,
+                 tunix_testso_start, size_t(tunix_testso_end - tunix_testso_start),
+                 &regular_ops};
+    dentries[13] = {"libtest.so", &dentries[11], &nodes[13]};
     initialized = true;
     return true;
 }
