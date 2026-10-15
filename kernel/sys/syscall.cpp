@@ -140,7 +140,13 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return protect(*p.space, a, (b + 4095) & ~uint64_t(4095), unsigned(c)) ? 0 : -TU_ENOMEM;
     case TU_ARCH_PRCTL:
-        if (a == TU_ARCH_WAIT_CAPS) {
+        if (a == TU_ARCH_FUTEX_STATS) {
+            tunix_futex_stats stats;
+            if (!futex_statistics(stats))
+                return -TU_ENOTSUP;
+            return copy_to(*p.space, b, &stats, sizeof(stats)) ? 0 : -TU_EFAULT;
+        }
+        if (a == TU_ARCH_WAIT_CAPS || a == TU_ARCH_WAIT_INFO) {
             // CPU hotplug is unsupported. Publish the immutable common set so
             // later runtime dispatch cannot race migration onto a weaker CPU.
             uint64_t features = TU_WAIT_MWAITX | TU_WAIT_WAITPKG;
@@ -150,6 +156,15 @@ long dispatch(x86::InterruptFrame& frame) {
                     features &= ~uint64_t(TU_WAIT_MWAITX);
                 if (!caps.waitpkg)
                     features &= ~uint64_t(TU_WAIT_WAITPKG);
+            }
+            if (a == TU_ARCH_WAIT_INFO) {
+                const tunix_wait_info info{1,
+                                           sizeof(tunix_wait_info),
+                                           features,
+                                           clock::common_tsc_frequency(),
+                                           smp::online_count(),
+                                           0};
+                return copy_to(*p.space, b, &info, sizeof(info)) ? 0 : -TU_EFAULT;
             }
             return copy_to(*p.space, b, &features, sizeof(features)) ? 0 : -TU_EFAULT;
         }

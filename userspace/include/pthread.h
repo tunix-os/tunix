@@ -2,7 +2,7 @@
 #include <tunix.h>
 
 /* Native ABI version 1. Lifecycle, attributes and keys are implemented.
- * Synchronization and atfork declarations reserve later stages.
+ * Synchronization supports process-private objects; atfork remains reserved.
  * These are not Linux/glibc binary layouts.
  * Successful pthread operations return 0, failures return an errno value directly.
  * Object storage is private to libc and must not be copied while in use. */
@@ -66,7 +66,12 @@ enum {
     PTHREAD_MUTEX_NORMAL = 0,
     PTHREAD_MUTEX_ERRORCHECK = 1,
     PTHREAD_MUTEX_RECURSIVE = 2,
-    PTHREAD_MUTEX_DEFAULT = PTHREAD_MUTEX_NORMAL
+    PTHREAD_MUTEX_DEFAULT = PTHREAD_MUTEX_NORMAL,
+    PTHREAD_MUTEX_STALLED = 0,
+    PTHREAD_MUTEX_ROBUST = 1,
+    PTHREAD_PRIO_NONE = 0,
+    PTHREAD_PRIO_INHERIT = 1,
+    PTHREAD_PRIO_PROTECT = 2
 };
 
 #ifdef __cplusplus
@@ -94,6 +99,40 @@ void* pthread_getspecific(pthread_key_t);
 int pthread_setspecific(pthread_key_t, const void*);
 int pthread_once(pthread_once_t*, void (*)(void));
 int pthread_atfork(void (*)(void), void (*)(void), void (*)(void));
+int pthread_mutexattr_init(pthread_mutexattr_t*);
+int pthread_mutexattr_destroy(pthread_mutexattr_t*);
+int pthread_mutexattr_settype(pthread_mutexattr_t*, int);
+int pthread_mutexattr_gettype(const pthread_mutexattr_t*, int*);
+int pthread_mutexattr_setpshared(pthread_mutexattr_t*, int);
+int pthread_mutexattr_getpshared(const pthread_mutexattr_t*, int*);
+int pthread_mutexattr_setrobust(pthread_mutexattr_t*, int);
+int pthread_mutexattr_getrobust(const pthread_mutexattr_t*, int*);
+int pthread_mutexattr_setprotocol(pthread_mutexattr_t*, int);
+int pthread_mutexattr_getprotocol(const pthread_mutexattr_t*, int*);
+int pthread_condattr_init(pthread_condattr_t*);
+int pthread_condattr_destroy(pthread_condattr_t*);
+int pthread_condattr_setclock(pthread_condattr_t*, clockid_t);
+int pthread_condattr_getclock(const pthread_condattr_t*, clockid_t*);
+int pthread_condattr_setpshared(pthread_condattr_t*, int);
+int pthread_condattr_getpshared(const pthread_condattr_t*, int*);
+int pthread_rwlockattr_init(pthread_rwlockattr_t*);
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t*);
+int pthread_rwlockattr_setpshared(pthread_rwlockattr_t*, int);
+int pthread_rwlockattr_getpshared(const pthread_rwlockattr_t*, int*);
+int pthread_mutex_clocklock(pthread_mutex_t*, clockid_t, const struct timespec*);
+int pthread_mutex_timedlock(pthread_mutex_t*, const struct timespec*);
+int pthread_cond_clockwait(pthread_cond_t*, pthread_mutex_t*, clockid_t, const struct timespec*);
+int pthread_rwlock_init(pthread_rwlock_t*, const pthread_rwlockattr_t*);
+int pthread_rwlock_destroy(pthread_rwlock_t*);
+int pthread_rwlock_rdlock(pthread_rwlock_t*);
+int pthread_rwlock_wrlock(pthread_rwlock_t*);
+int pthread_rwlock_tryrdlock(pthread_rwlock_t*);
+int pthread_rwlock_trywrlock(pthread_rwlock_t*);
+int pthread_rwlock_timedrdlock(pthread_rwlock_t*, const struct timespec*);
+int pthread_rwlock_timedwrlock(pthread_rwlock_t*, const struct timespec*);
+int pthread_rwlock_clockrdlock(pthread_rwlock_t*, clockid_t, const struct timespec*);
+int pthread_rwlock_clockwrlock(pthread_rwlock_t*, clockid_t, const struct timespec*);
+int pthread_rwlock_unlock(pthread_rwlock_t*);
 int pthread_mutex_init(pthread_mutex_t*, const pthread_mutexattr_t*);
 int pthread_mutex_destroy(pthread_mutex_t*);
 int pthread_mutex_lock(pthread_mutex_t*);

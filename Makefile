@@ -32,10 +32,13 @@ help:
 	  'make test-userspace   Validate process, COW, clone, signals, exec and device IRQs' \
 	  'make test-cet         Validate user CET/PKRU and deliberate kernel shadow faults' \
 	  'make test-pthreads    Validate pthread lifecycle, TLS, keys and reclamation' \
+	  'make test-sync        Validate process-private pthread synchronization' \
+	  'make test-user-waits  Qualify/measure optional user wait helpers on the host' \
+	  'make benchmark-userspace  Measure synchronization; retain samples/metadata' \
 	  'make test-keyboard    Validate PS/2 IRQ input, VGA, devfs and terminal reads' \
 	  'make test-user-irqs   Run the userspace suite including a real PIT driver' \
 	  'make benchmark       Measure IRQ, clock and memory paths using host CPU/KVM' \
-	  'make qemu-build       Build the required local QEMU 11.1.2 (GTK/KVM/TCG)' \
+	  'make qemu-build       Build the required QEMU submodule (GTK/KVM/TCG)' \
 	  'make check-tools      Check tools for build, images, and QEMU' \
 	  'make clean            Remove generated build artifacts' \
 	  'Overrides: CROSS=x86_64-elf- QEMU_MEMORY=128M QEMU_CPUS=4 DISK_SIZE_MB=64' \

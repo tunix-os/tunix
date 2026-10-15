@@ -95,9 +95,9 @@ make disk
 make run
 ```
 
-`make qemu-build` is a required setup step. `tools/build-qemu.sh` downloads and
-checksum-verifies QEMU 11.1.2, then builds GTK/KVM/TCG support without a system
-install. It defaults to eight build jobs (`QEMU_BUILD_JOBS` overrides this).
+`make qemu-build` is a required setup step. `tools/build-qemu.sh` builds the
+`qemu/` submodule (forked from v11.1.2), initializing it if absent, with GTK/KVM/TCG
+support and no system install. Preserve initialized checkouts and local patches. It defaults to eight build jobs (`QEMU_BUILD_JOBS` overrides this).
 `make clean` with the default BUILD_DIR also deletes this tool; rebuild it afterward.
 
 Native x86_64 GCC/binutils work without linking host libc or libstdc++.
@@ -253,7 +253,10 @@ git diff --check
 | `test-xstate` | SIMD/TLS preservation, SMP migration, forced XSAVE/FXSAVE backends, XSAVEC execution or explicit unavailable rejection |
 | `test-kvm` | Actual common-TSC selection, clock monotonicity/migration/timers, warmed TLB replacement and idle wakes; also forced reference-clock/HLT fallbacks |
 | `test-userspace`, `test-user-irqs` | Native KVM ring 3, COW/rollback/OOM, clone/TLS/SIMD/futex, signals/suspend/fault context, fork/exit/exec SMP stress and real PIT daemon IRQs |
+| `test-sync` | Full userspace suite plus process-private synchronization, deadlines, signals, once exit recovery and wait-backend gates |
+| `benchmark-userspace`, `test-user-waits` | Guest synchronization samples/metadata; separate native-host qualification and measurement of production wait helpers |
 | `test-keyboard` | QMP PS/2 make/break injection, VGA memory check, canonical/raw input, read signals/cleanup and VFS suite |
+| `test-mwaitx` | CPL3 MWAITX qualification, timed/store waits and QMP KVM exit counts; at least two CPUs |
 | `test-kvm-monitor` | Native monitor wait entry/return and IPI/timer/work wakeups; explicit QEMU cpu-pm opt-in; at least two CPUs |
 | `benchmark` | IRQ entry, concurrent clock reads, bulk allocation/free, shootdown/checkpoint counts and warmed heap; host/KVM by default |
 
@@ -374,7 +377,7 @@ capable hardware; do not count forced CPUID or successful no-PCID boot as covera
 ## CET/PKU validation update (2026-10-14)
 
 The installed QEMU 8.2.2 masks CET. A local QEMU 11.0.0 was built under
-`build/tools/qemu-build/qemu-system-x86_64`; the build script now pins 11.1.2
+`build/tools/qemu-build/qemu-system-x86_64`; the build script now builds the v11.1.2-based submodule
 at that same fixed path for execution tests. The host KVM API exposes CET and its MSRs. One-, four-, and
 sixteen-CPU boots exercised supervisor/user shadow stacks, protected IST return,
 PKRU preservation and faults, clone/fork/exec/signals, and driver IRQ waits.
@@ -397,14 +400,26 @@ TCB registration. The initial ordinary stack remains loader-owned. Raw clone
 retains its smaller prefix contract and is outside pthread lifetime accounting.
 `make test-pthreads` aliases the full userspace suite. Keytest's self-test startup
 also checks static PIE thread TLS. Keep allocation-failure/accounting hooks under
-SELF_TESTS. Public synchronization is stage 4; public atfork and the wider libc
-fork audit remain stage 5. See docs/userspace.md for limits and ownership.
+SELF_TESTS. Stage 4 implements process-private mutex/condition/once/RW/semaphore
+APIs and explicit monotonic waits. Realtime timed waits return ENOTSUP; do not
+substitute boot time. Public atfork and the wider libc fork audit remain stage 5.
+Read docs/synchronization.md before extending these contracts.
 
-Hardware-wait capability queries enumerate the all-CPU CPUID intersection; no
-libc MWAITX/WAITPKG execution or performance preference is enabled until the
-bounded wait policy is implemented and validated.
+Hardware-wait enumeration is distinct from CPL3 execution qualification. Libc
+probes before constructors, uses at most four independently bounded attempts,
+and parks promptly on one CPU. Qualified MWAITX is preferred for semaphore/condition
+handoffs based on native and VM measurements; other locks retain PAUSE/futex; WAITPKG remains diagnostic pending real hardware coverage.
+The current host executes MWAITX natively; KVM omits it from supported CPUID,
+but the QEMU fork permits gated native passthrough with cpu-pm=on and actual host
+support. CPL3 waits, store/timer behavior and KVM exit rates passed at 4/16 CPUs
+without a KVM patch. `make test-mwaitx` reproduces this experiment. Never force
+unsupported feature bits to turn unavailable guest coverage into a pass.
+`make test-sync` aliases userspace regressions; `make benchmark-userspace` retains
+samples/metadata under BUILD_DIR; `make test-user-waits` tests production helpers
+in a native host harness. Keep benchmark counters under PERF_TESTS and libc
+selection/counters under SELF_TESTS or PERF_TESTS. Scheduler policy is unchanged.
 
 For the account-independent continuation plan, read
 [docs/thread-runtime-handoff.md](docs/thread-runtime-handoff.md). It records the
-completed stages 1–3, remaining stages 4–6, CPU/state contracts, and reproduction
+completed stages 1–4, remaining stages 5–6, CPU/state contracts, and reproduction
 commands. Follow the user's next instruction before advancing stages.

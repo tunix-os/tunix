@@ -1,5 +1,7 @@
 #include "thread_internal.hpp"
 #include <new>
+#include "wait_internal.hpp"
+extern "C" void __tunix_once_abandon();
 
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
 
@@ -351,6 +353,7 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
         raw(TU_SET_TID_ADDRESS, uintptr_t(&c->kernel_tid)) < 0)
         _exit(127);
     unmap(reinterpret_cast<void*>(layout->bootstrap), layout->bootstrap_bytes, false);
+    tunix::sync::initialize_wait();
 }
 
 extern "C" {
@@ -437,6 +440,7 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     registry.unlock();
     if (!c)
         thread_exit();
+    __tunix_once_abandon();
     destructors(c);
     // No thread-key callbacks after publication. Completion remains the kernel's
     // release store after both ordinary execution and shadow retirement.

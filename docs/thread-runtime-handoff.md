@@ -2,9 +2,12 @@
 
 This is the continuation point for tunix's userspace threading, TLS, and fast
 synchronization work. Stages 1 and 2 are implemented and committed as `e2eee62`.
-Stage 3 is now implemented in the working tree following user authorization.
-Stages 4 through 6 remain plans. Continue only within the user's requested scope;
-completion of stage 3 does not authorize starting stage 4.
+Stage 3 is committed as `94932f6`. Stage 4 is implemented, including modest kernel futex improvements and measured
+per-primitive defaults: MWAITX for qualified semaphore/condition handoffs and
+PAUSE/futex for other locks.
+Stages 5 and 6 remain follow-up work. The user explicitly excluded scheduler
+policy changes and allowed small/medium kernel improvements; major core redesigns
+still require discussion.
 
 Read `AGENTS.md`, `README.md`, `docs/design.md`, `docs/userspace.md`, and the relevant
 source before editing. Source and Makefiles determine behavior. This handoff is
@@ -37,6 +40,7 @@ stored in Git so continuation does not depend on account-specific chat history.
 | `c5c1cfd` | Concurrent demand-paged VM, KPTI, native PIE and startup dynamic linking |
 | `700ccfb` | Kernel/user CET shadow stacks, PKRU preservation, mandatory INVPCID/CET/PKU, local QEMU 11.1.2 build |
 | `e2eee62` | Pthread/TCB declarations, targeted futex queues, monotonic deadlines, atomic retirement completion, wait capability query |
+| `94932f6` | Pthread lifecycle/attributes/keys, reusable startup TLS, detached reclamation and lifecycle regressions |
 
 Earlier completed foundations include SMP preemptive kernel/user scheduling,
 APIC interrupts/timers, IRQ workers, waits/mutexes/joins, physical and virtual
@@ -50,7 +54,7 @@ contracts, with limits recorded in `docs/userspace.md`.
 `userspace/include/pthread.h` reserves native version-1 opaque types, static
 initializers, attributes, lifecycle/key APIs, and core mutex/condition declarations.
 Stage 3 now defines the lifecycle/key/attribute functions. Public synchronization
-functions remain declarations.
+functions are now implemented in stage 4; atfork remains a declaration.
 The previously implemented pthread_sigmask is available. Pthread-style functions
 return an error number directly; ordinary libc syscall wrappers use errno.
 
@@ -111,8 +115,8 @@ is not implemented and must not be silently emulated with monotonic timestamps.
 
 `tunix_wait_capabilities`, through TU_ARCH_WAIT_CAPS, returns the intersection of
 MWAITX and WAITPKG CPUID bits across all online CPUs. CPU hotplug is unsupported.
-The query is hardware enumeration only: no libc hardware-wait backend, execution
-qualification, dispatch preference, or performance claim is implemented yet.
+The stage-2 query remains hardware enumeration only. Stage 4 adds separate
+execution qualification, bounded helpers and measured dispatch policy.
 
 ## Stage 3 implemented reusable TLS and pthread lifecycle
 
@@ -188,7 +192,18 @@ Stage 3 acceptance: static and dynamic ELF TLS isolation, errno independence,
 creation failure rollback, result preservation, join/detach races, initial-thread
 exit behavior, destructor ordering, and repeated create/reclaim without growth.
 
-## Stage 4 implement fast synchronization and hardware waits
+## Stage 4 fast synchronization and hardware waits
+
+Implemented contracts, measurements and commands are in
+[docs/synchronization.md](synchronization.md). The requirements below record the
+stage's design. Mutex/condition/once/RW/semaphore APIs, explicit monotonic waits,
+bounded hardware helpers, diagnostics, `test-sync`, `benchmark-userspace` and
+native-host `test-user-waits` now exist. Realtime waits explicitly return ENOTSUP.
+Full-key futex hashing removes systematic 256-byte-stride collisions without
+changing the scheduler. MWAITX executed in the native host helper harness, but
+KVM exposes neither wait family here; guest MWAITX and all WAITPKG execution
+remain unavailable coverage. Do not mistake native helper measurements for a
+complete tunix runtime benchmark.
 
 Start with normal/error-checking/recursive mutexes, condition variables, and once
 initialization. Follow with semaphores and reader/writer locks. Extend header
@@ -281,9 +296,12 @@ and live extended-state preservation across all supported backends.
 ## Stage 6 verification and benchmarking
 
 Testing runs throughout stages 3–5. Stage 6 consolidates coverage and measurements.
-`test-pthreads` exists as an alias of the full userspace suite. Add dedicated
-synchronization coverage through `test-sync` and `benchmark-userspace`; those two
-targets do not exist yet. Keep them on the fixed local QEMU build.
+`test-pthreads` and `test-sync` alias the full userspace suite.
+`benchmark-userspace` now retains raw samples, summary JSON and machine metadata;
+`test-user-waits` separately exercises production assembly helpers on the host.
+Keep VM targets on the fixed local QEMU build. Stage 6 should extend statistical
+coverage and add per-thread CPU/scheduler telemetry rather than duplicate these
+runners.
 
 Correctness coverage should include allocation-failure injection; guarded and
 caller-supplied stacks; initial/detached thread teardown; competing join/detach;
@@ -344,6 +362,26 @@ for concurrent runners; `make disk` rewrites its output even when objects are
 unchanged. The existing reproduction commands below retain earlier stage-1/2
 coverage; the pthread target now also requires static-PIE thread TLS.
 
+## Stage 4 validation record (2026-10-14–15)
+
+- `make test`, C/C++ header checks and production GPR audits passed.
+- Synchronization/userspace suites passed on 1, 4 and 16 KVM vCPUs. Added tests
+  cover timeout/notification competition, signal retry/interruption, nested once
+  abandonment, error-checking/recursive ownership, RW deadlines, condition mutex
+  binding, token accounting, and unavailable-backend rejection. A deliberate
+  startup UD2 validates probe recovery through the existing CET signal path.
+- `make test-cet` and `make test-xstate` passed, including actual forced XSAVEC,
+  XSAVE and FXSAVE execution. No new AVX-512 or active-PCID coverage is claimed.
+- Production SELF_TESTS=0/SCHED_DEBUG=0/LOG_LEVEL=0 reached ring 3 and keytest.
+- `benchmark-userspace` completed at 4 and 16 vCPUs, retaining raw samples and
+  metadata under `build/sync-benchmark/results-{4,16}`. Current guest CPUID and
+  usable backend masks are both zero; native helper tests separately executed
+  MWAITX. WAITPKG is unavailable. Native comparisons and the futex scan reduction
+  are recorded in [synchronization.md](synchronization.md).
+- Logs remain ignored `build/stage4-*.log` artifacts. Early signal-test failures
+  were test bookkeeping errors (an inherited blocked signal and a missing done
+  publication); both were corrected before the final passing suites.
+
 ## Existing validation and reproduction
 
 The stages-1/2 implementation passed host tests, C/C++ header checks, GPR audits,
@@ -380,18 +418,31 @@ python3 tools/smoke.py --disk build/thread-production/images/tunix.img \
 git diff --check
 ```
 
-`tools/build-qemu.sh` downloads/checksums QEMU 11.1.2 and builds GTK/KVM/TCG.
+`tools/build-qemu.sh` builds GTK/KVM/TCG from the v11.1.2-based `qemu/` submodule,
+initializing it if absent and preserving existing checkouts/local patches.
 All Makefile VM targets force `build/tools/qemu-build/qemu-system-x86_64`, regardless
 of BUILD_DIR or QEMU overrides. Direct Python runners default to that path.
 `make clean` with default BUILD_DIR deletes the tool too. Dependencies are in
 README.md. Check direct host access to /dev/kvm. Do not run competing builds with
 different flags against one BUILD_DIR or rewrite an image while it is running.
 
+## MWAITX VM follow-up (2026-10-15)
+
+The v11.1.2-based `qemu/` submodule now implements host/cpu-pm/KVM-capability-gated
+MWAITX passthrough. The build script uses that checkout instead of a tarball.
+No KVM patch was needed. Native guest execution, timer scaling, monitored-store
+wakeups and low VM-exit rates were validated alongside 1/4/16-vCPU userspace
+regressions, fallback gates, production boot and synchronization benchmarks.
+Read `docs/synchronization.md` for measurements, limitations and reproduction.
+Earlier statements that guest MWAITX was unavailable describe the pre-patch run.
+The QEMU change is committed separately before recording the superproject gitlink.
+
 ## Files to read first for continuation
 
 | Area | Files |
 | --- | --- |
 | Public/private runtime contracts | `userspace/include/pthread.h`, `include/tunix/tls.h`, `userspace/libc/thread_internal.hpp` |
+| Synchronization and benchmarks | `userspace/libc/sync.cpp`, `userspace/libc/wait.cpp`, `userspace/libc/wait_x86.S`, `userspace/tests/sync.cpp`, `userspace/bench/sync.cpp`, `tools/sync_benchmark.py` |
 | Syscall and clone glue | `userspace/libc/syscalls.cpp`, `userspace/libc/entry.S`, `include/tunix/abi.h` |
 | Startup TLS and relocations | `userspace/ldso/main.cpp`, `kernel/proc/userspace.cpp`, `userspace/linker.ld` |
 | Futex and wait lifetime | `kernel/proc/futex.cpp`, `kernel/proc/wait.cpp`, `kernel/include/kernel/user_deadline.hpp` |
@@ -402,7 +453,7 @@ different flags against one BUILD_DIR or rewrite an image while it is running.
 ## Suggested prompt for the next session
 
 > Read AGENTS.md and docs/thread-runtime-handoff.md in /home/timmy/Devel/tunix.
-> Stages 1–3 are implemented. Review the current tree and validation record, then
-> propose stage 4: POSIX-oriented synchronization and bounded hardware waits.
+> Stages 1–4 are implemented. Review the current tree, synchronization.md and
+> validation records before proposing stage 5: atfork and wider libc lifecycle integration.
 > Preserve CET, PKRU and the enabled xstate contract. Discuss unresolved choices
 > before implementation; do not infer hardware-wait availability from CPUID alone.

@@ -24,6 +24,7 @@ bool initialize();       // BSP, IF clear; establishes a continuously running re
 bool initialize_local(); // Calibrate a CPU's LAPIC and qualify its TSC epoch.
 void finalize();         // BSP after AP admission: validate a common TSC epoch.
 bool common_tsc();
+uint64_t common_tsc_frequency();
 
 // Bounds a remote sample by the sender's timestamp bracket. Invariant TSC
 // alone does not establish cross-CPU consistency.

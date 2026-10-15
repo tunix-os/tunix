@@ -1,0 +1,176 @@
+#include "wait_internal.hpp"
+#include <tunix/sync.h>
+
+extern "C" {
+int __tunix_mwaitx(uint32_t*, uint32_t, uint32_t);
+int __tunix_umwait(uint32_t*, uint32_t, uint32_t);
+#if TUNIX_SELF_TESTS
+int __tunix_wait_probe_failure();
+extern char __tunix_wait_probe_end[], __tunix_wait_probe_return[];
+#endif
+extern char __tunix_mwaitx_begin[], __tunix_mwaitx_end[], __tunix_mwaitx_fault[];
+extern char __tunix_umwait_begin[], __tunix_umwait_end[], __tunix_umwait_fault[];
+}
+
+namespace {
+uint64_t usable;
+unsigned cpus = 1, ticks = 1;
+int selected = TUNIX_SYNC_AUTO;
+int handoff_mode = TUNIX_SYNC_PAUSE;
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+__thread tunix_sync_stats counters;
+// sem_post may run in a signal handler while another operation updates these
+// diagnostics. Keep even diagnostic builds async-signal-safe and lossless.
+#define COUNT(field) (__atomic_fetch_add(&counters.field, 1, __ATOMIC_RELAXED))
+#else
+#define COUNT(field) ((void)0)
+#endif
+
+void probe_fault(int, siginfo_t*, void* context) {
+    auto& frame = *static_cast<ucontext_t*>(context);
+    if (frame.rip >= uintptr_t(__tunix_mwaitx_begin) && frame.rip < uintptr_t(__tunix_mwaitx_end))
+        frame.rip = uintptr_t(__tunix_mwaitx_fault);
+    else if (frame.rip >= uintptr_t(__tunix_umwait_begin) &&
+             frame.rip < uintptr_t(__tunix_umwait_end))
+        frame.rip = uintptr_t(__tunix_umwait_fault);
+#if TUNIX_SELF_TESTS
+    else if (frame.rip == uintptr_t(__tunix_wait_probe_failure))
+        frame.rip = uintptr_t(__tunix_wait_probe_return);
+#endif
+    else
+        _exit(127); // Never conceal an unrelated startup fault.
+}
+}
+
+namespace tunix::sync {
+void initialize_wait() {
+    tunix_wait_info info{};
+    if (tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0) ||
+        info.version != 1 || info.bytes != sizeof(info))
+        return;
+    cpus = info.cpus;
+    // TSC deadline arithmetic is only used with a qualified common rate. Each
+    // attempt gets at most 500 ns (4096 ticks), independent of loop/migration.
+#if !TUNIX_SELF_TESTS
+    if (!info.features || !info.tsc_hz)
+        return;
+#endif
+    const uint64_t budget = info.tsc_hz / 2000000;
+    ticks = budget ? (budget > 4096 ? 4096 : unsigned(budget)) : 1;
+    // Probe once before constructors/threads, restoring dispositions and mask.
+    // CPUID can be exposed by a VMM that still faults on actual CPL3 execution.
+    const int saved_errno = errno;
+
+    struct sigaction action = {};
+    struct sigaction old_ill = {};
+    struct sigaction old_segv = {};
+
+    action.sa_sigaction = probe_fault;
+    action.sa_flags = SA_SIGINFO;
+    sigset_t mask, temporary;
+    pthread_sigmask(SIG_SETMASK, nullptr, &mask);
+    temporary = mask;
+    sigdelset(&temporary, SIGILL);
+    sigdelset(&temporary, SIGSEGV);
+    if (sigaction(SIGILL, &action, &old_ill)) {
+        errno = saved_errno;
+        return;
+    }
+    if (sigaction(SIGSEGV, &action, &old_segv)) {
+        sigaction(SIGILL, &old_ill, nullptr);
+        errno = saved_errno;
+        return;
+    }
+    pthread_sigmask(SIG_SETMASK, &temporary, nullptr);
+#if TUNIX_SELF_TESTS
+    if (__tunix_wait_probe_failure())
+        _exit(127);
+#endif
+    alignas(64) uint32_t word = 0;
+    if (info.tsc_hz && (info.features & TU_WAIT_MWAITX) && __tunix_mwaitx(&word, 0, ticks))
+        usable |= TU_WAIT_MWAITX;
+    if (info.tsc_hz && (info.features & TU_WAIT_WAITPKG) && __tunix_umwait(&word, 0, ticks))
+        usable |= TU_WAIT_WAITPKG;
+    pthread_sigmask(SIG_SETMASK, &mask, nullptr);
+    sigaction(SIGSEGV, &old_segv, nullptr);
+    sigaction(SIGILL, &old_ill, nullptr);
+    errno = saved_errno;
+    // VM handoff measurements favor MWAITX; mutex/RW results are mixed.
+    // Qualification and the bounded PAUSE/futex fallback apply independently.
+    if (usable & TU_WAIT_MWAITX)
+        handoff_mode = TUNIX_SYNC_MWAITX;
+}
+
+void brief_wait(uint32_t* word, uint32_t expected, bool handoff) {
+    int mode = __atomic_load_n(&selected, __ATOMIC_RELAXED);
+    if (mode == TUNIX_SYNC_AUTO)
+        mode = handoff ? handoff_mode : TUNIX_SYNC_PAUSE;
+    if (cpus < 2 || mode == TUNIX_SYNC_PARK)
+        return;
+    // Fixed attempt count also bounds spinning when the TSC is not qualified.
+    // No repeated RMW while another CPU owns the object.
+    for (unsigned attempt = 0; attempt < 4 && load(word) == expected; ++attempt) {
+        if (mode == TUNIX_SYNC_MWAITX) {
+            COUNT(hardware_attempts);
+            __tunix_mwaitx(word, expected, ticks);
+        } else if (mode == TUNIX_SYNC_WAITPKG) {
+            COUNT(hardware_attempts);
+            __tunix_umwait(word, expected, ticks);
+        } else {
+            COUNT(pauses);
+            asm volatile("pause" ::: "memory");
+        }
+    }
+}
+
+int park(uint32_t* word, uint32_t expected, const timespec* timeout) {
+    COUNT(waits);
+    const int operation = timeout ? TU_FUTEX_WAIT_MONOTONIC : TU_FUTEX_WAIT;
+    return -int(tunix_syscall6(TU_FUTEX, uintptr_t(word), operation | TU_FUTEX_PRIVATE, expected,
+                               uintptr_t(timeout), 0, 0));
+}
+
+void wake(uint32_t* word, unsigned count) {
+    COUNT(wakes);
+    tunix_syscall6(TU_FUTEX, uintptr_t(word), TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, count, 0, 0, 0);
+}
+
+int deadline(clockid_t clock, const timespec* time) {
+    if (clock != CLOCK_MONOTONIC)
+        return clock == CLOCK_REALTIME ? ENOTSUP : EINVAL;
+    if (!time || time->tv_nsec < 0 || time->tv_nsec >= 1000000000)
+        return EINVAL;
+    // Negative seconds denote an expired deadline. Callers clamp these to zero
+    // before entering the kernel, whose ABI accepts only unsigned boot time.
+    if (time->tv_sec >= 0 &&
+        uint64_t(time->tv_sec) > (UINT64_MAX - 1 - uint64_t(time->tv_nsec)) / 1000000000)
+        return EINVAL;
+    return 0;
+}
+}
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+extern "C" int tunix_sync_set_wait(int mode) {
+    if (mode < TUNIX_SYNC_AUTO || mode > TUNIX_SYNC_WAITPKG)
+        return EINVAL;
+    if ((mode == TUNIX_SYNC_MWAITX && !(usable & TU_WAIT_MWAITX)) ||
+        (mode == TUNIX_SYNC_WAITPKG && !(usable & TU_WAIT_WAITPKG)))
+        return ENOTSUP;
+    __atomic_store_n(&selected, mode, __ATOMIC_RELAXED);
+    return 0;
+}
+
+extern "C" void tunix_sync_get_stats(tunix_sync_stats* out, int reset) {
+    auto sample = [reset](uint64_t* value) {
+        return reset ? __atomic_exchange_n(value, 0, __ATOMIC_RELAXED)
+                     : __atomic_load_n(value, __ATOMIC_RELAXED);
+    };
+    out->waits = sample(&counters.waits);
+    out->wakes = sample(&counters.wakes);
+    out->hardware_attempts = sample(&counters.hardware_attempts);
+    out->pauses = sample(&counters.pauses);
+}
+
+extern "C" uint64_t tunix_sync_usable_waits() {
+    return usable;
+}
+#endif

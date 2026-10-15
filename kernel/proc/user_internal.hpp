@@ -125,6 +125,7 @@ bool no_zombie(Process& process);
 long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout);
 void futex_wake_address(Space& space, uintptr_t address);
 void wake_futex_waiters();
+bool futex_statistics(tunix_futex_stats&);
 long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
 long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c);
 void release_interrupts(int32_t pid);

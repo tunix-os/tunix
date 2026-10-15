@@ -19,7 +19,7 @@ typedef struct tunix_context ucontext_t;
 
 typedef int clockid_t;
 
-enum { CLOCK_MONOTONIC = TU_CLOCK_MONOTONIC };
+enum { CLOCK_REALTIME = TU_CLOCK_REALTIME, CLOCK_MONOTONIC = TU_CLOCK_MONOTONIC };
 
 struct timespec {
     int64_t tv_sec, tv_nsec;
@@ -70,6 +70,9 @@ enum {
     MAP_PRIVATE = TU_MAP_PRIVATE,
     MAP_ANONYMOUS = TU_MAP_ANONYMOUS,
     EINVAL = TU_EINVAL,
+    EPERM = TU_EPERM,
+    ENOTSUP = TU_ENOTSUP,
+    EOVERFLOW = TU_EOVERFLOW,
     EDEADLK = TU_EDEADLK,
     ESRCH = TU_ESRCH,
     EINTR = TU_EINTR,

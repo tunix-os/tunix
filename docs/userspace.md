@@ -236,7 +236,8 @@ and [Linux clone extensions](https://man7.org/linux/man-pages/man2/clone.2.html)
 attributes, thread-specific keys and pthread_sigmask. Supported operations follow
 POSIX semantics; errors are returned directly without changing errno. The opaque
 layouts are native tunix ABI version 1, not Linux/glibc binary layouts. Public
-mutex/condition/once/atfork declarations still reserve future implementations.
+synchronization is implemented in stage 4; atfork remains a future declaration.
+See [synchronization contracts and benchmarks](synchronization.md).
 
 Static executables, static PIE and the startup dynamic graph share a versioned
 `tunix::tls::Layout` through native auxv tag `0x54550001`. The descriptor contains
@@ -335,17 +336,11 @@ rejected. Value mismatch returns EAGAIN before timeout handling. Automatic signa
 restart preserves absolute deadlines; legacy relative waits can restart their
 relative interval. No CLOCK_REALTIME behavior is implied.
 
-`tunix_wait_capabilities` returns the immutable intersection of CPUID MWAITX and
-WAITPKG bits across online CPUs via TU_ARCH_WAIT_CAPS. This is hardware enumeration,
-not execution authorization or performance qualification. Stage 4 will add bounded
-monitor/recheck/wait attempts (MONITORX/MWAITX or UMONITOR/UMWAIT), then futex parking;
-PAUSE remains the simple fallback. Neither instruction family parks a scheduler
-thread or substitutes for acquire/release ordering. Every wait must tolerate
-spurious returns, preemption/migration, and monitor state lost across a context
-switch. Timers must bound each hardware attempt even if the monitored store was
-missed. Select by usable capabilities and measured latency/CPU cost, not vendor
-or model names, and respect UMWAIT OS controls and virtualization restrictions.
-No hardware wait instructions execute in libc at this stage.
+`tunix_wait_capabilities` returns the all-CPU CPUID intersection. Stage 4 adds
+versioned topology/TSC information, CPL3 execution qualification, bounded
+MONITORX/MWAITX and UMONITOR/UMWAIT helpers, and PAUSE/futex fallback. See
+[synchronization](synchronization.md) for selection, OS controls, benchmark evidence
+and optional hardware coverage limits.
 
 Host tests compile the public ABI as C and C++ and check deadline overflow edges.
 The userspace suite exercises hash collisions, wake-one counts, wake/timeout
@@ -354,12 +349,10 @@ reclamation after completion. VM boot tests cover atomic-store COW, allocation
 failure, alignment, permission and shadow-stack rejection. Direct-host KVM runs
 at 1, 4 and 16 CPUs passed, including forced XSAVE/XSAVEC/FXSAVE backends and a
 production build. The current host exercises x87/SSE/AVX/PKRU; it does not provide
-new AVX-512 or XSAVES execution coverage. Hardware-wait dispatch is not benchmarked
-yet. Stage 4 will compare bounded MWAITX/UMWAIT against PAUSE and immediate futex
-parking using latency distributions, CPU consumption, syscall counts, colliding
-and independent addresses, and oversubscribed workloads.
+new AVX-512 or XSAVES execution coverage. Stage-4 benchmarks compare available backends; native MWAITX helper execution
+is separate from KVM guest coverage, where MWAITX/WAITPKG are currently absent.
 
-`make test-pthreads` currently aliases the complete userspace suite and requires
+`make test-pthreads` and `make test-sync` alias the complete userspace suite and requires
 the pthread and static-PIE markers before the keyboard prompt. Tests include
 aligned initialized/zero TLS, errno, full-width
 results, creator isolation, bounded destructors, stale keys/identities, guarded
@@ -374,16 +367,13 @@ is not a hardware performance benchmark or a general allocator telemetry API.
 
 ## Deferred userspace threading-library work
 
-[Thread runtime handoff](thread-runtime-handoff.md) records the completed stage 3 and stages 4–6
+[Thread runtime handoff](thread-runtime-handoff.md) records completed stages 1–4 and the stages 5–6
 implementation plan, acceptance criteria, and continuation instructions.
 
 The kernel already provides clone, per-thread TLS/state, thread-only exit,
 clear-child-TID notification, and futex WAIT/WAKE. The following library work
 remains deferred; the VM/isolation/loader foundations are now available:
 
-- Add userspace-fast-path mutexes, condition variables, and once initialization;
-  follow with semaphores and read/write locks. Specify timeout, signal,
-  destruction, and lifetime semantics and test contention and lost-wakeup races.
 - Extend the fixed startup TLS graph for future dynamic loading when that feature
   is introduced; dlopen/dlclose and dynamic TLS expansion remain deferred.
 - Define shared-backing futex keys before supporting process-shared primitives.
@@ -392,7 +382,7 @@ remains deferred; the VM/isolation/loader foundations are now available:
 - Audit multithreaded fork/exec interactions with libc-owned locks and define
   atfork handling before presenting the library as generally fork-safe.
 
-These are remaining extensions, not claims of implemented synchronization support.
+These extensions are outside the implemented process-private synchronization subset.
 
 ## VM and loader follow-up work
 

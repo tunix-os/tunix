@@ -335,7 +335,10 @@ cover exit-before-create-return. Join or the detached helper owns reclamation an
 must observe kernel completion before removing ordinary stack/TLS mappings.
 The helper does not keep a process alive after its application threads finish.
 Fork coordinates runtime mapping mutations and rebuilds child ownership while
-preserving the caller's identity. Public synchronization, hardware-assisted waits,
-and the general atfork/libc-lock audit remain later stages. See
+preserving the caller's identity. Stage 4 adds process-private atomic/futex
+synchronization, bounded capability-qualified hardware waits, and benchmarks.
+The futex hash mixes full keys to avoid aligned-object bucket concentration.
+The general atfork/libc-lock audit remains stage 5. See
+[synchronization and measurements](synchronization.md) and
 [userspace contracts](userspace.md#thread-runtime-stages-13) for POSIX behavior,
 resource bounds, raw-clone interoperability, and supported API limits.

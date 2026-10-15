@@ -86,6 +86,8 @@ enum tunix_errno {
     TU_EDEADLK = 35,
     TU_ERANGE = 34,
     TU_ENOSYS = 38,
+    TU_ENOTSUP = 95,
+    TU_EOVERFLOW = 75,
     TU_ENAMETOOLONG = 36,
     TU_ETIMEDOUT = 110
 };
@@ -115,10 +117,29 @@ enum {
     TU_FUTEX_WAIT_MONOTONIC = 256
 };
 
-enum { TU_CLOCK_MONOTONIC = 1 };
+enum { TU_CLOCK_REALTIME = 0, TU_CLOCK_MONOTONIC = 1 };
 
 /* Hardware enumeration common to every online CPU; not execution authorization. */
-enum { TU_ARCH_WAIT_CAPS = 0x5100, TU_WAIT_MWAITX = 1, TU_WAIT_WAITPKG = 2 };
+enum {
+    TU_ARCH_WAIT_CAPS = 0x5100,
+    TU_ARCH_WAIT_INFO = 0x5101,
+    TU_ARCH_FUTEX_STATS = 0x5102,
+    TU_WAIT_MWAITX = 1,
+    TU_WAIT_WAITPKG = 2
+};
+
+/* System-wide read-only diagnostics; unavailable without PERF_TESTS. */
+struct tunix_futex_stats {
+    uint64_t admissions, wake_calls, scanned, matched;
+};
+
+/* Versioned immutable topology/rate information; features enumerate CPUID only.
+ * A zero rate means cross-CPU TSC qualification failed: do not use TSC deadlines. */
+struct tunix_wait_info {
+    uint32_t version, bytes;
+    uint64_t features, tsc_hz;
+    uint32_t cpus, reserved;
+};
 
 enum { TU_ARCH_SHSTK_STATUS = 0x5005, TU_SHSTK_ENABLED = 1 };
 

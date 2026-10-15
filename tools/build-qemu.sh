@@ -4,17 +4,14 @@ set -euo pipefail
 
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 tools_dir="$repo_dir/build/tools"
-version=11.1.2
-archive="$tools_dir/qemu-$version.tar.xz"
-source_dir="$tools_dir/qemu-$version"
+source_dir="$repo_dir/qemu"
 output_dir="$tools_dir/qemu-build"
-sha256=731b5681e4bb18be313231579b8efd0296c5b015fa36dc533874b639ba838016
 jobs=${QEMU_BUILD_JOBS:-8}
 if [[ ! $jobs =~ ^[1-9][0-9]*$ ]]; then
     echo 'QEMU_BUILD_JOBS must be a positive integer' >&2
     exit 1
 fi
-for tool in curl sha256sum tar ninja pkg-config python3 cc c++ flock; do
+for tool in git ninja pkg-config python3 cc c++ flock; do
     command -v "$tool" >/dev/null || { echo "Missing QEMU build tool: $tool (see README.md)" >&2; exit 1; }
 done
 pkg-config --exists glib-2.0 pixman-1 gtk+-3.0 || {
@@ -25,16 +22,15 @@ mkdir -p "$tools_dir"
 # Serialize independent invocations sharing the same source and output tree.
 exec 9>"$tools_dir/qemu-build.lock"
 flock 9
-if [[ ! -f $archive ]]; then
-    curl --fail --location --retry 3 "https://download.qemu.org/qemu-$version.tar.xz" -o "$archive.part"
-    mv -- "$archive.part" "$archive"
+# Do not reset an initialized checkout: local emulator patches are intentional.
+if [[ ! -f $source_dir/configure ]]; then
+    git -C "$repo_dir" submodule update --init -- qemu
 fi
-printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --status || {
-    echo "QEMU checksum mismatch: remove $archive and retry" >&2
-    exit 1
-}
-if [[ ! -d $source_dir ]]; then
-    tar -xJf "$archive" -C "$tools_dir"
+# Meson build directories cannot be moved between source trees. Preserve the old
+# tarball build for comparison, and start fresh when switching to the submodule.
+if [[ -f $output_dir/config-host.mak ]] &&
+   ! grep -Fxq "SRC_PATH=$source_dir" "$output_dir/config-host.mak"; then
+    mv -- "$output_dir" "$output_dir.previous.$(date +%s).$$"
 fi
 mkdir -p "$output_dir"
 cd "$output_dir"

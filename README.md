@@ -5,7 +5,7 @@ feature baseline, with x86_64 assembly entry code and future userspace services.
 It currently boots from raw disk bytes, prints to VGA and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.
 Userspace supports COW fork, clone, exec, exit/wait, targeted futex waits, basic POSIX-oriented signals,
-a native POSIX-oriented pthread lifecycle/TLS/key subset,
+a native POSIX-oriented pthread lifecycle/TLS/key and process-private synchronization subset,
 and a driver-thread IRQ API. Memory uses demand paging, concurrent page domains,
 SMEP/SMAP, always-on KPTI, and kernel/userspace CET shadow stacks. INVPCID and
 PKU are required; PKRU is preserved per thread. The loader supports static/dynamic PIE, startup TLS
@@ -31,18 +31,21 @@ KVM must be available and accessible; these targets do not silently fall back.
 The guest must satisfy the CPUID feature contract even when launched with host
 features. Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
 
-Building the local **QEMU 11.1.2 is a prerequisite** for running or testing the OS.
-`make qemu-build` runs `tools/build-qemu.sh`, downloads the pinned release from
-QEMU, verifies its SHA-256 checksum, and builds x86-64 KVM/TCG binaries with GTK
-support. The first build needs network access, including QEMU's Python build
-dependencies. Set `QEMU_BUILD_JOBS=4 make qemu-build` to limit build parallelism
-(default: 8). Repeated invocations reuse downloaded sources and compiled objects.
+Building the local **QEMU fork based on v11.1.2 is a prerequisite** for running
+or testing the OS. `make qemu-build` builds the `qemu/` submodule with x86-64
+KVM/TCG and GTK support, initializing that submodule if absent. The superproject's
+gitlink pins the source revision; initialized checkouts and local patches are
+preserved. The first build needs network access for QEMU's build dependencies.
+Set `QEMU_BUILD_JOBS=4 make qemu-build` to limit parallelism (default: 8).
+Repeated invocations reuse compiled objects. When migrating from the old tarball
+source, the script preserves the old build as `build/tools/qemu-build.previous.*`
+and creates a fresh build against the submodule.
 
 All Makefile VM targets use `build/tools/qemu-build/qemu-system-x86_64`, even with
 alternate `BUILD_DIR` values; a `QEMU` environment/command-line override cannot
 select the system emulator. Direct Python test runners default to the same path.
 Nothing is installed system-wide. `make clean` removes the default `build/` tree,
-including QEMU; run `make qemu-build` again afterward. Cleaning an individual
+including QEMU build artifacts (the submodule remains); run `make qemu-build` again afterward. Cleaning an individual
 variant, such as `make clean BUILD_DIR=build/production`, preserves the shared tool.
 
 CET execution also requires a KVM host exposing shadow stacks, PKU, and INVPCID.
@@ -63,6 +66,10 @@ make test-kvm                        # common TSC, TLB/wake tests and forced fal
 make test-kvm-monitor                # native monitor waits; explicit KVM cpu-pm opt-in
 make test-userspace                  # native KVM processes, signals, VFS and real driver IRQs
 make test-pthreads                   # pthread lifecycle/TLS within the userspace suite
+make test-sync                       # mutex/condition/once/RW/semaphore regressions
+make benchmark-userspace             # synchronization samples and host metadata
+make test-user-waits                 # native-host hardware-wait helper tests
+make test-mwaitx                     # native guest MWAITX timing/store/VM-exit qualification
 make test-keyboard                   # inject real PS/2 keys; verify VGA and terminal reads
 make test-userspace USER_TEST_CPUS=16 # full userspace suite with SMP stress
 make benchmark QEMU_CPUS=4            # host/KVM performance measurements
@@ -82,6 +89,9 @@ hobby VMs do not need migration between hosts; expose that feature with
 `QEMU_CPU=host,migratable=off`. Native monitor waits additionally need the QEMU
 `-overcommit cpu-pm=on` opt-in (`QEMU_FLAGS='-overcommit cpu-pm=on'`). The dedicated
 KVM tests set these options and verify the selected paths through serial markers.
+The QEMU fork also exposes actual host MWAITX support under this opt-in;
+`make test-mwaitx` validates CPL3 execution, timed/store wakes and KVM exit rates.
+See [synchronization experiments](docs/synchronization.md#mwaitx-vm-experiment-2026-10-15).
 `test-kvm-monitor` requires at least two CPUs and native monitor support;
 `KVM_TEST_CPUS` defaults to 4, and `KVM_TEST_CPU` to `host,migratable=off`.
 
@@ -166,3 +176,6 @@ common TSC, native monitor idle, context-0 INVPCID, and live AVX-512 state
 preservation with XSAVEOPT and XSAVEC. This host does not advertise PCID;
 active PCID still needs a capable platform. TCG throughput is not a hardware
 performance measurement.
+
+[docs/synchronization.md](docs/synchronization.md) records stage-4 primitive contracts,
+hardware-wait qualification, benchmark methodology, and current measurement limits.

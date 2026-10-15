@@ -1,5 +1,9 @@
 #include <tunix.h>
+#include <tunix/futex_hash.hpp>
 extern "C" void pthread_tests();
+extern "C" void sync_tests();
+extern "C" void wait_tests();
+extern "C" void sync_benchmarks();
 
 namespace {
 void print(const char* text) {
@@ -338,11 +342,29 @@ void futex_tests() {
               !(capabilities & ~(uint64_t(TU_WAIT_MWAITX | TU_WAIT_WAITPKG))),
           "common hardware wait capability query");
     check(tunix_wait_capabilities(nullptr) == -1 && errno == EFAULT, "wait caps bad pointer");
+    tunix_wait_info info{};
+    check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0) &&
+              info.version == 1 && info.bytes == sizeof(info) && info.features == capabilities &&
+              info.cpus > 0 && info.cpus <= 16 && !info.reserved,
+          "versioned wait topology/rate query");
+    check(tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, 0, 0, 0, 0, 0) == -EFAULT,
+          "wait info bad pointer");
+#if !TUNIX_PERF_TESTS
+    tunix_futex_stats counters{};
+    check(tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_FUTEX_STATS, uintptr_t(&counters), 0, 0, 0, 0) ==
+              -ENOTSUP,
+          "futex counters absent without instrumentation");
+#endif
+
     timespec value;
     check(clock_gettime(-1, &value) == -1 && errno == EINVAL, "unsupported clock");
     check(clock_gettime(CLOCK_MONOTONIC, nullptr) == -1 && errno == EFAULT, "clock bad pointer");
-    alignas(64) uint32_t words[128]{};
-    // Addresses 256 bytes apart collide in the current 64-bucket hash.
+    alignas(64) uint32_t words[1024]{};
+    unsigned collision = 1;
+    while (collision < 1024 && tunix::detail::futex_bucket(0, uintptr_t(words)) !=
+                                   tunix::detail::futex_bucket(0, uintptr_t(words + collision)))
+        ++collision;
+    check(collision < 1024, "construct actual futex hash collision");
     timespec expired{};
     check(futex(words, TU_FUTEX_WAIT_MONOTONIC, 0, &expired) == -1 && errno == ETIMEDOUT,
           "expired absolute futex deadline");
@@ -357,7 +379,7 @@ void futex_tests() {
     FutexProbe probes[8];
     const auto until = monotonic_ns() + 5000000000ull;
     for (unsigned i = 0; i < 8; ++i) {
-        probes[i].word = words + (i < 4 ? 0 : 64);
+        probes[i].word = words + (i < 4 ? 0 : collision);
         probes[i].deadline = {int64_t(until / 1000000000), int64_t(until % 1000000000)};
         workers[i].start(futex_probe, &probes[i]);
     }
@@ -388,7 +410,7 @@ void futex_tests() {
     check(woke == 4, "all matching waiters notified");
     unsigned other = 0;
     while (other < 4 && monotonic_ns() < until) {
-        const auto count = futex(words + 64, TU_FUTEX_WAKE, 4 - other, nullptr);
+        const auto count = futex(words + collision, TU_FUTEX_WAKE, 4 - other, nullptr);
         check(count >= 0, "wake colliding contenders");
         other += count;
         sched_yield();
@@ -906,7 +928,12 @@ extern "C" int main(int argc, char** argv, char**) {
     irq_tests();
     vfs_tests();
     pthread_tests();
+    sync_tests();
+    wait_tests();
     print("tunix: userspace process and IRQ tests passed\n");
+#endif
+#if TUNIX_PERF_TESTS
+    sync_benchmarks();
 #endif
     const auto keyboard_child = fork();
     check(keyboard_child >= 0, "typing demo fork");

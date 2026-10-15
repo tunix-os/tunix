@@ -1,5 +1,7 @@
 #include "../userspace/libc/thread_internal.hpp"
 #include <kernel/user_deadline.hpp>
+#include <tunix/futex_hash.hpp>
+#include <semaphore.h>
 
 static_assert(sizeof(pthread_t) == 8 && sizeof(pthread_key_t) == 8);
 static_assert(sizeof(pthread_mutex_t) == 32 && alignof(pthread_mutex_t) == 8);
@@ -8,7 +10,24 @@ static_assert(sizeof(pthread_attr_t) == 64 && sizeof(pthread_once_t) == 4);
 static_assert(offsetof(tunix::thread::Control, prefix) == 0);
 static_assert(offsetof(tunix_tcb_prefix, error) == 8);
 
+static_assert(sizeof(sem_t) == 16 && alignof(sem_t) == 8);
+
 int main() {
+    const unsigned strides[] = {4, 32, 64, 256, 4096, 65536};
+    for (auto stride : strides) {
+        unsigned counts[64]{};
+        for (unsigned i = 0; i < 256; ++i)
+            ++counts[tunix::detail::futex_bucket(0xffff800000012340ull, 0x100000 + i * stride)];
+        unsigned occupied = 0;
+        for (auto count : counts) {
+            occupied += count != 0;
+            if (count > 16)
+                return 30;
+        }
+        if (occupied < 48)
+            return 31;
+    }
+
     using kernel::user::wait_deadline;
     uint64_t deadline = 0;
     if (!wait_deadline({1, 5}, 10, false, deadline) || deadline != 1000000015)

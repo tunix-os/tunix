@@ -211,6 +211,10 @@ uint64_t now() {
     return thread::clamp_time(value);
 }
 
+uint64_t common_tsc_frequency() {
+    return common_tsc() ? tsc_hz : 0;
+}
+
 bool common_tsc() {
     return __atomic_load_n(&common_ready, __ATOMIC_ACQUIRE);
 }

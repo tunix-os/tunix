@@ -1,0 +1,432 @@
+#include <pthread.h>
+#include <semaphore.h>
+#include <tunix/sync.h>
+#if TUNIX_SELF_TESTS
+namespace {
+void check(bool ok, const char* message) {
+    if (!ok) {
+        write(2, "sync: FAILED ", 13);
+        write(2, message, strlen(message));
+        write(2, "\n", 1);
+        _exit(98);
+    }
+}
+
+pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
+pthread_once_t once = PTHREAD_ONCE_INIT;
+sem_t ready, go;
+unsigned count, waiting, turn;
+uint32_t calls, signal_done;
+pid_t signal_tid;
+
+void* increment(void*) {
+    for (unsigned i = 0; i < 2000; ++i) {
+        check(!pthread_mutex_lock(&mutex), "mutex lock");
+        ++count;
+        check(!pthread_mutex_unlock(&mutex), "mutex unlock");
+    }
+    return nullptr;
+}
+
+void* wrong_owner(void*) {
+    check(pthread_mutex_unlock(&mutex) == EPERM, "foreign unlock");
+    check(pthread_mutex_trylock(&mutex) == EBUSY, "foreign trylock");
+    const timespec expired{0, 0};
+    check(pthread_mutex_clocklock(&mutex, CLOCK_MONOTONIC, &expired) == ETIMEDOUT,
+          "mutex absolute expiry");
+    return nullptr;
+}
+
+void* condition_worker(void*) {
+    check(!pthread_mutex_lock(&mutex), "condition lock");
+    ++waiting;
+    check(!sem_post(&ready), "condition ready");
+    while (!count)
+        check(!pthread_cond_wait(&cond, &mutex), "condition wait");
+    --count;
+    check(!pthread_mutex_unlock(&mutex), "condition unlock");
+    return nullptr;
+}
+
+void* ping(void* argument) {
+    const auto id = uintptr_t(argument);
+    for (unsigned i = 0; i < 200; ++i) {
+        check(!pthread_mutex_lock(&mutex), "ping lock");
+        while (turn != id)
+            check(!pthread_cond_wait(&cond, &mutex), "ping wait");
+        turn = 1 - id;
+        check(!pthread_cond_signal(&cond), "ping signal");
+        check(!pthread_mutex_unlock(&mutex), "ping unlock");
+    }
+    return nullptr;
+}
+
+void initialize() {
+    ++calls;
+    count = 0xfeed;
+}
+
+void abandon() {
+    if (__atomic_fetch_add(&calls, 1, __ATOMIC_RELAXED) == 0)
+        pthread_exit(reinterpret_cast<void*>(37));
+    count = 0xface;
+}
+
+void* do_once(void* argument) {
+    check(!pthread_once(&once, argument ? abandon : initialize), "once");
+    check(count == (argument ? 0xfaceu : 0xfeedu), "once publication");
+    return nullptr;
+}
+
+pthread_once_t nested_outer = PTHREAD_ONCE_INIT, nested_inner = PTHREAD_ONCE_INIT;
+unsigned outer_calls, inner_calls, nested_value;
+
+void initialize_inner() {
+    if (++inner_calls == 1)
+        pthread_exit(nullptr);
+    nested_value = 17;
+}
+
+void initialize_outer() {
+    ++outer_calls;
+    check(!pthread_once(&nested_inner, initialize_inner), "nested inner once");
+}
+
+void* nested_once(void*) {
+    check(!pthread_once(&nested_outer, initialize_outer) && nested_value == 17,
+          "nested once publication");
+    return nullptr;
+}
+
+void* rw_foreign(void*) {
+    const timespec expired{0, 0};
+    check(pthread_rwlock_unlock(&rw) == EPERM, "foreign writer unlock");
+    check(pthread_rwlock_tryrdlock(&rw) == EBUSY && pthread_rwlock_trywrlock(&rw) == EBUSY,
+          "rw try while exclusive");
+    check(pthread_rwlock_clockrdlock(&rw, CLOCK_MONOTONIC, &expired) == ETIMEDOUT &&
+              pthread_rwlock_clockwrlock(&rw, CLOCK_MONOTONIC, &expired) == ETIMEDOUT,
+          "rw absolute timeouts");
+    return nullptr;
+}
+
+void* semaphore_worker(void*) {
+    check(!sem_post(&ready), "semaphore ready");
+    check(!sem_wait(&go), "semaphore wait");
+    __atomic_add_fetch(&count, 1u, __ATOMIC_RELAXED);
+    return nullptr;
+}
+
+void* rw_worker(void* argument) {
+    const bool writer = argument != nullptr;
+    for (unsigned i = 0; i < 300; ++i) {
+        if (writer) {
+            check(!pthread_rwlock_wrlock(&rw), "write lock");
+            check(count == turn, "writer exclusion");
+            ++count;
+            asm volatile("pause" ::: "memory");
+            ++turn;
+        } else {
+            check(!pthread_rwlock_rdlock(&rw), "read lock");
+            check(!pthread_rwlock_rdlock(&rw), "recursive read lock");
+            check(count == turn, "reader exclusion");
+            check(!pthread_rwlock_unlock(&rw), "recursive read unlock");
+        }
+        check(!pthread_rwlock_unlock(&rw), "rw unlock");
+    }
+    return nullptr;
+}
+
+void join(pthread_t* threads, unsigned n) {
+    for (unsigned i = 0; i < n; ++i)
+        check(!pthread_join(threads[i], nullptr), "join");
+}
+
+void spawn(pthread_t* threads, unsigned n, void* (*function)(void*), void* argument = nullptr) {
+    for (unsigned i = 0; i < n; ++i)
+        check(!pthread_create(threads + i, nullptr, function, argument), "create");
+}
+
+void interrupted(int) {
+    sem_post(&ready);
+}
+
+void unblock_test_signal() {
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR1);
+    check(!pthread_sigmask(SIG_UNBLOCK, &mask, nullptr), "unblock test signal");
+}
+
+void* interrupt_sem(void*) {
+    unblock_test_signal();
+    __atomic_store_n(&signal_tid, gettid(), __ATOMIC_RELEASE);
+    timespec time;
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    ++time.tv_sec;
+    check(sem_clockwait(&go, CLOCK_MONOTONIC, &time) == -1 && errno == EINTR, "semaphore EINTR");
+    __atomic_store_n(&signal_done, 1u, __ATOMIC_RELEASE);
+    return nullptr;
+}
+
+void* interrupt_condition(void*) {
+    unblock_test_signal();
+    __atomic_store_n(&signal_tid, gettid(), __ATOMIC_RELEASE);
+    pthread_mutex_lock(&mutex);
+    sem_post(&ready);
+    timespec time;
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    time.tv_nsec += 20000000;
+    if (time.tv_nsec >= 1000000000) {
+        ++time.tv_sec;
+        time.tv_nsec -= 1000000000;
+    }
+    check(pthread_cond_clockwait(&cond, &mutex, CLOCK_MONOTONIC, &time) == ETIMEDOUT,
+          "condition retries signals with original deadline");
+    check(pthread_mutex_trylock(&mutex) == EBUSY, "timed condition reacquires mutex");
+    pthread_mutex_unlock(&mutex);
+    __atomic_store_n(&signal_done, 1u, __ATOMIC_RELEASE);
+    return nullptr;
+}
+
+int race_result;
+
+void* timeout_race(void*) {
+    check(!pthread_mutex_lock(&mutex), "timeout race lock");
+    timespec until;
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    until.tv_nsec += 1000000;
+    if (until.tv_nsec >= 1000000000) {
+        ++until.tv_sec;
+        until.tv_nsec -= 1000000000;
+    }
+    sem_post(&ready);
+    race_result = pthread_cond_clockwait(&cond, &mutex, CLOCK_MONOTONIC, &until);
+    check(race_result == 0 || race_result == ETIMEDOUT, "timeout race result");
+    check(pthread_mutex_trylock(&mutex) == EBUSY, "timeout race reacquisition");
+    pthread_mutex_unlock(&mutex);
+    return nullptr;
+}
+
+void condition_races() {
+    check(!sem_init(&ready, 0, 0), "race ready");
+    for (unsigned i = 0; i < 64; ++i) {
+        pthread_t t;
+        spawn(&t, 1, timeout_race);
+        sem_wait(&ready);
+        if (i & 1) {
+            const timespec delay{0, 1000000};
+            nanosleep(&delay, nullptr);
+        }
+        pthread_mutex_lock(&mutex);
+        check(!pthread_cond_signal(&cond), "timeout race signal");
+        pthread_mutex_unlock(&mutex);
+        join(&t, 1);
+        // No notification may leak into a later waiter using the same stack.
+        const timespec expired{0, 0};
+        pthread_mutex_lock(&mutex);
+        check(pthread_cond_clockwait(&cond, &mutex, CLOCK_MONOTONIC, &expired) == ETIMEDOUT,
+              "no retained notification or reused stack wake");
+        pthread_mutex_unlock(&mutex);
+    }
+    check(!sem_destroy(&ready), "race ready destroy");
+}
+
+void attributes() {
+    pthread_mutexattr_t ma;
+    pthread_condattr_t ca;
+    pthread_rwlockattr_t ra;
+    check(!pthread_mutexattr_init(&ma) && !pthread_condattr_init(&ca) &&
+              !pthread_rwlockattr_init(&ra),
+          "attribute init");
+    check(pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED) == ENOTSUP &&
+              pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_SHARED) == ENOTSUP &&
+              pthread_rwlockattr_setpshared(&ra, PTHREAD_PROCESS_SHARED) == ENOTSUP,
+          "private only");
+    check(pthread_mutexattr_setrobust(&ma, PTHREAD_MUTEX_ROBUST) == ENOTSUP &&
+              pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) == ENOTSUP,
+          "unsupported mutex modes");
+    clockid_t clock = -1;
+    check(!pthread_condattr_getclock(&ca, &clock) && clock == CLOCK_REALTIME,
+          "POSIX realtime default");
+    check(!pthread_cond_destroy(&cond), "replace initial condition");
+    check(!pthread_condattr_setclock(&ca, CLOCK_MONOTONIC) && !pthread_cond_init(&cond, &ca),
+          "monotonic condition");
+    const timespec expired{0, 0}, invalid{0, 1000000000};
+    check(!pthread_mutex_lock(&mutex), "expired condition lock");
+    errno = 73;
+    check(pthread_cond_timedwait(&cond, &mutex, &expired) == ETIMEDOUT && errno == 73,
+          "expired condition/errno");
+    check(pthread_cond_clockwait(&cond, &mutex, CLOCK_MONOTONIC, &invalid) == EINVAL,
+          "invalid condition time");
+    check(pthread_cond_clockwait(&cond, &mutex, CLOCK_REALTIME, &expired) == ENOTSUP,
+          "no fake wall clock");
+    check(pthread_mutex_trylock(&mutex) == EBUSY && !pthread_mutex_unlock(&mutex),
+          "expired condition reacquires");
+    check(!pthread_mutex_destroy(&mutex), "replace normal mutex");
+    for (int kind = PTHREAD_MUTEX_ERRORCHECK; kind <= PTHREAD_MUTEX_RECURSIVE; ++kind) {
+        check(!pthread_mutexattr_settype(&ma, kind) && !pthread_mutex_init(&mutex, &ma),
+              "mutex kind init");
+        check(!pthread_mutex_lock(&mutex) && pthread_mutex_destroy(&mutex) == EBUSY,
+              "mutex busy destroy");
+        if (kind == PTHREAD_MUTEX_RECURSIVE) {
+            check(!pthread_mutex_lock(&mutex), "recursive lock");
+            check(pthread_cond_timedwait(&cond, &mutex, &expired) == EINVAL,
+                  "condition rejects multiply held recursive mutex");
+            check(!pthread_mutex_unlock(&mutex), "recursive unlock");
+        } else
+            check(pthread_mutex_lock(&mutex) == EDEADLK, "errorcheck self-lock");
+        pthread_t t;
+        spawn(&t, 1, wrong_owner);
+        join(&t, 1);
+        check(!pthread_mutex_unlock(&mutex) && pthread_mutex_unlock(&mutex) == EPERM,
+              "owner unlock");
+        check(!pthread_mutex_destroy(&mutex), "mutex destroy");
+    }
+    check(!pthread_mutex_init(&mutex, nullptr), "normal reinit");
+    check(!pthread_mutexattr_destroy(&ma) && !pthread_condattr_destroy(&ca) &&
+              !pthread_rwlockattr_destroy(&ra),
+          "attribute destroy");
+}
+
+void suite(int mode) {
+    check(!tunix_sync_set_wait(mode), "select wait backend");
+    pthread_t threads[12];
+    count = 0;
+    spawn(threads, 12, increment);
+    join(threads, 12);
+    check(count == 24000, "contended count");
+    check(!sem_init(&ready, 0, 0) && !sem_init(&go, 0, 0), "semaphore init");
+    count = waiting = 0;
+    spawn(threads, 12, condition_worker);
+    for (unsigned i = 0; i < 12; ++i)
+        check(!sem_wait(&ready), "all condition waiters ready");
+    check(!pthread_mutex_lock(&mutex), "broadcast lock");
+    check(waiting == 12 && pthread_cond_destroy(&cond) == EBUSY, "condition busy destroy");
+    pthread_mutex_t other = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&other);
+    const timespec expired{0, 0};
+    check(pthread_cond_clockwait(&cond, &other, CLOCK_MONOTONIC, &expired) == EINVAL &&
+              pthread_mutex_trylock(&other) == EBUSY,
+          "condition mutex binding");
+    pthread_mutex_unlock(&other);
+    pthread_mutex_destroy(&other);
+    count = 12;
+    check(!pthread_cond_broadcast(&cond), "broadcast");
+    check(!pthread_mutex_unlock(&mutex), "broadcast unlock");
+    join(threads, 12);
+    check(!count, "broadcast released all");
+    turn = 0;
+    spawn(threads, 1, ping);
+    spawn(threads + 1, 1, ping, reinterpret_cast<void*>(1));
+    join(threads, 2);
+    once = calls = 0;
+    spawn(threads, 12, do_once);
+    join(threads, 12);
+    check(calls == 1, "one initializer");
+    once = calls = 0;
+    spawn(threads, 12, do_once, reinterpret_cast<void*>(1));
+    join(threads, 12);
+    check(calls == 2, "initializer exit recovery");
+    count = 0;
+    spawn(threads, 12, semaphore_worker);
+    for (unsigned i = 0; i < 12; ++i)
+        sem_wait(&ready);
+    for (unsigned i = 0; i < 12; ++i)
+        check(!sem_post(&go), "semaphore post");
+    join(threads, 12);
+    check(count == 12, "semaphore token accounting");
+    count = turn = 0;
+    spawn(threads, 6, rw_worker);
+    spawn(threads + 6, 6, rw_worker, reinterpret_cast<void*>(1));
+    join(threads, 12);
+    check(count == 1800 && turn == count, "rw accounting");
+    check(!sem_destroy(&ready) && !sem_destroy(&go), "semaphore destroy");
+}
+}
+
+extern "C" void sync_tests() {
+    const auto child = fork();
+    check(child >= 0, "test fork");
+    if (!child) {
+        attributes();
+        condition_races();
+        const auto usable = tunix_sync_usable_waits();
+        for (int mode = TUNIX_SYNC_PARK; mode <= TUNIX_SYNC_WAITPKG; ++mode) {
+            if ((mode == TUNIX_SYNC_MWAITX && !(usable & TU_WAIT_MWAITX)) ||
+                (mode == TUNIX_SYNC_WAITPKG && !(usable & TU_WAIT_WAITPKG))) {
+                check(tunix_sync_set_wait(mode) == ENOTSUP, "unavailable backend rejection");
+                continue;
+            }
+            suite(mode);
+        }
+        pthread_t extra[8];
+        spawn(extra, 8, nested_once);
+        join(extra, 8);
+        check(outer_calls == 2 && inner_calls == 2, "nested initializer abandonment");
+        check(!pthread_rwlock_wrlock(&rw) && pthread_rwlock_destroy(&rw) == EBUSY,
+              "rw busy destruction");
+        check(pthread_rwlock_wrlock(&rw) == EDEADLK && pthread_rwlock_rdlock(&rw) == EDEADLK,
+              "writer recursive acquisition rejection");
+        spawn(extra, 1, rw_foreign);
+        join(extra, 1);
+        check(!pthread_rwlock_unlock(&rw), "writer release after timeouts");
+        tunix_sync_set_wait(TUNIX_SYNC_AUTO);
+        tunix_sync_stats stats;
+        tunix_sync_get_stats(&stats, 1);
+        once = 0;
+        for (unsigned i = 0; i < 1000; ++i) {
+            check(!pthread_mutex_lock(&mutex) && !pthread_mutex_unlock(&mutex), "fast mutex");
+            check(!pthread_rwlock_rdlock(&rw) && !pthread_rwlock_unlock(&rw), "fast rw");
+            check(!pthread_once(&once, initialize), "fast once");
+        }
+        check(!sem_init(&go, 0, 1) && !sem_wait(&go) && !sem_post(&go), "fast semaphore");
+        tunix_sync_get_stats(&stats, 0);
+        check(!stats.waits && !stats.wakes && !stats.hardware_attempts && !stats.pauses,
+              "uncontended paths have no waits/syscalls");
+        check(!sem_destroy(&go) && !sem_init(&go, 0, SEM_VALUE_MAX), "semaphore maximum");
+        check(sem_post(&go) == -1 && errno == EOVERFLOW, "semaphore overflow");
+        check(!sem_destroy(&go) && !sem_init(&go, 0, 0) && !sem_init(&ready, 0, 0),
+              "empty semaphore");
+        const timespec expired{0, 0};
+        check(sem_trywait(&go) == -1 && errno == EAGAIN, "empty trywait");
+        check(sem_clockwait(&go, CLOCK_MONOTONIC, &expired) == -1 && errno == ETIMEDOUT,
+              "semaphore timeout");
+
+        struct sigaction action = {};
+
+        action.sa_handler = interrupted;
+        check(!sigaction(SIGUSR1, &action, nullptr), "signal action");
+        for (unsigned operation = 0; operation < 2; ++operation) {
+            signal_tid = 0;
+            signal_done = 0;
+            pthread_t t;
+            spawn(&t, 1, operation ? interrupt_condition : interrupt_sem);
+            for (unsigned attempt = 0;
+                 attempt < 200 && !__atomic_load_n(&signal_done, __ATOMIC_ACQUIRE); ++attempt) {
+                const auto tid = __atomic_load_n(&signal_tid, __ATOMIC_ACQUIRE);
+                if (tid)
+                    tgkill(getpid(), tid, SIGUSR1);
+                const timespec delay{0, 1000000};
+                nanosleep(&delay, nullptr);
+            }
+            check(__atomic_load_n(&signal_done, __ATOMIC_ACQUIRE), "signal wait completion");
+            join(&t, 1);
+        }
+        int tokens = -1;
+        check(!sem_getvalue(&go, &tokens) && tokens == 0, "interrupt consumes no token");
+        check(!sem_post(&go) && !sem_trywait(&go), "semaphore recovery after interruption");
+        check(!sem_destroy(&go) && !sem_destroy(&ready), "signal semaphores destroy");
+        check(!pthread_cond_destroy(&cond) && !pthread_mutex_destroy(&mutex) &&
+                  !pthread_rwlock_destroy(&rw),
+              "destroy idle objects");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "suite result");
+    const char message[] = "userspace: pthread synchronization passed\n";
+    write(1, message, sizeof(message) - 1);
+}
+#endif

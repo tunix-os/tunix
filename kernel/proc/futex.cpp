@@ -1,6 +1,7 @@
 #include "user_internal.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/user_deadline.hpp>
+#include <tunix/futex_hash.hpp>
 
 namespace kernel::user {
 namespace {
@@ -22,9 +23,24 @@ struct alignas(64) Bucket {
 };
 
 Bucket buckets[64];
+#if TUNIX_PERF_TESTS
+struct alignas(64) Counters {
+    tunix_futex_stats values;
+} counters[x86::max_cpus];
+
+// All updates occur with local IRQs masked under a bucket lock. Remote snapshot
+// loads are atomic; counters never add a shared cache line to the normal path.
+#define COUNT(field)                                                                               \
+    do {                                                                                           \
+        auto& v = counters[x86::current_cpu().id.value].values.field;                              \
+        __atomic_store_n(&v, __atomic_load_n(&v, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);         \
+    } while (0)
+#else
+#define COUNT(field) ((void)0)
+#endif
 
 Bucket& bucket(Space& space, uintptr_t address) {
-    return buckets[((reinterpret_cast<uintptr_t>(&space) >> 4) ^ (address >> 2)) % 64];
+    return buckets[tunix::detail::futex_bucket(reinterpret_cast<uintptr_t>(&space), address)];
 }
 
 long wake(Space& space, uintptr_t address, unsigned count) {
@@ -32,7 +48,9 @@ long wake(Space& space, uintptr_t address, unsigned count) {
     unsigned woke = 0;
     {
         LockedIrq guard(b.lock);
-        for (auto* waiter = b.waiters; waiter && woke < count; waiter = waiter->next)
+        COUNT(wake_calls);
+        for (auto* waiter = b.waiters; waiter && woke < count; waiter = waiter->next) {
+            COUNT(scanned);
             if (waiter->space == &space && waiter->address == address && !waiter->notified) {
                 __atomic_store_n(&waiter->notified, true, __ATOMIC_RELEASE);
                 // Bucket membership pins this stack-owned queue until notification
@@ -40,10 +58,28 @@ long wake(Space& space, uintptr_t address, unsigned count) {
                 // predicates and timer callbacks never acquire the bucket lock.
                 waiter->queue.wake_one();
                 ++woke;
+                COUNT(matched);
             }
+        }
     }
     return woke;
 }
+}
+
+bool futex_statistics(tunix_futex_stats& out) {
+#if TUNIX_PERF_TESTS
+    out = {};
+    for (const auto& c : counters) {
+        out.admissions += __atomic_load_n(&c.values.admissions, __ATOMIC_RELAXED);
+        out.wake_calls += __atomic_load_n(&c.values.wake_calls, __ATOMIC_RELAXED);
+        out.scanned += __atomic_load_n(&c.values.scanned, __ATOMIC_RELAXED);
+        out.matched += __atomic_load_n(&c.values.matched, __ATOMIC_RELAXED);
+    }
+    return true;
+#else
+    (void)out;
+    return false;
+#endif
 }
 
 long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) {
@@ -79,6 +115,7 @@ long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) 
     auto& b = bucket(space, address);
     {
         LockedIrq guard(b.lock);
+        COUNT(admissions);
         // FIFO insertion avoids systematically preferring the newest contender.
         waiter.previous = b.tail;
         if (b.tail)

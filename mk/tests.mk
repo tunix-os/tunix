@@ -3,7 +3,7 @@ USER_TEST_ACCEL ?= kvm
 USER_TEST_CPU ?= host,migratable=off
 USER_TEST_CPUS ?= 4
 .PHONY: test-userspace test-user-irqs test-keyboard test-pthreads
-test-pthreads: test-userspace
+test-pthreads test-sync: test-userspace
 test-userspace test-user-irqs:
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/userspace-test" SELF_TESTS=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/userspace-test/images/tunix.img" \
@@ -18,6 +18,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: clone/TLS/SIMD/futex passed' \
 	  --require 'userspace: targeted futex/deadline/retirement tests passed' \
 	  --require 'userspace: pthread lifecycle/TLS/reclamation passed' \
+	  --require 'userspace: pthread synchronization passed' \
 	  --require 'userspace: PKRU thread/fork/signal preservation passed' \
 	  --require 'userspace: CET return/store/WRSS enforcement passed' \
 	  --require 'userspace: concurrent VM region split/coalesce passed' \
@@ -247,9 +248,32 @@ test: $(BUILD_DIR)/tests/thread_abi_test
 
 $(BUILD_DIR)/tests/thread_abi_test: tests/thread_abi_test.cpp userspace/include/pthread.h \
   userspace/include/tunix.h userspace/libc/thread_internal.hpp include/tunix/tls.h \
-  include/tunix/abi.h include/tunix/tls_layout.hpp kernel/include/kernel/user_deadline.hpp
+  include/tunix/abi.h include/tunix/tls_layout.hpp include/tunix/futex_hash.hpp \
+  userspace/include/semaphore.h kernel/include/kernel/user_deadline.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Iuserspace/include -Iinclude \
 	  -Ikernel/include -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iuserspace/include -Iinclude \
-	  -x c -fsyntax-only -include pthread.h /dev/null
+	  -x c -fsyntax-only -include pthread.h -include semaphore.h /dev/null
+
+.PHONY: test-sync benchmark-userspace
+benchmark-userspace: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/sync-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1
+	$(PYTHON) tools/sync_benchmark.py --disk "$(BUILD_DIR)/sync-benchmark/images/tunix.img" \
+	  --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" \
+	  --output "$(BUILD_DIR)/sync-benchmark/results-$(USER_TEST_CPUS)"
+
+.PHONY: test-user-waits
+# Actual optional instructions execute in bounded child probes on allowed CPUs.
+test-user-waits: $(BUILD_DIR)/tests/user_wait_test
+	$(BUILD_DIR)/tests/user_wait_test
+$(BUILD_DIR)/tests/user_wait_test: tests/user_wait_test.cpp userspace/libc/wait_x86.S
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread $^ -o "$@"
+
+# Native CPL3 MWAITX qualification, including QMP KVM exit-count evidence.
+.PHONY: test-mwaitx
+test-mwaitx: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/mwaitx-test" SELF_TESTS=1
+	$(PYTHON) tools/mwaitx_test.py --disk "$(BUILD_DIR)/mwaitx-test/images/tunix.img" \
+	  --cpus "$(USER_TEST_CPUS)" --output "$(BUILD_DIR)/mwaitx-results-$(USER_TEST_CPUS)"
