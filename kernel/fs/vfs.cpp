@@ -25,6 +25,7 @@ struct Node {
     const uint8_t* data;
     size_t bytes;
     const Operations* operations;
+    uint32_t uid = 0, gid = 0;
 };
 
 struct Dentry {
@@ -119,7 +120,19 @@ const Operations regular_ops{regular_read, nullptr, nullptr, nullptr};
 const Operations directory_ops{};
 const Operations null_ops{null_read, discard, nullptr, nullptr};
 const Operations zero_ops{zero_read, discard, nullptr, nullptr};
-const Operations tty_ops{tty_read, tty_write, tty_ioctl, nullptr};
+
+unsigned tty_ready(File& file) {
+    const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
+    const unsigned allowed =
+        (mode != TU_O_WRONLY ? TU_POLLIN : 0) | (mode != TU_O_RDONLY ? TU_POLLOUT : 0);
+    return terminal::readiness() & allowed;
+}
+
+ipc::PollSource* tty_source(File&) {
+    return terminal::poll_source();
+}
+
+const Operations tty_ops{tty_read, tty_write, tty_ioctl, nullptr, tty_ready, tty_source};
 
 Dentry* follow_mount(Dentry* entry) {
     return entry->mounted ? entry->mounted->root : entry;
@@ -228,7 +241,7 @@ long install(Files& files, File* file, bool cloexec) {
         {
             LockedIrq guard(files.lock);
             for (unsigned i = 0; i < files.capacity; ++i) {
-                if (files.entries[i].file)
+                if (files.entries[i].file || files.entries[i].reserved)
                     continue;
                 files.entries[i] = {file, TU_RIGHT_ALL, cloexec};
                 return i;
@@ -275,9 +288,13 @@ bool initialize() {
     }
     for (unsigned i = 0; i < 4; ++i) {
         const auto& device = devices[i];
-        nodes[6 + i] = {
-            &dev_mount, 2 + i, TU_S_IFCHR | 0666, (uint64_t(device.major) << 32) | device.minor,
-            nullptr,    0,     device.operations};
+        nodes[6 + i] = {&dev_mount,
+                        2 + i,
+                        TU_S_IFCHR | (i < 2 ? 0600u : 0666u),
+                        (uint64_t(device.major) << 32) | device.minor,
+                        nullptr,
+                        0,
+                        device.operations};
         dentries[6 + i] = {device.name, &dentries[2], &nodes[6 + i]};
     }
     directory_node(11, "lib", 0, root_mount, 20);
@@ -307,7 +324,12 @@ bool directory(const Dentry& entry) {
     return directory(*entry.node);
 }
 
-long resolve(Dentry* base, const char* name, Dentry*& result) {
+bool permitted(const Node& node, const security::Credentials& credentials, unsigned access) {
+    return credentials.allows(node.mode, node.uid, node.gid, access);
+}
+
+long resolve(Dentry* base, const char* name, Dentry*& result,
+             const security::Credentials* credentials) {
     if (!name || !*name)
         return -TU_ENOENT;
     auto* node = *name == '/' ? root() : base;
@@ -316,6 +338,8 @@ long resolve(Dentry* base, const char* name, Dentry*& result) {
     while (*name) {
         if (!directory(*node))
             return -TU_ENOTDIR;
+        if (credentials && !permitted(*node->node, *credentials, 1))
+            return -TU_EACCES;
         while (*name == '/')
             ++name;
         if (!*name)
@@ -371,9 +395,10 @@ long path(Dentry& node, char* output, size_t capacity) {
     return long(offset + 1);
 }
 
-long image(Dentry* base, const char* name, const uint8_t*& data, size_t& bytes) {
+long image(Dentry* base, const char* name, const uint8_t*& data, size_t& bytes,
+           const security::Credentials* credentials) {
     Dentry* entry;
-    const auto error = resolve(base, name, entry);
+    const auto error = resolve(base, name, entry, credentials);
     if (error)
         return error;
     auto* node = entry->node;
@@ -381,6 +406,8 @@ long image(Dentry* base, const char* name, const uint8_t*& data, size_t& bytes) 
         return -TU_EACCES;
     // Immutable embedded backend only. A future remote image reader must stage
     // executable bytes into owning storage before retiring any service handle.
+    if (credentials && !permitted(*node, *credentials, 1))
+        return -TU_EACCES;
     data = node->data;
     bytes = node->bytes;
     return 0;
@@ -391,6 +418,8 @@ void stat(const Node& node, tunix_stat& output) {
     output.st_dev = node.mount->device;
     output.st_ino = node.inode;
     output.st_mode = node.mode;
+    output.st_uid = node.uid;
+    output.st_gid = node.gid;
     output.st_nlink = directory(node) ? 2 : 1;
     output.st_rdev = node.device;
     output.st_size = int64_t(node.bytes);
@@ -417,7 +446,8 @@ Files* copy_files(Files& source) {
             needed = source.capacity;
             if (result->capacity >= needed) {
                 for (unsigned i = 0; i < needed; ++i) {
-                    result->entries[i] = source.entries[i];
+                    result->entries[i] =
+                        source.entries[i].reserved ? Descriptor{} : source.entries[i];
                     if (result->entries[i].file)
                         retain_file(*result->entries[i].file);
                 }
@@ -460,6 +490,59 @@ bool attach_console(Files& files) {
            open(files, root(), "/dev/console", TU_O_WRONLY) == 2;
 }
 
+long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer) {
+    int slots[2];
+    for (;;) {
+        unsigned found = 0, needed;
+        {
+            LockedIrq guard(files.lock);
+            for (unsigned i = 0; i < files.capacity && found < 2; ++i)
+                if (!files.entries[i].file && !files.entries[i].reserved)
+                    slots[found++] = int(i);
+            if (found == 2) {
+                for (auto slot : slots)
+                    files.entries[slot].reserved = true;
+                break;
+            }
+            needed = files.capacity + 1;
+        }
+        const auto error = reserve(files, needed);
+        if (error)
+            return error;
+    }
+    const bool copied = transfer.out(transfer.context, 0, slots, sizeof(slots));
+    {
+        LockedIrq guard(files.lock);
+        if (copied) {
+            retain_file(first);
+            retain_file(second);
+            files.entries[slots[0]] = {&first, TU_RIGHT_ALL, cloexec};
+            files.entries[slots[1]] = {&second, TU_RIGHT_ALL, cloexec};
+        } else {
+            for (auto slot : slots)
+                files.entries[slot] = {};
+        }
+    }
+    return copied ? 0 : -TU_EFAULT;
+}
+
+unsigned ready(File& file) {
+    if (file.operations->ready)
+        return file.operations->ready(file);
+    const auto access = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
+    return (access != TU_O_WRONLY ? TU_POLLIN : 0) | (access != TU_O_RDONLY ? TU_POLLOUT : 0);
+}
+
+void stat(File& file, tunix_stat& output) {
+    if (file.node)
+        stat(*file.node, output);
+    else {
+        output = {};
+        if (file.operations->stat)
+            file.operations->stat(file, output);
+    }
+}
+
 long get(Files& files, int fd, uint64_t required, File*& result) {
     result = nullptr;
     LockedIrq guard(files.lock);
@@ -494,7 +577,8 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
     return 0;
 }
 
-long open(Files& files, Dentry* base, const char* name, unsigned flags) {
+long open(Files& files, Dentry* base, const char* name, unsigned flags,
+          const security::Credentials* credentials) {
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC;
     if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
@@ -502,7 +586,7 @@ long open(Files& files, Dentry* base, const char* name, unsigned flags) {
     if (flags & (TU_O_CREAT | TU_O_TRUNC))
         return -TU_EROFS;
     Dentry* node;
-    const auto error = resolve(base, name, node);
+    const auto error = resolve(base, name, node, credentials);
     if (error)
         return error;
     if ((flags & TU_O_DIRECTORY) && !directory(*node))
@@ -511,6 +595,10 @@ long open(Files& files, Dentry* base, const char* name, unsigned flags) {
         return -TU_EISDIR;
     if ((node->node->mode & TU_S_IFMT) == TU_S_IFREG && (flags & TU_O_ACCMODE) != TU_O_RDONLY)
         return -TU_EROFS;
+    const auto mode = flags & TU_O_ACCMODE;
+    const unsigned access = mode == TU_O_RDONLY ? 4 : mode == TU_O_WRONLY ? 2 : 6;
+    if (credentials && !permitted(*node->node, *credentials, access))
+        return -TU_EACCES;
     auto* file = new_file(*node, flags);
     if (!file)
         return -TU_ENOMEM;
@@ -562,11 +650,14 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
                     return -TU_EBADF;
                 if (fd == selected)
                     return fd;
+                if (unsigned(selected) < files.capacity && files.entries[selected].reserved)
+                    return -TU_EBUSY;
             } else {
                 if (minimum < 0 || unsigned(minimum) >= max_descriptors)
                     return -TU_EINVAL;
                 selected = minimum;
-                while (unsigned(selected) < files.capacity && files.entries[selected].file)
+                while (unsigned(selected) < files.capacity &&
+                       (files.entries[selected].file || files.entries[selected].reserved))
                     ++selected;
                 if (unsigned(selected) == max_descriptors)
                     return -TU_EMFILE;
@@ -640,7 +731,7 @@ bool lock(thread::Mutex& mutex) {
 long read(File& file, Transfer& transfer, size_t bytes) {
     if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_WRONLY)
         return -TU_EBADF;
-    if (directory(*file.node))
+    if (file.node && directory(*file.node))
         return -TU_EISDIR;
     if (bytes > INT64_MAX)
         return -TU_EINVAL;
@@ -654,7 +745,7 @@ long write(File& file, Transfer& transfer, size_t bytes) {
         return -TU_EBADF;
     if (bytes > INT64_MAX)
         return -TU_EINVAL;
-    if (!bytes)
+    if (!bytes && !file.operations->write_empty)
         return 0;
     return file.operations->write ? file.operations->write(file, transfer, bytes) : -TU_EROFS;
 }
@@ -665,7 +756,7 @@ long ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t value) {
 }
 
 long seek(File& file, int64_t offset, int origin) {
-    if ((file.node->mode & TU_S_IFMT) == TU_S_IFCHR)
+    if (!file.node || (file.node->mode & TU_S_IFMT) == TU_S_IFCHR)
         return -TU_ESPIPE;
     if (directory(*file.node) && (origin != TU_SEEK_SET || offset != 0))
         return -TU_EINVAL;
@@ -685,7 +776,7 @@ long seek(File& file, int64_t offset, int origin) {
 }
 
 long entries(File& file, Transfer& transfer, size_t bytes) {
-    if (!directory(*file.node))
+    if (!file.node || !directory(*file.node))
         return -TU_ENOTDIR;
     if (bytes < sizeof(tunix_dirent))
         return -TU_EINVAL;

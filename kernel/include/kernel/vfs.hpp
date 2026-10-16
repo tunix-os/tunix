@@ -2,6 +2,8 @@
 #include <kernel/spinlock.hpp>
 #include <kernel/wait.hpp>
 #include <tunix/abi.h>
+#include <kernel/credentials.hpp>
+#include <kernel/poll.hpp>
 
 namespace kernel::vfs {
 struct Node;
@@ -29,6 +31,10 @@ struct Operations {
     long (*write)(File&, Transfer&, size_t);
     long (*ioctl)(File&, uint64_t, Transfer&, uint64_t);
     void (*release)(File&);
+    unsigned (*ready)(File&) = nullptr;
+    ipc::PollSource* (*source)(File&) = nullptr;
+    void (*stat)(File&, tunix_stat&) = nullptr;
+    bool write_empty = false; // Message sockets may enqueue an empty record.
 };
 
 struct File {
@@ -39,6 +45,7 @@ struct File {
     thread::Mutex position_lock;
     int64_t position = 0;
     uint32_t flags = 0;
+    void* context = nullptr;
 };
 
 constexpr unsigned initial_descriptors = 32;
@@ -48,6 +55,7 @@ struct Descriptor {
     File* file = nullptr;
     uint64_t rights = 0;
     bool close_on_exec = false;
+    bool reserved = false; // Unpublished multi-FD creation; excluded from fork.
 };
 
 struct Files {
@@ -62,11 +70,14 @@ struct Files {
 // Mutable filesystems must introduce owning path references before reclamation.
 bool initialize();
 Dentry* root();
-long resolve(Dentry* base, const char* path, Dentry*& result);
+long resolve(Dentry* base, const char* path, Dentry*& result,
+             const security::Credentials* credentials = nullptr);
+bool permitted(const Node& node, const security::Credentials& credentials, unsigned access);
 long path(Dentry& node, char* output, size_t capacity);
 bool directory(const Node& node);
 bool directory(const Dentry& entry);
-long image(Dentry* base, const char* path, const uint8_t*& data, size_t& bytes);
+long image(Dentry* base, const char* path, const uint8_t*& data, size_t& bytes,
+           const security::Credentials* credentials = nullptr);
 void stat(const Node& node, tunix_stat& output);
 void stat(const Dentry& entry, tunix_stat& output);
 
@@ -79,10 +90,16 @@ void close_exec(Files& files);
 // Check authority and pin in the same table transaction. A successful pin
 // admits the operation even if the slot is subsequently closed or restricted.
 long get(Files& files, int descriptor, uint64_t required, File*& result);
+// Adds table references only after successful checked pair copyout. The caller
+// retains its original file references on both success and failure.
+long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer);
+unsigned ready(File& file);
+void stat(File& file, tunix_stat& output);
 long rights_get(Files& files, int descriptor, uint64_t& result);
 long rights_limit(Files& files, int descriptor, uint64_t rights);
 void put(File* file);
-long open(Files& files, Dentry* base, const char* path, unsigned flags);
+long open(Files& files, Dentry* base, const char* path, unsigned flags,
+          const security::Credentials* credentials = nullptr);
 long close(Files& files, int descriptor);
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec);
 long fcntl(Files& files, int fd, int command, uint64_t value);

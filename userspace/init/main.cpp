@@ -4,8 +4,11 @@ extern "C" void pthread_tests();
 extern "C" void sync_tests();
 extern "C" void atfork_tests();
 extern "C" void capability_tests();
+extern "C" void credential_tests();
+extern "C" void ipc_tests();
 extern "C" void wait_tests();
 extern "C" void sync_benchmarks();
+extern "C" void ipc_benchmarks();
 
 namespace {
 void print(const char* text) {
@@ -947,8 +950,10 @@ extern "C" int main(int argc, char** argv, char**) {
     exec_tests();
     lifecycle_tests();
     irq_tests();
+    credential_tests();
     capability_tests();
     vfs_tests();
+    ipc_tests();
     pthread_tests();
     sync_tests();
     atfork_tests();
@@ -956,7 +961,11 @@ extern "C" int main(int argc, char** argv, char**) {
     print("tunix: userspace process and IRQ tests passed\n");
 #endif
 #if TUNIX_PERF_TESTS
+#if TUNIX_IPC_BENCHMARK
+    ipc_benchmarks();
+#else
     sync_benchmarks();
+#endif
 #endif
     const auto keyboard_child = fork();
     check(keyboard_child >= 0, "typing demo fork");

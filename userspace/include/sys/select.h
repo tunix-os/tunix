@@ -1,0 +1,45 @@
+#pragma once
+#include <tunix.h>
+
+#define FD_SETSIZE 256
+
+typedef struct {
+    uint64_t __bits[FD_SETSIZE / 64];
+} fd_set;
+
+struct timeval {
+    long tv_sec, tv_usec;
+};
+
+typedef long suseconds_t;
+
+static inline void __tunix_fd_zero(fd_set* set) {
+    for (unsigned i = 0; i < FD_SETSIZE / 64; ++i)
+        set->__bits[i] = 0;
+}
+
+static inline void __tunix_fd_set(int fd, fd_set* set) {
+    set->__bits[(unsigned)fd / 64] |= (uint64_t)1 << ((unsigned)fd % 64);
+}
+
+static inline void __tunix_fd_clr(int fd, fd_set* set) {
+    set->__bits[(unsigned)fd / 64] &= ~((uint64_t)1 << ((unsigned)fd % 64));
+}
+
+static inline int __tunix_fd_isset(int fd, const fd_set* set) {
+    return !!(set->__bits[(unsigned)fd / 64] & ((uint64_t)1 << ((unsigned)fd % 64)));
+}
+
+// Evaluate each argument once while exposing the standard macro names.
+#define FD_ZERO(set) __tunix_fd_zero((set))
+#define FD_SET(fd, set) __tunix_fd_set((fd), (set))
+#define FD_CLR(fd, set) __tunix_fd_clr((fd), (set))
+#define FD_ISSET(fd, set) __tunix_fd_isset((fd), (set))
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+int select(int, fd_set*, fd_set*, fd_set*, struct timeval*);
+#ifdef __cplusplus
+}
+#endif

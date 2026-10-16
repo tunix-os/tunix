@@ -36,6 +36,7 @@ FORCE_XAPIC ?= 0
 FORCE_REFERENCE_CLOCK ?= 0
 FORCE_COUNTDOWN ?= 0
 PERF_TESTS ?= 0
+IPC_BENCHMARK ?= 0
 MONITOR_IDLE ?= 1
 
 # Reject inconsistent overrides early rather than building a partially selected
@@ -43,7 +44,7 @@ MONITOR_IDLE ?= 1
 ifeq ($(filter $(LOG_LEVEL),0 1 2 3 4),)
 $(error LOG_LEVEL must be 0 (error) through 4 (trace))
 endif
-$(foreach option,SELF_TESTS SCHED_DEBUG PERF_TESTS MONITOR_IDLE FORCE_FXSAVE FORCE_XSAVE FORCE_XSAVEC FORCE_MSR_TLS FORCE_XAPIC FORCE_REFERENCE_CLOCK FORCE_COUNTDOWN,$(if $(filter $($(option)),0 1),,$(error $(option) must be 0 or 1)))
+$(foreach option,SELF_TESTS SCHED_DEBUG PERF_TESTS IPC_BENCHMARK MONITOR_IDLE FORCE_FXSAVE FORCE_XSAVE FORCE_XSAVEC FORCE_MSR_TLS FORCE_XAPIC FORCE_REFERENCE_CLOCK FORCE_COUNTDOWN,$(if $(filter $($(option)),0 1),,$(error $(option) must be 0 or 1)))
 ifneq ($(words $(filter 1,$(FORCE_FXSAVE) $(FORCE_XSAVE) $(FORCE_XSAVEC))),0)
 ifneq ($(words $(filter 1,$(FORCE_FXSAVE) $(FORCE_XSAVE) $(FORCE_XSAVEC))),1)
 $(error Select only one forced extended-state backend)

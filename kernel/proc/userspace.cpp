@@ -114,7 +114,12 @@ Process* prepare_process(Process* parent, uint64_t flags) {
     if (parent) {
         p->parent = parent->pid;
         p->group = __atomic_load_n(&parent->group, __ATOMIC_ACQUIRE);
-        p->capabilities = parent->capabilities;
+        {
+            LockedIrq guard(parent->authority_lock);
+            p->credentials = parent->credentials;
+            p->capability_mode = parent->capability_mode;
+            p->capabilities = parent->capabilities;
+        }
         p->cwd = __atomic_load_n(&parent->cwd, __ATOMIC_ACQUIRE);
         if (flags & TU_CLONE_SIGHAND) {
             release_actions(p->actions);
@@ -446,7 +451,8 @@ bool relocate_static(Space& space, const Loaded& object) {
     return seal_relro(space, object);
 }
 
-Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls) {
+Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
+            const security::Credentials* authority = nullptr) {
     auto* space = create_space();
     if (!space)
         return nullptr;
@@ -462,7 +468,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls) {
     if (main.interpreter[0]) {
         const uint8_t* data;
         size_t bytes;
-        if (!main.phdr || vfs::image(vfs::root(), main.interpreter, data, bytes) ||
+        if (!main.phdr || vfs::image(vfs::root(), main.interpreter, data, bytes, authority) ||
             !load_object(*space, {data, data + bytes}, interpreter, true) ||
             !relocate_static(*space, interpreter))
             goto fail;
@@ -1112,6 +1118,8 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
 
 long process_group(int operation, int32_t pid, int32_t group) {
     auto& caller = *current_task()->process;
+    if (capability_mode(caller) && (operation == TU_SETPGID || (pid != 0 && pid != caller.pid)))
+        return -TU_EPERM;
     if (!pid)
         pid = caller.pid;
     auto* p = lookup(pid);
@@ -1150,6 +1158,9 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     ImageGuard image_guard(p);
     if (!image_guard)
         return -TU_EAGAIN;
+    if (capability_mode(p))
+        return -TU_EPERM; // Descriptor-based exec is a later explicit capability API.
+    const auto authority = credentials(p);
     char name[128];
     const auto path_error = string(*p.space, path, name, sizeof(name));
     if (path_error)
@@ -1157,7 +1168,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     const uint8_t* data;
     size_t bytes;
     const auto lookup_error =
-        vfs::image(__atomic_load_n(&p.cwd, __ATOMIC_ACQUIRE), name, data, bytes);
+        vfs::image(__atomic_load_n(&p.cwd, __ATOMIC_ACQUIRE), name, data, bytes, &authority);
     if (lookup_error)
         return lookup_error;
     const Image image{data, data + bytes};
@@ -1171,7 +1182,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     }
     x86::InterruptFrame replacement;
     uintptr_t tls;
-    auto* space = load(image, replacement, tls);
+    auto* space = load(image, replacement, tls, &authority);
     if (!space || !initial_stack(*space, replacement, *args)) {
         if (space)
             release_space(*space);
@@ -1243,6 +1254,11 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     task.clear_tid = 0;
     task.signal_depth = 0;
     task.tid = p.pid; // Exec from a nonleader becomes the sole group leader.
+    {
+        LockedIrq guard(p.authority_lock);
+        p.credentials.user.saved = p.credentials.user.effective;
+        p.credentials.group.saved = p.credentials.group.effective;
+    }
     {
         ActionGuard guard(p.actions->lock);
         for (auto& action : p.actions->entries)

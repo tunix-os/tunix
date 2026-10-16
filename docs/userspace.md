@@ -24,7 +24,8 @@ and these payloads from the existing raw-sector image; no filesystem, mount,
 partition table, or host disk installation is involved. The executable catalog
 uses the immutable embedded filesystem backend. `execve` resolves bundled
 executables through the kernel VFS, including relative paths. `/bin/keytest` is also bundled. Persistent filesystems, the shell
-and general IPC remain future work.
+and remaining IPC stages remain future work. See [the IPC contract](ipc.md) for
+credentials, confinement, copied channels/pipes, UNIX stream/sequenced-packet pairs and poll/select.
 
 `SELF_TESTS=1` includes the userspace regression program. `SELF_TESTS=0` builds
 a small init that prints on VGA/serial, launches `/bin/keytest`, and reaps adopted
@@ -437,7 +438,7 @@ Binding grants exclusive process ownership of its firmware-resolved IRQ0 source,
 not an arbitrary IDT vector. Mediated device_write8/device_read8 allow only ports
 0x40..0x43 and only to the current owner. This provides a concrete driver without
 granting IOPL or privileged controller ports. General capability delegation,
-MMIO device grants, PCI/MSI discovery, DMA/IOMMU and generic IPC are future work.
+MMIO device grants, PCI/MSI discovery, DMA/IOMMU and remaining IPC stages are future work.
 
 The hard IRQ masks the source before APIC EOI and publishes an allocation-free
 sequence notification. A normal preemptible userspace thread services the device.

@@ -40,6 +40,23 @@ long pathname(Space& space, uintptr_t address, char* output, size_t capacity) {
     return -TU_ENAMETOOLONG;
 }
 
+// No symlinks exist in the immutable namespace. Reject parent components rather
+// than normalizing them, so a delegated directory cannot escape through '..'.
+bool confined_path(const char* name) {
+    if (*name == '/')
+        return false;
+    while (*name) {
+        while (*name == '/')
+            ++name;
+        const auto* begin = name;
+        while (*name && *name != '/')
+            ++name;
+        if (name - begin == 2 && begin[0] == '.' && begin[1] == '.')
+            return false;
+    }
+    return true;
+}
+
 long base_directory(Process& process, int fd, const char* name, vfs::Dentry*& base) {
     if (*name == '/' || fd == TU_AT_FDCWD) {
         base = __atomic_load_n(&process.cwd, __ATOMIC_ACQUIRE);
@@ -49,7 +66,7 @@ long base_directory(Process& process, int fd, const char* name, vfs::Dentry*& ba
     const auto error = vfs::get(*process.files, fd, TU_RIGHT_LOOKUP, pin.file);
     if (error)
         return error;
-    if (!vfs::directory(*pin.file->node))
+    if (!pin.file->node || !vfs::directory(*pin.file->node))
         return -TU_ENOTDIR;
     base = pin.file->entry; // Immortal bootstrap node; pin need not span lookup.
     return 0;
@@ -59,6 +76,13 @@ long base_directory(Process& process, int fd, const char* name, vfs::Dentry*& ba
 long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
     auto& process = *current_task()->process;
     auto& files = *process.files;
+    const bool path_operation = operation == TU_OPEN || operation == TU_OPENAT ||
+                                operation == TU_STAT || operation == TU_FSTATAT ||
+                                operation == TU_GETCWD || operation == TU_CHDIR ||
+                                operation == TU_FCHDIR;
+    const bool confined = path_operation && capability_mode(process);
+    if (confined && (operation == TU_GETCWD || operation == TU_CHDIR || operation == TU_FCHDIR))
+        return -TU_EPERM;
     if (operation == TU_OPEN || operation == TU_OPENAT || operation == TU_STAT ||
         operation == TU_FSTATAT || operation == TU_CHDIR) {
         const bool at = operation == TU_OPENAT || operation == TU_FSTATAT;
@@ -67,21 +91,29 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         const auto error = pathname(*process.space, at ? b : a, name, sizeof(name));
         if (error)
             return error;
+        if (confined && (!at || dirfd == TU_AT_FDCWD || !confined_path(name)))
+            return -TU_EPERM;
+        const auto authority = credentials(process);
         vfs::Dentry* base;
         const auto base_error = base_directory(process, dirfd, name, base);
         if (base_error)
             return base_error;
         if (operation == TU_OPEN || operation == TU_OPENAT)
-            return vfs::open(files, base, name, unsigned(at ? c : b));
+            return vfs::open(files, base, name, unsigned(at ? c : b), &authority);
         if (operation == TU_FSTATAT && (d & ~uint64_t(TU_AT_SYMLINK_NOFOLLOW)))
             return -TU_EINVAL;
         vfs::Dentry* node;
-        const auto lookup_error = vfs::resolve(base, name, node);
+        const auto lookup_error = vfs::resolve(base, name, node, &authority);
         if (lookup_error)
             return lookup_error;
         if (operation == TU_CHDIR) {
             if (!vfs::directory(*node))
                 return -TU_ENOTDIR;
+            // Dentry metadata is immutable; retrieve mode through stat.
+            tunix_stat metadata;
+            vfs::stat(*node, metadata);
+            if (!authority.allows(metadata.st_mode, metadata.st_uid, metadata.st_gid, 1))
+                return -TU_EACCES;
             __atomic_store_n(&process.cwd, node, __ATOMIC_RELEASE);
             return 0;
         }
@@ -163,13 +195,15 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
     case TU_GETDENTS:
         return vfs::entries(*pin.file, transfer, c);
     case TU_FCHDIR:
-        if (!vfs::directory(*pin.file->node))
+        if (!pin.file->node || !vfs::directory(*pin.file->node))
             return -TU_ENOTDIR;
+        if (!vfs::permitted(*pin.file->node, credentials(process), 1))
+            return -TU_EACCES;
         __atomic_store_n(&process.cwd, pin.file->entry, __ATOMIC_RELEASE);
         return 0;
     case TU_FSTAT: {
         tunix_stat status;
-        vfs::stat(*pin.file->node, status);
+        vfs::stat(*pin.file, status);
         return copy_to(*process.space, b, &status, sizeof(status)) ? 0 : -TU_EFAULT;
     }
     default:

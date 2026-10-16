@@ -61,11 +61,25 @@ void stop(Process& p, int signo) {
 }
 }
 
+InterruptWait::InterruptWait(thread::WaitQueue& queue) : task_(*current_task()) {
+    LockedIrq guard(task_.process->tasks_lock);
+    if (task_.interrupt_wait)
+        debug::panic("wait", "nested interruptible registration");
+    task_.interrupt_wait = &queue;
+}
+
+InterruptWait::~InterruptWait() {
+    LockedIrq guard(task_.process->tasks_lock);
+    task_.interrupt_wait = nullptr;
+}
+
 void wake_interruptible(Process& p) {
     p.events.wake_all();
     {
         LockedIrq guard(p.tasks_lock);
         for (auto* t = p.tasks; t; t = t->next) {
+            if (t->interrupt_wait)
+                t->interrupt_wait->wake_all();
             t->thread->sleep_queue.wake_all();
             thread::notify(*t->thread);
         }
@@ -235,10 +249,17 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
     if (signo < 0 || signo > 31)
         return -TU_EINVAL;
     auto& caller = *current_task();
+    if (capability_mode(*caller.process) && pid != caller.process->pid)
+        return -TU_EPERM;
+    const auto authority = credentials(*caller.process);
     if (tid) {
         auto* p = lookup(pid);
         if (!p)
             return -TU_ESRCH;
+        if (p != caller.process && !authority.may_signal(credentials(*p))) {
+            put(*p);
+            return -TU_EPERM;
+        }
         // Pin the target membership while choosing the thread. Posting normally
         // takes tasks_lock itself, so place thread-directed pending state here.
         bool found = false;
@@ -274,15 +295,18 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         auto* p = lookup(pid);
         if (!p)
             return -TU_ESRCH;
+        if (p != caller.process && !authority.may_signal(credentials(*p))) {
+            put(*p);
+            return -TU_EPERM;
+        }
         if (signo)
             post_signal(*p, signo, {signo, 0, caller.process->pid, 0, 0});
         put(*p);
         return 0;
     }
-    // All boot processes currently share one credential/session domain. Group
-    // and broadcast selection still obey kill's PID selectors, excluding init
-    // for the system-wide -1 operation.
-    bool found = false;
+    // Group delivery succeeds when at least one selected target is permitted.
+    // Sessions/SIGCONT session exceptions remain outside the implemented ABI.
+    bool found = false, allowed = false;
     for (auto* p : process_snapshot()) {
         if (!p)
             continue;
@@ -293,12 +317,15 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
                         : int64_t(__atomic_load_n(&p->group, __ATOMIC_ACQUIRE)) == -int64_t(pid);
         if (selected) {
             found = true;
-            if (signo)
-                post_signal(*p, signo, {signo, 0, caller.process->pid, 0, 0});
+            if (p == caller.process || authority.may_signal(credentials(*p))) {
+                allowed = true;
+                if (signo)
+                    post_signal(*p, signo, {signo, 0, caller.process->pid, 0, 0});
+            }
         }
         put(*p);
     }
-    return found ? 0 : -TU_ESRCH;
+    return allowed ? 0 : found ? -TU_EPERM : -TU_ESRCH;
 }
 
 long signal_return(x86::InterruptFrame& frame) {
@@ -400,7 +427,9 @@ void deliver_signals(x86::InterruptFrame& frame) {
         }
         if (frame.vector == 256 && int64_t(frame.rax) == -TU_EINTR && (a.flags & TU_SA_RESTART) &&
             (task.syscall_number == TU_WAITPID || task.syscall_number == TU_FUTEX ||
-             task.syscall_number == TU_IRQ_WAIT || task.syscall_number == TU_READ)) {
+             task.syscall_number == TU_IRQ_WAIT || task.syscall_number == TU_READ ||
+             task.syscall_number == TU_WRITE || task.syscall_number == TU_SENDTO ||
+             task.syscall_number == TU_RECVFROM)) {
             frame.rax = task.syscall_number;
             frame.rip -= 2; // Retry the two-byte SYSCALL after sigreturn.
         }

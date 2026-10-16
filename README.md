@@ -11,7 +11,8 @@ SMEP/SMAP, always-on KPTI, and kernel/userspace CET shadow stacks. INVPCID and
 PKU are required; PKRU is preserved per thread. The loader supports static/dynamic PIE, startup TLS
 and non-cryptographic ASLR. The scheduler is deliberately simple. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
-Persistent filesystems and general IPC remain future work.
+Copied channels, pipes, poll/select and UNIX stream/sequenced-packet socket pairs are implemented.
+Persistent filesystems and remaining IPC stages are future work.
 
 ## Build and run
 
@@ -163,7 +164,7 @@ kernel/tty/          Terminal editing, input waits and termios subset
 kernel/include/      Kernel interfaces and hardware policies
 kernel/tests/        Boot self-tests and opt-in performance measurements
 kernel/sys/         Syscall entry dispatch and user interfaces
-kernel/ipc/          Future general IPC boundary
+kernel/ipc/          Copied transports, socket pairs and readiness
 include/tunix/       Shared syscall, signal and IRQ ABI
 userspace/           Static init/libc, process tests; future shell/services
 mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
@@ -196,6 +197,7 @@ describes the supported contract and application responsibilities. Stage-6
 benchmarks report lifecycle/TLS costs, guest execution counters and storage peaks.
 
 [The IPC implementation plan](docs/ipc.md) records the native service transports,
-security model and six implementation stages. The first slice adds native FD
-rights attenuation and bounded descriptor-table growth; general IPC and process
-sandboxing are not yet implemented.
+security model and six implementation stages. Implemented foundations include FD
+rights, credentials/capability mode, bounded channels/pipes, poll/select and UNIX
+stream socket pairs. Descriptor passing, named discovery, shared memory and
+POSIX/SysV IPC compatibility remain under development.

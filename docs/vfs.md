@@ -58,9 +58,10 @@ Exec currently obtains a permanent immutable image view from the embedded
 backend after VFS lookup; remote executable contents will need owned staging.
 
 There are no disk filesystems, writable files, creation/unlink/rename, symlinks,
-user mount/unmount calls, page cache, block I/O, or general permission/credential
-policy yet. Metadata reports uid/gid zero and fixed modes, not a multi-user
-security boundary. Major/minor device IDs use `(major << 32) | minor` in tunix's
+user mount/unmount calls, page cache or block I/O. Immutable nodes are root-owned
+with fixed modes; process credentials now enforce search/open/execute permissions.
+Console/tty nodes are 0600, while null/zero are 0666. Account databases and mutable
+ownership/mode APIs remain pending. Major/minor device IDs use `(major << 32) | minor` in tunix's
 own ABI. Stat timestamps are zero because immutable embedded files have no
 persistent timestamps.
 
@@ -124,12 +125,13 @@ lock and frees displaced storage afterward. Failed allocation leaves slots and
 references unchanged. The per-table ceiling is 256; no bitmap shift depends on
 FD width. Descriptor flags now live with each entry.
 
-This is not capability mode or a multi-user permission implementation. Global
-paths remain accessible; LOOKUP permits normal relative lookup, including `..`,
-and a successful open creates a descriptor with normal initial rights. Directory
-rights do not yet confine descendants. Credentials, command-specific ioctl
-allowlists, resource delegation and IPC quotas are subsequent work in
-[the IPC plan](ipc.md).
+Without explicit capability mode, global paths remain accessible and LOOKUP
+permits normal relative lookup including `..`. In capability mode only explicit
+directory-relative openat/fstatat are admitted, with absolute and parent traversal
+rejected. Successful opens start with normal descriptor rights, subject to the
+caller's credentials. Command-specific ioctl allowlists, resource delegation and
+general descriptor transfer remain subsequent work in [the IPC plan](ipc.md),
+which also records current transport quotas.
 
 ## Terminal behavior
 
@@ -158,7 +160,7 @@ hardware cursor. NUL writes are counted but do not render a glyph.
 Terminal waits are interruptible. Signals produce EINTR or restart read with
 SA_RESTART; a killed/exec-retired reader releases its file operation pin before
 termination. Full controlling-terminal/session semantics, foreground groups,
-ISIG-generated signals, job control, timed noncanonical reads, poll/select,
+ISIG-generated signals, job control, timed noncanonical reads,
 pseudoterminals and additional terminals remain future work.
 
 ## IRQ and worker contracts
@@ -213,3 +215,12 @@ References: [POSIX open](https://pubs.opengroup.org/onlinepubs/9799919799/functi
 [terminal interface](https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap11.html),
 [QEMU monitor key injection](https://www.qemu.org/docs/master/system/monitor.html),
 [QEMU PS/2 implementation](https://github.com/qemu/qemu/blob/master/hw/input/ps2.c).
+
+## IPC file descriptions
+
+Anonymous transport files have no namespace node. Their backend supplies stat,
+readiness, a subscription source and endpoint release. Generic file operations
+must check for a null node before querying namespace properties. File pins keep
+endpoint/source lifetime stable across checked copies and blocking operations.
+Terminal readiness is published after input/termios updates. See docs/ipc.md for
+poll/select admission, authority and concurrent-close semantics.

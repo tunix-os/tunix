@@ -1,8 +1,21 @@
 #include <kernel/x86_features.hpp>
+#include <kernel/ram_copy.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/irq_state.hpp>
 
 namespace kernel::x86 {
+
+void copy_ram(void* destination, const void* source, size_t bytes) {
+    bool erms, fsrm;
+    {
+        IrqGuard guard;
+        const auto& caps = current_cpu().capabilities;
+        erms = caps.erms;
+        fsrm = caps.fsrm;
+    }
+    // Migration after the snapshot can only change tuning, not legality.
+    copy_ram_policy(destination, source, bytes, erms, fsrm);
+}
 
 // Kernel tag 0 and user tag 1 are recycled per CPU at scheduler admission.
 // PCID admission is independent of INVPCID; enabling PCIDE requires CR3[11:0]=0.

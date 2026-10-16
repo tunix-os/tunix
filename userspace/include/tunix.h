@@ -47,6 +47,7 @@ enum {
     SIGSTOP = TU_SIGSTOP,
     SIGCONT = TU_SIGCONT,
     SIGTERM = TU_SIGTERM,
+    SIGPIPE = TU_SIGPIPE,
     SIGSEGV = TU_SIGSEGV,
     SIGILL = TU_SIGILL,
     SIGFPE = TU_SIGFPE,
@@ -114,12 +115,28 @@ int execve(const char*, char* const[], char* const[]);
 ssize_t write(int, const void*, size_t);
 ssize_t read(int, void*, size_t);
 int close(int);
+int pipe(int[2]);
+int pipe2(int[2], int);
 int dup(int);
 int dup2(int, int);
 int fcntl(int, int, ...);
 typedef uint32_t mode_t;
 typedef uint32_t uid_t;
 typedef uint32_t gid_t;
+uid_t getuid(void);
+uid_t geteuid(void);
+gid_t getgid(void);
+gid_t getegid(void);
+int setuid(uid_t);
+int seteuid(uid_t);
+int setgid(gid_t);
+int setegid(gid_t);
+int setresuid(uid_t, uid_t, uid_t);
+int getresuid(uid_t*, uid_t*, uid_t*);
+int setresgid(gid_t, gid_t, gid_t);
+int getresgid(gid_t*, gid_t*, gid_t*);
+int getgroups(int, gid_t*);
+int setgroups(size_t, const gid_t*);
 typedef uint64_t dev_t;
 typedef uint64_t ino_t;
 typedef uint64_t nlink_t;
@@ -182,6 +199,13 @@ enum {
     EROFS = TU_EROFS,
     ENOTTY = TU_ENOTTY,
     ESPIPE = TU_ESPIPE,
+    EPIPE = TU_EPIPE,
+    EMSGSIZE = TU_EMSGSIZE,
+    ENOTSOCK = TU_ENOTSOCK,
+    ENOPROTOOPT = TU_ENOPROTOOPT,
+    EPROTONOSUPPORT = TU_EPROTONOSUPPORT,
+    EAFNOSUPPORT = TU_EAFNOSUPPORT,
+    ENFILE = TU_ENFILE,
     ERANGE = TU_ERANGE,
     EMFILE = TU_EMFILE,
     EACCES = TU_EACCES,

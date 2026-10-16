@@ -29,6 +29,8 @@ test-userspace test-user-irqs:
 	  --require 'userspace: dynamic PIE/TLS/RELRO passed' \
 	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
 	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed' \
+	  --require 'userspace: channels/pipes/poll passed' \
+	  --require 'userspace: credentials/capability mode passed' \
 	  --require 'userspace: descriptor authority/growth passed' \
 	  --require 'userspace: VFS/devfs/descriptors passed'
 test-keyboard:
@@ -294,3 +296,30 @@ test-thread-runtime: check-qemu
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/thread-production/images/tunix.img" \
 	  --cpus 4 --cpu-pm --timeout 60 --expect 'keytest: ready>' \
 	  --require 'Hello world from userspace (ring 3)!'
+
+# Production permission policy without kernel locks or synthetic user processes.
+.PHONY: test-credentials
+test: test-credentials
+test-credentials: $(BUILD_DIR)/tests/credentials_test
+	$(BUILD_DIR)/tests/credentials_test
+
+$(BUILD_DIR)/tests/credentials_test: tests/credentials_test.cpp kernel/include/kernel/credentials.hpp include/tunix/abi.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Iinclude -Ikernel/include \
+	  -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+.PHONY: benchmark-ipc
+benchmark-ipc: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/ipc-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 IPC_BENCHMARK=1
+	$(PYTHON) tools/ipc_benchmark.py --disk "$(BUILD_DIR)/ipc-benchmark/images/tunix.img" \
+	  --cpus "$(USER_TEST_CPUS)" --output "$(BUILD_DIR)/ipc-benchmark/results-$(USER_TEST_CPUS)"
+
+.PHONY: test-ram-copy
+test: test-ram-copy
+test-ram-copy: $(BUILD_DIR)/tests/ram_copy_test
+	$(BUILD_DIR)/tests/ram_copy_test
+
+$(BUILD_DIR)/tests/ram_copy_test: tests/ram_copy_test.cpp kernel/include/kernel/ram_copy.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"

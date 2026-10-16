@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Retain native IPC round-trip samples and VM configuration."""
+import argparse
+import collections
+import hashlib
+import json
+from pathlib import Path
+import platform
+import statistics
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+QEMU = ROOT / 'build/tools/qemu-build/qemu-system-x86_64'
+
+def main():
+    parser = argparse.ArgumentParser(__doc__)
+    parser.add_argument('--disk', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--cpus', type=int, default=4)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    command = [sys.executable, str(ROOT / 'tools/smoke.py'), '--disk', str(args.disk),
+               '--accel', 'kvm', '--cpu', 'host,migratable=off', '--cpu-pm',
+               '--cpus', str(args.cpus), '--timeout', '240',
+               '--expect', 'userspace: IPC benchmarks passed']
+    result = subprocess.run(command, capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    (args.output / 'serial.log').write_text(output)
+    if result.returncode:
+        raise SystemExit(output)
+    groups = collections.defaultdict(list)
+    for line in output.splitlines():
+        if not line.startswith('ipc-bench '):
+            continue
+        fields = dict(item.split('=', 1) for item in line.split()[1:])
+        key = (fields.pop('transport'), fields.pop('domain'), int(fields.pop('bytes')))
+        groups[key].append({k: int(v) for k, v in fields.items()})
+    if len(groups) != 16:
+        raise SystemExit('missing IPC workloads')
+    rows = []
+    for (transport, domain, size), samples in groups.items():
+        if sorted(row['sample'] for row in samples) != list(range(9)):
+            raise SystemExit('missing/duplicate samples')
+        rows.append(dict(transport=transport, domain=domain, bytes=size, samples=samples,
+                         median_roundtrip_ns=statistics.median(r['ns']/r['roundtrips'] for r in samples),
+                         median_p99_ns=statistics.median(r['p99_ns'] for r in samples)))
+    source_paths = subprocess.check_output(
+        ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=ROOT
+    ).decode().split('\0')
+    source_hashes = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+                     for name in source_paths if name and (ROOT / name).is_file()}
+    cpuinfo = Path('/proc/cpuinfo').read_text().split('\n\n', 1)[0]
+    metadata = dict(command=command, host=platform.uname()._asdict(),
+                    host_cpu=cpuinfo, source_sha256=source_hashes,
+                    revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+                    diff=subprocess.check_output(['git', 'diff'], cwd=ROOT, text=True),
+                    image_sha256=hashlib.sha256(args.disk.read_bytes()).hexdigest(),
+                    qemu=subprocess.check_output([str(QEMU), '--version'], text=True).splitlines()[0],
+                    qemu_revision=subprocess.check_output(['git', '-C', str(ROOT/'qemu'), 'rev-parse', 'HEAD'], text=True).strip(),
+                    note='Virtualized round-trip wall time, including scheduling and clock-read overhead; not one-way latency.')
+    (args.output/'results.json').write_text(json.dumps(dict(results=rows, metadata=metadata), indent=2)+'\n')
+    for row in rows:
+        print(f"{row['transport']:7} {row['domain']:7} {row['bytes']:4} bytes "
+              f"{row['median_roundtrip_ns']:.0f} ns/roundtrip p99 {row['median_p99_ns']:.0f} ns")
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

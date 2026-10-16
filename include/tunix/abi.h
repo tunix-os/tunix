@@ -13,6 +13,16 @@ enum tunix_syscall {
     TU_STAT = 4,
     TU_FSTAT = 5,
     TU_LSEEK = 8,
+    TU_POLL = 7,
+    TU_PIPE = 22,
+    TU_SELECT = 23,
+    TU_SOCKETPAIR = 53,
+    TU_SENDTO = 44,
+    TU_RECVFROM = 45,
+    TU_SHUTDOWN = 48,
+    TU_GETSOCKOPT = 55,
+    TU_PIPE2 = 293,
+    TU_CHANNEL_PAIR = 526,
     TU_MMAP = 9,
     TU_MPROTECT = 10,
     TU_MUNMAP = 11,
@@ -28,6 +38,18 @@ enum tunix_syscall {
     TU_DUP2 = 33,
     TU_NANOSLEEP = 35,
     TU_GETPID = 39,
+    TU_GETUID = 102,
+    TU_GETGID = 104,
+    TU_GETEUID = 107,
+    TU_GETEGID = 108,
+    TU_SETUID = 105,
+    TU_SETGID = 106,
+    TU_GETGROUPS = 115,
+    TU_SETGROUPS = 116,
+    TU_SETRESUID = 117,
+    TU_GETRESUID = 118,
+    TU_SETRESGID = 119,
+    TU_GETRESGID = 120,
     TU_CLONE = 56,
     TU_FORK = 57,
     TU_EXECVE = 59,
@@ -54,6 +76,10 @@ enum tunix_syscall {
     TU_GETDENTS = 518,
     TU_FD_RIGHTS_GET = 520,
     TU_FD_RIGHTS_LIMIT = 521,
+    TU_CAP_ENTER = 522,
+    TU_CAP_GETMODE = 523,
+    TU_DEVICE_RIGHTS_GET = 524,
+    TU_DEVICE_RIGHTS_LIMIT = 525,
     TU_IRQ_BIND = 512,
     TU_IRQ_WAIT = 513,
     TU_IRQ_ACK = 514,
@@ -84,6 +110,13 @@ enum tunix_errno {
     TU_EMFILE = 24,
     TU_ENOTTY = 25,
     TU_ESPIPE = 29,
+    TU_EPIPE = 32,
+    TU_EMSGSIZE = 90,
+    TU_ENOTSOCK = 88,
+    TU_ENOPROTOOPT = 92,
+    TU_EPROTONOSUPPORT = 93,
+    TU_EAFNOSUPPORT = 97,
+    TU_ENFILE = 23,
     TU_EROFS = 30,
     TU_EDEADLK = 35,
     TU_ERANGE = 34,
@@ -326,5 +359,32 @@ enum tunix_fd_right {
     TU_RIGHT_CHDIR = 1ull << 6,
     TU_RIGHT_READDIR = 1ull << 7,
     TU_RIGHT_SETFL = 1ull << 8,
-    TU_RIGHT_ALL = (1ull << 9) - 1
+    TU_RIGHT_POLL = 1ull << 9,
+    TU_RIGHT_SOCKET_CONTROL = 1ull << 10,
+    TU_RIGHT_ALL = (1ull << 11) - 1
+};
+
+enum tunix_socket_constant {
+    TU_MSG_PEEK = 2, TU_MSG_TRUNC = 32, TU_MSG_DONTWAIT = 64, TU_MSG_NOSIGNAL = 16384,
+    TU_AF_UNIX = 1, TU_SOCK_STREAM = 1, TU_SOCK_SEQPACKET = 5, TU_SOL_SOCKET = 1,
+    TU_SO_TYPE = 3, TU_SO_ERROR = 4, TU_SO_PEERCRED = 17
+};
+struct tunix_ucred { int32_t pid; uint32_t uid, gid; };
+
+struct tunix_timeval {
+    int64_t tv_sec, tv_usec;
+};
+
+struct tunix_pollfd {
+    int32_t fd;
+    int16_t events, revents;
+};
+
+enum tunix_poll_event {
+    TU_POLLIN = 0x001,
+    TU_POLLPRI = 0x002,
+    TU_POLLOUT = 0x004,
+    TU_POLLERR = 0x008,
+    TU_POLLHUP = 0x010,
+    TU_POLLNVAL = 0x020
 };

@@ -92,6 +92,8 @@ void initialize_cpu_local(CpuLocal& cpu) {
     caps.prefetchw = extended_features.c & (1u << 8);
     caps.mwait = leaf1.c & (1u << 3);
     caps.mwaitx = extended_features.c & (1u << 29);
+    caps.erms = seven.b & (1u << 9);
+    caps.fsrm = seven.d & (1u << 4);
     caps.waitpkg = seven.c & (1u << 5);
     // Cap each user wait at 4096 TSC ticks and disallow deeper C0.2. This
     // per-CPU policy is immutable; userspace still supplies a shorter deadline.

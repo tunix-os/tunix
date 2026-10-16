@@ -4,6 +4,7 @@
 #include <kernel/userspace.hpp>
 #include <tunix/abi.h>
 #include <kernel/vfs.hpp>
+#include <kernel/credentials.hpp>
 
 namespace kernel::user {
 constexpr unsigned max_processes = 32, max_signal_depth = 4;
@@ -21,6 +22,7 @@ struct Task {
     Process* process = nullptr;
     thread::Thread* thread = nullptr;
     Task* next = nullptr;
+    thread::WaitQueue* interrupt_wait = nullptr; // Pinned by InterruptWait registration.
     int32_t tid = 0;
     x86::InterruptFrame initial{};
     uint64_t mask = 0, pending = 0;
@@ -81,10 +83,29 @@ struct Process {
     Actions* actions = nullptr;
     Files* files = nullptr;
     vfs::Dentry* cwd = nullptr; // Permanent bootstrap node, independently inherited.
-    uint64_t capabilities = 0;
+    SpinLock authority_lock;
+    security::Credentials credentials;
+    bool capability_mode = false; // Irreversible, inherited by every child.
+    uint64_t capabilities = 0;    // Explicit device authority, independent of UID.
     thread::WaitQueue events;
 };
 
+// Queue lifetime extends through deregistration under tasks_lock. Signal/exit
+// wakeups hold that same lock, so no pointer can outlive its blocked operation.
+class InterruptWait {
+public:
+    explicit InterruptWait(thread::WaitQueue& queue);
+    ~InterruptWait();
+    InterruptWait(const InterruptWait&) = delete;
+    InterruptWait& operator=(const InterruptWait&) = delete;
+
+private:
+    Task& task_;
+};
+
+security::Credentials credentials(Process& process);
+bool capability_mode(Process& process);
+long credential_syscall(int operation, uint64_t a, uint64_t b, uint64_t c);
 Task* current_task();
 Process* lookup(int32_t pid);
 

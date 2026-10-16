@@ -47,6 +47,15 @@ extern "C" int main(int argc, char** argv, char** envp) {
     if (mxcsr != 0x1f80 || control != 0x037f)
         return 3;
 #if TUNIX_SELF_TESTS
+    if (argc == 2 && equal(argv[1], "credentials")) {
+        uid_t real, effective, saved;
+        gid_t groups[2];
+        if (getresuid(&real, &effective, &saved) || real != 1000 || effective != 1000 ||
+            saved != 1000 || getgid() != 2000 || getegid() != 2000 || getgroups(2, groups) != 2 ||
+            groups[0] != 10 || groups[1] != 11)
+            return 88;
+        return 44;
+    }
     if (argc == 2 && equal(argv[1], "rights")) {
         uint64_t rights;
         char byte;

@@ -30,8 +30,8 @@ thread extended-state preservation. Ring-3 execution, private address spaces,
 COW fork, clone, exec, exit/wait, basic POSIX-oriented signals, minimal libc/init,
 and driver-thread IRQ notifications are implemented. The kernel VFS provides an
 immutable embedded root, devfs and real open-file descriptions; PS/2 input feeds a terminal and
-userspace typing demo. General IPC, persistent filesystems and the shell remain
-future work. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
+userspace typing demo. Copied channels, pipes, poll/select and UNIX stream/sequenced-packet socket pairs are implemented;
+persistent filesystems, the shell and remaining IPC stages are future work. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
 ## Collaboration and execution
@@ -70,7 +70,7 @@ implemented subset and limits; do not claim full POSIX or Linux compatibility.
 | `kernel/tests/` | Boot self-tests and opt-in performance measurements |
 | `kernel/sys/` | Syscall dispatch, checked user buffers, console descriptors |
 | `kernel/fs/` | Kernel VFS, embedded root/devfs, file/descriptor ownership |
-| `kernel/ipc/` | Future general IPC boundary |
+| `kernel/ipc/` | Bounded copied transports, UNIX stream/sequenced-packet pairs and readiness |
 | `include/tunix/` | Shared process, signal and IRQ ABI |
 | `userspace/` | Static init/libc, process tests, future shell/services |
 | `tests/` | Host tests using production implementations or pure policy helpers |
@@ -337,7 +337,7 @@ Bindings belong to a process, never inherit through fork, and are retired on
 owner exit. Registration/ack/unbind retain the BSP-only controller policy; the
 hard handler only masks and publishes a sequence. MMIO grants, PCI/DMA/IOMMU,
 realtime/alternate-stack signals, full pthread conformance, sessions/job control, and
-generic IPC are deferred. Update these limits when implementing those features.
+shared-memory and POSIX/SysV IPC are deferred. Update these limits when implementing those features.
 
 ## VFS and keyboard workflow
 
@@ -364,8 +364,8 @@ IRQ chains, ACPI source overrides, bounded controller polling and IRQ-core EOI.
 Terminal waits hold no file/terminal mutex while sleeping; signals/termination
 wake readers, and checked EFAULT copies must not consume queued input.
 Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control, ISIG, USB/mouse,
-LED updates, extra layouts, poll/select, mutable namespaces, disk filesystems,
-generic IPC and actual userspace filesystem/device backends remain deferred.
+LED updates, extra layouts, mutable namespaces, disk filesystems,
+remaining IPC stages and actual userspace filesystem/device backends remain deferred.
 
 ## VM/isolation/loader validation additions
 
@@ -457,5 +457,14 @@ Allocation and final release stay outside the table spinlock. Check required
 rights and acquire the file pin in one transaction; never retain slot pointers
 across unlocking. Dup/fork preserve rights, CLONE_FILES shares the table, and
 exec unshares before CLOEXEC. Attenuation is not revocation of admitted work or
-other duplicates. Native rights APIs do not yet confine global paths or implement
-credentials/capability mode. IPC transports, transfer and quotas remain pending.
+other duplicates. Process credentials and irreversible capability mode now check
+path, signal and device admission. Copied channels/pipes and UNIX stream socket
+pairs have bounded storage charged to the creator's real UID. Poll/select pin
+files and register readiness subscriptions; unsubscribe before dropping pins.
+Signals/retirement wake Task::interrupt_wait while tasks_lock protects its lifetime;
+wait predicates must never acquire tasks_lock. Source/queue notifications occur
+after releasing transport state locks. Read copyout reserves the queue head and
+consumes only after success. Read docs/ipc.md for limits and remaining stages.
+`make benchmark-ipc USER_TEST_CPUS=4` retains VM round-trip samples. RAM copy
+helpers use baseline-safe REP instructions with ERMS/FSRM tuning; never pass raw
+user pointers or MMIO, weaken checked-copy locking, or enable SIMD globally.

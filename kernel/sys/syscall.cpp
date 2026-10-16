@@ -34,6 +34,44 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
+    case TU_SENDTO:
+    case TU_RECVFROM:
+        if (e || frame.r9)
+            return -TU_ENOTSUP;
+        return ipc::socket_message(int(a), b, c, unsigned(d), frame.rax == TU_SENDTO);
+    case TU_SOCKETPAIR:
+        return ipc::socket_pair(int(a), int(b), int(c), d);
+    case TU_SHUTDOWN:
+        return ipc::socket_shutdown(int(a), int(b));
+    case TU_GETSOCKOPT:
+        return ipc::socket_option(int(a), int(b), int(c), d, e);
+    case TU_CHANNEL_PAIR:
+        return ipc::create_pair(a, unsigned(b), ipc::TransportKind::channel);
+    case TU_PIPE:
+        return ipc::create_pair(a, 0, ipc::TransportKind::pipe);
+    case TU_PIPE2:
+        return ipc::create_pair(a, unsigned(b), ipc::TransportKind::pipe);
+    case TU_SELECT:
+        return ipc::select(int(a), b, c, d, e);
+    case TU_POLL:
+        return ipc::poll(a, b, int(c));
+    case TU_GETUID:
+    case TU_GETGID:
+    case TU_GETEUID:
+    case TU_GETEGID:
+    case TU_SETUID:
+    case TU_SETGID:
+    case TU_GETGROUPS:
+    case TU_SETGROUPS:
+    case TU_SETRESUID:
+    case TU_GETRESUID:
+    case TU_SETRESGID:
+    case TU_GETRESGID:
+    case TU_CAP_ENTER:
+    case TU_CAP_GETMODE:
+    case TU_DEVICE_RIGHTS_GET:
+    case TU_DEVICE_RIGHTS_LIMIT:
+        return credential_syscall(int(frame.rax), a, b, c);
     case TU_GETPID:
         return p.pid;
     case TU_GETPPID:

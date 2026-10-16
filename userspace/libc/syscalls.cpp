@@ -2,6 +2,10 @@
 #include <stdarg.h>
 #include <tunix/tls.h>
 #include <tunix/capability.h>
+#include <tunix/ipc.h>
+#include <poll.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 
 extern "C" void __signal_restorer();
 extern "C" void __tunix_thread_prefork() __attribute__((weak));
@@ -132,6 +136,86 @@ pid_t fork() {
     return result;
 }
 
+uid_t getuid() {
+    return call(TU_GETUID);
+}
+
+uid_t geteuid() {
+    return call(TU_GETEUID);
+}
+
+gid_t getgid() {
+    return call(TU_GETGID);
+}
+
+gid_t getegid() {
+    return call(TU_GETEGID);
+}
+
+int setuid(uid_t id) {
+    return call(TU_SETUID, id);
+}
+
+int setgid(gid_t id) {
+    return call(TU_SETGID, id);
+}
+
+int seteuid(uid_t id) {
+    if (id == UINT32_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
+    return setresuid(UINT32_MAX, id, UINT32_MAX);
+}
+
+int setegid(gid_t id) {
+    if (id == UINT32_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
+    return setresgid(UINT32_MAX, id, UINT32_MAX);
+}
+
+int setresuid(uid_t real, uid_t effective, uid_t saved) {
+    return call(TU_SETRESUID, real, effective, saved);
+}
+
+int getresuid(uid_t* real, uid_t* effective, uid_t* saved) {
+    return call(TU_GETRESUID, pointer(real), pointer(effective), pointer(saved));
+}
+
+int setresgid(gid_t real, gid_t effective, gid_t saved) {
+    return call(TU_SETRESGID, real, effective, saved);
+}
+
+int getresgid(gid_t* real, gid_t* effective, gid_t* saved) {
+    return call(TU_GETRESGID, pointer(real), pointer(effective), pointer(saved));
+}
+
+int getgroups(int size, gid_t* groups) {
+    return call(TU_GETGROUPS, size, pointer(groups));
+}
+
+int setgroups(size_t size, const gid_t* groups) {
+    return call(TU_SETGROUPS, size, pointer(groups));
+}
+
+int tunix_cap_enter() {
+    return call(TU_CAP_ENTER);
+}
+
+int tunix_cap_getmode(uint32_t* mode) {
+    return call(TU_CAP_GETMODE, pointer(mode));
+}
+
+int tunix_device_rights_get(uint64_t* rights) {
+    return call(TU_DEVICE_RIGHTS_GET, pointer(rights));
+}
+
+int tunix_device_rights_limit(uint64_t rights) {
+    return call(TU_DEVICE_RIGHTS_LIMIT, rights);
+}
+
 pid_t getpid() {
     return call(TU_GETPID);
 }
@@ -194,6 +278,47 @@ ssize_t write(int fd, const void* p, size_t n) {
 
 ssize_t read(int fd, void* p, size_t n) {
     return call(TU_READ, fd, pointer(p), n);
+}
+
+int pipe(int descriptors[2]) {
+    return call(TU_PIPE, pointer(descriptors));
+}
+
+int pipe2(int descriptors[2], int flags) {
+    return call(TU_PIPE2, pointer(descriptors), unsigned(flags));
+}
+
+int tunix_channel_pair(int descriptors[2], int flags) {
+    return call(TU_CHANNEL_PAIR, pointer(descriptors), unsigned(flags));
+}
+
+int poll(struct pollfd* descriptors, nfds_t count, int timeout) {
+    return call(TU_POLL, pointer(descriptors), count, timeout);
+}
+
+int select(int count, fd_set* reads, fd_set* writes, fd_set* exceptions, struct timeval* time) {
+    return call(TU_SELECT, count, pointer(reads), pointer(writes), pointer(exceptions),
+                pointer(time));
+}
+
+int socketpair(int domain, int type, int protocol, int descriptors[2]) {
+    return call(TU_SOCKETPAIR, domain, type, protocol, pointer(descriptors));
+}
+
+ssize_t send(int fd, const void* data, size_t bytes, int flags) {
+    return call(TU_SENDTO, fd, pointer(data), bytes, unsigned(flags), 0, 0);
+}
+
+ssize_t recv(int fd, void* data, size_t bytes, int flags) {
+    return call(TU_RECVFROM, fd, pointer(data), bytes, unsigned(flags), 0, 0);
+}
+
+int shutdown(int fd, int how) {
+    return call(TU_SHUTDOWN, fd, how);
+}
+
+int getsockopt(int fd, int level, int option, void* value, socklen_t* length) {
+    return call(TU_GETSOCKOPT, fd, level, option, pointer(value), pointer(length));
 }
 
 int close(int fd) {

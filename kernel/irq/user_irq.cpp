@@ -41,7 +41,8 @@ uint64_t handle() {
     return (uint64_t(pit.generation) << 32) | 1;
 }
 
-bool authorized(const Process& p) {
+bool authorized(Process& p) {
+    LockedIrq guard(p.authority_lock);
     return p.capabilities & (1ull << TU_DEVICE_PIT);
 }
 
@@ -90,7 +91,8 @@ long unbind(int32_t owner, uint64_t token, bool cleanup) {
 
 long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c) {
     auto& p = *current_task()->process;
-    if (!authorized(p))
+    // Dropping authority must not prevent release of an already-owned binding.
+    if (operation != TU_IRQ_UNBIND && !authorized(p))
         return -TU_EPERM;
     if (operation == TU_IRQ_BIND) {
         if (a != TU_DEVICE_PIT || b)

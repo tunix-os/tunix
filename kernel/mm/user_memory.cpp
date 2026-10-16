@@ -4,6 +4,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/frame_cache.hpp>
 #include <kernel/x86_features.hpp>
+#include <kernel/ram_copy.hpp>
 #include <new>
 #include <kernel/xstate.hpp>
 
@@ -235,10 +236,7 @@ bool clone_regions(Space& child, const Space& parent) {
 }
 
 void copy(void* destination, const void* source, size_t bytes) {
-    auto* d = static_cast<uint8_t*>(destination);
-    auto* s = static_cast<const uint8_t*>(source);
-    for (size_t i = 0; i < bytes; ++i)
-        d[i] = s[i];
+    x86::copy_ram(destination, source, bytes);
 }
 
 uint64_t* table(uint64_t physical) {

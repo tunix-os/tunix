@@ -1,0 +1,25 @@
+#pragma once
+#include <tunix.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef unsigned long nfds_t;
+
+struct pollfd {
+    int fd;
+    short events, revents;
+};
+
+enum {
+    POLLIN = TU_POLLIN,
+    POLLPRI = TU_POLLPRI,
+    POLLOUT = TU_POLLOUT,
+    POLLERR = TU_POLLERR,
+    POLLHUP = TU_POLLHUP,
+    POLLNVAL = TU_POLLNVAL
+};
+
+int poll(struct pollfd*, nfds_t, int);
+#ifdef __cplusplus
+}
+#endif

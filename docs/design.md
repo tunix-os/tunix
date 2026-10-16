@@ -5,7 +5,8 @@ firmware, driver, and IPC boundaries. Static init/libc, private user address
 spaces, COW fork/clone/exec/exit/wait, basic signals and driver-thread IRQ delivery
 are implemented. A kernel VFS with an embedded root/devfs and a kernel PS/2
 keyboard/terminal stack are implemented; persistent filesystems, a shell and
-general IPC remain future work. [VFS and keyboard design](vfs.md) records backend
+remaining IPC stages remain future work. Copied channels, pipes, poll/select and
+UNIX stream/sequenced-packet socket pairs are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend
 boundaries and the current file/terminal subset.
 [Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The initial scheduler
 is deliberately a simple per-CPU FIFO policy; cache/SMT/NUMA policy is deferred.

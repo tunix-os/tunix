@@ -10,6 +10,7 @@ constexpr size_t capacity = 4096, line_capacity = 256;
 constexpr uint16_t end_of_file = 256;
 thread::Mutex state_lock;
 thread::WaitQueue readers;
+ipc::PollSource poll_events;
 tunix_termios settings{};
 uint16_t queue[capacity]{};
 size_t head = 0, queued = 0;
@@ -26,6 +27,7 @@ void publish() {
     __atomic_store_n(&published, queued, __ATOMIC_RELEASE);
     __atomic_store_n(&immediate, !(settings.c_lflag & TU_ICANON) && !settings.c_cc[TU_VMIN],
                      __ATOMIC_RELEASE);
+    poll_events.notify();
 }
 
 void append(uint16_t value) {
@@ -166,6 +168,17 @@ void lost_input() {
     used = 0;
     ++dropped_lines;
     state_lock.unlock();
+}
+
+unsigned readiness() {
+    return TU_POLLOUT | ((__atomic_load_n(&published, __ATOMIC_ACQUIRE) ||
+                          __atomic_load_n(&immediate, __ATOMIC_ACQUIRE))
+                             ? TU_POLLIN
+                             : 0);
+}
+
+ipc::PollSource* poll_source() {
+    return &poll_events;
 }
 
 void wake_readers() {
