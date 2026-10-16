@@ -29,6 +29,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: dynamic PIE/TLS/RELRO passed' \
 	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
 	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed' \
+	  --require 'userspace: descriptor authority/growth passed' \
 	  --require 'userspace: VFS/devfs/descriptors passed'
 test-keyboard:
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/keyboard-test" SELF_TESTS=1
@@ -248,7 +249,7 @@ benchmark test-platform test-faults test-interrupts test-xstate test-cet: check-
 # Public C ABI plus production timeout arithmetic (including overflow/sentinel edges).
 test: $(BUILD_DIR)/tests/thread_abi_test
 
-$(BUILD_DIR)/tests/thread_abi_test: tests/thread_abi_test.cpp userspace/include/pthread.h \
+$(BUILD_DIR)/tests/thread_abi_test: tests/thread_abi_test.cpp userspace/include/pthread.h userspace/include/tunix/capability.h \
   userspace/include/tunix.h userspace/libc/thread_internal.hpp include/tunix/tls.h \
   include/tunix/abi.h include/tunix/tls_layout.hpp include/tunix/futex_hash.hpp \
   userspace/include/semaphore.h kernel/include/kernel/user_deadline.hpp
@@ -256,7 +257,7 @@ $(BUILD_DIR)/tests/thread_abi_test: tests/thread_abi_test.cpp userspace/include/
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Iuserspace/include -Iinclude \
 	  -Ikernel/include -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iuserspace/include -Iinclude \
-	  -x c -fsyntax-only -include pthread.h -include semaphore.h /dev/null
+	  -x c -fsyntax-only -include pthread.h -include semaphore.h -include tunix/capability.h /dev/null
 
 .PHONY: test-sync benchmark-userspace
 benchmark-userspace: check-qemu

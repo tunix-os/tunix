@@ -185,16 +185,60 @@ File* new_file(Dentry& entry, unsigned flags) {
     return file;
 }
 
-long install(Files& files, File* file, bool cloexec) {
-    LockedIrq guard(files.lock);
-    for (unsigned i = 0; i < max_descriptors; ++i) {
-        if (files.entries[i])
-            continue;
-        files.entries[i] = file;
-        files.close_on_exec = (files.close_on_exec & ~(1u << i)) | (cloexec ? 1u << i : 0);
-        return i;
+// Prepare storage outside the IRQ-masked table lock. Readers retain file pins,
+// never slot pointers, so the displaced array can be freed after publication.
+long reserve(Files& files, unsigned needed) {
+    if (needed > max_descriptors)
+        return -TU_EMFILE;
+    unsigned capacity = initial_descriptors;
+    while (capacity < needed)
+        capacity *= 2;
+    {
+        LockedIrq guard(files.lock);
+        if (files.capacity >= needed)
+            return 0;
     }
-    return -TU_EMFILE;
+    auto* prepared = static_cast<Descriptor*>(
+        memory::allocate(sizeof(Descriptor) * capacity, alignof(Descriptor)));
+    if (!prepared)
+        return -TU_ENOMEM;
+    for (unsigned i = 0; i < capacity; ++i)
+        new (prepared + i) Descriptor{};
+    Descriptor* retired = nullptr;
+    {
+        LockedIrq guard(files.lock);
+        if (files.capacity < needed) {
+            for (unsigned i = 0; i < files.capacity; ++i)
+                prepared[i] = files.entries[i];
+            retired = files.entries == files.initial ? nullptr : files.entries;
+            files.entries = prepared;
+            files.capacity = capacity;
+            prepared = nullptr;
+        }
+    }
+    // Moving slots transfers their references; neither array release drops them.
+    memory::deallocate(retired);
+    memory::deallocate(prepared);
+    return 0;
+}
+
+long install(Files& files, File* file, bool cloexec) {
+    for (;;) {
+        unsigned needed;
+        {
+            LockedIrq guard(files.lock);
+            for (unsigned i = 0; i < files.capacity; ++i) {
+                if (files.entries[i].file)
+                    continue;
+                files.entries[i] = {file, TU_RIGHT_ALL, cloexec};
+                return i;
+            }
+            needed = files.capacity + 1;
+        }
+        const auto error = reserve(files, needed);
+        if (error)
+            return error;
+    }
 }
 }
 
@@ -366,14 +410,26 @@ Files* copy_files(Files& source) {
     auto* result = create_files();
     if (!result)
         return nullptr;
-    LockedIrq guard(source.lock);
-    for (unsigned i = 0; i < max_descriptors; ++i) {
-        result->entries[i] = source.entries[i];
-        if (result->entries[i])
-            retain_file(*result->entries[i]);
+    for (;;) {
+        unsigned needed;
+        {
+            LockedIrq guard(source.lock);
+            needed = source.capacity;
+            if (result->capacity >= needed) {
+                for (unsigned i = 0; i < needed; ++i) {
+                    result->entries[i] = source.entries[i];
+                    if (result->entries[i].file)
+                        retain_file(*result->entries[i].file);
+                }
+                return result;
+            }
+        }
+        // Source growth can race preparation; retry the snapshot under its lock.
+        if (reserve(*result, needed)) {
+            release(result);
+            return nullptr;
+        }
     }
-    result->close_on_exec = source.close_on_exec;
-    return result;
 }
 
 void retain(Files& files) {
@@ -391,8 +447,10 @@ void put(File* file) {
 void release(Files* files) {
     if (!files || __atomic_sub_fetch(&files->references, 1u, __ATOMIC_ACQ_REL))
         return;
-    for (auto* file : files->entries)
-        put(file);
+    for (unsigned i = 0; i < files->capacity; ++i)
+        put(files->entries[i].file);
+    if (files->entries != files->initial)
+        memory::deallocate(files->entries);
     memory::deallocate(files);
 }
 
@@ -402,12 +460,38 @@ bool attach_console(Files& files) {
            open(files, root(), "/dev/console", TU_O_WRONLY) == 2;
 }
 
-File* get(Files& files, int fd) {
+long get(Files& files, int fd, uint64_t required, File*& result) {
+    result = nullptr;
     LockedIrq guard(files.lock);
-    if (fd < 0 || unsigned(fd) >= max_descriptors || !files.entries[fd])
-        return nullptr;
-    retain_file(*files.entries[fd]);
-    return files.entries[fd];
+    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+        return -TU_EBADF;
+    const auto& entry = files.entries[fd];
+    if (required & ~entry.rights)
+        return -TU_EPERM;
+    retain_file(*entry.file);
+    result = entry.file;
+    return 0;
+}
+
+long rights_get(Files& files, int fd, uint64_t& result) {
+    LockedIrq guard(files.lock);
+    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+        return -TU_EBADF;
+    result = files.entries[fd].rights;
+    return 0;
+}
+
+long rights_limit(Files& files, int fd, uint64_t rights) {
+    if (rights & ~uint64_t(TU_RIGHT_ALL))
+        return -TU_EINVAL;
+    LockedIrq guard(files.lock);
+    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+        return -TU_EBADF;
+    auto& entry = files.entries[fd];
+    if (rights & ~entry.rights)
+        return -TU_EPERM;
+    entry.rights = rights;
+    return 0;
 }
 
 long open(Files& files, Dentry* base, const char* name, unsigned flags) {
@@ -440,11 +524,10 @@ long close(Files& files, int fd) {
     File* old;
     {
         LockedIrq guard(files.lock);
-        if (fd < 0 || unsigned(fd) >= max_descriptors || !files.entries[fd])
+        if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
             return -TU_EBADF;
-        old = files.entries[fd];
-        files.entries[fd] = nullptr;
-        files.close_on_exec &= ~(1u << fd);
+        old = files.entries[fd].file;
+        files.entries[fd] = {};
     }
     put(old); // Final release may block; the descriptor table is unlocked.
     return 0;
@@ -452,49 +535,60 @@ long close(Files& files, int fd) {
 
 void close_exec(Files& files) {
     File* retired[max_descriptors]{};
+    unsigned count = 0;
     {
         LockedIrq guard(files.lock);
-        for (unsigned i = 0; i < max_descriptors; ++i)
-            if (files.close_on_exec & (1u << i)) {
-                retired[i] = files.entries[i];
-                files.entries[i] = nullptr;
+        for (unsigned i = 0; i < files.capacity; ++i)
+            if (files.entries[i].close_on_exec) {
+                retired[count++] = files.entries[i].file;
+                files.entries[i] = {};
             }
-        files.close_on_exec = 0;
     }
-    for (auto* file : retired)
-        put(file);
+    for (unsigned i = 0; i < count; ++i)
+        put(retired[i]);
 }
 
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
-    File* retired = nullptr;
-    long result;
-    {
-        LockedIrq guard(files.lock);
-        if (fd < 0 || unsigned(fd) >= max_descriptors || !files.entries[fd])
-            return -TU_EBADF;
-        if (target >= 0) {
-            if (unsigned(target) >= max_descriptors)
+    for (;;) {
+        File* retired = nullptr;
+        unsigned needed = 0;
+        int selected = target;
+        {
+            LockedIrq guard(files.lock);
+            if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
                 return -TU_EBADF;
-            if (fd == target)
-                return fd;
-        } else {
-            if (minimum < 0 || unsigned(minimum) >= max_descriptors)
-                return -TU_EINVAL;
-            target = minimum;
-            while (unsigned(target) < max_descriptors && files.entries[target])
-                ++target;
-            if (unsigned(target) == max_descriptors)
-                return -TU_EMFILE;
+            if (selected >= 0) {
+                if (unsigned(selected) >= max_descriptors)
+                    return -TU_EBADF;
+                if (fd == selected)
+                    return fd;
+            } else {
+                if (minimum < 0 || unsigned(minimum) >= max_descriptors)
+                    return -TU_EINVAL;
+                selected = minimum;
+                while (unsigned(selected) < files.capacity && files.entries[selected].file)
+                    ++selected;
+                if (unsigned(selected) == max_descriptors)
+                    return -TU_EMFILE;
+            }
+            if (unsigned(selected) >= files.capacity) {
+                needed = unsigned(selected) + 1;
+            } else {
+                retain_file(*files.entries[fd].file);
+                retired = files.entries[selected].file;
+                files.entries[selected] = files.entries[fd];
+                files.entries[selected].close_on_exec = cloexec;
+            }
         }
-        retain_file(*files.entries[fd]);
-        retired = files.entries[target];
-        files.entries[target] = files.entries[fd];
-        files.close_on_exec =
-            (files.close_on_exec & ~(1u << target)) | (cloexec ? 1u << target : 0);
-        result = target;
+        if (!needed) {
+            put(retired);
+            return selected;
+        }
+        const auto error = reserve(files, needed);
+        if (error)
+            return error;
+        // Revalidate the source and select the lowest free slot after growth.
     }
-    put(retired);
-    return result;
 }
 
 long fcntl(Files& files, int fd, int command, uint64_t value) {
@@ -503,20 +597,23 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
                    ? -TU_EINVAL
                    : duplicate(files, fd, int(value), -1, command == TU_F_DUPFD_CLOEXEC);
     LockedIrq guard(files.lock);
-    if (fd < 0 || unsigned(fd) >= max_descriptors || !files.entries[fd])
+    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
         return -TU_EBADF;
-    auto& file = *files.entries[fd];
+    auto& entry = files.entries[fd];
+    auto& file = *entry.file;
     switch (command) {
     case TU_F_GETFD:
-        return (files.close_on_exec >> fd) & 1;
+        return entry.close_on_exec;
     case TU_F_SETFD:
         if (value & ~1ull)
             return -TU_EINVAL;
-        files.close_on_exec = (files.close_on_exec & ~(1u << fd)) | (uint32_t(value) << fd);
+        entry.close_on_exec = value != 0;
         return 0;
     case TU_F_GETFL:
         return __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE);
     case TU_F_SETFL:
+        if (!(entry.rights & TU_RIGHT_SETFL))
+            return -TU_EPERM;
         if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND))
             return -TU_EINVAL;
         __atomic_store_n(&file.flags,

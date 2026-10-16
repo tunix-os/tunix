@@ -3,6 +3,7 @@
 #include <tunix/futex_hash.hpp>
 #include <semaphore.h>
 #include <tunix/sync.h>
+#include <tunix/capability.h>
 
 static_assert(sizeof(tunix_thread_stats) == 48 && sizeof(tunix_runtime_stats) == 32);
 static_assert(sizeof(pthread_t) == 8 && sizeof(pthread_key_t) == 8);

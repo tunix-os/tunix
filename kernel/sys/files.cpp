@@ -45,9 +45,10 @@ long base_directory(Process& process, int fd, const char* name, vfs::Dentry*& ba
         base = __atomic_load_n(&process.cwd, __ATOMIC_ACQUIRE);
         return 0;
     }
-    Pin pin{vfs::get(*process.files, fd)};
-    if (!pin.file)
-        return -TU_EBADF;
+    Pin pin{};
+    const auto error = vfs::get(*process.files, fd, TU_RIGHT_LOOKUP, pin.file);
+    if (error)
+        return error;
     if (!vfs::directory(*pin.file->node))
         return -TU_ENOTDIR;
     base = pin.file->entry; // Immortal bootstrap node; pin need not span lookup.
@@ -109,9 +110,45 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
     }
     if (operation == TU_FCNTL)
         return vfs::fcntl(files, int(a), int(b), c);
-    Pin pin{vfs::get(files, int(a))};
-    if (!pin.file)
-        return -TU_EBADF;
+    if (operation == TU_FD_RIGHTS_LIMIT)
+        return vfs::rights_limit(files, int(a), b);
+    if (operation == TU_FD_RIGHTS_GET) {
+        uint64_t rights;
+        const auto error = vfs::rights_get(files, int(a), rights);
+        if (error)
+            return error;
+        return copy_to(*process.space, b, &rights, sizeof(rights)) ? 0 : -TU_EFAULT;
+    }
+    uint64_t required;
+    switch (operation) {
+    case TU_READ:
+        required = TU_RIGHT_READ;
+        break;
+    case TU_WRITE:
+        required = TU_RIGHT_WRITE;
+        break;
+    case TU_IOCTL:
+        required = TU_RIGHT_IOCTL;
+        break;
+    case TU_LSEEK:
+        required = TU_RIGHT_SEEK;
+        break;
+    case TU_GETDENTS:
+        required = TU_RIGHT_READDIR;
+        break;
+    case TU_FCHDIR:
+        required = TU_RIGHT_CHDIR;
+        break;
+    case TU_FSTAT:
+        required = TU_RIGHT_STAT;
+        break;
+    default:
+        return -TU_ENOSYS;
+    }
+    Pin pin{};
+    const auto error = vfs::get(files, int(a), required, pin.file);
+    if (error)
+        return error;
     Buffer buffer{*process.space, operation == TU_IOCTL ? c : b};
     vfs::Transfer transfer{&buffer, Buffer::out, Buffer::in};
     switch (operation) {

@@ -447,3 +447,15 @@ mapping/thread high-water snapshots compile only with SELF_TESTS or PERF_TESTS;
 production returns ENOTSUP for TU_ARCH_THREAD_STATS. Do not conflate guest scheduled
 wall time with host CPU residency, or mapped virtual bytes with RSS. The benchmark
 runner includes AUTO, lifecycle/TLS and xstate metadata; keep raw samples under BUILD_DIR.
+
+## IPC implementation
+
+Read `docs/ipc.md` for the accepted six-stage plan and current scope, and
+`docs/vfs.md#descriptor-authority` before changing descriptor operations. Tables
+start with 32 inline entries and grow to 256; flags and rights are per entry.
+Allocation and final release stay outside the table spinlock. Check required
+rights and acquire the file pin in one transaction; never retain slot pointers
+across unlocking. Dup/fork preserve rights, CLONE_FILES shares the table, and
+exec unshares before CLOEXEC. Attenuation is not revocation of admitted work or
+other duplicates. Native rights APIs do not yet confine global paths or implement
+credentials/capability mode. IPC transports, transfer and quotas remain pending.

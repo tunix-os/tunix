@@ -41,13 +41,21 @@ struct File {
     uint32_t flags = 0;
 };
 
-constexpr unsigned max_descriptors = 32;
+constexpr unsigned initial_descriptors = 32;
+constexpr unsigned max_descriptors = 256;
+
+struct Descriptor {
+    File* file = nullptr;
+    uint64_t rights = 0;
+    bool close_on_exec = false;
+};
 
 struct Files {
     unsigned references = 1;
     SpinLock lock; // Lookup/publication only; never held across backend calls.
-    File* entries[max_descriptors]{};
-    uint32_t close_on_exec = 0;
+    Descriptor initial[initial_descriptors]{};
+    Descriptor* entries = initial;
+    unsigned capacity = initial_descriptors; // Grows under lock, never shrinks.
 };
 
 // The bootstrap namespace is immutable: nodes/mounts have permanent lifetime.
@@ -68,7 +76,11 @@ void retain(Files& files);
 void release(Files* files);
 bool attach_console(Files& files);
 void close_exec(Files& files);
-File* get(Files& files, int descriptor); // Returns an owning operation pin.
+// Check authority and pin in the same table transaction. A successful pin
+// admits the operation even if the slot is subsequently closed or restricted.
+long get(Files& files, int descriptor, uint64_t required, File*& result);
+long rights_get(Files& files, int descriptor, uint64_t& result);
+long rights_limit(Files& files, int descriptor, uint64_t rights);
 void put(File* file);
 long open(Files& files, Dentry* base, const char* path, unsigned flags);
 long close(Files& files, int descriptor);

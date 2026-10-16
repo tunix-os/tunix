@@ -3,6 +3,7 @@
 extern "C" void pthread_tests();
 extern "C" void sync_tests();
 extern "C" void atfork_tests();
+extern "C" void capability_tests();
 extern "C" void wait_tests();
 extern "C" void sync_benchmarks();
 
@@ -887,7 +888,7 @@ void vfs_tests() {
     rewinddir(directory);
     check(readdir(directory)->d_name[0] == '.', "directory rewind");
     check(closedir(directory) == 0, "closedir");
-    int descriptors[29];
+    int descriptors[253];
     for (auto& descriptor : descriptors) {
         descriptor = open("/dev/null", O_RDONLY);
         check(descriptor >= 3, "fill descriptors");
@@ -946,6 +947,7 @@ extern "C" int main(int argc, char** argv, char**) {
     exec_tests();
     lifecycle_tests();
     irq_tests();
+    capability_tests();
     vfs_tests();
     pthread_tests();
     sync_tests();

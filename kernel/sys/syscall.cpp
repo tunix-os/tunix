@@ -120,6 +120,8 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_CLOSE:
     case TU_DUP:
     case TU_DUP2:
+    case TU_FD_RIGHTS_GET:
+    case TU_FD_RIGHTS_LIMIT:
     case TU_FCNTL:
         return file_syscall(int(frame.rax), a, b, c, d);
     case TU_MMAP:

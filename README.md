@@ -194,3 +194,8 @@ The implemented pthread subset now includes ordered atfork handlers and libc
 fork-state recovery. [The lifecycle audit](docs/userspace.md#atfork-and-the-libc-lifecycle-audit-stage-5)
 describes the supported contract and application responsibilities. Stage-6
 benchmarks report lifecycle/TLS costs, guest execution counters and storage peaks.
+
+[The IPC implementation plan](docs/ipc.md) records the native service transports,
+security model and six implementation stages. The first slice adds native FD
+rights attenuation and bounded descriptor-table growth; general IPC and process
+sandboxing are not yet implemented.

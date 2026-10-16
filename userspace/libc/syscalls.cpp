@@ -1,6 +1,7 @@
 #include <tunix.h>
 #include <stdarg.h>
 #include <tunix/tls.h>
+#include <tunix/capability.h>
 
 extern "C" void __signal_restorer();
 extern "C" void __tunix_thread_prefork() __attribute__((weak));
@@ -205,6 +206,14 @@ int dup(int fd) {
 
 int dup2(int fd, int newfd) {
     return call(TU_DUP2, fd, newfd);
+}
+
+int tunix_fd_rights_get(int fd, uint64_t* rights) {
+    return call(TU_FD_RIGHTS_GET, fd, pointer(rights));
+}
+
+int tunix_fd_rights_limit(int fd, uint64_t rights) {
+    return call(TU_FD_RIGHTS_LIMIT, fd, rights);
 }
 
 int fcntl(int fd, int op, ...) {

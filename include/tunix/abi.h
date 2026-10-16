@@ -52,6 +52,8 @@ enum tunix_syscall {
     TU_OPENAT = 257,
     TU_FSTATAT = 262,
     TU_GETDENTS = 518,
+    TU_FD_RIGHTS_GET = 520,
+    TU_FD_RIGHTS_LIMIT = 521,
     TU_IRQ_BIND = 512,
     TU_IRQ_WAIT = 513,
     TU_IRQ_ACK = 514,
@@ -310,4 +312,19 @@ struct tunix_termios {
     uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
     uint8_t c_cc[TU_NCCS];
     uint32_t c_ispeed, c_ospeed;
+};
+
+/* Native descriptor authority is additional to open access mode. Reductions
+ * apply to subsequent operation admission, not already-pinned operations. */
+enum tunix_fd_right {
+    TU_RIGHT_READ = 1ull << 0,
+    TU_RIGHT_WRITE = 1ull << 1,
+    TU_RIGHT_SEEK = 1ull << 2,
+    TU_RIGHT_STAT = 1ull << 3,
+    TU_RIGHT_IOCTL = 1ull << 4,
+    TU_RIGHT_LOOKUP = 1ull << 5,
+    TU_RIGHT_CHDIR = 1ull << 6,
+    TU_RIGHT_READDIR = 1ull << 7,
+    TU_RIGHT_SETFL = 1ull << 8,
+    TU_RIGHT_ALL = (1ull << 9) - 1
 };

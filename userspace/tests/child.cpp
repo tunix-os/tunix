@@ -1,5 +1,6 @@
 #include <tunix.h>
 #include <pthread.h>
+#include <tunix/capability.h>
 
 extern "C" int shared_answer();
 __attribute__((used)) int (*const linked_function)() = shared_answer;
@@ -45,6 +46,17 @@ extern "C" int main(int argc, char** argv, char** envp) {
     asm volatile("stmxcsr %0; fnstcw %1" : "=m"(mxcsr), "=m"(control));
     if (mxcsr != 0x1f80 || control != 0x037f)
         return 3;
+#if TUNIX_SELF_TESTS
+    if (argc == 2 && equal(argv[1], "rights")) {
+        uint64_t rights;
+        char byte;
+        if (tunix_fd_rights_get(200, &rights) || rights != (TU_RIGHT_READ | TU_RIGHT_STAT) ||
+            read(200, &byte, 1) != 1 || lseek(200, 0, SEEK_SET) != -1 || errno != EPERM ||
+            fcntl(201, F_GETFD) != -1 || errno != EBADF)
+            return 91;
+        return 43;
+    }
+#endif
     if (argc != 2 || !equal(argv[1], "test") || !envp[0] || !equal(envp[0], "TUNIX_TEST=1") ||
         getpid() != gettid())
         return 1;

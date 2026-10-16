@@ -93,8 +93,43 @@ Checked transfer adapters keep raw user pointers out of backends. A failed
 terminal copy leaves its staged input available; failed directory copying does
 not advance that entry's cookie. Character devices reject lseek with ESPIPE.
 Unsupported creation/truncation fails with EROFS. Pathnames are limited to 1023
-bytes (exec currently 127), components to 63 bytes, and tables to 32 descriptors.
+bytes (exec currently 127), components to 63 bytes, and tables to 256 descriptors
+(32 inline slots, doubling on demand).
 Tunix's fixed-width stat, dirent and termios layouts are not Linux binary ABI.
+
+## Descriptor authority
+
+Native `<tunix/capability.h>` provides `tunix_fd_rights_get(fd, &mask)` and
+`tunix_fd_rights_limit(fd, mask)`. A new descriptor starts with `TU_RIGHT_ALL`;
+ordinary open access mode still applies independently. Limiting may only remove
+bits, with EPERM for an attempted increase and EINVAL for unknown bits. A missing
+right produces EPERM before backend invocation. Invalid descriptors return EBADF
+and failed query copyout returns EFAULT. These APIs use the normal libc -1/errno
+convention. Rights are fixed-width 64-bit masks in the native ABI.
+
+Read, write, seek, stat, ioctl, relative directory lookup, fchdir, directory reads
+and F_SETFL have separate rights. Querying rights/status flags, setting CLOEXEC,
+closing and duplicating remain permitted even with a zero mask. Dup/dup2/F_DUPFD
+copy current rights; fork snapshots them, CLONE_FILES shares them, and exec
+preserves surviving entries while unsharing its table before CLOEXEC cleanup.
+Existing duplicates retain their own masks. Open-file descriptions still share
+positions and status flags. In particular a duplicate retaining SETFL can change
+the shared status flags even if another duplicate has lost that right.
+
+Rights are checked together with acquisition of an owning operation pin under
+the table lock. Restrictions and close do not revoke operations already admitted.
+No slot/array pointer survives unlocking. Growth allocates/initializes replacement
+storage outside that lock, rechecks capacity, transfers slot ownership under the
+lock and frees displaced storage afterward. Failed allocation leaves slots and
+references unchanged. The per-table ceiling is 256; no bitmap shift depends on
+FD width. Descriptor flags now live with each entry.
+
+This is not capability mode or a multi-user permission implementation. Global
+paths remain accessible; LOOKUP permits normal relative lookup, including `..`,
+and a successful open creates a descriptor with normal initial rights. Directory
+rights do not yet confine descendants. Credentials, command-specific ioctl
+allowlists, resource delegation and IPC quotas are subsequent work in
+[the IPC plan](ipc.md).
 
 ## Terminal behavior
 
