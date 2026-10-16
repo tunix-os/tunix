@@ -1,4 +1,4 @@
-#include <kernel/poll.hpp>
+#include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ram_copy.hpp>
 #include "../proc/user_internal.hpp"
@@ -51,6 +51,16 @@ void uncharge(uint32_t uid) {
     debug::panic("ipc", "missing transport charge");
 }
 
+struct Attachments {
+    unsigned count = 0;
+    vfs::Descriptor descriptors[vfs::max_transfer_descriptors]{};
+};
+
+struct Delivery {
+    void* context;
+    long (*out)(void*, const void*, size_t, const Attachments&, bool);
+};
+
 struct Queue {
     SpinLock lock;
     thread::WaitQueue reader_available, readable, writable;
@@ -58,6 +68,8 @@ struct Queue {
     unsigned head = 0, used = 0, records = 0;
     bool reader_closed = false, writer_closed = false;
     uint8_t bytes[capacity]{};
+    unsigned record_head = 0;
+    Attachments attachments[maximum_records]{};
 
     void copy_out(unsigned offset, void* destination, unsigned count) {
         auto* out = static_cast<uint8_t*>(destination);
@@ -84,13 +96,13 @@ struct Endpoint {
     Transport* transport;
     Queue* input;
     Queue* output;
+    tunix_ucred peer{};
 };
 
 struct Transport {
     unsigned references = 2;
     uint32_t uid = 0, gid = 0, charged_uid = 0;
     TransportKind kind = TransportKind::channel;
-    tunix_ucred peer{};
     PollSource events;
     Queue queues[2];
     Endpoint endpoints[2];
@@ -101,7 +113,8 @@ bool byte_stream(const Transport& transport) {
 }
 
 bool socket(const Transport& transport) {
-    return transport.kind == TransportKind::stream || transport.kind == TransportKind::packet;
+    return transport.kind == TransportKind::stream || transport.kind == TransportKind::packet ||
+           transport.kind == TransportKind::datagram;
 }
 
 bool nonblocking(vfs::File& file, unsigned flags = 0) {
@@ -115,6 +128,27 @@ void changed(Transport& transport, Queue& queue) {
     transport.events.notify();
 }
 
+void discard_closed(Queue& queue) {
+    for (;;) {
+        Attachments discarded;
+        {
+            LockedIrq guard(queue.lock);
+            if (!queue.reader_closed || queue.reader_busy)
+                return;
+            if (!queue.records) {
+                queue.used = 0;
+                return;
+            }
+            discarded = queue.attachments[queue.record_head];
+            queue.attachments[queue.record_head] = {};
+            queue.record_head = (queue.record_head + 1) % maximum_records;
+            --queue.records;
+        }
+        for (unsigned i = 0; i < discarded.count; ++i)
+            vfs::put(discarded.descriptors[i].file);
+    }
+}
+
 void release_endpoint(Endpoint& endpoint) {
     auto& transport = *endpoint.transport;
     if (endpoint.input) {
@@ -122,6 +156,7 @@ void release_endpoint(Endpoint& endpoint) {
             LockedIrq guard(endpoint.input->lock);
             endpoint.input->reader_closed = true;
         }
+        discard_closed(*endpoint.input);
         changed(transport, *endpoint.input);
     }
     if (endpoint.output) {
@@ -141,7 +176,8 @@ void release(vfs::File& file) {
     release_endpoint(*static_cast<Endpoint*>(file.context));
 }
 
-long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags) {
+long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
+               Delivery* delivery = nullptr) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
     auto& transport = *endpoint.transport;
     auto& queue = *endpoint.input; // Open access mode rejects the write endpoint.
@@ -165,10 +201,12 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                 return claimed == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EAGAIN;
         }
         unsigned count = 0, consumed = 0;
+        Attachments attached;
         bool eof, short_buffer = false;
         {
             LockedIrq guard(queue.lock);
-            eof = queue.reader_closed || (!queue.used && queue.writer_closed);
+            eof = queue.reader_closed ||
+                  (!queue.used && queue.writer_closed && transport.kind != TransportKind::datagram);
             if (queue.used && !queue.reader_closed) {
                 if (byte_stream(transport)) {
                     count = unsigned(bytes < queue.used ? bytes : queue.used);
@@ -183,6 +221,7 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                     if (!short_buffer) {
                         count = unsigned(bytes < length ? bytes : length);
                         consumed = sizeof(length) + length;
+                        attached = queue.attachments[queue.record_head];
                         queue.copy_out(sizeof(length), staging, count);
                     }
                 }
@@ -191,13 +230,22 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
         if (consumed) {
             // Reader serialization reserves the head across faultable copyout;
             // writers may append, but cannot overwrite unconsumed bytes.
-            const bool copied = !count || transfer.out(transfer.context, 0, staging, count);
+            const long delivered =
+                delivery
+                    ? delivery->out(delivery->context, staging, count, attached,
+                                    !byte_stream(transport) && consumed - sizeof(uint32_t) > count)
+                : (!count || transfer.out(transfer.context, 0, staging, count)) ? 0
+                                                                                : -TU_EFAULT;
+            const bool copied = delivered >= 0;
             if (copied && !(flags & TU_MSG_PEEK)) {
                 LockedIrq guard(queue.lock);
                 queue.head = (queue.head + consumed) % capacity;
                 queue.used -= consumed;
-                if (!byte_stream(transport))
+                if (!byte_stream(transport)) {
+                    queue.attachments[queue.record_head] = {};
+                    queue.record_head = (queue.record_head + 1) % maximum_records;
                     --queue.records;
+                }
             }
             {
                 LockedIrq guard(queue.lock);
@@ -206,10 +254,14 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
             // An interrupted contender may abandon admission without claiming
             // the head; wake all so it cannot strand the next reader.
             queue.reader_available.wake_all();
-            if (copied && !(flags & TU_MSG_PEEK))
+            if (copied && !(flags & TU_MSG_PEEK)) {
+                for (unsigned i = 0; i < attached.count; ++i)
+                    vfs::put(attached.descriptors[i].file);
                 changed(transport, queue);
+            }
+            discard_closed(queue);
             if (!copied)
-                return -TU_EFAULT;
+                return delivered;
             return (flags & TU_MSG_TRUNC) && !byte_stream(transport)
                        ? long(consumed - sizeof(uint32_t))
                        : long(count);
@@ -221,6 +273,7 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
         // An interrupted contender may abandon admission without claiming
         // the head; wake all so it cannot strand the next reader.
         queue.reader_available.wake_all();
+        discard_closed(queue);
         if (short_buffer)
             return -TU_EMSGSIZE;
         if (eof)
@@ -230,11 +283,13 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
         user::InterruptWait registration(queue.readable);
         const auto result = queue.readable.wait(
             [](void* pointer) {
-                auto& queue = *static_cast<Queue*>(pointer);
+                auto& endpoint = *static_cast<Endpoint*>(pointer);
+                auto& queue = *endpoint.input;
                 LockedIrq guard(queue.lock);
-                return queue.used || queue.writer_closed || queue.reader_closed;
+                return queue.used || queue.reader_closed ||
+                       (queue.writer_closed && endpoint.transport->kind != TransportKind::datagram);
             },
-            &queue, UINT64_MAX, true);
+            &endpoint, UINT64_MAX, true);
         if (result == thread::WaitResult::interrupted)
             return -TU_EINTR;
         if (result != thread::WaitResult::ready)
@@ -242,13 +297,15 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
     }
 }
 
-long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags) {
+long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
+                Attachments* attached = nullptr) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
     auto& transport = *endpoint.transport;
     auto& queue = *endpoint.output;
     if (!byte_stream(transport) && bytes > maximum_message)
         return -TU_EMSGSIZE;
-    if (!bytes && transport.kind != TransportKind::packet)
+    if (!bytes && transport.kind != TransportKind::packet &&
+        transport.kind != TransportKind::datagram)
         return 0;
     uint8_t staging[maximum_message];
     size_t done = 0;
@@ -262,10 +319,11 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
         unsigned sent = 0;
         bool accepted = false;
         for (;;) {
-            bool broken;
+            bool broken, write_closed;
             {
                 LockedIrq guard(queue.lock);
-                broken = queue.reader_closed || queue.writer_closed;
+                write_closed = queue.writer_closed;
+                broken = queue.reader_closed || write_closed;
                 if (!broken) {
                     const unsigned room = capacity - queue.used;
                     if (byte_stream(transport)) {
@@ -277,6 +335,11 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
                                room >= count + sizeof(uint32_t)) {
                         sent = count;
                         queue.append(&count, sizeof(uint32_t));
+                        if (attached) {
+                            queue.attachments[(queue.record_head + queue.records) %
+                                              maximum_records] = *attached;
+                            *attached = {}; // Queue takes the caller's owning references.
+                        }
                         ++queue.records;
                         accepted = true;
                     }
@@ -286,9 +349,12 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
             }
             if (broken) {
                 auto& task = *user::current_task();
-                if (!(flags & TU_MSG_NOSIGNAL))
+                if (transport.kind != TransportKind::datagram && !(flags & TU_MSG_NOSIGNAL))
                     user::signal_send(task.process->pid, TU_SIGPIPE, task.tid);
-                return done ? long(done) : -TU_EPIPE;
+                return done ? long(done)
+                       : transport.kind == TransportKind::datagram && !write_closed
+                           ? -TU_ECONNREFUSED
+                           : -TU_EPIPE;
             }
             if (sent || accepted)
                 break;
@@ -335,7 +401,7 @@ unsigned ready(vfs::File& file) {
         LockedIrq guard(endpoint.input->lock);
         if (endpoint.input->used || endpoint.input->reader_closed)
             result |= TU_POLLIN;
-        if (endpoint.input->writer_closed)
+        if (endpoint.input->writer_closed && endpoint.transport->kind != TransportKind::datagram)
             result |= TU_POLLHUP;
     }
     if (endpoint.output) {
@@ -372,10 +438,96 @@ long write(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
     return write_data(file, transfer, bytes, 0);
 }
 
+struct Message {
+    user::Process* process;
+    uintptr_t address;
+    tunix_msghdr header;
+    tunix_iovec vectors[16];
+    unsigned flags;
+    bool delivered = false;
+};
+
+bool message_copy(Message& message, size_t offset, void* data, size_t count, bool output) {
+    auto* bytes = static_cast<uint8_t*>(data);
+    for (unsigned i = 0; i < message.header.iovlen && count; ++i) {
+        const auto& vector = message.vectors[i];
+        if (offset >= vector.length) {
+            offset -= vector.length;
+            continue;
+        }
+        const auto part = count < vector.length - offset ? count : vector.length - offset;
+        if (vector.base > UINTPTR_MAX - offset)
+            return false;
+        const auto address = vector.base + offset;
+        if (output ? !user::copy_to(*message.process->space, address, bytes, part)
+                   : !user::copy_from(*message.process->space, bytes, address, part))
+            return false;
+        count -= part;
+        bytes += part;
+        offset = 0;
+    }
+    return !count;
+}
+
+long deliver_message(void* pointer, const void* data, size_t bytes, const Attachments& attached,
+                     bool truncated) {
+    auto& message = *static_cast<Message*>(pointer);
+    unsigned room = 0;
+    if (message.header.controllen >= sizeof(tunix_cmsghdr))
+        room = unsigned((message.header.controllen - sizeof(tunix_cmsghdr)) / sizeof(int) >
+                                vfs::max_transfer_descriptors
+                            ? vfs::max_transfer_descriptors
+                            : (message.header.controllen - sizeof(tunix_cmsghdr)) / sizeof(int));
+    const unsigned wanted = attached.count < room ? attached.count : room;
+
+    struct Output {
+        Message* message;
+        const void* data;
+        size_t bytes;
+        unsigned offered;
+        bool truncated;
+    } output{&message, data, bytes, attached.count, truncated};
+
+    const auto result = vfs::install_received(
+        *message.process->files, attached.descriptors, wanted, message.flags & TU_MSG_CMSG_CLOEXEC,
+        [](void* pointer, const int* descriptors, unsigned count) {
+            auto& output = *static_cast<Output*>(pointer);
+            auto& message = *output.message;
+            if (!message_copy(message, 0, const_cast<void*>(output.data), output.bytes, true))
+                return false;
+            auto header = message.header;
+            header.namelen = 0;
+            header.flags = (output.truncated ? TU_MSG_TRUNC : 0) |
+                           (count < output.offered ? TU_MSG_CTRUNC : 0);
+            header.controllen = 0;
+            if (count) {
+                struct Control {
+                    tunix_cmsghdr header;
+                    int descriptors[vfs::max_transfer_descriptors];
+                } control{};
+                control.header = {sizeof(tunix_cmsghdr) + count * sizeof(int), TU_SOL_SOCKET, 1};
+                for (unsigned i = 0; i < count; ++i)
+                    control.descriptors[i] = descriptors[i];
+                const auto aligned = (control.header.length + 7) & ~uint64_t(7);
+                header.controllen =
+                    aligned < message.header.controllen ? aligned : control.header.length;
+                if (!user::copy_to(*message.process->space, header.control, &control,
+                                   header.controllen))
+                    return false;
+            }
+            return user::copy_to(*message.process->space, message.address, &header, sizeof(header));
+        },
+        &output);
+    if (result >= 0)
+        message.delivered = true;
+    return result;
+}
+
 const vfs::Operations operations{read, write, nullptr, release, ready, source, stat, true};
 }
 
-long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
+long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]) {
+    files[0] = files[1] = nullptr;
     if (flags & ~(TU_O_NONBLOCK | TU_O_CLOEXEC))
         return -TU_EINVAL;
     auto& process = *user::current_task()->process;
@@ -392,13 +544,13 @@ long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
     transport.charged_uid = authority.user.real;
     transport.gid = authority.group.effective;
     transport.kind = kind;
-    transport.peer = {int32_t(process.pid), authority.user.effective, authority.group.effective};
     const bool pipe = kind == TransportKind::pipe;
     transport.endpoints[0] = {&transport, pipe ? &transport.queues[0] : &transport.queues[1],
                               pipe ? nullptr : &transport.queues[0]};
     transport.endpoints[1] = {&transport, pipe ? nullptr : &transport.queues[0],
                               pipe ? &transport.queues[0] : &transport.queues[1]};
-    vfs::File* files[2]{};
+    for (auto& endpoint : transport.endpoints)
+        endpoint.peer = {int32_t(process.pid), authority.user.effective, authority.group.effective};
     for (unsigned i = 0; i < 2; ++i) {
         auto* buffer = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
         if (!buffer)
@@ -409,25 +561,9 @@ long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
         files[i]->flags =
             (flags & TU_O_NONBLOCK) | (pipe ? (i ? TU_O_WRONLY : TU_O_RDONLY) : TU_O_RDWR);
     }
-    long result = -TU_ENOMEM;
-    if (files[0] && files[1]) {
-        struct Output {
-            user::Space* space;
-            uintptr_t address;
-        } output{process.space, address};
-
-        vfs::Transfer transfer{&output,
-                               [](void* pointer, size_t offset, const void* data, size_t count) {
-                                   auto& output = *static_cast<Output*>(pointer);
-                                   return offset <= UINTPTR_MAX - output.address &&
-                                          user::copy_to(*output.space, output.address + offset,
-                                                        data, count);
-                               },
-                               nullptr};
-        result =
-            vfs::install_pair(*process.files, *files[0], *files[1], flags & TU_O_CLOEXEC, transfer);
-    }
-    // Last put frees the transport, so never read its endpoints afterward.
+    if (files[0] && files[1])
+        return 0;
+    // Dropping the second endpoint frees the transport.
     if (files[0])
         vfs::put(files[0]);
     else
@@ -436,6 +572,37 @@ long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
         vfs::put(files[1]);
     else
         release_endpoint(transport.endpoints[1]);
+    files[0] = files[1] = nullptr;
+    return -TU_ENOMEM;
+}
+
+void set_peer(vfs::File& file, const tunix_ucred& peer) {
+    static_cast<Endpoint*>(file.context)->peer = peer;
+}
+
+long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
+    vfs::File* files[2];
+    const auto error = create_transport(flags, kind, files);
+    if (error)
+        return error;
+
+    struct Output {
+        user::Space* space;
+        uintptr_t address;
+    } output{user::current_task()->process->space, address};
+
+    vfs::Transfer transfer{&output,
+                           [](void* pointer, size_t offset, const void* data, size_t count) {
+                               auto& output = *static_cast<Output*>(pointer);
+                               return offset <= UINTPTR_MAX - output.address &&
+                                      user::copy_to(*output.space, output.address + offset, data,
+                                                    count);
+                           },
+                           nullptr};
+    const auto result = vfs::install_pair(*user::current_task()->process->files, *files[0],
+                                          *files[1], flags & TU_O_CLOEXEC, transfer);
+    vfs::put(files[0]);
+    vfs::put(files[1]);
     return result;
 }
 
@@ -444,10 +611,12 @@ long socket_pair(int domain, int type, int protocol, uintptr_t address) {
         return -TU_EAFNOSUPPORT;
     const unsigned flags = unsigned(type) & (TU_O_NONBLOCK | TU_O_CLOEXEC);
     const auto kind = unsigned(type) & ~(TU_O_NONBLOCK | TU_O_CLOEXEC);
-    if ((kind != TU_SOCK_STREAM && kind != TU_SOCK_SEQPACKET) || protocol)
+    if ((kind != TU_SOCK_STREAM && kind != TU_SOCK_SEQPACKET && kind != TU_SOCK_DGRAM) || protocol)
         return -TU_EPROTONOSUPPORT;
     return create_pair(address, flags,
-                       kind == TU_SOCK_STREAM ? TransportKind::stream : TransportKind::packet);
+                       kind == TU_SOCK_STREAM  ? TransportKind::stream
+                       : kind == TU_SOCK_DGRAM ? TransportKind::datagram
+                                               : TransportKind::packet);
 }
 
 long socket_shutdown(int descriptor, int how) {
@@ -467,6 +636,7 @@ long socket_shutdown(int descriptor, int how) {
                     LockedIrq guard(endpoint.input->lock);
                     endpoint.input->reader_closed = true;
                 }
+                discard_closed(*endpoint.input);
                 changed(*endpoint.transport, *endpoint.input);
             }
             if (how != 0) {
@@ -491,18 +661,20 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
         return error;
     long result = -TU_ENOTSOCK;
     if (file->operations == &operations) {
-        auto& transport = *static_cast<Endpoint*>(file->context)->transport;
+        auto& endpoint = *static_cast<Endpoint*>(file->context);
+        auto& transport = *endpoint.transport;
         if (socket(transport)) {
             result = -TU_ENOPROTOOPT;
             if (level == TU_SOL_SOCKET &&
                 (option == TU_SO_PEERCRED || option == TU_SO_TYPE || option == TU_SO_ERROR)) {
-                const int integer = option != TU_SO_TYPE                      ? 0
-                                    : transport.kind == TransportKind::stream ? TU_SOCK_STREAM
-                                                                              : TU_SOCK_SEQPACKET;
+                const int integer = option != TU_SO_TYPE                        ? 0
+                                    : transport.kind == TransportKind::stream   ? TU_SOCK_STREAM
+                                    : transport.kind == TransportKind::datagram ? TU_SOCK_DGRAM
+                                                                                : TU_SOCK_SEQPACKET;
                 const void* data = option == TU_SO_PEERCRED
-                                       ? static_cast<const void*>(&transport.peer)
+                                       ? static_cast<const void*>(&endpoint.peer)
                                        : static_cast<const void*>(&integer);
-                uint32_t size = option == TU_SO_PEERCRED ? sizeof(transport.peer) : sizeof(integer);
+                uint32_t size = option == TU_SO_PEERCRED ? sizeof(endpoint.peer) : sizeof(integer);
                 uint32_t supplied;
                 result = -TU_EFAULT;
                 if (user::copy_from(*process.space, &supplied, length, sizeof(supplied))) {
@@ -556,6 +728,123 @@ long socket_message(int descriptor, uintptr_t address, size_t bytes, unsigned fl
                  : sending ? write_data(*file, transfer, bytes, flags)
                            : read_data(*file, transfer, bytes, flags);
     }
+    vfs::put(file);
+    return result;
+}
+
+long socket_message_header(int descriptor, uintptr_t address, unsigned flags, bool sending) {
+    const unsigned supported =
+        TU_MSG_DONTWAIT |
+        (sending ? TU_MSG_NOSIGNAL : TU_MSG_PEEK | TU_MSG_TRUNC | TU_MSG_CMSG_CLOEXEC);
+    if (flags & ~supported)
+        return -TU_ENOTSUP;
+    auto& process = *user::current_task()->process;
+    Message message{&process, address, {}, {}, flags};
+    if (!user::copy_from(*process.space, &message.header, address, sizeof(message.header)))
+        return -TU_EFAULT;
+    auto& header = message.header;
+    if (header.name || header.namelen)
+        return -TU_ENOTSUP;
+    if (header.iovlen > 16)
+        return -TU_EMSGSIZE;
+    if (header.iovlen && !user::copy_from(*process.space, message.vectors, header.iov,
+                                          header.iovlen * sizeof(tunix_iovec)))
+        return -TU_EFAULT;
+    size_t total = 0;
+    for (unsigned i = 0; i < header.iovlen; ++i) {
+        if (message.vectors[i].length > INT64_MAX - total)
+            return -TU_EINVAL;
+        total += message.vectors[i].length;
+    }
+    vfs::File* file;
+    const auto error = vfs::get(*process.files, descriptor,
+                                (sending ? TU_RIGHT_WRITE : TU_RIGHT_READ) |
+                                    (header.controllen ? TU_RIGHT_TRANSFER : 0),
+                                file);
+    if (error)
+        return error;
+    long result = -TU_ENOTSOCK;
+    Attachments attached;
+    do {
+        if (file->operations != &operations)
+            break;
+        auto& transport = *static_cast<Endpoint*>(file->context)->transport;
+        if (!socket(transport))
+            break;
+        if (sending && header.controllen) {
+            result = -TU_ENOTSUP;
+            if (transport.kind != TransportKind::packet &&
+                transport.kind != TransportKind::datagram)
+                break;
+            uint8_t control[128];
+            result = -TU_EINVAL;
+            if (header.controllen > sizeof(control))
+                break;
+            result = -TU_EFAULT;
+            if (!user::copy_from(*process.space, control, header.control, header.controllen))
+                break;
+            size_t offset = 0;
+            result = 0;
+            while (offset < header.controllen) {
+                tunix_cmsghdr item;
+                if (header.controllen - offset < sizeof(item)) {
+                    result = -TU_EINVAL;
+                    break;
+                }
+                x86::copy_ram(&item, control + offset, sizeof(item));
+                if (item.length < sizeof(item) || item.length > header.controllen - offset ||
+                    item.level != TU_SOL_SOCKET || item.type != 1 ||
+                    (item.length - sizeof(item)) % sizeof(int)) {
+                    result = -TU_EINVAL;
+                    break;
+                }
+                const auto count = (item.length - sizeof(item)) / sizeof(int);
+                if (count > vfs::max_transfer_descriptors - attached.count) {
+                    result = -TU_EMSGSIZE;
+                    break;
+                }
+                for (unsigned i = 0; i < count; ++i) {
+                    int fd;
+                    x86::copy_ram(&fd, control + offset + sizeof(item) + i * sizeof(int),
+                                  sizeof(fd));
+                    result =
+                        vfs::get_transfer(*process.files, fd, attached.descriptors[attached.count]);
+                    if (result)
+                        break;
+                    ++attached.count;
+                }
+                if (result)
+                    break;
+                const auto advance = (item.length + 7) & ~uint64_t(7);
+                if (advance >= header.controllen - offset)
+                    break;
+                offset += advance;
+            }
+            if (result)
+                break;
+        }
+        vfs::Transfer transfer{&message,
+                               [](void* p, size_t offset, const void* data, size_t count) {
+                                   return message_copy(*static_cast<Message*>(p), offset,
+                                                       const_cast<void*>(data), count, true);
+                               },
+                               [](void* p, size_t offset, void* data, size_t count) {
+                                   return message_copy(*static_cast<Message*>(p), offset, data,
+                                                       count, false);
+                               }};
+        Delivery delivery{&message, deliver_message};
+        if (sending)
+            result = write_data(*file, transfer, total, flags, &attached);
+        else {
+            result = !total && byte_stream(transport)
+                         ? 0
+                         : read_data(*file, transfer, total, flags, &delivery);
+            if (result == 0 && !message.delivered)
+                result = deliver_message(&message, nullptr, 0, {}, false);
+        }
+    } while (false);
+    for (unsigned i = 0; i < attached.count; ++i)
+        vfs::put(attached.descriptors[i].file);
     vfs::put(file);
     return result;
 }

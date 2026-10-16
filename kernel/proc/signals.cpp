@@ -429,7 +429,9 @@ void deliver_signals(x86::InterruptFrame& frame) {
             (task.syscall_number == TU_WAITPID || task.syscall_number == TU_FUTEX ||
              task.syscall_number == TU_IRQ_WAIT || task.syscall_number == TU_READ ||
              task.syscall_number == TU_WRITE || task.syscall_number == TU_SENDTO ||
-             task.syscall_number == TU_RECVFROM)) {
+             task.syscall_number == TU_RECVFROM || task.syscall_number == TU_SENDMSG ||
+             task.syscall_number == TU_RECVMSG || task.syscall_number == TU_SERVICE_ACCEPT ||
+             task.syscall_number == TU_SERVICE_CONNECT)) {
             frame.rax = task.syscall_number;
             frame.rip -= 2; // Retry the two-byte SYSCALL after sigreturn.
         }

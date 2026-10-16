@@ -6,9 +6,8 @@
 namespace kernel::user {
 namespace {
 struct Waiter {
-    Space* space;
-    uintptr_t address;
-    uint32_t expected;
+    const FutexKey* key;
+    uint64_t expected;
     bool notified = false, invalid = false;
     Waiter* next = nullptr;
     Waiter* previous = nullptr;
@@ -39,19 +38,26 @@ struct alignas(64) Counters {
 #define COUNT(field) ((void)0)
 #endif
 
-Bucket& bucket(Space& space, uintptr_t address) {
-    return buckets[tunix::detail::futex_bucket(reinterpret_cast<uintptr_t>(&space), address)];
+Bucket& bucket(const FutexKey& key) {
+    const auto identity = key.object ? reinterpret_cast<uintptr_t>(key.object)
+                                     : reinterpret_cast<uintptr_t>(key.space);
+    return buckets[tunix::detail::futex_bucket(identity, key.object ? key.offset : key.address)];
 }
 
-long wake(Space& space, uintptr_t address, unsigned count) {
-    auto& b = bucket(space, address);
+bool same_key(const FutexKey& a, const FutexKey& b) {
+    return a.object == b.object &&
+           (a.object ? a.offset == b.offset : a.space == b.space && a.address == b.address);
+}
+
+long wake(const FutexKey& key, unsigned count) {
+    auto& b = bucket(key);
     unsigned woke = 0;
     {
         LockedIrq guard(b.lock);
         COUNT(wake_calls);
         for (auto* waiter = b.waiters; waiter && woke < count; waiter = waiter->next) {
             COUNT(scanned);
-            if (waiter->space == &space && waiter->address == address && !waiter->notified) {
+            if (same_key(*waiter->key, key) && !waiter->notified) {
                 __atomic_store_n(&waiter->notified, true, __ATOMIC_RELEASE);
                 // Bucket membership pins this stack-owned queue until notification
                 // completes. Lock order is bucket -> queue -> thread -> run queue;
@@ -82,21 +88,37 @@ bool futex_statistics(tunix_futex_stats& out) {
 #endif
 }
 
-long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) {
+long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) {
     auto& space = *current_task()->process->space;
-    uint32_t observed;
-    if ((address & 3))
+    uint64_t observed;
+    const auto command = operation & ~TU_FUTEX_PRIVATE;
+    const bool wide = command == TU_FUTEX_WAIT64 || command == TU_FUTEX_WAIT64_MONOTONIC;
+    const bool absolute =
+        command == TU_FUTEX_WAIT_MONOTONIC || command == TU_FUTEX_WAIT64_MONOTONIC;
+    if (!wide)
+        value = uint32_t(value);
+    if ((address & (wide ? 7 : 3)))
         return -TU_EINVAL;
-    // Populate outside the wait-queue spinlock; its predicate remains nonfaulting.
-    if (!copy_from(space, &observed, address, sizeof(observed)))
+
+    // Pin the backing identity and populate outside bucket/queue locks. Shared
+    // predicates read the retained object frame, not a potentially remapped VA.
+    struct KeyLease {
+        FutexKey key;
+
+        ~KeyLease() {
+            release_futex_key(key);
+        }
+    } lease;
+
+    if (!acquire_futex_key(space, address, operation & TU_FUTEX_PRIVATE, lease.key, observed, wide))
         return -TU_EFAULT;
-    operation &= ~TU_FUTEX_PRIVATE; // All supported mappings are private anonymous.
+    operation &= ~TU_FUTEX_PRIVATE;
     if (operation == TU_FUTEX_WAKE) {
         if (int32_t(value) < 0)
             return -TU_EINVAL;
-        return wake(space, address, value);
+        return wake(lease.key, value);
     }
-    if (operation != TU_FUTEX_WAIT && operation != TU_FUTEX_WAIT_MONOTONIC)
+    if (operation != TU_FUTEX_WAIT && !absolute && !wide)
         return -TU_ENOSYS;
     if (observed != value)
         return -TU_EAGAIN;
@@ -105,14 +127,13 @@ long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) 
         tunix_timespec duration;
         if (!copy_from(space, &duration, timeout, sizeof(duration)))
             return -TU_EFAULT;
-        if (!wait_deadline(duration, clock::now(), operation == TU_FUTEX_WAIT_MONOTONIC, deadline))
+        if (!wait_deadline(duration, clock::now(), absolute, deadline))
             return -TU_EINVAL;
-    } else if (operation == TU_FUTEX_WAIT_MONOTONIC) {
+    } else if (absolute) {
         return -TU_EINVAL;
     }
-    Waiter waiter{&space, address, value, false, false, nullptr, nullptr, current_task()->thread,
-                  {}};
-    auto& b = bucket(space, address);
+    Waiter waiter{&lease.key, value, false, false, nullptr, nullptr, current_task()->thread, {}};
+    auto& b = bucket(lease.key);
     {
         LockedIrq guard(b.lock);
         COUNT(admissions);
@@ -129,8 +150,8 @@ long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) 
             auto& waiter = *static_cast<Waiter*>(pointer);
             if (__atomic_load_n(&waiter.notified, __ATOMIC_ACQUIRE))
                 return true;
-            uint32_t value;
-            if (!load_word(*waiter.space, waiter.address, value)) {
+            uint64_t value;
+            if (!load_futex_word(*waiter.key, value)) {
                 waiter.invalid = true;
                 return true;
             }
@@ -165,7 +186,15 @@ long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout) 
 }
 
 void futex_wake_address(Space& space, uintptr_t address) {
-    wake(space, address, UINT32_MAX);
+    const FutexKey key{&space, nullptr, address};
+    wake(key, UINT32_MAX);
+    FutexKey shared;
+    uint64_t value;
+    if (acquire_futex_key(space, address, false, shared, value)) {
+        if (shared.object)
+            wake(shared, UINT32_MAX);
+        release_futex_key(shared);
+    }
 }
 
 void wake_futex_waiters() {

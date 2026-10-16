@@ -68,10 +68,17 @@ enum {
     PROT_READ = 1,
     PROT_WRITE = 2,
     PROT_EXEC = 4,
+    MAP_SHARED = TU_MAP_SHARED,
     MAP_PRIVATE = TU_MAP_PRIVATE,
     MAP_ANONYMOUS = TU_MAP_ANONYMOUS,
     EINVAL = TU_EINVAL,
     EPERM = TU_EPERM,
+    EIO = TU_EIO,
+    E2BIG = TU_E2BIG,
+    EEXIST = TU_EEXIST,
+    EFBIG = TU_EFBIG,
+    EIDRM = TU_EIDRM,
+    ENOMSG = TU_ENOMSG,
     ENOTSUP = TU_ENOTSUP,
     EOVERFLOW = TU_EOVERFLOW,
     EDEADLK = TU_EDEADLK,
@@ -121,6 +128,8 @@ int dup(int);
 int dup2(int, int);
 int fcntl(int, int, ...);
 typedef uint32_t mode_t;
+mode_t umask(mode_t);
+int ftruncate(int, off_t);
 typedef uint32_t uid_t;
 typedef uint32_t gid_t;
 uid_t getuid(void);
@@ -205,6 +214,9 @@ enum {
     ENOPROTOOPT = TU_ENOPROTOOPT,
     EPROTONOSUPPORT = TU_EPROTONOSUPPORT,
     EAFNOSUPPORT = TU_EAFNOSUPPORT,
+    EADDRINUSE = TU_EADDRINUSE,
+    ENOSPC = TU_ENOSPC,
+    ECONNREFUSED = TU_ECONNREFUSED,
     ENFILE = TU_ENFILE,
     ERANGE = TU_ERANGE,
     EMFILE = TU_EMFILE,

@@ -34,7 +34,8 @@ struct Operations {
     unsigned (*ready)(File&) = nullptr;
     ipc::PollSource* (*source)(File&) = nullptr;
     void (*stat)(File&, tunix_stat&) = nullptr;
-    bool write_empty = false; // Message sockets may enqueue an empty record.
+    bool write_empty = false;  // Message sockets may enqueue an empty record.
+    bool transferable = false; // Anonymous leaf objects only; no outgoing file references.
 };
 
 struct File {
@@ -43,6 +44,7 @@ struct File {
     Dentry* entry = nullptr;
     const Operations* operations = nullptr;
     thread::Mutex position_lock;
+    thread::Mutex flags_lock; // Serializes flag changes with checked attribute snapshots.
     int64_t position = 0;
     uint32_t flags = 0;
     void* context = nullptr;
@@ -93,6 +95,14 @@ long get(Files& files, int descriptor, uint64_t required, File*& result);
 // Adds table references only after successful checked pair copyout. The caller
 // retains its original file references on both success and failure.
 long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer);
+constexpr unsigned max_transfer_descriptors = 4;
+long install_reference(Files& files, File& file, bool cloexec);
+long pin_description(Files& files, int descriptor, uint64_t rights, Descriptor& result);
+long get_transfer(Files& files, int descriptor, Descriptor& result);
+// May install fewer than requested at the FD ceiling. Callback copies all user
+// results before publication; false rolls reservations back without consuming refs.
+long install_received(Files& files, const Descriptor* descriptions, unsigned count, bool cloexec,
+                      bool (*copyout)(void*, const int*, unsigned), void* context);
 unsigned ready(File& file);
 void stat(File& file, tunix_stat& output);
 long rights_get(Files& files, int descriptor, uint64_t& result);

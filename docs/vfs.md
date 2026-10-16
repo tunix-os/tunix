@@ -129,9 +129,9 @@ Without explicit capability mode, global paths remain accessible and LOOKUP
 permits normal relative lookup including `..`. In capability mode only explicit
 directory-relative openat/fstatat are admitted, with absolute and parent traversal
 rejected. Successful opens start with normal descriptor rights, subject to the
-caller's credentials. Command-specific ioctl allowlists, resource delegation and
-general descriptor transfer remain subsequent work in [the IPC plan](ipc.md),
-which also records current transport quotas.
+caller's credentials. [The IPC contract](ipc.md) records bounded descriptor
+transfer, current transport quotas and restrictions on transferable object graphs.
+Command-specific ioctl allowlists and broader resource delegation remain future work.
 
 ## Terminal behavior
 
@@ -224,3 +224,15 @@ must check for a null node before querying namespace properties. File pins keep
 endpoint/source lifetime stable across checked copies and blocking operations.
 Terminal readiness is published after input/termios updates. See docs/ipc.md for
 poll/select admission, authority and concurrent-close semantics.
+
+
+SCM_RIGHTS snapshots owning descriptions plus per-FD rights under the table lock.
+Receive reserves slots before copyout and publishes only after every required copy
+succeeds. Immutable namespace files and audited shared-memory leaf objects are
+transferable; anonymous endpoints/listeners/scopes are rejected to prevent cycles.
+Named priority queues have independent open descriptions and retained object
+references across unlink. Flag changes use an open-description mutex shared by
+F_SETFL and mq_setattr, so an old-attributes copy and its update serialize without
+holding a descriptor-table spinlock across faultable copies. Process retirement
+releases its file table before publishing waitable exit status, even if internal
+Process snapshots still retain metadata.

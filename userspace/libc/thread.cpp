@@ -368,6 +368,11 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
 }
 
 extern "C" {
+uint32_t __tunix_thread_tid() {
+    auto* c = current();
+    return c ? __atomic_load_n(&c->kernel_tid, __ATOMIC_RELAXED) : 0;
+}
+
 pthread_t pthread_self() {
     auto* c = current();
     return c ? c->identity : 0;

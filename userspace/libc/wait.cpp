@@ -123,16 +123,26 @@ void brief_wait(uint32_t* word, uint32_t expected, bool handoff) {
     }
 }
 
-int park(uint32_t* word, uint32_t expected, const timespec* timeout) {
+int park(uint32_t* word, uint32_t expected, const timespec* timeout, bool shared) {
     COUNT(waits);
     const int operation = timeout ? TU_FUTEX_WAIT_MONOTONIC : TU_FUTEX_WAIT;
-    return -int(tunix_syscall6(TU_FUTEX, uintptr_t(word), operation | TU_FUTEX_PRIVATE, expected,
+    return -int(tunix_syscall6(TU_FUTEX, uintptr_t(word),
+                               operation | (shared ? 0 : TU_FUTEX_PRIVATE), expected,
                                uintptr_t(timeout), 0, 0));
 }
 
-void wake(uint32_t* word, unsigned count) {
+int park64(uint64_t* word, uint64_t expected, const timespec* timeout, bool shared) {
+    COUNT(waits);
+    const int operation = timeout ? TU_FUTEX_WAIT64_MONOTONIC : TU_FUTEX_WAIT64;
+    return -int(tunix_syscall6(TU_FUTEX, uintptr_t(word),
+                               operation | (shared ? 0 : TU_FUTEX_PRIVATE), expected,
+                               uintptr_t(timeout), 0, 0));
+}
+
+void wake(uint32_t* word, unsigned count, bool shared) {
     COUNT(wakes);
-    tunix_syscall6(TU_FUTEX, uintptr_t(word), TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, count, 0, 0, 0);
+    tunix_syscall6(TU_FUTEX, uintptr_t(word), TU_FUTEX_WAKE | (shared ? 0 : TU_FUTEX_PRIVATE),
+                   count, 0, 0, 0);
 }
 
 int deadline(clockid_t clock, const timespec* time) {

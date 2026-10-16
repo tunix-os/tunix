@@ -240,10 +240,19 @@ void attributes() {
     check(!pthread_mutexattr_init(&ma) && !pthread_condattr_init(&ca) &&
               !pthread_rwlockattr_init(&ra),
           "attribute init");
-    check(pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED) == ENOTSUP &&
-              pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_SHARED) == ENOTSUP &&
-              pthread_rwlockattr_setpshared(&ra, PTHREAD_PROCESS_SHARED) == ENOTSUP,
-          "private only");
+    check(!pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED) &&
+              !pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_SHARED) &&
+              !pthread_rwlockattr_setpshared(&ra, PTHREAD_PROCESS_SHARED),
+          "shared attributes");
+    int shared;
+    check(!pthread_mutexattr_getpshared(&ma, &shared) && shared == PTHREAD_PROCESS_SHARED &&
+              !pthread_condattr_getpshared(&ca, &shared) && shared == PTHREAD_PROCESS_SHARED &&
+              !pthread_rwlockattr_getpshared(&ra, &shared) && shared == PTHREAD_PROCESS_SHARED,
+          "shared attribute query");
+    check(!pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_PRIVATE) &&
+              !pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_PRIVATE) &&
+              !pthread_rwlockattr_setpshared(&ra, PTHREAD_PROCESS_PRIVATE),
+          "private attribute reset");
     check(pthread_mutexattr_setrobust(&ma, PTHREAD_MUTEX_ROBUST) == ENOTSUP &&
               pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) == ENOTSUP,
           "unsupported mutex modes");

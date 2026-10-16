@@ -5,14 +5,15 @@ feature baseline, with x86_64 assembly entry code and future userspace services.
 It currently boots from raw disk bytes, prints to VGA and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.
 Userspace supports COW fork, clone, exec, exit/wait, targeted futex waits, basic POSIX-oriented signals,
-a native POSIX-oriented pthread lifecycle/TLS/key and process-private synchronization subset,
+a native POSIX-oriented pthread lifecycle/TLS/key and private/shared synchronization subset,
 and a driver-thread IRQ API. Memory uses demand paging, concurrent page domains,
 SMEP/SMAP, always-on KPTI, and kernel/userspace CET shadow stacks. INVPCID and
 PKU are required; PKRU is preserved per thread. The loader supports static/dynamic PIE, startup TLS
 and non-cryptographic ASLR. The scheduler is deliberately simple. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
-Copied channels, pipes, poll/select and UNIX stream/sequenced-packet socket pairs are implemented.
-Persistent filesystems and remaining IPC stages are future work.
+Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
+rings and initial POSIX/SysV IPC subsets are implemented. Persistent filesystems
+and pathname socket/FIFO integration remain future work.
 
 ## Build and run
 
@@ -199,5 +200,8 @@ benchmarks report lifecycle/TLS costs, guest execution counters and storage peak
 [The IPC implementation plan](docs/ipc.md) records the native service transports,
 security model and six implementation stages. Implemented foundations include FD
 rights, credentials/capability mode, bounded channels/pipes, poll/select and UNIX
-stream socket pairs. Descriptor passing, named discovery, shared memory and
-POSIX/SysV IPC compatibility remain under development.
+stream/packet/datagram pairs, bounded descriptor passing, scoped discovery and
+service recovery. Shared backing/seals, process-shared synchronization, SPSC rings,
+POSIX named memory/semaphores/priority queues and SysV semaphores/messages/shared
+attachments have explicit limits documented there; full POSIX compatibility is
+not claimed.

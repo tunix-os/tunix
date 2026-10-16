@@ -1,6 +1,7 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include "wait_internal.hpp"
+extern "C" uint32_t __tunix_thread_tid();
 
 namespace {
 using namespace tunix::sync;
@@ -11,7 +12,7 @@ constexpr unsigned all = INT32_MAX;
 // These overlays are a native ABI implementation detail. may_alias permits
 // accessing the opaque public storage without disabling alias analysis globally.
 struct [[gnu::may_alias]] Mutex {
-    uint32_t state, kind, depth, reserved;
+    uint32_t state, kind, depth, shared;
     uint64_t owner;
 };
 
@@ -25,22 +26,24 @@ struct [[gnu::may_alias]] Condition {
     uint32_t clock;
     CondWaiter *head, *tail;
     pthread_mutex_t* binding;
+    uint32_t shared, waiters;
+    uint64_t sequence; // Shared conditions contain no process-local waiter pointers.
 };
 
 struct [[gnu::may_alias]] Attribute {
     uint64_t magic;
-    int option;
+    int option, shared;
 };
 
 struct [[gnu::may_alias]] Semaphore {
     uint64_t state; // Low 32: tokens; high 32: registered waiters.
-    uint32_t dead;
+    uint32_t dead, shared;
 };
 
 struct [[gnu::may_alias]] Rwlock {
     uint64_t state; // Low 32: readers or exclusive bit; high 32: waiters.
     uint64_t owner;
-    uint32_t dead;
+    uint32_t dead, shared;
 };
 
 constexpr uint32_t exclusive = 1u << 31;
@@ -62,8 +65,8 @@ uint32_t* low_word(uint64_t* state) {
     return reinterpret_cast<uint32_t*>(state);
 }
 
-uint64_t identity() {
-    return pthread_self();
+uint64_t identity(bool shared = false) {
+    return shared ? uint64_t(__tunix_thread_tid()) : pthread_self();
 }
 
 int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* timeout,
@@ -73,7 +76,7 @@ int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* 
     auto& m = object<Mutex>(public_mutex);
     if (m.kind > PTHREAD_MUTEX_RECURSIVE)
         return EINVAL;
-    const auto self = m.kind ? identity() : 0;
+    const auto self = m.kind ? identity(m.shared) : 0;
     if (m.kind && !self)
         return ENOSYS;
     if (m.kind && __atomic_load_n(&m.owner, __ATOMIC_RELAXED) == self) {
@@ -94,7 +97,7 @@ int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* 
         // fast-path owner may reset it to 1; this waiter republishes 2 before
         // sleeping. Timeout never clears another waiter's obligation.
         while (__atomic_exchange_n(&m.state, 2, __ATOMIC_ACQUIRE)) {
-            const int error = park(&m.state, 2, timeout);
+            const int error = park(&m.state, 2, timeout, m.shared);
             if (error != 0 && error != EINTR && error != EAGAIN)
                 return error;
         }
@@ -119,6 +122,38 @@ void remove(Condition& c, CondWaiter& w) {
         c.binding = nullptr;
 }
 
+int shared_condition_wait(Condition& c, pthread_mutex_t* mutex, const timespec* timeout) {
+    if (!object<Mutex>(mutex).shared)
+        return EINVAL;
+    c.lock.lock(true, true);
+    if (c.clock == destroyed || c.waiters == UINT32_MAX) {
+        c.lock.unlock(true);
+        return c.clock == destroyed ? EINVAL : EAGAIN;
+    }
+    const auto sequence = __atomic_load_n(&c.sequence, __ATOMIC_ACQUIRE);
+    ++c.waiters;
+    int error = pthread_mutex_unlock(mutex);
+    if (error) {
+        --c.waiters;
+        c.lock.unlock(true);
+        return error;
+    }
+    c.lock.unlock(true);
+    brief_wait(low_word(&c.sequence), uint32_t(sequence), true);
+    while (__atomic_load_n(&c.sequence, __ATOMIC_ACQUIRE) == sequence) {
+        error = park64(&c.sequence, sequence, timeout, true);
+        if (error && error != EAGAIN && error != EINTR)
+            break;
+    }
+    c.lock.lock(true, true);
+    if (__atomic_load_n(&c.sequence, __ATOMIC_ACQUIRE) != sequence)
+        error = 0;
+    --c.waiters;
+    c.lock.unlock(true);
+    const auto acquired = mutex_acquire(mutex, false, nullptr, true);
+    return acquired ? acquired : error;
+}
+
 int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const timespec* timeout) {
     if (!public_cond || !mutex)
         return EINVAL;
@@ -126,6 +161,8 @@ int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const ti
     auto& m = object<Mutex>(mutex);
     if (m.kind == PTHREAD_MUTEX_RECURSIVE && m.depth != 1)
         return EINVAL;
+    if (c.shared)
+        return shared_condition_wait(c, mutex, timeout);
     CondWaiter waiter;
     c.lock.lock(true);
     if (c.clock == destroyed || (c.binding && c.binding != mutex)) {
@@ -215,7 +252,7 @@ int semaphore_wait(sem_t* public_sem, bool try_only, const timespec* timeout) {
                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
                 return 0;
         } else {
-            error = park(low_word(&s.state), 0, timeout);
+            error = park(low_word(&s.state), 0, timeout, s.shared);
             if (error && error != EAGAIN)
                 break;
         }
@@ -230,7 +267,7 @@ int rw_acquire(pthread_rwlock_t* public_rw, bool writer, bool try_only, const ti
     auto& r = object<Rwlock>(public_rw);
     if (r.dead)
         return EINVAL;
-    if (writer && !identity())
+    if (writer && !identity(r.shared))
         return ENOSYS;
     uint64_t value = __atomic_load_n(&r.state, __ATOMIC_RELAXED);
     bool waiting = false;
@@ -246,15 +283,15 @@ int rw_acquire(pthread_rwlock_t* public_rw, bool writer, bool try_only, const ti
             if (__atomic_compare_exchange_n(&r.state, &value, next, false, __ATOMIC_ACQUIRE,
                                             __ATOMIC_RELAXED)) {
                 if (writer)
-                    __atomic_store_n(&r.owner, identity(), __ATOMIC_RELAXED);
+                    __atomic_store_n(&r.owner, identity(r.shared), __ATOMIC_RELAXED);
                 return 0;
             }
             continue;
         }
         if (try_only)
             return EBUSY;
-        if (active == exclusive && identity() &&
-            __atomic_load_n(&r.owner, __ATOMIC_RELAXED) == identity()) {
+        if (active == exclusive && identity(r.shared) &&
+            __atomic_load_n(&r.owner, __ATOMIC_RELAXED) == identity(r.shared)) {
             if (waiting)
                 __atomic_fetch_sub(&r.state, waiter_unit, __ATOMIC_RELAXED);
             return EDEADLK;
@@ -264,7 +301,7 @@ int rw_acquire(pthread_rwlock_t* public_rw, bool writer, bool try_only, const ti
             waiting = true;
             brief_wait(low_word(&r.state), active);
         } else {
-            const int error = park(low_word(&r.state), active, timeout);
+            const int error = park(low_word(&r.state), active, timeout, r.shared);
             if (error && error != EINTR && error != EAGAIN) {
                 __atomic_fetch_sub(&r.state, waiter_unit, __ATOMIC_RELAXED);
                 return error;
@@ -285,6 +322,7 @@ int pthread_mutex_init(pthread_mutex_t* m, const pthread_mutexattr_t* a) {
         return EINVAL;
     *m = {};
     object<Mutex>(m).kind = a ? object<const Attribute>(a).option : PTHREAD_MUTEX_NORMAL;
+    object<Mutex>(m).shared = a ? object<const Attribute>(a).shared : 0;
     return 0;
 }
 
@@ -312,7 +350,7 @@ int pthread_mutex_unlock(pthread_mutex_t* public_mutex) {
     if (m.kind > PTHREAD_MUTEX_RECURSIVE)
         return EINVAL;
     if (m.kind) {
-        const auto self = identity();
+        const auto self = identity(m.shared);
         if (!self || __atomic_load_n(&m.owner, __ATOMIC_RELAXED) != self)
             return EPERM;
         if (--m.depth)
@@ -320,7 +358,7 @@ int pthread_mutex_unlock(pthread_mutex_t* public_mutex) {
         __atomic_store_n(&m.owner, 0, __ATOMIC_RELAXED);
     }
     if (__atomic_exchange_n(&m.state, 0, __ATOMIC_RELEASE) == 2)
-        wake(&m.state);
+        wake(&m.state, 1, m.shared);
     return 0;
 }
 
@@ -341,6 +379,7 @@ int pthread_cond_init(pthread_cond_t* c, const pthread_condattr_t* a) {
         return EINVAL;
     *c = {};
     object<Condition>(c).clock = a ? object<const Attribute>(a).option : CLOCK_REALTIME;
+    object<Condition>(c).shared = a ? object<const Attribute>(a).shared : 0;
     return 0;
 }
 
@@ -348,11 +387,13 @@ int pthread_cond_destroy(pthread_cond_t* public_cond) {
     if (!public_cond)
         return EINVAL;
     auto& c = object<Condition>(public_cond);
-    c.lock.lock(true);
-    const int error = c.clock == destroyed ? EINVAL : c.head ? EBUSY : 0;
+    c.lock.lock(true, c.shared);
+    const int error = c.clock == destroyed                              ? EINVAL
+                      : (c.shared ? c.waiters != 0 : c.head != nullptr) ? EBUSY
+                                                                        : 0;
     if (!error)
         c.clock = destroyed;
-    c.lock.unlock();
+    c.lock.unlock(c.shared);
     return error;
 }
 
@@ -379,9 +420,14 @@ static int notify(pthread_cond_t* public_cond, bool broadcast) {
     if (!public_cond)
         return EINVAL;
     auto& c = object<Condition>(public_cond);
-    c.lock.lock(true);
+    c.lock.lock(true, c.shared);
     const int error = c.clock == destroyed ? EINVAL : 0;
-    if (!error) {
+    if (!error && c.shared) {
+        if (c.waiters) {
+            __atomic_add_fetch(&c.sequence, uint64_t(1), __ATOMIC_RELEASE);
+            wake(low_word(&c.sequence), broadcast ? all : 1, true);
+        }
+    } else if (!error) {
         for (auto* w = c.head; w; w = w->next) {
             if (load(&w->notified))
                 continue;
@@ -391,7 +437,7 @@ static int notify(pthread_cond_t* public_cond, bool broadcast) {
                 break;
         }
     }
-    c.lock.unlock();
+    c.lock.unlock(c.shared);
     return error;
 }
 
@@ -498,14 +544,15 @@ void __tunix_sync_postfork(long result) {
     int pthread_##name##attr_setpshared(type* a, int value) {                                      \
         if (!a || object<Attribute>(a).magic != tag)                                               \
             return EINVAL;                                                                         \
-        return value == PTHREAD_PROCESS_PRIVATE  ? 0                                               \
-               : value == PTHREAD_PROCESS_SHARED ? ENOTSUP                                         \
-                                                 : EINVAL;                                         \
+        if (value != PTHREAD_PROCESS_PRIVATE && value != PTHREAD_PROCESS_SHARED)                   \
+            return EINVAL;                                                                         \
+        object<Attribute>(a).shared = value;                                                       \
+        return 0;                                                                                  \
     }                                                                                              \
     int pthread_##name##attr_getpshared(const type* a, int* out) {                                 \
         if (!a || !out || object<const Attribute>(a).magic != tag)                                 \
             return EINVAL;                                                                         \
-        *out = PTHREAD_PROCESS_PRIVATE;                                                            \
+        *out = object<const Attribute>(a).shared;                                                  \
         return 0;                                                                                  \
     }
 ATTR_INIT(mutex, pthread_mutexattr_t, mutex_attr)
@@ -574,10 +621,9 @@ int pthread_condattr_getclock(const pthread_condattr_t* a, clockid_t* out) {
 int sem_init(sem_t* s, int shared, unsigned value) {
     if (!s || value > SEM_VALUE_MAX)
         return sem_result(EINVAL);
-    if (shared)
-        return sem_result(ENOTSUP);
     *s = {};
     object<Semaphore>(s).state = value;
+    object<Semaphore>(s).shared = shared != 0;
     return 0;
 }
 
@@ -626,7 +672,7 @@ int sem_post(sem_t* public_sem) {
     } while (!__atomic_compare_exchange_n(&s.state, &value, value + 1, false, __ATOMIC_RELEASE,
                                           __ATOMIC_RELAXED));
     if (value >> 32)
-        wake(low_word(&s.state));
+        wake(low_word(&s.state), 1, s.shared);
     return 0;
 }
 
@@ -641,6 +687,7 @@ int pthread_rwlock_init(pthread_rwlock_t* r, const pthread_rwlockattr_t* a) {
     if (!r || (a && object<const Attribute>(a).magic != rw_attr))
         return EINVAL;
     *r = {};
+    object<Rwlock>(r).shared = a ? object<const Attribute>(a).shared : 0;
     return 0;
 }
 
@@ -704,7 +751,7 @@ int pthread_rwlock_unlock(pthread_rwlock_t* public_rw) {
         return EINVAL;
     uint64_t value = __atomic_load_n(&r.state, __ATOMIC_RELAXED);
     if (uint32_t(value) == exclusive) {
-        const auto self = identity();
+        const auto self = identity(r.shared);
         if (!self || __atomic_load_n(&r.owner, __ATOMIC_RELAXED) != self)
             return EPERM;
         __atomic_store_n(&r.owner, 0, __ATOMIC_RELAXED);
@@ -720,7 +767,7 @@ int pthread_rwlock_unlock(pthread_rwlock_t* public_rw) {
     // may starve writers; wake all on phase completion because either class may
     // be at the futex queue head. No FIFO/fair scheduling promise is made.
     if (value >> 32)
-        wake(low_word(&r.state), all);
+        wake(low_word(&r.state), all, r.shared);
     return 0;
 }
 }

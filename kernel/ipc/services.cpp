@@ -1,0 +1,446 @@
+#include <kernel/ipc.hpp>
+#include <kernel/heap.hpp>
+#include "../proc/user_internal.hpp"
+#include <new>
+
+namespace kernel::ipc {
+namespace {
+constexpr unsigned names = 16, maximum_pending = 16;
+
+struct Budget {
+    uint32_t uid = 0;
+    unsigned scopes = 0, listeners = 0;
+};
+
+SpinLock budget_lock;
+Budget budgets[64];
+unsigned scope_count, listener_count;
+
+bool charge(uint32_t uid, bool scope) {
+    LockedIrq guard(budget_lock);
+    auto& total = scope ? scope_count : listener_count;
+    if (total == (scope ? 16u : 64u))
+        return false;
+    Budget* empty = nullptr;
+    for (auto& budget : budgets) {
+        if ((budget.scopes || budget.listeners) && budget.uid == uid) {
+            auto& count = scope ? budget.scopes : budget.listeners;
+            if (count == (scope ? 4u : 16u))
+                return false;
+            ++count;
+            ++total;
+            return true;
+        }
+        if (!budget.scopes && !budget.listeners)
+            empty = &budget;
+    }
+    if (!empty)
+        return false;
+    *empty = {uid, scope ? 1u : 0u, scope ? 0u : 1u};
+    ++total;
+    return true;
+}
+
+void uncharge(uint32_t uid, bool scope) {
+    LockedIrq guard(budget_lock);
+    for (auto& budget : budgets)
+        if ((budget.scopes || budget.listeners) && budget.uid == uid) {
+            --(scope ? budget.scopes : budget.listeners);
+            --(scope ? scope_count : listener_count);
+            return;
+        }
+    debug::panic("ipc", "missing service charge");
+}
+
+struct Listener;
+
+struct Scope {
+    unsigned references = 1;
+    uint32_t uid;
+    SpinLock lock;
+    Listener* entries[names]{}; // Weak references, protected through removal.
+};
+
+struct Listener {
+    unsigned references = 1;
+    Scope* scope;
+    uint32_t uid;
+    char name[64]{};
+    tunix_ucred identity;
+    TransportKind kind;
+    SpinLock lock;
+    bool closed = false, accepting = false;
+    unsigned head = 0, count = 0, backlog;
+    vfs::File* pending[maximum_pending]{};
+    thread::WaitQueue changed;
+    PollSource events;
+};
+
+void put(Scope& scope) {
+    if (!__atomic_sub_fetch(&scope.references, 1u, __ATOMIC_ACQ_REL)) {
+        uncharge(scope.uid, true);
+        memory::deallocate(&scope);
+    }
+}
+
+void put(Listener& listener) {
+    if (!__atomic_sub_fetch(&listener.references, 1u, __ATOMIC_ACQ_REL)) {
+        put(*listener.scope);
+        uncharge(listener.uid, false);
+        memory::deallocate(&listener);
+    }
+}
+
+void notify(Listener& listener) {
+    listener.changed.wake_all();
+    listener.events.notify();
+}
+
+bool equal(const char* a, const char* b) {
+    for (unsigned i = 0; i < 64; ++i) {
+        if (a[i] != b[i])
+            return false;
+        if (!a[i])
+            return true;
+    }
+    return false;
+}
+
+long name_from(uintptr_t address, char (&name)[64]) {
+    auto& space = *user::current_task()->process->space;
+    for (unsigned i = 0; i < sizeof(name); ++i) {
+        if (address > UINTPTR_MAX - i || !user::copy_from(space, &name[i], address + i, 1))
+            return -TU_EFAULT;
+        if (!name[i])
+            return i ? 0 : -TU_EINVAL;
+        if (name[i] == '/')
+            return -TU_EINVAL;
+    }
+    return -TU_ENAMETOOLONG;
+}
+
+void release_scope(vfs::File& file) {
+    put(*static_cast<Scope*>(file.context));
+}
+
+void release_listener(vfs::File& file) {
+    auto& listener = *static_cast<Listener*>(file.context);
+    // Remove the weak name before dropping the listener's base reference.
+    {
+        LockedIrq guard(listener.scope->lock);
+        for (auto& entry : listener.scope->entries)
+            if (entry == &listener)
+                entry = nullptr;
+    }
+    vfs::File* pending[maximum_pending];
+    unsigned count;
+    {
+        LockedIrq guard(listener.lock);
+        listener.closed = true;
+        count = listener.count;
+        for (unsigned i = 0; i < count; ++i)
+            pending[i] = listener.pending[(listener.head + i) % maximum_pending];
+        listener.count = 0;
+    }
+    notify(listener);
+    for (unsigned i = 0; i < count; ++i)
+        vfs::put(pending[i]);
+    put(listener);
+}
+
+unsigned listener_ready(vfs::File& file) {
+    auto& listener = *static_cast<Listener*>(file.context);
+    LockedIrq guard(listener.lock);
+    return listener.closed ? TU_POLLHUP : listener.count ? TU_POLLIN : 0;
+}
+
+PollSource* listener_source(vfs::File& file) {
+    return &static_cast<Listener*>(file.context)->events;
+}
+
+const vfs::Operations scope_operations{nullptr, nullptr, nullptr, release_scope};
+const vfs::Operations listener_operations{nullptr,          nullptr,        nullptr,
+                                          release_listener, listener_ready, listener_source};
+
+vfs::File* make_file(const vfs::Operations& operations, void* context, unsigned flags) {
+    auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
+    if (!storage)
+        return nullptr;
+    auto* file = new (storage) vfs::File{};
+    file->operations = &operations;
+    file->context = context;
+    file->flags = TU_O_RDWR | (flags & TU_O_NONBLOCK);
+    return file;
+}
+
+long get_scope(int descriptor, uint64_t rights, vfs::File*& file) {
+    auto error = vfs::get(*user::current_task()->process->files, descriptor, rights, file);
+    if (error)
+        return error;
+    if (file->operations != &scope_operations) {
+        vfs::put(file);
+        file = nullptr;
+        return -TU_EINVAL;
+    }
+    return 0;
+}
+}
+
+long service_scope(unsigned flags) {
+    if (flags & ~TU_O_CLOEXEC)
+        return -TU_EINVAL;
+    auto& process = *user::current_task()->process;
+    const auto uid = user::credentials(process).user.real;
+    if (!charge(uid, true))
+        return -TU_ENFILE;
+    auto* storage = memory::allocate(sizeof(Scope), alignof(Scope));
+    if (!storage) {
+        uncharge(uid, true);
+        return -TU_ENOMEM;
+    }
+    auto& scope = *new (storage) Scope{};
+    scope.uid = uid;
+    auto* file = make_file(scope_operations, &scope, 0);
+    if (!file) {
+        put(scope);
+        return -TU_ENOMEM;
+    }
+    const auto result = vfs::install_reference(*process.files, *file, flags & TU_O_CLOEXEC);
+    vfs::put(file);
+    return result;
+}
+
+long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned backlog) {
+    const unsigned flags = type & (TU_O_NONBLOCK | TU_O_CLOEXEC);
+    type &= ~(TU_O_NONBLOCK | TU_O_CLOEXEC);
+    if ((type != TU_SOCK_STREAM && type != TU_SOCK_SEQPACKET) || !backlog ||
+        backlog > maximum_pending)
+        return -TU_EINVAL;
+    char name[64];
+    auto error = name_from(address, name);
+    if (error)
+        return error;
+    vfs::File* scope_file;
+    error = get_scope(descriptor, TU_RIGHT_WRITE, scope_file);
+    if (error)
+        return error;
+    auto& scope = *static_cast<Scope*>(scope_file->context);
+    auto& process = *user::current_task()->process;
+    const auto credentials = user::credentials(process);
+    const auto uid = credentials.user.real;
+    if (!charge(uid, false)) {
+        vfs::put(scope_file);
+        return -TU_ENFILE;
+    }
+    auto* storage = memory::allocate(sizeof(Listener), alignof(Listener));
+    if (!storage) {
+        uncharge(uid, false);
+        vfs::put(scope_file);
+        return -TU_ENOMEM;
+    }
+    auto& listener = *new (storage) Listener{};
+    listener.scope = &scope;
+    __atomic_add_fetch(&scope.references, 1u, __ATOMIC_RELAXED);
+    listener.uid = uid;
+    listener.identity = {int32_t(process.pid), credentials.user.effective,
+                         credentials.group.effective};
+    listener.kind = type == TU_SOCK_STREAM ? TransportKind::stream : TransportKind::packet;
+    listener.backlog = backlog;
+    for (unsigned i = 0; (listener.name[i] = name[i]); ++i) {
+    }
+    auto* file = make_file(listener_operations, &listener, flags);
+    if (!file) {
+        put(listener);
+        vfs::put(scope_file);
+        return -TU_ENOMEM;
+    }
+
+    struct Publish {
+        Listener* listener;
+        long result;
+    } publish{&listener, -TU_EMFILE};
+
+    const vfs::Descriptor entry{file, TU_RIGHT_ALL};
+    const auto installed = vfs::install_received(
+        *process.files, &entry, 1, flags & TU_O_CLOEXEC,
+        [](void* p, const int* descriptors, unsigned count) {
+            auto& publish = *static_cast<Publish*>(p);
+            if (!count)
+                return false;
+            auto& listener = *publish.listener;
+            LockedIrq guard(listener.scope->lock);
+            Listener** free = nullptr;
+            for (auto& entry : listener.scope->entries) {
+                if (entry && equal(entry->name, listener.name)) {
+                    publish.result = -TU_EADDRINUSE;
+                    return false;
+                }
+                if (!entry && !free)
+                    free = &entry;
+            }
+            if (!free) {
+                publish.result = -TU_ENOSPC;
+                return false;
+            }
+            *free = &listener;
+            publish.result = descriptors[0];
+            return true;
+        },
+        &publish);
+    vfs::put(file);
+    vfs::put(scope_file);
+    return installed == -TU_EFAULT || installed >= 0 ? publish.result : installed;
+}
+
+long service_connect(int descriptor, uintptr_t address, unsigned flags) {
+    if (flags & ~(TU_O_NONBLOCK | TU_O_CLOEXEC))
+        return -TU_EINVAL;
+    char name[64];
+    auto error = name_from(address, name);
+    if (error)
+        return error;
+    vfs::File* scope_file;
+    error = get_scope(descriptor, TU_RIGHT_LOOKUP, scope_file);
+    if (error)
+        return error;
+    auto& scope = *static_cast<Scope*>(scope_file->context);
+    Listener* listener = nullptr;
+    {
+        LockedIrq guard(scope.lock);
+        for (auto* entry : scope.entries)
+            if (entry && equal(entry->name, name)) {
+                listener = entry;
+                __atomic_add_fetch(&listener->references, 1u, __ATOMIC_RELAXED);
+                break;
+            }
+    }
+    vfs::put(scope_file);
+    if (!listener)
+        return -TU_ENOENT;
+    auto& process = *user::current_task()->process;
+    long result;
+    for (;;) {
+        {
+            user::InterruptWait registration(listener->changed);
+            const auto waited = listener->changed.wait(
+                [](void* p) {
+                    auto& listener = *static_cast<Listener*>(p);
+                    LockedIrq guard(listener.lock);
+                    return listener.closed || listener.count < listener.backlog;
+                },
+                listener, flags & TU_O_NONBLOCK ? 0 : UINT64_MAX, true);
+            if (waited != thread::WaitResult::ready) {
+                result = waited == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EAGAIN;
+                break;
+            }
+        }
+        vfs::File* endpoints[2];
+        result = create_transport(flags, listener->kind, endpoints);
+        if (result)
+            break;
+        set_peer(*endpoints[0], listener->identity);
+
+        // Endpoint 1 already authenticates the connecting process snapshot.
+        struct Enqueue {
+            Listener* listener;
+            vfs::File* server;
+            long result;
+        } enqueue{listener, endpoints[1], -TU_EMFILE};
+
+        const vfs::Descriptor entry{endpoints[0], TU_RIGHT_ALL};
+        const auto installed = vfs::install_received(
+            *process.files, &entry, 1, flags & TU_O_CLOEXEC,
+            [](void* p, const int* descriptors, unsigned count) {
+                auto& enqueue = *static_cast<Enqueue*>(p);
+                if (!count)
+                    return false;
+                auto& listener = *enqueue.listener;
+                LockedIrq guard(listener.lock);
+                if (listener.closed) {
+                    enqueue.result = -TU_ECONNREFUSED;
+                    return false;
+                }
+                if (listener.count == listener.backlog) {
+                    enqueue.result = -TU_EAGAIN;
+                    return false;
+                }
+                listener.pending[(listener.head + listener.count) % maximum_pending] =
+                    enqueue.server;
+                ++listener.count;
+                enqueue.server = nullptr; // Pending queue takes the factory reference.
+                enqueue.result = descriptors[0];
+                return true;
+            },
+            &enqueue);
+        vfs::put(endpoints[0]);
+        vfs::put(enqueue.server);
+        notify(*listener);
+        result = installed == -TU_EFAULT || installed >= 0 ? enqueue.result : installed;
+        if (result != -TU_EAGAIN || (flags & TU_O_NONBLOCK))
+            break;
+    }
+    put(*listener);
+    return result;
+}
+
+long service_accept(int descriptor, unsigned flags) {
+    if (flags & ~(TU_O_NONBLOCK | TU_O_CLOEXEC))
+        return -TU_EINVAL;
+    auto& process = *user::current_task()->process;
+    vfs::File* file;
+    const auto error = vfs::get(*process.files, descriptor, TU_RIGHT_READ, file);
+    if (error)
+        return error;
+    if (file->operations != &listener_operations) {
+        vfs::put(file);
+        return -TU_EINVAL;
+    }
+    auto& listener = *static_cast<Listener*>(file->context);
+    const bool nonblocking = __atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK;
+    thread::WaitResult waited;
+    {
+        user::InterruptWait registration(listener.changed);
+        waited = listener.changed.wait(
+            [](void* p) {
+                auto& listener = *static_cast<Listener*>(p);
+                LockedIrq guard(listener.lock);
+                if (listener.closed)
+                    return true;
+                if (!listener.count || listener.accepting)
+                    return false;
+                listener.accepting = true;
+                return true;
+            },
+            &listener, nonblocking ? 0 : UINT64_MAX, true);
+    }
+    long result = waited == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EAGAIN;
+    if (waited == thread::WaitResult::ready) {
+        vfs::File* endpoint = nullptr;
+        {
+            LockedIrq guard(listener.lock);
+            if (!listener.closed)
+                endpoint = listener.pending[listener.head];
+        }
+        result = -TU_ECONNREFUSED;
+        if (endpoint) {
+            __atomic_store_n(&endpoint->flags, uint32_t(TU_O_RDWR | (flags & TU_O_NONBLOCK)),
+                             __ATOMIC_RELEASE);
+            result = vfs::install_reference(*process.files, *endpoint, flags & TU_O_CLOEXEC);
+            {
+                LockedIrq guard(listener.lock);
+                if (result >= 0) {
+                    listener.pending[listener.head] = nullptr;
+                    listener.head = (listener.head + 1) % maximum_pending;
+                    --listener.count;
+                }
+                listener.accepting = false;
+            }
+            if (result >= 0)
+                vfs::put(endpoint);
+        }
+        notify(listener);
+    }
+    vfs::put(file);
+    return result;
+}
+}

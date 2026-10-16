@@ -36,7 +36,7 @@ def main():
         fields = dict(item.split('=', 1) for item in line.split()[1:])
         key = (fields.pop('transport'), fields.pop('domain'), int(fields.pop('bytes')))
         groups[key].append({k: int(v) for k, v in fields.items()})
-    if len(groups) != 16:
+    if len(groups) != 41:
         raise SystemExit('missing IPC workloads')
     rows = []
     for (transport, domain, size), samples in groups.items():
@@ -45,6 +45,29 @@ def main():
         rows.append(dict(transport=transport, domain=domain, bytes=size, samples=samples,
                          median_roundtrip_ns=statistics.median(r['ns']/r['roundtrips'] for r in samples),
                          median_p99_ns=statistics.median(r['p99_ns'] for r in samples)))
+    throughput_groups = collections.defaultdict(list)
+    for line in output.splitlines():
+        if not line.startswith('ipc-throughput '):
+            continue
+        fields = dict(item.split('=', 1) for item in line.split()[1:])
+        key = (fields.pop('transport'), int(fields.pop('bytes')))
+        throughput_groups[key].append({k: int(v) for k, v in fields.items()})
+    if len(throughput_groups) != 6:
+        raise SystemExit('missing throughput workloads')
+    throughput = []
+    for (transport, size), samples in throughput_groups.items():
+        if sorted(row['sample'] for row in samples) != list(range(9)):
+            raise SystemExit('missing/duplicate throughput samples')
+        throughput.append(dict(transport=transport, bytes=size, samples=samples,
+            median_mib_s=statistics.median(size*r['messages']*1e9/r['ns']/1048576 for r in samples)))
+    fanin = []
+    for line in output.splitlines():
+        if line.startswith('ipc-fanin '):
+            fields = dict(item.split('=', 1) for item in line.split()[1:])
+            transport = fields.pop('transport')
+            fanin.append(dict(transport=transport, **{k: int(v) for k, v in fields.items()}))
+    if sorted(row['sample'] for row in fanin) != list(range(9)):
+        raise SystemExit('missing/duplicate fan-in samples')
     source_paths = subprocess.check_output(
         ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=ROOT
     ).decode().split('\0')
@@ -59,10 +82,12 @@ def main():
                     qemu=subprocess.check_output([str(QEMU), '--version'], text=True).splitlines()[0],
                     qemu_revision=subprocess.check_output(['git', '-C', str(ROOT/'qemu'), 'rev-parse', 'HEAD'], text=True).strip(),
                     note='Virtualized round-trip wall time, including scheduling and clock-read overhead; not one-way latency.')
-    (args.output/'results.json').write_text(json.dumps(dict(results=rows, metadata=metadata), indent=2)+'\n')
+    (args.output/'results.json').write_text(json.dumps(dict(results=rows, throughput=throughput, fanin=fanin, metadata=metadata), indent=2)+'\n')
     for row in rows:
         print(f"{row['transport']:7} {row['domain']:7} {row['bytes']:4} bytes "
               f"{row['median_roundtrip_ns']:.0f} ns/roundtrip p99 {row['median_p99_ns']:.0f} ns")
+    for row in throughput:
+        print(f"throughput {row['transport']:10} {row['bytes']:4} bytes {row['median_mib_s']:.1f} MiB/s")
     return 0
 
 if __name__ == '__main__':

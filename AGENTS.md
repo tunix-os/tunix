@@ -435,7 +435,7 @@ commands. Follow the user's next instruction before advancing stages.
 
 `pthread_atfork` snapshots up to 128 registrations and invokes prepare in reverse,
 parent/child in forward order, outside libc locks. Internal fork lock order is
-transactions -> thread/key registry -> active once frames -> atexit -> atfork.
+transactions -> thread/key registry -> active once frames -> named semaphore cache -> atexit -> atfork.
 Repair sibling once initializers before reclaiming vanished stacks; preserve the
 caller's active initializer frames. Application locks are not automatically repaired.
 Read the lifecycle audit in docs/userspace.md before adding libc-owned shared state.
@@ -468,3 +468,34 @@ consumes only after success. Read docs/ipc.md for limits and remaining stages.
 `make benchmark-ipc USER_TEST_CPUS=4` retains VM round-trip samples. RAM copy
 helpers use baseline-safe REP instructions with ERMS/FSRM tuning; never pass raw
 user pointers or MMIO, weaken checked-copy locking, or enable SIMD globally.
+
+
+## IPC continuation (2026-10-15)
+
+Read `docs/ipc.md` for the six-stage IPC plan and implemented limits. Copied
+channels/pipes, poll/select, UNIX stream/packet/datagram pairs, bounded SCM_RIGHTS,
+native scoped services, shared backing/seals, object-keyed futexes, process-shared
+mutex/condition/RW/semaphores, SPSC rings and initial SysV semaphore/message APIs
+now exist. These additions supersede earlier generic-IPC-deferred statements;
+path-bound sockets and the remaining named POSIX/SysV shared-memory adapters are
+still pending. Do not claim full POSIX/XSI or Linux binary compatibility.
+
+Last-thread process retirement closes the file-table reference and applies SysV
+SEM_UNDO before waitable exit publication, independently of internal metadata
+snapshot references. Shared futex admissions retain backing objects and offsets
+across unmap/remap. Shared VM page locks follow topology -> space page domain ->
+object page domain -> frame bucket. Write sealing counts mapping maximum rights
+through split/fork, not only currently writable PTEs. Native shared memory is a
+transferable leaf object; endpoints, listeners and scopes remain nontransferable
+to prevent reference cycles. `make test-userspace` requires the new IPC markers;
+`make benchmark-ipc` retains copied/ring workloads and wait-policy variants.
+
+
+The IPC compatibility slice now also provides POSIX priority queues, named shared
+memory/semaphores, umask and SysV shared attachments. Consult docs/ipc.md for limits:
+live shared-memory resizing returns EBUSY, partial SysV unmapping returns EINVAL,
+realtime IPC time fields are zero, mq_notify and pathname socket/FIFO APIs remain
+pending. Named semaphore mapping-cache locks are included after once and before
+atexit in libc's fork lock order. SysV attachment references live in Space, copy
+on fork and retire with exec/exit; generic whole-range unmap also detaches them.
+Do not free attachment metadata before mapped backing references are retired.

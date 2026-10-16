@@ -32,9 +32,10 @@ private:
 
 long poll(uintptr_t address, uint64_t count, int timeout);
 long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, uintptr_t time);
-enum class TransportKind { channel, pipe, stream, packet };
+enum class TransportKind { channel, pipe, stream, packet, datagram };
 long create_pair(uintptr_t address, unsigned flags, TransportKind kind);
 long socket_message(int descriptor, uintptr_t address, size_t bytes, unsigned flags, bool sending);
+long socket_message_header(int descriptor, uintptr_t address, unsigned flags, bool sending);
 long socket_pair(int domain, int type, int protocol, uintptr_t address);
 long socket_shutdown(int descriptor, int how);
 long socket_option(int descriptor, int level, int option, uintptr_t value, uintptr_t length);

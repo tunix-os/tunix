@@ -303,7 +303,7 @@ extern "C" void ipc_tests() {
     close(pair[0]);
     check(socketpair(99, SOCK_STREAM, 0, pair) == -1 && errno == EAFNOSUPPORT,
           "socket family validation");
-    check(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == -1 && errno == EPROTONOSUPPORT,
+    check(socketpair(AF_UNIX, 99, 0, pair) == -1 && errno == EPROTONOSUPPORT,
           "unimplemented socket kind rejection");
     check(shutdown(1, SHUT_WR) == -1 && errno == ENOTSOCK, "socket backend validation");
 
@@ -339,6 +339,21 @@ extern "C" void ipc_tests() {
     }
     close(pair[0]);
     check(recv(pair[1], &prefix, 1, 0) == 0, "packet peer EOF");
+    close(pair[1]);
+
+    check(!socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, pair), "datagram pair");
+    type_size = sizeof(type);
+    check(!getsockopt(pair[0], SOL_SOCKET, SO_TYPE, &type, &type_size) && type == SOCK_DGRAM,
+          "datagram type");
+    check(send(pair[0], nullptr, 0, 0) == 0 && recv(pair[1], nullptr, 0, 0) == 0, "empty datagram");
+    check(send(pair[0], &value, sizeof(value), 0) == sizeof(value) &&
+              recv(pair[1], &prefix, 1, MSG_TRUNC) == sizeof(value),
+          "datagram truncation");
+    close(pair[0]);
+    check(recv(pair[1], &prefix, 1, 0) == -1 && errno == EAGAIN,
+          "datagram peer close is not stream EOF");
+    check(send(pair[1], &prefix, 1, 0) == -1 && errno == ECONNREFUSED,
+          "datagram peer loss does not raise SIGPIPE");
     close(pair[1]);
 
     int occupied[256];

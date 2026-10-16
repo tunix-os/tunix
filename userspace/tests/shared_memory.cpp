@@ -1,0 +1,178 @@
+#include <tunix/ipc.h>
+#include <tunix/capability.h>
+#include <sys/socket.h>
+#include <pthread.h>
+#if TUNIX_SELF_TESTS
+namespace {
+void check(bool ok, const char* text) {
+    if (!ok) {
+        write(2, "shared: FAILED ", 15);
+        write(2, text, strlen(text));
+        write(2, "\n", 1);
+        _exit(91);
+    }
+}
+
+void wait_value(uint32_t* word, uint32_t value) {
+    while (__atomic_load_n(word, __ATOMIC_ACQUIRE) != value) {
+        const auto observed = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+        if (observed == value)
+            break;
+        const timespec timeout{2, 0};
+        const int result = futex(word, TU_FUTEX_WAIT, observed, &timeout);
+        check(!result || errno == EAGAIN || errno == EINTR, "shared futex wait");
+    }
+}
+
+void publish(uint32_t* word, uint32_t value) {
+    __atomic_store_n(word, value, __ATOMIC_RELEASE);
+    check(futex(word, TU_FUTEX_WAKE, 1, nullptr) >= 0, "shared futex wake");
+}
+
+struct Waiter {
+    uint32_t* word;
+    unsigned ready = 0;
+    int result = -1;
+};
+
+void* wait_remapped(void* pointer) {
+    auto& waiter = *static_cast<Waiter*>(pointer);
+    __atomic_store_n(&waiter.ready, 1u, __ATOMIC_RELEASE);
+    const timespec timeout{2, 0};
+    waiter.result = futex(waiter.word, TU_FUTEX_WAIT, 0, &timeout);
+    return nullptr;
+}
+}
+
+extern "C" void shared_memory_tests() {
+    check(tunix_shm_create(1, 0) == -1 && errno == EINVAL, "shared size alignment");
+    const int object = tunix_shm_create(8192, O_CLOEXEC);
+    check(object >= 0, "shared object creation");
+    struct stat information;
+    check(!fstat(object, &information) && information.st_size == 8192, "shared size metadata");
+    auto* first =
+        static_cast<uint32_t*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, object, 0));
+    auto* second =
+        static_cast<uint32_t*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, object, 0));
+    check(first != MAP_FAILED && second != MAP_FAILED && first != second, "shared aliases");
+    check(!first[0] && !second[0], "shared zero fill");
+    auto* wide = reinterpret_cast<uint64_t*>(first + 4);
+    __atomic_store_n(wide, uint64_t(1) << 32, __ATOMIC_RELEASE);
+    check(tunix_syscall6(TU_FUTEX, uintptr_t(wide), TU_FUTEX_WAIT64, 0, 0, 0, 0) == -EAGAIN,
+          "wide futex compares high bits");
+    check(tunix_syscall6(TU_FUTEX, uintptr_t(wide) + 4, TU_FUTEX_WAIT64, 0, 0, 0, 0) == -EINVAL,
+          "wide futex alignment");
+    check(tunix_shm_add_seals(object, TU_SHM_SEAL_WRITE) == -1 && errno == EBUSY,
+          "write seal rejects writable aliases");
+    const pid_t child = fork();
+    check(child >= 0, "shared fork");
+    if (!child) {
+        check(!munmap(first, 8192) && !munmap(second, 8192), "child removes inherited aliases");
+        auto* mapped = static_cast<uint32_t*>(mmap(reinterpret_cast<void*>(0x6000000000ull), 8192,
+                                                   PROT_READ | PROT_WRITE, MAP_SHARED, object, 0));
+        check(mapped != MAP_FAILED && mapped != first && mapped != second, "different process VA");
+        for (uint32_t i = 1; i <= 64; ++i) {
+            wait_value(mapped, i);
+            publish(mapped + 1, i);
+        }
+        mapped[1024] = 0xabcdef;
+        check(!munmap(mapped, 8192), "child shared unmap");
+        _exit(0);
+    }
+    for (uint32_t i = 1; i <= 64; ++i) {
+        publish(first, i);
+        wait_value(second + 1, i);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && status == 0, "shared child completion");
+    check(first[1024] == 0xabcdef && second[1024] == 0xabcdef, "fork demand pages stay shared");
+    check(!mprotect(second, 4096, PROT_READ) && !mprotect(second, 4096, PROT_READ | PROT_WRITE),
+          "shared protection cycle");
+    second[3] = 77;
+    check(first[3] == 77, "mprotect does not introduce COW");
+    Waiter waiter{first + 2};
+    pthread_t thread;
+    check(!pthread_create(&thread, nullptr, wait_remapped, &waiter), "remap waiter");
+    while (!__atomic_load_n(&waiter.ready, __ATOMIC_ACQUIRE))
+        sched_yield();
+    const timespec settle{0, 10000000};
+    nanosleep(&settle, nullptr);
+    check(!munmap(first, 8192), "unmap admitting VA");
+    auto* replacement = static_cast<uint32_t*>(
+        mmap(first, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(replacement == first, "reuse original VA for unrelated storage");
+    replacement[2] = 999;
+    __atomic_store_n(second + 2, 1u, __ATOMIC_RELEASE);
+    check(futex(second + 2, TU_FUTEX_WAKE, 1, nullptr) == 1, "wake retained object identity");
+    check(!pthread_join(thread, nullptr) && waiter.result == 0, "shared wait survives VA reuse");
+    check(!munmap(replacement, 8192), "replacement unmap");
+    check(!munmap(second, 4096), "partial shared unmap");
+    check(tunix_shm_add_seals(object, TU_SHM_SEAL_WRITE) == -1 && errno == EBUSY,
+          "split retains write lease");
+    check(!munmap(second + 1024, 4096), "remaining shared unmap");
+
+    const int readonly = dup(object);
+    check(readonly >= 0 && !tunix_fd_rights_limit(readonly, TU_RIGHT_MAP_READ | TU_RIGHT_STAT |
+                                                                TU_RIGHT_TRANSFER),
+          "read-only delegation");
+    check(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, readonly, 0) == MAP_FAILED &&
+              errno == EACCES,
+          "map authority enforcement");
+    auto* read_view =
+        static_cast<uint32_t*>(mmap(nullptr, 8192, PROT_READ, MAP_SHARED, readonly, 0));
+    check(read_view != MAP_FAILED && read_view[1024] == 0xabcdef, "read-only object mapping");
+    check(mprotect(read_view, 4096, PROT_READ | PROT_WRITE) == -1 && errno == EACCES,
+          "mprotect cannot regain delegated rights");
+    check(!tunix_shm_add_seals(object, TU_SHM_SEAL_WRITE) &&
+              !tunix_shm_add_seals(object, TU_SHM_SEAL_SEAL) &&
+              tunix_shm_get_seals(object) == (TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL),
+          "seal immutable data");
+    check(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, object, 0) == MAP_FAILED &&
+              errno == EPERM,
+          "sealed object rejects write mappings");
+    auto* sealed = static_cast<uint32_t*>(mmap(nullptr, 4096, PROT_READ, MAP_SHARED, object, 4096));
+    check(sealed != MAP_FAILED && sealed[0] == 0xabcdef, "sealed offset mapping");
+    check(mprotect(sealed, 4096, PROT_READ | PROT_WRITE) == -1 && errno == EACCES,
+          "sealed read mapping cannot become writable");
+    check(mmap(nullptr, 4096, PROT_EXEC, MAP_SHARED, object, 0) == MAP_FAILED,
+          "shared objects are non-executable");
+
+    int sockets[2];
+    check(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sockets), "shared handle transport");
+    alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(int))]{};
+    msghdr message{};
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    auto* header = CMSG_FIRSTHDR(&message);
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    memcpy(CMSG_DATA(header), &readonly, sizeof(readonly));
+    check(sendmsg(sockets[0], &message, 0) == 0, "transfer shared leaf object");
+    close(readonly);
+    check(recvmsg(sockets[1], &message, MSG_CMSG_CLOEXEC) == 0 && !(message.msg_flags & MSG_CTRUNC),
+          "receive shared leaf object");
+    int received;
+    memcpy(&received, CMSG_DATA(CMSG_FIRSTHDR(&message)), sizeof(received));
+    auto* passed =
+        static_cast<uint32_t*>(mmap(nullptr, 4096, PROT_READ, MAP_SHARED, received, 4096));
+    check(passed != MAP_FAILED && passed[0] == 0xabcdef, "map transferred object");
+    close(received);
+    close(sockets[0]);
+    close(sockets[1]);
+    close(object);
+    check(passed[0] == 0xabcdef && read_view[1024] == 0xabcdef, "mappings outlive descriptors");
+    check(!munmap(passed, 4096) && !munmap(sealed, 4096) && !munmap(read_view, 8192),
+          "shared reclamation");
+    int quota[16];
+    for (auto& fd : quota) {
+        fd = tunix_shm_create(4096, 0);
+        check(fd >= 0, "shared quota recovery");
+    }
+    check(tunix_shm_create(4096, 0) == -1 && errno == ENFILE, "shared object quota");
+    for (auto fd : quota)
+        close(fd);
+    const char done[] = "userspace: shared memory/futex/seals passed\n";
+    write(1, done, sizeof(done) - 1);
+}
+#endif

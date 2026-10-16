@@ -1,5 +1,6 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/console.hpp>
+#include <kernel/ipc.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/x86_io.hpp>
 #include <kernel/smp.hpp>
@@ -34,6 +35,72 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
+    case TU_SHMGET:
+        return ipc::sysv_memory_get(int(a), b, unsigned(c));
+    case TU_SHMAT:
+        return ipc::sysv_memory_attach(int(a), b, unsigned(c));
+    case TU_SHMCTL:
+        return ipc::sysv_memory_control(int(a), int(b), c);
+    case TU_SHMDT:
+        return detach_shared(*current_task()->process->space, a);
+    case TU_NAMED_MEMORY_OPEN:
+        if (d > 1)
+            return -TU_EINVAL;
+        return ipc::named_memory_open(a, unsigned(b), unsigned(c), bool(d), unsigned(e));
+    case TU_NAMED_MEMORY_UNLINK:
+        if (b > 1)
+            return -TU_EINVAL;
+        return ipc::named_memory_unlink(a, bool(b));
+    case TU_FTRUNCATE:
+        if (int64_t(b) < 0)
+            return -TU_EINVAL;
+        return ipc::shared_resize(int(a), b);
+    case TU_UMASK: {
+        auto& process = *current_task()->process;
+        LockedIrq guard(process.authority_lock);
+        const auto previous = process.creation_mask;
+        process.creation_mask = unsigned(a) & 0777;
+        return previous;
+    }
+    case TU_MQ_OPEN:
+        return ipc::posix_queue_open(a, unsigned(b), unsigned(c), d);
+    case TU_MQ_UNLINK:
+        return ipc::posix_queue_unlink(a);
+    case TU_MQ_ATTR:
+        return ipc::posix_queue_attributes(int(a), b, c);
+    case TU_MQ_SEND:
+    case TU_MQ_RECEIVE:
+        return ipc::posix_queue_transfer(int(a), b, c, d, e, frame.rax == TU_MQ_SEND);
+    case TU_MSGGET:
+        return ipc::message_get(int(a), unsigned(b));
+    case TU_MSGCTL:
+        return ipc::message_control(int(a), int(b), c);
+    case TU_MSGSND:
+        return ipc::message_send(int(a), b, c, unsigned(d));
+    case TU_MSGRCV:
+        return ipc::message_receive(int(a), b, c, int64_t(d), unsigned(e));
+    case TU_SEMGET:
+        return ipc::semaphore_get(int(a), int(b), unsigned(c));
+    case TU_SEMCTL:
+        return ipc::semaphore_control(int(a), unsigned(b), int(c), d);
+    case TU_SEMOP:
+        return ipc::semaphore_operate(int(a), b, c);
+    case TU_SHM_CREATE:
+        return ipc::shared_create(a, unsigned(b));
+    case TU_SHM_ADD_SEALS:
+    case TU_SHM_GET_SEALS:
+        return ipc::shared_control(int(a), unsigned(b), frame.rax == TU_SHM_ADD_SEALS);
+    case TU_SERVICE_SCOPE:
+        return ipc::service_scope(unsigned(a));
+    case TU_SERVICE_LISTEN:
+        return ipc::service_listen(int(a), b, unsigned(c), unsigned(d));
+    case TU_SERVICE_CONNECT:
+        return ipc::service_connect(int(a), b, unsigned(c));
+    case TU_SERVICE_ACCEPT:
+        return ipc::service_accept(int(a), unsigned(b));
+    case TU_SENDMSG:
+    case TU_RECVMSG:
+        return ipc::socket_message_header(int(a), b, unsigned(c), frame.rax == TU_SENDMSG);
     case TU_SENDTO:
     case TU_RECVFROM:
         if (e || frame.r9)
@@ -124,7 +191,7 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return signal_send(int32_t(a), int(c), int32_t(b));
     case TU_FUTEX:
-        return futex(a, int(b), uint32_t(c), d);
+        return futex(a, int(b), c, d);
     case TU_SET_TID_ADDRESS:
         if (a & 3)
             return -TU_EINVAL;
@@ -163,6 +230,10 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_FCNTL:
         return file_syscall(int(frame.rax), a, b, c, d);
     case TU_MMAP:
+        if (d == TU_MAP_SHARED && (c & ~3ull))
+            return -TU_EINVAL;
+        if (d == TU_MAP_SHARED)
+            return ipc::shared_map(int(e), a, b, unsigned(c), frame.r9);
         if (d != (TU_MAP_PRIVATE | TU_MAP_ANONYMOUS) || int64_t(e) != -1 || frame.r9 ||
             (c & ~7ull) || (c & 6) == 6)
             return -TU_EINVAL;
@@ -174,11 +245,11 @@ long dispatch(x86::InterruptFrame& frame) {
         if (!b || b > top - bottom - 4095 || (a & 4095) ||
             !valid_range(a, (b + 4095) & ~uint64_t(4095)))
             return -TU_EINVAL;
-        return unmap(*p.space, a, (b + 4095) & ~uint64_t(4095)) ? 0 : -TU_ENOMEM;
+        return unmap_checked(*p.space, a, (b + 4095) & ~uint64_t(4095));
     case TU_MPROTECT:
         if (!b || b > top - bottom - 4095 || (a & 4095) || (c & ~7ull) || (c & 6) == 6)
             return -TU_EINVAL;
-        return protect(*p.space, a, (b + 4095) & ~uint64_t(4095), unsigned(c)) ? 0 : -TU_ENOMEM;
+        return protect_checked(*p.space, a, (b + 4095) & ~uint64_t(4095), unsigned(c));
     case TU_ARCH_PRCTL:
         if (a == TU_ARCH_THREAD_STATS) {
             tunix_thread_stats stats;

@@ -29,6 +29,16 @@ test-userspace test-user-irqs:
 	  --require 'userspace: dynamic PIE/TLS/RELRO passed' \
 	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
 	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed' \
+	  --require 'userspace: shared rings passed' \
+	  --require 'userspace: SysV semaphore sets passed' \
+	  --require 'userspace: SysV typed messages passed' \
+	  --require 'userspace: POSIX priority queues passed' \
+	  --require 'userspace: POSIX named memory/semaphores passed' \
+	  --require 'userspace: SysV shared attachments passed' \
+	  --require 'userspace: process-shared synchronization passed' \
+	  --require 'userspace: shared memory/futex/seals passed' \
+	  --require 'userspace: scoped services/recovery passed' \
+	  --require 'userspace: descriptor transfer passed' \
 	  --require 'userspace: channels/pipes/poll passed' \
 	  --require 'userspace: credentials/capability mode passed' \
 	  --require 'userspace: descriptor authority/growth passed' \

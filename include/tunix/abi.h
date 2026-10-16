@@ -18,11 +18,40 @@ enum tunix_syscall {
     TU_SELECT = 23,
     TU_SOCKETPAIR = 53,
     TU_SENDTO = 44,
+    TU_SENDMSG = 46,
+    TU_RECVMSG = 47,
     TU_RECVFROM = 45,
     TU_SHUTDOWN = 48,
     TU_GETSOCKOPT = 55,
     TU_PIPE2 = 293,
     TU_CHANNEL_PAIR = 526,
+    TU_SERVICE_SCOPE = 527,
+    TU_SERVICE_LISTEN = 528,
+    TU_SERVICE_CONNECT = 529,
+    TU_SERVICE_ACCEPT = 530,
+    TU_SHM_CREATE = 531,
+    TU_SHM_ADD_SEALS = 532,
+    TU_SHM_GET_SEALS = 533,
+    TU_SEMGET = 64,
+    TU_SEMOP = 65,
+    TU_SEMCTL = 66,
+    TU_MSGGET = 68,
+    TU_MSGSND = 69,
+    TU_MSGRCV = 70,
+    TU_MSGCTL = 71,
+    TU_MQ_OPEN = 534,
+    TU_MQ_UNLINK = 535,
+    TU_MQ_SEND = 536,
+    TU_MQ_RECEIVE = 537,
+    TU_MQ_ATTR = 538,
+    TU_NAMED_MEMORY_OPEN = 539,
+    TU_NAMED_MEMORY_UNLINK = 540,
+    TU_FTRUNCATE = 77,
+    TU_SHMGET = 29,
+    TU_SHMAT = 30,
+    TU_SHMCTL = 31,
+    TU_SHMDT = 67,
+    TU_UMASK = 95,
     TU_MMAP = 9,
     TU_MPROTECT = 10,
     TU_MUNMAP = 11,
@@ -94,6 +123,10 @@ enum tunix_errno {
     TU_ESRCH = 3,
     TU_EINTR = 4,
     TU_EIO = 5,
+    TU_EEXIST = 17,
+    TU_EFBIG = 27,
+    TU_EIDRM = 43,
+    TU_ENOMSG = 42,
     TU_E2BIG = 7,
     TU_ENOEXEC = 8,
     TU_EBADF = 9,
@@ -116,6 +149,9 @@ enum tunix_errno {
     TU_ENOPROTOOPT = 92,
     TU_EPROTONOSUPPORT = 93,
     TU_EAFNOSUPPORT = 97,
+    TU_EADDRINUSE = 98,
+    TU_ENOSPC = 28,
+    TU_ECONNREFUSED = 111,
     TU_ENFILE = 23,
     TU_EROFS = 30,
     TU_EDEADLK = 35,
@@ -142,14 +178,18 @@ enum { TU_WNOHANG = 1, TU_WUNTRACED = 2, TU_WCONTINUED = 8 };
 
 enum { TU_PROT_READ = 1, TU_PROT_WRITE = 2, TU_PROT_EXEC = 4 };
 
-enum { TU_MAP_PRIVATE = 2, TU_MAP_ANONYMOUS = 0x20 };
+enum { TU_MAP_SHARED = 1, TU_MAP_PRIVATE = 2, TU_MAP_ANONYMOUS = 0x20 };
+
+enum { TU_SHM_SEAL_WRITE = 1, TU_SHM_SEAL_SEAL = 2 };
 
 enum {
     TU_FUTEX_WAIT = 0,
     TU_FUTEX_WAKE = 1,
     TU_FUTEX_PRIVATE = 128,
     /* Tunix extension: timeout is an absolute CLOCK_MONOTONIC deadline. */
-    TU_FUTEX_WAIT_MONOTONIC = 256
+    TU_FUTEX_WAIT_MONOTONIC = 256,
+    TU_FUTEX_WAIT64 = 258,
+    TU_FUTEX_WAIT64_MONOTONIC = 259
 };
 
 enum { TU_CLOCK_REALTIME = 0, TU_CLOCK_MONOTONIC = 1 };
@@ -361,15 +401,51 @@ enum tunix_fd_right {
     TU_RIGHT_SETFL = 1ull << 8,
     TU_RIGHT_POLL = 1ull << 9,
     TU_RIGHT_SOCKET_CONTROL = 1ull << 10,
-    TU_RIGHT_ALL = (1ull << 11) - 1
+    TU_RIGHT_TRANSFER = 1ull << 11,
+    TU_RIGHT_MAP_READ = 1ull << 12,
+    TU_RIGHT_MAP_WRITE = 1ull << 13,
+    TU_RIGHT_SEAL = 1ull << 14,
+    TU_RIGHT_ALL = (1ull << 15) - 1
+};
+
+struct tunix_iovec {
+    uint64_t base, length;
+};
+
+struct tunix_msghdr {
+    uint64_t name;
+    uint32_t namelen, padding;
+    uint64_t iov, iovlen, control, controllen;
+    int32_t flags;
+    uint32_t reserved;
+};
+
+struct tunix_cmsghdr {
+    uint64_t length;
+    int32_t level, type;
 };
 
 enum tunix_socket_constant {
-    TU_MSG_PEEK = 2, TU_MSG_TRUNC = 32, TU_MSG_DONTWAIT = 64, TU_MSG_NOSIGNAL = 16384,
-    TU_AF_UNIX = 1, TU_SOCK_STREAM = 1, TU_SOCK_SEQPACKET = 5, TU_SOL_SOCKET = 1,
-    TU_SO_TYPE = 3, TU_SO_ERROR = 4, TU_SO_PEERCRED = 17
+    TU_MSG_CTRUNC = 8,
+    TU_MSG_CMSG_CLOEXEC = 0x40000000,
+    TU_MSG_PEEK = 2,
+    TU_MSG_TRUNC = 32,
+    TU_MSG_DONTWAIT = 64,
+    TU_MSG_NOSIGNAL = 16384,
+    TU_AF_UNIX = 1,
+    TU_SOCK_STREAM = 1,
+    TU_SOCK_DGRAM = 2,
+    TU_SOCK_SEQPACKET = 5,
+    TU_SOL_SOCKET = 1,
+    TU_SO_TYPE = 3,
+    TU_SO_ERROR = 4,
+    TU_SO_PEERCRED = 17
 };
-struct tunix_ucred { int32_t pid; uint32_t uid, gid; };
+
+struct tunix_ucred {
+    int32_t pid;
+    uint32_t uid, gid;
+};
 
 struct tunix_timeval {
     int64_t tv_sec, tv_usec;
@@ -387,4 +463,8 @@ enum tunix_poll_event {
     TU_POLLERR = 0x008,
     TU_POLLHUP = 0x010,
     TU_POLLNVAL = 0x020
+};
+
+struct tunix_mq_attr {
+    int64_t mq_flags, mq_maxmsg, mq_msgsize, mq_curmsgs;
 };

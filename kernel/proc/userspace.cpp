@@ -1,5 +1,6 @@
 #include "user_internal.hpp"
 #include <kernel/heap.hpp>
+#include <kernel/ipc.hpp>
 #include <kernel/console.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/x86_io.hpp>
@@ -117,6 +118,7 @@ Process* prepare_process(Process* parent, uint64_t flags) {
         {
             LockedIrq guard(parent->authority_lock);
             p->credentials = parent->credentials;
+            p->creation_mask = parent->creation_mask;
             p->capability_mode = parent->capability_mode;
             p->capabilities = parent->capabilities;
         }
@@ -739,6 +741,14 @@ void reap_process(Process& p) {
             if (!__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE))
                 p.status = last_status;
             release_interrupts(p.pid);
+            ipc::semaphore_exit(p);
+            // Exit closes this process's descriptor-table reference before
+            // publishing waitable status. Registry/signal snapshot references
+            // may keep the Process alive, but must not retain IPC authority,
+            // listener names or queued handles after waitpid reports exit.
+            auto* retired_files = p.files;
+            p.files = nullptr;
+            release_files(retired_files);
             release_space(*p.space);
             p.space = nullptr;
             {

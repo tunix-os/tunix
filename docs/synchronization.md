@@ -1,4 +1,4 @@
-# Process-private synchronization and wait policy
+# Synchronization and wait policy
 
 Stage 4 adds normal, error-checking and recursive pthread mutexes, condition
 variables, once, reader/writer locks, and unnamed semaphores. Public storage stays
@@ -18,10 +18,10 @@ parking. Unlock wakes one only when state 2 was present. This conservative bit
 can cause an empty wake; it cannot be cleared by a timed-out waiter on behalf of
 other waiters. Barging is allowed, and FIFO acquisition/starvation bounds are not
 promised. Error-checking mutexes detect self-lock and foreign unlock; recursive
-mutexes track depth and return EAGAIN on overflow. Unsupported process-shared,
-robust and priority-protocol attributes return ENOTSUP.
+mutexes track depth and return EAGAIN on overflow. Robust and priority-protocol attributes return ENOTSUP. Process-shared attributes
+and semaphores are supported over actual shared mappings; see [IPC](ipc.md).
 
-Condition variables own a small sleeping metadata lock and a doubly linked queue
+Private condition variables own a small sleeping metadata lock and a doubly linked queue
 of stack-owned waiter nodes. Registration precedes mutex release. Signal selects
 one unnotified node; broadcast selects every current unnotified node. Each node
 has its own futex word, eliminating generation wraparound and unrelated waiter
@@ -53,7 +53,8 @@ Reader preference permits recursive reads, including while a writer waits.
 Continuous readers can starve writers; upgrades are unsupported. Phase completion
 wakes all registered contenders because a shared futex queue contains both reader
 and writer classes. This is an explicit initial policy, not a fairness promise.
-Write ownership uses pthread identities; read ownership is the application's
+Write ownership uses pthread identities for private locks and kernel TIDs for
+shared locks; read ownership is the application's
 responsibility. Uncontended read/write acquisition and release stay in userspace.
 
 ## Clocks
@@ -357,3 +358,17 @@ BSP maintenance promptly while retaining a periodic fallback and its exclusive
 creator-reference ownership. Measure that independently before attributing a
 speedup; it does not require changing scheduler policy. No retirement mechanism
 was changed as part of this six-stage implementation.
+
+
+## Process-shared objects
+
+Shared mutexes, RW locks and semaphores select backing-object/offset futex keys.
+Shared conditions use a metadata lock, waiter count and 64-bit change sequence
+instead of pointers to another process's waiter stack. They permit spurious
+wakeups and require the application to obey POSIX dynamic mutex binding. Shared
+condition waits require a shared mutex, release it only after enrollment and
+reacquire it before returning, including on timeout. Kernel TIDs distinguish
+owners across fork; the TCB supplies the identity without a syscall on acquisition.
+Mappings and object lifetime remain the application's responsibility. Exiting while
+holding a nonrobust shared lock does not recover it automatically. Quiescence is
+required before destruction or unmapping.

@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix.h>
+#include <sys/uio.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -17,7 +18,52 @@ struct ucred {
     gid_t gid;
 };
 
+struct msghdr {
+    void* msg_name;
+    socklen_t msg_namelen;
+    struct iovec* msg_iov;
+    size_t msg_iovlen;
+    void* msg_control;
+    size_t msg_controllen;
+    int msg_flags;
+};
+
+struct cmsghdr {
+    size_t cmsg_len;
+    int cmsg_level, cmsg_type;
+};
+
+#define CMSG_ALIGN(n) (((n) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
+#define CMSG_LEN(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + (n))
+#define CMSG_SPACE(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(n))
+#define CMSG_DATA(c) ((unsigned char*)(c) + CMSG_ALIGN(sizeof(struct cmsghdr)))
+
+static inline struct cmsghdr* __tunix_cmsg_first(const struct msghdr* message) {
+    return message->msg_controllen >= sizeof(struct cmsghdr) ? (struct cmsghdr*)message->msg_control
+                                                             : (struct cmsghdr*)0;
+}
+
+static inline struct cmsghdr* __tunix_cmsg_next(const struct msghdr* message,
+                                                const struct cmsghdr* current) {
+    uintptr_t base = (uintptr_t)message->msg_control, address = (uintptr_t)current;
+    if (address < base || address - base > message->msg_controllen)
+        return (struct cmsghdr*)0;
+    size_t left = message->msg_controllen - (address - base);
+    if (left < sizeof(*current) || current->cmsg_len < sizeof(*current) ||
+        current->cmsg_len > left || current->cmsg_len > SIZE_MAX - sizeof(size_t) + 1)
+        return (struct cmsghdr*)0;
+    size_t next = CMSG_ALIGN(current->cmsg_len);
+    return next <= left && left - next >= sizeof(*current) ? (struct cmsghdr*)(address + next)
+                                                           : (struct cmsghdr*)0;
+}
+
+#define CMSG_FIRSTHDR(m) __tunix_cmsg_first((m))
+#define CMSG_NXTHDR(m, c) __tunix_cmsg_next((m), (c))
+
 enum {
+    SCM_RIGHTS = 1,
+    MSG_CTRUNC = TU_MSG_CTRUNC,
+    MSG_CMSG_CLOEXEC = TU_MSG_CMSG_CLOEXEC,
     MSG_PEEK = TU_MSG_PEEK,
     MSG_TRUNC = TU_MSG_TRUNC,
     MSG_DONTWAIT = TU_MSG_DONTWAIT,
@@ -41,6 +87,8 @@ enum {
 int socketpair(int, int, int, int[2]);
 ssize_t send(int, const void*, size_t, int);
 ssize_t recv(int, void*, size_t, int);
+ssize_t sendmsg(int, const struct msghdr*, int);
+ssize_t recvmsg(int, struct msghdr*, int);
 int shutdown(int, int);
 int getsockopt(int, int, int, void*, socklen_t*);
 #ifdef __cplusplus

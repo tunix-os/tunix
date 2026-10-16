@@ -1,4 +1,5 @@
 #include <kernel/user_memory.hpp>
+#include <tunix/abi.h>
 #include <kernel/heap.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/debug.hpp>
@@ -11,6 +12,20 @@
 extern "C" char entry_text_start[], entry_text_end[], entry_data_start[], entry_data_end[];
 
 namespace kernel::user {
+struct SharedObject {
+    unsigned references = 1;
+    uint32_t uid;
+    size_t bytes;
+    uint64_t* frames;
+    SpinLock seal_lock;
+    unsigned seals = 0, writable_leases = 0, mapping_leases = 0, futex_pins = 0;
+    uint64_t identity;
+
+    struct alignas(64) Domain {
+        thread::Mutex lock;
+    } domains[32];
+};
+
 // Zero-fill or permanent immutable image origin, shared by slices and fork.
 // Resident frame ownership is independent and remains in reference-counted PTEs.
 struct Backing {
@@ -19,6 +34,8 @@ struct Backing {
     const uint8_t* data = nullptr;
     size_t file_bytes = 0;
     size_t page_offset = 0;
+    SharedObject* shared = nullptr;
+    unsigned shared_allowed = 0;
 };
 
 namespace {
@@ -107,6 +124,15 @@ void retain_backing(Backing& backing) {
 
 void release_backing(Backing& backing) {
     if (!__atomic_sub_fetch(&backing.references, 1u, __ATOMIC_ACQ_REL)) {
+        if (backing.shared) {
+            {
+                LockedIrq guard(backing.shared->seal_lock);
+                --backing.shared->mapping_leases;
+                if (backing.shared_allowed & write)
+                    --backing.shared->writable_leases;
+            }
+            release_shared(*backing.shared);
+        }
         memory::deallocate(&backing);
     }
 }
@@ -497,11 +523,26 @@ bool populate_locked(Space& space, uintptr_t address, bool output, bool instruct
     if (!entry)
         return false;
     if (!(__atomic_load_n(entry, __ATOMIC_ACQUIRE) & present)) {
-        const auto physical = new_frame();
-        if (!physical)
-            return false;
         const auto& backing = *region->backing;
         const auto offset = region->offset + (address & ~uintptr_t(4095)) - region->begin;
+        uint64_t physical;
+        if (backing.shared) {
+            auto& object = *backing.shared;
+            const auto index = offset / 4096;
+            auto& lock = object.domains[index % 32].lock;
+            if (!lock.lock())
+                debug::panic("shared-vm", "fault outside thread context");
+            physical = object.frames[index];
+            if (!physical)
+                physical = object.frames[index] = new_frame();
+            if (physical)
+                retain_frame(physical); // Object owns the original; this PTE owns another.
+            lock.unlock();
+        } else {
+            physical = new_frame();
+        }
+        if (!physical)
+            return false;
         const auto begin = offset > backing.page_offset ? offset : backing.page_offset;
         const auto file_end = backing.page_offset + backing.file_bytes;
         const auto end = offset + 4096 < file_end ? offset + 4096 : file_end;
@@ -563,7 +604,7 @@ bool clone_table(Space& child, uint64_t physical, unsigned shift, uintptr_t pref
             ++child.page_count;
             continue;
         }
-        if (entry & writable) {
+        if ((entry & writable) && !(region && region->backing->shared)) {
             entry = (entry & ~(writable | (1ull << 6))) | cow;
             __atomic_store_n(&entries[i], entry, __ATOMIC_RELEASE);
         }
@@ -762,6 +803,12 @@ Space* fork_space(Space& parent) {
         // The child cannot run before the parent's writable TLB entries drain.
         smp::shootdown(nullptr, 0, true, __atomic_load_n(&parent.active_cpus, __ATOMIC_ACQUIRE));
         child->hint = parent.hint;
+        if (ok)
+            for (unsigned i = 0; i < 32; ++i)
+                if (parent.attachments[i].context) {
+                    child->attachments[i] = parent.attachments[i];
+                    child->attachments[i].retain(child->attachments[i].context);
+                }
     }
     if (!ok) {
         release_space(*child);
@@ -785,6 +832,9 @@ void release_space(Space& space) {
         space.regions.remove(region->begin);
         release_region(region);
     }
+    for (auto& attachment : space.attachments)
+        if (attachment.context)
+            attachment.release(attachment.context);
     space.~Space();
     memory::deallocate(&space);
 }
@@ -811,6 +861,270 @@ bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
     return map_locked(space, address, bytes, permissions);
 }
 
+namespace {
+struct SharedCharge {
+    uint32_t uid = 0;
+    unsigned objects = 0;
+    size_t pages = 0;
+} shared_charges[64];
+
+SpinLock shared_budget_lock;
+unsigned shared_objects;
+size_t shared_pages;
+
+bool charge_shared(uint32_t uid, size_t pages) {
+    LockedIrq guard(shared_budget_lock);
+    if (shared_objects == 64 || pages > 16384 - shared_pages)
+        return false;
+    SharedCharge* empty = nullptr;
+    for (auto& charge : shared_charges) {
+        if (charge.objects && charge.uid == uid) {
+            if (charge.objects == 16 || pages > 4096 - charge.pages)
+                return false;
+            ++charge.objects;
+            charge.pages += pages;
+            ++shared_objects;
+            shared_pages += pages;
+            return true;
+        }
+        if (!charge.objects)
+            empty = &charge;
+    }
+    if (!empty)
+        return false;
+    *empty = {uid, 1, pages};
+    ++shared_objects;
+    shared_pages += pages;
+    return true;
+}
+
+void uncharge_shared(uint32_t uid, size_t pages) {
+    LockedIrq guard(shared_budget_lock);
+    for (auto& charge : shared_charges)
+        if (charge.objects && charge.uid == uid) {
+            --charge.objects;
+            charge.pages -= pages;
+            --shared_objects;
+            shared_pages -= pages;
+            return;
+        }
+    debug::panic("shared-vm", "missing object charge");
+}
+}
+
+SharedObject* create_shared(size_t bytes, uint32_t uid, long& error) {
+    error = -TU_EINVAL;
+    if (bytes > 4096 * 4096)
+        return nullptr;
+    const size_t pages = (bytes + 4095) / 4096;
+    error = -TU_ENFILE;
+    if (!charge_shared(uid, pages))
+        return nullptr;
+    error = -TU_ENOMEM;
+    auto* storage = memory::allocate(sizeof(SharedObject), alignof(SharedObject));
+    auto* frames = static_cast<uint64_t*>(metadata((pages ? pages : 1) * sizeof(uint64_t)));
+    if (!storage || !frames) {
+        memory::deallocate(storage);
+        memory::deallocate(frames);
+        uncharge_shared(uid, pages);
+        return nullptr;
+    }
+    auto& object = *new (storage) SharedObject{};
+    static uint64_t next_identity;
+    object.identity = __atomic_add_fetch(&next_identity, 1, __ATOMIC_RELAXED);
+    object.uid = uid;
+    object.bytes = bytes;
+    object.frames = frames;
+    for (size_t i = 0; i < pages; ++i)
+        frames[i] = 0;
+    error = 0;
+    return &object;
+}
+
+void retain_shared(SharedObject& object) {
+    __atomic_add_fetch(&object.references, 1u, __ATOMIC_RELAXED);
+}
+
+void release_shared(SharedObject& object) {
+    if (__atomic_sub_fetch(&object.references, 1u, __ATOMIC_ACQ_REL))
+        return;
+    for (size_t i = 0; i < (object.bytes + 4095) / 4096; ++i)
+        if (object.frames[i])
+            release_frame(object.frames[i]);
+    uncharge_shared(object.uid, (object.bytes + 4095) / 4096);
+    memory::deallocate(object.frames);
+    object.~SharedObject();
+    memory::deallocate(&object);
+}
+
+size_t shared_size(const SharedObject& object) {
+    return __atomic_load_n(&object.bytes, __ATOMIC_ACQUIRE);
+}
+
+uint64_t shared_identity(const SharedObject& object) {
+    return object.identity;
+}
+
+bool initialize_shared(SharedObject& object, const void* source, size_t bytes) {
+    // Only before publication: no file, mapping or futex can reach this object.
+    if (bytes > object.bytes || bytes > 4096 || object.frames[0])
+        return false;
+    const auto frame = new_frame();
+    if (!frame)
+        return false;
+    copy(table(frame), source, bytes);
+    object.frames[0] = frame;
+    return true;
+}
+
+long resize_shared(SharedObject& object, size_t bytes) {
+    if (bytes > 4096 * 4096)
+        return -TU_EFBIG;
+    const size_t pages = (bytes + 4095) / 4096;
+    auto* frames = static_cast<uint64_t*>(metadata((pages ? pages : 1) * sizeof(uint64_t)));
+    if (!frames)
+        return -TU_ENOMEM;
+    uint64_t* retired = nullptr;
+    size_t previous_pages = 0;
+    long result = 0;
+    {
+        LockedIrq guard(object.seal_lock);
+        previous_pages = (object.bytes + 4095) / 4096;
+        if (object.mapping_leases || __atomic_load_n(&object.futex_pins, __ATOMIC_ACQUIRE))
+            result = -TU_EBUSY;
+        else if (object.seals & TU_SHM_SEAL_WRITE)
+            result = -TU_EPERM;
+        else {
+            LockedIrq budget(shared_budget_lock);
+            for (auto& charge : shared_charges)
+                if (charge.objects && charge.uid == object.uid) {
+                    if (pages > previous_pages && (pages - previous_pages > 4096 - charge.pages ||
+                                                   pages - previous_pages > 16384 - shared_pages))
+                        result = -TU_ENOSPC;
+                    else {
+                        charge.pages = charge.pages - previous_pages + pages;
+                        shared_pages = shared_pages - previous_pages + pages;
+                    }
+                    break;
+                }
+        }
+        if (!result) {
+            for (size_t i = 0; i < pages; ++i)
+                frames[i] = i < previous_pages ? object.frames[i] : 0;
+            // Discard the partial-page suffix on shrink, and zero any old
+            // beyond-EOF writes on growth. No mapping or futex alias is live.
+            const size_t boundary = bytes < object.bytes ? bytes : object.bytes;
+            if (bytes != object.bytes && (boundary & 4095) && frames[boundary / 4096]) {
+                auto* tail = reinterpret_cast<uint8_t*>(table(frames[boundary / 4096]));
+                for (size_t i = boundary & 4095; i < 4096; ++i)
+                    tail[i] = 0;
+            }
+            retired = object.frames;
+            object.frames = frames;
+            __atomic_store_n(&object.bytes, bytes, __ATOMIC_RELEASE);
+        }
+    }
+    if (result)
+        memory::deallocate(frames);
+    else {
+        for (size_t i = pages; i < previous_pages; ++i)
+            if (retired[i])
+                release_frame(retired[i]);
+        memory::deallocate(retired);
+    }
+    return result;
+}
+
+unsigned shared_seals(const SharedObject& object) {
+    return __atomic_load_n(&object.seals, __ATOMIC_ACQUIRE);
+}
+
+long seal_shared(SharedObject& object, unsigned seals) {
+    if (seals & ~(TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL))
+        return -TU_EINVAL;
+    LockedIrq guard(object.seal_lock);
+    const unsigned previous = shared_seals(object);
+    if (!(seals & ~previous))
+        return 0;
+    if (previous & TU_SHM_SEAL_SEAL)
+        return -TU_EPERM;
+    if ((seals & TU_SHM_SEAL_WRITE) && object.writable_leases)
+        return -TU_EBUSY;
+    __atomic_store_n(&object.seals, previous | seals, __ATOMIC_RELEASE);
+    return 0;
+}
+
+long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
+                SharedObject& object, size_t offset, unsigned allowed,
+                const SharedAttachment* attachment) {
+    if (!bytes || bytes > top - bottom - 4095 || (offset & 4095) || (permissions & ~(read | write)))
+        return -TU_EINVAL;
+    bytes = (bytes + 4095) & ~size_t(4095);
+
+    allowed &= read | write;
+    if (permissions & ~allowed)
+        return -TU_EACCES;
+    Guard guard(space);
+    SharedAttachment* slot = nullptr;
+    if (attachment) {
+        for (auto& entry : space.attachments)
+            if (!entry.context) {
+                slot = &entry;
+                break;
+            }
+        if (!slot)
+            return -TU_ENOMEM;
+    }
+    auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
+    if (!valid_range(address, bytes))
+        address = space.hint;
+    auto chosen = space.regions.find_gap(address, top, bytes);
+    if (!chosen && address > bottom)
+        chosen = space.regions.find_gap(bottom, address, bytes);
+    if (!chosen)
+        return -TU_ENOMEM;
+    if (attachment && hint && chosen != hint)
+        return -TU_EINVAL;
+    auto* region = new_region(chosen, chosen + bytes, permissions);
+    if (!region)
+        return -TU_ENOMEM;
+    bool permitted;
+    long mapping_error = -TU_EPERM;
+    {
+        LockedIrq seal_guard(object.seal_lock);
+        if (shared_seals(object) & TU_SHM_SEAL_WRITE)
+            allowed &= ~write;
+        const auto extent = (object.bytes + 4095) & ~size_t(4095);
+        const bool in_range = offset <= extent && bytes <= extent - offset;
+        if (!in_range)
+            mapping_error = -TU_EINVAL;
+        permitted = !(permissions & ~allowed) && in_range;
+        if (permitted) {
+            ++object.mapping_leases;
+            if (allowed & write)
+                ++object.writable_leases;
+            retain_shared(object);
+            region->backing->shared = &object;
+            region->backing->shared_allowed = allowed;
+        }
+    }
+    if (!permitted) {
+        release_region(region);
+        return mapping_error;
+    }
+    region->offset = offset;
+    insert_region(space, *region);
+    if (attachment) {
+        *slot = *attachment;
+        slot->address = chosen;
+        slot->bytes = bytes;
+        slot->retain(slot->context);
+    }
+    ++space.generation;
+    space.hint = chosen + bytes < top ? chosen + bytes : bottom;
+    return long(chosen);
+}
+
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
     if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
         return 0;
@@ -830,10 +1144,15 @@ uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned per
     return chosen;
 }
 
-static bool unmap_range(Space& space, uintptr_t address, size_t bytes, bool shadow) {
-    if (!page_range(address, bytes))
-        return false;
-    Guard guard(space);
+static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool shadow) {
+    // SysV attachment metadata owns a complete reserved extent. Reject partial
+    // removal rather than later detaching unrelated mappings placed in holes.
+    for (const auto& attachment : space.attachments)
+        if (attachment.context && address < attachment.address + attachment.bytes &&
+            attachment.address < address + bytes &&
+            (address > attachment.address ||
+             address + bytes < attachment.address + attachment.bytes))
+            return false;
     for (auto* region = space.regions.first_overlap(address, address + bytes);
          region && region->begin < address + bytes;
          region = space.regions.lower_bound(region->end)) {
@@ -877,8 +1196,44 @@ static bool unmap_range(Space& space, uintptr_t address, size_t bytes, bool shad
         space.regions.remove(region->begin);
         release_region(region);
     }
+    for (auto& attachment : space.attachments)
+        if (attachment.context && address <= attachment.address &&
+            address + bytes >= attachment.address + attachment.bytes) {
+            const auto removed = attachment;
+            attachment = {};
+            removed.release(removed.context);
+        }
+
     ++space.generation;
     return true;
+}
+
+static bool unmap_range(Space& space, uintptr_t address, size_t bytes, bool shadow) {
+    if (!page_range(address, bytes))
+        return false;
+    Guard guard(space);
+    return unmap_locked(space, address, bytes, shadow);
+}
+
+long unmap_checked(Space& space, uintptr_t address, size_t bytes) {
+    if (!page_range(address, bytes))
+        return -TU_EINVAL;
+    Guard guard(space);
+    for (const auto& attachment : space.attachments)
+        if (attachment.context && address < attachment.address + attachment.bytes &&
+            attachment.address < address + bytes &&
+            (address > attachment.address ||
+             address + bytes < attachment.address + attachment.bytes))
+            return -TU_EINVAL;
+    return unmap_locked(space, address, bytes, false) ? 0 : -TU_ENOMEM;
+}
+
+long detach_shared(Space& space, uintptr_t address) {
+    Guard guard(space);
+    for (const auto& attachment : space.attachments)
+        if (attachment.context && attachment.address == address)
+            return unmap_locked(space, address, attachment.bytes, false) ? 0 : -TU_ENOMEM;
+    return -TU_EINVAL;
 }
 
 bool unmap(Space& space, uintptr_t address, size_t bytes) {
@@ -940,20 +1295,22 @@ bool write_shadow_stack(Space& space, uintptr_t address, uint64_t value) {
     return true;
 }
 
-bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
+long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
     if (!page_range(address, bytes) || !permissions_valid(permissions))
-        return false;
+        return -TU_EINVAL;
     Guard guard(space);
     for (auto* region = space.regions.first_overlap(address, address + bytes);
          region && region->begin < address + bytes; region = space.regions.lower_bound(region->end))
         if (region->kind != RegionKind::ordinary)
-            return false;
+            return -TU_EPERM;
+        else if (region->backing->shared && (permissions & ~region->backing->shared_allowed))
+            return -TU_EACCES;
     if (!space.regions.covered(address, address + bytes)) {
-        return false;
+        return -TU_ENOMEM;
     }
     RegionSplits splits(space, address, address + bytes);
     if (!splits.prepare()) {
-        return false;
+        return -TU_ENOMEM;
     }
     splits.commit();
     for (auto* region = space.regions.lower_bound(address);
@@ -967,18 +1324,24 @@ bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions
         auto* entry = leaf(space, cursor);
         // A newly writable private mapping may still reference a fork sibling.
         // Always take the COW fault rather than granting write to a shared frame.
-        auto value =
-            (*entry & ~(writable | (1ull << 6) | cow | nx | present | inactive)) |
-            (permissions ? present : inactive) |
-            ((permissions & write) ? (exclusive_frame(*entry & address_mask) ? writable : cow)
-                                   : 0) |
-            ((permissions & execute) ? 0 : nx);
+        auto value = (*entry & ~(writable | (1ull << 6) | cow | nx | present | inactive)) |
+                     (permissions ? present : inactive) |
+                     ((permissions & write) ? (space.regions.find(cursor)->backing->shared ||
+                                                       exclusive_frame(*entry & address_mask)
+                                                   ? writable
+                                                   : cow)
+                                            : 0) |
+                     ((permissions & execute) ? 0 : nx);
         __atomic_store_n(entry, value, __ATOMIC_RELEASE);
     }
     smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
     coalesce(space, address, address + bytes);
     ++space.generation;
-    return true;
+    return 0;
+}
+
+bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
+    return protect_checked(space, address, bytes, permissions) == 0;
 }
 
 bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes) {
@@ -1038,6 +1401,73 @@ bool load_word(Space& space, uintptr_t address, uint32_t& value) {
     auto* pointer = reinterpret_cast<uint32_t*>(
         reinterpret_cast<uint8_t*>(table(mapping & address_mask)) + (address & 4095));
     value = __atomic_load_n(pointer, __ATOMIC_ACQUIRE);
+    return true;
+}
+
+bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexKey& key,
+                       uint64_t& value, bool wide) {
+    key = {};
+    if ((address & (wide ? 7 : 3)) || !valid_range(address, wide ? 8 : 4))
+        return false;
+    Guard guard(space, true);
+    PageGuard page(space, address);
+    if (!populate_locked(space, address, false))
+        return false;
+    const auto* region = space.regions.find(address);
+    if (region->kind != RegionKind::ordinary || !(region->permissions & read))
+        return false;
+    const auto physical = *leaf(space, address) & address_mask;
+    const auto* word = reinterpret_cast<const uint32_t*>(
+        reinterpret_cast<const uint8_t*>(table(physical)) + (address & 4095));
+    value = wide ? __atomic_load_n(reinterpret_cast<const uint64_t*>(word), __ATOMIC_ACQUIRE)
+                 : __atomic_load_n(word, __ATOMIC_ACQUIRE);
+    key.wide = wide;
+    key.space = &space;
+    key.address = address;
+    if (!private_key && region->backing->shared) {
+        key.object = region->backing->shared;
+        key.offset = region->offset + address - region->begin;
+        key.word = word;
+        retain_shared(*key.object);
+        __atomic_add_fetch(&key.object->futex_pins, 1u, __ATOMIC_RELAXED);
+    }
+    return true;
+}
+
+void release_futex_key(FutexKey& key) {
+    if (key.object) {
+        __atomic_sub_fetch(&key.object->futex_pins, 1u, __ATOMIC_RELEASE);
+        release_shared(*key.object);
+    }
+    key = {};
+}
+
+bool load_futex_word(const FutexKey& key, uint64_t& value) {
+    if (key.object) {
+        value = key.wide
+                    ? __atomic_load_n(reinterpret_cast<const uint64_t*>(key.word), __ATOMIC_ACQUIRE)
+                    : __atomic_load_n(key.word, __ATOMIC_ACQUIRE);
+        return true;
+    }
+    if (!key.wide) {
+        uint32_t narrow;
+        if (!load_word(*key.space, key.address, narrow))
+            return false;
+        value = narrow;
+        return true;
+    }
+    x86::IrqGuard guard;
+    if (x86::current_cpu().user_space != key.space)
+        return false;
+    const auto* entry = leaf(*key.space, key.address);
+    if (!entry)
+        return false;
+    const auto mapping = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+    if (!(mapping & present))
+        return false;
+    const auto* word = reinterpret_cast<const uint64_t*>(
+        reinterpret_cast<const uint8_t*>(table(mapping & address_mask)) + (key.address & 4095));
+    value = __atomic_load_n(word, __ATOMIC_ACQUIRE);
     return true;
 }
 

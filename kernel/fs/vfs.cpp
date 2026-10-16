@@ -526,6 +526,85 @@ long install_pair(Files& files, File& first, File& second, bool cloexec, Transfe
     return copied ? 0 : -TU_EFAULT;
 }
 
+long install_reference(Files& files, File& file, bool cloexec) {
+    retain_file(file);
+    const auto result = install(files, &file, cloexec);
+    if (result < 0)
+        put(&file);
+    return result;
+}
+
+long pin_description(Files& files, int fd, uint64_t rights, Descriptor& result) {
+    result = {};
+    LockedIrq guard(files.lock);
+    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+        return -TU_EBADF;
+    const auto& entry = files.entries[fd];
+    if (rights & ~entry.rights)
+        return -TU_EPERM;
+    result = entry;
+    retain_file(*result.file);
+    return 0;
+}
+
+long get_transfer(Files& files, int fd, Descriptor& result) {
+    result = {};
+    LockedIrq guard(files.lock);
+    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+        return -TU_EBADF;
+    const auto& entry = files.entries[fd];
+    if (!(entry.rights & TU_RIGHT_TRANSFER))
+        return -TU_EPERM;
+    // Immutable namespace files and audited leaf objects cannot form FD cycles.
+    // Anonymous IPC endpoints would introduce cycles requiring a collector.
+    if (!entry.file->node && !entry.file->operations->transferable)
+        return -TU_ENOTSUP;
+    result = entry;
+    result.reserved = result.close_on_exec = false;
+    retain_file(*result.file);
+    return 0;
+}
+
+long install_received(Files& files, const Descriptor* descriptions, unsigned count, bool cloexec,
+                      bool (*copyout)(void*, const int*, unsigned), void* context) {
+    if (count > max_transfer_descriptors)
+        return -TU_EINVAL;
+    int slots[max_transfer_descriptors];
+    unsigned found;
+    for (;;) {
+        unsigned needed;
+        {
+            LockedIrq guard(files.lock);
+            found = 0;
+            for (unsigned i = 0; i < files.capacity && found < count; ++i)
+                if (!files.entries[i].file && !files.entries[i].reserved)
+                    slots[found++] = int(i);
+            if (found == count || files.capacity == max_descriptors) {
+                for (unsigned i = 0; i < found; ++i)
+                    files.entries[slots[i]].reserved = true;
+                break;
+            }
+            needed = files.capacity + 1;
+        }
+        const auto error = reserve(files, needed);
+        if (error)
+            return error;
+    }
+    const bool copied = copyout(context, slots, found);
+    {
+        LockedIrq guard(files.lock);
+        for (unsigned i = 0; i < found; ++i) {
+            if (copied) {
+                retain_file(*descriptions[i].file);
+                files.entries[slots[i]] = {descriptions[i].file, descriptions[i].rights, cloexec};
+            } else {
+                files.entries[slots[i]] = {};
+            }
+        }
+    }
+    return copied ? long(found) : -TU_EFAULT;
+}
+
 unsigned ready(File& file) {
     if (file.operations->ready)
         return file.operations->ready(file);
@@ -687,6 +766,26 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
         return value > INT32_MAX
                    ? -TU_EINVAL
                    : duplicate(files, fd, int(value), -1, command == TU_F_DUPFD_CLOEXEC);
+    if (command == TU_F_SETFL) {
+        File* file;
+        const auto error = get(files, fd, TU_RIGHT_SETFL, file);
+        if (error)
+            return error;
+        long result = 0;
+        if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND))
+            result = -TU_EINVAL;
+        else if (!lock(file->flags_lock))
+            result = -TU_EINTR;
+        else {
+            __atomic_store_n(&file->flags,
+                             (__atomic_load_n(&file->flags, __ATOMIC_RELAXED) & TU_O_ACCMODE) |
+                                 unsigned(value & (TU_O_NONBLOCK | TU_O_APPEND)),
+                             __ATOMIC_RELEASE);
+            file->flags_lock.unlock();
+        }
+        put(file);
+        return result;
+    }
     LockedIrq guard(files.lock);
     if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
         return -TU_EBADF;
@@ -702,16 +801,6 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
         return 0;
     case TU_F_GETFL:
         return __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE);
-    case TU_F_SETFL:
-        if (!(entry.rights & TU_RIGHT_SETFL))
-            return -TU_EPERM;
-        if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND))
-            return -TU_EINVAL;
-        __atomic_store_n(&file.flags,
-                         (__atomic_load_n(&file.flags, __ATOMIC_RELAXED) & TU_O_ACCMODE) |
-                             unsigned(value & (TU_O_NONBLOCK | TU_O_APPEND)),
-                         __ATOMIC_RELEASE);
-        return 0;
     default:
         return -TU_EINVAL;
     }

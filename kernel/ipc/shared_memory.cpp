@@ -1,0 +1,132 @@
+#include <kernel/ipc.hpp>
+#include <kernel/heap.hpp>
+#include "../proc/user_internal.hpp"
+#include <new>
+
+namespace kernel::ipc {
+namespace {
+struct SharedFile {
+    user::SharedObject* object;
+    uint32_t uid, gid, mode;
+    bool resizable;
+};
+
+void release(vfs::File& file) {
+    auto& shared = *static_cast<SharedFile*>(file.context);
+    user::release_shared(*shared.object);
+    memory::deallocate(&shared);
+}
+
+void stat(vfs::File& file, tunix_stat& out) {
+    auto& shared = *static_cast<SharedFile*>(file.context);
+    out.st_mode = TU_S_IFREG | shared.mode;
+    out.st_uid = shared.uid;
+    out.st_gid = shared.gid;
+    out.st_nlink = 1;
+    out.st_ino = user::shared_identity(*shared.object);
+    out.st_size = user::shared_size(*shared.object);
+    out.st_blksize = 4096;
+}
+
+// Shared storage owns memory only, never file descriptions; passing it cannot
+// create an SCM_RIGHTS cycle. Ordinary read/write and resizing are not exposed.
+const vfs::Operations operations{nullptr, nullptr, nullptr, release, nullptr,
+                                 nullptr, stat,    false,   true};
+}
+
+vfs::File* shared_file(user::SharedObject& object, uint32_t uid, uint32_t gid, unsigned flags,
+                       bool resizable, unsigned mode) {
+    auto* context = memory::allocate(sizeof(SharedFile), alignof(SharedFile));
+    auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
+    if (!context || !storage) {
+        memory::deallocate(context);
+        memory::deallocate(storage);
+        return nullptr;
+    }
+    user::retain_shared(object);
+    auto& file = *new (storage) vfs::File{};
+    file.operations = &operations;
+    file.context = new (context) SharedFile{&object, uid, gid, mode, resizable};
+    file.flags = flags;
+    return &file;
+}
+
+long shared_create(size_t bytes, unsigned flags) {
+    if ((flags & ~TU_O_CLOEXEC) || !bytes || (bytes & 4095))
+        return -TU_EINVAL;
+    auto& process = *user::current_task()->process;
+    const auto credentials = user::credentials(process);
+    long error;
+    auto* object = user::create_shared(bytes, credentials.user.real, error);
+    if (!object)
+        return error;
+    auto* file = shared_file(*object, credentials.user.effective, credentials.group.effective,
+                             TU_O_RDWR, false);
+    user::release_shared(*object);
+    if (!file)
+        return -TU_ENOMEM;
+    const auto result = vfs::install_reference(*process.files, *file, flags & TU_O_CLOEXEC);
+    vfs::put(file);
+    return result;
+}
+
+long shared_resize(int descriptor, size_t bytes) {
+    vfs::File* file;
+    const auto error =
+        vfs::get(*user::current_task()->process->files, descriptor, TU_RIGHT_WRITE, file);
+    if (error)
+        return error;
+    long result = -TU_EINVAL;
+    if (file->operations == &operations) {
+        auto& shared = *static_cast<SharedFile*>(file->context);
+        if ((__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) != TU_O_RDWR)
+            result = -TU_EBADF;
+        else if (shared.resizable)
+            result = user::resize_shared(*shared.object, bytes);
+    }
+    vfs::put(file);
+    return result;
+}
+
+long shared_control(int descriptor, unsigned seals, bool add) {
+    vfs::File* file;
+    const auto error = vfs::get(*user::current_task()->process->files, descriptor,
+                                add ? TU_RIGHT_SEAL : TU_RIGHT_STAT, file);
+    if (error)
+        return error;
+    long result = -TU_EINVAL;
+    if (file->operations == &operations) {
+        auto& object = *static_cast<SharedFile*>(file->context)->object;
+        if (add && (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) != TU_O_RDWR)
+            result = -TU_EBADF;
+        else
+            result = add ? user::seal_shared(object, seals) : long(user::shared_seals(object));
+    }
+    vfs::put(file);
+    return result;
+}
+
+long shared_map(int descriptor, uintptr_t hint, size_t bytes, unsigned permissions, size_t offset) {
+    auto& process = *user::current_task()->process;
+    vfs::Descriptor description;
+    const auto error = vfs::pin_description(*process.files, descriptor, 0, description);
+    if (error)
+        return error;
+    long result = -TU_EINVAL;
+    if (description.file->operations == &operations) {
+        const bool writable = (__atomic_load_n(&description.file->flags, __ATOMIC_ACQUIRE) &
+                               TU_O_ACCMODE) == TU_O_RDWR;
+        const unsigned allowed =
+            ((description.rights & TU_RIGHT_MAP_READ) ? unsigned(user::read) : 0u) |
+            (writable && (description.rights & TU_RIGHT_MAP_WRITE) &&
+                     (description.rights & TU_RIGHT_MAP_READ)
+                 ? unsigned(user::write)
+                 : 0u);
+        result = user::map_shared(*process.space, hint, bytes, permissions,
+                                  *static_cast<SharedFile*>(description.file->context)->object,
+                                  offset, allowed);
+    }
+    vfs::put(description.file);
+    return result;
+}
+}

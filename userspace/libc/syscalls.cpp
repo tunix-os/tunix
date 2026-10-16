@@ -1,5 +1,10 @@
-#include <tunix.h>
+#include <sys/shm.h>
+#include <sys/mman.h>
+#include <mqueue.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
 #include <stdarg.h>
+#include <tunix.h>
 #include <tunix/tls.h>
 #include <tunix/capability.h>
 #include <tunix/ipc.h>
@@ -10,6 +15,8 @@
 extern "C" void __signal_restorer();
 extern "C" void __tunix_thread_prefork() __attribute__((weak));
 extern "C" void __tunix_thread_postfork(long) __attribute__((weak));
+extern "C" void __tunix_named_prefork() __attribute__((weak));
+extern "C" void __tunix_named_postfork(long) __attribute__((weak));
 extern "C" void __tunix_sync_prefork() __attribute__((weak));
 extern "C" void __tunix_sync_postfork(long) __attribute__((weak));
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
@@ -106,17 +113,21 @@ pid_t fork() {
     const auto masked = pthread_sigmask(SIG_SETMASK, &all, &previous);
     long result = -masked;
     if (!masked) {
-        // Lock order: runtime transactions/registry -> once -> atexit -> atfork.
+        // Lock order: runtime transactions/registry -> once -> named cache -> atexit -> atfork.
         // Signals cannot run application callbacks while these are held.
         if (__tunix_thread_prefork)
             __tunix_thread_prefork();
         if (__tunix_sync_prefork)
             __tunix_sync_prefork();
+        if (__tunix_named_prefork)
+            __tunix_named_prefork();
         lock_exit();
         lock_fork();
         result = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
         unlock_fork();
         __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
+        if (__tunix_named_postfork)
+            __tunix_named_postfork(result);
         // Once frames in vanished stacks must be repaired before reclamation.
         if (__tunix_sync_postfork)
             __tunix_sync_postfork(result);
@@ -292,6 +303,189 @@ int tunix_channel_pair(int descriptors[2], int flags) {
     return call(TU_CHANNEL_PAIR, pointer(descriptors), unsigned(flags));
 }
 
+key_t ftok(const char* path, int project) {
+    struct stat status;
+    if (stat(path, &status))
+        return key_t(-1);
+    return key_t((unsigned(project) & 255) << 24 | (status.st_dev & 255) << 16 |
+                 (status.st_ino & 65535));
+}
+
+int shmget(key_t key, size_t bytes, int flags) {
+    return call(TU_SHMGET, key, bytes, unsigned(flags));
+}
+
+void* shmat(int id, const void* address, int flags) {
+    return reinterpret_cast<void*>(call(TU_SHMAT, id, pointer(address), unsigned(flags)));
+}
+
+int shmdt(const void* address) {
+    return call(TU_SHMDT, pointer(address));
+}
+
+int shmctl(int id, int command, struct shmid_ds* status) {
+    return call(TU_SHMCTL, id, command, pointer(status));
+}
+
+int shm_open(const char* name, int flags, mode_t mode) {
+    return call(TU_NAMED_MEMORY_OPEN, pointer(name), unsigned(flags), mode, 0);
+}
+
+int shm_unlink(const char* name) {
+    return call(TU_NAMED_MEMORY_UNLINK, pointer(name), 0);
+}
+
+int ftruncate(int fd, off_t size) {
+    return call(TU_FTRUNCATE, fd, uintptr_t(size));
+}
+
+mode_t umask(mode_t mask) {
+    return mode_t(call(TU_UMASK, mask));
+}
+
+mqd_t mq_open(const char* name, int flags, ...) {
+    mode_t mode = 0;
+    const mq_attr* attributes = nullptr;
+    if (flags & O_CREAT) {
+        va_list arguments;
+        va_start(arguments, flags);
+        mode = va_arg(arguments, unsigned);
+        attributes = va_arg(arguments, const mq_attr*);
+        va_end(arguments);
+    }
+    return call(TU_MQ_OPEN, pointer(name), unsigned(flags), mode, pointer(attributes));
+}
+
+int mq_close(mqd_t fd) {
+    return close(fd);
+}
+
+int mq_unlink(const char* name) {
+    return call(TU_MQ_UNLINK, pointer(name));
+}
+
+int mq_getattr(mqd_t fd, mq_attr* attributes) {
+    if (!attributes) {
+        errno = EFAULT;
+        return -1;
+    }
+    return call(TU_MQ_ATTR, fd, 0, pointer(attributes));
+}
+
+int mq_setattr(mqd_t fd, const mq_attr* attributes, mq_attr* previous) {
+    if (!attributes) {
+        errno = EFAULT;
+        return -1;
+    }
+    return call(TU_MQ_ATTR, fd, pointer(attributes), pointer(previous));
+}
+
+int mq_send(mqd_t fd, const char* data, size_t bytes, unsigned priority) {
+    return call(TU_MQ_SEND, fd, pointer(data), bytes, priority);
+}
+
+ssize_t mq_receive(mqd_t fd, char* data, size_t bytes, unsigned* priority) {
+    return call(TU_MQ_RECEIVE, fd, pointer(data), bytes, pointer(priority));
+}
+
+int mq_clocksend(mqd_t fd, const char* data, size_t bytes, unsigned priority, clockid_t clock,
+                 const timespec* timeout) {
+    if (clock != CLOCK_MONOTONIC || !timeout) {
+        errno = clock == CLOCK_REALTIME ? ENOTSUP : EINVAL;
+        return -1;
+    }
+    return call(TU_MQ_SEND, fd, pointer(data), bytes, priority, pointer(timeout));
+}
+
+ssize_t mq_clockreceive(mqd_t fd, char* data, size_t bytes, unsigned* priority, clockid_t clock,
+                        const timespec* timeout) {
+    if (clock != CLOCK_MONOTONIC || !timeout) {
+        errno = clock == CLOCK_REALTIME ? ENOTSUP : EINVAL;
+        return -1;
+    }
+    return call(TU_MQ_RECEIVE, fd, pointer(data), bytes, pointer(priority), pointer(timeout));
+}
+
+int mq_timedsend(mqd_t fd, const char* data, size_t bytes, unsigned priority,
+                 const timespec* timeout) {
+    return mq_clocksend(fd, data, bytes, priority, CLOCK_REALTIME, timeout);
+}
+
+ssize_t mq_timedreceive(mqd_t fd, char* data, size_t bytes, unsigned* priority,
+                        const timespec* timeout) {
+    return mq_clockreceive(fd, data, bytes, priority, CLOCK_REALTIME, timeout);
+}
+
+int msgget(key_t key, int flags) {
+    return call(TU_MSGGET, key, unsigned(flags));
+}
+
+int msgctl(int id, int command, struct msqid_ds* status) {
+    return call(TU_MSGCTL, id, command, pointer(status));
+}
+
+int msgsnd(int id, const void* message, size_t bytes, int flags) {
+    return call(TU_MSGSND, id, pointer(message), bytes, unsigned(flags));
+}
+
+ssize_t msgrcv(int id, void* message, size_t bytes, long type, int flags) {
+    return call(TU_MSGRCV, id, pointer(message), bytes, uintptr_t(type), unsigned(flags));
+}
+
+int semget(key_t key, int count, int flags) {
+    return call(TU_SEMGET, key, count, unsigned(flags));
+}
+
+int semop(int id, struct sembuf* operations, size_t count) {
+    return call(TU_SEMOP, id, pointer(operations), count);
+}
+
+int semctl(int id, int number, int command, ...) {
+    uintptr_t value = 0;
+    if (command == IPC_SET || command == IPC_STAT || command == SETVAL || command == SETALL ||
+        command == GETALL) {
+        va_list arguments;
+        va_start(arguments, command);
+        const auto argument = va_arg(arguments, union semun);
+        va_end(arguments);
+        if (command == SETVAL)
+            value = uintptr_t(argument.val);
+        else if (command == SETALL || command == GETALL)
+            value = pointer(argument.array);
+        else
+            value = pointer(argument.buf);
+    }
+    return call(TU_SEMCTL, id, number, command, value);
+}
+
+int tunix_shm_create(size_t bytes, int flags) {
+    return call(TU_SHM_CREATE, bytes, unsigned(flags));
+}
+
+int tunix_shm_add_seals(int fd, unsigned seals) {
+    return call(TU_SHM_ADD_SEALS, fd, seals);
+}
+
+int tunix_shm_get_seals(int fd) {
+    return call(TU_SHM_GET_SEALS, fd);
+}
+
+int tunix_service_scope(int flags) {
+    return call(TU_SERVICE_SCOPE, unsigned(flags));
+}
+
+int tunix_service_listen(int scope, const char* name, int type, unsigned backlog) {
+    return call(TU_SERVICE_LISTEN, scope, pointer(name), unsigned(type), backlog);
+}
+
+int tunix_service_connect(int scope, const char* name, int flags) {
+    return call(TU_SERVICE_CONNECT, scope, pointer(name), unsigned(flags));
+}
+
+int tunix_service_accept(int listener, int flags) {
+    return call(TU_SERVICE_ACCEPT, listener, unsigned(flags));
+}
+
 int poll(struct pollfd* descriptors, nfds_t count, int timeout) {
     return call(TU_POLL, pointer(descriptors), count, timeout);
 }
@@ -311,6 +505,14 @@ ssize_t send(int fd, const void* data, size_t bytes, int flags) {
 
 ssize_t recv(int fd, void* data, size_t bytes, int flags) {
     return call(TU_RECVFROM, fd, pointer(data), bytes, unsigned(flags), 0, 0);
+}
+
+ssize_t sendmsg(int fd, const struct msghdr* message, int flags) {
+    return call(TU_SENDMSG, fd, pointer(message), unsigned(flags));
+}
+
+ssize_t recvmsg(int fd, struct msghdr* message, int flags) {
+    return call(TU_RECVMSG, fd, pointer(message), unsigned(flags));
 }
 
 int shutdown(int fd, int how) {

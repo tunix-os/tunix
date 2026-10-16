@@ -4,9 +4,9 @@ The kernel is mostly monolithic, with separate process, memory, interrupt,
 firmware, driver, and IPC boundaries. Static init/libc, private user address
 spaces, COW fork/clone/exec/exit/wait, basic signals and driver-thread IRQ delivery
 are implemented. A kernel VFS with an embedded root/devfs and a kernel PS/2
-keyboard/terminal stack are implemented; persistent filesystems, a shell and
-remaining IPC stages remain future work. Copied channels, pipes, poll/select and
-UNIX stream/sequenced-packet socket pairs are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend
+keyboard/terminal stack are implemented; persistent filesystems and a shell remain
+future work. Channels, pipes, socket pairs, scoped services, shared backing/rings
+and the POSIX/SysV IPC subsets are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend
 boundaries and the current file/terminal subset.
 [Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The initial scheduler
 is deliberately a simple per-CPU FIFO policy; cache/SMT/NUMA policy is deferred.
@@ -162,7 +162,8 @@ The first version uses eager kernel/user shadow backing and eager fork copies,
 including inherited inactive thread shadow mappings. User shadow stacks are fixed
 at 64 KiB with guards at both ends. Dynamic growth, shadow-stack COW, public
 coroutine/nonlocal-unwind APIs and fine-grained service compartments are deferred.
-General IPC remains future work; message delivery never transfers an SSP.
+IPC message delivery never transfers an SSP; shared memory cannot grant executable
+mappings or shadow-stack aliases.
 
 ## Firmware, IRQs, and clocks
 
@@ -336,8 +337,9 @@ cover exit-before-create-return. Join or the detached helper owns reclamation an
 must observe kernel completion before removing ordinary stack/TLS mappings.
 The helper does not keep a process alive after its application threads finish.
 Fork coordinates runtime mapping mutations and rebuilds child ownership while
-preserving the caller's identity. Stage 4 adds process-private atomic/futex
-synchronization, bounded capability-qualified hardware waits, and benchmarks.
+preserving the caller's identity. Stage 4 adds atomic/futex synchronization,
+bounded capability-qualified hardware waits, and benchmarks. The IPC work extends
+this with backing-object futex identity and process-shared primitives.
 The futex hash mixes full keys to avoid aligned-object bucket concentration.
 The general atfork/libc-lock audit remains stage 5. See
 [synchronization and measurements](synchronization.md) and
@@ -352,3 +354,22 @@ intervals locally and exports current-thread snapshots through checked copyout;
 SELF_TESTS=0/PERF_TESTS=0 omits the fields and accounting. It measures guest
 scheduled time, including IRQ/kernel work and host descheduling, not host CPU
 residency. Queue ordering, placement, affinity and scheduling quanta are unchanged.
+
+
+## Shared IPC ownership
+
+Backing objects own demand-populated frames independently of mappings and files.
+Mapping backings retain maximum permissions through split/fork, constraining
+mprotect and write sealing. Shared futex keys retain the original object and word
+through unmap/remap. Quiescent named-object resize excludes every mapping backing
+and retained futex key, atomically adjusts quota/geometry, and frees detached frame
+ownership afterward. Active mapped-object truncation is not yet supported.
+
+SysV attachment metadata belongs to Space and retains segment metadata separately
+from mapping backing. Fork copies attachments only after successful VM cloning;
+rollback never publishes child attachment counts. Whole removal drops attachment
+ownership after page retirement; partial SysV unmap is rejected. No IPC metadata
+lock spans a topology acquisition. Object page locks nest below space page domains.
+Per-object short locks serialize queue metadata; namespace/table locks cover only
+lookup/publication except the explicitly sleeping named-memory create transaction.
+See docs/ipc.md for exact quotas, acceptance points and compatibility limitations.

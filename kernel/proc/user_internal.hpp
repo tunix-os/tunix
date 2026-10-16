@@ -85,6 +85,7 @@ struct Process {
     vfs::Dentry* cwd = nullptr; // Permanent bootstrap node, independently inherited.
     SpinLock authority_lock;
     security::Credentials credentials;
+    unsigned creation_mask = 0022;
     bool capability_mode = false; // Irreversible, inherited by every child.
     uint64_t capabilities = 0;    // Explicit device authority, independent of UID.
     thread::WaitQueue events;
@@ -143,7 +144,7 @@ void deliver_signals(x86::InterruptFrame& frame);
 void post_signal(Process& process, int signo, const tunix_siginfo& info, Task* target = nullptr);
 void wake_interruptible(Process& process);
 bool no_zombie(Process& process);
-long futex(uintptr_t address, int operation, uint32_t value, uintptr_t timeout);
+long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout);
 void futex_wake_address(Space& space, uintptr_t address);
 void wake_futex_waiters();
 bool futex_statistics(tunix_futex_stats&);

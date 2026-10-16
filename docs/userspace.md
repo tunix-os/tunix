@@ -24,8 +24,9 @@ and these payloads from the existing raw-sector image; no filesystem, mount,
 partition table, or host disk installation is involved. The executable catalog
 uses the immutable embedded filesystem backend. `execve` resolves bundled
 executables through the kernel VFS, including relative paths. `/bin/keytest` is also bundled. Persistent filesystems, the shell
-and remaining IPC stages remain future work. See [the IPC contract](ipc.md) for
-credentials, confinement, copied channels/pipes, UNIX stream/sequenced-packet pairs and poll/select.
+remain future work. See [the IPC contract](ipc.md) for credentials, confinement,
+channels/pipes, UNIX socket pairs, scoped services, descriptor passing, shared
+backing/seals, SPSC rings and the implemented POSIX/SysV compatibility subsets.
 
 `SELF_TESTS=1` includes the userspace regression program. `SELF_TESTS=0` builds
 a small init that prints on VGA/serial, launches `/bin/keytest`, and reaps adopted
@@ -388,13 +389,13 @@ remains deferred; the VM/isolation/loader foundations are now available:
 
 - Extend the fixed startup TLS graph for future dynamic loading when that feature
   is introduced; dlopen/dlclose and dynamic TLS expansion remain deferred.
-- Define shared-backing futex keys before supporting process-shared primitives.
+- Shared-backing futex keys and process-shared primitives are implemented.
   Robust-owner recovery, priority inheritance, requeue, cancellation, and full
   pthread/POSIX conformance remain separate extensions.
 - Extend the fork lock audit when adding buffered stdio, malloc or dynamic loading;
   arbitrary application lock state and asynchronous fork are not supported.
 
-These extensions are outside the implemented process-private synchronization subset.
+These extensions are outside the implemented private/shared synchronization subset.
 
 ## VM and loader follow-up work
 
@@ -522,7 +523,7 @@ signal mask and with no libc-owned locks held.
 
 After user prepare handlers, fork blocks supported signals and acquires locks in
 this order: lifecycle transactions, thread/key registry, active once frames,
-atexit table, atfork registrations. The child releases/rebuilds all internal
+named-semaphore mapping cache, atexit table, atfork registrations. The child releases/rebuilds all internal
 ownership before restoring the mask and running child handlers. Once frames on
 vanished sibling stacks are reset before those stacks/TLS mappings are reclaimed;
 frames belonging to the caller survive, including fork from inside an initializer.

@@ -13,6 +13,14 @@ enum Permission : unsigned { read = 1, write = 2, execute = 4 };
 // Topology writers exclude faults/copies; shared leases pin regions and ancestors.
 // Within a shared lease, acquire at most one page domain, through copy/shootdown.
 // IRQ/IPI handlers never acquire this lock.
+struct SharedAttachment {
+    void* context = nullptr;
+    uintptr_t address = 0;
+    size_t bytes = 0;
+    void (*retain)(void*) = nullptr;
+    void (*release)(void*) = nullptr;
+};
+
 struct Space {
     thread::RwLock topology;
     static constexpr unsigned domain_count = 32;
@@ -23,6 +31,7 @@ struct Space {
 
     PageDomain domains[domain_count];
     RegionIndex regions;
+    SharedAttachment attachments[32];
     uint64_t generation = 0; // Incremented on successful topology/permission edits.
     uint64_t root = 0;
     uint64_t user_root = 0; // Shared lower tables, private restricted supervisor tables.
@@ -47,6 +56,37 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
                const uint8_t* data, size_t file_bytes, size_t page_offset);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
+struct SharedObject;
+SharedObject* create_shared(size_t bytes, uint32_t uid, long& error);
+void retain_shared(SharedObject& object);
+void release_shared(SharedObject& object);
+size_t shared_size(const SharedObject& object);
+uint64_t shared_identity(const SharedObject& object);
+bool initialize_shared(SharedObject& unpublished, const void* data, size_t bytes);
+long resize_shared(SharedObject& object, size_t bytes);
+unsigned shared_seals(const SharedObject& object);
+long seal_shared(SharedObject& object, unsigned seals);
+long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
+                SharedObject& object, size_t offset, unsigned allowed,
+                const SharedAttachment* attachment = nullptr);
+long detach_shared(Space& space, uintptr_t address);
+long unmap_checked(Space& space, uintptr_t address, size_t bytes);
+
+// Shared keys retain object/frame lifetime independently of the admitting VA.
+struct FutexKey {
+    Space* space = nullptr;
+    SharedObject* object = nullptr;
+    uintptr_t address = 0;
+    uint64_t offset = 0;
+    const uint32_t* word = nullptr;
+    bool wide = false;
+};
+
+bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexKey& key,
+                       uint64_t& value, bool wide = false);
+void release_futex_key(FutexKey& key);
+bool load_futex_word(const FutexKey& key, uint64_t& value);
+
 constexpr size_t shadow_stack_bytes = 64 * 1024;
 constexpr size_t shadow_reservation_bytes = shadow_stack_bytes + 8192;
 // Returns the reserved range start; both end pages are guards. SSP starts at
@@ -63,6 +103,7 @@ constexpr bool valid_shadow_stack(uintptr_t base, uintptr_t ssp) {
 }
 
 bool unmap(Space& space, uintptr_t address, size_t bytes);
+long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes);
 bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes);

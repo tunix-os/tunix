@@ -2,7 +2,7 @@
 #include <tunix.h>
 
 /* Native ABI version 1. Lifecycle, attributes and keys are implemented.
- * Synchronization supports process-private objects; atfork handlers are ordered.
+ * Synchronization supports private and shared objects; atfork handlers are ordered.
  * These are not Linux/glibc binary layouts.
  * Successful pthread operations return 0, failures return an errno value directly.
  * Object storage is private to libc and must not be copied while in use. */
