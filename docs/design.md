@@ -213,8 +213,10 @@ broadcast timer, or MWAITX timeout policy is enabled. `MONITOR_IDLE=0` forces HL
 
 CPU-local EEVDF is the default, with 5-ms requests and bounded 50-us dispatch
 protection. `SCHED_POLICY=fifo` retains per-CPU FIFO queues and 5-ms competing-thread
-quanta for comparison. Simple load-based placement, CPU affinity and idle stealing
-remain placeholders. There is no user priority, cache, SMT or NUMA policy. Current capacity is 16 CPUs, 64 threads, and 32 kernel
+quanta for comparison. Bounded LLC assistance adds source-owned busy pushes and
+idle pulls; `SCHED_LLC_ASSIST=0` retains the local baseline. Initial least-load
+placement still scans the CPU array. There is no user priority, group cache
+aggregation, SMT capacity or NUMA policy. Current capacity is 16 CPUs, 64 threads, and 32 kernel
 process groups. A bounded CPU-mask helper handles empty/full masks and TLB
 acknowledgment width is compile-time checked; increasing capacity still requires
 larger storage and CPU sets.
@@ -224,7 +226,9 @@ replacement options and a staged implementation plan. Topology, telemetry,
 [accounting models, integer ledger and fair queue index](scheduler-model.md) are implemented;
 the CPU-local EEVDF adapter documented in the model report is now the default. Its bounded
 dispatch protection is controlled by `SCHED_PROTECT_NS`; zero keeps strict
-instantaneous eligibility. LLC assistance and shared-LLC policy remain pending.
+instantaneous eligibility. The [comparison report](scheduler-comparison.md) describes
+bounded assistance. H2 now has a flow-based affinity-capacity model; its bounded
+integer implementation and shared-LLC runtime adapter remain pending.
 Shared-memory truncation has a separate [VM ownership and invalidation plan](vm-shared-resize-plan.md).
 
 Thread state, references, saved stacks, waits, and callback lifetime are explicit.

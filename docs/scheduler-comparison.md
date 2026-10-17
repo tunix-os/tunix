@@ -6,9 +6,11 @@ topology discovery, performance-only scheduler telemetry and controlled schedule
 workloads are now implemented. Exact-rational accounting models, the intrusive
 fair queue index, bounded integer accounting and combined CPU-local policy core are available; see the
 [model report](scheduler-model.md).
-The default `SCHED_POLICY=eevdf` CPU-local runtime adapter is implemented.
-Bounded LLC assistance, topology-aware placement and shared-LLC H2 remain
-outstanding. `SCHED_POLICY=fifo` remains available for experiments.
+The default `SCHED_POLICY=eevdf` runtime now includes bounded LLC assistance;
+`SCHED_LLC_ASSIST=0` preserves the local baseline. Richer topology/group placement
+and shared-LLC H2 runtime remain outstanding. H2 has a tested flow-based model
+allocator. `SCHED_POLICY=fifo` remains available for experiments. Later sections
+record each implementation step; historical results retain their original scope.
 
 The [scheduler proposal](scheduler-plan.md) and [hybrid review](scheduler-muqss-review.md)
 define the subsequent policy work. Keep MuQSS-inspired bounded selection-time
@@ -441,3 +443,128 @@ The default build (without a `SCHED_POLICY` override) passed the GPR audit and a
 four-CPU KVM boot through the full userspace suite and `keytest: ready>`, requiring
 both `policy=eevdf-local protect-ns=50000` and `clock: reference=HPET` markers.
 Logs: `build/scheduler-default-{build,smoke}.log`.
+
+## H1 bounded LLC assistance
+
+`SCHED_LLC_ASSIST=1` adds assistance to default EEVDF and reports policy
+`eevdf-llc`. Setting it to zero retains `eevdf-local`; FIFO remains separately
+available. Both EEVDF variants retain identical 5-ms requests, 50-us dispatch
+protection, accounting and timer-programming behavior.
+
+A busy source inspects at most four queued nodes to find one mobile candidate,
+then reads load hints from at most two rotating peers in its LLC and one outside
+peer. Candidate-owned peer cursors avoid aliasing a fixed ready-list rotation
+with a fixed peer rotation, which could otherwise miss restricted affinities
+indefinitely. Prefer the lowest observed load, with an LLC peer winning equal
+loads. Require source load to exceed destination load by at least two before
+moving one thread. After migration, suppress another assistance move for 5 ms.
+Unknown topology uses singleton groups and outside-peer rotation.
+
+An idle CPU similarly probes at most three peers and at most four queued nodes
+in total. Each selected donor gets a reserved scan budget, so a long local queue
+cannot consume the outside-domain donor's budget. Queue-owned cursors are updated
+on every unlink. Both paths detach under the source queue lock, release it, then
+validate affinity/pins under Thread ownership before destination publication.
+A retained policy lease covers that gap; active stacks are never candidates.
+Existing local lag import and unfinished-request rules apply, including the
+explicit empty-destination normalization described in the accounting model.
+
+While movable queued work competes with another thread, a source-owned 5-ms
+one-shot balance deadline guarantees an opportunity for busy assistance. It
+forces an off-stack handoff when due; hard IRQ code never scans donor queues.
+The next attempt is demand-driven. Sole runners and idle CPUs acquire no periodic
+balance tick. This first implementation uses independent source-owned deadlines
+instead of an elected LLC leader, avoiding a shared leader/hot counter. Persistent
+immovable imbalance can still cause repeated attempts while the demand hints
+remain true; tuning/backoff is future work.
+
+The bounds apply to each assistance pass. They do not remove the existing
+CPU-array scan for initial least-load placement or affinity-change notification.
+Hints may become stale; they are not reservations or a global load invariant.
+The initial implementation has no SMT-capacity ranking, process-group cache
+aggregation, burst-adaptive request sizes, NUMA placement or global fairness
+proof. It advances S5 but does not complete all S5/S6 criteria or H2 integration.
+
+The controlled suite adds `imbalanced`: one pinned compute worker per CPU plus
+one additional mobile worker per CPU, initially published on CPU 0 and then
+allowed everywhere. All run to a common 200-ms deadline. This exposes service
+imbalance even when every CPU is already busy. Compare per-thread scheduled
+service as well as aggregate operations: good aggregate throughput can hide
+workers receiving very different shares. Existing workloads and raw samples
+remain unchanged. Assistance counters record attempts, peer/thread inspections,
+pushes, known cross-LLC pushes and balance deadline expirations; parser checks
+reject missing counters or violations of aggregate inspection bounds.
+
+The busy-queue boot regression starts a pinned non-yielding runner on every
+other CPU before creating extra CPU-0 work. It requires work to escape CPU 0
+while those destination runners are still busy. It repeats with mobile threads
+restricted to CPU 0 and the last CPU. Host tests cover sparse/64-bit peer masks,
+bounded rotations and candidate-specific destination coverage.
+
+### Assistance comparison results (2026-10-16)
+
+`build/scheduler-assistance-final/` contains twelve verified sequential KVM runs:
+assistance off/on, same-LLC/split-LLC placements, three rotating repetitions.
+The manifest is complete. Both images use identical sources, benchmark cases,
+request lengths, dispatch protection and timer behavior, differing in
+`SCHED_LLC_ASSIST`. No other builds or test VMs ran during measurement. Host
+frequency and unrelated activity remain uncontrolled. Values below are medians
+of nine measured sample summaries per cell; latency values summarize per-sample
+quantiles, not a pooled distribution or confidence interval.
+
+| Metric | Local, same LLC | Assistance, same LLC | Local, split LLC | Assistance, split LLC |
+| --- | ---: | ---: | ---: | ---: |
+| Imbalanced: least-served thread, scheduled ms | 39.74 | 89.98 | 39.73 | 89.98 |
+| Imbalanced: most-served thread, scheduled ms | 200.00 | 114.82 | 200.00 | 114.81 |
+| Imbalanced: maximum runnable wait, ms | 20.05 | 20.06 | 20.05 | 20.06 |
+| Imbalanced: total million operations | 583.96 | 583.13 | 566.27 | 564.99 |
+| Balanced: total million operations | 583.15 | 583.01 | 565.09 | 565.22 |
+| Floating: total million operations | 583.42 | 577.79 | 565.83 | 560.01 |
+| Same-CPU handoff p50, us | 4.21 | 4.23 | 4.20 | 4.22 |
+| Same-CPU handoff p99, us | 4.86 | 4.82 | 4.79 | 4.77 |
+| Same-LLC handoff p50, us | 4.42 | 4.68 | 4.37 | 4.67 |
+| Cross-LLC handoff p50, us | unavailable | unavailable | 5.87 | 5.71 |
+
+Busy assistance made three pushes per measured imbalanced sample, substantially
+improving service distribution while every CPU was already busy. It did not
+improve the initial maximum runnable wait: a worker can still wait behind the
+initial CPU-0 population before balancing settles. Scheduled time includes
+interrupts and host descheduling; it is not native CPU residency.
+
+There are costs: floating throughput decreased about 1%, and median floating
+scheduler timer expirations rose from 43/82 to 334/317 for same/split layouts.
+The new balance deadlines accounted for median 114/113 expirations. Queue hold
+time also increased, while same-CPU handoffs and pinned balanced compute stayed
+close. Same-LLC handoff p50 increased roughly 0.3 us, without a uniform p99
+change. These results support busy-queue progress and expose follow-up overhead;
+they do not establish an across-the-board performance win. Demand backoff and
+coalescing balance deadlines with an already-near fairness event are reasonable
+next experiments, provided continuously busy queues retain a finite progress
+bound. No parameter sweep or request adaptation was performed.
+
+Reproduction:
+
+```sh
+make -j4 disk check-gpr BUILD_DIR=build/assist-off SELF_TESTS=0 SCHED_DEBUG=0 \
+  PERF_TESTS=1 SCHED_BENCHMARK=1 SCHED_LLC_ASSIST=0
+make -j4 disk check-gpr BUILD_DIR=build/assist-on SELF_TESTS=0 SCHED_DEBUG=0 \
+  PERF_TESTS=1 SCHED_BENCHMARK=1 SCHED_LLC_ASSIST=1
+python3 tools/scheduler_variants.py \
+  --variant local eevdf-local 50000 build/assist-off/images/tunix.img \
+  --variant assistance eevdf-llc 50000 build/assist-on/images/tunix.img \
+  --cpus 4 --repeats 3 --output build/assist-comparison-new
+```
+
+The earlier `build/scheduler-assistance-matrix/` was intentionally stopped to
+repair peer/candidate rotation aliasing. It is incomplete and superseded by the
+final matrix above; do not combine its samples with the final results.
+
+Final validation passed: full host regressions and production GPR audit;
+1/4/16-CPU KVM boots through the complete userspace suite and keyboard prompt;
+unrestricted/restricted busy assistance at 4/16 CPUs; a
+`SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0` production boot; forced HPET reference
+clock/xAPIC/countdown/HLT kernel/userspace boot; and the retained FIFO four-CPU
+regression. Logs are `build/eevdf-llc-{regression,smoke-1,smoke-4,smoke-16,
+production,reference,final-host}.log` and `build/eevdf-assist-fifo.log`, with build
+logs alongside them. These results do not establish 32-CPU, SMT-performance,
+weighted runtime or bare-metal coverage.

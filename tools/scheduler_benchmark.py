@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 SGR = re.compile(r'\x1b\[[0-9;]*m')
-LOADS = {'pinned', 'balanced', 'floating', 'sleeper'}
+LOADS = {'pinned', 'balanced', 'floating', 'sleeper', 'imbalanced'}
 
 
 def parse(output, cpus, policy="fifo", protect_ns=0):
@@ -67,7 +67,7 @@ def parse(output, cpus, policy="fifo", protect_ns=0):
     summary = []
     for case in cases:
         name, sample = case['name'], case['sample']
-        count = (cpus * 2 if name in ('balanced', 'floating') else 4) if name in LOADS else 2
+        count = (cpus * 2 if name in ('balanced', 'floating', 'imbalanced') else 4) if name in LOADS else 2
         if case['tasks'] != count:
             raise ValueError('wrong task count')
 
@@ -92,6 +92,16 @@ def parse(output, cpus, policy="fifo", protect_ns=0):
         latencies = rows('sched-latency')
         if sorted(r['cpu'] for r in cpu_rows) != list(range(cpus)):
             raise ValueError('invalid CPU counter coverage')
+        for row in cpu_rows:
+            if policy == 'eevdf-llc' or 'assist_attempts' in row:
+                fields = ('assist_attempts', 'assist_peers', 'assist_threads',
+                          'assist_pushes', 'assist_cross_llc', 'balance_expiries')
+                if any(field not in row for field in fields):
+                    raise ValueError('incomplete assistance counters')
+                if (row['assist_pushes'] > row['assist_attempts'] or
+                        row['assist_cross_llc'] > row['assist_pushes'] or
+                        row['assist_threads'] > 4 * row['assist_attempts'] + 2 * row['probes']):
+                    raise ValueError('assistance counters exceed work bounds')
         if name in LOADS:
             if latencies:
                 raise ValueError('invalid CPU counter coverage')
@@ -143,14 +153,14 @@ def main():
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cpus', type=int, required=True)
-    parser.add_argument('--policy', choices=('fifo', 'eevdf-local'), default='eevdf-local')
+    parser.add_argument('--policy', choices=('fifo', 'eevdf-local', 'eevdf-llc'), default='eevdf-llc')
     parser.add_argument('--protect-ns', type=int, help='default: 50000 for EEVDF, 0 for FIFO')
     parser.add_argument('--topology', required=True)
     parser.add_argument('--vcpu-cpus', required=True)
     parser.add_argument('--helper-cpus', required=True)
     args = parser.parse_args()
     if args.protect_ns is None:
-        args.protect_ns = 50000 if args.policy == 'eevdf-local' else 0
+        args.protect_ns = 50000 if args.policy != 'fifo' else 0
     if args.output.exists():
         parser.error('output exists; preserve previous measurements')
     args.output.mkdir(parents=True)

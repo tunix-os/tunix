@@ -93,7 +93,8 @@ void print_counters(const char* name, unsigned sample, const thread::SchedulerSt
             "sched-cpu name=%s sample=%u cpu=%u locks=%u contended=%u acquire_ns=%u "
             "hold_ns=%u kicks=%u sent=%u coalesced=%u received=%u probes=%u steals=%u slices=%u "
             "policy_checks=%u policy_preempts=%u dispatch_preempts=%u short_events=%u "
-            "timer_programs=%u timer_reuses=%u\n",
+            "timer_programs=%u timer_reuses=%u assist_attempts=%u assist_peers=%u "
+            "assist_threads=%u assist_pushes=%u assist_cross_llc=%u balance_expiries=%u\n",
             name, uint64_t(sample), uint64_t(cpu), after.queue.acquisitions - b.queue.acquisitions,
             after.queue.contentions - b.queue.contentions,
             after.queue.acquire_ns - b.queue.acquire_ns, after.queue.hold_ns - b.queue.hold_ns,
@@ -103,7 +104,11 @@ void print_counters(const char* name, unsigned sample, const thread::SchedulerSt
             after.slice_expiries - b.slice_expiries, after.policy_checks - b.policy_checks,
             after.policy_preempts - b.policy_preempts,
             after.dispatch_preempts - b.dispatch_preempts, after.short_events - b.short_events,
-            after.timer_programs - b.timer_programs, after.timer_reuses - b.timer_reuses);
+            after.timer_programs - b.timer_programs, after.timer_reuses - b.timer_reuses,
+            after.assist_attempts - b.assist_attempts, after.assist_peers - b.assist_peers,
+            after.assist_threads - b.assist_threads, after.assist_pushes - b.assist_pushes,
+            after.assist_cross_llc - b.assist_cross_llc,
+            after.balance_expiries - b.balance_expiries);
     }
 }
 
@@ -118,15 +123,27 @@ void load(const char* name, unsigned kind, unsigned sample) {
     thread::Completion gate;
     uint64_t end = 0;
     for (unsigned i = 0; i < count; ++i) {
-        const uint64_t mask = kind == 2 ? (1ull << cpus) - 1 : kind == 1 ? 1ull << (i % cpus) : 1;
+        const uint64_t mask = kind == 2 || (kind == 4 && i >= cpus) ? (1ull << cpus) - 1
+                              : kind == 1 || kind == 4              ? 1ull << (i % cpus)
+                                                                    : 1;
         work[i] = {&gate, &end, 0, i + 1ull, mask, 0, kind == 3 && i == 0};
         tasks[i] = thread::create_suspended(process::kernel_process(), compute, &work[i]);
-        require(tasks[i] && thread::set_affinity(*tasks[i], mask) && thread::start(*tasks[i]));
+        const uint64_t initial = kind == 4 && i >= cpus ? 1 : mask;
+        require(tasks[i] && thread::set_affinity(*tasks[i], initial) && thread::start(*tasks[i]));
     }
     counters(before);
     const auto begin = clock::now();
     end = begin + duration;
-    gate.signal(); // Publishes the immutable common deadline before workers run.
+    {
+        x86::IrqGuard guard;
+        gate.signal(); // Publishes the immutable common deadline before workers run.
+        if (kind == 4)
+            // Each CPU has pinned compute; additional workers are initially
+            // owned by CPU 0. Broaden only after publication, avoiding ordinary
+            // least-load wake placement. Balance must occur during execution.
+            for (unsigned i = cpus; i < count; ++i)
+                require(thread::set_affinity(*tasks[i], work[i].allowed));
+    }
     for (unsigned i = 0; i < count; ++i)
         finish(*tasks[i], results[i]);
     const auto elapsed = clock::now() - begin;
@@ -213,7 +230,7 @@ void run(void*) {
     console::write("sched-bench: placement checkpoint\n");
     require(thread::sleep_until(clock::now() + 1000000000));
 #if TUNIX_SCHED_EEVDF
-    constexpr auto policy = "eevdf-local";
+    constexpr auto policy = TUNIX_SCHED_LLC_ASSIST ? "eevdf-llc" : "eevdf-local";
 #else
     constexpr auto policy = "fifo";
 #endif
@@ -238,6 +255,7 @@ void run(void*) {
         load("pinned", 0, sample);
         load("balanced", 1, sample);
         load("floating", 2, sample);
+        load("imbalanced", 4, sample);
         load("sleeper", 3, sample);
         handoff("same-cpu", 0, sample);
         if (same != UINT32_MAX)

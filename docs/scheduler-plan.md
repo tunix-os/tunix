@@ -330,6 +330,15 @@ processes. Core scheduling/SMT isolation is a separate optional policy project.
 
 ## Implementation and validation sequence
 
+Current implementation status: CPU-local EEVDF and bounded LLC assistance run
+in the kernel; FIFO and assistance-off remain comparison switches. The new
+busy-queue tests and `imbalanced` benchmark cover the first balancing portion of
+S5. Process-group cache preference, richer placement, sustained-load/SMT/32-CPU
+qualification and the other S5/S6 criteria remain open. H2 has exact exhaustive
+and flow-based affinity allocators; it has no shared-domain kernel adapter yet.
+See [the comparison report](scheduler-comparison.md) for runtime evidence and
+[the model report](scheduler-model.md) for H2's remaining implementation gates.
+
 | Stage | Deliverable | Exit criteria |
 | --- | --- | --- |
 | S1 | Baseline telemetry, explicit enqueue reasons and queue/accounting invariants | Existing scheduler/IPC tests pass; per-CPU bounded traces distinguish wake, preempt, yield, migrate and timer causes |

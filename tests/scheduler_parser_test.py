@@ -11,7 +11,7 @@ def fixture():
     lines = ['sched-bench-config policy=fifo cpus=1 samples=3 warmup=1',
              'sched-topology cpu=0 siblings=1 llc=1 known=1']
     for sample in range(4):
-        for name in ('pinned', 'balanced', 'floating', 'sleeper', 'same-cpu'):
+        for name in ('pinned', 'balanced', 'floating', 'sleeper', 'imbalanced', 'same-cpu'):
             count = 4 if name in ('pinned', 'sleeper') else 2
             lines.append(f'sched-case name={name} sample={sample} tasks={count} target=0')
             for task in range(count):
@@ -22,14 +22,16 @@ def fixture():
                 if name == 'same-cpu':
                     lines.extend(f'sched-latency {prefix} ns=100' for _ in range(127))
             lines.append(f'sched-cpu name={name} sample={sample} cpu=0 '
-                         'locks=10 contended=1 steals=0 probes=0')
+                         'locks=10 contended=1 steals=0 probes=0 '
+                         'assist_attempts=0 assist_peers=0 assist_threads=0 '
+                         'assist_pushes=0 assist_cross_llc=0 balance_expiries=0')
     return '\n'.join(lines)
 
 
 class ParserTests(unittest.TestCase):
     def test_complete_and_warmup_excluded(self):
         data = parse(fixture(), 1)
-        self.assertEqual(len(data['summary']), 15)
+        self.assertEqual(len(data['summary']), 18)
         self.assertEqual({r['sample'] for r in data['summary']}, {1, 2, 3})
 
     def test_missing_duplicate_or_inconsistent(self):
@@ -38,6 +40,8 @@ class ParserTests(unittest.TestCase):
                     original+'\nsched-topology cpu=0 siblings=1 llc=1 known=1',
                     original.replace('bucket=2 count=2', 'bucket=2 count=1', 1),
                     original.replace('contended=1', 'contended=11', 1),
+                    original.replace('assist_pushes=0', 'assist_pushes=1', 1),
+                    original.replace('assist_threads=0', 'assist_threads=1', 1),
                     original.replace('ns=100\n', 'ns=-100\n', 1),
                     original.replace('policy=fifo', 'policy=eevdf')]
         for value in variants:
@@ -45,12 +49,13 @@ class ParserTests(unittest.TestCase):
                 parse(value, 1)
 
     def test_expected_policy(self):
-        output = fixture().replace('policy=fifo', 'policy=eevdf-local')
-        self.assertEqual(parse(output, 1, 'eevdf-local')['config']['policy'], 'eevdf-local')
-        with self.assertRaises(ValueError):
-            parse(output, 1)
-        with self.assertRaises(ValueError):
-            parse(fixture(), 1, 'eevdf-local')
+        for policy in ('eevdf-local', 'eevdf-llc'):
+            output = fixture().replace('policy=fifo', 'policy=' + policy)
+            self.assertEqual(parse(output, 1, policy)['config']['policy'], policy)
+            with self.assertRaises(ValueError):
+                parse(output, 1)
+            with self.assertRaises(ValueError):
+                parse(fixture(), 1, policy)
 
     def test_protection_configuration(self):
         output = fixture().replace('warmup=1', 'warmup=1 protect_ns=50000')

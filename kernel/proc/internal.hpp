@@ -7,6 +7,7 @@
 #include <kernel/xstate.hpp>
 #include <kernel/scheduler_stats.hpp>
 #include <kernel/fair_policy.hpp>
+#include <kernel/scheduler_peers.hpp>
 
 namespace kernel::thread {
 
@@ -43,6 +44,11 @@ struct Thread {
     unsigned fair_cpu = 0;
     int64_t fair_lag = 0;
     bool fair_lease = false;
+#if TUNIX_SCHED_LLC_ASSIST
+    bool fair_linked = false, fair_mobile = false; // Owning queue lock.
+    uint64_t balance_after = 0;                    // Ready queue or detached Thread ownership.
+    sched::PeerCursor balance_peers;               // Owning queue lock.
+#endif
 #endif
 
     x86::xstate::Context machine;

@@ -534,7 +534,8 @@ failed admission can still charge that service. Supply a monotonic queue clock.
 ## Experimental scheduler runtime
 
 CPU-local EEVDF is the default (`SCHED_POLICY=eevdf`), with 50-us bounded dispatch
-protection. `SCHED_POLICY=fifo` retains the comparison policy. Use separate
+protection and bounded LLC assistance (`SCHED_LLC_ASSIST=1`). Set
+`SCHED_LLC_ASSIST=0` for the local baseline. `SCHED_POLICY=fifo` retains the comparison policy. Use separate
 BUILD_DIR values for policy variants. Read
 `docs/scheduler-model.md` and `docs/scheduler-comparison.md` before changing it.
 Real Thread leases survive sleeping and detached migration; release them on the
@@ -542,9 +543,14 @@ idle stack before retirement. Wake/index/ready publication is atomic under the
 queue lock. Queue timestamps serialize remote admissions and charge elapsed
 running time, including IRQ/VM descheduling, not host CPU residency. Preserve
 bootstrap deferred-work handoffs even when fairness has no competing entity.
-Bounded LLC assistance and shared-LLC EEVDF remain pending. Controlled benchmark
-output identifies `fifo` or `eevdf-local`; pass `--policy eevdf-local` to the
-scheduler benchmark/comparison runners to require that image policy.
+Assistance inspects at most two LLC peers and one outside peer, and at most four
+ready nodes per push/pull pass. Source-owned 5-ms demand events drive busy pushes;
+sole runners and idle CPUs get no periodic balancing tick. Preserve candidate-owned
+peer rotations, migration residence, affinity/pin revalidation and detached leases.
+Initial placement still scans CPU loads. Shared-LLC EEVDF is model-only: the exact
+flow allocator has differential tests, but no bounded integer shared runtime.
+Controlled benchmark output identifies `fifo`, `eevdf-local` or `eevdf-llc`; runners
+verify the compiled policy. The controlled suite now requires `imbalanced` samples.
 
 EEVDF dispatch protection is a bounded, charged-service experiment controlled by
 `SCHED_PROTECT_NS` (default 50000 ns; zero retains the strict model). Signals/termination, affinity

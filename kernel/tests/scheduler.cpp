@@ -8,6 +8,7 @@
 #include <kernel/smp.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/x86_io.hpp>
+#include <kernel/cpu_policy.hpp>
 #if TUNIX_SELF_TESTS
 namespace kernel::thread {
 namespace {
@@ -286,6 +287,73 @@ void steal_test(unsigned cpus) {
     check(finished(*task) && observed > 1 && reap(*task));
 }
 
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+void busy_assistance_test(unsigned cpus, bool restricted) {
+    if (cpus < 2)
+        return;
+
+    struct Load {
+        uint64_t entered = 0;
+        bool stop = false, escaped = false;
+    } load;
+
+    Thread* pinned[x86::max_cpus]{};
+    Thread* mobile[4]{};
+    for (unsigned cpu = 1; cpu < cpus; ++cpu) {
+        pinned[cpu] = create(
+            [](void* pointer) {
+                auto& data = *static_cast<Load*>(pointer);
+                __atomic_fetch_or(&data.entered, 1ull << x86::current_cpu().id.value,
+                                  __ATOMIC_RELEASE);
+                while (!__atomic_load_n(&data.stop, __ATOMIC_ACQUIRE))
+                    x86::pause();
+            },
+            &load, {cpu});
+        check(pinned[cpu]);
+    }
+    const auto all = x86::cpu_bits(cpus) & ~1ull;
+    const auto started = clock::now() + 1000000000;
+    while (__atomic_load_n(&load.entered, __ATOMIC_ACQUIRE) != all && clock::now() < started)
+        x86::pause();
+    check(__atomic_load_n(&load.entered, __ATOMIC_ACQUIRE) == all);
+    {
+        x86::IrqGuard guard;
+        // Every destination now has a sole CPU-bound pinned runner. Widen
+        // affinity only after publication on CPU 0, bypassing initial placement.
+        for (auto& task : mobile) {
+            task = create(
+                [](void* pointer) {
+                    auto& data = *static_cast<Load*>(pointer);
+                    while (!__atomic_load_n(&data.stop, __ATOMIC_ACQUIRE)) {
+                        {
+                            x86::IrqGuard guard;
+                            if (x86::current_cpu().id.value != 0)
+                                __atomic_store_n(&data.escaped, true, __ATOMIC_RELEASE);
+                        }
+                        x86::pause();
+                    }
+                },
+                &load, {0});
+            const auto mask = restricted ? 1ull | (1ull << (cpus - 1)) : x86::cpu_bits(cpus);
+            check(task && set_affinity(*task, mask));
+        }
+    }
+    const auto deadline = clock::now() + 1000000000;
+    while (!__atomic_load_n(&load.escaped, __ATOMIC_ACQUIRE) && clock::now() < deadline)
+        x86::pause();
+    const bool escaped = __atomic_load_n(&load.escaped, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&load.stop, true, __ATOMIC_RELEASE);
+    for (auto* task : mobile)
+        check(join(*task, clock::now() + 1000000000) == WaitResult::ready && reap(*task));
+    for (unsigned cpu = 1; cpu < cpus; ++cpu)
+        check(join(*pinned[cpu], clock::now() + 1000000000) == WaitResult::ready &&
+              reap(*pinned[cpu]));
+    check(escaped);
+    KLOG(info, "scheduler", "bounded busy-queue assistance passed CPUs=%u restricted=%u",
+         uint64_t(cpus), uint64_t(restricted));
+}
+#endif
+
 void orchestrate(void*) {
     Test test;
     Thread* tasks[x86::max_cpus]{};
@@ -302,6 +370,10 @@ void orchestrate(void*) {
     check(test.counter == cpus * 12 && test.done == cpus);
     check(memory::scaling_self_test());
     steal_test(cpus);
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+    busy_assistance_test(cpus, false);
+    busy_assistance_test(cpus, true);
+#endif
     wait_tests(cpus);
     rw_tests(cpus);
     {

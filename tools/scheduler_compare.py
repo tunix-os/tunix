@@ -28,12 +28,12 @@ def main():
     parser.add_argument('--cpus', type=int, default=4)
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--label', help='image label; defaults to the expected policy')
-    parser.add_argument('--policy', choices=('fifo', 'eevdf-local'), default='eevdf-local')
+    parser.add_argument('--policy', choices=('fifo', 'eevdf-local', 'eevdf-llc'), default='eevdf-llc')
     parser.add_argument('--protect-ns', type=int, help='default: 50000 for EEVDF, 0 for FIFO')
     parser.add_argument('--suite', choices=('ipc', 'scheduler'), default='ipc')
     args = parser.parse_args()
     if args.protect_ns is None:
-        args.protect_ns = 50000 if args.policy == 'eevdf-local' else 0
+        args.protect_ns = 50000 if args.policy != 'fifo' else 0
     if args.label is None:
         args.label = args.policy
     if args.repeats < 2:

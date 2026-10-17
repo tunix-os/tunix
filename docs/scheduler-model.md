@@ -329,10 +329,11 @@ queue-clock integration and initial one-shot event handling. Remaining work:
 - Extend stress coverage for delayed interrupts, IRQ attribution, simultaneous
   remote wake storms and migration. Per-thread weights do not promise
   process/group fairness.
-- Add bounded LLC assistance and topology/affinity placement after reviewing
-  local accounting overhead, then compare H2 with the same pinned workloads.
-- For H2, replace exponential rate enumeration, define shared-domain migration,
-  and account simultaneous runners coherently before each membership decision.
+- Extend the implemented bounded LLC assistance with richer topology/affinity
+  placement, then compare H2 with the same pinned workloads.
+- For H2, port the flow allocator below to bounded integer arithmetic, define
+  shared-domain migration, and account simultaneous runners coherently before
+  each membership decision.
 - Retain FIFO and policy identification until correctness and overhead are known.
 
 The current scheduler's off-stack handoff must remain the publication boundary.
@@ -369,10 +370,11 @@ result or new SMP scheduling guarantee follows from it.
 
 ## CPU-local runtime adapter
 
-`SCHED_POLICY=eevdf` is the default and selects `eevdf-local`;
-`SCHED_POLICY=fifo` remains available for experiments. This is
-local EEVDF integration, not completed H1: bounded LLC assistance and topology
-placement remain pending, as does H2. All tasks currently use weight 1024 and a
+`SCHED_POLICY=eevdf` is the default. `SCHED_LLC_ASSIST=0` selects the original
+`eevdf-local` adapter described here; assistance is now enabled by default as
+`eevdf-llc`, described in the comparison report. `SCHED_POLICY=fifo` remains
+available for experiments. Richer topology placement and H2 runtime integration
+remain pending. All tasks currently use weight 1024 and a
 fixed 5-ms request. There is no userspace weight API or burst adaptation.
 
 Each per-CPU queue owns its policy and timestamp under the existing run-queue
@@ -381,8 +383,9 @@ The timestamp is floored at the last queue observation to absorb qualified
 cross-CPU clock skew. Charges include interrupt time, switch preparation/tail and
 VM descheduling; they represent elapsed dispatch time, not host CPU residency.
 An O(log n) AVL selects local work. An auxiliary intrusive ready list retains the
-existing affinity-filtered idle stealing; donor scans and initial load-based
-placement are still unbounded in CPU/task count and are not the final H1 design.
+original affinity-filtered idle stealing. With assistance disabled, donor scans
+and initial load-based placement are unbounded in CPU/task count. Assistance
+bounds donor scans; initial placement still uses the original load scan.
 Owned wakeups and yields preserve their CPU when affinity/pins permit, avoiding
 an unnecessary placement scan. Migration exports lag under the source lock,
 then admits at the destination after the unlocked affinity-revalidation gap.
@@ -407,7 +410,7 @@ now preserves that handoff without introducing a periodic tick.
 Reproduction:
 
 ```sh
-make -j4 test disk check-gpr BUILD_DIR=build/eevdf SCHED_POLICY=eevdf
+make -j4 test disk check-gpr BUILD_DIR=build/eevdf SCHED_POLICY=eevdf SCHED_LLC_ASSIST=0
 python3 tools/smoke.py --disk build/eevdf/images/tunix.img --cpus 4 --cpu-pm \
   --timeout 120 --expect 'keytest: ready>' --require 'policy=eevdf-local'
 ```
@@ -473,3 +476,58 @@ cancellation and timed-wait tests continue to cover event ownership. PERF_TESTS
 reports actual program requests and unchanged-deadline reuses along with policy
 checks, immediate decisions, dispatch-start decisions and short future events.
 Counters are diagnostics, not a claim that each program request causes a VM exit.
+
+## H2 flow allocator experiment
+
+`tools/scheduler_flow.py` now supplies an alternative exact-rational allocator
+for `SharedEEVDF`. It constructs a bipartite flow network: source-to-task edges
+carry requested fluid rates, task-to-allowed-CPU edges cannot be cut, and each
+CPU-to-sink edge has capacity one. Weighted progressive filling starts at the
+next per-thread rate-one cap. An infeasible minimum cut supplies a smaller exact
+filling level. At a feasible boundary, freeze capped tasks and tasks inside
+tight capacity cuts; continue filling the remaining tasks.
+
+The implementation uses the **largest** minimum source cut, computed as the
+complement of residual reachability to the sink. Ordinary reachability from the
+source misses tight bottlenecks after all source demands have been satisfied.
+Largest cuts nest as the trial level decreases; assertions check strict nesting
+on infeasible refinements and cap refinements by the number of graph vertices.
+Every filling round freezes at least one task. Breadth-first augmenting paths
+give a polynomial number of arithmetic operations, without enumerating CPU
+subsets. Arbitrary-precision rational costs and allocation are still unsuitable
+for the kernel; this is an algorithm experiment, not runtime code or a latency
+guarantee.
+
+`make test-scheduler-flow` compares exact output with the independent exhaustive
+oracle for all 343 three-task/three-CPU affinity combinations and 600 seeded
+random cases through eight CPUs. A 64-task/16-CPU overlapping-affinity case
+checks total capacity, per-task caps, flow feasibility and task-order invariance.
+One hundred membership/weight/affinity transitions compare complete shared
+model state with both allocators. The runtime CPU limit remains 16.
+
+The next H2 implementation gates are:
+
+1. Port capacity allocation to bounded integer arithmetic and preallocated graph
+   storage. Differential-test rounding against this oracle, including extreme
+   weights, restricted masks and membership changes. Measure worst-case rebuild
+   cost before allowing it underneath an IRQ-masked domain lock. Rate rebuilding
+   belongs to membership/weight/affinity transitions, not every dispatch.
+2. Add a shared ledger with one claimed running slot per CPU. At each coherent
+   observation, charge every occupied slot through the same timestamp before
+   changing membership or rates. Preserve physical lag and unfinished requests;
+   use explicit bounded rounding/remainder rules. The single-CPU weighted-average
+   ledger cannot simply be shared among multiple CPUs.
+3. Separate requested assignments from actual execution. A remote preemption
+   request leaves the old slot occupied and chargeable until its owner reaches
+   the off-stack handoff. Never assign an active stack to another CPU, nor count
+   an IPI as completion. Matching must respect these temporarily unavailable
+   slots and migration pins. Publish changes before coalesced owner notification.
+4. Differential-test handoff/wake/affinity/exit interleavings, stale notifications,
+   delayed acknowledgements, borrowing and finite eligibility protection before
+   adding an opt-in kernel adapter. No domain lock may span a context switch,
+   synchronous RPC, allocation or acquisition of a Thread lock.
+
+These gates leave H2 runtime integration and the final H1/H2 performance
+comparison open. The existing model's event floor remains a specification
+parameter; the CPU-local 50-us protection does not automatically establish a
+correct shared-domain protection policy.

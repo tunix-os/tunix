@@ -248,10 +248,11 @@ class SharedEntity:
 
 
 class SharedEEVDF:
-    def __init__(self, cpus, tasks, event_floor=None):
+    def __init__(self, cpus, tasks, event_floor=None, rate_allocator=feasible_rates):
         if len({t.identity for t in tasks}) != len(tasks):
             raise ValueError('duplicate shared entity')
         self.cpus, self.tasks, self.time = cpus, tasks, F(0)
+        self.rate_allocator = rate_allocator
         self.previous = {}
         self.borrow_decisions = 0
         # A model parameter, not a proposed hardware default. Unboundedly fine
@@ -264,7 +265,7 @@ class SharedEEVDF:
 
     def refresh(self):
         active = [t for t in self.tasks if t.active]
-        rates = feasible_rates([t.weight for t in active], [t.mask for t in active], self.cpus)
+        rates = self.rate_allocator([t.weight for t in active], [t.mask for t in active], self.cpus)
         for t in self.tasks:
             t.rate = F(0)
         for t, rate in zip(active, rates):

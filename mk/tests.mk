@@ -342,7 +342,7 @@ test-qemu-affinity:
 benchmark-scheduler: check-qemu test-qemu-affinity test-cpu-topology test-scheduler-parser
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/scheduler-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/scheduler_compare.py --suite scheduler \
-	  --policy $(if $(filter eevdf,$(SCHED_POLICY)),eevdf-local,fifo) --label "$(SCHED_POLICY)" \
+	  --policy $(if $(filter eevdf,$(SCHED_POLICY)),$(if $(filter 1,$(SCHED_LLC_ASSIST)),eevdf-llc,eevdf-local),fifo) --label "$(SCHED_POLICY)" \
 	  --protect-ns $(if $(filter eevdf,$(SCHED_POLICY)),$(SCHED_PROTECT_NS),0) \
 	  --disk "$(BUILD_DIR)/scheduler-benchmark/images/tunix.img" --cpus "$(SCHED_COMPARE_CPUS)" \
 	  --repeats "$(SCHED_COMPARE_REPEATS)" --output "$(SCHED_COMPARE_OUTPUT)"
@@ -352,7 +352,11 @@ test-scheduler-parser:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/scheduler_parser_test.py
 
 .PHONY: test-scheduler-model
-test: test-scheduler-model
+test: test-scheduler-model test-scheduler-flow
+.PHONY: test-scheduler-flow
+test-scheduler-flow:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/scheduler_flow_test.py
+
 test-scheduler-model: $(BUILD_DIR)/tests/fair_queue_test $(BUILD_DIR)/tests/fair_account_test $(BUILD_DIR)/tests/fair_policy_test
 	$(BUILD_DIR)/tests/fair_queue_test
 	$(BUILD_DIR)/tests/fair_account_test
@@ -396,6 +400,16 @@ test-ram-copy: $(BUILD_DIR)/tests/ram_copy_test
 	$(BUILD_DIR)/tests/ram_copy_test
 
 $(BUILD_DIR)/tests/ram_copy_test: tests/ram_copy_test.cpp kernel/include/kernel/ram_copy.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+.PHONY: test-scheduler-peers
+test: test-scheduler-peers
+test-scheduler-peers: $(BUILD_DIR)/tests/scheduler_peers_test
+	$(BUILD_DIR)/tests/scheduler_peers_test
+
+$(BUILD_DIR)/tests/scheduler_peers_test: tests/scheduler_peers_test.cpp kernel/include/kernel/scheduler_peers.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"

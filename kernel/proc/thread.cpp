@@ -9,6 +9,7 @@
 #include <kernel/smp.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/cpu_policy.hpp>
+#include <kernel/scheduler_peers.hpp>
 #include <kernel/userspace.hpp>
 #include <new> // Placement construction only; no global allocating new/delete.
 
@@ -40,6 +41,12 @@ struct Scheduler {
     Thread *ready_head = nullptr, *ready_tail = nullptr;
     uint64_t fair_clock = 0;
     bool force_reschedule = false;
+#if TUNIX_SCHED_LLC_ASSIST
+    Thread* assist_cursor = nullptr; // Queue-owned, updated by every unlink.
+    unsigned mobile_ready = 0;       // Published demand hint; never a Thread pointer.
+    sched::PeerCursor peers;
+    uint64_t balance_due = UINT64_MAX; // Owner CPU only.
+#endif
 #endif
     unsigned load = 0;
     bool ipi_pending = false;
@@ -92,7 +99,28 @@ Thread* fair_thread(sched::FairTask* task) {
 
 // Local selection uses the AVL. This list permits affinity-filtered idle
 // stealing and constant-time removal of the locally selected task.
+#if TUNIX_SCHED_LLC_ASSIST
+constexpr uint64_t balance_interval = 5000000;
+
+void update_mobile(Scheduler& s, Thread& t) {
+    const bool mobile = !__atomic_load_n(&t.migration_pins, __ATOMIC_RELAXED) &&
+                        (__atomic_load_n(&t.affinity, __ATOMIC_RELAXED) & ~(1ull << t.fair_cpu));
+    if (mobile != t.fair_mobile) {
+        if (mobile)
+            __atomic_add_fetch(&s.mobile_ready, 1u, __ATOMIC_RELAXED);
+        else
+            __atomic_sub_fetch(&s.mobile_ready, 1u, __ATOMIC_RELAXED);
+        t.fair_mobile = mobile;
+    }
+}
+#endif
+
 void fair_link(Scheduler& s, Thread& t) {
+#if TUNIX_SCHED_LLC_ASSIST
+    fair_check(!t.fair_linked && !t.fair_mobile);
+    t.fair_linked = true;
+    update_mobile(s, t);
+#endif
 #if TUNIX_SCHED_DEBUG
     fair_check(!t.on_run_queue);
     t.on_run_queue = true;
@@ -107,6 +135,16 @@ void fair_link(Scheduler& s, Thread& t) {
 }
 
 void fair_unlink(Scheduler& s, Thread& t) {
+#if TUNIX_SCHED_LLC_ASSIST
+    fair_check(t.fair_linked);
+    t.fair_linked = false;
+    if (t.fair_mobile) {
+        __atomic_sub_fetch(&s.mobile_ready, 1u, __ATOMIC_RELAXED);
+        t.fair_mobile = false;
+    }
+    if (s.assist_cursor == &t)
+        s.assist_cursor = t.next;
+#endif
 #if TUNIX_SCHED_DEBUG
     fair_check(t.on_run_queue);
     t.on_run_queue = false;
@@ -210,7 +248,7 @@ x86::CpuId placement(Thread& t) {
 
 // Thread lock -> run queue lock. A dequeue drops the queue lock before taking
 // the thread lock. Only off-stack threads may enter a run queue.
-void enqueue(Thread& t) {
+void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
     if (t.on_cpu)
         debug::panic("scheduler", "publishing active stack");
 #if TUNIX_PERF_TESTS
@@ -222,9 +260,13 @@ void enqueue(Thread& t) {
     }
 #endif
 #if TUNIX_SCHED_EEVDF
-    const auto target = t.fair.owner() && (t.migration_pins || (t.affinity & (1ull << t.fair_cpu)))
-                            ? x86::CpuId{t.fair_cpu}
-                            : placement(t);
+    const auto target =
+        destination.value < smp::online_count() && !t.migration_pins &&
+                (t.affinity & (1ull << destination.value))
+            ? destination
+        : t.fair.owner() && (t.migration_pins || (t.affinity & (1ull << t.fair_cpu)))
+            ? x86::CpuId{t.fair_cpu}
+            : placement(t);
     if (t.fair.owner()) {
         auto& old = schedulers[t.fair_cpu];
         {
@@ -253,6 +295,7 @@ void enqueue(Thread& t) {
     }
     t.cpu = target;
 #else
+    (void)destination;
     t.cpu = placement(t);
 #endif
     auto& s = schedulers[t.cpu.value];
@@ -278,20 +321,136 @@ void enqueue(Thread& t) {
     kick(t.cpu);
 }
 
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+sched::Peers assistance_peers() {
+    auto& s = scheduler();
+    const auto cpu = x86::current_cpu().id.value;
+    return sched::peers(cpu, online_mask(), x86::topology::get(cpu).llc, s.peers);
+}
+
+// Source-owned push: bounded hint reads and one source queue lock. Never hold
+// two queue locks or acquire a Thread lock before dropping source ownership.
+void assist_push() {
+    auto& s = scheduler();
+    const auto now = clock::now();
+    if (!__atomic_load_n(&s.mobile_ready, __ATOMIC_RELAXED) ||
+        __atomic_load_n(&s.load, __ATOMIC_RELAXED) < 2) {
+        s.balance_due = UINT64_MAX;
+        return;
+    }
+    if (s.balance_due != UINT64_MAX && now < s.balance_due)
+        return;
+    s.balance_due = now + balance_interval;
+#if TUNIX_PERF_TESTS
+    ++s.statistics.assist_attempts;
+#endif
+    Thread* selected = nullptr;
+    x86::CpuId destination = automatic_cpu;
+    {
+        QueueGuard guard(s);
+        auto* t = s.assist_cursor ? s.assist_cursor : s.ready_head;
+        const auto* first = t;
+        for (unsigned budget = 0; t && budget < 4; ++budget) {
+            s.assist_cursor = t->next ? t->next : s.ready_head;
+#if TUNIX_PERF_TESTS
+            ++s.statistics.assist_threads;
+#endif
+            if (t->fair_mobile && now >= t->balance_after) {
+                // Rotate peers per candidate, not in lockstep with the ready
+                // cursor: independent periods can repeatedly miss a restricted
+                // task's only destination. Inspect one mobile candidate per pass.
+                const auto cpu = x86::current_cpu().id.value;
+                const auto peers =
+                    sched::peers(cpu, online_mask(), x86::topology::get(cpu).llc, t->balance_peers);
+#if TUNIX_PERF_TESTS
+                s.statistics.assist_peers += peers.count;
+#endif
+                unsigned best = UINT32_MAX;
+                const auto allowed = __atomic_load_n(&t->affinity, __ATOMIC_RELAXED);
+                for (size_t i = 0; i < peers.count; ++i) {
+                    const auto load =
+                        __atomic_load_n(&schedulers[peers.cpus[i]].load, __ATOMIC_RELAXED);
+                    if ((allowed & (1ull << peers.cpus[i])) && load < best &&
+                        sched::useful_move(__atomic_load_n(&s.load, __ATOMIC_RELAXED), load)) {
+                        best = load;
+                        destination = {peers.cpus[i]};
+                    }
+                }
+                if (destination.value != UINT32_MAX) {
+                    fair_check(s.fair.extract(t->fair, fair_time(s), t->fair_lag));
+                    fair_unlink(s, *t);
+                    __atomic_sub_fetch(&s.load, 1u, __ATOMIC_RELAXED);
+                    selected = t;
+                }
+                break;
+            }
+            t = s.assist_cursor;
+            if (t == first)
+                break;
+        }
+    }
+    if (selected) {
+        LockedIrq state(selected->lock);
+        fair_check(!selected->on_cpu && selected->state == State::ready);
+        // Affinity may have changed during the detached gap. enqueue rechecks
+        // it and falls back to permitted placement while retaining the lease.
+        selected->balance_after = now + balance_interval;
+        enqueue(*selected, destination);
+#if TUNIX_PERF_TESTS
+        ++s.statistics.assist_pushes;
+        const auto source = x86::topology::get(x86::current_cpu().id.value);
+        const auto target = x86::topology::get(selected->cpu.value);
+        s.statistics.assist_cross_llc += source.cache_known && target.cache_known &&
+                                         !(source.llc & (1ull << selected->cpu.value));
+#endif
+    }
+}
+#endif
+
 // Drop the run-queue lock before validating a selected thread's state.
 // Taking a thread lock here would invert enqueue's established lock order.
-Thread* take(unsigned cpu, bool steal) {
+Thread* take(unsigned cpu, bool steal, unsigned* scan_budget = nullptr) {
     auto& s = schedulers[cpu];
 #if TUNIX_SCHED_EEVDF
     Thread* t = nullptr;
     {
         QueueGuard guard(s);
         if (steal) {
+#if TUNIX_SCHED_LLC_ASSIST
+            fair_check(scan_budget != nullptr);
+            if (__atomic_load_n(&s.mobile_ready, __ATOMIC_RELAXED) &&
+                sched::useful_move(__atomic_load_n(&s.load, __ATOMIC_RELAXED),
+                                   __atomic_load_n(&scheduler().load, __ATOMIC_RELAXED))) {
+                t = s.assist_cursor ? s.assist_cursor : s.ready_head;
+                auto* first = t;
+                const auto now = clock::now();
+                while (t && *scan_budget) {
+                    --*scan_budget;
+                    s.assist_cursor = t->next ? t->next : s.ready_head;
+#if TUNIX_PERF_TESTS
+                    ++scheduler().statistics.assist_threads;
+#endif
+                    if (t->fair_mobile && now >= t->balance_after &&
+                        (__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) &
+                         (1ull << x86::current_cpu().id.value))) {
+                        t->balance_after = now + balance_interval;
+                        break;
+                    }
+                    t = s.assist_cursor;
+                    if (t == first || !*scan_budget) {
+                        t = nullptr;
+                        break;
+                    }
+                }
+            }
+#else
+            (void)scan_budget;
             for (t = s.ready_head; t; t = t->next)
                 if ((__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) &
                      (1ull << x86::current_cpu().id.value)) &&
                     !__atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED))
                     break;
+#endif
             if (t)
                 fair_check(s.fair.extract(t->fair, fair_time(s), t->fair_lag));
         } else {
@@ -308,6 +467,7 @@ Thread* take(unsigned cpu, bool steal) {
         kick({cpu});
     return t;
 #else
+    (void)scan_budget;
     QueueGuard guard(s);
     auto* t = steal ? s.policy.steal(x86::current_cpu().id.value) : s.policy.pick_next();
     if (t)
@@ -334,12 +494,29 @@ bool fair_preempt(bool dispatch = false) {
         (void)dispatch;
 #endif
         s.deadline = decision.after_ns < UINT64_MAX - now ? now + decision.after_ns : UINT64_MAX;
+#if TUNIX_SCHED_LLC_ASSIST
+        const bool demand = __atomic_load_n(&s.mobile_ready, __ATOMIC_RELAXED) &&
+                            __atomic_load_n(&s.load, __ATOMIC_RELAXED) > 1;
+        if (!demand)
+            s.balance_due = UINT64_MAX;
+        else if (s.balance_due == UINT64_MAX)
+            s.balance_due = now + balance_interval;
+        const bool balance = demand && now >= s.balance_due;
+        if (s.balance_due < s.deadline)
+            s.deadline = s.balance_due;
+#if TUNIX_PERF_TESTS
+        s.statistics.balance_expiries += balance && !dispatch;
+#endif
+#endif
         auto* t = s.current;
         const bool forced = __atomic_exchange_n(&s.force_reschedule, false, __ATOMIC_ACQ_REL);
         // Before worker startup, only the idle continuation can deliver timer
         // callbacks. Fairness must not suppress that required handoff.
         preempt = decision.preempt || forced ||
                   (!worker_started() && x86::current_cpu().deferred.pending());
+#if TUNIX_SCHED_LLC_ASSIST
+        preempt |= balance;
+#endif
         if (t && !__atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED) &&
             !(__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) &
               (1ull << x86::current_cpu().id.value)))
@@ -419,7 +596,8 @@ void initialize_local() {
     x86::xstate::initialize_image(s.idle_image);
     const auto& cpu = x86::current_cpu();
     const auto& caps = cpu.capabilities;
-    KLOG(info, "scheduler", "policy=%s protect-ns=%u", TUNIX_SCHED_EEVDF ? "eevdf-local" : "fifo",
+    KLOG(info, "scheduler", "policy=%s protect-ns=%u",
+         TUNIX_SCHED_EEVDF ? (TUNIX_SCHED_LLC_ASSIST ? "eevdf-llc" : "eevdf-local") : "fifo",
          uint64_t(TUNIX_SCHED_EEVDF ? TUNIX_SCHED_PROTECT_NS : 0));
     KLOG(info, "cpu", "PCID=%u CLFLUSHOPT=%u PREFETCHW=%u idle=%s", uint64_t(cpu.pcid_mode),
          uint64_t(caps.clflushopt), uint64_t(caps.prefetchw),
@@ -649,6 +827,33 @@ bool run_one() {
         return false;
     if (!worker_started() && x86::current_cpu().deferred.pending())
         return false;
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+    assist_push();
+    auto* t = take(x86::current_cpu().id.value, false);
+    if (!t) {
+        const auto peers = assistance_peers();
+        for (size_t i = 0; i < peers.count; ++i) {
+            const auto cpu = peers.cpus[i];
+#if TUNIX_PERF_TESTS
+            ++s.statistics.assist_peers;
+#endif
+            if (!__atomic_load_n(&schedulers[cpu].mobile_ready, __ATOMIC_RELAXED))
+                continue;
+#if TUNIX_PERF_TESTS
+            ++s.statistics.steal_probes;
+#endif
+            // Reserve a probe for each selected peer, including the outside
+            // LLC peer. A long local queue cannot consume its scan budget.
+            unsigned scan_budget = i + 1 == peers.count ? 2 : 1;
+            if ((t = take(cpu, true, &scan_budget))) {
+#if TUNIX_PERF_TESTS
+                ++s.statistics.steals;
+#endif
+                break;
+            }
+        }
+    }
+#else
     auto* t = take(x86::current_cpu().id.value, false);
     if (!t)
         for (unsigned i = 0; i < smp::online_count(); ++i) {
@@ -664,6 +869,7 @@ bool run_one() {
                 }
             }
         }
+#endif
     if (!t)
         return false;
     {
@@ -1039,6 +1245,13 @@ bool set_affinity(Thread& t, CpuMask mask) {
         __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::free)
         return false;
     __atomic_store_n(&t.affinity, mask, __ATOMIC_RELAXED);
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+    {
+        QueueGuard queue(schedulers[t.fair_cpu]);
+        if (t.fair_linked)
+            update_mobile(schedulers[t.fair_cpu], t);
+    }
+#endif
     kick(t.cpu);
     // Wake idle CPUs so newly eligible queued work can be stolen.
     for (unsigned i = 0; i < smp::online_count(); ++i)
