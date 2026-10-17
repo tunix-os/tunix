@@ -1,0 +1,327 @@
+#include <kernel/fair_policy.hpp>
+#include <cassert>
+#include <cstdio>
+#include <random>
+#include <array>
+#include <algorithm>
+#include <iostream>
+#include <string>
+#include <cstring>
+
+using namespace kernel::sched;
+
+void audit(FairPolicy& policy, const std::array<FairTask, 16>& tasks) {
+    size_t owned = 0, ready = 0, delayed = 0, accounted = 0, running = 0;
+    for (const auto& t : tasks) {
+        if (t.owner() != &policy)
+            continue;
+        ++owned;
+        ready += t.state() == FairState::ready;
+        delayed += t.state() == FairState::delayed;
+        accounted += t.account().attached();
+        if (t.state() == FairState::running) {
+            ++running;
+            assert(policy.current() == &t);
+        }
+        assert((t.state() == FairState::sleeping) == !t.account().attached());
+        if (t.state() == FairState::delayed)
+            assert(t.account().runtime() > policy.virtual_time());
+    }
+    assert(owned == policy.owned() && ready == policy.ready() && delayed == policy.delayed());
+    assert(accounted == policy.accounted() && running == (policy.current() ? 1u : 0u));
+}
+
+FairTask* linear_ready(const FairPolicy& policy, const std::array<FairTask, 16>& tasks) {
+    const FairTask* best = nullptr;
+    for (const auto& t : tasks) {
+        if (t.owner() != &policy || t.state() != FairState::ready ||
+            t.account().runtime() > policy.virtual_time())
+            continue;
+        if (!best || t.account().deadline() < best->account().deadline() ||
+            (t.account().deadline() == best->account().deadline() &&
+             t.identity() < best->identity()))
+            best = &t;
+    }
+    return const_cast<FairTask*>(best);
+}
+
+void lifecycle() {
+    FairPolicy policy, wrong;
+    FairTask a, b;
+    assert(a.initialize(1, 1024, 1000) && b.initialize(2, 1024, 1000));
+    assert(policy.admit(a, 0) && policy.admit(b, 0));
+    assert(!wrong.admit(a, 0) && !a.initialize(3, 1, 1));
+    FairTask* chosen = nullptr;
+    assert(policy.begin(0, chosen) && chosen == &a);
+    assert(!policy.begin(0, chosen) && !policy.retire(a, 0));
+    int64_t lag;
+    assert(!policy.extract(a, 0, lag) && !policy.wake(a, 0));
+    assert(policy.stop(250, FairStop::blocked));
+    assert(a.state() == FairState::delayed && policy.delayed() == 1);
+    assert(policy.lag(a, lag) && lag < 0);
+    const auto debt = lag;
+    const auto budget = a.account().remaining();
+    assert(policy.wake(a, 250));
+    assert(policy.lag(a, lag) && lag == debt && a.account().remaining() == budget);
+    assert(policy.begin(250, chosen) && chosen == &b);
+    assert(policy.stop(500, FairStop::ready));
+    assert(policy.begin(500, chosen) && chosen == &a);
+    assert(policy.stop(750, FairStop::blocked));
+    assert(policy.begin(750, chosen) && chosen == &b);
+    FairDecision decision;
+    assert(policy.observe(1001, decision));
+    assert(a.state() == FairState::sleeping && policy.delayed() == 0);
+    assert(a.owner() == &policy && policy.owned() == 2 && policy.accounted() == 1);
+    assert(decision.after_ns == UINT64_MAX && !decision.preempt);
+    assert(policy.reweight(a, 1001, 7) && policy.request_length(a, 1001, 2000));
+    assert(a.account().remaining() == 500 && a.account().request() == 2000);
+    assert(policy.wake(a, 1001));
+    assert(policy.observe(1001, decision) && decision.after_ns != UINT64_MAX);
+    assert(policy.stop(1001, FairStop::retired));
+    assert(!b.owner() && b.state() == FairState::detached);
+    assert(policy.retire(a, 1001) && policy.owned() == 0 && policy.accounted() == 0);
+    assert(!policy.retire(a, 1001));
+}
+
+void remote_arrival_and_sole_runner() {
+    FairPolicy policy;
+    FairTask a, b;
+    assert(a.initialize(1, 7, 1000) && b.initialize(2, 7, 1000));
+    assert(policy.admit(a, 0));
+    FairTask* current;
+    assert(policy.begin(0, current));
+    FairDecision decision;
+    assert(policy.observe(0, decision) && decision.after_ns == UINT64_MAX);
+    // The arrival must charge the previous sole runner before adding weight.
+    assert(policy.admit(b, 550));
+    assert(a.account().remaining() == 450);
+    int64_t lag;
+    assert(policy.lag(b, lag) && lag == 0);
+    assert(policy.observe(550, decision) && decision.after_ns == 450);
+    const auto before = a.account().remaining();
+    assert(!policy.observe(549, decision) && a.account().remaining() == before);
+    assert(policy.stop(550, FairStop::retired));
+    assert(policy.begin(550, current) && current == &b);
+    assert(policy.observe(UINT64_MAX, decision) && decision.after_ns == UINT64_MAX);
+    assert(policy.stop(UINT64_MAX, FairStop::retired));
+
+    FairPolicy failed_arrival;
+    assert(a.initialize(1, 1, 1000) && b.initialize(2, 1, 1000));
+    assert(failed_arrival.admit(a, 0) && failed_arrival.begin(0, current));
+    assert(!failed_arrival.admit(b, 100, INT64_MAX));
+    assert(!b.owner() && a.account().remaining() == 900);
+    assert(failed_arrival.observe(100, decision) && a.account().remaining() == 900);
+    assert(failed_arrival.observe(200, decision) && a.account().remaining() == 800);
+    assert(failed_arrival.stop(200, FairStop::retired));
+}
+
+void migration_and_failure() {
+    FairPolicy source, destination;
+    FairTask a, b, peer;
+    assert(a.initialize(1, 7, 1000) && b.initialize(2, 7, 1000) && peer.initialize(3, 13, 1000));
+    assert(source.admit(a, 0) && source.admit(b, 0) && destination.admit(peer, 0));
+    FairTask* running;
+    assert(source.begin(0, running) && source.stop(100, FairStop::ready));
+    const auto budget = a.account().remaining();
+    const auto carry = a.account().remainder();
+    int64_t lag, after;
+    assert(source.extract(a, 100, lag) && !a.owner() && !a.account().attached());
+    assert(!destination.admit(a, 100, INT64_MAX));
+    assert(!a.owner() && a.account().remaining() == budget && a.account().remainder() == carry);
+    assert(destination.admit(a, 100, lag));
+    assert(destination.lag(a, after) && after <= lag && lag - after <= a.account().weight() + 1);
+    assert(a.account().remaining() == budget && a.account().remainder() == carry);
+    assert(!source.wake(a, 100) && !source.retire(a, 100));
+    assert(destination.retire(a, 100) && destination.retire(peer, 100) && source.retire(b, 100));
+}
+
+void weighted_service() {
+    FairPolicy policy;
+    FairTask tasks[3];
+    uint64_t service[3]{};
+    const uint32_t weights[3] = {1, 2, 7};
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(tasks[i].initialize(i + 1, weights[i], 1000));
+        assert(policy.admit(tasks[i], 0));
+    }
+    uint64_t now = 0;
+    while (now < 1000000) {
+        FairTask* current;
+        assert(policy.begin(now, current) && current);
+        FairDecision decision;
+        assert(policy.observe(now, decision) && !decision.preempt && decision.after_ns);
+        const auto elapsed = std::min(decision.after_ns, 1000000 - now);
+        service[current->identity() - 1] += elapsed;
+        now += elapsed;
+        assert(policy.stop(now, FairStop::ready));
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto ideal = uint64_t(weights[i]) * 100000;
+        assert(service[i] + 1000 >= ideal && service[i] <= ideal + 1000);
+        assert(policy.retire(tasks[i], now));
+    }
+}
+
+void retirement_reclamation() {
+    // Actually free each state under ASan, then continue touching both indexes
+    // and the accounting membership chain. Retired objects must be unreachable.
+    FairPolicy policy;
+    uint64_t now = 0;
+    for (unsigned iteration = 0; iteration < 500; ++iteration) {
+        auto* a = new FairTask;
+        auto* b = new FairTask;
+        assert(a->initialize(1, 1, 1000) && b->initialize(2, 1, 1000));
+        assert(policy.admit(*a, now) && policy.admit(*b, now));
+        FairTask* chosen;
+        assert(policy.begin(now, chosen) && chosen == a);
+        now += 100;
+        assert(policy.stop(now, FairStop::blocked) && a->state() == FairState::delayed);
+        if (iteration % 2) {
+            assert(policy.begin(now, chosen) && chosen == b);
+            now += 200;
+            FairDecision decision;
+            assert(policy.observe(now, decision) && a->state() == FairState::sleeping);
+        }
+        assert(policy.retire(*a, now));
+        delete a;
+        assert(policy.rebase());
+        if (!policy.current())
+            assert(policy.begin(now, chosen) && chosen == b);
+        ++now;
+        assert(policy.stop(now, FairStop::retired));
+        delete b;
+        FairDecision decision;
+        assert(policy.observe(now, decision) && !decision.candidate && policy.accounted() == 0);
+        assert(policy.owned() == 0);
+    }
+}
+
+void randomized_transitions() {
+    FairPolicy policies[2];
+    std::array<FairTask, 16> tasks;
+    std::mt19937_64 random(0x71ee);
+    for (unsigned i = 0; i < tasks.size(); ++i) {
+        assert(tasks[i].initialize(i + 1, 1 + random() % 65536, 1000 + random() % 1000));
+        assert(policies[i % 2].admit(tasks[i], 0));
+    }
+    uint64_t now = 0;
+    for (unsigned step = 0; step < 30000; ++step) {
+        now += random() % 100;
+        for (auto& policy : policies) {
+            FairDecision decision;
+            assert(policy.observe(now, decision));
+            auto* expected = linear_ready(policy, tasks);
+            if (!policy.current()) {
+                assert(decision.candidate == expected);
+                FairTask* chosen;
+                assert(policy.begin(now, chosen) && chosen == expected);
+            } else if (decision.preempt) {
+                assert(decision.candidate == expected && decision.after_ns == 0);
+            }
+        }
+        auto& t = tasks[random() % tasks.size()];
+        auto& policy = *const_cast<FairPolicy*>(t.owner());
+        switch (random() % 6) {
+        case 0:
+            if (t.state() == FairState::running)
+                assert(policy.stop(now, random() % 2 ? FairStop::ready : FairStop::blocked));
+            else if (t.state() == FairState::sleeping || t.state() == FairState::delayed)
+                assert(policy.wake(t, now));
+            break;
+        case 1:
+            assert(policy.reweight(t, now, 1 + random() % 65536));
+            break;
+        case 2:
+            assert(policy.request_length(t, now, 1 + random() % 2000));
+            break;
+        case 3:
+            assert(policy.rebase());
+            break;
+        case 4:
+            if (t.state() == FairState::ready) {
+                auto& destination = &policy == &policies[0] ? policies[1] : policies[0];
+                int64_t lag;
+                assert(policy.extract(t, now, lag) && destination.admit(t, now, lag));
+            }
+            break;
+        case 5:
+            if (t.state() != FairState::running) {
+                assert(policy.retire(t, now));
+                assert(t.initialize(t.identity(), 1 + random() % 65536, 1000));
+                assert(policy.admit(t, now));
+            }
+            break;
+        }
+        for (auto& p : policies)
+            audit(p, tasks);
+    }
+    for (auto& policy : policies) {
+        if (policy.current())
+            assert(policy.stop(now, FairStop::retired));
+        for (auto& t : tasks)
+            if (t.owner() == &policy)
+                assert(policy.retire(t, now));
+        assert(policy.owned() == 0 && policy.accounted() == 0);
+    }
+}
+
+int oracle() {
+    FairPolicy policy;
+    FairTask tasks[2];
+    assert(tasks[0].initialize(1, 1, 1000) && tasks[1].initialize(2, 1, 2000));
+    assert(policy.admit(tasks[0], 0) && policy.admit(tasks[1], 0));
+    uint64_t now = 0;
+    std::string command;
+    while (std::cin >> command) {
+        if (command == "observe") {
+            FairDecision decision;
+            if (!(std::cin >> now) || !policy.observe(now, decision))
+                return 2;
+            std::cout << "pick " << (decision.candidate ? decision.candidate->identity() : 0)
+                      << '\n';
+            for (const auto& t : tasks) {
+                int64_t lag;
+                if (!policy.lag(t, lag))
+                    return 2;
+                std::cout << t.identity() << ' ' << int(t.state()) << ' ' << lag << ' '
+                          << t.account().remaining() << '\n';
+            }
+        } else if (command == "begin") {
+            FairTask* selected;
+            if (!policy.begin(now, selected))
+                return 2;
+        } else if (command == "stop") {
+            unsigned blocked;
+            if (!(std::cin >> blocked) || blocked > 1 ||
+                !policy.stop(now, blocked ? FairStop::blocked : FairStop::ready))
+                return 2;
+        } else if (command == "wake") {
+            unsigned index;
+            if (!(std::cin >> index) || index >= 2 || !policy.wake(tasks[index], now))
+                return 2;
+        } else if (command == "rebase") {
+            if (!policy.rebase())
+                return 2;
+        } else {
+            return 2;
+        }
+    }
+    if (policy.current())
+        assert(policy.stop(now, FairStop::ready));
+    for (auto& t : tasks)
+        assert(policy.retire(t, now));
+    return std::cin.eof() ? 0 : 2;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "--oracle"))
+        return oracle();
+    lifecycle();
+    remote_arrival_and_sole_runner();
+    migration_and_failure();
+    weighted_service();
+    retirement_reclamation();
+    randomized_transitions();
+    puts(
+        "Fair policy: lifecycle leases, tickless events, weighted service and 30000 transitions passed");
+}

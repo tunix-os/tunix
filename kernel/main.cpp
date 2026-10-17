@@ -53,6 +53,7 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     if (!kernel::smp::initialize() || (TUNIX_SELF_TESTS && !kernel::smp::self_test()))
         kernel::debug::panic("smp", "bring-up or cross-CPU test failed");
     kernel::clock::finalize();
+    kernel::x86::topology::initialize();
     KLOG(info, "smp", "CPUs=%u self-test=%s", uint64_t(kernel::smp::online_count()),
          TUNIX_SELF_TESTS ? "passed" : "disabled");
     if (TUNIX_SELF_TESTS && !kernel::thread::extended_state_self_test())
@@ -70,6 +71,8 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
         kernel::debug::panic("xstate", "migration/state test failed");
     if (TUNIX_PERF_TESTS && !kernel::performance_test())
         kernel::debug::panic("perf", "measurement failed");
+    if (TUNIX_SCHED_BENCHMARK && !kernel::scheduler_benchmark())
+        kernel::debug::panic("sched-bench", "measurement failed");
     kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
     if ((TUNIX_SELF_TESTS && !kernel::irq::finish_self_tests()) || !kernel::user::start())
         kernel::debug::panic("user", "userspace startup failed");

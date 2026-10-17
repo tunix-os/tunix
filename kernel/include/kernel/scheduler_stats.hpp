@@ -1,0 +1,33 @@
+#pragma once
+#include <stdint.h>
+
+namespace kernel::thread {
+struct Thread;
+
+// Diagnostic wall-clock accounting, not host CPU residency or fair-policy debt.
+// Histogram bucket b is [2^b, 2^(b+1)) ns; bucket 0 includes zero and the final
+// bucket includes all larger values. Keep exact maxima alongside the buckets.
+struct RunStatistics {
+    uint64_t scheduled_ns = 0, dispatches = 0, preemptions = 0, migrations = 0, parks = 0;
+    uint64_t runnable_ns = 0, runnable_max_ns = 0, runnable_samples = 0;
+    uint64_t runnable_histogram[32]{};
+    uint64_t cross_llc_migrations = 0, clock_regressions = 0;
+    uint64_t bursts = 0, burst_total_ns = 0, burst_max_ns = 0;
+};
+
+struct QueueStatistics {
+    uint64_t acquisitions = 0, contentions = 0, acquire_ns = 0, hold_ns = 0;
+};
+
+struct SchedulerStatistics {
+    QueueStatistics queue;
+    uint64_t local_kicks = 0, remote_ipis = 0, coalesced_ipis = 0, received_ipis = 0;
+    uint64_t steal_probes = 0, steals = 0, slice_expiries = 0;
+};
+
+// PERF_TESTS only. A thread snapshot requires the current or a retired thread
+// and an owning lifetime reference. CPU snapshots use a bounded owner-CPU RPC;
+// callers hold no locks, and snapshots are not simultaneous across CPUs.
+bool run_statistics(Thread&, RunStatistics&);
+bool scheduler_statistics(unsigned cpu, SchedulerStatistics&);
+}

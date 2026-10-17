@@ -2,6 +2,7 @@
 #include <kernel/interrupts.hpp>
 #include <kernel/deferred.hpp>
 #include <kernel/timer.hpp>
+#include <kernel/cpu_topology.hpp>
 #include <stddef.h>
 
 namespace kernel::user {
@@ -80,6 +81,7 @@ struct alignas(4096) CpuLocal {
     bool draining_work = false;
     irq::DeferredQueue deferred;
     CpuCapabilities capabilities;
+    topology::Description topology;
 
     // Assembly consults handler_state before entering C++; the dispatch
     // table and SIMD opt-in must be updated together with IF clear.

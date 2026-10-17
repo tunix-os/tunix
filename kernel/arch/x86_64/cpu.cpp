@@ -106,7 +106,9 @@ void initialize_cpu_local(CpuLocal& cpu) {
 
     // Firmware APIC IDs are not scheduler indexes. Prefer full topology IDs
     // over the legacy eight-bit field when the CPU enumerates them.
-    if (basic.a >= 0xb) {
+    if (basic.a >= 0x1f && cpuid(0x1f).b) {
+        cpu.apic_id = {cpuid(0x1f).d};
+    } else if (basic.a >= 0xb) {
         const auto topology = cpuid(0xb);
         if (topology.b)
             cpu.apic_id = {topology.d};
@@ -126,6 +128,12 @@ void initialize_cpu_local(CpuLocal& cpu) {
         caps.invariant_tsc = cpuid(0x80000007).d & (1u << 8);
     if (extended >= 0x8000001e && (cpuid(0x80000001).c & (1u << 22)))
         cpu.apic_id = {cpuid(0x8000001e).a};
+    cpu.topology = topology::describe(
+        [](uint32_t leaf, uint32_t subleaf) {
+            const auto r = cpuid(leaf, subleaf);
+            return topology::Registers{r.a, r.b, r.c, r.d};
+        },
+        cpu.apic_id.value);
     xstate::initialize_local();
 }
 }

@@ -120,6 +120,68 @@ realtime clocks/timestamps and general endpoint transfer remain follow-up work.
 Capability mode is explicit, inherited descriptors retain authority, and closing
 one handle does not revoke independently held references or mappings.
 
+## Continuation review: live truncation requires a VM ownership change
+
+The dedicated [VM resize and invalidation plan](vm-shared-resize-plan.md) expands
+this review into ownership, transaction, futex/fault and validation work. The
+independent [scheduler proposal](scheduler-plan.md) does not remove this VM
+correctness dependency.
+
+The continuation review stopped at this architectural boundary, per the user's
+instruction to stop on a major issue. No runtime behavior was changed by this
+review. The existing EBUSY restriction is intentional and remains necessary.
+
+`SharedObject` in `kernel/mm/user_memory.cpp` counts mapping leases but has no
+reverse index identifying the address spaces and virtual ranges holding them.
+Backing references survive splits and fork, so a backing count is not a list of
+PTEs to invalidate. `populate_locked` accesses the frame array under an object
+page-domain lock; `resize_shared` replaces that array under the seal lock only
+after proving that no mapping or futex pin exists. Removing the exclusion would
+introduce unsynchronized frame-array access as well as leave resident mappings
+usable beyond the new end. Shared futex keys also retain direct word aliases
+through object ownership, rather than independent frame references.
+
+The proposed implementation is a coordinated VM change:
+
+1. Add a bounded, lifetime-safe mapping index from shared objects to address
+   spaces/ranges. Update it transactionally through map, split, fork, unmap and
+   final space release. Avoid an owning Space -> object -> Space reference cycle;
+   lookup must acquire temporary space pins safely against retirement.
+2. Serialize extent changes per object and establish a lock order compatible
+   with the existing space-topology -> page-domain path. Snapshot mapping pins
+   without retaining the index lock while acquiring topology locks. A generation
+   or invalidation-in-progress protocol must prevent concurrent faults, fork and
+   new mappings from escaping the invalidation pass. Do not wait for a resize
+   while holding a topology lock that the resizer needs.
+3. Invalidate removed pages in every affected root, acknowledge targeted TLB
+   shootdowns, and only then retire frames. Preserve reservations for later
+   regrowth, exclude checked-copy aliases during invalidation, and define
+   partial-page clearing alongside concurrent user writes.
+4. Give shared futex pins independent frame lifetime and specify waiter behavior
+   across shrink/regrowth without turning a stale alias into freed memory. Keep
+   queue predicates nonfaulting and preserve the bucket/wait/thread lock order.
+5. Return a typed fault result so accesses to removed backing pages can deliver
+   SIGBUS while protection/unmapped-address faults retain SIGSEGV. Today
+   `resolve_fault` returns only bool and failed page faults select SIGSEGV.
+
+A bounded scan of all live address spaces is an alternative to reverse mappings,
+but would still need safe space registration/retirement, race exclusion and the
+futex/fault changes. Prefer the object index for work proportional to the object's
+mappings and to avoid coupling truncation cost to unrelated processes. This is a
+proposal, not an implemented or validated lock protocol.
+
+Acceptance tests must include shrink/regrow with aliases in forked processes,
+resident and absent pages, partial-page zeroing, concurrent fault/copy/map/fork/
+unmap/exit, sleeping shared futexes, quota rollback and allocation failure. Run
+these at 1/4/16 CPUs with production boot, GPR auditing and the existing VM and IPC
+regressions. Scheduler policy and hardware wait selection need no change.
+
+Other pending work remains independent: mutable owning VFS nodes for pathname
+sockets/FIFOs; one-shot mq_notify registration/delivery/close/exit semantics; and
+a real wall-clock source plus clock-change-aware realtime deadlines. None was
+implemented by this review, and none should be claimed complete on the strength
+of the existing bounded-subset tests.
+
 ## References
 
 - [Capsicum](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+13.3-RELEASE&query=capsicum&sektion=4)

@@ -9,7 +9,10 @@ future work. Channels, pipes, socket pairs, scoped services, shared backing/ring
 and the POSIX/SysV IPC subsets are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend
 boundaries and the current file/terminal subset.
 [Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The initial scheduler
-is deliberately a simple per-CPU FIFO policy; cache/SMT/NUMA policy is deferred.
+is deliberately a simple per-CPU FIFO policy. Immutable CPUID core/LLC groups are
+discovered at boot, with singleton fallback for unknown topology; cache/SMT/NUMA
+placement policy remains deferred. Performance-only scheduler diagnostics and
+controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
 ## CPU and compilation contract
 
@@ -214,6 +217,12 @@ SMT, or NUMA policy. Current capacity is 16 CPUs, 64 threads, and 32 kernel
 process groups. A bounded CPU-mask helper handles empty/full masks and TLB
 acknowledgment width is compile-time checked; increasing capacity still requires
 larger storage and CPU sets.
+
+The [tickless SMP/LLC scheduler proposal](scheduler-plan.md) records researched
+replacement options and a staged implementation plan. Topology, telemetry,
+[accounting models, integer ledger and fair queue index](scheduler-model.md) are implemented;
+the FIFO policy described here remains the current runtime behavior. Shared-memory
+truncation has a separate [VM ownership and invalidation plan](vm-shared-resize-plan.md).
 
 Thread state, references, saved stacks, waits, and callback lifetime are explicit.
 An active stack is never queued; the old idle continuation publishes it only

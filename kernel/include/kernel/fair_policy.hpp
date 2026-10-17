@@ -1,0 +1,116 @@
+#pragma once
+#include <kernel/fair_account.hpp>
+#include <kernel/fair_queue.hpp>
+
+namespace kernel::sched {
+class FairPolicy;
+
+enum class FairState : uint8_t { detached, ready, running, delayed, sleeping };
+enum class FairStop : uint8_t { ready, blocked, retired };
+
+// An owning lease spans ALL attached states, including neutral sleeping tasks.
+// The adapter retains its Thread before admit(). Retire returns that lease for
+// release; extract transfers it to the caller across migration/revalidation.
+// No callbacks, reclamation, or thread locks run under a policy lock.
+class FairTask {
+public:
+    bool initialize(uint64_t identity, uint32_t weight, uint64_t request_ns);
+
+    FairState state() const {
+        return state_;
+    }
+
+    const FairPolicy* owner() const {
+        return owner_;
+    }
+
+    uint64_t identity() const {
+        return node_.identity;
+    }
+
+    const FairEntity& account() const {
+        return account_;
+    }
+
+private:
+    friend class FairPolicy;
+
+    struct Node : FairNode {
+        FairTask* task;
+
+        explicit Node(FairTask* value) : task(value) {}
+    } node_{this};
+
+    FairEntity account_;
+    FairPolicy* owner_ = nullptr;
+    FairState state_ = FairState::detached;
+};
+
+struct FairDecision {
+    FairTask* candidate = nullptr;
+    bool preempt = false;
+    uint64_t after_ns = UINT64_MAX; // No fairness event, or relative to observed now.
+};
+
+// CPU-local ownership/selection core, not yet a runtime scheduler adapter.
+// Serialize ALL operations under the owning run-queue lock, with IRQs masked.
+// Supply a monotonic queue clock; every membership event first accounts current
+// execution. A failed operation may still advance that clock/charge execution.
+// begin() claims a ready task; stop() MUST only run after leaving its active stack.
+// Caller guarantees unique generation identities for tasks in this policy.
+class FairPolicy {
+public:
+    bool admit(FairTask& task, uint64_t now, int64_t lag = 0);
+    bool wake(FairTask& task, uint64_t now);
+    bool begin(uint64_t now, FairTask*& task);
+    bool stop(uint64_t now, FairStop disposition);
+    bool retire(FairTask& task, uint64_t now);                // Off-CPU tasks only.
+    bool extract(FairTask& task, uint64_t now, int64_t& lag); // Ready migration only.
+    bool reweight(FairTask& task, uint64_t now, uint32_t weight);
+    bool request_length(FairTask& task, uint64_t now, uint64_t request_ns);
+    bool observe(uint64_t now, FairDecision& decision);
+    bool rebase();
+    bool lag(const FairTask& task, int64_t& value) const;
+
+    FairTask* current() const {
+        return current_;
+    }
+
+    size_t owned() const {
+        return owned_;
+    }
+
+    size_t ready() const {
+        return ready_.count();
+    }
+
+    size_t delayed() const {
+        return delayed_.count();
+    }
+
+    size_t accounted() const {
+        return account_.count();
+    }
+
+    int64_t virtual_time() const {
+        return account_.virtual_time();
+    }
+
+private:
+    static FairTask* task(FairNode* node);
+    static void sync(FairTask& task);
+    bool advance(uint64_t now);
+    bool attach(FairTask& task, int64_t lag);
+    void prune();
+    void unlink(FairTask& task);
+    void unindex(FairTask& task);
+    void index(FairTask& task);
+
+    FairAccount account_;
+    FairQueue ready_, delayed_;
+    FairTask* current_ = nullptr;
+    size_t owned_ = 0;
+    uint64_t observed_ = 0;
+    bool clock_started_ = false;
+};
+}

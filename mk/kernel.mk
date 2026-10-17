@@ -5,6 +5,9 @@ KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/
 ifeq ($(PERF_TESTS),0)
 KERNEL_CPP := $(filter-out kernel/tests/performance.cpp,$(KERNEL_CPP))
 endif
+ifeq ($(SCHED_BENCHMARK),0)
+KERNEL_CPP := $(filter-out kernel/tests/scheduler_perf.cpp,$(KERNEL_CPP))
+endif
 ifeq ($(SELF_TESTS),0)
 KERNEL_CPP := $(filter-out kernel/tests/memory.cpp kernel/tests/memory_scaling.cpp kernel/tests/scheduler.cpp kernel/tests/xstate.cpp kernel/tests/foundations.cpp kernel/tests/hardware.cpp,$(KERNEL_CPP))
 endif

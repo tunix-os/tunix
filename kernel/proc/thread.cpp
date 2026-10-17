@@ -40,6 +40,9 @@ struct Scheduler {
     Thread* worker = nullptr;
     WaitQueue work_wait;
     uint64_t deadline = UINT64_MAX, preemptions = 0;
+#if TUNIX_PERF_TESTS
+    SchedulerStatistics statistics;
+#endif
 };
 
 constinit Scheduler schedulers[x86::max_cpus]{};
@@ -59,6 +62,43 @@ Scheduler& scheduler() {
     return schedulers[x86::current_cpu().id.value];
 }
 
+// Only runqueue acquisitions are timed. IRQ exclusion makes per-CPU diagnostic
+// writes single-owner; queue timing belongs to the queue protected by its lock.
+class QueueGuard {
+public:
+    explicit QueueGuard(Scheduler& s) : s_(s), flags_(x86::irq_save()) {
+#if TUNIX_PERF_TESTS
+        const auto before = clock::now();
+        bool contended = false;
+        s_.lock.lock(&contended);
+        acquired_ = clock::now();
+        ++s_.statistics.queue.acquisitions;
+        s_.statistics.queue.contentions += contended;
+        s_.statistics.queue.acquire_ns += acquired_ - before;
+#else
+        s_.lock.lock();
+#endif
+    }
+
+    ~QueueGuard() {
+#if TUNIX_PERF_TESTS
+        s_.statistics.queue.hold_ns += clock::now() - acquired_;
+#endif
+        s_.lock.unlock();
+        x86::irq_restore(flags_);
+    }
+
+    QueueGuard(const QueueGuard&) = delete;
+    QueueGuard& operator=(const QueueGuard&) = delete;
+
+private:
+    Scheduler& s_;
+    x86::IrqState flags_;
+#if TUNIX_PERF_TESTS
+    uint64_t acquired_;
+#endif
+};
+
 uint64_t online_mask() {
     return x86::cpu_bits(smp::online_count());
 }
@@ -67,14 +107,25 @@ uint64_t online_mask() {
 // publication precedes the kick, so a waking CPU can observe runnable work.
 void kick(x86::CpuId cpu) {
     if (cpu.value == x86::current_cpu().id.value) {
+#if TUNIX_PERF_TESTS
+        ++scheduler().statistics.local_kicks;
+#endif
         preempt::request();
         return;
     }
     if (!__atomic_load_n(&x86::cpu_at(cpu).online, __ATOMIC_ACQUIRE))
         return;
-    if (!__atomic_exchange_n(&schedulers[cpu.value].ipi_pending, true, __ATOMIC_ACQ_REL) &&
-        !apic::send(x86::cpu_at(cpu).apic_id, apic::call_vector))
-        debug::panic("scheduler", "reschedule IPI failed");
+    if (!__atomic_exchange_n(&schedulers[cpu.value].ipi_pending, true, __ATOMIC_ACQ_REL)) {
+#if TUNIX_PERF_TESTS
+        ++scheduler().statistics.remote_ipis;
+#endif
+        if (!apic::send(x86::cpu_at(cpu).apic_id, apic::call_vector))
+            debug::panic("scheduler", "reschedule IPI failed");
+    } else {
+#if TUNIX_PERF_TESTS
+        ++scheduler().statistics.coalesced_ipis;
+#endif
+    }
 }
 
 // This is intentionally a basic load-based policy. Timer cleanup and other
@@ -101,10 +152,18 @@ x86::CpuId placement(Thread& t) {
 void enqueue(Thread& t) {
     if (t.on_cpu)
         debug::panic("scheduler", "publishing active stack");
+#if TUNIX_PERF_TESTS
+    // Preserve the original timestamp when affinity revalidation requeues a
+    // detached candidate. Blocked time and on-stack handoff time are excluded.
+    if (!t.ready_timed) {
+        t.ready_since = clock::now();
+        t.ready_timed = true;
+    }
+#endif
     t.cpu = placement(t);
     auto& s = schedulers[t.cpu.value];
     {
-        LockedIrq guard(s.lock);
+        QueueGuard guard(s);
         __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
         s.policy.enqueue(t);
         __atomic_add_fetch(&s.load, 1u, __ATOMIC_RELAXED);
@@ -116,7 +175,7 @@ void enqueue(Thread& t) {
 // Taking a thread lock here would invert enqueue's established lock order.
 Thread* take(unsigned cpu, bool steal) {
     auto& s = schedulers[cpu];
-    LockedIrq guard(s.lock);
+    QueueGuard guard(s);
     auto* t = steal ? s.policy.steal(x86::current_cpu().id.value) : s.policy.pick_next();
     if (t)
         __atomic_sub_fetch(&s.load, 1u, __ATOMIC_RELAXED);
@@ -124,6 +183,9 @@ Thread* take(unsigned cpu, bool steal) {
 }
 
 void reschedule_interrupt(x86::InterruptFrame&) {
+#if TUNIX_PERF_TESTS
+    ++scheduler().statistics.received_ipis;
+#endif
     __atomic_store_n(&scheduler().ipi_pending, false, __ATOMIC_RELEASE);
     preempt::request();
 }
@@ -405,8 +467,17 @@ bool run_one() {
     auto* t = take(x86::current_cpu().id.value, false);
     if (!t)
         for (unsigned i = 0; i < smp::online_count(); ++i) {
-            if (i != x86::current_cpu().id.value && (t = take(i, true)))
-                break;
+            if (i != x86::current_cpu().id.value) {
+#if TUNIX_PERF_TESTS
+                ++s.statistics.steal_probes;
+#endif
+                if ((t = take(i, true))) {
+#if TUNIX_PERF_TESTS
+                    ++s.statistics.steals;
+#endif
+                    break;
+                }
+            }
         }
     if (!t)
         return false;
@@ -435,15 +506,48 @@ bool run_one() {
     user::prepare_thread_entry(*t);
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
     const auto execution_cpu = x86::current_cpu().id.value;
+#if TUNIX_PERF_TESTS
+    if (t->dispatches && t->last_execution_cpu != execution_cpu) {
+        const auto previous = x86::topology::get(t->last_execution_cpu);
+        if (previous.cache_known && !(previous.llc & (1ull << execution_cpu)))
+            ++t->run_stats.cross_llc_migrations;
+    }
+#endif
     if (t->dispatches && t->last_execution_cpu != execution_cpu)
         ++t->migrations;
     t->last_execution_cpu = execution_cpu;
     ++t->dispatches;
     t->execution_start = clock::now();
+#if TUNIX_PERF_TESTS
+    const auto wait =
+        t->execution_start >= t->ready_since ? t->execution_start - t->ready_since : 0;
+    auto& stats = t->run_stats;
+    stats.clock_regressions += t->execution_start < t->ready_since;
+    stats.runnable_ns += wait;
+    if (wait > stats.runnable_max_ns)
+        stats.runnable_max_ns = wait;
+    ++stats.runnable_samples;
+    unsigned bucket = 0;
+    for (auto value = wait; value > 1 && bucket < 31; value >>= 1)
+        ++bucket;
+    ++stats.runnable_histogram[bucket];
+    t->ready_timed = false;
+#endif
 #endif
     x86_switch_context(&s.idle, &t->machine);
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
-    t->scheduled_ns += clock::now() - t->execution_start;
+    const auto elapsed = clock::now() - t->execution_start;
+    t->scheduled_ns += elapsed;
+#if TUNIX_PERF_TESTS
+    t->burst_ns += elapsed;
+    if (t->state == State::sleeping || t->state == State::dead) {
+        ++t->run_stats.bursts;
+        t->run_stats.burst_total_ns += t->burst_ns;
+        if (t->burst_ns > t->run_stats.burst_max_ns)
+            t->run_stats.burst_max_ns = t->burst_ns;
+        t->burst_ns = 0;
+    }
+#endif
 #endif
     user::finish_thread_leave();
 
@@ -491,6 +595,9 @@ uint64_t slice_deadline() {
 void on_timer(uint64_t now) {
     auto& s = scheduler();
     if (s.current && now >= s.deadline) {
+#if TUNIX_PERF_TESTS
+        ++s.statistics.slice_expiries;
+#endif
         s.deadline = UINT64_MAX;
         preempt::request();
     }
@@ -511,6 +618,43 @@ bool execution_statistics(tunix_thread_stats& out) {
            t->parks};
     return true;
 #else
+    (void)out;
+    return false;
+#endif
+}
+
+bool run_statistics(Thread& t, RunStatistics& out) {
+#if TUNIX_PERF_TESTS
+    x86::IrqGuard guard;
+    const bool running = current() == &t;
+    if (!running && !finished(t))
+        return false;
+    out = t.run_stats;
+    out.scheduled_ns = t.scheduled_ns + (running ? clock::now() - t.execution_start : 0);
+    out.dispatches = t.dispatches;
+    out.preemptions = t.execution_preemptions;
+    out.migrations = t.migrations;
+    out.parks = t.parks;
+    return true;
+#else
+    (void)t;
+    (void)out;
+    return false;
+#endif
+}
+
+bool scheduler_statistics(unsigned cpu, SchedulerStatistics& out) {
+#if TUNIX_PERF_TESTS
+    return smp::call(
+        {cpu},
+        [](void* pointer) {
+            auto& s = scheduler();
+            LockedIrq guard(s.lock);
+            *static_cast<SchedulerStatistics*>(pointer) = s.statistics;
+        },
+        &out);
+#else
+    (void)cpu;
     (void)out;
     return false;
 #endif

@@ -16,7 +16,8 @@ public:
     SpinLock(const SpinLock&) = delete;
     SpinLock& operator=(const SpinLock&) = delete;
 
-    void lock() {
+    // Optional diagnostic flag starts false; set it if acquisition has to wait.
+    void lock(bool* contended = nullptr) {
         preempt::disable();
 #if TUNIX_SCHED_DEBUG
         if (__atomic_load_n(&owner_, __ATOMIC_RELAXED) == x86::current_cpu().id.value)
@@ -25,9 +26,12 @@ public:
 
         // Test-and-test-and-set avoids repeatedly requesting exclusive cache
         // ownership while another CPU holds the lock.
-        while (__atomic_exchange_n(&held_, true, __ATOMIC_ACQUIRE))
+        while (__atomic_exchange_n(&held_, true, __ATOMIC_ACQUIRE)) {
+            if (contended)
+                *contended = true;
             while (__atomic_load_n(&held_, __ATOMIC_RELAXED))
                 asm volatile("pause");
+        }
 #if TUNIX_SCHED_DEBUG
         __atomic_store_n(&owner_, x86::current_cpu().id.value, __ATOMIC_RELAXED);
 #endif

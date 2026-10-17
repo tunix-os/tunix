@@ -14,8 +14,10 @@ behavior; keep these instructions updated when contracts or commands change.
 - Require the common AMD Zen 3 / Intel Tiger Lake hardware feature baseline.
   Admission uses CPUID features, not CPU model names. Newer optional features,
   including AVX-512, must remain usable through capability checks.
-- Keep the initial scheduler simple. Cache-aware, SMT-aware, NUMA-aware, and
-  more elaborate scheduling policies are future work, not current requirements.
+- The runtime scheduler remains per-CPU FIFO. The user has approved comparing
+  per-CPU EEVDF with bounded LLC peer assistance against shared-LLC EEVDF.
+  Follow docs/scheduler-plan.md and docs/scheduler-comparison.md for the staged
+  work, accounting gates and pinned benchmarks; neither candidate is integrated yet.
 - Boot from raw disk sectors using BIOS GRUB and Multiboot2. A filesystem is
   unnecessary for current boot; implementing ext2 or another filesystem is out
   of scope for now and is reserved for future work, to be worked on when
@@ -499,3 +501,31 @@ pending. Named semaphore mapping-cache locks are included after once and before
 atexit in libc's fork lock order. SysV attachment references live in Space, copy
 on fork and retire with exec/exit; generic whole-range unmap also detaches them.
 Do not free attachment metadata before mapped backing references are retired.
+
+## Scheduler comparison workflow
+
+Scheduler comparison infrastructure now discovers immutable guest SMT/LLC masks
+and provides PERF_TESTS-only runnable-wait/burst, queue-lock, IPI/steal and slice
+counters. `make benchmark-scheduler SCHED_COMPARE_OUTPUT=build/scheduler-new`
+runs controlled pinned workloads; `benchmark-scheduler-baseline` retains the IPC
+suite. Both preserve existing result directories. Read docs/scheduler-comparison.md
+for accounting limits and QEMU's explicit AMD topoext enumeration requirement.
+No affinity or fair-policy behavior changes with these diagnostics.
+
+`make test-scheduler-model` (included in `make test`) checks the exact-rational
+local/shared accounting models, bounded integer ledger, AVL indexes and combined policy with
+ASan/UBSan. Results and source hashes go under BUILD_DIR/scheduler-model.
+Read docs/scheduler-model.md for migration debt, shared capacity/affinity and
+event-progress limits. The combined CPU-local policy is not integrated into dispatch;
+real Thread reference leases, queue clocks and off-stack handoff remain adapter work;
+model service units and observed lag bounds are not hardware benchmark results.
+Keep carried service remainders and partial requests across migration/reweighting.
+Empty destinations deliberately normalize local lag; this is not global entitlement.
+Ledger failures are transactional: never ignore a rejected charge or stale index
+after rebasing. A sole accounting member needs no overflow-maintenance quantum.
+FairPolicy owns ready/running/delayed/neutral-sleeping membership. Its caller must
+retain a real Thread reference across all owned states; extract transfers that
+lease to the caller until destination admission or rollback. Never release it
+in the inter-queue gap. Retire removes all policy membership before reclamation.
+All timestamped operations catch up current service before changing membership;
+failed admission can still charge that service. Supply a monotonic queue clock.

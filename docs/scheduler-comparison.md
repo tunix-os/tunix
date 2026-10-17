@@ -1,0 +1,300 @@
+# Scheduler comparison: pinned baseline
+
+Started 2026-10-16 following approval to compare H1 (per-CPU EEVDF with bounded
+LLC peer assistance) and H2 (shared-LLC EEVDF). Pinned IPC baselines, guest
+topology discovery, performance-only scheduler telemetry and controlled scheduler
+workloads are now implemented. Exact-rational accounting models, the intrusive
+fair queue index, bounded integer accounting and combined CPU-local policy core are available; see the
+[model report](scheduler-model.md).
+Runtime EEVDF ownership/integration and topology-aware placement policy remain
+outstanding. The kernel still runs per-CPU FIFO.
+
+The [scheduler proposal](scheduler-plan.md) and [hybrid review](scheduler-muqss-review.md)
+define the subsequent policy work. Keep MuQSS-inspired bounded selection-time
+assistance and ULE-inspired topology/affinity reasoning in the comparison.
+Execution-burst observations should initially be telemetry; enable request-length
+adaptation as a separate experiment after fixed-request policies work.
+
+## Host placement and measurement protocol
+
+Linux sysfs confirms an AMD Ryzen 9 5950X with two 32-MiB LLC domains, each with
+eight physical cores and sixteen hardware threads. `/dev/kvm` is accessible and
+the measurements below executed under KVM using the custom QEMU build.
+
+| Four-vCPU profile | Ordered host CPUs for vCPUs 0–3 | QEMU topology |
+| --- | --- | --- |
+| Same LLC | 1, 2, 3, 4 | One socket, one die, four cores, one thread/core |
+| Split LLC | 1, 2, 9, 10 | One socket, two dies, two cores/die, one thread/core |
+
+In both profiles, helper threads use CPUs 0, 8, 16 and 24: both hardware threads
+of one reserved core in each LLC. The selected vCPUs use distinct physical cores.
+Their unused SMT siblings are not used by QEMU, but remain available to other
+host tasks. There is no host CPU isolation, governor change or frequency lock.
+
+`tools/qemu_affinity.py` discovers allowed online CPUs and validates reciprocal
+cache/sibling masks. It chooses one hardware thread per core and reserves helper
+cores. The runner starts QEMU paused, identifies actual vCPU TIDs through QMP,
+assigns singleton affinities and verifies all child threads before boot.
+It records QMP topology properties as well as host topology. Synthetic guest
+topology alone is not evidence of physical placement; the actual affinity is.
+The newer scheduler suite also validates guest CPUID cache discovery against
+the physical pin assignment; the original IPC baseline did not perform that check.
+
+An initial run was rejected because `kvm-nx-lpage-re` appeared during boot with
+affinity inherited from a vCPU. It is excluded from the results. The IPC benchmark
+now emits a placement checkpoint and waits one second before any measured work.
+At that checkpoint the runner pauses QEMU, rehomes late helpers, verifies all
+threads again, and resumes. If measurement has already started, the run fails.
+Final affinity verification is required for success. These are three snapshots,
+not continuous tracing of transient host threads. Kernel performance diagnostics
+printed earlier in boot precede this checkpoint and are excluded from this comparison.
+
+The same image ran six times, alternating profile order across three repetitions:
+same/split, split/same, same/split. Each run includes 41 latency workloads with
+nine measured batches of 128 round trips, six streaming workloads and nine
+four-producer fan-in samples. Native monitor waits are enabled with `cpu-pm=on`;
+AUTO retains the existing qualified wait selection. Each boot selected validated
+common TSC. No guest scheduler policy or wait-backend default changed.
+
+## Initial observations
+
+The following round-trip figures are medians across three run summaries; each
+run summary is the median of its batch mean round-trip times. Parentheses show
+the minimum and maximum of the three summaries, not confidence intervals.
+
+| 64-byte thread workload | Same LLC, microseconds | Split LLC, microseconds |
+| --- | --- | --- |
+| Channel | 16.57 (15.71–16.69) | 16.63 (16.42–16.86) |
+| Pipe | 16.37 (15.46–16.79) | 16.57 (16.23–16.77) |
+| Ring, park | 15.73 (14.58–15.75) | 15.54 (15.27–16.21) |
+| Ring, AUTO | 2.74 (2.51–3.31) | 2.71 (2.60–3.18) |
+
+64-byte AUTO-ring streaming was 554.6 MiB/s within one LLC and 534.5 MiB/s
+across the split profile (median run summaries). These measurements do not force
+communicating guest threads onto different LLCs: the guest scheduler still
+places them freely among its vCPUs. Thus this is a comparison of VM placement
+profiles, not a direct measurement of inter-LLC cache-transfer cost.
+
+Four-producer channel fan-in is a promising stress case. The median sample p99
+within each run was 88.9, 67.2 and 97.9 microseconds for the same-LLC profile;
+103.8, 332.4 and 316.9 microseconds for the split profile. These are medians of
+sample quantiles, not pooled p99 estimates. They include queueing and scheduling,
+not just runnable wait. Preserve them as a hypothesis to investigate with more
+telemetry, not proof of a cache or scheduler cause.
+
+AUTO-ring results can vary substantially: split-profile 4096-byte thread
+round-trip run summaries ranged from 6.31 to 16.42 microseconds. Short samples,
+host activity, guest placement and transitions between hardware waiting and
+parking can all affect these measurements. No H1/H2 winner can be inferred.
+
+Raw samples, serial logs, affinity snapshots, image hashes and source metadata
+are under `build/scheduler-baseline-4-v2/`; its manifest is complete and all six
+affinity reports are verified. The excluded first attempt is under
+`build/scheduler-baseline-4/`, with an incomplete manifest. Generated data stays
+outside Git. The measured image SHA-256 is
+`30a0c1e76a9d847baded1bbcc845c7b665baa4e1fcce29f8e1eea7a4700c04ac`.
+
+## Reproduction
+
+Build the custom QEMU first if needed. From the repository root:
+
+```sh
+make test-qemu-affinity
+make -j4 benchmark-scheduler-baseline \
+  SCHED_COMPARE_CPUS=4 SCHED_COMPARE_REPEATS=3 \
+  SCHED_COMPARE_OUTPUT=build/scheduler-baseline-new
+```
+
+The target builds the IPC performance image with `SELF_TESTS=0 SCHED_DEBUG=0
+PERF_TESTS=1 IPC_BENCHMARK=1`, checks GPR-only production objects, then runs the
+interleaved matrix sequentially. The output directory must not already exist;
+choose a new name to preserve earlier samples. No other VM or heavy build should
+run concurrently. `taskset` from util-linux is required for pinned runs.
+
+For an already-built image:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 tools/scheduler_compare.py \
+  --disk build/ipc-benchmark/images/tunix.img \
+  --output build/scheduler-baseline-another --cpus 4 --repeats 3
+```
+
+`--label` records a human label; it does not change or detect the scheduler in
+the image. Image hashes must match before and after every run. Six-vCPU profiles
+are also representable on this host; eight-vCPU single-LLC runs require a
+different helper reservation strategy and are intentionally rejected by this
+initial planner. SMT and full-machine profiles remain separate future work.
+
+Validation so far: seven host topology/affinity tests, performance-image build
+and GPR audit, six complete pinned KVM IPC runs, and an ordinary unpinned KVM
+boot reaching the ring-3 hello marker. This does not establish correctness of
+any new scheduler, since none is integrated yet.
+
+## Next comparison milestones
+
+1. Extend the implemented topology/telemetry/workloads with explicit enqueue
+   reasons, bounded event traces, affinity-change races and delayed competitor
+   admission. Current fixed-affinity tests already force specific placement;
+   they do not cover every S1/S2 exit criterion.
+2. Connect the host-validated CPU-local policy core to kernel Thread references,
+   queue clocks and the off-stack handoff. Accounting/index membership, delayed
+   sleepers and rebasing are joined in that core. H2's model includes simultaneous
+   service, affinity/capacity constraints, matching and borrowing; its production
+   allocator and event protection remain open. A shared single-CPU tree alone is
+   not a multiprocessor fairness model.
+3. Integrate H1 with fixed requests and bounded scalar peer hints, retaining
+   tickless progress events. Compare assistance off/on before adding burst-based
+   request adaptation. Preserve off-stack publication and existing lock order.
+4. Integrate H2 after its model passes, using the same workload and request
+   settings where semantics permit. Interleave candidate images as well as host
+   profiles; verify the selected policy in guest output. Compare service fairness
+   and contention alongside latency and useful throughput.
+5. Extend to saturation, affinity-restricted work, mixed compute/IPC, asymmetric
+   queues, sole-runner timer transitions, SMT and additional physical cores.
+   Choose defaults only after these results; retain FIFO as a regression baseline.
+
+## Controlled scheduler suite
+
+`make benchmark-scheduler SCHED_COMPARE_OUTPUT=build/scheduler-controlled-new`
+builds a separate `PERF_TESTS=1 SCHED_BENCHMARK=1` image, with scheduler debug
+checks disabled for measurement. It runs the same interleaved host profiles as
+the IPC baseline. `tools/scheduler_compare.py --suite scheduler` accepts an
+already-built image. The runner requires guest policy `fifo`; a future candidate
+must add explicit policy identification and validation rather than relabeling
+FIFO output. Records retain warmup sample 0; summaries use samples 1–3.
+
+Each VM runs these workloads:
+
+| Workload | Affinity and purpose |
+| --- | --- |
+| `pinned` | Four compute workers on CPU 0, exposing preemption and runnable wait |
+| `balanced` | Two compute workers per CPU, exposing equal-service behavior |
+| `floating` | Twice as many workers as CPUs, all allowed everywhere; records migrations |
+| `sleeper` | Three compute workers plus one worker sleeping 1 ms between bursts, on CPU 0 |
+| `same-cpu` | Two alternating wait-queue workers on CPU 0 |
+| `same-llc` | Alternating workers on distinct cores sharing CPU 0's LLC, when known |
+| `cross-llc` | Alternating workers on CPU 0 and a CPU in another LLC, when known |
+
+Compute workers do dependent scalar operations without cooperative yielding for
+a shared 200-ms deadline. Their counters cover their full lifetime, including
+the initial gate; scheduled service includes interrupts/VM descheduling and
+instrumentation. It is not host residency, exact useful CPU execution, or EEVDF
+service debt. A worker finishing its last bounded compute batch may overshoot
+the common deadline. CPU counter deltas bracket release and joins with sequential
+RPC snapshots; reclamation and serial printing happen afterward. This is not an
+instantaneous system-wide snapshot.
+
+Runnable wait begins before queue placement/publication and ends at dispatch
+accounting before the context switch. It includes placement, lock acquisition
+and dispatch setup, excludes blocked time and the on-stack handoff, and survives
+affinity-revalidation requeues. Logarithmic histograms have 32 buckets plus exact
+totals/maxima. Bucket 0 includes 0–1 ns; bucket b covers [2^b, 2^(b+1)) ns, with
+the last bucket collecting larger waits. Clock regressions are counted and
+reject benchmark completion. Histograms must sum to dispatch counts.
+
+Bursts accumulate scheduled wall time across yield/preemption and end on a park
+or exit, including a park immediately followed by a racing wake. These observations
+do not alter priority or request length. Cross-LLC migration counts require known
+topology. Queue lock acquisition/hold time includes measurement overhead;
+contention means at least one failed atomic acquisition, not a speculative hint.
+IPI counters distinguish local requests, sent/coalesced remote kicks and received
+reschedule interrupts. Steal probes/successes and slice expiries are separate.
+No new periodic timer or balancing scan was added.
+
+Handoff samples measure publication-to-consumption elapsed time, including queue
+wakeup and scheduling; they are not pure runnable-wait samples. Each direction
+retains 127 raw samples after excluding its first rendezvous. The parser rejects
+missing/duplicate workloads, missing directions, invalid topology masks and
+counter/histogram inconsistencies. It then compares every guest sibling/LLC
+relationship with the corresponding pinned physical host CPUs.
+
+All detailed counters and timing reads compile only under `PERF_TESTS`; the
+normal userspace telemetry ABI is unchanged. Compare instrumentation overhead
+with uninstrumented builds before using these measurements to select defaults.
+The controlled scheduler suite and the original IPC suite are different images
+with different measurement overhead; their absolute times are not interchangeable.
+
+## Guest topology contract
+
+The bounded decoder in `cpu_topology.hpp` is shared with sanitizer-enabled host
+tests. It prefers CPUID 1F, then 0B for SMT/package ID widths; AMD topology
+extensions provide a fallback. AMD deterministic caches use 8000001D only when
+TopologyExtensions is enumerated; Intel uses leaf 4. The highest data/unified
+cache defines the LLC. Sharing counts are rounded up to an APIC-ID bit width;
+APIC IDs are never used as dense array indexes. Cache size multiplication is
+overflow checked. Malformed, unterminated or inconsistent descriptions become
+unknown singleton groups, with core and cache validity tracked independently.
+Duplicate CPU identities are fatal rather than allowing ambiguous routing.
+
+The BSP constructs symmetric masks after AP admission and release-publishes one
+immutable table. Before publication, readers receive unknown singleton groups.
+There is no CPU hotplug support. Differing SMT widths conservatively disable
+core grouping; this is not yet a hybrid-core capacity model or NUMA topology.
+The decoder follows the architectural enumeration in the
+[AMD system programming manual](https://docs.amd.com/api/khub/documents/sD1_QL~h4Afq2_tvzxqqSQ/content)
+and [Intel CPUID specification](https://cdrdv2-public.intel.com/874239/252046-082-sdm-change-document.pdf).
+
+QEMU deliberately excludes `topoext` from `-cpu host` auto-enablement
+(`target/i386/cpu.c`, `no_autoenable_flags`); its KVM backend explicitly supports
+synthesizing it (`target/i386/kvm/kvm.c`). The scheduler runner enables
+`topoext=on,enforce=on` on AMD hosts with explicit guest topology. This describes
+virtual topology and enables no new instruction. Neither a KVM patch nor forced
+unsupported hardware instructions are involved. Without the extension the AMD
+guest safely reports unknown LLCs; strict topology comparisons reject that run.
+The current QEMU model reports 16-MiB guest LLCs while the host has 32-MiB LLCs.
+Membership matches the physical placement; cache capacity is synthetic and must
+not be used to claim native cache-size behavior.
+
+## Controlled baseline results (2026-10-16)
+
+Six interleaved four-vCPU runs completed under
+`build/scheduler-controlled-4/`. All guest/host topology relationships, affinity
+snapshots, image hashes and workload records passed validation. Each table entry
+is the median of nine measured workload summaries (three samples per VM, three
+VMs per placement profile); the raw samples remain available. These figures come
+from the instrumented FIFO image, not either EEVDF candidate.
+
+| Metric | Same-LLC VM | Split-LLC VM |
+| --- | --- | --- |
+| Balanced compute, maximum runnable wait per sample | 5.02 ms | 5.02 ms |
+| Four workers on CPU 0, maximum runnable wait | 15.03 ms | 15.04 ms |
+| Floating compute, maximum runnable wait | 25.03 ms | 20.03 ms |
+| Floating compute, total migrations per sample | 8 | 7 |
+| Floating compute, cross-LLC migrations | 0 | 5 |
+| Same-core handoff p50 / p99 | 4.78 / 5.37 us | 5.55 / 7.29 us |
+| Same-LLC distinct-core handoff p50 / p99 | 5.92 / 6.75 us | 6.87 / 11.88 us |
+| Cross-LLC handoff p50 / p99 | Not available | 6.97 / 12.24 us |
+
+Floating work has a useful runnable-wait/migration baseline for H1 assistance
+and H2 shared dispatch to improve. These samples alone do not distinguish load
+placement, host interference and cache effects. In particular, same-core latency
+also changed between profiles: cross-LLC latency differences must not all be
+attributed to cache coherence. Quantile entries summarize per-sample quantiles,
+not one pooled distribution; no confidence interval or native-hardware claim
+is implied. The benchmark observes bursts but does not yet adapt requests.
+
+Validation of this implementation:
+
+- `make -j4 test check-gpr disk`: all host tests, including the new topology and
+  benchmark-parser tests; production C++ GPR audit and self-test image build.
+- Four- and sixteen-CPU KVM self-test images reached `keytest: ready>` after the
+  kernel and complete userspace tests, including synchronization, IPC, CET and
+  lifecycle coverage. These runs used AMD topology enumeration explicitly.
+- A `SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0 PERF_TESTS=0` build passed the GPR
+  audit and reached the ring-3 hello and keyboard prompt. No detailed scheduler
+  instrumentation is enabled in this configuration.
+- Four-vCPU SMT topology produced sibling masks `0x3`/`0xc` and LLC mask `0xf`.
+  Six-vCPU/two-socket topology with sparse APIC IDs mapped dense CPU 3 to APIC 4
+  and LLC mask `0x38`. Required serial markers verified both.
+- One- and sixteen-CPU controlled workloads passed with
+  `FORCE_REFERENCE_CLOCK=1 MONITOR_IDLE=0 SCHED_DEBUG=1`; the parser validated
+  all expected samples afterward. These unpinned runs establish fallback and
+  accounting correctness, not comparative performance.
+- All six interleaved pinned controlled runs passed the strict physical-placement
+  check. Earlier default-host runs also exercised unknown-LLC singleton fallback.
+
+Logs are retained as `build/scheduler-{regression-build,production-build,
+production-smoke,userspace-4,userspace-16,smt,sparse,reference-1,reference-16}.log`.
+The measured matrix remains under `build/scheduler-controlled-4/`. No new EEVDF
+policy, weighted fairness guarantee, hybrid-core capacity model, NUMA balancing,
+32-CPU support or burst-based adaptation is claimed by these tests.

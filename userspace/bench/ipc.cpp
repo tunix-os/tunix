@@ -510,6 +510,11 @@ void rights_benchmark() {
 }
 
 extern "C" void ipc_benchmarks() {
+    // The host runner may pause QEMU here to place helpers created during boot.
+    // It rejects a missed window; no measured interval includes this delay.
+    text("ipc-bench: placement checkpoint\n");
+    timespec placement_delay{1, 0};
+    check(!nanosleep(&placement_delay, nullptr));
     text("ipc-bench-config samples=9 warmup=2 iterations=128\n");
     const unsigned sizes[] = {16, 64, 256, 4096};
     for (unsigned pipe_mode = 0; pipe_mode < 2; ++pipe_mode)

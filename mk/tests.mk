@@ -324,6 +324,70 @@ benchmark-ipc: check-qemu
 	$(PYTHON) tools/ipc_benchmark.py --disk "$(BUILD_DIR)/ipc-benchmark/images/tunix.img" \
 	  --cpus "$(USER_TEST_CPUS)" --output "$(BUILD_DIR)/ipc-benchmark/results-$(USER_TEST_CPUS)"
 
+SCHED_COMPARE_CPUS ?= 4
+SCHED_COMPARE_REPEATS ?= 3
+SCHED_COMPARE_OUTPUT ?= $(BUILD_DIR)/scheduler-baseline-$(SCHED_COMPARE_CPUS)
+.PHONY: benchmark-scheduler-baseline test-qemu-affinity
+benchmark-scheduler-baseline: check-qemu test-qemu-affinity
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/ipc-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 IPC_BENCHMARK=1
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/scheduler_compare.py \
+	  --disk "$(BUILD_DIR)/ipc-benchmark/images/tunix.img" --cpus "$(SCHED_COMPARE_CPUS)" \
+	  --repeats "$(SCHED_COMPARE_REPEATS)" --output "$(SCHED_COMPARE_OUTPUT)"
+
+test: test-qemu-affinity
+test-qemu-affinity:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/qemu_affinity_test.py
+
+.PHONY: benchmark-scheduler test-scheduler-parser
+benchmark-scheduler: check-qemu test-qemu-affinity test-cpu-topology test-scheduler-parser
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/scheduler-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/scheduler_compare.py --suite scheduler \
+	  --disk "$(BUILD_DIR)/scheduler-benchmark/images/tunix.img" --cpus "$(SCHED_COMPARE_CPUS)" \
+	  --repeats "$(SCHED_COMPARE_REPEATS)" --output "$(SCHED_COMPARE_OUTPUT)"
+
+test: test-scheduler-parser
+test-scheduler-parser:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/scheduler_parser_test.py
+
+.PHONY: test-scheduler-model
+test: test-scheduler-model
+test-scheduler-model: $(BUILD_DIR)/tests/fair_queue_test $(BUILD_DIR)/tests/fair_account_test $(BUILD_DIR)/tests/fair_policy_test
+	$(BUILD_DIR)/tests/fair_queue_test
+	$(BUILD_DIR)/tests/fair_account_test
+	$(BUILD_DIR)/tests/fair_policy_test
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/scheduler_model_test.py \
+	  --queue-oracle "$(BUILD_DIR)/tests/fair_queue_test" \
+	  --account-oracle "$(BUILD_DIR)/tests/fair_account_test" \
+	  --policy-oracle "$(BUILD_DIR)/tests/fair_policy_test" --report "$(BUILD_DIR)/scheduler-model/results.json"
+
+$(BUILD_DIR)/tests/fair_queue_test: tests/fair_queue_test.cpp kernel/proc/fair_queue.cpp kernel/include/kernel/fair_queue.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/fair_queue_test.cpp kernel/proc/fair_queue.cpp -o "$@"
+
+$(BUILD_DIR)/tests/fair_account_test: tests/fair_account_test.cpp kernel/proc/fair_account.cpp kernel/include/kernel/fair_account.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/fair_account_test.cpp kernel/proc/fair_account.cpp -o "$@"
+
+$(BUILD_DIR)/tests/fair_policy_test: tests/fair_policy_test.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_account.cpp kernel/proc/fair_queue.cpp kernel/include/kernel/fair_policy.hpp kernel/include/kernel/fair_account.hpp kernel/include/kernel/fair_queue.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/fair_policy_test.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_account.cpp kernel/proc/fair_queue.cpp -o "$@"
+
+.PHONY: test-cpu-topology
+test: test-cpu-topology
+test-cpu-topology: $(BUILD_DIR)/tests/cpu_topology_test
+	$(BUILD_DIR)/tests/cpu_topology_test
+
+$(BUILD_DIR)/tests/cpu_topology_test: tests/cpu_topology_test.cpp kernel/include/kernel/cpu_topology.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
+
 .PHONY: test-ram-copy
 test: test-ram-copy
 test-ram-copy: $(BUILD_DIR)/tests/ram_copy_test

@@ -1,0 +1,66 @@
+"""Reject incomplete measurements and incorrect physical/guest cache placement."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent/'tools'))
+from scheduler_benchmark import parse, check_placement
+
+
+def fixture():
+    lines = ['sched-bench-config policy=fifo cpus=1 samples=3 warmup=1',
+             'sched-topology cpu=0 siblings=1 llc=1 known=1']
+    for sample in range(4):
+        for name in ('pinned', 'balanced', 'floating', 'sleeper', 'same-cpu'):
+            count = 4 if name in ('pinned', 'sleeper') else 2
+            lines.append(f'sched-case name={name} sample={sample} tasks={count} target=0')
+            for task in range(count):
+                prefix = f'name={name} sample={sample} task={task}'
+                lines.append(f'sched-task {prefix} ops=128 scheduled_ns=1000 dispatches=2 '
+                             'migrations=0 cross_llc=0 ready_max_ns=10')
+                lines.append(f'sched-hist {prefix} bucket=2 count=2')
+                if name == 'same-cpu':
+                    lines.extend(f'sched-latency {prefix} ns=100' for _ in range(127))
+            if name != 'same-cpu':
+                lines.append(f'sched-cpu name={name} sample={sample} cpu=0 '
+                             'locks=10 contended=1 steals=0 probes=0')
+    return '\n'.join(lines)
+
+
+class ParserTests(unittest.TestCase):
+    def test_complete_and_warmup_excluded(self):
+        data = parse(fixture(), 1)
+        self.assertEqual(len(data['summary']), 15)
+        self.assertEqual({r['sample'] for r in data['summary']}, {1, 2, 3})
+
+    def test_missing_duplicate_or_inconsistent(self):
+        original = fixture()
+        variants = [original.replace('sched-case name=pinned sample=0', 'ignored name=pinned sample=0'),
+                    original+'\nsched-topology cpu=0 siblings=1 llc=1 known=1',
+                    original.replace('bucket=2 count=2', 'bucket=2 count=1', 1),
+                    original.replace('contended=1', 'contended=11', 1),
+                    original.replace('ns=100\n', 'ns=-100\n', 1),
+                    original.replace('policy=fifo', 'policy=eevdf')]
+        for value in variants:
+            with self.subTest(value=value[:60]), self.assertRaises(ValueError):
+                parse(value, 1)
+
+    def test_host_mapping(self):
+        rows = [dict(cpu=0, siblings=1, llc=3, known=1),
+                dict(cpu=1, siblings=2, llc=3, known=1)]
+        data = {'records': {'sched-topology': rows}}
+        affinity = dict(verified=True, vcpu_cpus=[1, 2], host=[
+            dict(cpu=1, siblings=[1, 17], llc_cpus=[1, 2, 17, 18]),
+            dict(cpu=2, siblings=[2, 18], llc_cpus=[1, 2, 17, 18])])
+        check_placement(data, affinity)
+        rows[1]['llc'] = 2
+        with self.assertRaises(ValueError):
+            check_placement(data, affinity)
+        rows[1]['llc'] = 3
+        rows[1]['known'] = 0
+        with self.assertRaises(ValueError):
+            check_placement(data, affinity)
+
+
+if __name__ == '__main__':
+    unittest.main()

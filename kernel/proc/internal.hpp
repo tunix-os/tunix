@@ -5,6 +5,7 @@
 #include <kernel/virtual_memory.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/xstate.hpp>
+#include <kernel/scheduler_stats.hpp>
 
 namespace kernel::thread {
 
@@ -41,6 +42,11 @@ struct Thread {
     uint64_t execution_start = 0, scheduled_ns = 0, dispatches = 0;
     uint64_t execution_preemptions = 0, migrations = 0, parks = 0;
     unsigned last_execution_cpu = UINT32_MAX;
+#endif
+#if TUNIX_PERF_TESTS
+    RunStatistics run_stats;
+    uint64_t ready_since = 0, burst_ns = 0;
+    bool ready_timed = false;
 #endif
     unsigned references = 2; // Creator and execution lifetime.
     SpinLock lock;
