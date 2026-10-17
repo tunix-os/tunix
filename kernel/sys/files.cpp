@@ -76,16 +76,22 @@ long base_directory(Process& process, int fd, const char* name, vfs::Dentry*& ba
 long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
     auto& process = *current_task()->process;
     auto& files = *process.files;
-    const bool path_operation = operation == TU_OPEN || operation == TU_OPENAT ||
+    const bool access_check = operation == TU_ACCESS || operation == TU_FACCESSAT;
+    const bool path_operation = access_check || operation == TU_OPEN || operation == TU_OPENAT ||
                                 operation == TU_STAT || operation == TU_FSTATAT ||
                                 operation == TU_GETCWD || operation == TU_CHDIR ||
                                 operation == TU_FCHDIR;
     const bool confined = path_operation && capability_mode(process);
     if (confined && (operation == TU_GETCWD || operation == TU_CHDIR || operation == TU_FCHDIR))
         return -TU_EPERM;
-    if (operation == TU_OPEN || operation == TU_OPENAT || operation == TU_STAT ||
+    if (access_check || operation == TU_OPEN || operation == TU_OPENAT || operation == TU_STAT ||
         operation == TU_FSTATAT || operation == TU_CHDIR) {
-        const bool at = operation == TU_OPENAT || operation == TU_FSTATAT;
+        const bool at =
+            operation == TU_OPENAT || operation == TU_FSTATAT || operation == TU_FACCESSAT;
+        if (access_check && (((at ? c : b) & ~uint64_t(7)) ||
+                             (at && (d & ~uint64_t(TU_AT_EACCESS | TU_AT_SYMLINK_NOFOLLOW))))) {
+            return -TU_EINVAL;
+        }
         const int dirfd = at ? int(a) : TU_AT_FDCWD;
         char name[1024];
         const auto error = pathname(*process.space, at ? b : a, name, sizeof(name));
@@ -93,7 +99,11 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
             return error;
         if (confined && (!at || dirfd == TU_AT_FDCWD || !confined_path(name)))
             return -TU_EPERM;
-        const auto authority = credentials(process);
+        auto authority = credentials(process);
+        if (access_check && !(at && (d & TU_AT_EACCESS))) {
+            authority.user.effective = authority.user.real;
+            authority.group.effective = authority.group.real;
+        }
         vfs::Dentry* base;
         const auto base_error = base_directory(process, dirfd, name, base);
         if (base_error)
@@ -119,6 +129,17 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         }
         tunix_stat status;
         vfs::stat(*node, status);
+        if (access_check) {
+            const unsigned mode = unsigned(at ? c : b);
+            if (!authority.allows(status.st_mode, status.st_uid, status.st_gid, mode)) {
+                return -TU_EACCES;
+            }
+            // Only character-device contents are writable in this namespace.
+            if ((mode & 2) && (status.st_mode & TU_S_IFMT) != TU_S_IFCHR) {
+                return -TU_EROFS;
+            }
+            return 0;
+        }
         return copy_to(*process.space, at ? c : b, &status, sizeof(status)) ? 0 : -TU_EFAULT;
     }
     if (operation == TU_GETCWD) {

@@ -644,6 +644,14 @@ int tcflush(int fd, int queue) {
     return call(TU_IOCTL, fd, TU_TCFLSH, queue);
 }
 
+int access(const char* path, int mode) {
+    return call(TU_ACCESS, pointer(path), mode);
+}
+
+int faccessat(int fd, const char* path, int mode, int flags) {
+    return call(TU_FACCESSAT, fd, pointer(path), mode, flags);
+}
+
 int isatty(int fd) {
     struct termios value;
     return tcgetattr(fd, &value) == 0;

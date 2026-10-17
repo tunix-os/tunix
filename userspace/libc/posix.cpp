@@ -5,6 +5,14 @@
 #include <signal.h>
 
 extern "C" {
+void bcopy(const void* source, void* destination, size_t bytes) {
+    memmove(destination, source, bytes);
+}
+
+void bzero(void* destination, size_t bytes) {
+    memset(destination, 0, bytes);
+}
+
 unsigned sleep(unsigned seconds) {
     const timespec request{seconds, 0};
     timespec remaining{};

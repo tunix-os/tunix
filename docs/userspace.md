@@ -833,3 +833,13 @@ Public headers expose supported signal names as preprocessor constants, signed
 availability does not imply wall-clock/calendar APIs or full POSIX conformance.
 Four-/sixteen-CPU and forced-FXSAVE userspace tests passed for this foundation
 increment, along with production ring-3/keytest boot and GPR auditing.
+
+
+access/faccessat now use native kernel path/permission checks; see docs/vfs.md
+for real/effective IDs and capability confinement. sys/time.h owns timeval,
+shared by sys/select.h so either include order is valid. This adds a public
+layout, not gettimeofday or realtime support. Mode-test constants describe node
+encodings without enabling their creation. bcopy uses overlap-safe movement and
+bzero clears exactly the requested range. The expanded libc tests include these
+helpers and path access; four/sixteen-CPU, forced-FXSAVE and production/GPR checks
+passed, along with host regressions.

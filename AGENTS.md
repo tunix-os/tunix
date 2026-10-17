@@ -675,3 +675,12 @@ one descriptive bootstrap root record; other UIDs are not aliases for root.
 It is not an authentication or mutable account service. Public time types alone
 do not provide realtime clock support. No new libc lock domain is introduced;
 account/terminal return buffers use the existing compiler TLS lifecycle.
+
+
+Path access queries use real UID/GID by default, effective IDs only with
+AT_EACCESS. Keep capability-mode directory delegation/LOOKUP checks identical to
+other path operations, and preserve the guest marker
+`userspace: libc path access/real IDs/confinement passed`. Read docs/vfs.md before
+changing access semantics. Shared timeval lives in sys/time.h; this does not
+provide realtime clocks. The latest Bash compile inventory and remaining gaps
+are recorded in docs/bash-port.md.

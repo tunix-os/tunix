@@ -10,6 +10,8 @@
 extern "C" {
 #endif
 extern char** environ;
+int access(const char*, int);
+int faccessat(int, const char*, int, int);
 unsigned sleep(unsigned);
 int usleep(unsigned);
 int getpagesize(void);

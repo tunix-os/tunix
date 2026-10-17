@@ -1,17 +1,12 @@
 #pragma once
 #include <tunix.h>
+#include <sys/time.h>
 
 #define FD_SETSIZE 256
 
 typedef struct {
     uint64_t __bits[FD_SETSIZE / 64];
 } fd_set;
-
-struct timeval {
-    long tv_sec, tv_usec;
-};
-
-typedef long suseconds_t;
 
 static inline void __tunix_fd_zero(fd_set* set) {
     for (unsigned i = 0; i < FD_SETSIZE / 64; ++i)

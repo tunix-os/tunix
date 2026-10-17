@@ -246,3 +246,26 @@ for existing device nodes, allowing native fopen("/dev/null", "w"). Immutable
 regular files still reject write access/truncation with EROFS, and creating a
 missing path still fails with EROFS. Directory write/create/truncate requests
 fail with EISDIR. This does not add a writable filesystem.
+
+
+## Path access queries
+
+access and faccessat resolve paths using a snapshot of process credentials with
+real UID/GID substituted by default. AT_EACCESS selects effective IDs instead;
+supplementary groups remain in the snapshot. Both directory traversal and final
+mode checks use that selection. Root still requires some execute bit on ordinary
+files. W_OK on an otherwise permitted non-device node returns EROFS because the
+embedded/devfs namespace is immutable; writable character devices retain their
+mode checks. F_OK tests existence after authorized traversal.
+
+Capability mode rejects ambient access queries. faccessat may use a delegated
+directory with LOOKUP rights, but rejects absolute names, AT_FDCWD and parent
+escapes under the existing confinement policy. AT_SYMLINK_NOFOLLOW is accepted;
+there are no symlinks in this namespace. Unknown modes/flags are rejected. The
+native TU_FACCESSAT operation accepts four arguments, including flags; this is
+not a claim of Linux syscall binary compatibility. Access queries do not grant
+access or replace the independent permission checks on open/exec.
+
+Guest coverage requires `userspace: libc path access/real IDs/confinement passed`.
+It exercises opposite real/effective UID decisions, root execute restrictions,
+read-only files, path/buffer/flag errors, delegated lookup and rights removal.

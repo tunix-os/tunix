@@ -142,8 +142,9 @@ established by guest tests and prevents host /dev detection.
 
 `tools/build-bash.py` copies the pinned sources into a port tree named by the
 manifest/local-patch hash under BUILD_DIR/ports. Existing port trees and local
-edits are preserved. The three current patches admit the Tunix target and select
-integer wait status and termios without advertising full POSIX conformance.
+edits are preserved. The local patches admit the Tunix target, select integer wait status and
+termios without advertising full POSIX conformance, and repair upstream
+minimal/single-byte configuration guards.
 Build products live in `BUILD_DIR/ports/bash-native-build`; original pinned
 sources remain untouched. `make bash-build` attempts compilation but is currently
 expected to fail on the remaining gaps. It is not a runnable-shell target yet.
@@ -151,11 +152,12 @@ expected to fail on the remaining gaps. It is not a runnable-shell target yet.
 The first complete `make -k -j8` native compile inventory is retained locally in
 `build/ports/bash-native-inventory.log`. Next work is:
 
-1. Finish upstream minimal-configuration fixes: a nojobs union-wait assumption,
-   multibyte-disabled declarations in glob/printf, and disabled-network includes.
-   Avoid broadly advertising unsupported POSIX options just to select code paths.
-2. Add the remaining small libc contracts exposed by compilation: access/path
-   checks, file-operation errors for the immutable VFS, and missing string helpers.
+1. The nojobs wait-status assumption, single-byte glob/printf declarations and
+   disabled-network includes are now fixed. Keep these paths enabled in native
+   builds; avoid advertising unsupported POSIX options to select code paths.
+2. access/faccessat, bcopy/bzero and shared timeval declarations are implemented.
+   Continue with file-operation errors for the immutable VFS and other missing
+   libc contracts exposed by compilation.
    Fix terminal adaptation to match the supported flags; do not silently accept
    unsupported ISIG, serial parity or job-control behavior.
 3. Resolve timer/calendar dependencies explicitly. alarm and timer-driven shell
@@ -169,3 +171,13 @@ Sorting uses musl smoothsort with BMI1 trailing-zero operations in native code.
 Guest coverage includes guard-page record boundaries and concurrent sorting; no
 comparative throughput claim is made. Bootstrap account metadata is intentionally
 limited to UID 0; see [the libc contracts](userspace.md).
+
+
+The next compile inventory is `build/ports/bash-access-inventory.log`. The
+minimal-configuration fixes compile successfully; current errors concentrate on
+alarm/time/calendar routines, terminal flags, and pathname mutation/temp-file
+helpers. This is still a compile inventory, not successful shell execution.
+Native access checks passed real-vs-effective credential, read-only namespace,
+capability confinement and descriptor-lookup-rights tests. The full userspace
+suite passed on four/sixteen CPUs and forced FXSAVE; host tests and production
+ring-3/keytest/GPR checks passed as well.

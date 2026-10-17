@@ -1,0 +1,81 @@
+--- a/nojobs.c
++++ b/nojobs.c
+@@ -825,7 +825,7 @@
+       CHECK_WAIT_INTR;
+       if (got_pid < 0 && errno == ECHILD)
+ 	{
+-#if !defined (_POSIX_VERSION)
++#if !defined (_POSIX_VERSION) && !defined (__tunix__)
+ 	  status.w_termsig = status.w_retcode = 0;
+ #else
+ 	  status = 0;
+--- a/include/shmbutil.h
++++ b/include/shmbutil.h
+@@ -26,6 +26,9 @@
+ /* Include config.h for HANDLE_MULTIBYTE */
+ #include <config.h>
+ 
++extern int locale_mb_cur_max;
++extern int locale_utf8locale;
++
+ #if defined (HANDLE_MULTIBYTE)
+ #include "shmbchar.h"
+ 
+@@ -37,8 +40,6 @@
+ 
+ extern char *xstrchr (const char *, int);
+ 
+-extern int locale_mb_cur_max;	/* XXX */
+-extern int locale_utf8locale;	/* XXX */
+ 
+ #ifndef MB_INVALIDCH
+ #define MB_INVALIDCH(x)		((x) == (size_t)-1 || (x) == (size_t)-2)
+--- a/lib/glob/glob.c
++++ b/lib/glob/glob.c
+@@ -120,7 +120,9 @@
+ 
+ /* Make sure these names continue to agree with what's in smatch.c */
+ extern char *glob_patscan (char *, char *, int, int);
++#if HANDLE_MULTIBYTE
+ extern wchar_t *glob_patscan_wc (wchar_t *, wchar_t *, wint_t, int);
++#endif
+ 
+ /* And this from gmisc.c/gm_loop.c */
+ extern int wextglob_pattern_p (wchar_t *);
+--- a/builtins/printf.def
++++ b/builtins/printf.def
+@@ -355,7 +355,9 @@
+ 
+   garglist = orig_arglist = list->next;
+ 
++#if defined (HANDLE_MULTIBYTE)
+   mb_cur_max = MB_CUR_MAX;
++#endif
+ 
+   /* Basic algorithm is to scan the format string for conversion
+      specifications -- once one is found, find out if the field
+@@ -1175,8 +1177,8 @@
+ static char *
+ bexpand (char *string, size_t len, int *sawc, size_t *lenp)
+ {
+-  int temp, c;
+-  char *ret, *r, *s, *send;
++  int temp;
++  char c, *ret, *r, *s, *send;
+ #if defined (HANDLE_MULTIBYTE)
+   char mbch[25];
+   int mbind, mblen;
+--- a/lib/sh/netopen.c
++++ b/lib/sh/netopen.c
+@@ -326,6 +326,11 @@
+ 
+ #else /* !HAVE_NETWORK */
+ 
++#include <stdio.h>
++#include "bashtypes.h"
++#include <shell.h>
++#include "bashintl.h"
++
+ int
+ netopen (char *path)
+ {

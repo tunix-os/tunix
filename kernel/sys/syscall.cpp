@@ -214,6 +214,8 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_YIELD:
         thread::yield();
         return 0;
+    case TU_ACCESS:
+    case TU_FACCESSAT:
     case TU_OPEN:
     case TU_OPENAT:
     case TU_STAT:

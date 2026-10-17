@@ -4,6 +4,11 @@
 #include <pthread.h>
 #include <string.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <strings.h>
+#include <sys/time.h>
+#include <sys/select.h>
+#include <tunix/capability.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -15,6 +20,54 @@ void check(bool okay, const char* label) {
         write(2, "\n", 1);
         _exit(104);
     }
+}
+
+void path_checks() {
+    check(!access("/bin/init", F_OK | R_OK | X_OK), "executable access");
+    check(access("/bin/init", W_OK) == -1 && errno == EROFS, "readonly access");
+    check(!access("/dev/null", W_OK) && access("/dev/null", X_OK) == -1 && errno == EACCES,
+          "device access and root execute rule");
+    check(access("/absent", F_OK) == -1 && errno == ENOENT, "missing access path");
+    check(access("/", 8) == -1 && errno == EINVAL &&
+              access(reinterpret_cast<const char*>(uintptr_t(-1)), F_OK) == -1 && errno == EFAULT,
+          "access validation");
+    const int directory = open("/dev", O_RDONLY | O_DIRECTORY);
+    check(directory >= 0 && !faccessat(directory, "null", R_OK | W_OK, AT_SYMLINK_NOFOLLOW),
+          "relative access");
+    check(faccessat(directory, "null", R_OK, 1) == -1 && errno == EINVAL, "access unknown flags");
+    auto child = fork();
+    check(child >= 0, "access credential fork");
+    if (!child) {
+        check(!setresuid(1000, 0, 0), "distinct real/effective IDs");
+        check(access("/dev/console", R_OK) == -1 && errno == EACCES &&
+                  !faccessat(directory, "console", R_OK, AT_EACCESS),
+              "real denied/effective allowed");
+        check(!setresuid(0, 1000, 0), "invert credentials");
+        check(!access("/dev/console", R_OK) &&
+                  faccessat(directory, "console", R_OK, AT_EACCESS) == -1 && errno == EACCES,
+              "real allowed/effective denied");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && !status, "credential access child");
+    child = fork();
+    check(child >= 0, "access confinement fork");
+    if (!child) {
+        check(!tunix_cap_enter(), "enter capability mode");
+        check(access("/dev/null", F_OK) == -1 && errno == EPERM &&
+                  !faccessat(directory, "null", W_OK, 0),
+              "ambient access blocked/delegated access allowed");
+        check(faccessat(directory, "../bin/init", R_OK, 0) == -1 && errno == EPERM,
+              "access parent escape rejected");
+        check(!tunix_fd_rights_limit(directory, 0) && faccessat(directory, "null", F_OK, 0) == -1 &&
+                  errno == EPERM,
+              "access requires lookup authority");
+        _exit(0);
+    }
+    check(waitpid(child, &status, 0) == child && !status && !close(directory),
+          "confined access child");
+    constexpr char marker[] = "userspace: libc path access/real IDs/confinement passed\n";
+    write(1, marker, sizeof(marker) - 1);
 }
 
 void handler(int) {}
@@ -40,6 +93,14 @@ void* account_worker(void* other) {
 }
 
 extern "C" void libc_posix_tests() {
+    static_assert(sizeof(timeval) == 16 && sizeof(time_t) == 8);
+    path_checks();
+    char overlap[] = "abcdef";
+    bcopy(overlap, overlap + 1, 5);
+    check(!memcmp(overlap, "aabcde", 6), "bcopy overlap");
+    bzero(overlap + 1, 4);
+    check(overlap[0] == 'a' && overlap[1] == 0 && overlap[4] == 0 && overlap[5] == 'e',
+          "bzero bounds");
     static_assert(SIGINT == TU_SIGINT && SIGCHLD == TU_SIGCHLD && SIGABRT == TU_SIGABRT);
     auto* account = getpwuid(0);
     check(account && !strcmp(account->pw_name, "root") && !strcmp(account->pw_passwd, "!") &&
