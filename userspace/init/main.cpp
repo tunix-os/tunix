@@ -13,12 +13,14 @@ extern "C" void pshared_tests();
 extern "C" void ring_tests();
 extern "C" void sysv_semaphore_tests();
 extern "C" void identity_tests();
+extern "C" void resource_tests();
 extern "C" void sysv_message_tests();
 extern "C" void posix_queue_tests();
 extern "C" void named_memory_tests();
 extern "C" void sysv_memory_tests();
 extern "C" void wait_tests();
 extern "C" void sync_benchmarks();
+extern "C" void task_scale();
 extern "C" void ipc_benchmarks();
 
 namespace {
@@ -946,6 +948,9 @@ extern "C" int main(int argc, char** argv, char**) {
     check(argc == 1 && argv && getpid() == 1 && getppid() == 0 && gettid() == 1,
           "init identity/stack");
     print("Hello world from userspace (ring 3)!\n");
+#if TUNIX_TASK_SCALE_COUNT
+    task_scale();
+#endif
 #if TUNIX_SELF_TESTS
     check(write(1, reinterpret_cast<void*>(0xffff800000000000ull), 8) == -1 && errno == EFAULT,
           "kernel pointer rejection");
@@ -972,6 +977,7 @@ extern "C" int main(int argc, char** argv, char**) {
     ring_tests();
     sysv_semaphore_tests();
     identity_tests();
+    resource_tests();
     sysv_message_tests();
     posix_queue_tests();
     named_memory_tests();

@@ -1,6 +1,7 @@
 #include <kernel/user_memory.hpp>
 #include <tunix/abi.h>
 #include <kernel/heap.hpp>
+#include <kernel/object_index.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/frame_cache.hpp>
@@ -48,13 +49,13 @@ constexpr uint64_t nx = 1ull << 63, address_mask = 0x000ffffffffff000ull;
 struct Frame {
     uint64_t physical;
     unsigned references;
-    Frame* next;
+    ObjectNode index_node;
     bool shadow = false;
 };
 
 struct alignas(64) Bucket {
     SpinLock lock;
-    Frame* head = nullptr;
+    ObjectIndex frames;
 };
 
 Bucket buckets[64];
@@ -302,11 +303,10 @@ uint64_t new_frame() {
         memory::deallocate(frame);
         return 0;
     }
-    *frame = {physical, 1, nullptr};
+    new (frame) Frame{physical, 1, {}};
     auto& b = bucket(physical);
     LockedIrq guard(b.lock);
-    frame->next = b.head;
-    b.head = frame;
+    (void)b.frames.insert(frame->index_node, physical, frame);
     return physical;
 }
 
@@ -315,33 +315,33 @@ bool seal_shadow_frame(uint64_t physical) {
         return false;
     auto& b = bucket(physical);
     LockedIrq guard(b.lock);
-    for (auto* frame = b.head; frame; frame = frame->next)
-        if (frame->physical == physical) {
-            frame->shadow = true;
-            return true;
-        }
+    if (auto* node = b.frames.find(physical)) {
+        auto* frame = static_cast<Frame*>(node->object);
+        frame->shadow = true;
+        return true;
+    }
     debug::panic("user-vm", "unowned shadow frame");
 }
 
 bool exclusive_frame(uint64_t physical) {
     auto& b = bucket(physical);
     LockedIrq guard(b.lock);
-    for (auto* frame = b.head; frame; frame = frame->next)
-        if (frame->physical == physical)
-            return frame->references == 1;
+    if (auto* node = b.frames.find(physical)) {
+        return static_cast<Frame*>(node->object)->references == 1;
+    }
     debug::panic("user-vm", "unowned exclusive frame");
 }
 
 void retain_frame(uint64_t physical) {
     auto& b = bucket(physical);
     LockedIrq guard(b.lock);
-    for (auto* f = b.head; f; f = f->next)
-        if (f->physical == physical) {
-            if (f->references == UINT32_MAX)
-                debug::panic("user-vm", "frame reference overflow");
-            ++f->references;
-            return;
-        }
+    if (auto* node = b.frames.find(physical)) {
+        auto* f = static_cast<Frame*>(node->object);
+        if (f->references == UINT32_MAX)
+            debug::panic("user-vm", "frame reference overflow");
+        ++f->references;
+        return;
+    }
     debug::panic("user-vm", "unowned frame");
 }
 
@@ -350,14 +350,13 @@ void release_frame(uint64_t physical) {
     auto& b = bucket(physical);
     {
         LockedIrq guard(b.lock);
-        auto** link = &b.head;
-        while (*link && (*link)->physical != physical)
-            link = &(*link)->next;
-        if (!*link)
+        auto* node = b.frames.find(physical);
+        if (!node)
             debug::panic("user-vm", "double frame release");
-        if (!--(*link)->references) {
-            retired = *link;
-            *link = retired->next;
+        auto* frame = static_cast<Frame*>(node->object);
+        if (!--frame->references) {
+            retired = frame;
+            (void)b.frames.remove(frame->index_node);
         }
     }
     if (retired) {
@@ -1193,6 +1192,11 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
             }
             space.page_count -= count;
         }
+        // Reuse freed VA before extending the allocation frontier. Ancestor
+        // tables remain published for nonfaulting futex readers, so monotonically
+        // advancing the hint would accumulate empty tables during thread churn.
+        if (region->begin < space.hint)
+            space.hint = region->begin;
         // Ancestor table pages stay allocated until space exit for IRQ-masked
         // futex readers. Region/backing references can retire after leaf flushes.
         space.regions.remove(region->begin);
@@ -1548,6 +1552,18 @@ bool demand_self_test() {
         resolve_fault(*space, base, 4) || resolve_fault(*space, base + 4096, 20) ||
         !unmap(*space, base, bytes) || space->page_count || space->regions.count())
         return false;
+    // Churn reuses the freed frontier and its published ancestors, without
+    // exposing data or protection keys from the preceding mapping incarnation.
+    for (unsigned i = 0; i < 32; ++i) {
+        const auto reused = map_anonymous(*space, 0, 4096, read | write);
+        word = 99;
+        if (reused != base || !copy_from(*space, &word, reused, sizeof(word)) || word ||
+            ((*leaf(*space, reused) >> 59) & 15))
+            return false;
+        word = i + 1;
+        if (!copy_to(*space, reused, &word, sizeof(word)) || !unmap(*space, reused, 4096))
+            return false;
+    }
     release_space(*space);
     release_space(*child);
     return true;

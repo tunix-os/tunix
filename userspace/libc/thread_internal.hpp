@@ -18,6 +18,8 @@ struct Control {
     Life life = Life::preparing;
     Reclaimer reclaimer = Reclaimer::joinable;
     uint32_t references = 1;
+    Control* cleanup_next = nullptr;
+    bool cleanup_queued = false;
     void* result = nullptr;
     void* stack_mapping = nullptr;
     size_t stack_bytes = 0;

@@ -8,7 +8,10 @@ extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pi
 
 namespace {
 using namespace tunix::thread;
-constexpr unsigned capacity = 256, key_capacity = 128;
+constexpr unsigned slot_bits = 20, capacity = 1u << slot_bits;
+constexpr unsigned slots_per_page = 256, page_count = capacity / slots_per_page;
+constexpr unsigned key_capacity = 128;
+constexpr uint64_t last_generation = UINT64_MAX >> slot_bits;
 constexpr size_t page = 4096;
 constexpr uint64_t attr_magic = 0x5455415454520001;
 
@@ -24,7 +27,20 @@ static_assert(sizeof(Attribute) <= sizeof(pthread_attr_t));
 struct Slot {
     Control* control;
     uint64_t generation;
-} slots[capacity];
+};
+
+struct SlotPage {
+    Slot slots[slots_per_page];
+    uint64_t available[4];
+};
+
+SlotPage* slot_pages[page_count];
+uint64_t available_pages[page_count / 64], available_groups;
+bool slots_initialized;
+Control *cleanup_head, *cleanup_tail;
+#if TUNIX_SELF_TESTS
+bool stop_slot_growth;
+#endif
 
 struct Key {
     uint64_t generation;
@@ -96,7 +112,7 @@ struct Lock {
 // its snapshot; the single-threaded child then resets all inherited ownership.
 void notify_reaper() {
     // A pending bit cannot wrap while the helper is descheduled. Clear before
-    // scanning, then recheck atomically in futex admission before sleeping.
+    // draining, then recheck atomically in futex admission before sleeping.
     __atomic_store_n(&reaper_event, 1u, __ATOMIC_RELEASE);
     wake(&reaper_event);
 }
@@ -107,42 +123,93 @@ uintptr_t self_pointer() {
     return p;
 }
 
+Slot* slot_at(unsigned index) {
+    auto* page = __atomic_load_n(&slot_pages[index / slots_per_page], __ATOMIC_ACQUIRE);
+    return page ? &page->slots[index % slots_per_page] : nullptr;
+}
+
 Control* current() {
     const auto tp = self_pointer();
-    // The prefix is the entire raw-clone contract. Treat its reserved word as
-    // a hint only: a live registry match is required before touching full TCB
-    // fields. A running thread owns its storage until kernel retirement.
+    // Only inspect the raw-clone prefix until the indexed TCB pointer matches.
     uint32_t hint;
     asm volatile("movl %%fs:12,%0" : "=r"(hint));
     if (!hint || hint > capacity)
         return nullptr;
-    auto* c = __atomic_load_n(&slots[hint - 1].control, __ATOMIC_ACQUIRE);
+    auto* slot = slot_at(hint - 1);
+    auto* c = slot ? __atomic_load_n(&slot->control, __ATOMIC_ACQUIRE) : nullptr;
     return uintptr_t(c) == tp ? c : nullptr;
 }
 
 Control* lookup(pthread_t id) {
-    if (!id)
-        return nullptr;
-    auto& slot = slots[id & (capacity - 1)];
-    return slot.control && slot.generation == (id >> 8) ? slot.control : nullptr;
+    auto* slot = slot_at(id & (capacity - 1));
+    return id && slot && slot->control && slot->generation == (id >> slot_bits) ? slot->control
+                                                                                : nullptr;
+}
+
+void refresh_page(unsigned index) {
+    auto* page = slot_pages[index];
+    const bool available = !page || page->available[0] || page->available[1] ||
+                           page->available[2] || page->available[3];
+    auto& group = available_pages[index / 64];
+    const auto bit = 1ull << (index % 64);
+    if (available)
+        group |= bit;
+    else
+        group &= ~bit;
+    if (group)
+        available_groups |= 1ull << (index / 64);
+    else
+        available_groups &= ~(1ull << (index / 64));
+}
+
+void unpublish(Control* c) {
+    const unsigned index = c->identity & (capacity - 1);
+    auto& page = *slot_pages[index / slots_per_page];
+    auto& slot = page.slots[index % slots_per_page];
+    __atomic_store_n(&slot.control, static_cast<Control*>(nullptr), __ATOMIC_RELEASE);
+    if (slot.generation < last_generation)
+        page.available[(index % slots_per_page) / 64] |= 1ull << (index % 64);
+    refresh_page(index / slots_per_page);
+}
+
+void queue_candidate(Control* c) {
+    if (c->life != Life::exited || c->reclaimer != Reclaimer::detached || c->references ||
+        c->cleanup_queued)
+        return;
+    c->cleanup_queued = true;
+    c->cleanup_next = nullptr;
+    if (cleanup_tail)
+        cleanup_tail->cleanup_next = c;
+    else
+        cleanup_head = c;
+    cleanup_tail = c;
 }
 
 bool publish(Control* c) {
-    for (unsigned i = 0; i < capacity; ++i) {
-        auto& slot = slots[i];
-        if (!slot.control && slot.generation < (UINT64_MAX >> 8)) {
-            c->identity = (++slot.generation << 8) | i;
-            c->prefix.reserved = i + 1;
-            __atomic_store_n(&slot.control, c, __ATOMIC_RELEASE);
-            ++live;
+    if (!available_groups)
+        return false;
+    const auto group = __builtin_ctzll(available_groups);
+    const auto index = group * 64 + __builtin_ctzll(available_pages[group]);
+    auto* page = slot_pages[index];
+    if (!page)
+        return false; // Creator prepares missing storage outside registry lock.
+    unsigned word = 0;
+    while (!page->available[word])
+        ++word;
+    const auto bit = __builtin_ctzll(page->available[word]);
+    const auto offset = word * 64 + bit;
+    auto& slot = page->slots[offset];
+    page->available[word] &= ~(1ull << bit);
+    refresh_page(index);
+    c->identity = (++slot.generation << slot_bits) | (index * slots_per_page + offset);
+    c->prefix.reserved = index * slots_per_page + offset + 1;
+    __atomic_store_n(&slot.control, c, __ATOMIC_RELEASE);
+    ++live;
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
-            if (live > peak_live)
-                peak_live = live;
+    if (live > peak_live)
+        peak_live = live;
 #endif
-            return true;
-        }
-    }
-    return false;
+    return true;
 }
 
 void* mapping(size_t bytes, unsigned protection = PROT_READ | PROT_WRITE) {
@@ -174,6 +241,42 @@ void unmap(void* base, size_t bytes, bool tracked = true) {
         (void)tracked;
 #endif
     }
+}
+
+// transactions serializes creators, fork and mapping lifetime. Exits can free
+// slots while storage is prepared; installing an extra empty page is harmless.
+bool prepare_slot() {
+    registry.lock();
+    if (!slots_initialized) {
+        for (auto& group : available_pages)
+            group = UINT64_MAX;
+        available_groups = UINT64_MAX;
+        slots_initialized = true;
+    }
+    if (!available_groups) {
+        registry.unlock();
+        return false;
+    }
+    const auto group = __builtin_ctzll(available_groups);
+    const auto index = group * 64 + __builtin_ctzll(available_pages[group]);
+    const bool exists = slot_pages[index] != nullptr;
+    registry.unlock();
+    if (exists)
+        return true;
+#if TUNIX_SELF_TESTS
+    if (stop_slot_growth)
+        return false;
+#endif
+    constexpr size_t bytes = (sizeof(SlotPage) + page - 1) & ~(page - 1);
+    auto* storage = static_cast<SlotPage*>(mapping(bytes));
+    if (!storage)
+        return false;
+    for (auto& word : storage->available)
+        word = UINT64_MAX;
+    registry.lock();
+    __atomic_store_n(&slot_pages[index], storage, __ATOMIC_RELEASE);
+    registry.unlock();
+    return true;
 }
 
 Control* allocate_tls() {
@@ -230,22 +333,19 @@ int reaper(void*) {
         Control* victim = nullptr;
         registry.lock();
         const bool finished = live == 0;
-        for (auto& slot : slots) {
-            auto* c = slot.control;
-            if (c && c->life == Life::exited && c->reclaimer == Reclaimer::detached &&
-                c->references == 0) {
-                __atomic_add_fetch(&c->references, 1u, __ATOMIC_RELAXED);
-                victim = c;
-                break;
-            }
+        if (cleanup_head) {
+            victim = cleanup_head;
+            cleanup_head = victim->cleanup_next;
+            if (!cleanup_head)
+                cleanup_tail = nullptr;
+            ++victim->references;
         }
         registry.unlock();
         if (victim) {
             complete(victim);
             transactions.lock();
             registry.lock();
-            __atomic_store_n(&slots[victim->identity & (capacity - 1)].control,
-                             static_cast<Control*>(nullptr), __ATOMIC_RELEASE);
+            unpublish(victim);
             registry.unlock();
             destroy(victim);
             transactions.unlock();
@@ -359,7 +459,8 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
     c->references = 0;
     c->life = Life::running;
     c->kernel_tid = gettid();
-    publish(c);
+    if (!prepare_slot() || !publish(c))
+        _exit(127);
     if (raw(TU_ARCH_PRCTL, 0x1002, uintptr_t(c)) ||
         raw(TU_SET_TID_ADDRESS, uintptr_t(&c->kernel_tid)) < 0)
         _exit(127);
@@ -401,7 +502,7 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     auto* c = allocate_tls();
     int error = EAGAIN;
     void* top = nullptr;
-    if (c && allocate_stack(c, a, top) && ensure_worker()) {
+    if (c && allocate_stack(c, a, top) && prepare_slot() && ensure_worker()) {
         c->start = start;
         c->argument = argument;
         c->signal_mask = previous;
@@ -416,6 +517,7 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
                 *result = c->identity;
                 registry.lock();
                 __atomic_sub_fetch(&c->references, 1u, __ATOMIC_RELEASE);
+                queue_candidate(c);
                 registry.unlock();
                 wake(&c->references);
                 notify_reaper();
@@ -423,8 +525,7 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
                 error = 0;
             } else {
                 registry.lock();
-                __atomic_store_n(&slots[c->identity & (capacity - 1)].control,
-                                 static_cast<Control*>(nullptr), __ATOMIC_RELEASE);
+                unpublish(c);
                 --live;
                 registry.unlock();
             }
@@ -467,6 +568,7 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     c->result = result;
     c->life = Life::exited;
     const bool last = --live == 0;
+    queue_candidate(c);
     registry.unlock();
     notify_reaper();
     // POSIX last-thread termination runs process exit handlers. Raw clone
@@ -500,8 +602,7 @@ int pthread_join(pthread_t id, void** result) {
         *result = c->result;
     transactions.lock();
     registry.lock();
-    __atomic_store_n(&slots[id & (capacity - 1)].control, static_cast<Control*>(nullptr),
-                     __ATOMIC_RELEASE);
+    unpublish(c);
     registry.unlock();
     destroy(c);
     transactions.unlock();
@@ -512,8 +613,10 @@ int pthread_detach(pthread_t id) {
     registry.lock();
     auto* c = lookup(id);
     const int error = !c ? ESRCH : c->reclaimer != Reclaimer::joinable ? EINVAL : 0;
-    if (!error)
+    if (!error) {
         c->reclaimer = Reclaimer::detached;
+        queue_candidate(c);
+    }
     registry.unlock();
     if (!error)
         notify_reaper();
@@ -653,10 +756,22 @@ extern "C" void __tunix_thread_postfork(long result) {
         return;
     }
     auto* survivor = current();
-    for (auto& slot : slots) {
-        if (slot.control && slot.control != survivor)
-            destroy(slot.control);
-        slot.control = nullptr;
+    cleanup_head = cleanup_tail = nullptr;
+    for (unsigned index = 0; index < page_count; ++index) {
+        auto* page = slot_pages[index];
+        if (!page)
+            continue;
+        for (auto& word : page->available)
+            word = 0;
+        for (unsigned i = 0; i < slots_per_page; ++i) {
+            auto& slot = page->slots[i];
+            if (slot.control && slot.control != survivor)
+                destroy(slot.control);
+            slot.control = nullptr;
+            if (slot.generation < last_generation)
+                page->available[i / 64] |= 1ull << (i % 64);
+        }
+        refresh_page(index);
     }
     if (worker)
         destroy(worker);
@@ -673,8 +788,13 @@ extern "C" void __tunix_thread_postfork(long result) {
         survivor->kernel_tid = gettid();
         // POSIX preserves the calling thread's identity across fork. All other
         // slots retain their generation counters so vanished identities stay stale.
-        __atomic_store_n(&slots[survivor->identity & (capacity - 1)].control, survivor,
-                         __ATOMIC_RELEASE);
+        const unsigned index = survivor->identity & (capacity - 1);
+        __atomic_store_n(&slot_at(index)->control, survivor, __ATOMIC_RELEASE);
+        slot_pages[index / slots_per_page]->available[(index % slots_per_page) / 64] &=
+            ~(1ull << (index % 64));
+        refresh_page(index / slots_per_page);
+        survivor->cleanup_queued = false;
+        survivor->cleanup_next = nullptr;
         live = 1;
         raw(TU_SET_TID_ADDRESS, uintptr_t(&survivor->kernel_tid));
     }
@@ -693,11 +813,23 @@ extern "C" void __tunix_thread_generation_boundary() {
     transactions.lock();
     registry.lock();
     bool first = true;
-    for (auto& slot : slots) {
-        if (!slot.control) {
-            slot.generation = (UINT64_MAX >> 8) - (first ? 1 : 0);
-            first = false;
+    stop_slot_growth = true;
+    for (unsigned index = 0; index < page_count; ++index) {
+        auto* page = slot_pages[index];
+        if (!page)
+            continue;
+        for (auto& word : page->available)
+            word = 0;
+        for (unsigned i = 0; i < slots_per_page; ++i) {
+            auto& slot = page->slots[i];
+            if (!slot.control) {
+                slot.generation = last_generation - (first ? 1 : 0);
+                if (first)
+                    page->available[i / 64] |= 1ull << (i % 64);
+                first = false;
+            }
         }
+        refresh_page(index);
     }
     first = true;
     for (auto& key : keys) {

@@ -102,6 +102,7 @@ struct Thread {
     // Run, process, and wait queues use different intrusive links. A thread
     // may belong to a process while independently queued for a wait or run.
     Thread* wait_next = nullptr;
+    Thread* wait_previous = nullptr;
     WaitQueue* wait_queue = nullptr;
     WaitResult wait_result = WaitResult::invalid;
     bool waiting = false;

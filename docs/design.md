@@ -222,8 +222,9 @@ physical cores and then idle SMT siblings. Optional `SCHED_GROUP_LLC=1` adds
 measured process LLC hints; it is not hierarchical group scheduling. There is no
 user priority, SMT capacity scaling or NUMA policy. Current CPU capacity is 32.
 Thread and kernel process-owner metadata are heap allocated; process membership
-uses constant-time intrusive unlinking. Default transitional admission budgets
-are 256 threads (128 with H2), 128 owners and 64 MiB of charged storage. Counts
+uses constant-time intrusive unlinking. Default H1/FIFO admission budgets
+are 4096 threads, 1024 owners and 1024 MiB of charged storage; H2 retains
+128 threads/owners and 64 MiB. Counts
 include reservations, live objects and retirement awaiting final references.
 The public process registry is sparse and dynamically populated; kernel owners
 remain a distinct ownership layer.
@@ -232,10 +233,10 @@ is compile-time checked.
 
 The [dynamic task/process plan](task-scalability-plan.md) addresses software-task
 capacity separately: dynamic objects and IDs, resource admission, queued
-reclamation, timer/runtime limits and scalable H1 bookkeeping. Stages 1–3 implement
-admission, dynamic kernel object lifetime, sparse identities, queued reclamation
-and intrusive timers. Later stages target up to 65,536
-guest tasks with up to 32 GiB of VM RAM; this capacity is not yet implemented.
+reclamation, timer/runtime limits and scalable H1 bookkeeping. The implementation includes
+admission, dynamic kernel object lifetime, sparse identities, queued reclamation,
+intrusive timers, lazy H1 debt/epoch maintenance and dynamic pthread registries.
+The plan records qualification toward 65,536 guest tasks with up to 32 GiB RAM.
 Admission charges cover requested object bytes and ordinary/shadow/xstate page
 backing, not user mappings, heap rounding, cached slabs or page tables. They are
 not RSS. User creation leaves 32 threads, eight owners and 4 MiB unavailable to
@@ -280,9 +281,12 @@ frees without retaining an unprotected metadata pointer. Pool/cache locks never
 span VM work. A heap allocation keeps the originally selected owner pool even
 if backing preparation migrates its thread.
 
-The 1 GiB managed VA window has 16 arenas with independent locks and bitmaps.
+The 8 TiB managed VA window has sixteen 512-GiB arenas with independent locks
+and sparse augmented extent trees. One metadata frame per reservation avoids
+heap recursion; it is reclaimed with its allocation.
 Borrowed mappings have one domain per PML4 branch. Domain locks are ordered;
-shared managed ancestors remain permanently allocated. Frames and missing table
+shared managed PDPT ancestors remain permanently allocated; lower tables are
+allocated lazily and reclaimed. Frames and missing table
 pages are prepared outside VM locks. Removal batches invalidations and frame
 retirement, drops locks for acknowledged shootdowns, then reclaims storage.
 All online CPUs participate because mappings are shared. VA reservations survive

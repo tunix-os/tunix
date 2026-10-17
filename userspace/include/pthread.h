@@ -6,7 +6,7 @@
  * These are not Linux/glibc binary layouts.
  * Successful pthread operations return 0, failures return an errno value directly.
  * Object storage is private to libc and must not be copied while in use. */
-#define TUNIX_PTHREAD_ABI_VERSION 1
+#define TUNIX_PTHREAD_ABI_VERSION 2
 
 typedef uint64_t pthread_t; /* Opaque identity, distinct from the kernel TID. */
 typedef uint64_t pthread_key_t;

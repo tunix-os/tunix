@@ -1,4 +1,5 @@
 #include <sys/shm.h>
+#include <sys/resource.h>
 #include <sys/mman.h>
 #include <mqueue.h>
 #include <sys/msg.h>
@@ -844,4 +845,16 @@ int clock_gettime(clockid_t clock, timespec* value) {
 
 int tunix_wait_capabilities(uint64_t* value) {
     return call(TU_ARCH_PRCTL, TU_ARCH_WAIT_CAPS, pointer(value));
+}
+
+extern "C" int getrlimit(int resource, struct rlimit* value) {
+    return call(TU_GETRLIMIT, resource, uintptr_t(value));
+}
+
+extern "C" int setrlimit(int resource, const struct rlimit* value) {
+    return call(TU_SETRLIMIT, resource, uintptr_t(value));
+}
+
+extern "C" int tunix_get_task_usage(struct tunix_task_usage* value) {
+    return call(TU_TASK_USAGE, sizeof(*value), uintptr_t(value));
 }

@@ -122,6 +122,10 @@ long dispatch(x86::InterruptFrame& frame) {
         return ipc::select(int(a), b, c, d, e);
     case TU_POLL:
         return ipc::poll(a, b, int(c));
+    case TU_GETRLIMIT:
+    case TU_SETRLIMIT:
+    case TU_TASK_USAGE:
+        return resource_syscall(int(frame.rax), a, b);
     case TU_GETUID:
     case TU_GETGID:
     case TU_GETEUID:

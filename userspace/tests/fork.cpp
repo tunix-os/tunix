@@ -1,3 +1,4 @@
+#include <sys/resource.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <tunix/sync.h>
@@ -229,8 +230,13 @@ extern "C" void atfork_tests() {
         check(later_calls == i);
         reap(pid);
     }
-    // Exhaust real process slots: parent callbacks must run on syscall failure,
+    // Exhaust the explicit creation-UID quota: parent callbacks must run on syscall failure,
     // release application/libc locks, and preserve the actual syscall errno.
+    rlimit saved_limit;
+    tunix_task_usage usage{};
+    check(!getrlimit(RLIMIT_NPROC, &saved_limit) && !tunix_get_task_usage(&usage));
+    const rlimit bounded{usage.uid_tasks + 64, saved_limit.rlim_max};
+    check(!setrlimit(RLIMIT_NPROC, &bounded));
     pid_t children[128];
     unsigned count = 0;
     for (; count < 128; ++count) {
@@ -251,6 +257,7 @@ extern "C" void atfork_tests() {
     check(count > 32 && count < 128);
     for (unsigned i = 0; i < count; ++i)
         reap(children[i]);
+    check(!setrlimit(RLIMIT_NPROC, &saved_limit));
     trace = 0;
     const auto boundary_child = fork();
     check(boundary_child >= 0);
@@ -259,7 +266,7 @@ extern "C" void atfork_tests() {
         check(!pthread_create(&t, nullptr, result, nullptr) && !pthread_join(t, nullptr));
         __tunix_thread_generation_boundary();
         check(!pthread_create(&t, nullptr, result, nullptr));
-        check((t >> 8) == (UINT64_MAX >> 8));
+        check((t >> 20) == (UINT64_MAX >> 20));
         check(!pthread_join(t, nullptr));
         check(pthread_create(&t, nullptr, result, nullptr) == EAGAIN);
         pthread_key_t key;

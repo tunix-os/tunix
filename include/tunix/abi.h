@@ -6,6 +6,9 @@
  * the operation; RDI, RSI, RDX, R10, R8, R9 carry arguments. The kernel
  * returns negative errno; libc translates this to -1 and thread-local errno. */
 enum tunix_syscall {
+    TU_GETRLIMIT = 97,
+    TU_SETRLIMIT = 160,
+    TU_TASK_USAGE = 541,
     TU_READ = 0,
     TU_WRITE = 1,
     TU_OPEN = 2,

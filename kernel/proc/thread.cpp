@@ -186,7 +186,13 @@ public:
 
     ~QueueGuard() {
 #if TUNIX_PERF_TESTS
-        s_.statistics.queue.hold_ns += clock::now() - acquired_;
+        const auto duration = clock::now() - acquired_;
+        auto& stats = s_.statistics.queue;
+        stats.hold_ns += duration;
+        if (duration > stats.hold_max_ns)
+            stats.hold_max_ns = duration;
+        const unsigned bucket = duration ? 63 - __builtin_clzll(duration) : 0;
+        ++stats.hold_histogram[bucket < 32 ? bucket : 31];
 #endif
         s_.lock.unlock();
         x86::irq_restore(flags_);
@@ -696,7 +702,7 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
     auto failure =
         task_resource::reserve(charge, task_resource::Kind::thread, process::origin(owner),
-                               sizeof(Thread) + (24 + state_pages) * 4096);
+                               sizeof(Thread) + (24 + state_pages + 3) * 4096);
     if (error)
         *error = failure;
     if (failure != task_resource::Error::none)
@@ -1189,6 +1195,8 @@ bool scheduler_statistics(unsigned cpu, SchedulerStatistics& out) {
             out = s.statistics;
             out.timer_programs = x86::current_cpu().timer_programs;
             out.timer_reuses = x86::current_cpu().timer_reuses;
+            out.timer_interrupts = x86::current_cpu().timer_interrupts;
+            out.timer_handler_max_ns = x86::current_cpu().timer_handler_max_ns;
         },
         &out);
 #else

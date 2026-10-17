@@ -23,7 +23,7 @@ struct alignas(64) Reaper {
     Task* task_tail = nullptr;
     Process* processes = nullptr;
     Process* process_tail = nullptr;
-    unsigned pending = 0;
+    unsigned pending = 0, waiting = 0;
     thread::WaitQueue events;
 };
 
@@ -67,6 +67,20 @@ struct Image {
 template <class T> T* object() {
     auto* storage = memory::allocate(sizeof(T), alignof(T));
     return storage ? new (storage) T : nullptr;
+}
+
+void destroy_task_storage(Task* task) {
+    auto charge = static_cast<task_resource::Ticket&&>(task->charge);
+    auto shadow_charge = static_cast<task_resource::Ticket&&>(task->shadow_charge);
+    auto admission = static_cast<ResourceCharge&&>(task->admission);
+    memory::deallocate(task);
+}
+
+void destroy_process_storage(Process* process) {
+    auto charge = static_cast<task_resource::Ticket&&>(process->charge);
+    auto* account = process->resource_owner;
+    memory::deallocate(process);
+    release_user_process(account);
 }
 
 void release_actions(Actions* actions) {
@@ -132,12 +146,21 @@ long string(Space& space, uintptr_t address, char* output, size_t capacity) {
 Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* error = nullptr) {
     if (error)
         *error = task_resource::Error::memory;
+    task_resource::Ticket metadata;
+    const auto denied = task_resource::reserve(metadata, task_resource::Kind::metadata,
+                                               task_resource::Origin::user, sizeof(Process));
+    if (denied != task_resource::Error::none) {
+        if (error)
+            *error = denied;
+        return nullptr;
+    }
     auto* p = object<Process>();
     if (!p)
         return nullptr;
+    p->charge = static_cast<task_resource::Ticket&&>(metadata);
     p->kernel_owner = process::create_kernel("userspace", error, task_resource::Origin::user);
     if (!p->kernel_owner) {
-        memory::deallocate(p);
+        destroy_process_storage(p);
         return nullptr;
     }
     if (error)
@@ -152,6 +175,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         {
             LockedIrq guard(parent->authority_lock);
             p->credentials = parent->credentials;
+            p->resource_limits = parent->resource_limits;
             p->creation_mask = parent->creation_mask;
             p->capability_mode = parent->capability_mode;
             p->capabilities = parent->capabilities;
@@ -186,10 +210,15 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         }
         p->capabilities = 1ull << TU_DEVICE_PIT;
     }
+    if (!reserve_user_process(*p)) {
+        put(*p);
+        return nullptr;
+    }
     if (!register_process(*p, parent, error)) {
         put(*p);
         return nullptr;
     }
+    p->charge.commit();
     if (error)
         *error = task_resource::Error::none;
     return p;
@@ -207,18 +236,47 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
                    bool fresh_stack = false, task_resource::Error* error = nullptr) {
     if (error)
         *error = task_resource::Error::memory;
+    ResourceCharge admission;
+    const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
+    const size_t bytes =
+        sizeof(Task) + sizeof(thread::Thread) + (24 + state_pages + 3) * 4096 + shadow_stack_bytes;
+    auto denied = reserve_user_task(p, admission, bytes);
+    if (denied != task_resource::Error::none) {
+        if (error)
+            *error = denied;
+        return nullptr;
+    }
+    task_resource::Ticket metadata;
+    denied = task_resource::reserve(metadata, task_resource::Kind::metadata,
+                                    task_resource::Origin::user, sizeof(Task));
+    if (denied != task_resource::Error::none) {
+        if (error)
+            *error = denied;
+        return nullptr;
+    }
+    task_resource::Ticket shadow_charge;
+    denied = task_resource::reserve(shadow_charge, task_resource::Kind::backing,
+                                    task_resource::Origin::user, shadow_stack_bytes);
+    if (denied != task_resource::Error::none) {
+        if (error)
+            *error = denied;
+        return nullptr;
+    }
     auto* task = object<Task>();
     if (!task)
         return nullptr;
+    task->charge = static_cast<task_resource::Ticket&&>(metadata);
+    task->shadow_charge = static_cast<task_resource::Ticket&&>(shadow_charge);
+    task->admission = static_cast<ResourceCharge&&>(admission);
     task->process = &p;
     if (!register_task(*task, error)) {
-        memory::deallocate(task);
+        destroy_task_storage(task);
         return nullptr;
     }
     auto* t = thread::create_suspended(*p.kernel_owner, enter, task, error);
     if (!t) {
         unregister_task(*task);
-        memory::deallocate(task);
+        destroy_task_storage(task);
         return nullptr;
     }
     task->shadow_base = source && !fresh_stack ? source->shadow_base
@@ -229,7 +287,7 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
             *error = task_resource::Error::memory;
         thread::cancel(*t);
         unregister_task(*task);
-        memory::deallocate(task);
+        destroy_task_storage(task);
         return nullptr;
     }
     t->machine.user_ssp =
@@ -263,6 +321,8 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
         ++p.live_tasks;
         __atomic_add_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
     }
+    task->charge.commit();
+    task->shadow_charge.commit();
     return task;
 }
 
@@ -282,7 +342,7 @@ void discard_task(Task& task) {
     if (!release_shadow_stack(*p.space, task.shadow_base))
         debug::panic("user", "discarded task shadow stack not reclaimable");
     thread::cancel(*task.thread);
-    memory::deallocate(&task);
+    destroy_task_storage(&task);
     __atomic_sub_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
     put(p);
 }
@@ -735,6 +795,7 @@ void reap_task(Task& task) {
         LockedIrq guard(task.retirement_lock);
         if (__atomic_load_n(&task.references, __ATOMIC_ACQUIRE) != 1) {
             task.reap_waiting = true;
+            __atomic_add_fetch(&reapers[task.reaper_cpu].waiting, 1u, __ATOMIC_RELEASE);
             return;
         }
     }
@@ -751,9 +812,10 @@ void reap_task(Task& task) {
         debug::panic("user", "retired task not reclaimable");
     if (!release_shadow_stack(*p.space, task.shadow_base))
         debug::panic("user", "retired task shadow stack not reclaimable");
-    if (task.clear_tid && store_word(*p.space, task.clear_tid, 0))
-        futex_wake_address(*p.space, task.clear_tid);
-    memory::deallocate(&task);
+    const auto clear_tid = task.clear_tid;
+    destroy_task_storage(&task);
+    if (clear_tid && store_word(*p.space, clear_tid, 0))
+        futex_wake_address(*p.space, clear_tid);
     // Exec may replace the root only after every cleanup using it is complete.
     const auto remaining = __atomic_sub_fetch(&p.task_count, 1u, __ATOMIC_ACQ_REL);
     p.events.wake_all();
@@ -763,6 +825,7 @@ void reap_task(Task& task) {
     }
     if (p.pid == 1)
         debug::panic("init", "PID 1 exited");
+    p.charge.retire();
     ipc::semaphore_exit(p);
     auto* files = p.files;
     p.files = nullptr;
@@ -891,6 +954,8 @@ void retain(Process& p) {
 
 void retire_task(void* pointer) {
     auto& task = *static_cast<Task*>(pointer);
+    task.charge.retire();
+    task.shadow_charge.retire();
     task.reaper_cpu = x86::current_cpu().id.value;
     enqueue_task(task);
 }
@@ -902,6 +967,7 @@ void put_task(Task& task) {
         debug::panic("user", "invalid task lease release");
     if (old == 2 && task.reap_waiting) {
         task.reap_waiting = false;
+        __atomic_sub_fetch(&reapers[task.reaper_cpu].waiting, 1u, __ATOMIC_RELEASE);
         enqueue_task(task);
     }
 }
@@ -914,6 +980,14 @@ void auto_reap(Process& p) {
             remove_process(p);
         parent->events.wake_all();
         put(*parent);
+    }
+}
+
+void cleanup_usage(uint64_t& queued, uint64_t& waiting) {
+    queued = waiting = 0;
+    for (auto& reaper : reapers) {
+        queued += __atomic_load_n(&reaper.pending, __ATOMIC_ACQUIRE);
+        waiting += __atomic_load_n(&reaper.waiting, __ATOMIC_ACQUIRE);
     }
 }
 
@@ -946,7 +1020,7 @@ void put(Process& process) {
         if (!process::destroy(*p->kernel_owner))
             debug::panic("user", "process owner still referenced");
         auto* parent = p->parent_owner;
-        memory::deallocate(p);
+        destroy_process_storage(p);
         p = parent; // A retained ancestry chain must not consume the kernel stack.
     }
 }

@@ -7,6 +7,8 @@
 #include <kernel/debug.hpp>
 #include <kernel/frame_cache.hpp>
 #include <kernel/x86_features.hpp>
+#include <kernel/user_regions.hpp>
+#include <new>
 
 extern "C" char kernel_text_start[], kernel_text_end[], kernel_rodata_start[], kernel_rodata_end[],
     kernel_end[], stack_guard[];
@@ -34,7 +36,7 @@ struct alignas(64) VmDomain {
 };
 
 VmDomain domains[domain_count];
-#if TUNIX_SELF_TESTS
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 uint64_t shadow_split_pages = 0;
 #endif
 
@@ -212,7 +214,26 @@ public:
 uint64_t root_address, physical_end;
 Range retained_info;
 bool active;
-uint64_t virtual_used[allocation_pages / 64];
+// Reuse the pure augmented range index; VM/backing fields are unused here.
+// Metadata uses physical frames, avoiding recursive entry through the heap.
+kernel::user::RegionIndex reservations[allocation_domains];
+ManagedUsage managed_stats[allocation_domains];
+
+struct Extent {
+    kernel::user::Region ranges[allocation_domains];
+};
+
+static_assert(sizeof(Extent) <= page_size);
+
+struct ExtentFrame {
+    uint64_t frame;
+
+    ~ExtentFrame() {
+        if (frame)
+            release_frame(frame);
+    }
+};
+
 uint64_t device_used[64]{}; // 16 MiB reservation persists through shootdown completion.
 #if TUNIX_SELF_TESTS
 size_t frame_budget = SIZE_MAX; // Boot self-test injects deterministic OOM.
@@ -469,8 +490,8 @@ bool remove(uintptr_t va) {
         // remain permanent even when the last dynamic leaf disappears.
         if (level == 0 && va >= mapping_base && va < mapping_end)
             break;
-        // Managed arenas share permanent PD/PT ancestors, but never a PT page.
-        if (level < 2 && va >= allocation_base &&
+        // Managed arenas own PML4 branches with permanent shared PDPTs.
+        if (level == 0 && va >= allocation_base &&
             va < allocation_base + allocation_pages * page_size)
             break;
         bool empty = true;
@@ -514,16 +535,6 @@ bool borrowed_allowed(uint64_t pa, Access access, Cache cache) {
              pa < reinterpret_cast<uintptr_t>(kernel_end) - kernel_base);
 }
 
-bool virtual_bit(size_t page) {
-    return virtual_used[page / 64] & (1ull << (page % 64));
-}
-
-void virtual_set(size_t page, bool used) {
-    if (used)
-        virtual_used[page / 64] |= 1ull << (page % 64);
-    else
-        virtual_used[page / 64] &= ~(1ull << (page % 64));
-}
 }
 
 namespace kernel::x86 {
@@ -609,24 +620,12 @@ bool initialize_paging(const memory::BootInfo& boot, memory::Range info) {
     for (auto pa = info.begin & ~(page_size - 1); pa < info.end; pa += page_size)
         if (!build_mapping(direct_base + pa, pa, direct_flags(pa), 12))
             return fail();
-    // Permanent upper levels let 64-MiB managed arenas mutate independent PTs
-    // without a shared parent lock or a race with parent-table reclamation.
-    auto& managed_root = table(root_address)[(allocation_base >> 39) & 511];
-    const auto managed_pdpt = pages.allocate(), managed_pd = pages.allocate();
-    if (!managed_pdpt || !managed_pd) {
-        if (managed_pdpt)
-            pages.release(managed_pdpt);
-        if (managed_pd)
-            pages.release(managed_pd);
-        return fail();
-    }
-    zero_page(managed_pdpt);
-    zero_page(managed_pd);
-    managed_root = managed_pdpt | present | writable;
-    table(managed_pdpt)[(allocation_base >> 30) & 511] = managed_pd | present | writable;
-    // Publish every dynamic kernel branch before any private root can copy it.
-    // Subsequent mutations affect shared lower tables, never copied root slots.
-    for (auto va = mapping_base; va < mapping_end; va += 1ull << 39) {
+    // Publish every dynamic kernel branch before any private root copies it.
+    // Each managed arena owns one PDPT; lower PD/PT tables populate lazily and
+    // may be reclaimed under that arena's lock after acknowledged shootdowns.
+    static_assert(arena_pages * page_size == (1ull << 39));
+    for (auto va = mapping_base; va < allocation_base + allocation_pages * page_size;
+         va += 1ull << 39) {
         auto& entry = table(root_address)[(va >> 39) & 511];
         if (!entry) {
             const auto frame = pages.allocate();
@@ -803,7 +802,7 @@ bool protect_shadow_backing(PhysicalAddress pa, bool protect) {
                     children[i] =
                         (start + (uint64_t(i) << (shift - 9))) | flags | (shift == 30 ? huge : 0);
                 __atomic_store_n(entry, frame | present | writable, __ATOMIC_RELEASE);
-#if TUNIX_SELF_TESTS
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
                 __atomic_add_fetch(&shadow_split_pages, 1ull, __ATOMIC_RELAXED);
 #endif
                 batch().full = true;
@@ -825,7 +824,7 @@ bool protect_shadow_backing(PhysicalAddress pa, bool protect) {
     return ok;
 }
 
-#if TUNIX_SELF_TESTS
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 uint64_t shadow_backing_table_pages() {
     return __atomic_load_n(&shadow_split_pages, __ATOMIC_RELAXED);
 }
@@ -971,33 +970,75 @@ static PageAllocation allocate_region(size_t count, bool guard, size_t begin_pag
                                       bool& reserved) {
     if (!allocation_context())
         return {};
-    VmGuard transaction(
-        domain_mask(allocation_base + begin_page * page_size, (end_page - begin_page) * page_size));
-    if (!writable_context() || !count || count > allocation_pages - size_t(guard))
+    if (!count || count > allocation_pages - size_t(guard))
         return {};
     const auto total = count + size_t(guard);
     if (total > end_page - begin_page)
         return {};
-    auto& hint = domains[mapping_domains + begin_page / arena_pages].hint;
-    size_t start = allocation_pages;
-    for (unsigned pass = 0; pass < 2 && start == allocation_pages; ++pass) {
-        const auto begin =
-            pass ? begin_page : (hint >= begin_page && hint < end_page ? hint : begin_page);
-        const auto end = end_page;
-        size_t run = 0;
-        for (size_t i = begin; i < end; ++i) {
-            run = virtual_bit(i) ? 0 : run + 1;
-            if (run == total) {
-                start = i + 1 - total;
+    ExtentFrame metadata{take_frame()};
+    if (!metadata.frame) {
+        reserved = true; // Physical failure: do not retry every VA arena.
+        return {};
+    }
+    auto* extent = new (physical_pointer({metadata.frame})) Extent;
+    VmGuard transaction(
+        domain_mask(allocation_base + begin_page * page_size, (end_page - begin_page) * page_size));
+    if (!writable_context())
+        return {};
+    const auto first_arena = begin_page / arena_pages;
+    const auto last_arena = (end_page - 1) / arena_pages;
+    auto& hint = domains[mapping_domains + first_arena].hint;
+    const auto end = allocation_base + end_page * page_size;
+    uintptr_t address = 0;
+    for (unsigned pass = 0; pass < 2 && !address; ++pass) {
+        auto begin =
+            allocation_base +
+            (pass || hint < begin_page || hint >= end_page ? begin_page : hint) * page_size;
+        if (first_arena == last_arena) {
+            address = reservations[first_arena].find_gap(begin, end, total * page_size);
+            continue;
+        }
+        // Unusual cross-arena extents: bounded searches between checkpoints.
+        // After every lock drop, recheck the entire proposed interval.
+        unsigned examined = 0;
+        while (begin < end && total * page_size <= end - begin) {
+            auto next = begin;
+            for (size_t arena = first_arena; arena <= last_arena; ++arena)
+                if (auto* overlap =
+                        reservations[arena].first_overlap(begin, begin + total * page_size))
+                    if (overlap->end > next)
+                        next = overlap->end;
+            if (next == begin) {
+                address = begin;
                 break;
+            }
+            begin = next;
+            if (++examined == 32) {
+                sync_batch();
+                examined = 0;
             }
         }
     }
-    if (start == allocation_pages)
+    if (!address)
         return {};
+    const auto start = (address - allocation_base) / page_size;
+    const auto finish = address + total * page_size;
+    for (size_t arena = start / arena_pages; arena <= (start + total - 1) / arena_pages; ++arena) {
+        auto& node = extent->ranges[arena];
+        const auto low = allocation_base + arena * arena_pages * page_size;
+        const auto high = low + arena_pages * page_size;
+        node.begin = address > low ? address : low;
+        node.end = finish < high ? finish : high;
+        node.offset = metadata.frame;
+        if (!reservations[arena].insert(node))
+            kernel::debug::panic("mm", "overlapping managed reservation");
+    }
     reserved = true;
-    for (size_t i = start; i < start + total; ++i)
-        virtual_set(i, true);
+    auto& stats = managed_stats[start / arena_pages];
+    stats.reserved_pages += total;
+    ++stats.metadata_pages;
+    if (stats.reserved_pages > stats.arena_peak_pages)
+        stats.arena_peak_pages = stats.reserved_pages;
     const auto base = allocation_base + (start + size_t(guard)) * page_size;
     size_t done = 0;
     while (done < count) {
@@ -1037,12 +1078,30 @@ static PageAllocation allocate_region(size_t count, bool guard, size_t begin_pag
             retire_frame(frame);
         }
         sync_batch();
-        for (size_t i = start; i < start + total; ++i)
-            virtual_set(i, false);
+        for (size_t arena = start / arena_pages; arena <= (start + total - 1) / arena_pages;
+             ++arena)
+            reservations[arena].remove(extent->ranges[arena].begin);
+        stats.reserved_pages -= total;
+        --stats.metadata_pages;
         return {};
     }
     hint = start + total;
+    stats.backing_pages += count;
+    metadata.frame = 0; // Reservation owns metadata through acknowledged retirement.
     return {reinterpret_cast<void*>(base), count, guard};
+}
+
+ManagedUsage managed_usage() {
+    ManagedUsage result;
+    for (size_t arena = 0; arena < allocation_domains; ++arena) {
+        VmGuard transaction(1ull << (mapping_domains + arena));
+        const auto& stats = managed_stats[arena];
+        result.reserved_pages += stats.reserved_pages;
+        result.backing_pages += stats.backing_pages;
+        result.metadata_pages += stats.metadata_pages;
+        result.arena_peak_pages += stats.arena_peak_pages;
+    }
+    return result;
 }
 
 // Try a CPU-preferred arena first. Once VA was reserved, failure is physical
@@ -1128,8 +1187,13 @@ bool free_pages(PageAllocation allocation) {
     if (!writable_context())
         return false;
     const auto start = (base - allocation_base) / page_size;
-    if (allocation.guarded && (!start || !virtual_bit(start - 1)))
+    const auto reservation_start = start - size_t(allocation.guarded);
+    auto* reservation = reservations[reservation_start / arena_pages].find(
+        allocation_base + reservation_start * page_size);
+    if (!reservation || reservation->begin != allocation_base + reservation_start * page_size)
         return false;
+    const auto metadata_frame = reservation->offset;
+    auto* extent = static_cast<Extent*>(physical_pointer({metadata_frame}));
     for (size_t i = 0; i < allocation.count; ++i) {
         unsigned shift;
         const auto* entry = find(base + i * page_size, shift);
@@ -1149,12 +1213,16 @@ bool free_pages(PageAllocation allocation) {
         retire_frame(frame);
     }
     sync_batch();
-    for (size_t i = 0; i < allocation.count; ++i)
-        virtual_set(start + i, false);
-    if (allocation.guarded)
-        virtual_set(start - 1, false);
-    domains[mapping_domains + (start - size_t(allocation.guarded)) / arena_pages].hint =
-        start - size_t(allocation.guarded);
+    for (size_t arena = reservation_start / arena_pages;
+         arena <= (start + allocation.count - 1) / arena_pages; ++arena)
+        if (reservations[arena].remove(extent->ranges[arena].begin) != &extent->ranges[arena])
+            kernel::debug::panic("mm", "lost managed reservation");
+    domains[mapping_domains + reservation_start / arena_pages].hint = reservation_start;
+    auto& stats = managed_stats[reservation_start / arena_pages];
+    stats.reserved_pages -= allocation.count + size_t(allocation.guarded);
+    stats.backing_pages -= allocation.count;
+    --stats.metadata_pages;
+    transaction.outside([&]() { release_frame(metadata_frame); });
     return true;
 }
 }

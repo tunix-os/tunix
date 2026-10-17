@@ -1,0 +1,46 @@
+#pragma once
+#include <kernel/task_resources.hpp>
+#include <tunix/resource.h>
+
+namespace kernel::user {
+struct Process;
+struct UserAccount;
+
+struct ResourceCounters {
+    uint64_t tasks = 0, bytes = 0, processes = 0;
+    uint64_t peak_tasks = 0, peak_bytes = 0, denied = 0;
+};
+
+struct ResourceLimits {
+    tunix_rlimit nproc{UINT64_MAX, UINT64_MAX};
+    tunix_rlimit threads{UINT64_MAX, UINT64_MAX};
+    tunix_rlimit bytes{UINT64_MAX, UINT64_MAX};
+    tunix_rlimit uid_bytes{UINT64_MAX, UINT64_MAX};
+};
+
+class ResourceCharge {
+public:
+    ResourceCharge() = default;
+    ~ResourceCharge();
+    ResourceCharge(const ResourceCharge&) = delete;
+    ResourceCharge& operator=(const ResourceCharge&) = delete;
+
+    ResourceCharge(ResourceCharge&& other) noexcept {
+        *this = static_cast<ResourceCharge&&>(other);
+    }
+
+    ResourceCharge& operator=(ResourceCharge&& other) noexcept;
+
+private:
+    friend task_resource::Error reserve_user_task(Process&, ResourceCharge&, size_t);
+    Process* process_ = nullptr;
+    UserAccount* account_ = nullptr;
+    size_t bytes_ = 0;
+};
+
+task_resource::Error reserve_user_task(Process&, ResourceCharge&, size_t bytes);
+bool reserve_user_process(Process&);
+void release_user_process(UserAccount*);
+long resource_syscall(int operation, uint64_t resource, uintptr_t address);
+void cleanup_usage(uint64_t& queued, uint64_t& waiting);
+}

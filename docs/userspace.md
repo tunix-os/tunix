@@ -200,8 +200,9 @@ public group leader. Spinlocks cover only metadata; allocation, blocking copies,
 root retirement and RPCs occur outside them.
 
 Current CPU capacity remains 32. Kernel Thread and ownership-group objects are
-heap allocated, with default admission budgets of 256 total threads (128 for H2),
-128 owners and 64 MiB of charged object/stack/xstate storage. Userspace leaves a
+heap allocated, with default H1/FIFO budgets of 4096 total threads, 1024 owners
+and 1024 MiB of charged object/stack/xstate storage. H2 retains 128 threads/owners
+and 64 MiB. Userspace leaves a
 reserved share of 32 threads, eight owners and 4 MiB for kernel work; retired
 objects remain charged until reclaimed. Public PID/TID slots are sparse and
 generation-aware; parent/child and process-group membership use intrusive indexes.
@@ -277,9 +278,11 @@ participate in libc's application-thread count; applications mixing both APIs
 must coordinate process lifetime themselves rather than relying on raw threads
 to keep a process alive after its last pthread exits.
 
-Thread identities encode a registry slot and 56-bit generation, independently of
-kernel TIDs. There are 256 outstanding runtime records; the kernel's independent
-admission budget, reserved kernel share and existing workers can impose a lower
+Thread identities encode a 20-bit registry slot and 44-bit generation, independently
+of kernel TIDs (pthread ABI version 2). Registry pages hold 256 slots and are
+allocated lazily; a two-level free-page bitmap bounds allocation searches. Pages
+remain mapped until process exit to preserve generations and lockless self lookup.
+The kernel admission budget, reserved share and existing workers impose a lower
 live-thread limit. Exhausted
 generations retire their slot rather than wrapping. Default stacks are 256 KiB
 plus a 4-KiB low guard, with a 16-KiB minimum. Guards are rounded up to pages and
@@ -555,3 +558,34 @@ all application library calls are safe. Fork/pthread locking in a signal handler
 callback longjmp/unwinding/cancellation, alternate signal stacks, dynamic unloading
 of registered callbacks, and new allocator/loader lock domains remain unsupported.
 CET, PKRU, signal-entry rights and the full enabled xstate mask are unchanged.
+
+
+## Task resource limits and usage
+
+`getrlimit`/`setrlimit` implement `RLIMIT_NPROC` and native
+`RLIMIT_TUNIX_THREADS`, `RLIMIT_TUNIX_TASK_BYTES`, `RLIMIT_TUNIX_UID_TASK_BYTES`.
+NPROC counts tasks charged to their **creation UID**, across processes, including
+reservations and retirement; changing credentials affects future creations and
+does not transfer existing charges. This is an explicit native policy, not Linux
+credential-accounting compatibility. Root also obeys admission limits. Root may
+raise hard limits; other callers may only lower them. Soft/hard limits inherit
+through fork and survive exec. Lowering a limit never kills existing tasks.
+Threads includes internal pthread helpers; applications should leave headroom.
+
+Task byte charges cover requested kernel Task/Thread objects, 96-KiB kernel
+ordinary/shadow stacks, xstate pages, three managed-allocation metadata frames,
+and 64-KiB user shadow backing. Global accounting additionally includes owner,
+UID, identity-index and sparse undo metadata. User ordinary stack/TLS mappings,
+heap rounding/slab caches, frame caches and page tables are excluded: these are
+admission charges, not RSS. User-shadow backing is reported separately from
+metadata. Reservations are acquired before allocation and retained until final
+reclamation; clear-child-TID completion follows release of task charges.
+
+`tunix_get_task_usage` returns a versioned native snapshot of global, process and
+current-real-UID creation-account usage, peaks and denials; managed VA/backing and
+extent metadata; cleanup backlog; and free/cached frames. Counters from distinct
+locks are not one atomic snapshot. Queue/timer timing requires PERF_TESTS and
+includes guest wall time, instrumentation and host descheduling. Shadow direct-map
+split counts require SELF_TESTS or PERF_TESTS. No kernel addresses are exposed.
+Detached pthread cleanup consumes an intrusive candidate queue, not full registry
+scans. Fork repair still visits allocated registry pages to remove vanished siblings.

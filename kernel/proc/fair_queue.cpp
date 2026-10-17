@@ -3,7 +3,8 @@
 namespace kernel::sched {
 namespace {
 bool earlier(const FairNode& a, const FairNode& b) {
-    return a.deadline < b.deadline || (a.deadline == b.deadline && a.identity < b.identity);
+    return a.absolute_deadline < b.absolute_deadline ||
+           (a.absolute_deadline == b.absolute_deadline && a.identity < b.identity);
 }
 
 unsigned height(const FairNode* node) {
@@ -13,7 +14,20 @@ unsigned height(const FairNode* node) {
 void update(FairNode& node) {
     const auto left = height(node.left), right = height(node.right);
     node.height = 1 + (left > right ? left : right);
-    node.minimum_runtime = node.runtime;
+    node.minimum_runtime = node.absolute_runtime;
+    node.minimum_coordinate = node.absolute_runtime < node.absolute_deadline
+                                  ? node.absolute_runtime
+                                  : node.absolute_deadline;
+    node.maximum_coordinate = node.absolute_runtime > node.absolute_deadline
+                                  ? node.absolute_runtime
+                                  : node.absolute_deadline;
+    FairNode* children[] = {node.left, node.right};
+    for (auto* child : children) {
+        if (child && child->minimum_coordinate < node.minimum_coordinate)
+            node.minimum_coordinate = child->minimum_coordinate;
+        if (child && child->maximum_coordinate > node.maximum_coordinate)
+            node.maximum_coordinate = child->maximum_coordinate;
+    }
     if (node.left && node.left->minimum_runtime < node.minimum_runtime)
         node.minimum_runtime = node.left->minimum_runtime;
     if (node.right && node.right->minimum_runtime < node.minimum_runtime)
@@ -94,30 +108,25 @@ FairNode* erase(FairNode* root, const FairNode& node) {
     return balance(root);
 }
 
-bool can_translate(const FairNode* node, int64_t offset) {
-    if (!node)
-        return true;
-    const auto runtime = __int128(node->runtime) - offset;
-    const auto deadline = __int128(node->deadline) - offset;
-    return runtime >= INT64_MIN && runtime <= INT64_MAX && deadline >= INT64_MIN &&
-           deadline <= INT64_MAX && can_translate(node->left, offset) &&
-           can_translate(node->right, offset);
 }
 
-void translate_nodes(FairNode* node, int64_t offset) {
-    if (!node)
-        return;
-    node->runtime -= offset;
-    node->deadline -= offset;
-    node->minimum_runtime -= offset;
-    translate_nodes(node->left, offset);
-    translate_nodes(node->right, offset);
+int64_t FairNode::runtime_value() const {
+    return owner_ ? int64_t(absolute_runtime - owner_->origin_) : runtime;
 }
+
+int64_t FairNode::deadline_value() const {
+    return owner_ ? int64_t(absolute_deadline - owner_->origin_) : deadline;
+}
+
+int64_t FairNode::minimum_value() const {
+    return int64_t(minimum_runtime - (owner_ ? owner_->origin_ : 0));
 }
 
 bool FairQueue::insert(FairNode& node) {
     if (node.queued())
         return false;
+    node.absolute_runtime = origin_ + node.runtime;
+    node.absolute_deadline = origin_ + node.deadline;
     for (auto* cursor = root_; cursor;) {
         if (earlier(node, *cursor))
             cursor = cursor->left;
@@ -136,6 +145,8 @@ bool FairQueue::insert(FairNode& node) {
 bool FairQueue::remove(FairNode& node) {
     if (node.owner_ != this)
         return false;
+    node.runtime = node.runtime_value();
+    node.deadline = node.deadline_value();
     root_ = erase(root_, node);
     node.left = node.right = nullptr;
     node.owner_ = nullptr;
@@ -148,15 +159,16 @@ bool FairQueue::remove(FairNode& node) {
 FairNode* FairQueue::eligible(int64_t limit, size_t* visited) const {
     if (visited)
         *visited = 0;
+    const auto absolute_limit = origin_ + limit;
     auto* node = root_;
     while (node) {
         if (visited)
             ++*visited;
-        if (node->minimum_runtime > limit)
+        if (node->minimum_runtime > absolute_limit)
             return nullptr;
-        if (node->left && node->left->minimum_runtime <= limit) {
+        if (node->left && node->left->minimum_runtime <= absolute_limit) {
             node = node->left;
-        } else if (node->runtime <= limit) {
+        } else if (node->absolute_runtime <= absolute_limit) {
             return node;
         } else {
             node = node->right;
@@ -169,18 +181,20 @@ bool FairQueue::runtime_before(const FairNode& boundary, int64_t& out, size_t* v
     if (visited)
         *visited = 0;
     bool found = false;
+    const auto deadline = origin_ + boundary.deadline_value();
     for (auto* node = root_; node;) {
         if (visited)
             ++*visited;
-        if (!earlier(*node, boundary)) {
+        if (node->absolute_deadline > deadline ||
+            (node->absolute_deadline == deadline && node->identity >= boundary.identity)) {
             node = node->left;
             continue;
         }
-        auto minimum = node->runtime;
+        auto minimum = node->absolute_runtime;
         if (node->left && node->left->minimum_runtime < minimum)
             minimum = node->left->minimum_runtime;
-        if (!found || minimum < out)
-            out = minimum;
+        if (!found || minimum - origin_ < out)
+            out = int64_t(minimum - origin_);
         found = true;
         node = node->right;
     }
@@ -188,9 +202,13 @@ bool FairQueue::runtime_before(const FairNode& boundary, int64_t& out, size_t* v
 }
 
 bool FairQueue::translate(int64_t offset) {
-    if (!can_translate(root_, offset))
+    const auto origin = origin_ + offset;
+    constexpr __int128 epoch_limit = __int128(1) << 88;
+    if (origin < -epoch_limit || origin > epoch_limit ||
+        (root_ && (root_->minimum_coordinate - origin < INT64_MIN ||
+                   root_->maximum_coordinate - origin > INT64_MAX)))
         return false;
-    translate_nodes(root_, offset);
+    origin_ = origin;
     return true;
 }
 }

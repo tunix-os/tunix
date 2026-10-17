@@ -12,7 +12,7 @@
 using namespace kernel::sched;
 
 auto key(const FairNode& node) {
-    return std::pair(node.deadline, node.identity);
+    return std::pair(node.deadline_value(), node.identity);
 }
 
 struct Bounds {
@@ -30,8 +30,8 @@ Bounds inspect(const FairNode* node, std::vector<const FairNode*>& order) {
     auto right = inspect(node->right, order);
     assert(std::abs(int(left.height) - int(right.height)) <= 1);
     assert(node->height == 1 + std::max(left.height, right.height));
-    const auto minimum = std::min({node->runtime, left.minimum, right.minimum});
-    assert(node->minimum_runtime == minimum);
+    const auto minimum = std::min({node->runtime_value(), left.minimum, right.minimum});
+    assert(node->minimum_value() == minimum);
     return {node->height, 1 + left.count + right.count, minimum};
 }
 
@@ -97,10 +97,12 @@ int main(int argc, char** argv) {
         for (auto& candidate : nodes) {
             if (!candidate.queued())
                 continue;
-            if (candidate.runtime <= limit && (!expected || key(candidate) < key(*expected)))
+            if (candidate.runtime_value() <= limit &&
+                (!expected || key(candidate) < key(*expected)))
                 expected = &candidate;
             if (key(candidate) < key(boundary)) {
-                minimum = found ? std::min(minimum, candidate.runtime) : candidate.runtime;
+                minimum = found ? std::min(minimum, candidate.runtime_value())
+                                : candidate.runtime_value();
                 found = true;
             }
         }
@@ -130,8 +132,8 @@ int main(int argc, char** argv) {
     check(queue);
     assert(queue.translate(-1000000));
     for (size_t i = 0; i < 64; ++i) {
-        assert(nodes[i].deadline == int64_t(i) - 32);
-        assert(nodes[i].runtime == int64_t(i) - 48);
+        assert(nodes[i].deadline_value() == int64_t(i) - 32);
+        assert(nodes[i].runtime_value() == int64_t(i) - 48);
         assert(queue.remove(nodes[i]));
     }
 
@@ -153,7 +155,7 @@ int main(int argc, char** argv) {
     assert(ordered.front().runtime == INT64_MAX);
     check(queue);
     FairNode duplicate;
-    duplicate.deadline = ordered[3].deadline;
+    duplicate.deadline = ordered[3].deadline_value();
     duplicate.identity = ordered[3].identity;
     assert(!queue.insert(duplicate) && !duplicate.queued());
     for (size_t i = ordered.size(); i; --i)

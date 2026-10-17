@@ -1,3 +1,4 @@
+#include <sys/resource.h>
 #include <pthread.h>
 #if TUNIX_SELF_TESTS
 extern "C" size_t __tunix_thread_storage(int);
@@ -270,6 +271,10 @@ extern "C" void pthread_tests() {
             check(__tunix_thread_storage(-1) == baseline, "autonomous detached reclamation");
         }
         check(!pthread_attr_destroy(&a), "detached attributes destroy");
+        rlimit saved_limit;
+        check(!getrlimit(RLIMIT_TUNIX_THREADS, &saved_limit), "read thread limit");
+        const rlimit crowded_limit{96, saved_limit.rlim_max};
+        check(!setrlimit(RLIMIT_TUNIX_THREADS, &crowded_limit), "bound admission test");
         gate = 0;
         pthread_t crowded[256];
         unsigned count = 0;
@@ -282,6 +287,7 @@ extern "C" void pthread_tests() {
         for (unsigned i = 0; i < count; ++i)
             check(!pthread_join(crowded[i], nullptr), "capacity recovery join");
         check(__tunix_thread_storage(-1) == baseline, "capacity recovery storage");
+        check(!setrlimit(RLIMIT_TUNIX_THREADS, &saved_limit), "restore thread limit");
         // The initial thread exits while a child joins it, then that child exits.
         // The internal reaper must not prevent the parent from collecting us.
         check(!atexit(process_finalizer), "last thread finalizer registration");

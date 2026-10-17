@@ -372,23 +372,23 @@ test-scheduler-model: $(BUILD_DIR)/tests/fair_queue_test $(BUILD_DIR)/tests/fair
 	  --account-oracle "$(BUILD_DIR)/tests/fair_account_test" \
 	  --policy-oracle "$(BUILD_DIR)/tests/fair_policy_test" --report "$(BUILD_DIR)/scheduler-model/results.json"
 
-$(BUILD_DIR)/tests/fair_queue_test: tests/fair_queue_test.cpp kernel/proc/fair_queue.cpp kernel/include/kernel/fair_queue.hpp
+$(BUILD_DIR)/tests/fair_queue_test: tests/fair_queue_test.cpp kernel/proc/fair_queue.cpp kernel/include/kernel/fair_queue.hpp kernel/include/kernel/fair_ledger.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/fair_queue_test.cpp kernel/proc/fair_queue.cpp -o "$@"
 
-$(BUILD_DIR)/tests/fair_account_test: tests/fair_account_test.cpp kernel/proc/fair_account.cpp kernel/include/kernel/fair_account.hpp
+$(BUILD_DIR)/tests/fair_account_test: tests/fair_account_test.cpp kernel/proc/fair_account.cpp kernel/proc/fair_ledger.cpp kernel/include/kernel/fair_account.hpp kernel/include/kernel/fair_ledger.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/fair_account_test.cpp kernel/proc/fair_account.cpp -o "$@"
+	  tests/fair_account_test.cpp kernel/proc/fair_account.cpp kernel/proc/fair_ledger.cpp -o "$@"
 
-$(BUILD_DIR)/tests/fair_policy_test: tests/fair_policy_test.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_account.cpp kernel/proc/fair_queue.cpp kernel/include/kernel/fair_policy.hpp kernel/include/kernel/fair_account.hpp kernel/include/kernel/fair_queue.hpp
+$(BUILD_DIR)/tests/fair_policy_test: tests/fair_policy_test.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_account.cpp kernel/proc/fair_ledger.cpp kernel/proc/fair_queue.cpp kernel/include/kernel/fair_policy.hpp kernel/include/kernel/fair_account.hpp kernel/include/kernel/fair_queue.hpp kernel/include/kernel/fair_ledger.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/fair_policy_test.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_account.cpp kernel/proc/fair_queue.cpp -o "$@"
+	  tests/fair_policy_test.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_account.cpp kernel/proc/fair_ledger.cpp kernel/proc/fair_queue.cpp -o "$@"
 
 .PHONY: test-cpu-topology
 test: test-cpu-topology
@@ -493,3 +493,14 @@ $(BUILD_DIR)/tests/object_index_test: tests/object_index_test.cpp kernel/include
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+.PHONY: test-fair-ledger
+test: test-fair-ledger
+test-fair-ledger: $(BUILD_DIR)/tests/fair_ledger_test
+	$(BUILD_DIR)/tests/fair_ledger_test
+
+$(BUILD_DIR)/tests/fair_ledger_test: tests/fair_ledger_test.cpp kernel/proc/fair_ledger.cpp kernel/proc/fair_account.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_queue.cpp kernel/include/kernel/fair_ledger.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/fair_ledger_test.cpp kernel/proc/fair_ledger.cpp kernel/proc/fair_account.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_queue.cpp -o "$@"

@@ -1,6 +1,7 @@
 # Dynamic task and process scalability
 
-Status: approved plan; Stages 1–3 implemented, validation recorded below, 2026-10-17.
+Status: Stages 1–6 implemented; qualification and remaining limits recorded below,
+2026-10-17. Stages 1–3 were committed as `9f756bc` before this continuation.
 Baseline: `5a5387d`. The goal is resource-limited task admission rather
 than small compile-time task tables, with bounded scheduling/IRQ work and safe
 reclamation. Supporting a large ID space is not evidence that millions of live
@@ -309,9 +310,9 @@ exhaustion path now returns EAGAIN rather than panicking. Backing allocation
 failure propagates ENOMEM through clone/fork, distinct from EAGAIN admission
 failure. Unpublished cancellation refuses additional retained references.
 
-Transitional build settings:
+Historical Stage-1 build settings (superseded by the Stage-6 defaults below):
 
-| Setting | Default | Current allowed range |
+| Setting | Stage-1 default | Stage-1 allowed range |
 | --- | --- | --- |
 | `TASK_THREAD_LIMIT` | 256 for H1/FIFO; 128 for H2 | 128–4,096; H2 at most 128 |
 | `TASK_PROCESS_LIMIT` | 128 kernel owners | 64–4,096 |
@@ -467,3 +468,241 @@ functional KVM results, not hardware performance or 65,536-live-task coverage.
 Stages 4–6 still cover H1 arithmetic/VM scale, libc/accounting interfaces and final
 population/benchmark qualification. Transitional admission defaults remain in
 place; this stage does not raise the advertised task population.
+
+## Stage 4 implementation record
+
+H1 now uses an intrusive accounting AVL with ready/debt aggregate sums, weights,
+counts and coordinate extrema. Delayed cleanup finds the fixed-point cutoff by
+one tree descent and lazily clears the eligible prefix by a second descent.
+For a candidate x, the sign of `sum_ready(w*(v-x)) + sum_debt(v>x,w*(v-x))`
+is monotone and identifies the same final set as repeated minimum removal.
+Cleared nodes retain their policy lifetime leases; parent links expose pending
+ancestor clears, and wake/retire removes the retained membership before reuse.
+Charging/reweighting is now logarithmic rather than constant-time; the tradeoff
+removes population-sized cleanup and rebase work from scheduler lock scopes.
+
+Ledger and runnable-tree coordinates use signed 128-bit absolute epochs with
+64-bit relative API coordinates. Rebase checks cached extrema and advances an
+epoch without visiting members. Relative coordinates remain bounded by 2^60;
+maximum weight is 2^16 and the audited member ceiling is 2^20. Aggregate weights
+therefore fit 36 bits, attach/reweight denominators fit 52 bits, and relative
+weighted placement products fit 112 bits. Absolute epochs are bounded by 2^88,
+leaving signed-128 headroom for aggregate sums; a full uint64 nanosecond lifetime
+at the largest virtual rate consumes at most 2^80 ticks. Existing checked x86
+DIVQ operations and fractional service carry remain unchanged. H2 keeps 128-task
+admission and its separate accounting implementation.
+
+Managed kernel VA now occupies sixteen PML4 branches (8 TiB), one per allocation
+arena. Permanent PDPT ancestors are published before private roots exist; lower
+PD/PT tables populate lazily and retire after shootdown acknowledgment. Sparse
+extent reservations reuse the tested augmented region index, including guards
+and cross-arena rollback. Ordinary arena search is logarithmic. Unusual
+cross-arena searches checkpoint after bounded batches and revalidate intervals
+after every lock drop. No window-sized bitmap exists.
+
+Extent metadata currently costs one physical page per managed allocation; this
+avoids recursion through the heap and is reclaimed with the extent. It is a
+measurable footprint cost, not an unreported permanent metadata cache.
+`managed_usage()` reports current reserved/backing/metadata pages and summed
+per-arena VA high-water marks. These are not RSS or a simultaneous global peak.
+Admission ranges now permit up to 2^20 threads/owners and 64 GiB of charged bytes;
+conservative default budgets remain unchanged pending final scale qualification.
+
+Validation: `build/task-stage4-models.log` contains passing host tests and exact
+rational scheduler comparisons. `build/task-stage4-large-ledger.log` records a
+100,000-transition independent debt oracle, 65,536-accounted-task H1 test, and
+65,536-debt storm cleared in 34 tree visits, with ASan/UBSan. The full 14-command
+H1 matrix passed in `build/task-stage4-qualification/manifest.json`, including
+VM allocation failure/rollback, cross-arena reservations, CET/KPTI, shootdowns,
+1/4/16/32 CPUs, sparse topology, group hints, forced backends and production.
+
+## Stage 5 implementation record
+
+The pthread registry is paged, with 256 records per lazily mapped page and a
+bounded two-level free-page bitmap. Opaque handles use 20 slot bits and 44
+nonwrapping generation bits (pthread ABI version 2). Registry pages remain until
+process destruction to preserve generations and lockless current-thread lookup;
+the raw-clone prefix is unchanged. Detached exit/detach queues intrusive cleanup
+candidates; the helper waits for kernel completion and consumes candidates without
+scanning live slots. Fork repairs the allocated pages and rebuilds free-page bits,
+while retaining the caller's identity and the existing once/atfork ordering.
+
+Resource interfaces provide inherited soft/hard process and creation-UID task/byte
+limits. Existing charges retain their creation UID through credential changes.
+This is intentional native ownership, not Linux current-real-UID migration.
+Per-process authority then UID-account locking serializes reservations and changes;
+allocation and last-reference destruction occur outside those locks. Hard limits
+remain enforced for root, which alone can raise them. Global safety budgets and
+kernel reserves continue to apply. Counts include internal pthread helpers.
+
+Task charges survive off-stack/thread/shadow reclamation and Task destruction;
+clear-child-TID follows their release. Global metadata and user shadow backing are
+separate counters. Usage snapshots include reserved/live/retiring counts, peaks,
+denials, managed VA/backing/extent pages and cleanup backlog. Cached frames and
+permanent CET direct-map split tables explain retained physical backing. Snapshots
+are not atomic across subsystems and charged bytes are not RSS. See
+[userspace resource contracts](userspace.md#task-resource-limits-and-usage).
+
+Tests exercise 512+ simultaneous pthreads, joined/detached reclamation, fork while
+siblings sleep, stale handles and generation exhaustion. Quota tests cover tiny
+thread/byte limits, rollback, eight competing creators for one remaining slot,
+inheritance and hard-limit privilege checks. A separate 32-process race admits
+exactly four grandchildren under a shared creation-UID cap and returns to baseline.
+The stage-5 H1 matrix passed in `build/task-stage5-qualification/manifest.json`;
+the added cross-process quota race passed in `build/task-stage5-uid-race-smoke.log`.
+Final integrated qualification is recorded below.
+
+## Stage 6 implementation and measurement method
+
+`tools/task_scaling.py` builds immutable per-population images and records source
+hashes, image hashes, host topology/memory/swap counters, CPU placement and guest
+samples. It pins vCPUs and helper threads, then repeats pinning at a guest checkpoint
+before measurement. `--compare-placement` alternates same-LLC physical-core,
+split-LLC physical-core and same-LLC SMT placements across repeats. No concurrent
+VM benchmarks are used. The capacity workload creates all requested pthreads,
+checks TLS/identities, parks them, samples indexed directed signal lookup, releases
+a runnable burst with four yields per worker, and verifies joined/detached charge
+and runtime-mapping recovery. Additional workloads use up to 4096 simultaneous
+deadlines and 256 separate processes with pipe handoffs. Fork repair with parked
+siblings is tested at populations through 1024. These distinguish parked capacity,
+runnable bursts, timed waits and separate-address-space costs.
+
+Scale testing exposed two older linear ownership indexes: heap allocation owners
+and user physical-frame references. Their fixed shards now hold intrusive AVL
+indexes, retaining existing lock/lifetime rules while bounding search/removal.
+Wait queues now unlink arbitrary timed/interrupted waiters in constant time.
+A second bottleneck was VM reader wake-all on every writer release: teardown
+streams repeatedly woke large populations that immediately blocked again. Reader
+admission now chains one wake after each successful slow-path acquisition; a writer
+closes the gate and its final release restarts the chain. This bounds each unlock's
+wakeup work without serializing active readers. At 16K tasks, diagnostic joined and
+detached wake/run/reclaim fell from 34/61 seconds to approximately 5.3/5.4 seconds.
+Interrupted 64K profiling runs are retained as diagnostics, not final qualification.
+
+H1/FIFO default safety budgets are now 4096 threads, 1024 owners and 1024 MiB;
+large-capacity tests explicitly raise those budgets. H2 remains 128 threads/owners
+and 64 MiB. Exhaustion regressions set explicit soft limits rather than depending
+on small global defaults. The 32-CPU hardware limit is unchanged.
+
+H2 successor assessment: merely growing its arrays is insufficient. Per-domain
+rate recomputation, whole-population charging/sorting and affinity-flow workspace
+would need incremental accounting, bounded eligibility maintenance and a separate
+rational oracle before a scalable shared-LLC implementation could replace H1.
+That is a separate scheduler design project; this work retains H2 as the bounded
+comparison implementation. No million-live-task or NUMA-capacity claim follows
+from the 2^20-member arithmetic and identity limits.
+
+User page-table ancestors remain published until address-space destruction for
+IRQ-masked nonfaulting futex reads. Unmap now moves the allocation hint back to
+freed VA, so ordinary stack/TLS churn reuses those tables instead of extending
+an empty-table frontier each round. Reuse tests check demand-zero contents and
+cleared protection keys across incarnations. Arbitrary application-selected sparse
+addresses can still retain empty ancestors until exit; reclaiming those requires
+a separate reader-lifetime protocol. CET direct-map split tables are permanent,
+bounded by physical-address coverage, and explicitly reported rather than treated
+as leaked task storage.
+
+### Final qualification results
+
+Host: Ryzen 9 5950X, two eight-core LLC domains, 32 hardware threads; Linux
+`7.2.10-waffle-xanmod1`, microcode `0xa20102b`, custom QEMU 11.1.2 with native
+MWAITX passthrough. KVM uses `host,migratable=off,enforce=on,topoext=on` and
+`cpu-pm=on`. Capacity runs use twelve physical cores split across both LLCs,
+vCPUs pinned to `1–6,9–14`, helpers to `0,8,16,24`, and a 32-GiB guest. All
+recorded capacity, placement and churn runs reported no host swapping.
+
+`build/task-scale-qualified/manifest.json` records the final capacity ladder.
+Both rounds at every population completed TLS/identity checks, directed lookup,
+wake/run/retirement, charge recovery, timers and separate-process pipe handoffs.
+Joined and detached rounds are shown separately; these are single-run capacity
+measurements, not statistical estimates of a general workload's performance.
+
+| Live application pthreads | Create p50, joined/detached (µs) | Directed lookup p50 (µs) | Wake/run/reclaim, joined/detached (s) |
+| --- | --- | --- | --- |
+| 256 | 380.8 / 386.4 | 2.53 / 2.37 | 0.08 / 0.07 |
+| 1,024 | 389.7 / 392.6 | 2.69 / 2.77 | 0.34 / 0.28 |
+| 4,096 | 396.2 / 399.7 | 2.85 / 2.85 | 1.26 / 1.22 |
+| 16,384 | 399.7 / 402.6 | 3.04 / 3.09 | 5.24 / 5.36 |
+| 65,536 | 401.7 / 398.2 | 3.17 / 3.32 | 20.58 / 24.65 |
+
+At 65,536 application pthreads the process has 65,538 tasks including main/helper.
+Peak physical use estimated as configured RAM minus free allocator pages is about
+14.3 GiB (includes boot reservations; not process RSS). Global admission charges
+are 13,185,547,008 bytes; user-shadow backing contributes 4,295,098,368 bytes.
+First parked snapshot: managed reserved VA 2,218,180 pages, managed backing
+2,086,983 pages, and extent metadata 381,661 physical pages. Extent metadata alone
+costs about 1.46 GiB. `metadata_bytes` denotes metadata-ticket charges; Thread
+charges bundle object/stack/xstate/three extent frames, so it is not a census of
+all metadata. Do not sum overlapping charge and backing counters.
+
+After both 64K rounds, process charges return to two tasks/402,208 bytes and
+cleanup queued/held counters return to zero. Global charges plateau at 5,995,264
+bytes and libc mappings at 2,387,968 bytes, including retained identity pages.
+The final aggregate runqueue hold histogram has p99 at most 1,023 ns, with an
+observed maximum of 160,164 ns; the maximum instrumented timer handler is 49,974
+ns. These are cumulative guest wall-time observations, including VM descheduling,
+not hard real-time bounds. The 100-ms idle sample adds one timer IRQ for its own
+sleep deadline. A 4096-thread deadline storm completes; no 65,536-simultaneous-timer
+hardware claim is made (the host timer model tests 65,536 members).
+
+`build/task-scale-placement/manifest.json` records three alternating repetitions
+per placement, four vCPUs and 4 GiB, using one immutable 4096-task image. Medians
+of per-round creation medians and of each joined/detached cleanup batch are:
+
+| Host placement | Create p50 (µs) | Joined cleanup (s) | Detached cleanup (s) |
+| --- | --- | --- | --- |
+| Same LLC, four physical cores | 199.3 | 0.700 | 0.728 |
+| Split LLC, four physical cores | 224.5 | 0.850 | 0.893 |
+| Same LLC, two cores/four SMT threads | 199.9 | 0.730 | 0.788 |
+
+Same-LLC placement helps this lifecycle/VM-heavy workload; these samples do not
+justify changing general placement policy or claim SMT equivalence for CPU-bound
+work. The twelve-vCPU capacity profile has higher creation cost than these
+four-vCPU profiles; isolate broadcast kernel shootdowns and shared-VM traffic in
+a dedicated experiment before assigning a causal explanation or tuning defaults.
+
+`build/task-scale-churn/manifest.json` records six alternating joined/detached
+4096-task rounds at four CPUs/4 GiB. All rounds return to identical process bytes,
+global charges (1,658,752) and runtime mappings (421,888), with zero queued/held
+cleanup. Managed backing stabilizes at 563 pages and extent metadata at 185 pages
+by round four. Permanent direct-map splits stabilize at 838 pages. The final
+16-page free-frame difference is primarily a 14-page cache increase; frame caches
+are bounded at 32 pages/CPU and empty heap slabs at eight pages/CPU. Empty user
+page-table ancestors remain until space exit; ordinary churn now reuses their VA.
+
+Final functional evidence:
+
+- `build/task-stage6-final-host.log`: complete host tests, including ASan/UBSan,
+  independent rational policy/debt checks, million-member accounting bounds,
+  65,536-node timer/debt tests, heap ownership and resource rollback, plus disk/GPR.
+- `build/task-stage6-qualification/manifest.json`: all fourteen H1 matrix commands,
+  including 1/4/16/32 CPUs, sparse six-CPU topology, LLC group hints,
+  reference/xAPIC/countdown/HLT, XSAVEC and production ring 3. Includes the new
+  VM reuse and concurrent UID/process quota tests.
+- `build/task-stage6-fifo.log`, `build/task-stage6-h2.log`: complete four-CPU
+  userspace/IPC/VM/synchronization regressions and GPR checks for both policies.
+- CPU-admission and deliberate VM-fault results are retained in
+  `build/task-stage6-baseline.log` and `build/task-stage6-faults.log`.
+
+Reproduction (choose new output directories; previous results are preserved):
+
+```sh
+make -j8 test disk check-gpr
+python3 tools/scheduler_qualification.py --output build/task-scale-regressions
+python3 tools/task_scaling.py --output build/task-scale-capacity-new \
+  --populations 256 1024 4096 16384 65536 --cpus 12 --domains 2 --memory-gib 32
+python3 tools/task_scaling.py --output build/task-scale-placement-new \
+  --populations 4096 --cpus 4 --memory-gib 4 --compare-placement --repeats 3
+python3 tools/task_scaling.py --output build/task-scale-churn-new \
+  --populations 4096 --cpus 4 --memory-gib 4 --rounds 6
+```
+
+Remaining limits and follow-ups: 32 CPUs; configurable global admission budgets;
+2^20-member H1/runtime arithmetic; intentionally bounded H2; process-count and IPC
+object limits independent of pthread capacity. The measured maximum is 65,536
+application pthreads, not 65,536 separate address spaces or millions of tasks.
+Fork repair, process-wide termination and broadcast delivery still have work
+proportional to their affected state. Futex buckets may still scan unrelated keys.
+Potential next improvements are packed extent metadata, charged/bounded stack
+reuse to reduce VM/shootdown work, indexed futex-key queues, and safe empty-user-
+table retirement. None requires weakening CET/KPTI or reducing stack protection.

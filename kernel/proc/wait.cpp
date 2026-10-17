@@ -17,21 +17,17 @@ void Thread::wake(void* pointer) {
 }
 
 void WaitQueue::remove(Thread& t) {
-    Thread* previous = nullptr;
-    auto* node = head_;
-    while (node && node != &t) {
-        previous = node;
-        node = node->wait_next;
-    }
-    if (!node)
+    if (!t.waiting || t.wait_queue != this)
         debug::panic("wait", "missing waiter");
-    if (previous)
-        previous->wait_next = t.wait_next;
+    if (t.wait_previous)
+        t.wait_previous->wait_next = t.wait_next;
     else
         head_ = t.wait_next;
-    if (tail_ == &t)
-        tail_ = previous;
-    t.wait_next = nullptr;
+    if (t.wait_next)
+        t.wait_next->wait_previous = t.wait_previous;
+    else
+        tail_ = t.wait_previous;
+    t.wait_next = t.wait_previous = nullptr;
     t.waiting = false;
 }
 
@@ -93,6 +89,7 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
         t->wait_result = WaitResult::invalid;
         __atomic_store_n(&t->state, State::sleeping, __ATOMIC_RELEASE);
         t->wait_next = nullptr;
+        t->wait_previous = tail_;
         if (tail_)
             tail_->wait_next = t;
         else
@@ -217,18 +214,25 @@ bool RwLock::lock_shared(unsigned& token) {
         unsigned* token;
     } context{this, &token};
 
-    return readers_queue_.wait(
-               [](void* p) {
-                   auto& reader = *static_cast<Reader*>(p);
-                   auto& lock = *reader.lock;
-                   LockedIrq guard(lock.state_lock_);
-                   if (__atomic_load_n(&lock.blocked_, __ATOMIC_RELAXED))
-                       return false;
-                   *reader.token = x86::current_cpu().id.value;
-                   __atomic_add_fetch(&lock.readers_[*reader.token].count, 1u, __ATOMIC_SEQ_CST);
-                   return true;
-               },
-               &context) == WaitResult::ready;
+    const auto result = readers_queue_.wait(
+        [](void* p) {
+            auto& reader = *static_cast<Reader*>(p);
+            auto& lock = *reader.lock;
+            LockedIrq guard(lock.state_lock_);
+            if (__atomic_load_n(&lock.blocked_, __ATOMIC_RELAXED))
+                return false;
+            *reader.token = x86::current_cpu().id.value;
+            __atomic_add_fetch(&lock.readers_[*reader.token].count, 1u, __ATOMIC_SEQ_CST);
+            return true;
+        },
+        &context);
+    // Pass admission to one sleeping reader after acquiring our lease. Waking
+    // the entire population at every writer release causes quadratic retries
+    // when a VM teardown stream repeatedly closes the gate. A new writer can
+    // stop this chain; its eventual release starts it again.
+    if (result == WaitResult::ready)
+        readers_queue_.wake_one();
+    return result == WaitResult::ready;
 }
 
 bool RwLock::lock() {
@@ -284,7 +288,7 @@ void RwLock::unlock() {
     if (writers)
         writers_queue_.wake_one();
     else
-        readers_queue_.wake_all();
+        readers_queue_.wake_one();
 }
 
 // Keep an owning reference across the wait. exited wakes joiners before

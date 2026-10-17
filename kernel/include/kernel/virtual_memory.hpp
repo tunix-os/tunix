@@ -25,7 +25,8 @@ constexpr uintptr_t mapping_end = 0xffffd00000000000ull;
 // Last 16 MiB belongs to managed device mappings and one private firmware slot.
 constexpr uintptr_t device_mapping_base = mapping_end - (16ull << 20);
 constexpr uintptr_t allocation_base = mapping_end;
-constexpr size_t allocation_pages = 262144; // 1 GiB of pageable kernel VA; RAM is not capped.
+// Sixteen independently locked PML4 branches: sparse 8-TiB managed VA.
+constexpr size_t allocation_pages = 1ull << 31;
 constexpr size_t allocation_arenas = 16; // Allocation sharding is independent of online CPU count.
 
 // Process/boot context on any CPU; no caller-held spinlocks/preemption guards.
@@ -40,7 +41,7 @@ bool protect_page(VirtualAddress va, Access access);
 // Exclusive fresh-frame owner only; no other writable aliases may exist.
 // Protection may split direct-map huge pages. Unprotect before allocator reuse.
 bool protect_shadow_backing(PhysicalAddress pa, bool protect);
-#if TUNIX_SELF_TESTS
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 // Permanently published direct-map split tables; sample only at quiescent test boundaries.
 uint64_t shadow_backing_table_pages();
 #endif
@@ -58,6 +59,13 @@ struct PageAllocation {
     bool guarded = false;
 };
 
+struct ManagedUsage {
+    uint64_t reserved_pages = 0, backing_pages = 0, metadata_pages = 0;
+    // Sum of per-arena high-water marks, not a simultaneous global peak or RSS.
+    uint64_t arena_peak_pages = 0;
+};
+
+ManagedUsage managed_usage();
 PageAllocation allocate_pages(size_t count, bool guard = false);
 bool free_pages(PageAllocation allocation);
 bool seal_shadow_pages(

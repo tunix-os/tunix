@@ -1,4 +1,5 @@
 #include <kernel/heap.hpp>
+#include <kernel/object_index.hpp>
 #include <kernel/virtual_memory.hpp>
 #if !__STDC_HOSTED__
 #include <kernel/memory_lock.hpp>
@@ -34,7 +35,7 @@ size_t local_pool() {
 // The ownership index lives inside the allocation itself. A lookup may copy
 // an owner ID, but must not retain this pointer after dropping protection.
 struct Record {
-    Record* hash_next;
+    ObjectNode index_node;
     uintptr_t key;
     size_t owner, size_class; // Class eight denotes a dedicated large allocation.
 };
@@ -83,13 +84,15 @@ public:
 #endif
 };
 
+// Shards bound contention; intrusive AVL indexes also bound lookup/removal
+// when a large guest accumulates many allocations in each shard.
 constexpr size_t bucket_count = 256;
 
 struct alignas(64) Bucket {
 #if !__STDC_HOSTED__
     SpinLock lock;
 #endif
-    Record* first = nullptr;
+    ObjectIndex index;
 };
 
 Bucket buckets[bucket_count];
@@ -123,36 +126,28 @@ void index_add(Record& record, const void* pointer, size_t owner, size_t size_cl
     record.size_class = size_class;
     auto& bucket = bucket_for(record.key);
     IndexGuard guard(bucket);
-    record.hash_next = bucket.first;
-    bucket.first = &record;
+    (void)bucket.index.insert(record.index_node, record.key, &record);
 }
 
 void index_remove(Record& record) {
     auto& bucket = bucket_for(record.key);
     IndexGuard guard(bucket);
-    auto** link = &bucket.first;
-    while (*link && *link != &record)
-        link = &(*link)->hash_next;
-    if (*link)
-        *link = record.hash_next;
+    (void)bucket.index.remove(record.index_node);
 }
 
 size_t index_owner(uintptr_t key) {
     auto& bucket = bucket_for(key);
     IndexGuard guard(bucket);
-    for (auto* record = bucket.first; record; record = record->hash_next)
-        if (record->key == key)
-            return record->owner;
-    return pool_count;
+    const auto* node = bucket.index.find(key);
+    return node ? static_cast<Record*>(node->object)->owner : pool_count;
 }
 
 Record* index_find(uintptr_t key, size_t owner) {
     auto& bucket = bucket_for(key);
     IndexGuard guard(bucket);
-    for (auto* record = bucket.first; record; record = record->hash_next)
-        if (record->key == key && record->owner == owner)
-            return record;
-    return nullptr;
+    const auto* node = bucket.index.find(key);
+    auto* record = node ? static_cast<Record*>(node->object) : nullptr;
+    return record && record->owner == owner ? record : nullptr;
 }
 
 size_t rounded(size_t value, size_t alignment) {

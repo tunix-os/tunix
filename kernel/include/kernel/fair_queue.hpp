@@ -19,7 +19,11 @@ struct FairNode {
     FairNode* left = nullptr;
     FairNode* right = nullptr;
     unsigned height = 1;
-    int64_t minimum_runtime = 0;
+    __int128 absolute_runtime = 0, absolute_deadline = 0, minimum_runtime = 0;
+    __int128 minimum_coordinate = 0, maximum_coordinate = 0;
+    int64_t runtime_value() const;
+    int64_t deadline_value() const;
+    int64_t minimum_value() const;
 
     bool queued() const {
         return owner_ != nullptr;
@@ -32,7 +36,7 @@ private:
 
 // Augmented AVL: earliest (deadline, identity) among runtime <= eligibility.
 // Current and delayed sleepers need separate accounting, not selectable nodes.
-// This container is not yet connected to Tunix's runtime scheduler.
+// Coordinates translate through a queue epoch without visiting members.
 class FairQueue {
 public:
     FairQueue() = default;
@@ -45,8 +49,8 @@ public:
     // Minimum runtime among keys strictly earlier than boundary. Useful to
     // derive an eligibility event without scanning every queued competitor.
     bool runtime_before(const FairNode& boundary, int64_t& out, size_t* visited = nullptr) const;
-    // Rare O(n) common-coordinate translation. Ordering/augmentation survive;
-    // reject overflow before changing any node. Caller serializes all readers.
+    // Constant-time common-coordinate translation using cached extrema.
+    // Reject overflow before changing the epoch. Caller serializes readers.
     bool translate(int64_t offset);
 
     size_t count() const {
@@ -58,6 +62,8 @@ public:
     }
 
 private:
+    friend struct FairNode;
+    __int128 origin_ = 0;
     FairNode* root_ = nullptr;
     size_t count_ = 0;
 };

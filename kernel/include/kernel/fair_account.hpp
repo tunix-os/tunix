@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <kernel/fair_ledger.hpp>
 
 namespace kernel::sched {
 class FairAccount;
@@ -16,16 +17,15 @@ public:
     bool initialize(uint32_t weight, uint64_t request_ns);
 
     bool attached() const {
+        return owner_ && FairLedger::active(node_);
+    }
+
+    bool resident() const {
         return owner_ != nullptr;
     }
 
-    int64_t runtime() const {
-        return runtime_;
-    }
-
-    int64_t deadline() const {
-        return deadline_;
-    }
+    int64_t runtime() const;
+    int64_t deadline() const;
 
     uint32_t weight() const {
         return weight_;
@@ -46,8 +46,7 @@ public:
 private:
     friend class FairAccount;
     FairAccount* owner_ = nullptr;
-    FairEntity *previous_ = nullptr, *next_ = nullptr;
-    int64_t runtime_ = 0, deadline_ = 0;
+    FairLedgerNode node_;
     uint64_t request_ = 0, remaining_ = 0;
     uint32_t weight_ = 0, remainder_ = 0;
 };
@@ -60,7 +59,7 @@ class FairAccount {
 public:
     static constexpr uint64_t scale = 1ull << 16; // Virtual ticks per ns / weight.
     static constexpr uint32_t maximum_weight = 65536;
-    static constexpr size_t maximum_members = 4096;
+    static constexpr size_t maximum_members = 1ull << 20;
     static constexpr uint64_t maximum_request = 1000000000;
     static constexpr int64_t coordinate_limit = 1ll << 60;
 
@@ -88,23 +87,41 @@ public:
     // Same crossing calculation for an index's minimum stationary runtime.
     bool eligibility_after_runtime(int64_t runtime, uint64_t& ns) const;
 
-    // Explicit rare O(n) translation, preserving ordering and relative lag.
-    // Rebuild/translate runnable and delayed indexes in the same critical section.
+    // Constant-time epoch translation, preserving ordering and relative lag.
+    // Translate the runnable index epoch in the same critical section.
     // A failed rebase reports no offset and changes nothing.
     bool rebase(int64_t& offset);
 
     size_t count() const {
-        return count_;
+        return ledger_.total().count;
     }
 
     uint64_t weight() const {
-        return weight_;
+        return ledger_.total().weight;
     }
 
+    bool delay(FairEntity& entity);
+    bool undelay(FairEntity& entity);
+
+    void prune() {
+        ledger_.prune();
+    }
+
+    size_t delayed() const {
+        return ledger_.delayed().count;
+    }
+
+    bool first_delayed(int64_t& runtime) const;
+
 private:
-    FairEntity* first_ = nullptr;
-    __int128 sum_ = 0;
-    uint64_t weight_ = 0;
-    size_t count_ = 0;
+    friend class FairEntity;
+    FairLedger ledger_;
+    __int128 origin_ = 0;
+    size_t residents_ = 0;
+
+    __int128 sum() const {
+        const auto total = ledger_.total();
+        return total.sum - origin_ * total.weight;
+    }
 };
 }

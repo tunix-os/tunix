@@ -17,6 +17,7 @@ struct RunStatistics {
 
 struct QueueStatistics {
     uint64_t acquisitions = 0, contentions = 0, acquire_ns = 0, hold_ns = 0;
+    uint64_t hold_max_ns = 0, hold_histogram[32]{};
 };
 
 struct SchedulerStatistics {
@@ -27,6 +28,7 @@ struct SchedulerStatistics {
     uint64_t assist_pushes = 0, assist_cross_llc = 0, balance_expiries = 0;
     uint64_t shared_rebuilds = 0, shared_flows = 0, shared_hold_max_ns = 0;
     uint64_t timer_programs = 0, timer_reuses = 0;
+    uint64_t timer_interrupts = 0, timer_handler_max_ns = 0;
     uint64_t policy_checks = 0, policy_preempts = 0, dispatch_preempts = 0, short_events = 0;
 };
 

@@ -172,16 +172,19 @@ loop device, or installation of GRUB onto a host disk.
 ## Concurrency rules in the current design
 
 - Current CPU capacity is 32; dense CPU indexes differ from firmware APIC IDs.
-  Thread and kernel process-owner objects are dynamically allocated. Transitional
-  admission defaults are 256 threads (128 for H2), 128 owners and 64 MiB of charged
+  Thread and kernel process-owner objects are dynamically allocated. H1/FIFO
+  admission defaults are 4096 threads, 1024 owners and 1024 MiB of charged
   object/stack/xstate storage (`TASK_THREAD_LIMIT`, `TASK_PROCESS_LIMIT`,
-  `TASK_MEMORY_MIB`). User-origin creation leaves reserves of 32 threads, eight
+  `TASK_MEMORY_MIB`); H2 retains 128 threads/owners and 64 MiB. User-origin creation leaves reserves of 32 threads, eight
   owners and 4 MiB for kernel work. Reservations and retired-but-held objects
   remain charged. Successful reap/destroy immediately invalidates the pointer.
   PID/TID lookup uses a sparse generation-aware index; group IDs remain reserved
   while members exist. Family/group indexes and process incarnation pins survive
   numeric PID reuse. Timer queues are intrusive AVL trees with no fixed capacity.
-  Libc still has 256 pthread slots; H1 arithmetic and VM limits remain separate.
+  Libc uses lazy registry pages with 20-bit slots and 44-bit generations. H1
+  arithmetic supports up to 2^20 members; managed kernel VA spans 8 TiB.
+  Process/creation-UID task and byte quotas include reservations and retirement.
+  Read docs/task-scalability-plan.md for qualification and accounting exclusions.
 - Kernel threads share one CR3; user processes own private lower halves.
   Full roots share permanent supervisor ancestors. Always-on KPTI user roots
   share lower tables but expose only isolated entry code/data/descriptors/stacks.

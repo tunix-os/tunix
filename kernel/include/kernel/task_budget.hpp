@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 namespace kernel::task_resource {
-enum class Kind { thread, process, metadata };
+enum class Kind { thread, process, metadata, backing };
 enum class Origin { kernel, user };
 enum class Phase { reserved, live, retiring };
 enum class Error { none, invalid, limit, memory, identity };
@@ -22,8 +22,9 @@ struct Usage {
 };
 
 struct Statistics {
-    Usage threads, processes, metadata;
-    size_t user_threads = 0, user_processes = 0, user_metadata = 0, user_bytes = 0;
+    Usage threads, processes, metadata, backing;
+    size_t user_threads = 0, user_processes = 0, user_metadata = 0, user_backing = 0,
+           user_bytes = 0;
     size_t bytes = 0, peak_bytes = 0;
     uint64_t denied = 0;
 };
@@ -42,9 +43,10 @@ public:
         const auto reserve = kind == Kind::thread    ? limits_.kernel_threads
                              : kind == Kind::process ? limits_.kernel_processes
                                                      : 0;
-        auto& users = kind == Kind::thread    ? stats_.user_threads
-                      : kind == Kind::process ? stats_.user_processes
-                                              : stats_.user_metadata;
+        auto& users = kind == Kind::thread     ? stats_.user_threads
+                      : kind == Kind::process  ? stats_.user_processes
+                      : kind == Kind::metadata ? stats_.user_metadata
+                                               : stats_.user_backing;
         if (!bytes || reserve > maximum || limits_.kernel_bytes > limits_.bytes ||
             usage.count() >= maximum || bytes > limits_.bytes - stats_.bytes ||
             (origin == Origin::user &&
@@ -78,9 +80,10 @@ public:
     void release(Kind kind, Origin origin, Phase phase, size_t bytes) {
         auto& usage = select(kind);
         auto& count = counter(usage, phase);
-        auto& users = kind == Kind::thread    ? stats_.user_threads
-                      : kind == Kind::process ? stats_.user_processes
-                                              : stats_.user_metadata;
+        auto& users = kind == Kind::thread     ? stats_.user_threads
+                      : kind == Kind::process  ? stats_.user_processes
+                      : kind == Kind::metadata ? stats_.user_metadata
+                                               : stats_.user_backing;
         if (!count || usage.bytes < bytes || stats_.bytes < bytes ||
             (origin == Origin::user && (!users || stats_.user_bytes < bytes)))
             __builtin_trap();
@@ -99,9 +102,10 @@ public:
 
 private:
     Usage& select(Kind kind) {
-        return kind == Kind::thread    ? stats_.threads
-               : kind == Kind::process ? stats_.processes
-                                       : stats_.metadata;
+        return kind == Kind::thread     ? stats_.threads
+               : kind == Kind::process  ? stats_.processes
+               : kind == Kind::metadata ? stats_.metadata
+                                        : stats_.backing;
     }
 
     static size_t& counter(Usage& usage, Phase phase) {

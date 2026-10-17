@@ -7,6 +7,7 @@
 #include <kernel/credentials.hpp>
 #include <kernel/task_index.hpp>
 #include <kernel/object_index.hpp>
+#include "user_resources.hpp"
 
 namespace kernel::user {
 constexpr unsigned max_signal_depth = 4;
@@ -32,6 +33,8 @@ struct SignalSave {
 };
 
 struct Task {
+    task_resource::Ticket charge, shadow_charge;
+    ResourceCharge admission;
     Process* process = nullptr;
     thread::Thread* thread = nullptr;
     Task* next = nullptr;
@@ -84,6 +87,10 @@ using Files = vfs::Files;
 enum class State { building, live, exiting, zombie };
 
 struct Process {
+    task_resource::Ticket charge;
+    UserAccount* resource_owner = nullptr;
+    ResourceLimits resource_limits;
+    ResourceCounters resource_usage;
     unsigned references = 1; // Registry plus tasks and temporary lookup pins.
     int32_t pid = 0, parent = 0, group = 0;
     UserIdentity identity;

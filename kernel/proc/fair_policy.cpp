@@ -10,7 +10,8 @@ void invariant(bool valid) {
 }
 
 bool earlier(const FairNode& a, const FairNode& b) {
-    return a.deadline < b.deadline || (a.deadline == b.deadline && a.identity < b.identity);
+    return a.deadline_value() < b.deadline_value() ||
+           (a.deadline_value() == b.deadline_value() && a.identity < b.identity);
 }
 }
 
@@ -35,15 +36,11 @@ void FairPolicy::index(FairTask& t) {
     sync(t);
     if (t.state_ == FairState::ready)
         invariant(ready_.insert(t.node_));
-    else if (t.state_ == FairState::delayed)
-        invariant(delayed_.insert(t.node_));
 }
 
 void FairPolicy::unindex(FairTask& t) {
     if (t.state_ == FairState::ready)
         invariant(ready_.remove(t.node_));
-    else if (t.state_ == FairState::delayed)
-        invariant(delayed_.remove(t.node_));
 }
 
 bool FairPolicy::rebase() {
@@ -51,20 +48,21 @@ bool FairPolicy::rebase() {
     if (!account_.rebase(offset))
         return false;
     // Ledger admission bounds guarantee these translations fit int64_t.
-    invariant(ready_.translate(offset) && delayed_.translate(offset));
+    invariant(ready_.translate(offset));
     if (current_)
         sync(*current_);
     return true;
 }
 
-void FairPolicy::prune() {
-    while (auto* t = task(delayed_.eligible(account_.virtual_time()))) {
-        invariant(delayed_.remove(t->node_));
-        invariant(account_.remove(t->account_));
-        t->state_ = FairState::sleeping;
-        // Keep the policy's lifetime lease. Wake/retire may still refer to t,
-        // but it no longer affects virtual time and has no selectable node.
+void FairPolicy::normalize(FairTask& t) {
+    if (t.state_ == FairState::delayed && !t.account_.attached()) {
+        invariant(account_.remove(t.account_));
+        t.state_ = FairState::sleeping;
     }
+}
+
+void FairPolicy::prune() {
+    account_.prune();
 }
 
 bool FairPolicy::advance(uint64_t now) {
@@ -109,11 +107,12 @@ bool FairPolicy::wake(FairTask& t, uint64_t now) {
         return false;
     if (!advance(now))
         return false;
+    normalize(t);
     if (t.state_ == FairState::sleeping) {
         if (!attach(t, 0))
             return false;
     } else {
-        unindex(t);
+        invariant(account_.undelay(t.account_));
     }
     t.state_ = FairState::ready;
     index(t);
@@ -164,7 +163,7 @@ bool FairPolicy::stop(uint64_t now, FairStop disposition) {
         t.state_ = FairState::sleeping;
     } else {
         t.state_ = FairState::delayed;
-        index(t);
+        invariant(account_.delay(t.account_));
     }
     prune();
     return true;
@@ -174,7 +173,7 @@ bool FairPolicy::retire(FairTask& t, uint64_t now) {
     if (t.owner_ != this || t.state_ == FairState::running || !advance(now))
         return false;
     unindex(t);
-    if (t.account_.attached())
+    if (t.account_.resident())
         invariant(account_.remove(t.account_));
     unlink(t);
     prune();
@@ -198,6 +197,7 @@ bool FairPolicy::extract(FairTask& t, uint64_t now, int64_t& lag) {
 bool FairPolicy::reweight(FairTask& t, uint64_t now, uint32_t weight) {
     if (t.owner_ != this || !weight || weight > FairAccount::maximum_weight || !advance(now))
         return false;
+    normalize(t);
     if (t.state_ == FairState::sleeping) {
         // Temporarily attach to a private empty ledger: change the divisor and
         // carry without resetting the request, without affecting this domain.
@@ -220,6 +220,7 @@ bool FairPolicy::request_length(FairTask& t, uint64_t now, uint64_t request_ns) 
     if (t.owner_ != this || !request_ns || request_ns > FairAccount::maximum_request ||
         !advance(now))
         return false;
+    normalize(t);
     if (t.state_ == FairState::sleeping) {
         FairAccount temporary;
         invariant(temporary.attach(t.account_));
@@ -234,7 +235,7 @@ bool FairPolicy::request_length(FairTask& t, uint64_t now, uint64_t request_ns) 
 bool FairPolicy::lag(const FairTask& t, int64_t& value) const {
     if (t.owner_ != this)
         return false;
-    if (t.state_ == FairState::sleeping) {
+    if (t.state() == FairState::sleeping) {
         value = 0;
         return true;
     }
@@ -266,9 +267,9 @@ bool FairPolicy::observe(uint64_t now, FairDecision& decision) {
                 if (event < next.after_ns)
                     next.after_ns = event;
             }
-            if (auto* sleeper = task(delayed_.eligible(INT64_MAX))) {
+            if (account_.first_delayed(runtime)) {
                 uint64_t event;
-                if (!account_.eligibility_after(sleeper->account_, event))
+                if (!account_.eligibility_after_runtime(runtime, event))
                     return false;
                 if (event < next.after_ns)
                     next.after_ns = event;

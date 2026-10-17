@@ -39,6 +39,9 @@ void reprogram() {
 // Hard IRQ work is bounded to 32 expirations. Callbacks are deferred so
 // callback cost and blocking restrictions do not extend interrupt latency.
 void interrupt(x86::InterruptFrame&) {
+#if TUNIX_PERF_TESTS
+    const auto entered = clock::now();
+#endif
     auto& cpu = x86::current_cpu();
     ++cpu.timer_interrupts;
     // Hardware consumed this one-shot, possibly before the requested absolute
@@ -60,6 +63,11 @@ void interrupt(x86::InterruptFrame&) {
         irq::defer(timer->work);
     }
     reprogram(); // Remaining expired timers cause a prompt follow-up interrupt.
+#if TUNIX_PERF_TESTS
+    const auto duration = clock::now() - entered;
+    if (duration > cpu.timer_handler_max_ns)
+        cpu.timer_handler_max_ns = duration;
+#endif
 }
 }
 

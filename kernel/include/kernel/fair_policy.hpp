@@ -17,7 +17,7 @@ public:
     bool initialize(uint64_t identity, uint32_t weight, uint64_t request_ns);
 
     FairState state() const {
-        return state_;
+        return state_ == FairState::delayed && !account_.attached() ? FairState::sleeping : state_;
     }
 
     const FairPolicy* owner() const {
@@ -87,7 +87,7 @@ public:
     }
 
     size_t delayed() const {
-        return delayed_.count();
+        return account_.delayed();
     }
 
     size_t accounted() const {
@@ -104,12 +104,13 @@ private:
     bool advance(uint64_t now);
     bool attach(FairTask& task, int64_t lag);
     void prune();
+    void normalize(FairTask& task);
     void unlink(FairTask& task);
     void unindex(FairTask& task);
     void index(FairTask& task);
 
     FairAccount account_;
-    FairQueue ready_, delayed_;
+    FairQueue ready_;
     FairTask* current_ = nullptr;
     size_t owned_ = 0;
     uint64_t observed_ = 0, protection_left_ = 0;

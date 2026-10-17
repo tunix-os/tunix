@@ -108,7 +108,7 @@ struct alignas(4096) CpuLocal {
     uint64_t timer_programmed_deadline = UINT64_MAX;
     bool timer_programmed = false; // Owner CPU, IF clear; invalidated on delivery.
 #if TUNIX_PERF_TESTS
-    uint64_t timer_programs = 0, timer_reuses = 0;
+    uint64_t timer_programs = 0, timer_reuses = 0, timer_handler_max_ns = 0;
 #endif
     bool online = false;
     alignas(4096) Tss tss{};

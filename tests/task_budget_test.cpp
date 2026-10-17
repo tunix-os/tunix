@@ -42,6 +42,16 @@ int main() {
     metadata.release(Kind::metadata, Origin::user, Phase::live, 8);
     metadata.release(Kind::metadata, Origin::kernel, Phase::reserved, 2);
     assert(!metadata.statistics().bytes && !metadata.statistics().metadata.count());
+    // Shadow backing shares the byte cap without being counted as metadata or
+    // as an additional task. Retirement keeps its reservation until release.
+    assert(metadata.reserve(Kind::backing, Origin::user, 8));
+    assert(metadata.statistics().backing.bytes == 8 && !metadata.statistics().metadata.bytes);
+    assert(!metadata.reserve(Kind::metadata, Origin::user, 1));
+    metadata.transition(Kind::backing, Phase::reserved, Phase::live);
+    metadata.transition(Kind::backing, Phase::live, Phase::retiring);
+    assert(metadata.statistics().backing.retiring == 1);
+    metadata.release(Kind::backing, Origin::user, Phase::retiring, 8);
+    assert(!metadata.statistics().bytes && !metadata.statistics().user_backing);
     IdentitySequence ids(UINT64_MAX - 1);
     assert(ids.take() == UINT64_MAX - 1 && ids.take() == UINT64_MAX);
     assert(!ids.take() && !ids.take());
