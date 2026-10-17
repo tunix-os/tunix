@@ -1,0 +1,10 @@
+--- a/support/config.sub
++++ b/support/config.sub
+@@ -2123,6 +2123,7 @@
+ 	| tops20* \
+ 	| tpf* \
+ 	| tvos* \
++	| tunix* \
+ 	| twizzler* \
+ 	| uclinux* \
+ 	| udi* \

@@ -19,7 +19,9 @@ USER_FORMAT_SOURCES := $(wildcard userspace/libc/upstream/musl/format/*.c)
 USER_FORMAT_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_FORMAT_SOURCES))
 USER_SCAN_SOURCES := $(wildcard userspace/libc/upstream/musl/scan/*.c)
 USER_SCAN_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_SCAN_SOURCES))
-USER_COMMON += $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
+USER_SORT_SOURCES := $(wildcard userspace/libc/upstream/musl/sort/*.c)
+USER_SORT_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_SORT_SOURCES))
+USER_COMMON += $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
 $(BUILD_DIR)/userspace/libc/upstream/musl/%.o: userspace/libc/upstream/musl/%.c $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) $(USER_CFLAGS) -Wno-parentheses -Wno-sign-compare -nostdinc -isystem "$(shell $(CC) -print-file-name=include)" \
@@ -38,7 +40,7 @@ $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/main.o \
-  $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
+  $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
   $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/tests/capability.o $(BUILD_DIR)/userspace/tests/credentials.o $(BUILD_DIR)/userspace/tests/ipc.o $(BUILD_DIR)/userspace/tests/ipc_rights.o $(BUILD_DIR)/userspace/tests/services.o $(BUILD_DIR)/userspace/tests/shared_memory.o $(BUILD_DIR)/userspace/tests/pshared.o $(BUILD_DIR)/userspace/tests/ring.o $(BUILD_DIR)/userspace/tests/resources.o $(BUILD_DIR)/userspace/tests/identity.o $(BUILD_DIR)/userspace/tests/sysv_sem.o $(BUILD_DIR)/userspace/tests/sysv_msg.o $(BUILD_DIR)/userspace/tests/mqueue.o $(BUILD_DIR)/userspace/tests/named_memory.o $(BUILD_DIR)/userspace/tests/sysv_memory.o $(BUILD_DIR)/userspace/bench/tasks.o $(BUILD_DIR)/userspace/bench/sync.o $(BUILD_DIR)/userspace/bench/ipc.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/shared.o: userspace/tests/shared.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
@@ -82,3 +84,24 @@ $(USER_FORMAT_OBJECTS): USER_CFLAGS += -Wno-implicit-fallthrough
 -include $(BUILD_DIR)/userspace/tests/libc_format.d
 
 -include $(BUILD_DIR)/userspace/tests/libc_scan.d $(BUILD_DIR)/userspace/tests/libc_environment.d
+
+$(BUILD_DIR)/userspace/libc/jump.o: include/tunix/jump.h
+
+-include $(BUILD_DIR)/userspace/tests/libc_jump.d
+
+# Native static link probes and ports share the exact bundled libc objects.
+$(BUILD_DIR)/userspace/libc.a: $(filter-out $(BUILD_DIR)/userspace/libc/entry.o,$(USER_COMMON))
+	@rm -f "$@"
+	$(AR) rcs "$@" $^
+.PHONY: native-libc
+native-libc: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/userspace/libc/entry.o
+
+-include $(BUILD_DIR)/userspace/tests/libc_sort.d
+
+.PHONY: bash-configure bash-build
+bash-configure: native-libc
+	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --configure-only
+bash-build: native-libc
+	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)"
+
+-include $(BUILD_DIR)/userspace/tests/libc_posix.d

@@ -287,7 +287,9 @@ components already managed explicitly by the switch/entry code.
 
 CET requires genuine CALL/RET startup and no return through fabricated frames.
 Kernel-managed shadow stack retirement remains independent of ordinary stack/TLS
-reclamation. Public coroutine/setjmp/longjmp/unwind support remains separate.
+reclamation. Native setjmp/longjmp are now provided by the Bash libc work; see
+`docs/userspace.md` for the validated kernel continuation/signal-retirement contract.
+Public coroutine and language exception unwind support remains separate.
 PKU keys remain zero for public mappings; no synchronization routine may silently
 relax rights. Checked kernel copies currently bypass PKRU through supervisor
 aliases while enforcing VM permissions; future compartments need an explicit

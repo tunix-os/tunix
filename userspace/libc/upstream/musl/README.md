@@ -60,3 +60,15 @@ results explicitly retain the input sign: bias cancellation under directed
 rounding could otherwise produce negative zero for positive input. The host
 comparison covers that correction in all four rounding modes. Math helpers only
 change headers/symbol names and remain private, not public libm APIs.
+
+
+## Sorting/search adaptation
+
+`sort/` imports src/stdlib/qsort.c, qsort_nr.c and bsearch.c. The latter two
+remain unmodified. The smoothsort implementation replaces the internal atomic
+header's trailing-zero helper with a compiler builtin while retaining its zero
+sentinel. The cycle helper clears its temporary scratch pointer before return;
+GCC 15 otherwise diagnoses the local array address retained in caller scratch.
+Original hashes and adapted-file names are recorded in upstream.json. The
+algorithm uses bounded stack storage and no allocator; native disassembly uses
+TZCNT. No workload speedup over another sort has been measured.

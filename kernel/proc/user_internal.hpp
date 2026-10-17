@@ -195,6 +195,7 @@ long signal_mask(int how, uintptr_t mask, uintptr_t previous);
 long signal_pending(uintptr_t mask);
 long signal_suspend(uintptr_t mask, bool pause);
 long signal_send(int32_t pid, int signo, int32_t tid = 0);
+long jump_restore(x86::InterruptFrame& frame, uintptr_t address, int value);
 long signal_return(x86::InterruptFrame& frame);
 void deliver_signals(x86::InterruptFrame& frame);
 void post_signal(Process& process, int signo, const tunix_siginfo& info, Task* target = nullptr);

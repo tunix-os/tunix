@@ -1,0 +1,28 @@
+--- a/include/posixwait.h
++++ b/include/posixwait.h
+@@ -27,14 +27,14 @@
+ #if defined (HAVE_SYS_WAIT_H)
+ #  include <sys/wait.h>
+ #else /* !HAVE_SYS_WAIT_H */
+-#  if !defined (_POSIX_VERSION)
++#  if !defined (_POSIX_VERSION) && !defined (__tunix__)
+ #    include "unionwait.h"
+ #  endif
+ #endif  /* !HAVE_SYS_WAIT_H */
+ 
+ /* How to get the status of a job.  For Posix, this is just an
+    int, but for other systems we have to crack the union wait. */
+-#if !defined (_POSIX_VERSION)
++#if !defined (_POSIX_VERSION) && !defined (__tunix__)
+ typedef union wait WAIT;
+ #  define WSTATUS(t)  (t.w_status)
+ #else /* _POSIX_VERSION */
+@@ -50,7 +50,7 @@
+ 
+ /* More Posix P1003.1 definitions.  In the POSIX versions, the parameter is
+    passed as an `int', in the non-POSIX version, as `union wait'. */
+-#if defined (_POSIX_VERSION)
++#if defined (_POSIX_VERSION) || defined (__tunix__)
+ 
+ #  if !defined (WSTOPSIG)
+ #    define WSTOPSIG(s)       ((s) >> 8)

@@ -1,9 +1,15 @@
 #pragma once
 #include <tunix.h>
 
+#define MB_CUR_MAX 1
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+void abort(void) __attribute__((noreturn));
+void qsort(void*, size_t, size_t, int (*)(const void*, const void*));
+void qsort_r(void*, size_t, size_t, int (*)(const void*, const void*, void*), void*);
+void* bsearch(const void*, const void*, size_t, size_t, int (*)(const void*, const void*));
 char* getenv(const char*);
 int setenv(const char*, const char*, int);
 int unsetenv(const char*);

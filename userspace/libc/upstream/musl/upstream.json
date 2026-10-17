@@ -32,7 +32,10 @@
     "src/math/scalbn.c": "a2e766283ed30c2b30c71e01dbdabef58faf92cc9aa84a01c1ce1069b6625696",
     "src/internal/floatscan.c": "13a007ee0be8682efa12c80e088a1758a425d8be1842980609f20c0f9d6d9ad5",
     "src/math/fmodl.c": "2e0331976ad4414bae10293befdb06a36b89cb8a7fcd66522cdb48c8485b97cb",
-    "src/math/scalbnl.c": "f4da2cc8aa06122ce93867a80516abf3f4002abb9fdaf2da826c2c1986759345"
+    "src/math/scalbnl.c": "f4da2cc8aa06122ce93867a80516abf3f4002abb9fdaf2da826c2c1986759345",
+    "src/stdlib/qsort.c": "dc9a8fd43bd2c98c437c05c214a8715df22ed746a2912969eb154fa9090213f4",
+    "src/stdlib/qsort_nr.c": "ba6ce7460e7b4b22d70c8d7acab2bdb5d3916f428d50b42bb29e4da5eec484d9",
+    "src/stdlib/bsearch.c": "91d170a3505dff3d9605e241122ba60d0c4e98b0d0fd6b30ee6a726f70045189"
   },
   "adapted_files": [
     "src/malloc/mallocng/malloc.c",
@@ -43,6 +46,7 @@
     "src/math/scalbn.c",
     "src/internal/floatscan.c",
     "src/math/fmodl.c",
-    "src/math/scalbnl.c"
+    "src/math/scalbnl.c",
+    "src/stdlib/qsort.c"
   ]
 }

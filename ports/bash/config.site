@@ -1,0 +1,17 @@
+# Native guest/runtime evidence, not results from running Bash on Linux.
+# userspace/tests/libc_jump.cpp: signal-mask save/restore and CET continuations.
+bash_cv_func_sigsetjmp=present
+# libc_format.cpp and test-libc-format: snprintf/va_list and %a/%A formatting.
+bash_cv_func_snprintf=yes
+bash_cv_func_vsnprintf=yes
+bash_cv_printf_a_format=yes
+# libc_scan.cpp and test-libc-scan: native long-double conversion.
+bash_cv_strtold_broken=no
+# libc_strings.cpp: NUL and boundary behavior.
+bash_cv_func_strchrnul_works=yes
+# libc_environment.cpp: caller-owned putenv and unsetenv contract.
+bash_cv_std_putenv=yes
+bash_cv_std_unsetenv=yes
+# VFS has neither namespace. Configure otherwise probes the build host's /dev.
+bash_cv_dev_fd=absent
+bash_cv_dev_stdin=absent

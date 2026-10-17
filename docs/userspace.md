@@ -491,8 +491,9 @@ the handler do not escape signal return. CET failures report SIGSEGV with
 TU_SEGV_CPERR; protection-key faults report TU_SEGV_PKERR. Kernel CET faults are fatal.
 
 All public mappings currently use key 0. Key allocation/assignment, public shadow
-stack allocation for coroutines, setjmp/longjmp, language exception unwinding,
-and alternate signal stacks remain unimplemented. Future APIs must coordinate
+stack allocation for coroutines, language exception unwinding, and alternate
+signal stacks remain unimplemented. Native setjmp/longjmp are described below.
+Future APIs must coordinate
 ordinary stack, SSP, PKRU and signal restoration. PKU is data-access control, not
 instruction-fetch protection or an IPC authorization mechanism. Checked kernel
 copies use supervisor aliases and currently bypass PKRU while enforcing VM
@@ -745,3 +746,90 @@ Four- and sixteen-CPU full userspace suites, forced-FXSAVE userspace coverage,
 and a production ring-3/keytest boot passed for this increment. Production GPR
 instruction auditing also passed; these are functional results, not throughput
 measurements.
+
+
+## CET-aware nonlocal jumps
+
+setjmp/_setjmp save the x86-64 callee-saved registers, caller RSP/RIP and caller
+SSP (RDSSPQ plus the returning frame), without a syscall or allocation.
+sigsetjmp additionally queries the current signal mask when requested. The
+native jmp_buf/sigjmp_buf layout is shared with the kernel in tunix/jump.h; it is
+not glibc ABI-compatible. Headers declare returns_twice and noreturn appropriately.
+
+longjmp/_longjmp/siglongjmp use TU_ARCH_JUMP under arch_prctl. The kernel copies
+the complete buffer, validates flags/mask, an executable target RIP, ordinary
+user RSP and upward-only stack movement, and an aligned SSP inside the current
+task's shadow reservation. It then retires the suffix of active signal frames
+crossed by the target SSP, optionally restores the saved mask, and installs the
+registers/RSP/SSP as one return-to-user transition. Zero returns as one; other
+int values are preserved. Rejected raw requests return EFAULT/EINVAL without
+changing continuation state; the public noreturn wrapper traps on failure.
+
+Jump buffers are mutable application storage, not authenticated continuation
+capabilities. Bounds checks reject another thread's shadow reservation but do
+not prove that a caller frame is still live. Jumping to an expired frame,
+concurrently modifying a buffer, crossing C++ nontrivial destructors, or escaping
+an interrupted unsafe libc operation remains invalid application behavior. Only
+the current ordinary/shadow stack pair is supported: no alternate stacks,
+coroutines, stack switching or new unwind-token mechanism is provided. A fork
+child can use its inherited live continuation and copied shadow reservation.
+
+The operation never imports user xstate images, writes shadow entries, enables
+WRSS, or changes sigreturn validation. Floating-point state and PKRU retain their
+values at longjmp invocation; unlike normal sigreturn, abandoned handler state
+is not restored from the interrupted image. A handler begins with PKRU zero,
+so a jump escaping that handler retains its current permissions. Applications
+that later use protection keys must account for this explicitly. Mask-saving
+siglongjmp restores the saved mask with SIGKILL/SIGSTOP excluded; a non-saving
+jump retains the current mask, including handler-blocked signals. Pending signals
+are processed against the installed destination and mask on kernel return.
+
+The required marker `userspace: libc CET nonlocal jumps/signals passed` covers
+300-level unwinds, reused buffers, return values, repeated signal escapes beyond
+the signal-depth limit, inner-to-outer handler jumps followed by normal sigreturn,
+FP-control preservation, cross-thread rejection, malformed raw requests,
+concurrent threads and inherited fork continuations. Four-/sixteen-CPU and forced
+FXSAVE userspace suites passed, including existing CET return/store/WRSS fault
+tests. Production boot reaches ring 3/keytest and passes GPR auditing. These are
+functional checks; no nonlocal-jump throughput claim is made. The complete host
+test suite and all four kernel CET fault variants also passed.
+
+Reference contracts: [POSIX nonlocal jumps](https://pubs.opengroup.org/onlinepubs/9799919799/functions/longjmp.html)
+and [Intel instruction reference (RDSSPQ)](https://cdrdv2-public.intel.com/671110/325383-sdm-vol-2abcd.pdf).
+
+
+## Sorting and small POSIX helpers
+
+qsort/qsort_r use adapted musl smoothsort, with bounded stack scratch and no heap
+allocation; qsort_r uses the context-last calling convention. bsearch uses the
+upstream binary search. Guest tests cover duplicate/random/reverse/sorted arrays,
+concurrent callers, context forwarding, absent keys, odd record strides and
+large records adjacent to guard pages. Preserve the marker
+`userspace: libc sorting/search passed`.
+
+The initial account metadata consists of one bootstrap root record: UID/GID 0,
+home `/`, shell `/bin/bash`, and password marker `!`. getpwuid/getpwnam return
+per-thread storage; the `_r` variants use caller storage, return ERANGE without
+publication on short buffers, and return success with a null result for unknown
+accounts. No other UID is mapped to root. This is descriptive bootstrap metadata,
+not an authentication mechanism or a mutable account database. Kernel credential
+changes do not create records. Account enumeration, password authentication,
+passwd files and user management remain future work. The shell pathname describes
+the intended Bash port; it is not installed in the image yet.
+
+sleep/usleep use nanosleep and the existing monotonic kernel wait; interrupted
+sleep rounds the remaining fraction upward. getpagesize reports the native
+4096-byte page size. ttyname_r verifies the descriptor is a terminal and searches
+the immutable /dev namespace by file identity; ttyname uses per-thread storage.
+These calls neither create a controlling terminal nor add sessions/job control.
+abort unblocks SIGABRT, invokes its disposition, and resets/re-raises if a handler
+returns or ignores it. Guest tests check lookup ownership, short buffers, missing
+accounts, terminal errors, interrupted sleep, and abort termination despite a
+blocked, ignored or returning handler. The marker is
+`userspace: libc account/sleep/terminal/abort passed`.
+
+Public headers expose supported signal names as preprocessor constants, signed
+64-bit time_t/clock_t, and single-byte C-locale MB_CUR_MAX/MB_LEN_MAX. Type
+availability does not imply wall-clock/calendar APIs or full POSIX conformance.
+Four-/sixteen-CPU and forced-FXSAVE userspace tests passed for this foundation
+increment, along with production ring-3/keytest boot and GPR auditing.

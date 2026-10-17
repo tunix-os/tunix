@@ -412,8 +412,9 @@ SELF_TESTS=0/SCHED_DEBUG=0/LOG_LEVEL=0 reaches ring 3 and the keyboard prompt.
 This CET test profile selected XCR0=0x207 (x87/SSE/AVX/PKRU), not AVX-512, and
 reported PCID absent. Earlier AVX-512 results above are historical; neither
 active PCID nor live AVX-512 was validated in this new CET profile. State-layout
-selection remains capability-gated. Public key allocation and coroutine/unwind
-APIs, shadow-stack demand growth/COW, and generic IPC remain deferred.
+selection remains capability-gated. Public key allocation and coroutine/language
+unwind APIs and shadow-stack demand growth/COW remain deferred. Native nonlocal
+jumps are covered in the Bash port update below; IPC is documented in docs/ipc.md.
 
 Pthread stages 1–3 provide lifecycle/attribute/key APIs, reusable ELF TLS,
 generation identities, guarded stacks, and autonomous detached reclamation over
@@ -651,3 +652,26 @@ mutation owns only libc allocations and joins the fork lock order before stdio
 and malloc. getenv returns borrowed storage; direct environ/putenv-buffer edits
 need application synchronization. Locale support is C/POSIX only; unsupported
 selections fail without changing the current locale.
+
+
+Nonlocal jumps use the native tunix/jump.h register layout and TU_ARCH_JUMP
+operation. Keep the same-thread, upward SSP/RSP bounds checks and retire only
+crossed signal frames. Longjmp retains invocation FP/PKRU state; it does not
+perform sigreturn or restore user-supplied xstate. Jump buffers must remain live
+and unmodified. Read docs/userspace.md before extending to alternate stacks or
+coroutines. Preserve `userspace: libc CET nonlocal jumps/signals passed` coverage.
+
+
+`make native-libc` builds the archive used by native port probes. `make bash-configure`
+uses tools/native-cc.py and ports/bash/config.site; never substitute host libc
+results or link host libraries to satisfy missing target APIs. `make bash-build`
+currently exposes remaining compile gaps and does not install a shell. Port source
+copies are keyed by upstream/local-patch identity and preserve local edits. Read
+updated docs/bash-port.md before continuing the port.
+
+Preserve `userspace: libc sorting/search passed` and
+`userspace: libc account/sleep/terminal/abort passed`. Account lookup currently has
+one descriptive bootstrap root record; other UIDs are not aliases for root.
+It is not an authentication or mutable account service. Public time types alone
+do not provide realtime clock support. No new libc lock domain is introduced;
+account/terminal return buffers use the existing compiler TLS lifecycle.

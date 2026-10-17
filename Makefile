@@ -17,6 +17,8 @@ help:
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
 	  'make bash-source      Prepare hash-pinned Bash sources (port in progress)' \
+	  'make bash-configure   Configure Bash with native libc probes' \
+	  'make bash-build       Attempt native Bash build (remaining port gaps)' \
 	  'make disk / image     Create a bootable raw disk; no filesystem' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run-headless     Boot raw disk in terminal (Ctrl-a x exits)' \

@@ -164,7 +164,9 @@ boundary against arbitrary WRPKRU instructions in mutually hostile code.
 The first version uses eager kernel/user shadow backing and eager fork copies,
 including inherited inactive thread shadow mappings. User shadow stacks are fixed
 at 64 KiB with guards at both ends. Dynamic growth, shadow-stack COW, public
-coroutine/nonlocal-unwind APIs and fine-grained service compartments are deferred.
+coroutine/language-unwind APIs and fine-grained service compartments are deferred.
+Native setjmp/longjmp use a bounded same-thread kernel continuation restore that
+also retires abandoned signal frames; see [userspace.md](userspace.md).
 IPC message delivery never transfers an SSP; shared memory cannot grant executable
 mappings or shadow-stack aliases.
 

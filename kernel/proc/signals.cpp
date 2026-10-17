@@ -2,6 +2,7 @@
 #include <kernel/terminal.hpp>
 #include <kernel/x86_io.hpp>
 #include <stddef.h>
+#include <tunix/jump.h>
 
 namespace kernel::user {
 namespace {
@@ -330,6 +331,49 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         put(*p);
     }
     return allowed ? 0 : found ? -TU_EPERM : -TU_ESRCH;
+}
+
+// The current task exclusively owns its signal frames and shadow reservation.
+// Validate everything before changing either: a rejected request is retryable.
+long jump_restore(x86::InterruptFrame& frame, uintptr_t address, int value) {
+    static_assert(sizeof(tunix_jump) == 88 && offsetof(tunix_jump, ssp) == 64 &&
+                  offsetof(tunix_jump, flags) == 80);
+    auto& task = *current_task();
+    auto& p = *task.process;
+    tunix_jump target;
+    if (!copy_from(*p.space, &target, address, sizeof(target))) {
+        return -TU_EFAULT;
+    }
+    const auto current_ssp = x86::rdmsr(0x6a7);
+    if ((target.flags & ~uint64_t(TU_JUMP_MASK)) ||
+        ((target.flags & TU_JUMP_MASK) && (target.mask & ~supported)) ||
+        !valid_shadow_stack(task.shadow_base, current_ssp) ||
+        !valid_shadow_stack(task.shadow_base, target.ssp) || target.ssp < current_ssp ||
+        target.rsp < frame.rsp || !valid_range(target.rsp, 1) ||
+        !executable(*p.space, target.rip)) {
+        return -TU_EINVAL;
+    }
+    unsigned depth = task.signal_depth;
+    while (depth && target.ssp >= task.signals[depth - 1].shadow_ssp) {
+        --depth;
+    }
+    // Unlike sigreturn, longjmp preserves the floating environment and PKRU at
+    // invocation. Abandoned trusted xstate images are never imported from user
+    // memory or restored. A future delivery overwrites each retired frame.
+    task.signal_depth = depth;
+    if (target.flags & TU_JUMP_MASK) {
+        __atomic_store_n(&task.mask, target.mask & ~unmaskable, __ATOMIC_RELEASE);
+    }
+    frame.rbx = target.rbx;
+    frame.rbp = target.rbp;
+    frame.r12 = target.r12;
+    frame.r13 = target.r13;
+    frame.r14 = target.r14;
+    frame.r15 = target.r15;
+    frame.rsp = target.rsp;
+    frame.rip = target.rip;
+    x86::wrmsr(0x6a7, target.ssp);
+    return value ? value : 1;
 }
 
 long signal_return(x86::InterruptFrame& frame) {

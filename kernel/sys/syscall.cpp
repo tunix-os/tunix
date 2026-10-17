@@ -4,6 +4,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/x86_io.hpp>
 #include <kernel/smp.hpp>
+#include <tunix/jump.h>
 
 namespace kernel::user {
 namespace {
@@ -255,6 +256,9 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return protect_checked(*p.space, a, (b + 4095) & ~uint64_t(4095), unsigned(c));
     case TU_ARCH_PRCTL:
+        if (a == TU_ARCH_JUMP) {
+            return jump_restore(frame, b, int(c));
+        }
         if (a == TU_ARCH_THREAD_STATS) {
             tunix_thread_stats stats;
             if (!thread::execution_statistics(stats))

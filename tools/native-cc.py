@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Compile/link native Tunix C using the built libc, never host libc headers/CRT."""
+import argparse
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--build-dir', type=Path, required=True)
+    parser.add_argument('--cc', default='gcc')
+    args, forwarded = parser.parse_known_args()
+    root = Path(__file__).resolve().parent.parent
+    build = args.build_dir.resolve()
+    tokens = shlex.split((build / 'userspace/flags').read_text())
+    flags = [flag for flag in tokens if flag.startswith('-') and not
+             flag.startswith(('-std=', '-fno-exceptions', '-fno-rtti',
+                              '-fno-threadsafe-statics', '-fno-use-cxa-atexit', '-Werror'))]
+    compiler = shlex.split(args.cc)
+    if any(flag in forwarded for flag in ('--version', '-dumpmachine', '-dumpversion')):
+        return subprocess.call(compiler + forwarded)
+    headers = subprocess.check_output(compiler + ['-print-file-name=include'], text=True).strip()
+    command = compiler + flags + ['-std=gnu11', '-nostdinc', '-isystem', headers,
+                                  '-I' + str(root / 'userspace/include'),
+                                  '-I' + str(root / 'include'), '-U__linux__', '-U__linux',
+                                  '-Ulinux', '-U__gnu_linux__', '-D__tunix__=1']
+    linking = not any(flag in forwarded for flag in ('-c', '-S', '-E', '-M', '-MM'))
+    for flag in forwarded:
+        if flag.startswith('-l') and flag not in ('-lc', '-lgcc'):
+            print(f"native-cc: no native library for {flag}", file=sys.stderr)
+            return 1
+    command += [str(build / 'userspace/libc.a') if flag == '-lc' else flag
+                for flag in forwarded]
+    if linking:
+        command += ['-nostdlib', '-static', '-no-pie',
+                    '-Wl,-z,shstk,--gc-sections,-T,' + str(root / 'userspace/linker.ld'),
+                    str(build / 'userspace/libc/entry.o'),
+                    str(build / 'userspace/libc.a'), '-lgcc']
+    return subprocess.call(command)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

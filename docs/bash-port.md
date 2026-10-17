@@ -69,12 +69,12 @@ hooks. Child repair must reset vanished owners without destroying the caller's
 state; exit must flush buffered streams. Do not duplicate or bypass the existing
 thread registry, atfork or termination machinery.
 
-Nonlocal jumps need both ordinary register restoration and CET shadow-stack
-unwinding. A signal-handler jump also crosses kernel-owned saved signal frames;
-userspace-only SSP adjustment would leave stale signal depth/context behind.
-Design a validated native unwind contract before enabling that path. Preserve
-same-thread shadow-stack bounds and trusted signal-state ownership; do not
-weaken sigreturn validation or enable user WRSS to make longjmp work.
+Nonlocal jumps restore ordinary registers and CET shadow-stack position through
+one validated native kernel operation. A signal-handler jump also retires crossed
+kernel-owned signal frames; userspace-only SSP adjustment would leave stale
+signal depth/context behind. Keep same-thread shadow-stack bounds and trusted
+signal-state ownership; do not weaken sigreturn validation or enable user WRSS.
+The contract and limitations are recorded in [userspace.md](userspace.md).
 
 x86-64-v3 is a compiler baseline, **not an instruction-set ceiling**. Use BMI,
 AVX2 and newer extensions where useful, with optional features gated by CPU
@@ -119,7 +119,53 @@ tests and a 32,054-case host formatter comparison. Four-/sixteen-CPU,
 forced-FXSAVE and production guest checks passed. Floating-point parsing now
 passes 32,340 host differential cases, including all four rounding modes.
 Environment ownership, mutation and fork recovery, plus C/POSIX locale selection
-and collation, have native guest tests. General scanf and CET-safe nonlocal jumps
-remain pending; see [the libc contracts](userspace.md) for precise limits. Bash native
-compilation and guest execution remain pending; neither the host audit nor
-source preparation establishes native shell coverage.
+and collation, have native guest tests. CET-aware setjmp/longjmp and signal-aware
+variants now pass deep/repeated/nested-signal, cross-thread rejection and fork
+coverage. Sorting/search and initial account, sleep, terminal-name and abort
+helpers also pass native guest tests. General scanf and remaining native
+compile/link gaps remain pending; see [the libc contracts](userspace.md) for precise limits. Native Bash configuration now succeeds and target compilation has begun, but
+linking and guest execution remain pending. Neither the host audit nor source
+preparation establishes native shell coverage.
+
+
+## Native build and next port gaps
+
+`make bash-configure` builds the native libc archive and runs Bash configure with
+`tools/native-cc.py`. This wrapper reuses the actual userspace compiler flags
+(including FXSAVE policy), removes C++ options and the project-wide Werror policy
+for upstream C, excludes host libc headers/CRT, and links the native entry,
+archive and compiler libgcc. Unsupported `-l` libraries are rejected. Configure
+and compiler logs retain warnings; missing declarations remain compiler errors.
+Host-only generators use GCC with GNU C11. No guest program is executed as a
+configure probe. `ports/bash/config.site` supplies the subset of runtime answers
+established by guest tests and prevents host /dev detection.
+
+`tools/build-bash.py` copies the pinned sources into a port tree named by the
+manifest/local-patch hash under BUILD_DIR/ports. Existing port trees and local
+edits are preserved. The three current patches admit the Tunix target and select
+integer wait status and termios without advertising full POSIX conformance.
+Build products live in `BUILD_DIR/ports/bash-native-build`; original pinned
+sources remain untouched. `make bash-build` attempts compilation but is currently
+expected to fail on the remaining gaps. It is not a runnable-shell target yet.
+
+The first complete `make -k -j8` native compile inventory is retained locally in
+`build/ports/bash-native-inventory.log`. Next work is:
+
+1. Finish upstream minimal-configuration fixes: a nojobs union-wait assumption,
+   multibyte-disabled declarations in glob/printf, and disabled-network includes.
+   Avoid broadly advertising unsupported POSIX options just to select code paths.
+2. Add the remaining small libc contracts exposed by compilation: access/path
+   checks, file-operation errors for the immutable VFS, and missing string helpers.
+   Fix terminal adaptation to match the supported flags; do not silently accept
+   unsupported ISIG, serial parity or job-control behavior.
+3. Resolve timer/calendar dependencies explicitly. alarm and timer-driven shell
+   timeouts need either a native timer implementation or an explicit reduced
+   shell feature. struct timeval/tm and calendar conversions can be supplied
+   separately from current wall time. Never substitute uptime for CLOCK_REALTIME.
+4. Finish the link inventory (including any scanf/format helpers actually needed),
+   embed the static ELF and start the planned `bash -c` guest cases.
+
+Sorting uses musl smoothsort with BMI1 trailing-zero operations in native code.
+Guest coverage includes guard-page record boundaries and concurrent sorting; no
+comparative throughput claim is made. Bootstrap account metadata is intentionally
+limited to UID 0; see [the libc contracts](userspace.md).
