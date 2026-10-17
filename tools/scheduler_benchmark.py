@@ -93,14 +93,18 @@ def parse(output, cpus, policy="fifo", protect_ns=0):
         if sorted(r['cpu'] for r in cpu_rows) != list(range(cpus)):
             raise ValueError('invalid CPU counter coverage')
         for row in cpu_rows:
-            if policy == 'eevdf-llc' or 'assist_attempts' in row:
+            if policy == 'eevdf-shared' and any(field not in row for field in
+                    ('shared_rebuilds', 'shared_flows', 'shared_lifetime_hold_max_ns')):
+                raise ValueError('incomplete shared-domain counters')
+            if policy in ('eevdf-llc', 'eevdf-shared') or 'assist_attempts' in row:
                 fields = ('assist_attempts', 'assist_peers', 'assist_threads',
                           'assist_pushes', 'assist_cross_llc', 'balance_expiries')
                 if any(field not in row for field in fields):
                     raise ValueError('incomplete assistance counters')
                 if (row['assist_pushes'] > row['assist_attempts'] or
                         row['assist_cross_llc'] > row['assist_pushes'] or
-                        row['assist_threads'] > 4 * row['assist_attempts'] + 2 * row['probes']):
+                        row['assist_threads'] > 4 * row['assist_attempts'] +
+                        (4 if policy == 'eevdf-shared' else 2) * row['probes']):
                     raise ValueError('assistance counters exceed work bounds')
         if name in LOADS:
             if latencies:
@@ -153,7 +157,7 @@ def main():
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cpus', type=int, required=True)
-    parser.add_argument('--policy', choices=('fifo', 'eevdf-local', 'eevdf-llc'), default='eevdf-llc')
+    parser.add_argument('--policy', choices=('fifo', 'eevdf-local', 'eevdf-llc', 'eevdf-shared'), default='eevdf-llc')
     parser.add_argument('--protect-ns', type=int, help='default: 50000 for EEVDF, 0 for FIFO')
     parser.add_argument('--topology', required=True)
     parser.add_argument('--vcpu-cpus', required=True)

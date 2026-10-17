@@ -54,6 +54,7 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
         kernel::debug::panic("smp", "bring-up or cross-CPU test failed");
     kernel::clock::finalize();
     kernel::x86::topology::initialize();
+    kernel::thread::initialize_domains();
     KLOG(info, "smp", "CPUs=%u self-test=%s", uint64_t(kernel::smp::online_count()),
          TUNIX_SELF_TESTS ? "passed" : "disabled");
     if (TUNIX_SELF_TESTS && !kernel::thread::extended_state_self_test())

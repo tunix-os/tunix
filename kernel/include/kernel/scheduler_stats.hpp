@@ -25,6 +25,7 @@ struct SchedulerStatistics {
     uint64_t steal_probes = 0, steals = 0, slice_expiries = 0;
     uint64_t assist_attempts = 0, assist_peers = 0, assist_threads = 0;
     uint64_t assist_pushes = 0, assist_cross_llc = 0, balance_expiries = 0;
+    uint64_t shared_rebuilds = 0, shared_flows = 0, shared_hold_max_ns = 0;
     uint64_t timer_programs = 0, timer_reuses = 0;
     uint64_t policy_checks = 0, policy_preempts = 0, dispatch_preempts = 0, short_events = 0;
 };

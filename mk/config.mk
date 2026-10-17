@@ -33,9 +33,10 @@ SCHED_PROTECT_NS ?= 50000
 SCHED_LLC_ASSIST ?= 1
 CPPFLAGS += -DTUNIX_SCHED_LLC_ASSIST=$(SCHED_LLC_ASSIST)
 CPPFLAGS += -DTUNIX_SCHED_PROTECT_NS=$(SCHED_PROTECT_NS)
-ifeq ($(filter $(SCHED_POLICY),fifo eevdf),)
-$(error SCHED_POLICY must be fifo or eevdf)
+ifeq ($(filter $(SCHED_POLICY),fifo eevdf eevdf-shared),)
+$(error SCHED_POLICY must be fifo, eevdf or eevdf-shared)
 endif
+CPPFLAGS += -DTUNIX_SCHED_SHARED=$(if $(filter eevdf-shared,$(SCHED_POLICY)),1,0)
 CPPFLAGS += -DTUNIX_SCHED_EEVDF=$(if $(filter eevdf,$(SCHED_POLICY)),1,0)
 FORCE_FXSAVE ?= 0
 FORCE_XSAVE ?= 0

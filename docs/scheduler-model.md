@@ -8,7 +8,8 @@ provides the allocation-free intrusive AVL eligibility index, and
 `kernel/proc/fair_policy.cpp` now joins that ledger and two queue indexes into a
 CPU-local policy with tested state transitions and an explicit ownership-lease
 contract. The default `SCHED_POLICY=eevdf` runtime adapter now connects these
-components to real threads; `SCHED_POLICY=fifo` retains the comparison policy. See the runtime section
+components to real threads; `SCHED_POLICY=fifo` retains the comparison policy.
+An opt-in `SCHED_POLICY=eevdf-shared` kernel adapter is described in the H2 section below. See the runtime section
 below for ownership, clock attribution and validation limits. The [comparison report](scheduler-comparison.md) retains the measured
 FIFO baselines; these model results are correctness experiments, not performance
 measurements or a reason to select an H1/H2 default.
@@ -331,9 +332,8 @@ queue-clock integration and initial one-shot event handling. Remaining work:
   process/group fairness.
 - Extend the implemented bounded LLC assistance with richer topology/affinity
   placement, then compare H2 with the same pinned workloads.
-- For H2, port the flow allocator below to bounded integer arithmetic, define
-  shared-domain migration, and account simultaneous runners coherently before
-  each membership decision.
+- Qualify the implemented H2 integer allocator, shared-domain migration and
+  coherent running slots on larger and more diverse workloads.
 - Retain FIFO and policy identification until correctness and overhead are known.
 
 The current scheduler's off-stack handoff must remain the publication boundary.
@@ -505,7 +505,8 @@ checks total capacity, per-task caps, flow feasibility and task-order invariance
 One hundred membership/weight/affinity transitions compare complete shared
 model state with both allocators. The runtime CPU limit remains 16.
 
-The next H2 implementation gates are:
+The host prototype established these H2 implementation gates (the kernel
+integration below now implements the first bounded version):
 
 1. Port capacity allocation to bounded integer arithmetic and preallocated graph
    storage. Differential-test rounding against this oracle, including extreme
@@ -527,7 +528,138 @@ The next H2 implementation gates are:
    adding an opt-in kernel adapter. No domain lock may span a context switch,
    synchronous RPC, allocation or acquisition of a Thread lock.
 
-These gates leave H2 runtime integration and the final H1/H2 performance
-comparison open. The existing model's event floor remains a specification
+These gates preceded the H2 kernel implementation below. Broader H1/H2
+qualification remains open. The existing model's event floor remains a specification
 parameter; the CPU-local 50-us protection does not automatically establish a
 correct shared-domain protection policy.
+
+## H2 bounded integer core and kernel adapter
+
+`SCHED_POLICY=eevdf-shared` now selects an opt-in shared-LLC kernel policy,
+reported as `eevdf-shared`. H1 (`SCHED_POLICY=eevdf`) remains the default.
+`SharedRates`, `SharedPolicy` and `shared_scheduler.inc` separate allocation,
+accounting/selection and Thread/IRQ integration. Both fair policies use the
+existing context, CET, KPTI and eager xstate switch paths.
+
+### Integer affinity allocation
+
+Rates use unsigned Q32 units of one CPU. Weights are 1..65536, requests are
+1..1,000,000,000 ns, and a domain admits at most 64 tasks over at most 16 dense
+CPU indexes. The allocator has preallocated residual-graph storage. It uses
+weighted progressive filling with 16 extra fractional bits in each trial level;
+per-task increments and cut-derived levels round downward. It freezes the
+limiting cap/cut when the rounded allocation becomes feasible. Rounding can
+leave small unused fluid capacity; actual dispatch remains work-conserving by
+borrowing. Do not claim exact rate-sum conservation from these quantized rates.
+
+Identical, disjoint affinity masks use weighted water filling without a graph.
+For overlapping masks, identical masks share one flow vertex; the largest
+minimum source cut includes the whole group, so this preserves the constraints.
+Only actual domain CPU vertices appear in the graph. No CPU-subset enumeration,
+allocation, floating point or unbounded recursion enters the kernel. Rate
+rebuilding occurs on admission/removal, block/wake and affinity/weight changes;
+ordinary ready/running transitions reuse the rates.
+
+Differential tests execute this production C++ allocator against the exact
+oracles: 343 exhaustive three-task/three-CPU affinity combinations, 1,000 seeded
+random cases through eight CPUs, and ten 64-task/16-CPU random cases. Tests also
+check all affinity cuts for capacity violations. The largest observed rate error
+was `2.02587181994e-9` CPU; this is a finite-test observation, not a universal
+bound. Sanitizers cover admission and full-capacity cases. The repeated
+64-task/16-CPU overlapping-mask host case averaged about 26 us without sanitizers
+and 40 us with them after grouping, versus roughly 1.2 ms with the original
+unaggregated sanitizer build. These host timings are not guest IRQ-latency bounds.
+
+Storage is deliberately bounded but not compact: the residual workspace is an
+82-by-82 `uint64_t` matrix per potential domain. The current 16-domain adapter
+reserves about 855 KiB in total for domains, including policy state and locks.
+H1 does not retain that unused H2 storage after linker garbage collection.
+A sparse bipartite residual representation and allocation only for actual LLC
+leaders are future memory/cost improvements; no 32-CPU admission is implied.
+
+### Coherent service and asynchronous ownership
+
+Each domain serializes a monotonic clock observation under its lock. It floors
+qualified `clock::now()` at the previous domain observation. Every operation
+charges all occupied CPU slots and accrues all active tasks' fluid service through
+that same timestamp before changing membership. The observation includes IRQ,
+switch preparation and host descheduling time; it is neither host residency nor
+a claim of perfectly simultaneous physical TSC samples.
+
+Physical lag is a signed 128-bit Q32-nanosecond value, admitted within `+/-2^90`
+scaled units. All charging is checked before mutation; elapsed products and
+rate-cross-multiplied ordering fit signed 128 bits within these bounds. Full
+request overshoot is carried with a remainder operation. Preemptions, yield,
+weight changes, request-length changes and migration retain unfinished requests.
+Blocking forfeits positive credit and freezes negative lag outside the active
+fluid set. Migration retains physical lag even into an empty destination; this
+intentionally differs from H1's empty-queue normalization.
+
+The selector orders eligible tasks by fluid deadline, followed by debtors ordered
+by time to eligibility/deadline/identity. Priority-ordered augmenting paths avoid
+stranding restricted-affinity tasks. The current adapter uses occupied-task
+bit scans, a bounded insertion sort and matching over at most 16 CPU slots; it
+is not an O(log n) shared AVL implementation. Existing running placement is
+preferred where the matching permits it.
+
+A running slot is reserved **before** dropping the domain lock to acquire the
+Thread lock. Desired assignments can request a remote handoff, but cannot clear
+another CPU's slot or make that stack claimable. Charges continue until the owner
+acknowledges on the idle stack. A ready stop enters `pending`, which stays in
+accounting but is not selectable; `publish()` joins policy-ready and Thread-ready
+publication in one lock scope. Blocked and pending tasks retain lifetime leases.
+Detached cross-domain moves retain the same lease and recheck affinity/pins under
+Thread ownership. Retirement removes policy membership before releasing the lease
+and publishing final Thread retirement. Lock order remains Thread -> one domain;
+no two domain locks, Thread-lock acquisition under a domain, allocation, synchronous
+RPC or context switch occurs while holding a domain lock.
+
+Each dispatch has non-renewing charged protection up to
+`min(SCHED_PROTECT_NS, remaining_request)`, normally 50 us. Protected running
+slots remain fixed during matching unless affinity excludes the CPU. A separate
+50-us eligibility-event floor avoids the model's infinitely fine borrowing-event
+sequence; it remains 50 us even if dispatch protection is configured to zero.
+H2 with zero dispatch protection is therefore not the zero-floor exact model.
+Signals/control requests and required bootstrap callback handoffs retain their
+forced scheduling path. A domain whose entire active set fits its matching has
+no periodic fairness event. Contending domains use one-shot request, protection,
+eligibility and balance events; protection and global reevaluation costs are
+explicit comparison questions, not yet tuned defaults.
+
+A domain guard publishes claimable-work hints before consuming its notification
+mask and sending coalesced owner IPIs. Rate changes notify running CPUs even if
+the selected task stays the same, so a newly competing task can install a finite
+timer on a previously tickless CPU. Idle CPUs monitor their own published work
+hint and retain the monitor/recheck/STI-wait sequence. Immutable topology is
+installed after boot scheduler tests retire and before persistent workers start.
+Early boot and unknown topology use singleton domains. Switching each boot map
+entry holds its old domain lock; stale singleton observers cannot overwrite a
+new domain's work hint. Published CPU-mask hints also cover that transition.
+
+Within an LLC, one shared selectable set provides balancing. Across LLCs, one
+source-owned 5-ms demand event per overloaded domain permits a bounded push;
+idle CPUs can pull from one rotating outside peer. Each pass examines at most
+four member slots and moves at most one thread, with a 5-ms residence interval.
+Destination comparisons normalize active-count hints by domain CPU count, with
+whole-task hysteresis. These are stale hints, not capacity reservations or a
+weighted cross-domain fairness theorem. Initial least-load placement still scans
+the CPU array. SMT CPUs remain equal logical capacity; NUMA, heterogeneous-core
+capacity and group cache policy are outside this implementation.
+
+### Validation and remaining limits
+
+`make test-shared-scheduler` runs the production allocator and policy tests.
+Policy tests cover coherent multi-runner charges, exclusive claims, delayed
+handoff acknowledgement, pending publication, sleep debt, populated/empty
+migration, sole-runner timer suppression, weighted service and 30,000 seeded
+interleaved slot operations. Full userspace boots also exercise real IRQ-return
+preemption, migration pins, fork/exec/exit, signals, IPC, synchronization and CET.
+The comparison report records VM configurations and measured costs.
+
+This is the first H2 kernel integration. It does not prove a universal lag bound
+under arbitrary wake/affinity/weight histories, global process fairness, bounded
+host descheduling, or scalability beyond current admission limits. Workspace
+size, shared-lock contention, notifications and short-event frequency must be
+included when comparing its service-distribution benefits with H1.
+Flow/rebuild and domain-lock instrumentation compiles only for hosted tests or
+PERF_TESTS; production retains no benchmark counter updates.

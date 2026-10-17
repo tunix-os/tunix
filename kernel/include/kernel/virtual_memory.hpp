@@ -39,6 +39,10 @@ bool protect_page(VirtualAddress va, Access access);
 // Exclusive fresh-frame owner only; no other writable aliases may exist.
 // Protection may split direct-map huge pages. Unprotect before allocator reuse.
 bool protect_shadow_backing(PhysicalAddress pa, bool protect);
+#if TUNIX_SELF_TESTS
+// Permanently published direct-map split tables; sample only at quiescent test boundaries.
+uint64_t shadow_backing_table_pages();
+#endif
 bool query(VirtualAddress va, Mapping& result);
 void* physical_pointer(PhysicalAddress pa); // Null for holes, MMIO, and guards.
 

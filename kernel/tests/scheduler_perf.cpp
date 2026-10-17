@@ -94,7 +94,8 @@ void print_counters(const char* name, unsigned sample, const thread::SchedulerSt
             "hold_ns=%u kicks=%u sent=%u coalesced=%u received=%u probes=%u steals=%u slices=%u "
             "policy_checks=%u policy_preempts=%u dispatch_preempts=%u short_events=%u "
             "timer_programs=%u timer_reuses=%u assist_attempts=%u assist_peers=%u "
-            "assist_threads=%u assist_pushes=%u assist_cross_llc=%u balance_expiries=%u\n",
+            "assist_threads=%u assist_pushes=%u assist_cross_llc=%u balance_expiries=%u "
+            "shared_rebuilds=%u shared_flows=%u shared_lifetime_hold_max_ns=%u\n",
             name, uint64_t(sample), uint64_t(cpu), after.queue.acquisitions - b.queue.acquisitions,
             after.queue.contentions - b.queue.contentions,
             after.queue.acquire_ns - b.queue.acquire_ns, after.queue.hold_ns - b.queue.hold_ns,
@@ -108,7 +109,8 @@ void print_counters(const char* name, unsigned sample, const thread::SchedulerSt
             after.assist_attempts - b.assist_attempts, after.assist_peers - b.assist_peers,
             after.assist_threads - b.assist_threads, after.assist_pushes - b.assist_pushes,
             after.assist_cross_llc - b.assist_cross_llc,
-            after.balance_expiries - b.balance_expiries);
+            after.balance_expiries - b.balance_expiries, after.shared_rebuilds - b.shared_rebuilds,
+            after.shared_flows - b.shared_flows, after.shared_hold_max_ns);
     }
 }
 
@@ -229,15 +231,17 @@ void handoff(const char* name, unsigned target, unsigned sample) {
 void run(void*) {
     console::write("sched-bench: placement checkpoint\n");
     require(thread::sleep_until(clock::now() + 1000000000));
-#if TUNIX_SCHED_EEVDF
+#if TUNIX_SCHED_SHARED
+    constexpr auto policy = "eevdf-shared";
+#elif TUNIX_SCHED_EEVDF
     constexpr auto policy = TUNIX_SCHED_LLC_ASSIST ? "eevdf-llc" : "eevdf-local";
 #else
     constexpr auto policy = "fifo";
 #endif
-    console::printf(color,
-                    "sched-bench-config policy=%s cpus=%u samples=%u warmup=1 protect_ns=%u\n",
-                    policy, uint64_t(smp::online_count()), uint64_t(repetitions - 1),
-                    uint64_t(TUNIX_SCHED_EEVDF ? TUNIX_SCHED_PROTECT_NS : 0));
+    console::printf(
+        color, "sched-bench-config policy=%s cpus=%u samples=%u warmup=1 protect_ns=%u\n", policy,
+        uint64_t(smp::online_count()), uint64_t(repetitions - 1),
+        uint64_t((TUNIX_SCHED_EEVDF || TUNIX_SCHED_SHARED) ? TUNIX_SCHED_PROTECT_NS : 0));
     unsigned same = UINT32_MAX, other = UINT32_MAX;
     const auto first = x86::topology::get(0);
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {

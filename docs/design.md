@@ -227,8 +227,11 @@ replacement options and a staged implementation plan. Topology, telemetry,
 the CPU-local EEVDF adapter documented in the model report is now the default. Its bounded
 dispatch protection is controlled by `SCHED_PROTECT_NS`; zero keeps strict
 instantaneous eligibility. The [comparison report](scheduler-comparison.md) describes
-bounded assistance. H2 now has a flow-based affinity-capacity model; its bounded
-integer implementation and shared-LLC runtime adapter remain pending.
+bounded assistance. `SCHED_POLICY=eevdf-shared` selects the experimental H2
+shared-LLC adapter, with quantized affinity-capacity allocation, coherent
+multi-runner charging and owner-acknowledged off-stack slot release. Its
+preallocated flow workspace, shared locking and short-event costs are part of
+the comparison; it does not replace H1 as the development default.
 Shared-memory truncation has a separate [VM ownership and invalidation plan](vm-shared-resize-plan.md).
 
 Thread state, references, saved stacks, waits, and callback lifetime are explicit.

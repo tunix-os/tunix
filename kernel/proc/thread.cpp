@@ -40,13 +40,19 @@ struct Scheduler {
     sched::FairPolicy fair;
     Thread *ready_head = nullptr, *ready_tail = nullptr;
     uint64_t fair_clock = 0;
-    bool force_reschedule = false;
 #if TUNIX_SCHED_LLC_ASSIST
     Thread* assist_cursor = nullptr; // Queue-owned, updated by every unlink.
     unsigned mobile_ready = 0;       // Published demand hint; never a Thread pointer.
     sched::PeerCursor peers;
     uint64_t balance_due = UINT64_MAX; // Owner CPU only.
 #endif
+#endif
+#if TUNIX_SCHED_EEVDF || TUNIX_SCHED_SHARED
+    bool force_reschedule = false;
+#endif
+#if TUNIX_SCHED_SHARED
+    unsigned shared_work = 0;
+    sched::PeerCursor shared_peers;
 #endif
     unsigned load = 0;
     bool ipi_pending = false;
@@ -246,6 +252,10 @@ x86::CpuId placement(Thread& t) {
     return best;
 }
 
+#if TUNIX_SCHED_SHARED
+#include "shared_scheduler.inc"
+#endif
+
 // Thread lock -> run queue lock. A dequeue drops the queue lock before taking
 // the thread lock. Only off-stack threads may enter a run queue.
 void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
@@ -259,6 +269,10 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
         t.ready_timed = true;
     }
 #endif
+#if TUNIX_SCHED_SHARED
+    (void)destination;
+    shared_enqueue(t);
+#else
 #if TUNIX_SCHED_EEVDF
     const auto target =
         destination.value < smp::online_count() && !t.migration_pins &&
@@ -319,6 +333,7 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
         __atomic_add_fetch(&s.load, 1u, __ATOMIC_RELAXED);
     }
     kick(t.cpu);
+#endif
 }
 
 #if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
@@ -407,6 +422,7 @@ void assist_push() {
 }
 #endif
 
+#if !TUNIX_SCHED_SHARED
 // Drop the run-queue lock before validating a selected thread's state.
 // Taking a thread lock here would invert enqueue's established lock order.
 Thread* take(unsigned cpu, bool steal, unsigned* scan_budget = nullptr) {
@@ -475,6 +491,8 @@ Thread* take(unsigned cpu, bool steal, unsigned* scan_budget = nullptr) {
     return t;
 #endif
 }
+
+#endif
 
 #if TUNIX_SCHED_EEVDF
 bool fair_preempt(bool dispatch = false) {
@@ -596,9 +614,15 @@ void initialize_local() {
     x86::xstate::initialize_image(s.idle_image);
     const auto& cpu = x86::current_cpu();
     const auto& caps = cpu.capabilities;
+#if TUNIX_SCHED_SHARED
+    if (!cpu.id.value)
+        shared_initialize();
+#endif
     KLOG(info, "scheduler", "policy=%s protect-ns=%u",
-         TUNIX_SCHED_EEVDF ? (TUNIX_SCHED_LLC_ASSIST ? "eevdf-llc" : "eevdf-local") : "fifo",
-         uint64_t(TUNIX_SCHED_EEVDF ? TUNIX_SCHED_PROTECT_NS : 0));
+         TUNIX_SCHED_SHARED  ? "eevdf-shared"
+         : TUNIX_SCHED_EEVDF ? (TUNIX_SCHED_LLC_ASSIST ? "eevdf-llc" : "eevdf-local")
+                             : "fifo",
+         uint64_t((TUNIX_SCHED_EEVDF || TUNIX_SCHED_SHARED) ? TUNIX_SCHED_PROTECT_NS : 0));
     KLOG(info, "cpu", "PCID=%u CLFLUSHOPT=%u PREFETCHW=%u idle=%s", uint64_t(cpu.pcid_mode),
          uint64_t(caps.clflushopt), uint64_t(caps.prefetchw),
          TUNIX_MONITOR_IDLE && caps.arat && (caps.mwait || caps.mwaitx)
@@ -666,6 +690,9 @@ static Thread* prepare(process::Process& owner, Function function, void* context
             result->identity = {next_id++};
 #if TUNIX_SCHED_EEVDF
             fair_check(result->fair.initialize(result->identity.value, 1024, 5000000));
+#elif TUNIX_SCHED_SHARED
+            result->shared.thread = result;
+            shared_check(result->shared.initialize(result->identity.value, 1024, 5000000));
 #endif
             break;
         }
@@ -743,6 +770,10 @@ bool start(Thread& t) {
 
 void notify(Thread& t) {
     LockedIrq guard(t.lock);
+#if TUNIX_SCHED_SHARED
+    shared_notify(t);
+    return;
+#endif
 #if TUNIX_SCHED_EEVDF
     __atomic_store_n(&schedulers[t.cpu.value].force_reschedule, true, __ATOMIC_RELEASE);
 #endif
@@ -783,7 +814,11 @@ void yield() {
 }
 
 void reschedule_if_needed() {
-#if TUNIX_SCHED_EEVDF
+#if TUNIX_SCHED_SHARED
+    x86::IrqGuard guard;
+    if (!shared_preempt())
+        return;
+#elif TUNIX_SCHED_EEVDF
     x86::IrqGuard guard;
     if (!fair_preempt())
         return;
@@ -827,7 +862,10 @@ bool run_one() {
         return false;
     if (!worker_started() && x86::current_cpu().deferred.pending())
         return false;
-#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+#if TUNIX_SCHED_SHARED
+    shared_assist();
+    auto* t = shared_take();
+#elif TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
     assist_push();
     auto* t = take(x86::current_cpu().id.value, false);
     if (!t) {
@@ -877,7 +915,9 @@ bool run_one() {
         if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != State::ready || t->on_cpu)
             debug::panic("scheduler", "invalid dequeue state");
         if (!(t->affinity & (1ull << x86::current_cpu().id.value)) && !t->migration_pins) {
-#if TUNIX_SCHED_EEVDF
+#if TUNIX_SCHED_SHARED
+            shared_stop(*t, sched::SharedStop::ready);
+#elif TUNIX_SCHED_EEVDF
             if (t->fair.state() == sched::FairState::running) {
                 QueueGuard queue(s);
                 const auto now = fair_time(s);
@@ -912,7 +952,9 @@ bool run_one() {
     x86::current_cpu().draining_work = t->deferred_active;
     x86::set_kernel_entry_stack(reinterpret_cast<uintptr_t>(t->allocation.base) +
                                 t->allocation.count * 4096);
-#if TUNIX_SCHED_EEVDF
+#if TUNIX_SCHED_SHARED
+    shared_preempt();
+#elif TUNIX_SCHED_EEVDF
     fair_preempt(true);
 #else
     s.deadline =
@@ -983,7 +1025,12 @@ bool run_one() {
         LockedIrq state(t->lock);
         t->on_cpu = false;
         dead = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == State::dead;
-#if TUNIX_SCHED_EEVDF
+#if TUNIX_SCHED_SHARED
+        shared_stop(*t, dead ? sched::SharedStop::retired
+                        : (t->state == State::yielding || t->wake_pending)
+                            ? sched::SharedStop::ready
+                            : sched::SharedStop::blocked);
+#elif TUNIX_SCHED_EEVDF
         {
             QueueGuard queue(s);
             const auto disposition = dead ? sched::FairStop::retired
@@ -1128,7 +1175,10 @@ void interrupt_return(x86::InterruptFrame& frame) {
     if (!s.current)
         return;
     __atomic_store_n(&cpu.need_resched, false, __ATOMIC_RELAXED);
-#if TUNIX_SCHED_EEVDF
+#if TUNIX_SCHED_SHARED
+    if (!shared_preempt())
+        return;
+#elif TUNIX_SCHED_EEVDF
     if (!fair_preempt())
         return;
 #endif
@@ -1176,6 +1226,22 @@ bool reap(Thread& t) {
     return true;
 }
 
+namespace {
+unsigned* runnable_hint() {
+#if TUNIX_SCHED_SHARED
+    return &scheduler().shared_work;
+#else
+    return &scheduler().load;
+#endif
+}
+}
+
+void initialize_domains() {
+#if TUNIX_SCHED_SHARED
+    shared_finalize();
+#endif
+}
+
 [[noreturn]] void idle() {
     x86::enable_interrupts();
     for (;;) {
@@ -1183,7 +1249,7 @@ bool reap(Thread& t) {
         if (run_one())
             continue;
         x86::disable_interrupts();
-        if (__atomic_load_n(&scheduler().load, __ATOMIC_RELAXED) != 0 ||
+        if (__atomic_load_n(runnable_hint(), __ATOMIC_RELAXED) != 0 ||
             x86::current_cpu().deferred.pending()) {
             x86::enable_interrupts();
             continue;
@@ -1193,7 +1259,7 @@ bool reap(Thread& t) {
             // Only the shallow hint (0), never deep C-states. ARAT preserves
             // local event delivery. Monitor, then recheck before the atomic
             // STI/wait boundary; remote run-queue publication changes load.
-            const auto* wake = &scheduler().load;
+            const auto* wake = runnable_hint();
             if (caps.mwait)
                 asm volatile("monitor" : : "a"(wake), "c"(0), "d"(0) : "memory");
             else
@@ -1245,6 +1311,9 @@ bool set_affinity(Thread& t, CpuMask mask) {
         __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::free)
         return false;
     __atomic_store_n(&t.affinity, mask, __ATOMIC_RELAXED);
+#if TUNIX_SCHED_SHARED
+    shared_affinity(t);
+#endif
 #if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
     {
         QueueGuard queue(schedulers[t.fair_cpu]);
@@ -1411,7 +1480,7 @@ bool self_test() {
         irq::drain_deferred(32);
         if (!run_one()) {
             x86::disable_interrupts();
-            if (__atomic_load_n(&scheduler().load, __ATOMIC_RELAXED) == 0 &&
+            if (__atomic_load_n(runnable_hint(), __ATOMIC_RELAXED) == 0 &&
                 !x86::current_cpu().deferred.pending())
                 asm volatile("sti; hlt" : : : "memory");
             else

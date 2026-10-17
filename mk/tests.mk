@@ -342,8 +342,8 @@ test-qemu-affinity:
 benchmark-scheduler: check-qemu test-qemu-affinity test-cpu-topology test-scheduler-parser
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/scheduler-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/scheduler_compare.py --suite scheduler \
-	  --policy $(if $(filter eevdf,$(SCHED_POLICY)),$(if $(filter 1,$(SCHED_LLC_ASSIST)),eevdf-llc,eevdf-local),fifo) --label "$(SCHED_POLICY)" \
-	  --protect-ns $(if $(filter eevdf,$(SCHED_POLICY)),$(SCHED_PROTECT_NS),0) \
+	  --policy $(if $(filter eevdf-shared,$(SCHED_POLICY)),eevdf-shared,$(if $(filter eevdf,$(SCHED_POLICY)),$(if $(filter 1,$(SCHED_LLC_ASSIST)),eevdf-llc,eevdf-local),fifo)) --label "$(SCHED_POLICY)" \
+	  --protect-ns $(if $(filter eevdf eevdf-shared,$(SCHED_POLICY)),$(SCHED_PROTECT_NS),0) \
 	  --disk "$(BUILD_DIR)/scheduler-benchmark/images/tunix.img" --cpus "$(SCHED_COMPARE_CPUS)" \
 	  --repeats "$(SCHED_COMPARE_REPEATS)" --output "$(SCHED_COMPARE_OUTPUT)"
 
@@ -413,3 +413,21 @@ $(BUILD_DIR)/tests/scheduler_peers_test: tests/scheduler_peers_test.cpp kernel/i
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+.PHONY: test-shared-scheduler
+test: test-shared-scheduler
+test-shared-scheduler: $(BUILD_DIR)/tests/shared_rates_test $(BUILD_DIR)/tests/shared_policy_test
+	$(BUILD_DIR)/tests/shared_policy_test
+	$(BUILD_DIR)/tests/shared_rates_test
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/shared_rates_oracle_test.py "$(BUILD_DIR)/tests/shared_rates_test"
+
+$(BUILD_DIR)/tests/shared_rates_test: tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_rates.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp -o "$@"
+
+
+$(BUILD_DIR)/tests/shared_policy_test: tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_policy.hpp kernel/include/kernel/shared_rates.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp -o "$@"

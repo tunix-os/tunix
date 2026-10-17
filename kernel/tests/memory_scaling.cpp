@@ -11,9 +11,11 @@
 #if TUNIX_SELF_TESTS
 namespace kernel::memory {
 namespace {
-void require(bool ok) {
-    if (!ok)
+void require(bool ok, unsigned line = __builtin_LINE()) {
+    if (!ok) {
+        KLOG(error, "mm-test", "scaling invariant failed line=%u", uint64_t(line));
         debug::panic("mm-test", "scaling invariant failed");
+    }
 }
 
 struct Shared {
@@ -131,6 +133,7 @@ bool scaling_self_test() {
     trim_heap();
     drain_frame_caches();
     const auto before = pages.free_pages();
+    const auto shadow_tables_before = shadow_backing_table_pages();
     const auto cached = allocate_frame();
     require(cached != 0);
     release_frame(cached);
@@ -172,10 +175,18 @@ bool scaling_self_test() {
     }
     trim_heap();
     drain_frame_caches();
-    require(pages.free_pages() == before && !cached_frames());
-    KLOG(info, "mm",
-         "scaling test passed CPUs=%u 257-page alloc/free shootdowns=%u warm-heap shootdowns=0",
-         uint64_t(smp::online_count()), batched);
+    // New thread shadows can split a previously untouched direct-map huge
+    // page. Those published tables deliberately outlive their shadow frames;
+    // account exactly that permanent growth, without tolerating any leaked frame.
+    const auto shadow_tables = shadow_backing_table_pages() - shadow_tables_before;
+    if (pages.free_pages() + shadow_tables != before || cached_frames())
+        KLOG(error, "mm-test", "reclamation before=%u after=%u cached=%u shadow-tables=%u", before,
+             pages.free_pages(), uint64_t(cached_frames()), shadow_tables);
+    require(pages.free_pages() + shadow_tables == before && !cached_frames());
+    KLOG(
+        info, "mm",
+        "scaling test passed CPUs=%u 257-page alloc/free shootdowns=%u warm-heap shootdowns=0 shadow-tables=%u",
+        uint64_t(smp::online_count()), batched, shadow_tables);
     return true;
 }
 }

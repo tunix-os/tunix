@@ -8,6 +8,7 @@
 #include <kernel/scheduler_stats.hpp>
 #include <kernel/fair_policy.hpp>
 #include <kernel/scheduler_peers.hpp>
+#include <kernel/shared_policy.hpp>
 
 namespace kernel::thread {
 
@@ -49,6 +50,17 @@ struct Thread {
     uint64_t balance_after = 0;                    // Ready queue or detached Thread ownership.
     sched::PeerCursor balance_peers;               // Owning queue lock.
 #endif
+#endif
+
+#if TUNIX_SCHED_SHARED
+    struct SharedTask : sched::SharedTask {
+        Thread* thread = nullptr;
+    } shared;
+
+    unsigned shared_domain = 0;
+    bool shared_lease = false, shared_mobile = false;
+    uint64_t shared_after = 0;
+    sched::PeerCursor shared_peers;
 #endif
 
     x86::xstate::Context machine;

@@ -299,6 +299,9 @@ output requires CPU-local GS and cannot be used from IRQ/NMI/fatal paths.
 `tools/smoke.py` uses a temporary directory, a snapshot overlay, a timeout, and
 terminates its QEMU child. A matching expected panic is success for intentional
 fault tests. An unavailable optional XSAVEC backend is not execution coverage.
+Memory-scaling reclamation checks account exactly for permanently published
+CET direct-map split tables via SELF_TESTS counters; those tables outlive the
+shadow frames. Do not replace exact frame accounting with a tolerated leak.
 Use separate `BUILD_DIR` values for production, fault, and forced-backend builds.
 `SELF_TESTS=0` excludes boot test sources; `PERF_TESTS=1` enables benchmarks.
 
@@ -547,13 +550,24 @@ Assistance inspects at most two LLC peers and one outside peer, and at most four
 ready nodes per push/pull pass. Source-owned 5-ms demand events drive busy pushes;
 sole runners and idle CPUs get no periodic balancing tick. Preserve candidate-owned
 peer rotations, migration residence, affinity/pin revalidation and detached leases.
-Initial placement still scans CPU loads. Shared-LLC EEVDF is model-only: the exact
-flow allocator has differential tests, but no bounded integer shared runtime.
-Controlled benchmark output identifies `fifo`, `eevdf-local` or `eevdf-llc`; runners
-verify the compiled policy. The controlled suite now requires `imbalanced` samples.
+Initial placement still scans CPU loads. `SCHED_POLICY=eevdf-shared` selects the
+opt-in H2 kernel adapter; H1 remains default. Read the H2 integer/ownership
+contracts in docs/scheduler-model.md before changing it. Every domain observation
+charges all reserved running slots; only the owner's off-stack handoff releases a
+slot. Pending stops are not selectable until Thread/policy publication completes.
+Keep the domain lease through blocked and detached states, and revalidate affinity
+and migration pins before dispatch or cross-domain publication. No two domain
+locks or Thread lock underneath a domain lock are permitted. H2 uses Q32 rates,
+preallocated flow storage, bounded matching, per-dispatch protection and a separate
+50-us eligibility-event floor. It has different sleep/empty-domain debt semantics
+from H1; do not describe it as a shared instance of the CPU-local FairPolicy.
+Controlled benchmark output identifies `fifo`, `eevdf-local`, `eevdf-llc` or
+`eevdf-shared`; runners verify the compiled policy. The controlled suite now
+requires `imbalanced` samples.
 
 EEVDF dispatch protection is a bounded, charged-service experiment controlled by
-`SCHED_PROTECT_NS` (default 50000 ns; zero retains the strict model). Signals/termination, affinity
+`SCHED_PROTECT_NS` (default 50000 ns; zero retains H1's strict model, while H2
+retains its separate eligibility-event floor). Signals/termination, affinity
 exclusion and bootstrap deferred work bypass it. Never reset request/debt on
 yield or wake. Timer mode is set once after CPU calibration; the timer core
 caches the programmed absolute deadline and invalidates it on every timer IRQ,

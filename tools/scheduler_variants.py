@@ -30,7 +30,7 @@ def main():
         parser.error('require at least two repetitions and a new output directory')
     variants = []
     for label, policy, protection, disk in args.variant:
-        if not re.fullmatch(r'[a-zA-Z0-9_-]+', label) or policy not in ('fifo', 'eevdf-local', 'eevdf-llc'):
+        if not re.fullmatch(r'[a-zA-Z0-9_-]+', label) or policy not in ('fifo', 'eevdf-local', 'eevdf-llc', 'eevdf-shared'):
             parser.error('invalid label or policy')
         if not protection.isdigit() or not 0 <= int(protection) <= 1000000000:
             parser.error('invalid protection interval')

@@ -12,6 +12,7 @@ PKU are required; PKRU is preserved per thread. The loader supports static/dynam
 and non-cryptographic ASLR. CPU-local EEVDF is the default scheduler, with 50-us
 bounded dispatch protection and bounded LLC peer assistance.
 `SCHED_LLC_ASSIST=0` retains the CPU-local baseline.
+`SCHED_POLICY=eevdf-shared` enables the experimental shared-LLC H2 policy.
 `SCHED_POLICY=fifo` retains the simple FIFO policy for experiments; see [the scheduler comparison](docs/scheduler-comparison.md)
 for validation, benchmark results and remaining LLC policy work. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.

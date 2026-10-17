@@ -24,7 +24,8 @@ def fixture():
             lines.append(f'sched-cpu name={name} sample={sample} cpu=0 '
                          'locks=10 contended=1 steals=0 probes=0 '
                          'assist_attempts=0 assist_peers=0 assist_threads=0 '
-                         'assist_pushes=0 assist_cross_llc=0 balance_expiries=0')
+                         'assist_pushes=0 assist_cross_llc=0 balance_expiries=0 '
+                         'shared_rebuilds=0 shared_flows=0 shared_lifetime_hold_max_ns=0')
     return '\n'.join(lines)
 
 
@@ -49,7 +50,7 @@ class ParserTests(unittest.TestCase):
                 parse(value, 1)
 
     def test_expected_policy(self):
-        for policy in ('eevdf-local', 'eevdf-llc'):
+        for policy in ('eevdf-local', 'eevdf-llc', 'eevdf-shared'):
             output = fixture().replace('policy=fifo', 'policy=' + policy)
             self.assertEqual(parse(output, 1, policy)['config']['policy'], policy)
             with self.assertRaises(ValueError):
@@ -62,6 +63,12 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(parse(output, 1, protect_ns=50000)['config']['protect_ns'], 50000)
         with self.assertRaises(ValueError):
             parse(output, 1)
+
+    def test_shared_counters_required(self):
+        output = fixture().replace('policy=fifo', 'policy=eevdf-shared')
+        for field in ('shared_rebuilds', 'shared_flows', 'shared_lifetime_hold_max_ns'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                parse(output.replace(f' {field}=0', '', 1), 1, 'eevdf-shared')
 
     def test_host_mapping(self):
         rows = [dict(cpu=0, siblings=1, llc=3, known=1),

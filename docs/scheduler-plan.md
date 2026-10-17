@@ -334,8 +334,9 @@ Current implementation status: CPU-local EEVDF and bounded LLC assistance run
 in the kernel; FIFO and assistance-off remain comparison switches. The new
 busy-queue tests and `imbalanced` benchmark cover the first balancing portion of
 S5. Process-group cache preference, richer placement, sustained-load/SMT/32-CPU
-qualification and the other S5/S6 criteria remain open. H2 has exact exhaustive
-and flow-based affinity allocators; it has no shared-domain kernel adapter yet.
+qualification and the other S5/S6 criteria remain open. H2 now has an opt-in
+shared-domain kernel adapter, an integer allocator compared against exact
+oracles, and explicit asynchronous running-slot ownership.
 See [the comparison report](scheduler-comparison.md) for runtime evidence and
 [the model report](scheduler-model.md) for H2's remaining implementation gates.
 

@@ -34,6 +34,9 @@ struct alignas(64) VmDomain {
 };
 
 VmDomain domains[domain_count];
+#if TUNIX_SELF_TESTS
+uint64_t shadow_split_pages = 0;
+#endif
 
 uint64_t domain_mask(uintptr_t va, size_t bytes = 1) {
     if (!bytes || bytes - 1 > UINTPTR_MAX - va)
@@ -800,6 +803,9 @@ bool protect_shadow_backing(PhysicalAddress pa, bool protect) {
                     children[i] =
                         (start + (uint64_t(i) << (shift - 9))) | flags | (shift == 30 ? huge : 0);
                 __atomic_store_n(entry, frame | present | writable, __ATOMIC_RELEASE);
+#if TUNIX_SELF_TESTS
+                __atomic_add_fetch(&shadow_split_pages, 1ull, __ATOMIC_RELAXED);
+#endif
                 batch().full = true;
                 entry = find(address, shift);
             }
@@ -818,6 +824,12 @@ bool protect_shadow_backing(PhysicalAddress pa, bool protect) {
             release_frame(frame);
     return ok;
 }
+
+#if TUNIX_SELF_TESTS
+uint64_t shadow_backing_table_pages() {
+    return __atomic_load_n(&shadow_split_pages, __ATOMIC_RELAXED);
+}
+#endif
 
 bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count) {
     if (!allocation_context())

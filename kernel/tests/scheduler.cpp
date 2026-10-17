@@ -287,7 +287,7 @@ void steal_test(unsigned cpus) {
     check(finished(*task) && observed > 1 && reap(*task));
 }
 
-#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+#if (TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST) || TUNIX_SCHED_SHARED
 void busy_assistance_test(unsigned cpus, bool restricted) {
     if (cpus < 2)
         return;
@@ -370,7 +370,7 @@ void orchestrate(void*) {
     check(test.counter == cpus * 12 && test.done == cpus);
     check(memory::scaling_self_test());
     steal_test(cpus);
-#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+#if (TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST) || TUNIX_SCHED_SHARED
     busy_assistance_test(cpus, false);
     busy_assistance_test(cpus, true);
 #endif

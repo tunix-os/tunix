@@ -8,8 +8,8 @@ fair queue index, bounded integer accounting and combined CPU-local policy core 
 [model report](scheduler-model.md).
 The default `SCHED_POLICY=eevdf` runtime now includes bounded LLC assistance;
 `SCHED_LLC_ASSIST=0` preserves the local baseline. Richer topology/group placement
-and shared-LLC H2 runtime remain outstanding. H2 has a tested flow-based model
-allocator. `SCHED_POLICY=fifo` remains available for experiments. Later sections
+remain outstanding. H2 now has an opt-in shared-LLC kernel adapter and a
+bounded integer allocator compared with the exact models. `SCHED_POLICY=fifo` remains available for experiments. Later sections
 record each implementation step; historical results retain their original scope.
 
 The [scheduler proposal](scheduler-plan.md) and [hybrid review](scheduler-muqss-review.md)
@@ -568,3 +568,127 @@ regression. Logs are `build/eevdf-llc-{regression,smoke-1,smoke-4,smoke-16,
 production,reference,final-host}.log` and `build/eevdf-assist-fifo.log`, with build
 logs alongside them. These results do not establish 32-CPU, SMT-performance,
 weighted runtime or bare-metal coverage.
+
+## H2 kernel integration and comparison (2026-10-16)
+
+H2 is now available with `SCHED_POLICY=eevdf-shared`; H1 (`eevdf`, with bounded
+LLC assistance) remains the default. H2 owns one accounting/selection domain per
+known LLC, reserves each running CPU slot until its owner switches off-stack,
+and uses bounded push/pull assistance between domains. Unknown topology uses
+singleton domains. The integer affinity allocator, asynchronous ownership and
+timer contracts are described in [scheduler-model.md](scheduler-model.md).
+
+`build/scheduler-h1-h2/` contains twelve verified sequential KVM runs with a
+complete manifest: H1/H2, same/split LLC, three rotating repetitions. The 5950X
+vCPUs were pinned to host CPUs `1,2,3,4` or `1,2,9,10`; helper threads used
+`0,8,16,24`. Guest cache masks and host placement were checked before and after
+measurement. No other builds or test VMs ran during this matrix. Frequency and
+unrelated host activity were not controlled. Both policies used 5-ms requests
+and 50-us dispatch protection; H2 additionally has its documented fixed 50-us
+eligibility-event floor. These are initial implementations, not tuned policies.
+
+Values are medians of nine measured sample summaries per cell. Per-sample
+latency quantiles are summarized rather than pooled; these are not confidence
+intervals. Service is scheduled guest wall time, including IRQs and host
+descheduling, not physical CPU residency.
+
+| Metric | H1, same LLC | H2, same LLC | H1, split LLC | H2, split LLC |
+| --- | ---: | ---: | ---: | ---: |
+| Imbalanced: least-served thread, scheduled ms | 89.98 | 94.52 | 89.98 | 84.28 |
+| Imbalanced: most-served thread, scheduled ms | 114.82 | 99.30 | 114.81 | 139.90 |
+| Imbalanced: maximum runnable wait, ms | 20.06 | 5.18 | 20.06 | 10.27 |
+| Floating: maximum runnable wait, ms | 19.85 | 5.18 | 17.33 | 5.09 |
+| Imbalanced: total million operations | 582.80 | 550.36 | 564.59 | 542.85 |
+| Balanced: total million operations | 582.70 | 557.25 | 564.56 | 548.30 |
+| Floating: total million operations | 576.13 | 547.86 | 560.47 | 540.20 |
+| Pinned: total million operations | 146.60 | 127.00 | 145.36 | 122.52 |
+| Sleeper: total million operations | 145.82 | 107.58 | 144.68 | 102.45 |
+| Sleeper: maximum runnable wait, ms | 7.79 | 1.15 | 7.80 | 1.26 |
+| Same-CPU handoff p50, us | 4.25 | 4.58 | 4.31 | 5.44 |
+| Same-CPU handoff p99, us | 4.77 | 5.10 | 5.07 | 6.20 |
+| Same-LLC handoff p50, us | 4.68 | 5.34 | 4.71 | 5.48 |
+| Cross-LLC handoff p50, us | unavailable | unavailable | 5.81 | 6.24 |
+
+H2 improves floating/imbalanced runnable waits and same-LLC service distribution.
+It costs roughly 3–6% compute throughput in balanced/floating/imbalanced cases,
+13–16% in pinned contention, and 26–29% in the sleeper mix. Handoffs also cost
+more. Split-LLC imbalanced service distribution is worse despite shorter maximum
+runnable waits: local domain fairness does not establish global fairness, and
+the bounded cross-domain balancer takes time to redistribute initially clustered
+work. Its four-slot cursor includes empty/sleeping slots, which can delay finding
+a movable thread. Do not interpret the shorter wait alone as a fairness win.
+
+Counters expose substantial short-event and shared-policy work. Same-LLC
+balanced samples have median 166/2402 scheduler timer expirations for H1/H2,
+344/4822 policy checks and 3/1007 sent reschedule IPIs. H2's corresponding rate
+rebuild/flow counts are only 18/0. Same-LLC floating H2 has 27 rebuilds and 24
+flow computations, but 2981 timer expirations and 6260 policy checks. Same-LLC
+balanced cumulative queue/domain hold time rises from 0.093 to 4.130 ms. These
+counters support focusing first on event/coalescing and selection/notification
+costs, not assuming the rate solver dominates. Shared-lock hold telemetry includes
+host preemption: `shared_lifetime_hold_max_ns` is a lifetime maximum since boot,
+not a per-workload maximum or a hardware IRQ-latency bound.
+
+Recommended follow-ups are to coalesce eligibility/protection events with useful
+selection changes, avoid notifications unrelated to affected CPU assignments,
+and use an occupied movable-member index for bounded cross-domain assistance.
+Each needs the existing ownership/fairness tests plus a fresh isolated matrix;
+none was silently applied during this comparison. H2's roughly 855-KiB static
+domain workspace and bounded insertion-sort/matching costs also need reduction
+before increasing admission limits. Retain H2 as an experimental alternative
+while improving these costs; the current evidence supports retaining H1 as the
+default EEVDF implementation.
+
+Reproduction:
+
+```sh
+make -j4 disk check-gpr BUILD_DIR=build/h1-h2-perf SCHED_POLICY=eevdf \
+  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1
+make -j4 disk check-gpr BUILD_DIR=build/h2-perf SCHED_POLICY=eevdf-shared \
+  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1
+python3 tools/scheduler_variants.py \
+  --variant h1 eevdf-llc 50000 build/h1-h2-perf/images/tunix.img \
+  --variant h2 eevdf-shared 50000 build/h2-perf/images/tunix.img \
+  --cpus 4 --repeats 3 --output build/scheduler-h1-h2-new
+```
+
+Validation passed full host regressions and the production GPR audit, including
+1,353 production-rate/exact-oracle comparisons, weighted-service checks and
+30,000 asynchronous policy interleavings. KVM coverage includes singleton boot,
+four-CPU unknown/shared LLCs, sixteen CPUs in two LLCs, six CPUs with sparse APIC
+IDs, four-CPU SMT topology with forced XSAVEC, reference-clock/xAPIC/countdown/HLT,
+and a production ring-3/keyboard boot. Full test boots include userspace, IPC,
+synchronization, signals, lifecycle and CET tests. H1 and FIFO regressions passed;
+both H1 and H2 completed sixteen-CPU/4-GiB boots after the test correction below.
+This is functional SMT coverage, not a pinned SMT-performance comparison.
+
+The sixteen-CPU/4-GiB repeat exposed a pre-existing memory-scaling test assumption
+under both H1 and H2. New CET shadow backing can permanently split a previously
+untouched direct-map huge page. The test expected every frame consumed since its
+baseline to return, incorrectly counting the new permanent table as a leak.
+SELF_TESTS now counts actual published split-table pages; the assertion requires
+exact reclamation of everything else and empty frame caches. Both corrected
+boots recorded one new permanent table. No allocator lifetime or production
+mapping behavior changed. The earlier failing logs are retained as diagnostics,
+not successful validation.
+
+Principal logs are `build/h2-final-checks.log`, `build/h2-final-16.log`,
+`build/h2-final-sparse.log`, `build/h2-final-xsavec.log`,
+`build/h2-reference.log`, `build/h2-production.log`,
+`build/h1-final-16-fixed.log`, and `build/h2-fifo.log`. Earlier one/four-CPU
+coverage is in `build/h2-smoke-1.log`, `build/h2-smoke-4b.log` and
+`build/h2-shared-4.log`. Generated logs/images remain outside Git.
+
+For an explicit shared-domain regression:
+
+```sh
+make -j4 test-shared-scheduler disk check-gpr \
+  BUILD_DIR=build/h2 SCHED_POLICY=eevdf-shared
+python3 tools/smoke.py --disk build/h2/images/tunix.img \
+  --cpus 16 --memory 4096M \
+  --topology '16,sockets=1,dies=2,cores=8,threads=1' \
+  --cpu host,migratable=off,enforce=on,topoext=on --cpu-pm --timeout 90 \
+  --require 'LLC=0xff00' \
+  --require 'bounded busy-queue assistance passed CPUs=16 restricted=1' \
+  --expect 'keytest: ready>'
+```

@@ -55,6 +55,7 @@ bool finished(const Thread& thread);
 bool reap(Thread& thread);
 void prepare_cpu_shadows(x86::CpuLocal& cpu); // BSP, before AP startup.
 void initialize_local();
+void initialize_domains(); // BSP after immutable topology publication, before persistent workers.
 
 // The boot/idle continuation calls run_one; a running thread uses yield or
 // wait instead. idle never returns and runs the CPU's scheduling/work loop.
