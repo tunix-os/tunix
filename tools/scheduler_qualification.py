@@ -49,7 +49,7 @@ def main():
 
     for name, overrides, boots in profiles:
         build = args.output / name
-        config = dict(SCHED_POLICY=args.policy, SELF_TESTS=1, SCHED_DEBUG=1, PERF_TESTS=0,
+        config = dict(BASH=0, SCHED_POLICY=args.policy, SELF_TESTS=1, SCHED_DEBUG=1, PERF_TESTS=0,
                       SCHED_BENCHMARK=0, SCHED_EXTENDED=0, SCHED_GROUP_LLC=0, SCHED_TOPOLOGY=1)
         config.update(overrides)
         run(name + '-build', ['make', '-j4', 'disk', 'check-gpr', f'BUILD_DIR={build}',

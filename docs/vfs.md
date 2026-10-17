@@ -7,12 +7,12 @@ GRUB boot. `make run` still uses host CPU features and KVM.
 
 ## Try typing
 
-Run `make run`, focus QEMU's graphical guest window, and wait for
+Run `make run BASH=0`, focus QEMU's graphical guest window, and wait for
 `keytest: ready>`. Type a line and press Enter. The program reads stdin using
 `read()` and prints `keytest: received: ...` to stdout, visible on VGA and serial.
 Backspace erases the last character; Ctrl-U discards the unfinished line.
 Ctrl-D submits an unfinished line without a newline, or returns EOF when the
-line is empty. Init launches `/bin/keytest` and remains the orphan reaper.
+line is empty. In this profile, init launches `/bin/keytest` and remains the orphan reaper.
 After Ctrl-D ends the program, init stays alive; it does not respawn the demo.
 
 The first keyboard layout is US ASCII. Shift, Caps Lock, Ctrl, repeat,
@@ -26,9 +26,9 @@ or the automated keyboard test.
 ## Namespace and backends
 
 The embedded root contains `/bin/init`, `/bin/child`, and `/bin/keytest` as
-read-only executable regular files. `BASH=1` adds `/bin/bash` with the same immutable
+read-only executable regular files. The default `BASH=1` adds `/bin/bash` with the same immutable
 0555 executable contract and selects it for init's terminal launch. The Bash profile
-is documented in [bash-port.md](bash-port.md); `make run BASH=1` enables it. /lib contains ld-tunix.so and libtest.so;
+is documented in [bash-port.md](bash-port.md); `make run` launches it. /lib contains ld-tunix.so and libtest.so;
 these permanent immutable payloads support the initial dynamic loader without a
 disk filesystem. Devfs covers `/dev` and publishes:
 

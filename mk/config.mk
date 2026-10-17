@@ -26,7 +26,7 @@ CPPFLAGS += -Iinclude -Ikernel/include
 # Debug/test controls remain separate from the hardware admission contract.
 # Forced backends exercise fallback code; they do not lower the required ISA.
 LOG_LEVEL ?= 2
-BASH ?= 0
+BASH ?= 1
 CPPFLAGS += -DTUNIX_BASH=$(BASH)
 SELF_TESTS ?= 1
 SCHED_DEBUG ?= 1

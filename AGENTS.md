@@ -34,7 +34,7 @@ and driver-thread IRQ notifications are implemented. The kernel VFS provides an
 immutable embedded root, devfs and real open-file descriptions; PS/2 input feeds a terminal and
 userspace typing demo. Copied channels, pipes, poll/select and UNIX stream/sequenced-packet socket pairs are implemented;
 persistent filesystems and remaining IPC stages are future work. A reduced native
-Bash runs with `make run BASH=1`. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
+Bash runs by default with `make run` (`BASH=0` selects keytest). Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
 ## Collaboration and execution
@@ -360,9 +360,10 @@ shared-memory and POSIX/SysV IPC are deferred. Update these limits when implemen
 
 ## VFS and keyboard workflow
 
-`make run` launches `/bin/keytest` from init after boot tests. Focus QEMU's guest
+`make run` launches `/bin/bash` from init after boot tests; `make run BASH=0`
+selects `/bin/keytest`. Focus QEMU's guest
 window to type; serial stdin does not emulate PS/2. Enter submits, Backspace
-edits, Ctrl-U clears a line, and Ctrl-D submits/returns EOF. Init reaps the demo
+edits, Ctrl-U clears a line, and Ctrl-D submits/returns EOF. Init reaps the selected program
 when it exits and does not respawn it. `make test-keyboard` injects actual keys
 through QMP and validates serial output plus VGA text memory. USER_TEST_* overrides
 select compatible KVM CPUs and SMP, as for test-userspace. A SELF_TESTS=0 image can use
@@ -666,8 +667,11 @@ coroutines. Preserve `userspace: libc CET nonlocal jumps/signals passed` coverag
 `make native-libc` builds the archive used by native port probes. `make bash-configure`
 uses tools/native-cc.py and ports/bash/config.site; never substitute host libc
 results or link host libraries to satisfy missing target APIs. `make bash-build`
-builds the static executable under BUILD_DIR/ports. `make run BASH=1` embeds it
-as /bin/bash and launches the interactive shell; default BASH=0 retains keytest.
+builds the static executable under BUILD_DIR/ports. `make run` embeds it
+as /bin/bash and launches the interactive shell by default (BASH=1). BASH=0
+selects keytest. Userspace/keyboard/MWAITX/thread-production and scheduler
+qualification profiles explicitly select BASH=0 for their existing keytest
+coverage; test-bash covers the shell.
 `make test-bash` runs the native command suite and QMP PS/2/VGA/EOF tests in a
 separate build directory. Native archives must resolve below BUILD_DIR; never
 silently search host libraries. Port source copies are keyed by patch identity;

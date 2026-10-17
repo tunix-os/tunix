@@ -5,8 +5,10 @@ USER_TEST_CPUS ?= 4
 USER_TEST_CPU_PM ?= 0
 .PHONY: test-userspace test-user-irqs test-keyboard test-pthreads
 test-pthreads test-sync: test-userspace
+# These profiles retain keytest for static PIE/TLS and keyboard coverage.
+# Native shell coverage lives in test-bash.
 test-userspace test-user-irqs:
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/userspace-test" SELF_TESTS=1
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/userspace-test" BASH=0 SELF_TESTS=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/userspace-test/images/tunix.img" \
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
@@ -55,7 +57,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: descriptor authority/growth passed' \
 	  --require 'userspace: VFS/devfs/descriptors passed'
 test-keyboard:
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/keyboard-test" SELF_TESTS=1
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/keyboard-test" BASH=0 SELF_TESTS=1
 	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/keyboard-test/images/tunix.img" \
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --require-vfs-tests
 
@@ -300,7 +302,7 @@ $(BUILD_DIR)/tests/user_wait_test: tests/user_wait_test.cpp userspace/libc/wait_
 # Native CPL3 MWAITX qualification, including QMP KVM exit-count evidence.
 .PHONY: test-mwaitx
 test-mwaitx: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/mwaitx-test" SELF_TESTS=1
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/mwaitx-test" BASH=0 SELF_TESTS=1
 	$(PYTHON) tools/mwaitx_test.py --disk "$(BUILD_DIR)/mwaitx-test/images/tunix.img" \
 	  --cpus "$(USER_TEST_CPUS)" --output "$(BUILD_DIR)/mwaitx-results-$(USER_TEST_CPUS)"
 
@@ -313,7 +315,7 @@ test-thread-runtime: check-qemu
 	done
 	$(MAKE) test-xstate
 	$(MAKE) test-cet
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/thread-production" SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/thread-production" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/thread-production/images/tunix.img" \
 	  --cpus 4 --cpu-pm --timeout 60 --expect 'keytest: ready>' \
 	  --require 'Hello world from userspace (ring 3)!'

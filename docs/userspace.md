@@ -18,7 +18,7 @@ make test-userspace USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC USER_TEST_CPUS=4
 ```
 
 `mk/userspace.mk` builds freestanding libc/startup, `/bin/init`, `/bin/child`,
-`/bin/keytest`, `/lib/ld-tunix.so`, and `/lib/libtest.so`. `BASH=1` also builds
+`/bin/keytest`, `/lib/ld-tunix.so`, and `/lib/libtest.so`. The default `BASH=1` also builds
 and embeds the static `/bin/bash`; see [the native shell profile](bash-port.md).
 The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel
 and these payloads from the existing raw-sector image; no filesystem, mount,
@@ -30,8 +30,8 @@ channels/pipes, UNIX socket pairs, scoped services, descriptor passing, shared
 backing/seals, SPSC rings and the implemented POSIX/SysV compatibility subsets.
 
 `SELF_TESTS=1` includes the userspace regression program. `SELF_TESTS=0` builds
-a small init that prints on VGA/serial, launches `/bin/keytest` (or `/bin/bash`
-with BASH=1), and reaps adopted children. Init remains alive; its termination is a fatal system error.
+a small init that prints on VGA/serial, launches `/bin/bash` (or `/bin/keytest`
+with BASH=0), and reaps adopted children. Init remains alive; its termination is a fatal system error.
 Descriptors 0–2 open `/dev/console`; stdin now reads PS/2 terminal input.
 [VFS and keyboard design](vfs.md) documents shared open-file descriptions,
 devfs, pathname resolution, terminal controls, testing and remaining limits.

@@ -19,9 +19,9 @@ provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canon
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
 rings and initial POSIX/SysV IPC subsets are implemented. Persistent filesystems
 and pathname socket/FIFO integration remain future work. A [native Bash port](docs/bash-port.md)
-runs statically against Tunix libc. `make run BASH=1` builds and embeds it, then
+runs statically against Tunix libc. `make run` builds and embeds it by default, then
 starts an interactive shell on the PS/2 terminal. `make test-bash` validates the
-reduced native profile; the default `BASH=0` keeps the keyboard demo.
+reduced native profile; `make run BASH=0` selects the keyboard demo.
 
 ## Build and run
 
@@ -179,7 +179,8 @@ userspace/           Static init/libc, native Bash tests; future services
 mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
 ```
 
-`make run` starts `/bin/keytest`: focus the QEMU guest window and type a line.
+`make run` starts `/bin/bash`: focus the QEMU guest window and type commands at
+`tunix$ `. `make run BASH=0` selects the keyboard test instead.
 Backspace edits, Enter submits, Ctrl-U clears the unfinished line, and Ctrl-D
 submits it or ends input when empty. Output appears on VGA and serial. Typing
 in the serial terminal does not feed the PS/2 keyboard; headless input can use QMP.
