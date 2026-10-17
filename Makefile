@@ -16,6 +16,7 @@ help:
 	  'make                  Build the freestanding x86_64 kernel' \
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
+	  'make bash-source      Prepare hash-pinned Bash sources (port in progress)' \
 	  'make disk / image     Create a bootable raw disk; no filesystem' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run-headless     Boot raw disk in terminal (Ctrl-a x exits)' \

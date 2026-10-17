@@ -1,0 +1,26 @@
+{
+  "version": "1.2.6",
+  "archive": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+  "sha256": "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a",
+  "files": {
+    "src/string/memcmp.c": "826b1b5e84d3c0fb68be827c051f6dc0d67da17ee3a444e94be0e5360586916f",
+    "src/string/memchr.c": "9c641c12fbcc6acd2cc18f6d969d9ccdcf11b27fdfb1f47b8804206bbef05581",
+    "src/string/memrchr.c": "3926a6c6ef783c440c65f762a1693cc83a53035abfe80059586b7bc7b1e8a97f",
+    "src/string/strcmp.c": "3e1793ea2dd358e5c884c4dd232083605d0f6775f7ebe19d03d64fe97068a78f",
+    "src/string/strncmp.c": "df801c43304b27dcda67f219a7a3ca34a8fb06f4e63d21e8a6bcb36b03c3c012",
+    "src/string/strcpy.c": "3785cd5bc3e08049617db754a3677f7485e5e7bc4a7901102af1604cee290b71",
+    "src/string/stpcpy.c": "05231b57f01b5d192d6ac50bf376e1adb987feda4ea79c22248b8bba3d64f04a",
+    "src/string/strncpy.c": "88301f7a48004250e1833e9155c7d2fa607ffdddca3b1b1804774d93c82acb96",
+    "src/string/stpncpy.c": "12f0e4fd1005104a6c1200af5b90e1694d75ad0fb2586305b560341be0ef6481",
+    "src/string/strcat.c": "20d9a630bbcf17e072d3c1bc9081d441b9bc4839b14808fff19223964bee2068",
+    "src/string/strncat.c": "784dbc83b122671f97711ab6cbcb1ee871513e8d0da3462a8ce267e1367353af",
+    "src/string/strchr.c": "629d401b95d07ddff9560eb5a9cfbda1652caaec273dc6a79013a56b1790af53",
+    "src/string/strchrnul.c": "dbb7756732bb4241681ab2c8e0a1a7953ba5caf21851678ac9034a7f4a616c55",
+    "src/string/strrchr.c": "a39143d07d79906d370d268bb7934a203918d7b7b54bae0a81da277a41bb9960",
+    "src/string/strnlen.c": "3a72ef5250b314ca0d8ff0fed2f6aa10c8b2b26605806c759faf0d1a9b835a9e",
+    "src/string/strspn.c": "906d82e1ffe26848e99bcc8b3179812f00a8717c44b409c1fdfd24beae2566ef",
+    "src/string/strcspn.c": "b66dc7ead73fadbae54dcf2d4a913bf13b5d05dc9ee49961994c2e185692868d",
+    "src/string/strpbrk.c": "4ad60f73e32e0b01b2829dbd734daaf59c7dcd190e1d14a6f4dc2159701c8dc7",
+    "src/string/strstr.c": "11158e28318076b70bbaa40c04294b01d02cae475ff72385087c9b966aa14d44"
+  }
+}

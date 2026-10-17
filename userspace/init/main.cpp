@@ -13,6 +13,7 @@ extern "C" void pshared_tests();
 extern "C" void ring_tests();
 extern "C" void sysv_semaphore_tests();
 extern "C" void identity_tests();
+extern "C" void libc_string_tests();
 extern "C" void resource_tests();
 extern "C" void sysv_message_tests();
 extern "C" void posix_queue_tests();
@@ -955,6 +956,7 @@ extern "C" int main(int argc, char** argv, char**) {
     check(write(1, reinterpret_cast<void*>(0xffff800000000000ull), 8) == -1 && errno == EFAULT,
           "kernel pointer rejection");
     check(tunix_syscall6(9999, 0, 0, 0, 0, 0, 0) == -ENOSYS, "unknown syscall");
+    libc_string_tests();
     fork_tests();
     clone_tests();
     futex_tests();

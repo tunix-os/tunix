@@ -624,3 +624,13 @@ implements dynamic kernel objects and admission; later stages address indexed
 identities, retirement, timers, H1/VA scaling and libc. Target up to 65,536 tasks
 in a guest with up to 32 GiB RAM. H2 remains a bounded experiment. Neither this
 target nor million-task qualification is established by Stage 1.
+
+## Native Bash port (in progress)
+
+Read `docs/bash-port.md` for the accepted scope and current status. `make bash-source`
+prepares hash-pinned upstream sources under BUILD_DIR without replacing an existing
+prepared checkout. Selected libc imports live in `userspace/libc/upstream/musl/`,
+with original-file hashes and COPYRIGHT; preserve their upstream formatting. Native
+C compilation excludes host libc headers and shares the userspace ISA/state policy.
+Keep the `userspace: libc string boundaries passed` guest regression marker. A host
+Bash build is only an audit aid, never evidence of Tunix binary compatibility.

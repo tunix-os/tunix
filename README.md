@@ -18,7 +18,9 @@ for validation, benchmark results and remaining LLC policy work. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
 rings and initial POSIX/SysV IPC subsets are implemented. Persistent filesystems
-and pathname socket/FIFO integration remain future work.
+and pathname socket/FIFO integration remain future work. A [native Bash port](docs/bash-port.md)
+is in progress; `make bash-source` prepares its pinned upstream sources, not a
+runnable guest shell.
 
 ## Build and run
 
