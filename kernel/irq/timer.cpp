@@ -77,7 +77,7 @@ void Timer::deliver(void* pointer) {
     timer.callback(timer.context);
     x86::IrqGuard guard;
     timer.running = false;
-    if (timer.period && !timer.cancelled && timer.index == SIZE_MAX) {
+    if (timer.period && !timer.cancelled && !timer.queue) {
         const auto now = clock::now();
 
         // Periodic timers retain their original phase. Skip missed intervals
@@ -98,7 +98,7 @@ bool arm(Timer& timer, uint64_t deadline, uint64_t period) {
         return false;
     auto* old_first = cpu.timers.first();
     const auto old_deadline = old_first ? old_first->deadline : UINT64_MAX;
-    if (timer.index != SIZE_MAX)
+    if (timer.queue)
         cpu.timers.remove(timer);
     timer.deadline = deadline;
     if (!cpu.timers.insert(timer))
@@ -111,7 +111,7 @@ bool arm(Timer& timer, uint64_t deadline, uint64_t period) {
     return true;
 }
 
-// Remove heap and deferred membership first, then report whether execution
+// Remove tree and deferred membership first, then report whether execution
 // ownership is gone. A false return means the caller must retain the object.
 bool cancel(Timer& timer) {
     x86::IrqGuard guard;
@@ -122,7 +122,7 @@ bool cancel(Timer& timer) {
     timer.cancelled = true;
     timer.period = 0;
     const bool earliest = cpu.timers.first() == &timer;
-    if (timer.index != SIZE_MAX)
+    if (timer.queue)
         cpu.timers.remove(timer);
     if (timer.queued) {
         cpu.deferred.remove(timer.work);

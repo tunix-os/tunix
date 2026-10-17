@@ -2,6 +2,7 @@
 #include <kernel/spinlock.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/scheduler_placement.hpp>
+#include <kernel/heap.hpp>
 #include <new>
 
 namespace kernel::process {
@@ -9,6 +10,7 @@ namespace kernel::process {
 // Kernel process groups currently share one address-space descriptor.
 // Membership owns references separately from the caller's owning reference.
 struct Process {
+    task_resource::Ticket charge;
     Id identity{};
     const AddressSpace* space = nullptr;
     char label[32]{};
@@ -23,11 +25,8 @@ struct Process {
 
 namespace {
 constinit AddressSpace kernel_space{AddressSpace::Kind::kernel};
-constinit Process kernel_owner{{0}, &kernel_space, "kernel", 1, {}, nullptr, 0};
-alignas(Process) uint8_t storage[32][sizeof(Process)];
-Process* processes[32];
-uint64_t next_id = 2;
-SpinLock pool_lock;
+alignas(Process) uint8_t kernel_storage[sizeof(Process)];
+Process* kernel_owner;
 
 bool management_context() {
     const auto& cpu = x86::current_cpu();
@@ -36,13 +35,20 @@ bool management_context() {
 }
 
 Process& kernel_process() {
-    return kernel_owner;
+    return *kernel_owner;
 }
 
 void initialize_kernel_space(uint64_t root) {
     if (!root || kernel_space.root)
         debug::panic("process", "kernel root initialized twice");
     kernel_space.root = root;
+    kernel_owner = new (kernel_storage) Process;
+    kernel_owner->space = &kernel_space;
+    __builtin_memcpy(kernel_owner->label, "kernel", 7);
+}
+
+task_resource::Origin origin(const Process& p) {
+    return p.charge.origin();
 }
 
 Id id(const Process& p) {
@@ -66,7 +72,7 @@ void set_address_space(Process& p, const AddressSpace& space) {
 
 uint64_t preferred_cpus(const Process& p) {
 #if TUNIX_SCHED_GROUP_LLC
-    return &p == &kernel_owner ? 0 : p.cache.preferred();
+    return &p == kernel_owner ? 0 : p.cache.preferred();
 #else
     (void)p;
     return 0;
@@ -75,7 +81,7 @@ uint64_t preferred_cpus(const Process& p) {
 
 void observe_execution(Process& p, unsigned cpu, uint64_t now, uint64_t elapsed) {
 #if TUNIX_SCHED_GROUP_LLC
-    if (&p != &kernel_owner && __atomic_load_n(&p.count, __ATOMIC_RELAXED) > 1)
+    if (&p != kernel_owner && __atomic_load_n(&p.count, __ATOMIC_RELAXED) > 1)
         p.cache.observe(cpu, now, elapsed, [](unsigned i) { return x86::topology::get(i).llc; });
 #else
     (void)p;
@@ -90,28 +96,55 @@ size_t thread_count(Process& p) {
     return p.count;
 }
 
-// Slot reuse is allowed only after destroy clears the old identity. IDs
-// keep increasing so a reused slot never reuses a previous process identity.
-Process* create_kernel(const char* name) {
+// Reserve before allocating; unpublished failures return their entire charge.
+static Process* prepare(const char* name, task_resource::Error* error, task_resource::Origin origin,
+                        bool fail = false) {
     x86::IrqGuard guard;
+    if (error)
+        *error = task_resource::Error::invalid;
     if (!management_context() || !name)
         return nullptr;
-    LockedIrq pool(pool_lock);
-    for (size_t i = 0; i < 32; ++i) {
-        if (processes[i] && processes[i]->identity.value)
-            continue;
-        if (!next_id)
-            debug::panic("process", "PID exhaustion");
-        auto* p = new (storage[i]) Process;
-        processes[i] = p;
-        p->identity = {next_id++};
-        p->space = &kernel_space;
-        for (size_t c = 0; c < sizeof(p->label) - 1 && name[c]; ++c)
-            p->label[c] = name[c];
-        return p;
+    task_resource::Ticket charge;
+    auto failure =
+        task_resource::reserve(charge, task_resource::Kind::process, origin, sizeof(Process));
+    if (error)
+        *error = failure;
+    if (failure != task_resource::Error::none)
+        return nullptr;
+    auto* storage =
+        TUNIX_SELF_TESTS && fail ? nullptr : memory::allocate(sizeof(Process), alignof(Process));
+    if (!storage) {
+        if (error)
+            *error = task_resource::Error::memory;
+        return nullptr;
     }
-    return nullptr;
+    auto* p = new (storage) Process;
+    p->identity = {charge.identity()};
+    p->charge = static_cast<task_resource::Ticket&&>(charge);
+    p->space = &kernel_space;
+    for (size_t c = 0; c < sizeof(p->label) - 1 && name[c]; ++c)
+        p->label[c] = name[c];
+    p->charge.commit();
+    return p;
 }
+
+Process* create_kernel(const char* name, task_resource::Error* error,
+                       task_resource::Origin origin) {
+    return prepare(name, error, origin);
+}
+
+#if TUNIX_SELF_TESTS
+bool allocation_self_test() {
+    const auto before = task_resource::statistics();
+    task_resource::Error error;
+    if (prepare("failure-test", &error, task_resource::Origin::user, true) ||
+        error != task_resource::Error::memory)
+        return false;
+    const auto after = task_resource::statistics();
+    return before.bytes == after.bytes && before.processes.count() == after.processes.count() &&
+           before.user_bytes == after.user_bytes && before.user_processes == after.user_processes;
+}
+#endif
 
 void retain(Process& p) {
     auto n = __atomic_load_n(&p.references, __ATOMIC_RELAXED);
@@ -131,20 +164,23 @@ void release(Process& p) {
                                           __ATOMIC_RELAXED));
 }
 
-// Consume the sole owning reference before making the slot reusable. Each
+// Consume the sole owning reference before reclaiming storage. Each
 // attached thread owns a reference, so a live membership prevents destruction.
 bool destroy(Process& p) {
     x86::IrqGuard guard;
-    if (&p == &kernel_owner || !management_context())
+    if (&p == kernel_owner || !management_context())
         return false;
-    LockedIrq pool(pool_lock);
     unsigned sole = 1;
     if (!__atomic_compare_exchange_n(&p.references, &sole, 0u, false, __ATOMIC_ACQ_REL,
                                      __ATOMIC_RELAXED))
         return false;
     if (p.count)
         debug::panic("process", "unreferenced membership");
-    p.identity = {}; // No observers remain; slot may now be reused.
+    p.charge.retire();
+    auto charge = static_cast<task_resource::Ticket&&>(p.charge);
+    p.~Process();
+    if (!memory::deallocate(&p))
+        debug::panic("process", "object reclamation failed");
     return true;
 }
 
@@ -155,6 +191,8 @@ void attach(Process& p, thread::Thread& t) {
     LockedIrq guard(p.lock);
     t.process = &p;
     t.process_next = p.threads;
+    if (p.threads)
+        p.threads->process_previous = &t;
     p.threads = &t;
     __atomic_add_fetch(&p.count, size_t(1), __ATOMIC_RELAXED);
 }
@@ -162,12 +200,15 @@ void attach(Process& p, thread::Thread& t) {
 void detach(Process& p, thread::Thread& t) {
     {
         LockedIrq guard(p.lock);
-        auto** link = &p.threads;
-        while (*link && *link != &t)
-            link = &(*link)->process_next;
-        if (!*link)
+        if (t.process != &p)
             debug::panic("process", "missing thread membership");
-        *link = t.process_next;
+        if (t.process_previous)
+            t.process_previous->process_next = t.process_next;
+        else
+            p.threads = t.process_next;
+        if (t.process_next)
+            t.process_next->process_previous = t.process_previous;
+        t.process_previous = nullptr;
         __atomic_sub_fetch(&p.count, size_t(1), __ATOMIC_RELAXED);
         t.process = nullptr;
         t.process_next = nullptr;

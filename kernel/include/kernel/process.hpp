@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <kernel/task_resources.hpp>
 
 namespace kernel::thread {
 struct Thread;
@@ -27,8 +28,14 @@ void initialize_kernel_space(uint64_t root); // Bootstrap, before publishing any
 
 // Kernel groups provide identity and thread lifetime without address-space
 // isolation. The returned reference remains the caller's responsibility.
-Process* create_kernel(const char* name); // Any CPU, process/boot context.
+Process* create_kernel(
+    const char* name, task_resource::Error* error = nullptr,
+    task_resource::Origin origin = task_resource::Origin::kernel); // Any CPU, process/boot context.
+#if TUNIX_SELF_TESTS
+bool allocation_self_test();
+#endif
 Id id(const Process& process);
+task_resource::Origin origin(const Process& process);
 const char* name(const Process& process); // Valid while holding a reference.
 const AddressSpace& address_space(const Process& process);
 size_t thread_count(Process& process);
@@ -37,7 +44,7 @@ size_t thread_count(Process& process);
 // A reference must already be owned when retaining, never revive a raw pointer.
 void retain(Process& process);
 void release(Process& process);
-bool destroy(Process& process); // False while referenced or nonempty.
+bool destroy(Process& process); // Success invalidates the pointer; false while referenced/nonempty.
 void set_address_space(Process& process, const AddressSpace& space);
 uint64_t
 preferred_cpus(const Process& process); // Approximate cache hint, owning reference required.

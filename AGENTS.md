@@ -171,9 +171,17 @@ loop device, or installation of GRUB onto a host disk.
 
 ## Concurrency rules in the current design
 
-- Current limits are 32 CPUs, 128 threads, and 32 kernel process groups. Dense
-  CPU indexes differ from firmware APIC IDs. CPU-mask widths and backing storage
-  must be audited together before any further increase.
+- Current CPU capacity is 32; dense CPU indexes differ from firmware APIC IDs.
+  Thread and kernel process-owner objects are dynamically allocated. Transitional
+  admission defaults are 256 threads (128 for H2), 128 owners and 64 MiB of charged
+  object/stack/xstate storage (`TASK_THREAD_LIMIT`, `TASK_PROCESS_LIMIT`,
+  `TASK_MEMORY_MIB`). User-origin creation leaves reserves of 32 threads, eight
+  owners and 4 MiB for kernel work. Reservations and retired-but-held objects
+  remain charged. Successful reap/destroy immediately invalidates the pointer.
+  PID/TID lookup uses a sparse generation-aware index; group IDs remain reserved
+  while members exist. Family/group indexes and process incarnation pins survive
+  numeric PID reuse. Timer queues are intrusive AVL trees with no fixed capacity.
+  Libc still has 256 pthread slots; H1 arithmetic and VM limits remain separate.
 - Kernel threads share one CR3; user processes own private lower halves.
   Full roots share permanent supervisor ancestors. Always-on KPTI user roots
   share lower tables but expose only isolated entry code/data/descriptors/stacks.
@@ -190,12 +198,14 @@ loop device, or installation of GRUB onto a host disk.
   reclamation. Completion storage stays mapped until an acquire load sees zero.
   Futex bucket locks pin private waiter queues; order is bucket -> wait queue ->
   thread -> run queue. Timer callbacks/predicates never take the bucket lock.
-- User lifecycle creator references belong to BSP maintenance. Publish thread
-  retirement only after leaving its stack/root, and process status only after
-  siblings, IRQ ownership and memory are quiescent. Wait claims survive copyout.
-  BSP maintenance uses a coalesced event with no polling timer. Notify after user
-  retirement publication without touching the retired object; reparenting and
-  auto-reap disposition changes also request a scan. Consume pending before scanning.
+- Off-stack user retirement transfers creator ownership to CPU-local intrusive
+  queues. Ordinary pinned workers drain at most 32 items before yielding; idle
+  workers park on events without polling timers. Lookup leases postpone cleanup
+  until their final release requeues the task under its retirement lock.
+  The last reclaimed task owns process finalization; bulk VM/files/IPC cleanup
+  runs locally, IRQ teardown runs on the BSP, then the originating worker publishes
+  status. Clear-child-TID follows stack/root reclamation. Wait claims survive
+  copyout; disposition changes and reparenting handle auto-reap without global scans.
 - User VA reservations use an augmented AVL region index. Split metadata is
   prepared before mutation, and partial unmap may return ENOMEM. Anonymous
   and immutable image backing origins are reference counted across splits/fork.
@@ -605,3 +615,9 @@ An H2 owner accepting a preemption to a ready task commits its destination until
 dispatch, removal or incompatible affinity. Replanning must not redirect an
 accepted handoff indefinitely. The commitment does not release a live CPU slot;
 only its owner can acknowledge off-stack. Preserve the host churn regression.
+
+For dynamic task/process work, read `docs/task-scalability-plan.md`. Stage 1
+implements dynamic kernel objects and admission; later stages address indexed
+identities, retirement, timers, H1/VA scaling and libc. Target up to 65,536 tasks
+in a guest with up to 32 GiB RAM. H2 remains a bounded experiment. Neither this
+target nor million-task qualification is established by Stage 1.

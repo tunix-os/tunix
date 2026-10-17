@@ -1,4 +1,5 @@
 #include <sys/sem.h>
+#include <pthread.h>
 #include <tunix/capability.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -49,6 +50,35 @@ extern "C" void sysv_semaphore_tests() {
     check(!semctl(set, 0, IPC_STAT, argument) && state.sem_nsems == 2 &&
               state.sem_perm.cuid == getuid(),
           "stat");
+
+    struct ConcurrentUndo {
+        int set;
+        unsigned ready = 0, go = 0;
+    } concurrent{set};
+
+    pthread_t workers[8];
+    for (auto& worker : workers)
+        check(!pthread_create(
+                  &worker, nullptr,
+                  [](void* pointer) -> void* {
+                      auto& context = *static_cast<ConcurrentUndo*>(pointer);
+                      __atomic_add_fetch(&context.ready, 1u, __ATOMIC_RELEASE);
+                      while (!__atomic_load_n(&context.go, __ATOMIC_ACQUIRE))
+                          sched_yield();
+                      for (unsigned i = 0; i < 64; ++i) {
+                          sembuf operations[] = {{0, 1, SEM_UNDO}, {0, -1, SEM_UNDO}};
+                          check(!semop(context.set, operations, 2), "concurrent undo publication");
+                      }
+                      return nullptr;
+                  },
+                  &concurrent),
+              "undo worker create");
+    while (__atomic_load_n(&concurrent.ready, __ATOMIC_ACQUIRE) != 8)
+        sched_yield();
+    __atomic_store_n(&concurrent.go, 1u, __ATOMIC_RELEASE);
+    for (auto worker : workers)
+        check(!pthread_join(worker, nullptr), "undo worker join");
+    check(semctl(set, 0, GETVAL) == 2, "concurrent undo atomic values");
     pid_t child = fork();
     check(child >= 0, "undo fork");
     if (!child) {
@@ -93,6 +123,8 @@ extern "C" void sysv_semaphore_tests() {
     child = fork();
     check(child >= 0, "removal waiter fork");
     if (!child) {
+        sembuf prepare[] = {{0, 1, SEM_UNDO}, {0, -1, 0}};
+        check(!semop(set, prepare, 2), "removed set owns undo reference");
         sembuf take{0, -1, 0};
         check(semop(set, &take, 1) == -1 && errno == EIDRM, "removal interrupts blocked operation");
         _exit(0);

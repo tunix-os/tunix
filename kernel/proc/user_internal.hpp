@@ -5,10 +5,23 @@
 #include <tunix/abi.h>
 #include <kernel/vfs.hpp>
 #include <kernel/credentials.hpp>
+#include <kernel/task_index.hpp>
+#include <kernel/object_index.hpp>
 
 namespace kernel::user {
-constexpr unsigned max_processes = 32, max_signal_depth = 4;
+constexpr unsigned max_signal_depth = 4;
 struct Process;
+struct Task;
+struct Group;
+
+struct IdRecord {
+    Process* process = nullptr;
+    Task* task = nullptr;
+    Group* group = nullptr;
+};
+
+using IdentityIndex = IdIndex<IdRecord, IndexMemory>;
+using UserIdentity = IdentityIndex::Identity;
 
 struct SignalSave {
     uintptr_t address = 0;
@@ -22,6 +35,14 @@ struct Task {
     Process* process = nullptr;
     thread::Thread* thread = nullptr;
     Task* next = nullptr;
+    Task* previous = nullptr;
+    UserIdentity identity;
+    unsigned references = 1; // Retirement owner plus indexed-lookup leases.
+    Task* retire_next = nullptr;
+    SpinLock retirement_lock;
+    bool reap_waiting = false;
+    unsigned reaper_cpu = 0;
+    bool visible = false, retiring = false;
     thread::WaitQueue* interrupt_wait = nullptr; // Pinned by InterruptWait registration.
     int32_t tid = 0;
     x86::InterruptFrame initial{};
@@ -65,13 +86,23 @@ enum class State { building, live, exiting, zombie };
 struct Process {
     unsigned references = 1; // Registry plus tasks and temporary lookup pins.
     int32_t pid = 0, parent = 0, group = 0;
+    UserIdentity identity;
+    uint64_t incarnation = 0;
+    bool registered = false, waitable = false;
+    Process* parent_owner = nullptr; // Owning pin, changed under relationship lock.
+    Group* group_owner = nullptr;
+    ObjectNode global_node, child_node, group_node, wait_node;
+    ObjectIndex children, waitable_children;
     process::Process* kernel_owner = nullptr;
     process::AddressSpace descriptor{process::AddressSpace::Kind::user};
     Space* space = nullptr;
     thread::Mutex image_lock;
     SpinLock tasks_lock; // Membership, pending signals, wait status only.
     Task* tasks = nullptr;
-    unsigned task_count = 0;
+    unsigned task_count = 0, live_tasks = 0;
+    Process* finalize_next = nullptr;
+    unsigned finalize_cpu = 0;
+    bool controller_done = false;
     State state = State::building;
     bool dying = false, stopped = false, executed = false;
     int status = 0;
@@ -110,21 +141,38 @@ long credential_syscall(int operation, uint64_t a, uint64_t b, uint64_t c);
 Task* current_task();
 Process* lookup(int32_t pid);
 
-struct Snapshot {
-    Process* entries[max_processes]{};
+// Bounded traversal by stable creation incarnation. Newer processes are excluded;
+// concurrent removals/group changes may be skipped. Every result owns a pin.
+class ProcessCursor {
+public:
+    explicit ProcessCursor(int32_t group = 0, Process* parent = nullptr);
+    ~ProcessCursor();
+    Process* next();
+    ProcessCursor(const ProcessCursor&) = delete;
+    ProcessCursor& operator=(const ProcessCursor&) = delete;
 
-    Process** begin() {
-        return entries;
-    }
-
-    Process** end() {
-        return entries + max_processes;
-    }
+private:
+    Group* group_ = nullptr;
+    Process* parent_ = nullptr;
+    uint64_t next_ = 1, limit_ = 0;
+    bool group_filter_ = false;
 };
 
-Snapshot process_snapshot(); // Each non-null entry owns a lookup pin.
+bool register_process(Process&, Process*, task_resource::Error*);
+void remove_process(Process&);
+Process* lookup_parent(Process&);
+void reparent_children(Process&);
+void refresh_waitable(Process&);
+Process* claim_child(Process&, int32_t pid, unsigned options, bool& any, bool& reap, int& status);
+bool child_ready(Process&, int32_t pid, unsigned options);
+long change_group(Process&, int32_t group);
+bool register_task(Task&, task_resource::Error*);
+void unregister_task(Task&);
+void rekey_task(Task&);
+Task* lookup_task(int32_t pid, int32_t tid);
+void put_task(Task&);
+void retain(Process& process); // Caller already owns a pin; never revive a raw pointer.
 void put(Process& process);
-int32_t allocate_id();
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
                   uintptr_t child_tid, uintptr_t tls);
 long wait_child(int32_t pid, uintptr_t status, unsigned options);
@@ -134,6 +182,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
 long process_group(int operation, int32_t pid, int32_t group);
 void send_child_event(Process& process, int code, int status);
 void discard_child_statuses(Process& parent);
+void auto_reap(Process&);
 long signal_action(int signo, uintptr_t action, uintptr_t previous);
 long signal_mask(int how, uintptr_t mask, uintptr_t previous);
 long signal_pending(uintptr_t mask);

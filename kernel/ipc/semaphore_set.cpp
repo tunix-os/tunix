@@ -15,6 +15,8 @@ struct Semaphore {
 };
 
 struct Undo {
+    task_resource::Ticket charge;
+    ObjectNode node;
     user::Process* process = nullptr;
     int adjustment[maximum_sems]{};
 };
@@ -30,7 +32,7 @@ struct Set {
     uint64_t sequence = 0;
     thread::WaitQueue changed;
     Semaphore semaphores[maximum_sems];
-    Undo undo[user::max_processes];
+    ObjectIndex undo;
 };
 
 SpinLock registry_lock;
@@ -44,6 +46,43 @@ struct Charge {
 
 int next_id = 1;
 
+void destroy_undo(Undo* row) {
+    if (!row)
+        return;
+    auto* owner = row->process;
+    auto charge = static_cast<task_resource::Ticket&&>(row->charge);
+    row->~Undo();
+    if (!memory::deallocate(row))
+        debug::panic("sem", "undo reclamation failed");
+    if (owner)
+        user::put(*owner);
+}
+
+struct PreparedUndo {
+    Undo* row = nullptr;
+
+    ~PreparedUndo() {
+        destroy_undo(row);
+    }
+
+    long prepare() {
+        if (row)
+            return 0;
+        task_resource::Ticket charge;
+        if (task_resource::reserve(charge, task_resource::Kind::metadata,
+                                   task_resource::Origin::user,
+                                   sizeof(Undo)) != task_resource::Error::none)
+            return -TU_ENOSPC;
+        auto* storage = memory::allocate(sizeof(Undo), alignof(Undo));
+        if (!storage)
+            return -TU_ENOMEM;
+        row = new (storage) Undo;
+        row->charge = static_cast<task_resource::Ticket&&>(charge);
+        row->charge.commit();
+        return 0;
+    }
+};
+
 void put(Set* set) {
     if (__atomic_sub_fetch(&set->references, 1u, __ATOMIC_ACQ_REL))
         return;
@@ -55,6 +94,11 @@ void put(Set* set) {
                 --charge.count;
                 break;
             }
+    }
+    while (auto* node = set->undo.lower_bound(0)) {
+        auto* row = static_cast<Undo*>(node->object);
+        set->undo.remove(*node);
+        destroy_undo(row);
     }
     set->~Set();
     memory::deallocate(set);
@@ -93,9 +137,9 @@ void publish(Set& set) {
 }
 
 void reset_undo(Set& set, unsigned first, unsigned count) {
-    for (auto& row : set.undo)
+    for (auto* node = set.undo.lower_bound(0); node; node = set.undo.lower_bound(node->key + 1))
         for (unsigned i = first; i < first + count; ++i)
-            row.adjustment[i] = 0;
+            static_cast<Undo*>(node->object)->adjustment[i] = 0;
 }
 }
 
@@ -318,7 +362,26 @@ long semaphore_operate(int id, uintptr_t address, size_t count) {
         access |= operations[i].sem_op ? 2u : 4u;
         undo |= (operations[i].sem_flg & TU_SEM_UNDO) && operations[i].sem_op;
     }
+    // A candidate is prepared without the set lock. Competing callers may
+    // publish a row first; the unused candidate is reclaimed outside all locks.
     const auto credentials = user::credentials(process);
+    PreparedUndo candidate;
+    if (undo) {
+        bool missing = true;
+        {
+            LockedIrq guard(set.lock);
+            if (set.removed)
+                return -TU_EIDRM;
+            if (!allowed(set, credentials, access))
+                return -TU_EACCES;
+            missing = !set.undo.find(process.incarnation);
+        }
+        if (missing) {
+            const auto error = candidate.prepare();
+            if (error)
+                return error;
+        }
+    }
     for (;;) {
         uint64_t sequence;
         unsigned blocked = 0;
@@ -330,16 +393,8 @@ long semaphore_operate(int id, uintptr_t address, size_t count) {
             if (!allowed(set, credentials, access))
                 return -TU_EACCES;
             int values[maximum_sems], adjustments[maximum_sems]{};
-            Undo* row = nullptr;
-            Undo* empty = nullptr;
-            for (auto& entry : set.undo) {
-                if (entry.process == &process)
-                    row = &entry;
-                if (!entry.process)
-                    empty = &entry;
-            }
-            if (undo && !row && !empty)
-                return -TU_ENOSPC;
+            auto* node = set.undo.find(process.incarnation);
+            auto* row = node ? static_cast<Undo*>(node->object) : nullptr;
             for (unsigned i = 0; i < set.count; ++i) {
                 values[i] = set.semaphores[i].value;
                 if (row)
@@ -370,9 +425,12 @@ long semaphore_operate(int id, uintptr_t address, size_t count) {
             }
             if (complete) {
                 if (undo && !row) {
-                    row = empty;
-                    *row = {};
+                    row = candidate.row;
+                    candidate.row = nullptr;
+                    user::retain(process);
                     row->process = &process;
+                    if (!set.undo.insert(row->node, process.incarnation, row))
+                        debug::panic("sem", "duplicate undo owner");
                 }
                 for (unsigned i = 0; i < set.count; ++i) {
                     set.semaphores[i].value = values[i];
@@ -433,26 +491,26 @@ void semaphore_exit(user::Process& process) {
         }
         if (!set)
             continue;
-        bool changed = false;
+        Undo* retired = nullptr;
         {
             LockedIrq guard(set->lock);
-            for (auto& row : set->undo)
-                if (row.process == &process) {
-                    for (unsigned i = 0; i < set->count; ++i) {
-                        int value = set->semaphores[i].value + row.adjustment[i];
-                        // Linux-compatible bounded recovery when intervening
-                        // operations make the entire adjustment impossible.
-                        set->semaphores[i].value = value < 0               ? 0
-                                                   : value > maximum_value ? maximum_value
-                                                                           : value;
-                        if (row.adjustment[i])
-                            set->semaphores[i].pid = process.pid;
-                    }
-                    row = {};
-                    publish(*set);
-                    changed = true;
+            if (auto* node = set->undo.find(process.incarnation)) {
+                retired = static_cast<Undo*>(node->object);
+                set->undo.remove(*node);
+                for (unsigned i = 0; i < set->count; ++i) {
+                    int value = set->semaphores[i].value + retired->adjustment[i];
+                    // Linux-compatible bounded recovery after intervening operations.
+                    set->semaphores[i].value = value < 0               ? 0
+                                               : value > maximum_value ? maximum_value
+                                                                       : value;
+                    if (retired->adjustment[i])
+                        set->semaphores[i].pid = process.pid;
                 }
+                publish(*set);
+            }
         }
+        const bool changed = retired != nullptr;
+        destroy_undo(retired);
         if (changed)
             set->changed.wake_all();
         put(set);

@@ -289,9 +289,26 @@ void steal_test(unsigned cpus) {
         &observed, {0});
     check(task && set_affinity(*task, (1ull << cpus) - 1));
     const auto limit = clock::now() + 1000000000;
+    // The source CPU is intentionally prevented from processing its balance
+    // deadline. Idle HLT peers inspect only bounded rotating candidates, so a
+    // single wake need not visit this source when LLC topology is unknown.
+    // Supply one wake round per CPU instead of relying on incidental VM wakes.
+    for (unsigned round = 0; round < cpus && !finished(*task); ++round) {
+        for (unsigned cpu = 1; cpu < cpus; ++cpu)
+            check(smp::call({cpu}, [](void*) {}, nullptr));
+        const auto next = clock::now() + 1000000;
+        while (!finished(*task) && clock::now() < next)
+            x86::pause();
+    }
     while (!finished(*task) && clock::now() < limit)
         x86::pause();
-    check(finished(*task) && observed > 1 && reap(*task));
+    const bool retired = finished(*task);
+    const bool remote = observed > 1;
+    const bool reclaimed = retired && reap(*task);
+    if (!retired || !remote || !reclaimed)
+        KLOG(error, "scheduler-test", "steal retired=%u observed=%u reclaimed=%u",
+             uint64_t(retired), uint64_t(observed), uint64_t(reclaimed));
+    check(retired && remote && reclaimed);
 }
 
 #if (TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST) || TUNIX_SCHED_SHARED
@@ -361,6 +378,46 @@ void busy_assistance_test(unsigned cpus, bool restricted) {
 }
 #endif
 
+void timer_population_test() {
+    if constexpr (task_resource::thread_limit < 256)
+        return; // H2 keeps its separate bounded population contract.
+
+    struct Probe {
+        Completion start;
+        uint64_t deadline = 0;
+        unsigned entered = 0;
+    } probe;
+
+    Thread* tasks[160]{};
+    for (auto& task : tasks) {
+        task = create(
+            [](void* arg) {
+                auto& p = *static_cast<Probe*>(arg);
+                check(p.start.wait() == WaitResult::ready);
+                __atomic_add_fetch(&p.entered, 1u, __ATOMIC_RELEASE);
+                check(sleep_until(p.deadline));
+            },
+            &probe, {0});
+        check(task);
+    }
+    probe.deadline = clock::now() + 1000000000;
+    probe.start.signal();
+    while (__atomic_load_n(&probe.entered, __ATOMIC_ACQUIRE) != 160) {
+        check(clock::now() < probe.deadline);
+        yield();
+    }
+    for (auto* task : tasks)
+        await_sleep(*task);
+    {
+        const auto flags = x86::irq_save();
+        check(x86::current_cpu().timers.size() >= 160);
+        x86::irq_restore(flags);
+    }
+    for (auto* task : tasks)
+        check(join(*task, clock::now() + 2000000000) == WaitResult::ready && reap(*task));
+    KLOG(info, "scheduler", "160 simultaneous CPU-local timed sleepers passed");
+}
+
 void orchestrate(void*) {
     Test test;
     Thread* tasks[x86::max_cpus]{};
@@ -381,6 +438,7 @@ void orchestrate(void*) {
     busy_assistance_test(cpus, false);
     busy_assistance_test(cpus, true);
 #endif
+    timer_population_test();
     wait_tests(cpus);
     rw_tests(cpus);
     {

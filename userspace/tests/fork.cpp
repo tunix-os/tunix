@@ -5,10 +5,19 @@
 extern "C" void __tunix_thread_generation_boundary();
 
 namespace {
-void check(bool ok) {
+void check(bool ok, unsigned line = __builtin_LINE()) {
     if (!ok) {
         const char message[] = "atfork: FAILED\n";
         write(2, message, sizeof(message) - 1);
+        char digits[16];
+        unsigned n = 0;
+        do {
+            digits[n++] = char('0' + line % 10);
+            line /= 10;
+        } while (line);
+        while (n)
+            write(2, &digits[--n], 1);
+        write(2, "\n", 1);
         _exit(94);
     }
 }
@@ -222,9 +231,9 @@ extern "C" void atfork_tests() {
     }
     // Exhaust real process slots: parent callbacks must run on syscall failure,
     // release application/libc locks, and preserve the actual syscall errno.
-    pid_t children[40];
+    pid_t children[128];
     unsigned count = 0;
-    for (; count < 40; ++count) {
+    for (; count < 128; ++count) {
         trace = 0;
         auto pid = fork();
         if (!pid) {
@@ -239,7 +248,7 @@ extern "C" void atfork_tests() {
         }
         children[count] = pid;
     }
-    check(count && count < 40);
+    check(count > 32 && count < 128);
     for (unsigned i = 0; i < count; ++i)
         reap(children[i]);
     trace = 0;

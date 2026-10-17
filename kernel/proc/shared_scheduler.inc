@@ -1,7 +1,7 @@
 // Included in thread.cpp's private adapter namespace. Keep Thread locks outside
 // domain locks; no domain lock spans a switch, allocation or synchronous RPC.
 static_assert(x86::max_cpus <= sched::SharedPolicy::max_cpus);
-static_assert(sizeof(threads) / sizeof(threads[0]) <= sched::SharedPolicy::max_tasks);
+static_assert(task_resource::thread_limit <= sched::SharedPolicy::max_tasks);
 static_assert(TUNIX_SCHED_PROTECT_NS >= 0 && TUNIX_SCHED_PROTECT_NS <= 1000000000);
 
 struct alignas(64) SharedDomain {

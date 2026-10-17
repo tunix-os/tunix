@@ -5,7 +5,6 @@
 
 namespace kernel::thread {
 struct Thread;
-constexpr unsigned maximum_threads = 128;
 
 struct Id {
     uint64_t value;
@@ -17,8 +16,9 @@ constexpr x86::CpuId automatic_cpu{UINT32_MAX};
 // Explicit CPU selects singleton affinity; the default allows all online CPUs.
 Thread* create(Function function, void* context, x86::CpuId cpu = automatic_cpu);
 Thread* create(process::Process& owner, Function function, void* context,
-               x86::CpuId cpu = automatic_cpu);
-Thread* create_suspended(process::Process& owner, Function function, void* context);
+               x86::CpuId cpu = automatic_cpu, task_resource::Error* error = nullptr);
+Thread* create_suspended(process::Process& owner, Function function, void* context,
+                         task_resource::Error* error = nullptr);
 bool start(Thread& thread); // Publish fully prepared execution state once.
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 bool initial_weight(Thread& thread, uint32_t weight); // Unpublished diagnostic tasks only.
@@ -59,6 +59,7 @@ bool sleep_until(uint64_t deadline);
 // finished means the old stack is retired, not that storage was freed.
 // reap additionally requires sole ownership and quiescent timer/deferred state.
 bool finished(const Thread& thread);
+// Success immediately invalidates the pointer, including object metadata.
 bool reap(Thread& thread);
 void prepare_cpu_shadows(x86::CpuLocal& cpu); // BSP, before AP startup.
 void initialize_local();

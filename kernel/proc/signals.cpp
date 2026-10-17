@@ -253,11 +253,12 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         return -TU_EPERM;
     const auto authority = credentials(*caller.process);
     if (tid) {
-        auto* p = lookup(pid);
-        if (!p)
+        auto* target = lookup_task(pid, tid);
+        if (!target)
             return -TU_ESRCH;
+        auto* p = target->process;
         if (p != caller.process && !authority.may_signal(credentials(*p))) {
-            put(*p);
+            put_task(*target);
             return -TU_EPERM;
         }
         // Pin the target membership while choosing the thread. Posting normally
@@ -266,21 +267,19 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         const auto a = signo ? action(*p, signo) : tunix_sigaction{};
         {
             LockedIrq guard(p->tasks_lock);
-            for (auto* t = p->tasks; t; t = t->next)
-                if (t->tid == tid) {
-                    found = true;
-                    if (signo && signo != TU_SIGKILL && signo != TU_SIGSTOP &&
-                        signo != TU_SIGCONT && a.handler != 1 &&
-                        (a.handler || !ignored_default(signo) ||
-                         (__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))) {
-                        t->pending |= bit(signo);
-                        t->info[signo] = {signo, -6, caller.process->pid, 0, 0};
-                        if (!(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))
-                            __atomic_store_n(&t->thread->interrupt_requested, true,
-                                             __ATOMIC_RELEASE);
-                    }
-                    break;
+            auto* t = target;
+            if (t->tid == tid && __atomic_load_n(&t->visible, __ATOMIC_ACQUIRE)) {
+                found = true;
+                if (signo && signo != TU_SIGKILL && signo != TU_SIGSTOP && signo != TU_SIGCONT &&
+                    a.handler != 1 &&
+                    (a.handler || !ignored_default(signo) ||
+                     (__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))) {
+                    t->pending |= bit(signo);
+                    t->info[signo] = {signo, -6, caller.process->pid, 0, 0};
+                    if (!(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))
+                        __atomic_store_n(&t->thread->interrupt_requested, true, __ATOMIC_RELEASE);
                 }
+            }
         }
         if (found && signo) {
             if (signo == TU_SIGKILL || signo == TU_SIGSTOP || signo == TU_SIGCONT)
@@ -288,7 +287,7 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
             else
                 wake_interruptible(*p);
         }
-        put(*p);
+        put_task(*target);
         return found ? 0 : -TU_ESRCH;
     }
     if (pid > 0) {
@@ -307,7 +306,12 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
     // Group delivery succeeds when at least one selected target is permitted.
     // Sessions/SIGCONT session exceptions remain outside the implemented ABI.
     bool found = false, allowed = false;
-    for (auto* p : process_snapshot()) {
+    if (pid == INT32_MIN)
+        return -TU_ESRCH;
+    ProcessCursor cursor(pid == 0    ? __atomic_load_n(&caller.process->group, __ATOMIC_ACQUIRE)
+                         : pid == -1 ? 0
+                                     : -pid);
+    while (auto* p = cursor.next()) {
         if (!p)
             continue;
         const bool selected =

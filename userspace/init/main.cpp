@@ -12,6 +12,7 @@ extern "C" void shared_memory_tests();
 extern "C" void pshared_tests();
 extern "C" void ring_tests();
 extern "C" void sysv_semaphore_tests();
+extern "C" void identity_tests();
 extern "C" void sysv_message_tests();
 extern "C" void posix_queue_tests();
 extern "C" void named_memory_tests();
@@ -970,6 +971,7 @@ extern "C" int main(int argc, char** argv, char**) {
     pshared_tests();
     ring_tests();
     sysv_semaphore_tests();
+    identity_tests();
     sysv_message_tests();
     posix_queue_tests();
     named_memory_tests();

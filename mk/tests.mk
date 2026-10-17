@@ -463,3 +463,33 @@ $(BUILD_DIR)/tests/queued_spinlock_test: tests/queued_spinlock_test.cpp kernel/i
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+.PHONY: test-task-budget
+test: test-task-budget
+test-task-budget: $(BUILD_DIR)/tests/task_budget_test
+	$(BUILD_DIR)/tests/task_budget_test
+
+$(BUILD_DIR)/tests/task_budget_test: tests/task_budget_test.cpp kernel/include/kernel/task_budget.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+.PHONY: test-id-index
+test: test-id-index
+test-id-index: $(BUILD_DIR)/tests/id_index_test
+	$(BUILD_DIR)/tests/id_index_test
+
+$(BUILD_DIR)/tests/id_index_test: tests/id_index_test.cpp kernel/include/kernel/id_index.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+.PHONY: test-object-index
+test: test-object-index
+test-object-index: $(BUILD_DIR)/tests/object_index_test
+	$(BUILD_DIR)/tests/object_index_test
+
+$(BUILD_DIR)/tests/object_index_test: tests/object_index_test.cpp kernel/include/kernel/object_index.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"

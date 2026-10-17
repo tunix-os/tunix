@@ -511,7 +511,10 @@ atomically, including duplicate references to one semaphore. Blocking arrays mak
 no partial changes; NOWAIT returns EAGAIN. Read permission is required for zero
 waits and alter permission for changes, including both for mixed arrays. GETALL,
 SETALL, GETVAL, SETVAL, GETPID, GETNCNT, GETZCNT and IPC_STAT/SET/RMID are supported.
-SETVAL/SETALL clear affected undo adjustments. SEM_UNDO belongs to the process,
+Undo rows are allocated on demand outside set locks, charged to metadata budgets,
+and indexed by immutable process incarnation. Each row owns a process reference;
+numeric PID reuse cannot inherit adjustments. SETVAL/SETALL clear affected undo
+adjustments. SEM_UNDO belongs to the process,
 is not copied at fork, survives exec and is applied at last-thread retirement
 before publishing exit status. Impossible exit adjustments clamp to 0..32767.
 Removal wakes blocked operations with EIDRM; ordinary interruption returns EINTR.

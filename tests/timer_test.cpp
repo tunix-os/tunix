@@ -5,10 +5,10 @@
 #include <memory>
 #include <vector>
 
-// Queue tests use the production heap without an architectural event backend.
+// Queue tests use the production tree without an architectural event backend.
 void kernel::timer::Timer::deliver(void*) {}
 
-// Test the production indexed heap independently of event hardware, then
+// Test the production intrusive tree independently of event hardware, then
 // check fixed-point time conversion and remote-TSC admission bounds.
 int main() {
     assert(kernel::clock::valid_tsc_sample(100, 105, 110, 20));
@@ -19,7 +19,7 @@ int main() {
     using namespace kernel::timer;
     Queue queue;
     std::vector<std::unique_ptr<Timer>> nodes;
-    for (unsigned i = 0; i < Queue::capacity + 1; ++i)
+    for (unsigned i = 0; i < 1024; ++i)
         nodes.emplace_back(new Timer(nullptr));
     uint32_t random = 0x17acba45;
     for (unsigned step = 0; step < 50000; ++step) {
@@ -27,17 +27,16 @@ int main() {
         random ^= random >> 17;
         random ^= random << 5;
         auto& timer = *nodes[random % nodes.size()];
-        if (timer.index != SIZE_MAX)
+        if (timer.queue != nullptr)
             assert(queue.remove(timer));
         else {
             timer.deadline = random % 1000;
-            const bool space = queue.size() < Queue::capacity;
-            assert(queue.insert(timer) == space);
+            assert(queue.insert(timer));
         }
         uint64_t earliest = UINT64_MAX;
         size_t count = 0;
         for (const auto& t : nodes)
-            if (t->index != SIZE_MAX) {
+            if (t->queue != nullptr) {
                 ++count;
                 if (t->deadline < earliest)
                     earliest = t->deadline;
@@ -53,11 +52,18 @@ int main() {
         previous = t->deadline;
         assert(queue.remove(*t));
     }
-    for (unsigned i = 0; i < Queue::capacity; ++i)
-        assert(queue.insert(*nodes[i]));
-    assert(!queue.insert(*nodes.back()));
-    for (unsigned i = 0; i < Queue::capacity; ++i)
-        assert(queue.remove(*nodes[i]));
+    for (unsigned i = nodes.size(); i < 65536; ++i)
+        nodes.emplace_back(new Timer(nullptr));
+    Queue other;
+    for (auto& timer : nodes) {
+        timer->deadline = UINT64_MAX; // Equal and terminal deadlines preserve distinct membership.
+        assert(queue.insert(*timer));
+        assert(!other.remove(*timer));
+    }
+    assert(queue.size() == 65536);
+    for (auto& timer : nodes)
+        assert(queue.remove(*timer));
+    assert(!queue.first());
     kernel::clock::Scale scale;
     assert(!scale.initialize(0) && !scale.initialize(UINT64_MAX));
     for (auto hz : {3579545ull, 100000000ull, 3400000000ull}) {
@@ -66,5 +72,6 @@ int main() {
         assert(second <= 1000000000 && second >= 999990000);
         assert(scale.ns(hz * 86400) >= scale.ns(hz * 86399));
     }
-    std::puts("PASS: indexed timer heap, cancellation, capacity and fixed-point clock conversion");
+    std::puts(
+        "PASS: intrusive timer tree, cancellation, 65536 members and fixed-point clock conversion");
 }

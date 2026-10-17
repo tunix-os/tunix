@@ -199,8 +199,10 @@ not a proof of zero inter-CPU skew. Suspend/resume and hotplug require new epoch
 validation and are not supported yet.
 
 TSC deadline requires a locally qualified TSC and its CPUID feature; otherwise
-LAPIC countdown is calibrated independently. Indexed per-CPU software timer
-heaps arm the earliest timer, maintenance, or scheduling deadline. Hard IRQs
+LAPIC countdown is calibrated independently. Intrusive per-CPU AVL timer trees
+arm the earliest timer, maintenance, or scheduling deadline. Their cached minimum
+is constant-time; insertion/cancellation is logarithmic and allocation-free, with
+no fixed population limit. Equal deadlines use object addresses as internal ties. Hard IRQs
 queue at most 32 expirations; callbacks run on deferred workers. Cancellation
 must finish both queue removal and callback ownership before reclamation.
 
@@ -218,10 +220,30 @@ idle pulls; `SCHED_LLC_ASSIST=0` retains the local baseline. Initial topology-aw
 placement scans the bounded CPU array, preferring idle
 physical cores and then idle SMT siblings. Optional `SCHED_GROUP_LLC=1` adds
 measured process LLC hints; it is not hierarchical group scheduling. There is no
-user priority, SMT capacity scaling or NUMA policy. Current capacity is 32 CPUs,
-128 threads, and 32 kernel process groups. A bounded CPU-mask helper handles empty/full masks and TLB
-acknowledgment width is compile-time checked; increasing capacity still requires
-larger storage and CPU sets.
+user priority, SMT capacity scaling or NUMA policy. Current CPU capacity is 32.
+Thread and kernel process-owner metadata are heap allocated; process membership
+uses constant-time intrusive unlinking. Default transitional admission budgets
+are 256 threads (128 with H2), 128 owners and 64 MiB of charged storage. Counts
+include reservations, live objects and retirement awaiting final references.
+The public process registry is sparse and dynamically populated; kernel owners
+remain a distinct ownership layer.
+A bounded CPU-mask helper handles empty/full masks and TLB acknowledgment width
+is compile-time checked.
+
+The [dynamic task/process plan](task-scalability-plan.md) addresses software-task
+capacity separately: dynamic objects and IDs, resource admission, queued
+reclamation, timer/runtime limits and scalable H1 bookkeeping. Stages 1–3 implement
+admission, dynamic kernel object lifetime, sparse identities, queued reclamation
+and intrusive timers. Later stages target up to 65,536
+guest tasks with up to 32 GiB of VM RAM; this capacity is not yet implemented.
+Admission charges cover requested object bytes and ordinary/shadow/xstate page
+backing, not user mappings, heap rounding, cached slabs or page tables. They are
+not RSS. User creation leaves 32 threads, eight owners and 4 MiB unavailable to
+userspace, while kernel creation still obeys the total limits. Limit/identity
+exhaustion propagates as EAGAIN and backing allocation failure as ENOMEM.
+Short admission locks never span allocation, queue operations or reclamation;
+no admission work occurs in dispatch. Successful reap/destroy frees metadata
+immediately, so callers must stop accessing the object.
 
 The [tickless SMP/LLC scheduler proposal](scheduler-plan.md) records researched
 replacement options and a staged implementation plan. Topology, telemetry,
@@ -394,3 +416,18 @@ lock spans a topology acquisition. Object page locks nest below space page domai
 Per-object short locks serialize queue metadata; namespace/table locks cover only
 lookup/publication except the explicitly sleeping named-memory create transaction.
 See docs/ipc.md for exact quotas, acceptance points and compatibility limitations.
+
+### Scalable task identity and retirement
+
+Sparse generation-aware PID/TID lookup pins objects under leaf locks. Numeric
+identities can be reused only after process, task and group claims all disappear;
+terminal generations retire permanently. Intrusive family, waitable-child and
+group indexes avoid global snapshots. Broad signal traversal uses bounded lock
+holds and an incarnation watermark; concurrently moved members may be skipped.
+
+Off-stack retirement transfers user task ownership into CPU-local intrusive
+queues. Pinned ordinary workers drain at most 32 items before yielding and park
+on event predicates. The last task owns finalization, with a BSP queue phase for
+IRQ controllers before publishing status. No polling timer or process-wide scan
+is needed to find cleanup work. See task-scalability-plan.md for the remaining
+H1, VM and libc scaling limits and qualification evidence.

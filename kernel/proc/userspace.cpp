@@ -7,6 +7,7 @@
 #include <new>
 #include <kernel/terminal.hpp>
 #include <kernel/keyboard.hpp>
+#include <kernel/smp.hpp>
 #include <tunix/elf_properties.hpp>
 #include <tunix/tls_layout.hpp>
 
@@ -14,14 +15,49 @@ extern "C" [[noreturn]] void x86_enter_user(kernel::x86::InterruptFrame*);
 
 namespace kernel::user {
 namespace {
-SpinLock registry_lock;
-Process* processes[max_processes]{};
-int32_t next_identity = 1;
 
-// One BSP consumer scans the bounded process registry. No retired pointers are
-// queued: the registry/task lists retain ownership until maintenance claims it.
-alignas(64) bool maintenance_pending = false;
-thread::WaitQueue maintenance_events;
+// Permanent CPU-local queues own creator references after off-stack publication.
+struct alignas(64) Reaper {
+    SpinLock lock;
+    Task* tasks = nullptr;
+    Task* task_tail = nullptr;
+    Process* processes = nullptr;
+    Process* process_tail = nullptr;
+    unsigned pending = 0;
+    thread::WaitQueue events;
+};
+
+Reaper reapers[x86::max_cpus];
+
+void enqueue_task(Task& task) {
+    auto& queue = reapers[task.reaper_cpu];
+    {
+        LockedIrq guard(queue.lock);
+        task.retire_next = nullptr;
+        if (queue.task_tail)
+            queue.task_tail->retire_next = &task;
+        else
+            queue.tasks = &task;
+        queue.task_tail = &task;
+        __atomic_add_fetch(&queue.pending, 1u, __ATOMIC_RELEASE);
+    }
+    queue.events.wake_one();
+}
+
+void enqueue_process(Process& p, unsigned cpu) {
+    auto& queue = reapers[cpu];
+    {
+        LockedIrq guard(queue.lock);
+        p.finalize_next = nullptr;
+        if (queue.process_tail)
+            queue.process_tail->finalize_next = &p;
+        else
+            queue.processes = &p;
+        queue.process_tail = &p;
+        __atomic_add_fetch(&queue.pending, 1u, __ATOMIC_RELEASE);
+    }
+    queue.events.wake_one();
+}
 
 struct Image {
     const uint8_t* begin;
@@ -31,10 +67,6 @@ struct Image {
 template <class T> T* object() {
     auto* storage = memory::allocate(sizeof(T), alignof(T));
     return storage ? new (storage) T : nullptr;
-}
-
-void retain(Process& p) {
-    __atomic_add_fetch(&p.references, 1u, __ATOMIC_RELAXED);
 }
 
 void release_actions(Actions* actions) {
@@ -97,15 +129,19 @@ long string(Space& space, uintptr_t address, char* output, size_t capacity) {
 
 // The registry owns a process until its wait status is consumed. Preparation
 // stays invisible (building), and failure drops every resource before reuse.
-Process* prepare_process(Process* parent, uint64_t flags) {
+Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* error = nullptr) {
+    if (error)
+        *error = task_resource::Error::memory;
     auto* p = object<Process>();
     if (!p)
         return nullptr;
-    p->kernel_owner = process::create_kernel("userspace");
+    p->kernel_owner = process::create_kernel("userspace", error, task_resource::Origin::user);
     if (!p->kernel_owner) {
         memory::deallocate(p);
         return nullptr;
     }
+    if (error)
+        *error = task_resource::Error::memory;
     p->actions = object<Actions>();
     p->files = vfs::create_files();
     if (!p->actions || !p->files) {
@@ -113,8 +149,6 @@ Process* prepare_process(Process* parent, uint64_t flags) {
         return nullptr;
     }
     if (parent) {
-        p->parent = parent->pid;
-        p->group = __atomic_load_n(&parent->group, __ATOMIC_ACQUIRE);
         {
             LockedIrq guard(parent->authority_lock);
             p->credentials = parent->credentials;
@@ -152,39 +186,13 @@ Process* prepare_process(Process* parent, uint64_t flags) {
         }
         p->capabilities = 1ull << TU_DEVICE_PIT;
     }
-    bool inserted = false;
-    {
-        LockedIrq guard(registry_lock);
-        for (auto& slot : processes)
-            if (!slot && next_identity < INT32_MAX) {
-                p->pid = next_identity++;
-                if (!parent)
-                    p->group = p->pid;
-                slot = p;
-                inserted = true;
-                break;
-            }
-    }
-    if (!inserted) {
+    if (!register_process(*p, parent, error)) {
         put(*p);
         return nullptr;
     }
+    if (error)
+        *error = task_resource::Error::none;
     return p;
-}
-
-void remove_process(Process& p) {
-    bool removed = false;
-    {
-        LockedIrq guard(registry_lock);
-        for (auto& slot : processes)
-            if (slot == &p) {
-                slot = nullptr;
-                removed = true;
-                break;
-            }
-    }
-    if (removed)
-        put(p); // Registry reference; observers own independent pins.
 }
 
 void enter(void* context) {
@@ -196,12 +204,20 @@ void enter(void* context) {
 }
 
 Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* source = nullptr,
-                   bool fresh_stack = false) {
+                   bool fresh_stack = false, task_resource::Error* error = nullptr) {
+    if (error)
+        *error = task_resource::Error::memory;
     auto* task = object<Task>();
     if (!task)
         return nullptr;
-    auto* t = thread::create_suspended(*p.kernel_owner, enter, task);
+    task->process = &p;
+    if (!register_task(*task, error)) {
+        memory::deallocate(task);
+        return nullptr;
+    }
+    auto* t = thread::create_suspended(*p.kernel_owner, enter, task, error);
     if (!t) {
+        unregister_task(*task);
         memory::deallocate(task);
         return nullptr;
     }
@@ -209,7 +225,10 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
                         : source               ? map_shadow_stack(*p.space)
                                                : p.space->initial_shadow;
     if (!task->shadow_base) {
+        if (error)
+            *error = task_resource::Error::memory;
         thread::cancel(*t);
+        unregister_task(*task);
         memory::deallocate(task);
         return nullptr;
     }
@@ -218,9 +237,6 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     task->process = &p;
     task->thread = t;
     task->initial = frame;
-    task->tid = p.task_count ? allocate_id() : p.pid;
-    if (!task->tid)
-        debug::panic("user", "TID exhaustion");
     t->user_data = task;
     t->machine.cr3 = p.space->root;
     if (source) {
@@ -241,7 +257,10 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     {
         LockedIrq guard(p.tasks_lock);
         task->next = p.tasks;
+        if (p.tasks)
+            p.tasks->previous = task;
         p.tasks = task;
+        ++p.live_tasks;
         __atomic_add_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
     }
     return task;
@@ -251,11 +270,14 @@ void discard_task(Task& task) {
     auto& p = *task.process;
     {
         LockedIrq guard(p.tasks_lock);
-        auto** link = &p.tasks;
-        while (*link && *link != &task)
-            link = &(*link)->next;
-        if (*link)
-            *link = task.next;
+        unregister_task(task);
+        --p.live_tasks;
+        if (task.previous)
+            task.previous->next = task.next;
+        else
+            p.tasks = task.next;
+        if (task.next)
+            task.next->previous = task.previous;
     }
     if (!release_shadow_stack(*p.space, task.shadow_base))
         debug::panic("user", "discarded task shadow stack not reclaimable");
@@ -700,144 +722,199 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     return copy_to(space, frame.rsp, words, n * 8);
 }
 
-void reap_process(Process& p) {
-    // Only the BSP maintenance thread owns creator references of user tasks.
-    // Membership removal is short; heap/VM reclamation happens after unlocking.
-    for (;;) {
-        Task* retired = nullptr;
-        {
-            LockedIrq guard(p.tasks_lock);
-            auto** link = &p.tasks;
-            while (*link) {
-                if (thread::finished(*(*link)->thread)) {
-                    retired = *link;
-                    *link = retired->next;
-                    break;
-                }
-                link = &(*link)->next;
-            }
+void reap_task(Task& task) {
+    auto& p = *task.process;
+    {
+        LockedIrq guard(p.tasks_lock);
+        if (!task.retiring) {
+            task.retiring = true;
+            unregister_task(task);
         }
-        if (!retired)
-            break;
-        const auto last_status = retired->exit_status;
-        if (!thread::reap(*retired->thread))
-            debug::panic("user", "retired task not reclaimable");
-        if (!release_shadow_stack(*p.space, retired->shadow_base))
-            debug::panic("user", "retired task shadow stack not reclaimable");
-        // Publish userspace reclamation only after leaving the thread's root,
-        // reclaiming its kernel state and releasing its protected shadow stack.
-        // No subsequent access to this task's userspace storage is permitted.
-        if (retired->clear_tid) {
-            if (store_word(*p.space, retired->clear_tid, 0))
-                futex_wake_address(*p.space, retired->clear_tid);
+    }
+    {
+        LockedIrq guard(task.retirement_lock);
+        if (__atomic_load_n(&task.references, __ATOMIC_ACQUIRE) != 1) {
+            task.reap_waiting = true;
+            return;
         }
-        memory::deallocate(retired);
-        // Exec waits for sole ownership before replacing p.space. Keep this
-        // task counted until all cleanup using that space has completed.
-        __atomic_sub_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
+    }
+    {
+        LockedIrq guard(p.tasks_lock);
+        if (task.previous)
+            task.previous->next = task.next;
+        else
+            p.tasks = task.next;
+        if (task.next)
+            task.next->previous = task.previous;
+    }
+    if (!thread::reap(*task.thread))
+        debug::panic("user", "retired task not reclaimable");
+    if (!release_shadow_stack(*p.space, task.shadow_base))
+        debug::panic("user", "retired task shadow stack not reclaimable");
+    if (task.clear_tid && store_word(*p.space, task.clear_tid, 0))
+        futex_wake_address(*p.space, task.clear_tid);
+    memory::deallocate(&task);
+    // Exec may replace the root only after every cleanup using it is complete.
+    const auto remaining = __atomic_sub_fetch(&p.task_count, 1u, __ATOMIC_ACQ_REL);
+    p.events.wake_all();
+    if (remaining) {
         put(p);
-        p.events.wake_all();
-        if (!__atomic_load_n(&p.task_count, __ATOMIC_ACQUIRE)) {
-            if (!__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE))
-                p.status = last_status;
-            release_interrupts(p.pid);
-            ipc::semaphore_exit(p);
-            // Exit closes this process's descriptor-table reference before
-            // publishing waitable status. Registry/signal snapshot references
-            // may keep the Process alive, but must not retain IPC authority,
-            // listener names or queued handles after waitpid reports exit.
-            auto* retired_files = p.files;
-            p.files = nullptr;
-            release_files(retired_files);
-            release_space(*p.space);
-            p.space = nullptr;
-            {
-                LockedIrq guard(registry_lock);
-                for (auto* child : processes)
-                    if (child && child->parent == p.pid)
-                        __atomic_store_n(&child->parent, int32_t(1), __ATOMIC_RELEASE);
-            }
-            // A zombie child may already have been visited in this snapshot.
-            // Revisit it under its new parent's auto-reap disposition.
-            notify_maintenance();
-            if (auto* init = lookup(1)) {
-                init->events.wake_all();
-                put(*init);
-            }
-            auto* parent = lookup(__atomic_load_n(&p.parent, __ATOMIC_ACQUIRE));
-            // Explicit SIG_IGN/SA_NOCLDWAIT must never expose a reapable status
-            // to a competing waitpid before automatic reclamation occurs.
-            if (parent && no_zombie(*parent))
-                remove_process(p);
-            __atomic_store_n(&p.state, State::zombie, __ATOMIC_RELEASE);
-            send_child_event(p, (p.status & 127) ? 2 : 1,
-                             (p.status & 127) ? p.status & 127 : (p.status >> 8) & 255);
-            if (p.pid == 1)
-                debug::panic("init", "PID 1 exited");
-            if (parent) {
-                put(*parent);
-            }
-            break;
-        }
+        return;
     }
+    if (p.pid == 1)
+        debug::panic("init", "PID 1 exited");
+    ipc::semaphore_exit(p);
+    auto* files = p.files;
+    p.files = nullptr;
+    release_files(files);
+    release_space(*p.space);
+    p.space = nullptr;
+    reparent_children(p);
+    // Transfer the final task's process pin through the BSP controller phase.
+    p.finalize_cpu = x86::current_cpu().id.value;
+    enqueue_process(p, 0);
 }
 
-void maintenance(void*) {
+void finalize_process(Process& p) {
+    if (!p.controller_done) {
+        release_interrupts(p.pid);
+        p.controller_done = true;
+        enqueue_process(p, p.finalize_cpu);
+        return;
+    }
+    auto* parent = lookup_parent(p);
+    if (parent && no_zombie(*parent))
+        remove_process(p);
+    if (parent)
+        put(*parent);
+    __atomic_store_n(&p.state, State::zombie, __ATOMIC_RELEASE);
+    send_child_event(p, (p.status & 127) ? 2 : 1,
+                     (p.status & 127) ? p.status & 127 : (p.status >> 8) & 255);
+    // A disposition update can race the pre-publication check and its own scan.
+    auto_reap(p);
+    put(p);
+}
+
+bool reap_one(Reaper& queue, bool prefer_process) {
+    Task* task = nullptr;
+    Process* process = nullptr;
+    {
+        LockedIrq guard(queue.lock);
+        // Alternate work types so neither teardown phase can starve.
+        if (queue.processes && (!queue.tasks || prefer_process)) {
+            process = queue.processes;
+            queue.processes = process->finalize_next;
+            if (!queue.processes)
+                queue.process_tail = nullptr;
+        } else if (queue.tasks) {
+            task = queue.tasks;
+            queue.tasks = task->retire_next;
+            if (!queue.tasks)
+                queue.task_tail = nullptr;
+        } else {
+            return false;
+        }
+        __atomic_sub_fetch(&queue.pending, 1u, __ATOMIC_RELEASE);
+    }
+    if (task)
+        reap_task(*task);
+    else
+        finalize_process(*process);
+    return true;
+}
+
+void reaper_worker(void* context) {
+    auto& queue = *static_cast<Reaper*>(context);
     for (;;) {
-        // Consume before scanning: an event during the scan requests another
-        // pass. Acquire pairs with every producer's release RMW, even when
-        // multiple retirements coalesce into a single pending notification.
-        (void)__atomic_exchange_n(&maintenance_pending, false, __ATOMIC_ACQUIRE);
-        Process* snapshot[max_processes]{};
-        {
-            LockedIrq guard(registry_lock);
-            for (unsigned i = 0; i < max_processes; ++i)
-                if (processes[i] &&
-                    __atomic_load_n(&processes[i]->state, __ATOMIC_ACQUIRE) != State::building) {
-                    snapshot[i] = processes[i];
-                    retain(*snapshot[i]);
-                }
+        for (unsigned budget = 0; budget < 32; ++budget)
+            if (!reap_one(queue, budget & 1))
+                break;
+        if (__atomic_load_n(&queue.pending, __ATOMIC_ACQUIRE)) {
+            thread::yield();
+            continue;
         }
-        for (auto* p : snapshot)
-            if (p) {
-                if (__atomic_load_n(&p->state, __ATOMIC_ACQUIRE) == State::live ||
-                    __atomic_load_n(&p->state, __ATOMIC_ACQUIRE) == State::exiting)
-                    reap_process(*p);
-                else {
-                    auto* parent = lookup(__atomic_load_n(&p->parent, __ATOMIC_ACQUIRE));
-                    if (parent) {
-                        if (no_zombie(*parent)) {
-                            remove_process(*p);
-                            parent->events.wake_all();
-                        }
-                        put(*parent);
-                    }
-                }
-                put(*p);
-            }
-        // Predicate inspection and waiter publication share the queue lock.
-        // An event between the scan and parking cannot be lost. No timer masks
-        // missing retirement/housekeeping notifications or wakes an idle BSP.
-        if (maintenance_events.wait(
-                [](void*) { return __atomic_load_n(&maintenance_pending, __ATOMIC_ACQUIRE); },
-                nullptr) != thread::WaitResult::ready)
-            debug::panic("user", "invalid maintenance wait");
+        if (queue.events.wait(
+                [](void* arg) {
+                    return __atomic_load_n(&static_cast<Reaper*>(arg)->pending, __ATOMIC_ACQUIRE) !=
+                           0;
+                },
+                &queue) != thread::WaitResult::ready)
+            debug::panic("user", "invalid retirement wait");
     }
 }
 
-bool matches(const Process& child, const Process& parent, int32_t pid) {
-    if (__atomic_load_n(&child.parent, __ATOMIC_ACQUIRE) != parent.pid ||
-        __atomic_load_n(&child.state, __ATOMIC_ACQUIRE) == State::building)
-        return false;
-    return pid == -1 || (pid > 0 && child.pid == pid) ||
-           (pid == 0 && child.group == parent.group) ||
-           (pid < -1 && int64_t(child.group) == -int64_t(pid));
+#if TUNIX_SELF_TESTS
+// Hold a lookup-style lease across genuine kernel-thread retirement. Run before
+// starting consumers, so the final lease release and backlog can be inspected.
+void retirement_lease_test() {
+    auto require = [](bool ok) {
+        if (!ok)
+            debug::panic("user", "retirement lease self-test failed");
+    };
+    auto* p = object<Process>();
+    auto* task = object<Task>();
+    require(p && task);
+    p->space = create_space();
+    require(p->space != nullptr);
+    task->shadow_base = map_shadow_stack(*p->space);
+    task->thread = thread::create([](void*) {}, nullptr, {0});
+    require(task->shadow_base && task->thread);
+    require(thread::join(*task->thread, clock::now() + 2000000000) == thread::WaitResult::ready);
+    // A second counted task keeps this isolated test out of process finalization.
+    p->references = p->task_count = 2;
+    p->tasks = task;
+    task->process = p;
+    task->references = 2;
+    task->retiring = true; // This isolated task never had a public TID.
+    reap_task(*task);
+    require(task->reap_waiting && p->task_count == 2 && thread::finished(*task->thread));
+    put_task(*task);
+    require(reapers[0].pending == 1);
+    require(reap_one(reapers[0], false));
+    require(!reapers[0].pending && !p->tasks && p->task_count == 1 && p->references == 1);
+    release_space(*p->space);
+    memory::deallocate(p);
+    console::write("userspace: reference-held retirement/requeue/drain passed\n");
 }
+#endif
+
 }
 
-void notify_maintenance() {
-    if (!__atomic_exchange_n(&maintenance_pending, true, __ATOMIC_RELEASE))
-        maintenance_events.wake_one();
+void retain(Process& p) {
+    auto count = __atomic_load_n(&p.references, __ATOMIC_RELAXED);
+    do {
+        if (!count || count == UINT32_MAX)
+            debug::panic("user", "invalid process retain");
+    } while (!__atomic_compare_exchange_n(&p.references, &count, count + 1, false, __ATOMIC_RELAXED,
+                                          __ATOMIC_RELAXED));
+}
+
+void retire_task(void* pointer) {
+    auto& task = *static_cast<Task*>(pointer);
+    task.reaper_cpu = x86::current_cpu().id.value;
+    enqueue_task(task);
+}
+
+void put_task(Task& task) {
+    LockedIrq guard(task.retirement_lock);
+    const auto old = __atomic_fetch_sub(&task.references, 1u, __ATOMIC_ACQ_REL);
+    if (old < 2)
+        debug::panic("user", "invalid task lease release");
+    if (old == 2 && task.reap_waiting) {
+        task.reap_waiting = false;
+        enqueue_task(task);
+    }
+}
+
+void auto_reap(Process& p) {
+    if (__atomic_load_n(&p.state, __ATOMIC_ACQUIRE) != State::zombie)
+        return;
+    if (auto* parent = lookup_parent(p)) {
+        if (no_zombie(*parent))
+            remove_process(p);
+        parent->events.wake_all();
+        put(*parent);
+    }
 }
 
 Task* current_task() {
@@ -854,43 +931,24 @@ void finish_thread_leave() {
     finish_leave();
 }
 
-int32_t allocate_id() {
-    LockedIrq guard(registry_lock);
-    return next_identity < INT32_MAX ? next_identity++ : 0;
-}
-
-Process* lookup(int32_t pid) {
-    LockedIrq guard(registry_lock);
-    for (auto* p : processes)
-        if (p && p->pid == pid && __atomic_load_n(&p->state, __ATOMIC_ACQUIRE) != State::building) {
-            retain(*p);
-            return p;
-        }
-    return nullptr;
-}
-
-Snapshot process_snapshot() {
-    Snapshot result;
-    LockedIrq guard(registry_lock);
-    for (unsigned i = 0; i < max_processes; ++i)
-        if (processes[i] &&
-            __atomic_load_n(&processes[i]->state, __ATOMIC_ACQUIRE) != State::building) {
-            result.entries[i] = processes[i];
-            retain(*processes[i]);
-        }
-    return result;
-}
-
-void put(Process& p) {
-    if (__atomic_sub_fetch(&p.references, 1u, __ATOMIC_ACQ_REL))
-        return;
-    if (p.space)
-        release_space(*p.space);
-    release_actions(p.actions);
-    release_files(p.files);
-    if (!process::destroy(*p.kernel_owner))
-        debug::panic("user", "process owner still referenced");
-    memory::deallocate(&p);
+void put(Process& process) {
+    auto* p = &process;
+    while (p) {
+        const auto old = __atomic_fetch_sub(&p->references, 1u, __ATOMIC_ACQ_REL);
+        if (!old)
+            debug::panic("user", "invalid process release");
+        if (old != 1)
+            return;
+        if (p->space)
+            release_space(*p->space);
+        release_actions(p->actions);
+        release_files(p->files);
+        if (!process::destroy(*p->kernel_owner))
+            debug::panic("user", "process owner still referenced");
+        auto* parent = p->parent_owner;
+        memory::deallocate(p);
+        p = parent; // A retained ancestry chain must not consume the kernel stack.
+    }
 }
 
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
@@ -916,10 +974,11 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         return -TU_EINVAL;
     if (!lock_image(parent))
         return -TU_EAGAIN;
-    Process* child = same_process ? &parent : prepare_process(&parent, flags);
+    task_resource::Error creation_error = task_resource::Error::none;
+    Process* child = same_process ? &parent : prepare_process(&parent, flags, &creation_error);
     if (!child) {
         parent.image_lock.unlock();
-        return -TU_EAGAIN;
+        return creation_error == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
     }
     if (!same_process) {
         if (flags & TU_CLONE_VM) {
@@ -939,12 +998,12 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     initial.rax = 0;
     if (stack)
         initial.rsp = stack;
-    auto* task = prepare_task(*child, initial, &caller, stack != 0);
+    auto* task = prepare_task(*child, initial, &caller, stack != 0, &creation_error);
     if (!task) {
         if (!same_process)
             remove_process(*child);
         parent.image_lock.unlock();
-        return -TU_EAGAIN;
+        return creation_error == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
     }
     if (flags & TU_CLONE_SETTLS)
         task->thread->machine.fs_base = tls;
@@ -965,6 +1024,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         return -TU_EFAULT;
     }
     __atomic_store_n(&child->state, State::live, __ATOMIC_RELEASE);
+    __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
     thread::start(*task->thread);
     parent.image_lock.unlock();
     return same_process ? tid : child->pid;
@@ -994,11 +1054,7 @@ void terminate(Process& p, int status) {
     {
         LockedIrq guard(p.tasks_lock);
         task.exiting = true;
-        bool last = true;
-        for (auto* other = p.tasks; other; other = other->next)
-            if (!other->exiting)
-                last = false;
-        if (last) {
+        if (!--p.live_tasks) {
             if (!p.dying) {
                 p.status = status;
                 __atomic_store_n(&p.dying, true, __ATOMIC_RELEASE);
@@ -1010,7 +1066,8 @@ void terminate(Process& p, int status) {
 }
 
 void send_child_event(Process& child, int code, int status) {
-    auto* parent = lookup(__atomic_load_n(&child.parent, __ATOMIC_ACQUIRE));
+    refresh_waitable(child);
+    auto* parent = lookup_parent(child);
     if (!parent)
         return;
     bool notify = true;
@@ -1026,7 +1083,8 @@ void send_child_event(Process& child, int code, int status) {
 }
 
 void discard_child_statuses(Process& parent) {
-    for (auto* child : process_snapshot()) {
+    ProcessCursor cursor(0, &parent);
+    while (auto* child = cursor.next()) {
         if (!child)
             continue;
         if (__atomic_load_n(&child->parent, __ATOMIC_ACQUIRE) == parent.pid &&
@@ -1034,9 +1092,6 @@ void discard_child_statuses(Process& parent) {
             remove_process(*child);
         put(*child);
     }
-    // Close the race with maintenance publishing a zombie after this scan
-    // using the parent's previous disposition. Its next scan sees the update.
-    notify_maintenance();
     parent.events.wake_all();
 }
 
@@ -1048,28 +1103,7 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
         Process* selected = nullptr;
         int status = 0;
         bool any = false, reap = false;
-        {
-            LockedIrq guard(registry_lock);
-            for (auto* child : processes) {
-                if (!child || !matches(*child, parent, pid))
-                    continue;
-                any = true;
-                LockedIrq child_guard(child->tasks_lock);
-                if (child->wait_claimed)
-                    continue;
-                reap = __atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == State::zombie;
-                if (reap || ((options & TU_WUNTRACED) && child->stop_event) ||
-                    ((options & TU_WCONTINUED) && child->continue_event)) {
-                    child->wait_claimed = true;
-                    status = reap                ? child->status
-                             : child->stop_event ? (child->stop_signal << 8) | 127
-                                                 : 0xffff;
-                    selected = child;
-                    retain(*selected);
-                    break;
-                }
-            }
-        }
+        selected = claim_child(parent, pid, options, any, reap, status);
         if (selected) {
             const auto child_pid = selected->pid;
             const bool copied =
@@ -1087,6 +1121,8 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
             }
             if (copied && reap)
                 remove_process(*selected);
+            else
+                refresh_waitable(*selected);
             put(*selected);
             parent.events.wake_all();
             return copied ? child_pid : -TU_EFAULT;
@@ -1105,20 +1141,7 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
         const auto result = parent.events.wait(
             [](void* pointer) {
                 const auto& query = *static_cast<Query*>(pointer);
-                bool any = false;
-                LockedIrq guard(registry_lock);
-                for (auto* child : processes) {
-                    if (!child || !matches(*child, *query.parent, query.pid))
-                        continue;
-                    any = true;
-                    LockedIrq child_guard(child->tasks_lock);
-                    if (!child->wait_claimed &&
-                        (__atomic_load_n(&child->state, __ATOMIC_ACQUIRE) == State::zombie ||
-                         ((query.options & TU_WUNTRACED) && child->stop_event) ||
-                         ((query.options & TU_WCONTINUED) && child->continue_event)))
-                        return true;
-                }
-                return !any;
+                return child_ready(*query.parent, query.pid, query.options);
             },
             &query, UINT64_MAX, true);
         if (result == thread::WaitResult::interrupted)
@@ -1147,16 +1170,7 @@ long process_group(int operation, int32_t pid, int32_t group) {
     else {
         if (!group)
             group = pid;
-        bool exists = group == pid;
-        {
-            LockedIrq guard(registry_lock);
-            for (auto* candidate : processes)
-                if (candidate && candidate->group == group)
-                    exists = true;
-            if (exists)
-                __atomic_store_n(&p->group, group, __ATOMIC_RELEASE);
-        }
-        result = exists ? 0 : -TU_EPERM;
+        result = change_group(*p, group);
     }
     put(*p);
     return result;
@@ -1263,7 +1277,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     release_space(*old);
     task.clear_tid = 0;
     task.signal_depth = 0;
-    task.tid = p.pid; // Exec from a nonleader becomes the sole group leader.
+    rekey_task(task); // Atomically retire the old directed-signal identity.
     {
         LockedIrq guard(p.authority_lock);
         p.credentials.user.saved = p.credentials.user.effective;
@@ -1302,6 +1316,12 @@ bool start() {
                        console::write("userspace: demand paging/KPTI/ELF validation passed\n");
                    }
                    (void)keyboard::initialize();
+#if TUNIX_SELF_TESTS
+                   retirement_lease_test();
+#endif
+                   for (unsigned i = 1; i < smp::online_count(); ++i)
+                       if (!thread::create(reaper_worker, &reapers[i], {i}))
+                           debug::panic("user", "retirement worker allocation failed");
                    auto* p = prepare_process(nullptr, 0);
                    if (!p)
                        debug::panic("user", "init preparation failed");
@@ -1327,9 +1347,10 @@ bool start() {
                        debug::panic("user", "init thread preparation failed");
                    task->thread->machine.fs_base = tls;
                    __atomic_store_n(&p->state, State::live, __ATOMIC_RELEASE);
+                   __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
                    thread::start(*task->thread);
                    console::printf("userspace: init PID=%u ring 3 ready\n", uint64_t(p->pid));
-                   maintenance(nullptr);
+                   reaper_worker(&reapers[0]);
                },
                nullptr, {0}) != nullptr;
 }

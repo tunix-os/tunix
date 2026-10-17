@@ -179,24 +179,19 @@ is not a joinable pthread exit and must not be interpreted as one. Threads
 are not individually waitpid children. Full pthread lifecycle/cancellation,
 vfork, namespaces, sessions, and terminal job control are deferred.
 
-Kernel creator references of userspace tasks belong to the BSP maintenance
-thread. Exit marks execution dead; only the idle continuation publishes retirement
-after leaving the active stack and root. Maintenance then reaps thread storage,
-releases IRQ ownership and address-space references, reparents children, and
-publishes a zombie or automatically discards its status. Waiters claim status
-before copyout; EFAULT releases the claim without consuming it. Temporary lookup
-pins keep removed process objects alive for existing observers.
+User task creator references transfer to CPU-local retirement queues only after
+execution leaves the active stack and root. Each CPU has an ordinary pinned worker;
+it drains bounded batches and parks on an event without a polling timer. Indexed
+TID lookup pins delay reclamation until their last release requeues the task.
+No registry-wide scan is needed to discover exit work.
 
-Maintenance sleeps on a permanent wait queue without a polling deadline. The idle
-continuation caches whether a thread belongs to userspace before publishing
-retirement, then signals a coalesced pending bit without touching the retired
-thread again. The BSP consumes the bit before scanning; notifications during the
-scan request another pass, and the queue's predicate/park protocol closes the
-scan-to-sleep race. Release RMW publication and acquire consumption cover coalesced
-producers. Reparenting and SIGCHLD auto-reap disposition changes also notify, so
-already-visited zombies and concurrent status publication are revisited. The
-bounded registry scan and sole BSP reclamation ownership remain unchanged; no
-allocation or retired-pointer queue is introduced in the notification path.
+The last reclaimed task owns process finalization. VM, file and semaphore-undo
+cleanup runs on that worker; a queued BSP phase retires IRQ ownership before exit
+status is published on the originating worker. Status publication rechecks the
+parent's auto-reap disposition to close concurrent SIGCHLD updates. Reparenting
+also checks already-zombie children. Waiters claim status before copyout; EFAULT
+releases the claim without consuming it. Process pins and creation incarnations
+preserve relationships across numeric PID reuse.
 
 Fork/clone/exec serialize image preparation. A sibling waiting for that mutex
 checks termination, allowing competing execs and process-wide exit to retire it.
@@ -204,9 +199,18 @@ Exec unshares CLONE_FILES before CLOEXEC processing and a nonleader becomes the
 public group leader. Spinlocks cover only metadata; allocation, blocking copies,
 root retirement and RPCs occur outside them.
 
-Current capacity remains 32 CPUs, 128 total kernel/user threads and 32 dynamic
-kernel ownership groups, with at most 32 public processes. These are explicit
-bring-up limits rather than a claim of unlimited scalability.
+Current CPU capacity remains 32. Kernel Thread and ownership-group objects are
+heap allocated, with default admission budgets of 256 total threads (128 for H2),
+128 owners and 64 MiB of charged object/stack/xstate storage. Userspace leaves a
+reserved share of 32 threads, eight owners and 4 MiB for kernel work; retired
+objects remain charged until reclaimed. Public PID/TID slots are sparse and
+generation-aware; parent/child and process-group membership use intrusive indexes.
+A group ID stays reserved after its leader exits until the group becomes empty.
+Index pages and sparse SEM_UNDO rows consume the metadata byte budget. Per-CPU
+timers use intrusive deadline trees without a fixed population cap. See
+[the scalability plan](task-scalability-plan.md) for remaining scheduler, runtime
+and VM limits; dynamic objects do not establish unlimited capacity. Fork/clone report EAGAIN for admission/identity exhaustion and ENOMEM
+for backing allocation failure.
 
 ## Signals and POSIX scope
 
@@ -274,8 +278,9 @@ must coordinate process lifetime themselves rather than relying on raw threads
 to keep a process alive after its last pthread exits.
 
 Thread identities encode a registry slot and 56-bit generation, independently of
-kernel TIDs. There are 256 outstanding runtime records; the kernel's 128 total
-thread slots impose a lower live-thread limit including kernel workers. Exhausted
+kernel TIDs. There are 256 outstanding runtime records; the kernel's independent
+admission budget, reserved kernel share and existing workers can impose a lower
+live-thread limit. Exhausted
 generations retire their slot rather than wrapping. Default stacks are 256 KiB
 plus a 4-KiB low guard, with a 16-KiB minimum. Guards are rounded up to pages and
 are additional to usable stack size. Caller stacks need 16-byte base alignment;

@@ -73,6 +73,8 @@ struct Thread {
     bool interrupt_requested = false; // Interruptible waits only, release/acquire.
     Thread* next = nullptr;           // Run queue only.
     Thread* process_next = nullptr;
+    Thread* process_previous = nullptr;
+    task_resource::Ticket charge;
     process::Process* process = nullptr;
     Id identity{};
     uint64_t clock_floor = 0; // Running owner only, preserved across migration.

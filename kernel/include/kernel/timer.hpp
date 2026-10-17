@@ -1,10 +1,13 @@
 #pragma once
 #include <kernel/deferred.hpp>
+#include <kernel/object_index.hpp>
 #include <stdint.h>
 
 namespace kernel::timer {
 
-// Timer state has three distinct memberships: heap index, deferred queue,
+class Queue;
+
+// Timer state has three distinct memberships: deadline tree, deferred queue,
 // and callback execution. Reclamation must quiesce all three on the owner CPU.
 struct Timer {
     using Callback = void (*)(void*);
@@ -17,9 +20,9 @@ struct Timer {
     uint64_t deadline = 0;
     uint64_t period = 0;
 
-    // SIZE_MAX means absent from the heap; it does not imply the callback
-    // is absent from the deferred queue or finished executing.
-    size_t index = SIZE_MAX;
+    // Tree absence does not imply deferred/callback quiescence.
+    Queue* queue = nullptr;
+    ObjectNode node;
     bool queued = false, running = false;
     bool cancelled = false;
     uint32_t owner = UINT32_MAX;
@@ -29,7 +32,7 @@ struct Timer {
     static void deliver(void* pointer);
 };
 
-// CPU-affine timers. Cancellation removes both heap and deferred membership;
+// CPU-affine timers. Cancellation removes both tree and deferred membership;
 // a running callback cannot be synchronously cancelled by itself.
 bool arm(Timer& timer, uint64_t absolute_ns, uint64_t period_ns = 0);
 // False means the consumer has claimed/is executing the callback: cancellation
@@ -39,25 +42,23 @@ void initialize_local();
 void refresh(); // Owner CPU, IF clear; recompute timer/quantum/maintenance minimum.
 bool self_test();
 
-// Allocation-free indexed min-heap, caller supplies local interrupt exclusion.
+// Intrusive AVL queue: no allocation or population ceiling under IRQ masking.
+// Equal deadlines use stable object addresses as an internal ordering tie-break.
 class Queue {
 public:
-    static constexpr size_t capacity = 128;
     bool insert(Timer& timer);
     bool remove(Timer& timer);
 
     Timer* first() const {
-        return count_ ? nodes_[0] : nullptr;
+        return minimum_;
     }
 
     size_t size() const {
-        return count_;
+        return tree_.count();
     }
 
 private:
-    Timer* nodes_[capacity]{};
-    size_t count_ = 0;
-    void swap(size_t a, size_t b);
-    void repair(size_t index);
+    ObjectIndex tree_;
+    Timer* minimum_ = nullptr;
 };
 }

@@ -14,6 +14,7 @@
 #include <kernel/scheduler_peers.hpp>
 #include <kernel/scheduler_placement.hpp>
 #include <kernel/userspace.hpp>
+#include <kernel/task_index.hpp>
 #include <new> // Placement construction only; no global allocating new/delete.
 
 namespace kernel::thread {
@@ -24,11 +25,6 @@ bool interruption_pending() {
 }
 
 namespace {
-alignas(Thread) uint8_t storage[maximum_threads][sizeof(Thread)];
-Thread* threads[maximum_threads];
-uint64_t next_id = 1;
-SpinLock pool_lock;
-
 // Each CPU owns its current thread and idle continuation. Queue/load fields
 // are shared with remote enqueue/steal operations under the queue protocol.
 struct Scheduler {
@@ -678,66 +674,80 @@ Thread* create(Function function, void* context, x86::CpuId cpu) {
     return create(process::kernel_process(), function, context, cpu);
 }
 
-// Reserve a slot before preparing stacks/state outside the pool lock.
+// Reserve admission before preparing object storage, stacks and state.
 // Publish it to a run queue only after all execution state and ownership exist.
 static Thread* prepare(process::Process& owner, Function function, void* context, x86::CpuId cpu,
-                       bool runnable) {
+                       bool runnable, task_resource::Error* error = nullptr,
+                       unsigned failure_point = 0) {
+    // Test injection is local to this creation, never shared with other CPUs.
+    const auto fail = [failure_point](unsigned step) {
+        return TUNIX_SELF_TESTS && failure_point == step;
+    };
     x86::IrqGuard guard;
+    if (error)
+        *error = task_resource::Error::invalid;
     if (!function || x86::current_cpu().interrupt_depth || in_deferred() || preempt::depth())
         return nullptr;
     const bool automatic = cpu.value == UINT32_MAX;
     if (!automatic &&
         (cpu.value >= x86::max_cpus || (cpu.value && x86::cpu_at(cpu).id.value != cpu.value)))
         return nullptr;
-    Thread* result = nullptr;
-    {
-        LockedIrq pool(pool_lock);
-        for (size_t i = 0; i < maximum_threads; ++i) {
-            if (threads[i] && __atomic_load_n(&threads[i]->state, __ATOMIC_ACQUIRE) != State::free)
-                continue;
-            result = new (storage[i]) Thread;
-            threads[i] = result;
-            __atomic_store_n(&result->state, State::constructing, __ATOMIC_RELEASE);
-            if (!next_id)
-                debug::panic("thread", "TID exhaustion");
-            result->identity = {next_id++};
-#if TUNIX_SCHED_EEVDF
-            fair_check(result->fair.initialize(result->identity.value, 1024, 5000000));
-#elif TUNIX_SCHED_SHARED
-            result->shared.thread = result;
-            shared_check(result->shared.initialize(result->identity.value, 1024, 5000000));
-#endif
-            break;
-        }
-    }
-    if (!result)
+    task_resource::Ticket charge;
+    const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
+    auto failure =
+        task_resource::reserve(charge, task_resource::Kind::thread, process::origin(owner),
+                               sizeof(Thread) + (24 + state_pages) * 4096);
+    if (error)
+        *error = failure;
+    if (failure != task_resource::Error::none)
         return nullptr;
+    if (error)
+        *error = task_resource::Error::memory;
+    auto* storage = fail(1) ? nullptr : memory::allocate(sizeof(Thread), alignof(Thread));
+    if (!storage)
+        return nullptr;
+    auto* result = new (storage) Thread;
     auto& t = *result;
-    t.allocation = memory::allocate_pages(16, true);
-    if (t.allocation.base)
+    t.state = State::constructing;
+    t.identity = {charge.identity()};
+#if TUNIX_SCHED_EEVDF
+    fair_check(t.fair.initialize(t.identity.value, 1024, 5000000));
+#elif TUNIX_SCHED_SHARED
+    t.shared.thread = &t;
+    shared_check(t.shared.initialize(t.identity.value, 1024, 5000000));
+#endif
+    if (!fail(2))
+        t.allocation = memory::allocate_pages(16, true);
+    if (t.allocation.base && !fail(3))
         t.extended_state = memory::allocate_pages((x86::xstate::bytes() + 4095) / 4096);
     if (!t.extended_state.base) {
-        if (t.allocation.base)
-            memory::free_pages(t.allocation);
-        __atomic_store_n(&t.state, State::free, __ATOMIC_RELEASE);
+        if (t.allocation.base && !memory::free_pages(t.allocation))
+            debug::panic("thread", "stack rollback failed");
+        t.~Thread();
+        if (!memory::deallocate(&t))
+            debug::panic("thread", "construction rollback failed");
         return nullptr;
     }
-    t.shadow = memory::allocate_pages(8, true);
+    if (!fail(4))
+        t.shadow = memory::allocate_pages(8, true);
     if (t.shadow.base) {
         const auto top = uintptr_t(t.shadow.base) + t.shadow.count * 4096 - 8;
         auto* words = reinterpret_cast<uint64_t*>(top);
         words[-1] = uintptr_t(enter);
         words[-2] = (top - 8) | 1; // RSTORSSP token; RET consumes enter().
         t.machine.kernel_ssp = top - 16;
-        if (!memory::seal_shadow_pages(t.shadow)) {
-            memory::free_pages(t.shadow);
+        if (fail(5) || !memory::seal_shadow_pages(t.shadow)) {
+            if (!memory::free_pages(t.shadow))
+                debug::panic("thread", "shadow rollback failed");
             t.shadow = {};
         }
     }
     if (!t.shadow.base) {
-        memory::free_pages(t.extended_state);
-        memory::free_pages(t.allocation);
-        __atomic_store_n(&t.state, State::free, __ATOMIC_RELEASE);
+        if (!memory::free_pages(t.extended_state) || !memory::free_pages(t.allocation))
+            debug::panic("thread", "state rollback failed");
+        t.~Thread();
+        if (!memory::deallocate(&t))
+            debug::panic("thread", "construction rollback failed");
         return nullptr;
     }
     t.machine.image = t.extended_state.base;
@@ -758,6 +768,10 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     for (unsigned i = 0; i < 6; ++i)
         *--stack = 0;
     t.machine.stack = reinterpret_cast<uintptr_t>(stack);
+    t.charge = static_cast<task_resource::Ticket&&>(charge);
+    t.charge.commit();
+    if (error)
+        *error = task_resource::Error::none;
     if (runnable) {
         LockedIrq state(t.lock);
         enqueue(t);
@@ -765,12 +779,14 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     return &t;
 }
 
-Thread* create(process::Process& owner, Function function, void* context, x86::CpuId cpu) {
-    return prepare(owner, function, context, cpu, true);
+Thread* create(process::Process& owner, Function function, void* context, x86::CpuId cpu,
+               task_resource::Error* error) {
+    return prepare(owner, function, context, cpu, true, error);
 }
 
-Thread* create_suspended(process::Process& owner, Function function, void* context) {
-    return prepare(owner, function, context, automatic_cpu, false);
+Thread* create_suspended(process::Process& owner, Function function, void* context,
+                         task_resource::Error* error) {
+    return prepare(owner, function, context, automatic_cpu, false, error);
 }
 
 bool start(Thread& t) {
@@ -813,7 +829,11 @@ bool cancel(Thread& t) {
         LockedIrq guard(t.lock);
         if (t.state != State::constructing)
             return false;
-        t.references = 1;
+        unsigned expected = 2;
+        if (!__atomic_compare_exchange_n(&t.references, &expected, 1u, false, __ATOMIC_ACQ_REL,
+                                         __ATOMIC_RELAXED))
+            return false;
+        t.charge.retire();
         __atomic_store_n(&t.state, State::retired, __ATOMIC_RELEASE);
     }
     return reap(t);
@@ -1090,15 +1110,15 @@ bool run_one() {
     if (dead) {
         // Wake joiners under the execution reference; publish retirement last,
         // after releasing it. No code may access t after that publication.
-        const bool user_task = t->user_data != nullptr;
+        void* user_task = t->user_data;
         __atomic_store_n(&t->exited, true, __ATOMIC_RELEASE);
         t->joiners.wake_all();
         release(*t);
+        t->charge.retire();
         __atomic_store_n(&t->state, State::retired, __ATOMIC_RELEASE);
-        // The BSP can reclaim t immediately. Use only the cached classification
-        // and permanent event storage after publishing retirement.
+        // Reclamation may start immediately after queue publication.
         if (user_task)
-            user::notify_maintenance();
+            user::retire_task(user_task);
     }
     return true;
 }
@@ -1288,7 +1308,7 @@ bool reap(Thread& t) {
     x86::IrqGuard guard;
     if (x86::current_cpu().interrupt_depth || x86::current_cpu().draining_work ||
         preempt::depth() || !finished(t) || t.sleeper.queued || t.sleeper.running ||
-        t.sleeper.work.executing() || t.sleeper.index != SIZE_MAX)
+        t.sleeper.work.executing() || t.sleeper.queue != nullptr)
         return false;
     unsigned sole = 1;
     if (!__atomic_compare_exchange_n(&t.references, &sole, 0u, false, __ATOMIC_ACQ_REL,
@@ -1302,11 +1322,11 @@ bool reap(Thread& t) {
         debug::panic("cet", "thread shadow retirement failed");
     if (!memory::free_pages(t.extended_state))
         debug::panic("thread", "extended-state reclamation failed");
-    t.extended_state = {};
     process::detach(*t.process, t);
-    t.allocation = {};
-    t.sleeper.owner = UINT32_MAX;
-    __atomic_store_n(&t.state, State::free, __ATOMIC_RELEASE);
+    auto charge = static_cast<task_resource::Ticket&&>(t.charge);
+    t.~Thread();
+    if (!memory::deallocate(&t))
+        debug::panic("thread", "object reclamation failed");
     return true;
 }
 
@@ -1467,7 +1487,78 @@ bool start_workers() {
     return true;
 }
 
+#if TUNIX_SELF_TESTS
+static bool allocation_self_test() {
+    if (!process::allocation_self_test())
+        return false;
+    const auto baseline = task_resource::statistics();
+    auto balanced = [&] {
+        const auto now = task_resource::statistics();
+        return now.bytes == baseline.bytes && now.threads.count() == baseline.threads.count() &&
+               now.processes.count() == baseline.processes.count() && !now.threads.reserved &&
+               !now.threads.retiring;
+    };
+    for (unsigned step = 1; step <= 5; ++step) {
+        task_resource::Error error;
+        if (prepare(
+                process::kernel_process(), [](void*) {}, nullptr, automatic_cpu, false, &error,
+                step) ||
+            error != task_resource::Error::memory || !balanced())
+            return false;
+    }
+    // Cross both old storage ceilings without publishing runnable work. H2's
+    // bounded policy deliberately retains a smaller admission limit.
+    constexpr unsigned count =
+        task_resource::thread_limit >= 256 && task_resource::byte_limit >= 32 * 1024 * 1024 ? 160
+                                                                                            : 96;
+    process::Process* owners[40]{};
+    Thread* tasks[count]{};
+    bool okay = true;
+    for (auto& owner : owners) {
+        owner = process::create_kernel("dynamic-owner-test");
+        if (!owner) {
+            okay = false;
+            break;
+        }
+    }
+    if (okay) {
+        for (unsigned i = 0; i < count; ++i) {
+            tasks[i] = create_suspended(*owners[i % 40], [](void*) {}, nullptr);
+            if (!tasks[i]) {
+                okay = false;
+                break;
+            }
+        }
+    }
+    if (okay) {
+        retain(*tasks[0]);
+        okay = !cancel(*tasks[0]) && !process::destroy(*owners[0]);
+        release(*tasks[0]);
+        const auto now = task_resource::statistics();
+        okay = okay && now.threads.live == baseline.threads.live + count &&
+               now.processes.live == baseline.processes.live + 40;
+    }
+    // Reverse membership removal exercises constant-time unlink on every owner.
+    for (unsigned i = count; i; --i)
+        if (tasks[i - 1] && !cancel(*tasks[i - 1]))
+            okay = false;
+    for (auto* owner : owners)
+        if (owner && !process::destroy(*owner))
+            okay = false;
+    if (!balanced())
+        okay = false;
+    if (okay)
+        KLOG(info, "thread", "dynamic objects: %u threads, 40 owners; rollback/accounting passed",
+             uint64_t(count));
+    return okay;
+}
+#endif
+
 bool self_test() {
+#if TUNIX_SELF_TESTS
+    if (!allocation_self_test() || !user::id_index_self_test())
+        return false;
+#endif
     irq_probe_ok = true;
     if (!x86::set_interrupt_handler(0xf2, preemption_probe))
         return false;
@@ -1574,10 +1665,13 @@ bool self_test() {
     x86::disable_interrupts();
     KLOG(debug, "thread", "self-test steps=%u success=%u", uint64_t(probe.steps),
          uint64_t(probe.ok));
-    if (!probe.ok || probe.steps != 16 || !finished(*a) || !finished(*b) || reap(*a))
+    const auto held = task_resource::statistics();
+    if (!probe.ok || probe.steps != 16 || !finished(*a) || !finished(*b) || reap(*a) ||
+        held.threads.retiring != 2 || task_resource::statistics().bytes != held.bytes)
         return false;
     release(*a);
-    if (!reap(*a) || !reap(*b) || process::thread_count(*process) || process::destroy(*process))
+    if (!reap(*a) || !reap(*b) || task_resource::statistics().threads.retiring ||
+        process::thread_count(*process) || process::destroy(*process))
         return false;
     process::release(*process);
     if (!process::destroy(*process))

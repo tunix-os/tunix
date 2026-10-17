@@ -1,0 +1,410 @@
+#include "user_internal.hpp"
+#include <kernel/heap.hpp>
+#include <new>
+
+namespace kernel::user {
+struct Group {
+    UserIdentity identity;
+    unsigned references = 1; // Membership collective plus enumeration cursors.
+    ObjectIndex members;
+};
+
+namespace {
+constinit IdentityIndex identities;
+SpinLock relationships; // Queue -> relationships -> task metadata; index callbacks only pin.
+ObjectIndex processes;
+uint64_t next_incarnation = 1;
+
+bool empty(const IdRecord& record) {
+    return !record.process && !record.task && !record.group;
+}
+
+void require(bool value) {
+    if (!value)
+        debug::panic("identity", "registry invariant");
+}
+
+void retain_group(Group& group) {
+    __atomic_add_fetch(&group.references, 1u, __ATOMIC_RELAXED);
+}
+
+void put_group(Group* group) {
+    if (group && !__atomic_sub_fetch(&group->references, 1u, __ATOMIC_ACQ_REL)) {
+        group->~Group();
+        IndexMemory::deallocate(group);
+    }
+}
+
+Group* new_group() {
+    auto* storage = IndexMemory::allocate(sizeof(Group), alignof(Group));
+    return storage ? new (storage) Group : nullptr;
+}
+
+Group* leave_group(Process& process) {
+    auto* group = process.group_owner;
+    require(group && group->members.remove(process.group_node));
+    process.group_owner = nullptr;
+    if (group->members.count())
+        return nullptr;
+    identities.release_if(group->identity, [&](IdRecord& record) {
+        require(record.group == group);
+        record.group = nullptr;
+        return empty(record);
+    });
+    return group;
+}
+
+bool matches(const Process& child, const Process& parent, int32_t pid) {
+    if (__atomic_load_n(&child.state, __ATOMIC_ACQUIRE) == State::building)
+        return false;
+    return pid == -1 || (pid > 0 && child.pid == pid) ||
+           (pid == 0 && child.group == parent.group) ||
+           (pid < -1 && int64_t(child.group) == -int64_t(pid));
+}
+
+Process* selected_child(Process& parent, int32_t pid, unsigned options, bool claim, bool& any,
+                        bool& reap, int& status) {
+    LockedIrq guard(relationships);
+    any = false;
+    if (pid > 0) {
+        auto* node = parent.children.find(uint32_t(pid));
+        any = node && matches(*static_cast<Process*>(node->object), parent, pid);
+    } else if (pid == -1) {
+        any = parent.children.count() != 0;
+    } else {
+        for (auto* node = parent.children.lower_bound(1); node;
+             node = parent.children.lower_bound(node->key + 1)) {
+            if (matches(*static_cast<Process*>(node->object), parent, pid)) {
+                any = true;
+                break;
+            }
+        }
+    }
+    if (!any)
+        return nullptr;
+    auto* node = pid > 0 ? parent.waitable_children.find(uint32_t(pid))
+                         : parent.waitable_children.lower_bound(1);
+    while (node) {
+        auto& child = *static_cast<Process*>(node->object);
+        if (matches(child, parent, pid)) {
+            LockedIrq task_guard(child.tasks_lock);
+            reap = __atomic_load_n(&child.state, __ATOMIC_ACQUIRE) == State::zombie;
+            if (!child.wait_claimed && (reap || ((options & TU_WUNTRACED) && child.stop_event) ||
+                                        ((options & TU_WCONTINUED) && child.continue_event))) {
+                status = reap               ? child.status
+                         : child.stop_event ? (child.stop_signal << 8) | 127
+                                            : 0xffff;
+                if (claim) {
+                    child.wait_claimed = true;
+                    retain(child);
+                }
+                return &child;
+            }
+        }
+        if (pid > 0)
+            break;
+        node = parent.waitable_children.lower_bound(node->key + 1);
+    }
+    return nullptr;
+}
+}
+
+bool register_process(Process& process, Process* parent, task_resource::Error* error) {
+    auto result = identities.reserve();
+    if (result.error != IdentityIndex::Error::none) {
+        if (error)
+            *error = result.error == IdentityIndex::Error::memory ? task_resource::Error::memory
+                                                                  : task_resource::Error::identity;
+        return false;
+    }
+    Group* initial = parent ? nullptr : new_group();
+    if (!parent && !initial) {
+        identities.release(result.identity);
+        if (error)
+            *error = task_resource::Error::memory;
+        return false;
+    }
+    bool registered = false;
+    {
+        LockedIrq guard(relationships);
+        if (next_incarnation != UINT64_MAX) {
+            process.identity = result.identity;
+            process.pid = int32_t(result.identity.number);
+            process.incarnation = next_incarnation++;
+            process.parent_owner = parent;
+            if (parent) {
+                retain(*parent);
+                process.parent = parent->pid;
+                require(parent->children.insert(process.child_node, process.pid, &process));
+                process.group_owner = parent->group_owner;
+            } else {
+                initial->identity = result.identity;
+                process.group_owner = initial;
+            }
+            process.group = int32_t(process.group_owner->identity.number);
+            require(process.group_owner->members.insert(process.group_node, process.incarnation,
+                                                        &process));
+            require(processes.insert(process.global_node, process.incarnation, &process));
+            require(identities.publish(result.identity, {&process, nullptr, initial}));
+            process.registered = registered = true;
+        }
+    }
+    if (!registered) {
+        put_group(initial);
+        identities.release(result.identity);
+        if (error)
+            *error = task_resource::Error::identity;
+    }
+    return registered;
+}
+
+void remove_process(Process& process) {
+    Group* group = nullptr;
+    bool removed = false;
+    {
+        LockedIrq guard(relationships);
+        if (process.registered) {
+            process.registered = false;
+            require(processes.remove(process.global_node));
+            if (auto* parent = process.parent_owner) {
+                require(parent->children.remove(process.child_node));
+                if (process.waitable)
+                    require(parent->waitable_children.remove(process.wait_node));
+                process.waitable = false;
+            }
+            group = leave_group(process);
+            identities.release_if(process.identity, [&](IdRecord& record) {
+                require(record.process == &process);
+                record.process = nullptr;
+                return empty(record);
+            });
+            removed = true;
+        }
+    }
+    put_group(group);
+    if (removed) {
+        if (process.parent_owner)
+            process.parent_owner->events.wake_all();
+        put(process);
+    }
+}
+
+Process* lookup(int32_t pid) {
+    Process* result = nullptr;
+    identities.visit(uint32_t(pid), [&](IdRecord& record) {
+        if (record.process &&
+            __atomic_load_n(&record.process->state, __ATOMIC_ACQUIRE) != State::building) {
+            result = record.process;
+            retain(*result);
+        }
+    });
+    return result;
+}
+
+Process* lookup_parent(Process& process) {
+    LockedIrq guard(relationships);
+    auto* parent = process.parent_owner;
+    if (parent)
+        retain(*parent);
+    return parent;
+}
+
+void reparent_children(Process& process) {
+    auto* init = lookup(1);
+    require(init != nullptr && init != &process);
+    for (;;) {
+        Process* adopted = nullptr;
+        {
+            LockedIrq guard(relationships);
+            auto* node = process.children.lower_bound(1);
+            if (!node)
+                break;
+            auto& child = *static_cast<Process*>(node->object);
+            require(process.children.remove(child.child_node));
+            require(init->children.insert(child.child_node, child.pid, &child));
+            if (child.waitable) {
+                require(process.waitable_children.remove(child.wait_node));
+                require(init->waitable_children.insert(child.wait_node, child.pid, &child));
+            }
+            retain(child);
+            adopted = &child;
+            retain(*init);
+            child.parent_owner = init;
+            __atomic_store_n(&child.parent, init->pid, __ATOMIC_RELEASE);
+        }
+        auto_reap(*adopted);
+        put(*adopted);
+        put(process); // Drop the transferred child's old parent pin outside locks.
+    }
+    init->events.wake_all();
+    put(*init);
+}
+
+void refresh_waitable(Process& process) {
+    LockedIrq guard(relationships);
+    if (!process.registered || !process.parent_owner)
+        return;
+    LockedIrq task_guard(process.tasks_lock);
+    const bool ready = __atomic_load_n(&process.state, __ATOMIC_ACQUIRE) == State::zombie ||
+                       process.stop_event || process.continue_event;
+    if (ready && !process.waitable)
+        require(process.parent_owner->waitable_children.insert(process.wait_node, process.pid,
+                                                               &process));
+    else if (!ready && process.waitable)
+        require(process.parent_owner->waitable_children.remove(process.wait_node));
+    process.waitable = ready;
+}
+
+Process* claim_child(Process& parent, int32_t pid, unsigned options, bool& any, bool& reap,
+                     int& status) {
+    return selected_child(parent, pid, options, true, any, reap, status);
+}
+
+bool child_ready(Process& parent, int32_t pid, unsigned options) {
+    bool any, reap;
+    int status;
+    return selected_child(parent, pid, options, false, any, reap, status) || !any;
+}
+
+long change_group(Process& process, int32_t number) {
+    auto* candidate = number == process.pid ? new_group() : nullptr;
+    if (number == process.pid && !candidate)
+        return -TU_ENOMEM;
+    Group* retired = nullptr;
+    long result = -TU_EPERM;
+    {
+        LockedIrq guard(relationships);
+        Group* group = nullptr;
+        identities.visit(uint32_t(number), [&](IdRecord& record) { group = record.group; });
+        if (process.registered && (group || candidate)) {
+            if (!group) {
+                group = candidate;
+                candidate = nullptr;
+                group->identity = process.identity;
+                require(identities.visit(process.identity,
+                                         [&](IdRecord& record) { record.group = group; }));
+            }
+            if (group != process.group_owner) {
+                retired = leave_group(process);
+                process.group_owner = group;
+                require(group->members.insert(process.group_node, process.incarnation, &process));
+                __atomic_store_n(&process.group, number, __ATOMIC_RELEASE);
+            }
+            result = 0;
+        }
+    }
+    put_group(retired);
+    put_group(candidate);
+    return result;
+}
+
+ProcessCursor::ProcessCursor(int32_t group, Process* parent)
+    : parent_(parent), group_filter_(group != 0) {
+    LockedIrq guard(relationships);
+    limit_ = next_incarnation - 1;
+    if (parent_)
+        retain(*parent_);
+    if (group_filter_)
+        identities.visit(uint32_t(group), [&](IdRecord& record) {
+            group_ = record.group;
+            if (group_)
+                retain_group(*group_);
+        });
+}
+
+ProcessCursor::~ProcessCursor() {
+    put_group(group_);
+    if (parent_)
+        put(*parent_);
+}
+
+Process* ProcessCursor::next() {
+    for (;;) {
+        LockedIrq guard(relationships);
+        if (group_filter_ && !group_)
+            return nullptr;
+        auto& index = parent_ ? parent_->children : group_ ? group_->members : processes;
+        // Bound each lock hold even when many unpublished processes are skipped.
+        for (unsigned budget = 0; budget < 8; ++budget) {
+            auto* node = index.lower_bound(next_);
+            if (!node)
+                return nullptr;
+            next_ = node->key + 1;
+            auto* process = static_cast<Process*>(node->object);
+            if (!parent_ && process->incarnation > limit_)
+                return nullptr;
+            if (process->incarnation <= limit_ &&
+                __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != State::building) {
+                retain(*process);
+                return process;
+            }
+        }
+    }
+}
+
+bool register_task(Task& task, task_resource::Error* error) {
+    auto& process = *task.process;
+    if (!__atomic_load_n(&process.task_count, __ATOMIC_ACQUIRE)) {
+        task.identity = process.identity;
+        require(identities.visit(process.identity, [&](IdRecord& record) {
+            require(!record.task);
+            record.task = &task;
+        }));
+    } else {
+        const auto result = identities.reserve();
+        if (result.error != IdentityIndex::Error::none) {
+            if (error)
+                *error = result.error == IdentityIndex::Error::memory
+                             ? task_resource::Error::memory
+                             : task_resource::Error::identity;
+            return false;
+        }
+        task.identity = result.identity;
+        require(identities.publish(task.identity, {nullptr, &task, nullptr}));
+    }
+    task.tid = int32_t(task.identity.number);
+    return true;
+}
+
+void unregister_task(Task& task) {
+    __atomic_store_n(&task.visible, false, __ATOMIC_RELEASE);
+    identities.release_if(task.identity, [&](IdRecord& record) {
+        require(record.task == &task);
+        record.task = nullptr;
+        return empty(record);
+    });
+    task.identity = {};
+}
+
+void rekey_task(Task& task) {
+    auto& process = *task.process;
+    LockedIrq guard(process.tasks_lock);
+    unregister_task(task);
+    task.identity = process.identity;
+    task.tid = process.pid;
+    require(identities.visit(process.identity, [&](IdRecord& record) {
+        require(!record.task);
+        record.task = &task;
+    }));
+    __atomic_store_n(&task.visible, true, __ATOMIC_RELEASE);
+}
+
+Task* lookup_task(int32_t pid, int32_t tid) {
+    Task* result = nullptr;
+    identities.visit(uint32_t(tid), [&](IdRecord& record) {
+        auto* task = record.task;
+        if (task && task->process->pid == pid &&
+            __atomic_load_n(&task->visible, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&task->process->state, __ATOMIC_ACQUIRE) != State::building) {
+            auto refs = __atomic_load_n(&task->references, __ATOMIC_RELAXED);
+            do {
+                require(refs && refs != UINT32_MAX);
+            } while (!__atomic_compare_exchange_n(&task->references, &refs, refs + 1, false,
+                                                  __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+            result = task;
+        }
+    });
+    return result;
+}
+
+}
