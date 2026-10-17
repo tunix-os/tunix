@@ -27,3 +27,21 @@ instead of mremap. Public wrappers in `allocate.cpp` supply overflow-checked
 calloc/reallocarray, alignment validation, errno preservation, zero-size realloc
 policy and the fork hooks. No musl pthread, TLS or Linux syscall code is imported.
 The metadata cookie currently lacks cryptographic entropy; see docs/userspace.md.
+
+
+## Formatting adaptation
+
+`format/vfprintf.c` is upstream `src/stdio/vfprintf.c` with a native sink in place
+of musl FILE operations. The format parser and integer/floating arithmetic are
+retained. The final entry point performs the upstream positional-argument pass
+and emits through a callback; Tunix handles stream locking and buffer ownership.
+The hex-digit table includes its unused terminating NUL for GCC 15 diagnostics.
+Private `format_impl.h` supplies C-locale wide encoding and compiler floating
+classification; unsupported wide characters fail with EILSEQ. The rule suppresses
+the intentional upstream switch-fallthrough warning for these objects.
+
+`format/frexpl.c` and `format/scalbn.c` come from `src/math/`; only the private
+header and symbol names change. The local header fixes the native x86-64 SysV
+long-double layout and normal SSE expression-evaluation contract. These are
+private formatter dependencies, not a complete public math library. Original
+hashes and adapted-file names are recorded in the manifest; COPYRIGHT applies.

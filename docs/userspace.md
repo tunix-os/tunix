@@ -628,11 +628,11 @@ The required marker is `userspace: libc allocation/fork passed`.
 
 The native opaque `FILE` layer provides fopen/fdopen/fclose, fread/fwrite,
 character and line I/O, getline/getdelim, one-byte ungetc, EOF/error indicators,
-setvbuf/setbuf, fflush, and 64-bit file positions/seeking. Formats, scanning,
+setvbuf/setbuf, fflush, and 64-bit file positions/seeking. Scanning,
 wide streams, freopen, temporary files, fmemopen/open_memstream, public stream
 locking and cancellation cleanup remain pending. The header declares only the
 implemented subset. Native stream ownership and I/O are separate from the
-planned upstream formatting algorithms.
+upstream formatting algorithms.
 
 Each stream has its own PAUSE/futex lock and a default 4096-byte buffer;
 stderr is unbuffered. Startup probes descriptors before application constructors;
@@ -662,3 +662,45 @@ unwanted. exit flushes streams after atexit callbacks; _exit and exec do not.
 The guest marker `userspace: libc stdio/fork passed` covers embedded files,
 line buffering, dynamic lines, offsets, EOF/pushback, nonblocking flush retry,
 exit flushing, copied fork buffers and concurrent stream/fork recovery.
+
+
+## Formatting and integer conversions (Bash foundation)
+
+printf/fprintf/sprintf/snprintf and their va_list variants share musl 1.2.6's
+formatting engine behind a native output callback. This includes integer length
+modifiers, width/precision, positional arguments (up to NL_ARGMAX=9), %n, %m,
+and double/long-double decimal and hexadecimal output. Native snprintf reports
+the required size and terminates nonempty output buffers even when truncated;
+capacities above INT_MAX fail with EOVERFLOW. sprintf remains caller-bounded.
+perror and strerror provide static English C-locale diagnostics.
+
+The initial formatting locale is C: the decimal separator is a period, and
+wide-character output accepts ASCII, rejecting other values with EILSEQ.
+This does not provide a general multibyte or wide-stream library. Private
+frexpl/scalbn helpers retain musl's arithmetic using the native x87 long-double
+layout. They run only in userspace and honor the existing SIMD/state build
+policy, including forced FXSAVE. No host libm is linked into the guest.
+
+vfprintf holds one stream lock for the complete call. A 256-byte stack buffer
+coalesces fragments within an unbuffered operation; it flushes before returning.
+This avoids per-fragment writes without changing buffering across calls. It is
+an implementation choice, not yet a measured throughput claim. Existing stream
+errors remain sticky, while a new call reports its own formatting/write result.
+The errno value for %m is preserved across internal lock acquisition.
+
+strtol/strtoul/strtoll/strtoull and strtoimax/strtoumax implement bases 2–36,
+base-zero octal/hexadecimal detection, signs, end pointers and saturation with
+ERANGE. Invalid bases fail with EINVAL; no-digit input returns zero and the
+original pointer without changing errno. C23 binary prefixes are not supported.
+atoi/atol/atoll and imaxdiv are also present. The ctype functions use the C locale
+and support all unsigned-byte values plus EOF. Floating-point parsing, scanf,
+locale selection and locale-specific variants remain pending.
+
+`make test-libc-format` runs a native x86-64-v3 host differential harness against
+the production formatter objects, covering 32,054 cases including random finite
+floating-point values and four rounding modes. ASan/UBSan instrument the host
+harness; the linked production formatter objects retain their production flags.
+Guest tests require `userspace: libc formatting/conversions passed`, including
+truncation, positional output, arithmetic limits, all-base round trips, concurrent
+format/parse calls and stream errors. Four-/sixteen-CPU and forced-FXSAVE full
+userspace suites passed, as did a production ring-3/keytest boot.

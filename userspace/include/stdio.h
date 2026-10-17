@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix.h>
+#include <stdarg.h>
 
 #define EOF (-1)
 #define BUFSIZ 4096
@@ -11,6 +12,15 @@ typedef struct tunix_file FILE;
 #ifdef __cplusplus
 extern "C" {
 #endif
+int printf(const char*, ...);
+int vprintf(const char*, va_list);
+int fprintf(FILE*, const char*, ...);
+int vfprintf(FILE*, const char*, va_list);
+int snprintf(char*, size_t, const char*, ...);
+int vsnprintf(char*, size_t, const char*, va_list);
+int sprintf(char*, const char*, ...);
+int vsprintf(char*, const char*, va_list);
+void perror(const char*);
 extern FILE* stdin;
 extern FILE* stdout;
 extern FILE* stderr;

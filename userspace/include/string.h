@@ -4,6 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+char* strerror(int);
 int memcmp(const void*, const void*, size_t);
 void* memchr(const void*, int, size_t);
 void* memrchr(const void*, int, size_t);

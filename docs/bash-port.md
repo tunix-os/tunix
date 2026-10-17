@@ -114,7 +114,9 @@ The complete userspace suite passed on four/sixteen CPUs and with forced FXSAVE;
 a production build reached ring 3 and the keyboard prompt. The PS/2/VGA keyboard
 suite also passed. The VFS now accepts creation/truncation flags on existing
 devices while preserving exclusive-create errors and immutable regular files.
-Formatted output/scanning, conversions, locale and CET-safe nonlocal jumps remain
-pending; see [the libc contracts](userspace.md) for precise limits. Bash native
+Formatted output and integer conversions now pass guest boundary/concurrency
+tests and a 32,054-case host formatter comparison. Four-/sixteen-CPU,
+forced-FXSAVE and production guest checks passed. Floating-point parsing,
+scanning, locale/environment support and CET-safe nonlocal jumps remain pending; see [the libc contracts](userspace.md) for precise limits. Bash native
 compilation and guest execution remain pending; neither the host audit nor
 source preparation establishes native shell coverage.

@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wait_internal.hpp"
+#include "format_internal.h"
 
 struct tunix_file {
     tunix::sync::Lock lock;
@@ -211,6 +212,42 @@ size_t write_bytes(FILE* file, const unsigned char* source, size_t size) {
     return done;
 }
 
+struct StreamFormat {
+    FILE* file;
+    unsigned char buffer[256];
+    size_t used;
+};
+
+int flush_format(StreamFormat& output) {
+    const size_t count = output.used;
+    output.used = 0;
+    return write_bytes(output.file, output.buffer, count) == count ? 0 : -1;
+}
+
+int format_write(void* context, const char* bytes, size_t count) {
+    auto& output = *static_cast<StreamFormat*>(context);
+    if (output.file->buffering != _IONBF) {
+        return write_bytes(output.file, reinterpret_cast<const unsigned char*>(bytes), count) ==
+                       count
+                   ? 0
+                   : -1;
+    }
+    // Keep unbuffered stream semantics across calls while coalescing fragments
+    // within this locked operation, especially short diagnostic records.
+    if (count > sizeof(output.buffer) - output.used && flush_format(output)) {
+        return -1;
+    }
+    if (count > sizeof(output.buffer)) {
+        return write_bytes(output.file, reinterpret_cast<const unsigned char*>(bytes), count) ==
+                       count
+                   ? 0
+                   : -1;
+    }
+    memcpy(output.buffer + output.used, bytes, count);
+    output.used += count;
+    return 0;
+}
+
 struct Mode {
     int flags;
     bool read, write, append, cloexec;
@@ -254,6 +291,20 @@ extern "C" {
 FILE* stdin = &input_stream;
 FILE* stdout = &output_stream;
 FILE* stderr = &error_stream;
+
+int vfprintf(FILE* file, const char* text, va_list args) {
+    const int saved = errno;
+    Guard guard(file);
+    if (!file->writable || file->fd < 0) {
+        fail(file, EBADF);
+        return -1;
+    }
+    errno = saved; // Internal lock waits must not change the value used by %m.
+    StreamFormat output{file, {}, 0};
+    tunix_format_sink sink{&output, format_write, 0};
+    const int result = __tunix_format(&sink, text, args);
+    return output.used && flush_format(output) ? -1 : result;
+}
 
 FILE* fdopen(int fd, const char* text) {
     Mode mode;

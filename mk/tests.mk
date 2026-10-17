@@ -11,6 +11,7 @@ test-userspace test-user-irqs:
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
 	  --require 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: libc formatting/conversions passed' \
 	  --require 'userspace: libc stdio/fork passed' \
 	  --require 'userspace: libc allocation/fork passed' \
 	  --require 'userspace: libc string boundaries passed' \
@@ -507,3 +508,13 @@ $(BUILD_DIR)/tests/fair_ledger_test: tests/fair_ledger_test.cpp kernel/proc/fair
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/fair_ledger_test.cpp kernel/proc/fair_ledger.cpp kernel/proc/fair_account.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_queue.cpp -o "$@"
+
+.PHONY: test-libc-format
+# Use the production C formatter, isolated behind its native sink interface.
+# This native host harness requires the same x86-64-v3 ISA as userspace.
+test-libc-format: $(BUILD_DIR)/tests/libc_format_test
+	$(BUILD_DIR)/tests/libc_format_test
+$(BUILD_DIR)/tests/libc_format_test: tests/libc_format_test.cpp $(USER_FORMAT_OBJECTS) userspace/libc/format_internal.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all "$<" $(USER_FORMAT_OBJECTS) -lm -o "$@"

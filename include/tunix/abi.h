@@ -159,6 +159,7 @@ enum tunix_errno {
     TU_EROFS = 30,
     TU_EDEADLK = 35,
     TU_ERANGE = 34,
+    TU_EILSEQ = 84,
     TU_ENOSYS = 38,
     TU_ENOTSUP = 95,
     TU_EOVERFLOW = 75,

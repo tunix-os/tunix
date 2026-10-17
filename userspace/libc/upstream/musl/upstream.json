@@ -26,11 +26,17 @@
     "src/malloc/mallocng/free.c": "c8c06d9847b3cfce57fd1067e8c886370bdfb81c0d198573871721b20a7e817b",
     "src/malloc/mallocng/realloc.c": "b8ef6d11c48a1c188b8ba888b6d857c46f151f615612c014a2195944fbcbc858",
     "src/malloc/mallocng/aligned_alloc.c": "8a1c955672db354c52fe3d743725d3a1dffd4d758ec792ff7a38c35fb9762348",
-    "src/malloc/mallocng/meta.h": "42865d840d0724b6925d79dc5bc5a8595a67b19466cfd16dff903586211d0fe7"
+    "src/malloc/mallocng/meta.h": "42865d840d0724b6925d79dc5bc5a8595a67b19466cfd16dff903586211d0fe7",
+    "src/stdio/vfprintf.c": "642d9649d96702ca689f9b0cb47e78e8585a04e2de4478d987e5718691909b2e",
+    "src/math/frexpl.c": "69d438311e12c803275c68d12c541e255ed393fa8e7af3e6d1a6559ac198ac7e",
+    "src/math/scalbn.c": "a2e766283ed30c2b30c71e01dbdabef58faf92cc9aa84a01c1ce1069b6625696"
   },
   "adapted_files": [
     "src/malloc/mallocng/malloc.c",
     "src/malloc/mallocng/free.c",
-    "src/malloc/mallocng/realloc.c"
+    "src/malloc/mallocng/realloc.c",
+    "src/stdio/vfprintf.c",
+    "src/math/frexpl.c",
+    "src/math/scalbn.c"
   ]
 }

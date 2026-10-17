@@ -638,3 +638,9 @@ guest regression markers. The allocator
 uses adapted musl mallocng with native mmap, wait helpers and fork lock repair;
 read its contract in docs/userspace.md before extending libc-owned state. A host
 Bash build is only an audit aid, never evidence of Tunix binary compatibility.
+
+Formatting uses a sink-adapted musl engine plus native stream/string wrappers.
+`make test-libc-format` compares production formatter objects with host libc;
+its native host must support x86-64-v3. Guest regressions require
+`userspace: libc formatting/conversions passed`. Read the C-locale and integer
+conversion limits in docs/userspace.md; floating parsing and scanf are pending.

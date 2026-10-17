@@ -1,0 +1,147 @@
+#include <string.h>
+
+extern "C" char* strerror(int error) {
+    const char* message;
+    switch (error) {
+    case 0:
+        message = "Success";
+        break;
+    case EPERM:
+        message = "Operation not permitted";
+        break;
+    case ENOENT:
+        message = "No such file or directory";
+        break;
+    case ESRCH:
+        message = "No such process";
+        break;
+    case EINTR:
+        message = "Interrupted system call";
+        break;
+    case EIO:
+        message = "Input/output error";
+        break;
+    case E2BIG:
+        message = "Argument list too long";
+        break;
+    case ENOEXEC:
+        message = "Exec format error";
+        break;
+    case EBADF:
+        message = "Bad file descriptor";
+        break;
+    case ECHILD:
+        message = "No child processes";
+        break;
+    case EAGAIN:
+        message = "Resource temporarily unavailable";
+        break;
+    case ENOMEM:
+        message = "Cannot allocate memory";
+        break;
+    case EACCES:
+        message = "Permission denied";
+        break;
+    case EFAULT:
+        message = "Bad address";
+        break;
+    case EBUSY:
+        message = "Device or resource busy";
+        break;
+    case EEXIST:
+        message = "File exists";
+        break;
+    case ENODEV:
+        message = "No such device";
+        break;
+    case ENOTDIR:
+        message = "Not a directory";
+        break;
+    case EISDIR:
+        message = "Is a directory";
+        break;
+    case EINVAL:
+        message = "Invalid argument";
+        break;
+    case ENFILE:
+        message = "Too many open files in system";
+        break;
+    case EMFILE:
+        message = "Too many open files";
+        break;
+    case ENOTTY:
+        message = "Inappropriate ioctl for device";
+        break;
+    case EFBIG:
+        message = "File too large";
+        break;
+    case ENOSPC:
+        message = "No space left on device";
+        break;
+    case ESPIPE:
+        message = "Illegal seek";
+        break;
+    case EROFS:
+        message = "Read-only file system";
+        break;
+    case EPIPE:
+        message = "Broken pipe";
+        break;
+    case ERANGE:
+        message = "Result out of range";
+        break;
+    case EDEADLK:
+        message = "Resource deadlock avoided";
+        break;
+    case ENAMETOOLONG:
+        message = "File name too long";
+        break;
+    case ENOSYS:
+        message = "Function not implemented";
+        break;
+    case ENOMSG:
+        message = "No message of desired type";
+        break;
+    case EIDRM:
+        message = "Identifier removed";
+        break;
+    case EOVERFLOW:
+        message = "Value too large for data type";
+        break;
+    case EILSEQ:
+        message = "Invalid or incomplete multibyte character";
+        break;
+    case ENOTSOCK:
+        message = "Socket operation on non-socket";
+        break;
+    case EMSGSIZE:
+        message = "Message too long";
+        break;
+    case ENOPROTOOPT:
+        message = "Protocol not available";
+        break;
+    case EPROTONOSUPPORT:
+        message = "Protocol not supported";
+        break;
+    case ENOTSUP:
+        message = "Operation not supported";
+        break;
+    case EAFNOSUPPORT:
+        message = "Address family not supported";
+        break;
+    case EADDRINUSE:
+        message = "Address already in use";
+        break;
+    case ETIMEDOUT:
+        message = "Connection timed out";
+        break;
+    case ECONNREFUSED:
+        message = "Connection refused";
+        break;
+    default:
+        message = "Unknown error";
+        break;
+    }
+    // POSIX's historic signature is mutable; the returned storage is read-only.
+    return const_cast<char*>(message);
+}

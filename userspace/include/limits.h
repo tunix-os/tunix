@@ -24,3 +24,6 @@
 #define LLONG_MAX __LONG_LONG_MAX__
 #define LLONG_MIN (-LLONG_MAX - 1LL)
 #define ULLONG_MAX (LLONG_MAX * 2ULL + 1ULL)
+
+/* Supported POSIX positional formatted-output arguments. */
+#define NL_ARGMAX 9
