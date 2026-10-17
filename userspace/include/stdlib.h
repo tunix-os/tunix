@@ -4,6 +4,15 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+char* getenv(const char*);
+int setenv(const char*, const char*, int);
+int unsetenv(const char*);
+int putenv(char*);
+int clearenv(void);
+float strtof(const char*, char**);
+double strtod(const char*, char**);
+long double strtold(const char*, char**);
+double atof(const char*);
 long strtol(const char*, char**, int);
 unsigned long strtoul(const char*, char**, int);
 long long strtoll(const char*, char**, int);

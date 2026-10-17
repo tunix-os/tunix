@@ -17,6 +17,8 @@ extern "C" void libc_string_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
 extern "C" void libc_format_tests();
+extern "C" void libc_scan_tests();
+extern "C" void libc_environment_tests();
 extern "C" void resource_tests();
 extern "C" void sysv_message_tests();
 extern "C" void posix_queue_tests();
@@ -963,6 +965,8 @@ extern "C" int main(int argc, char** argv, char**) {
     libc_allocation_tests();
     libc_stdio_tests();
     libc_format_tests();
+    libc_scan_tests();
+    libc_environment_tests();
     fork_tests();
     clone_tests();
     futex_tests();

@@ -11,6 +11,8 @@ test-userspace test-user-irqs:
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
 	  --require 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: libc floating conversions passed' \
+	  --require 'userspace: libc environment/locale/fork passed' \
 	  --require 'userspace: libc formatting/conversions passed' \
 	  --require 'userspace: libc stdio/fork passed' \
 	  --require 'userspace: libc allocation/fork passed' \
@@ -518,3 +520,11 @@ $(BUILD_DIR)/tests/libc_format_test: tests/libc_format_test.cpp $(USER_FORMAT_OB
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all "$<" $(USER_FORMAT_OBJECTS) -lm -o "$@"
+
+.PHONY: test-libc-scan
+test-libc-scan: $(BUILD_DIR)/tests/libc_scan_test
+	$(BUILD_DIR)/tests/libc_scan_test
+$(BUILD_DIR)/tests/libc_scan_test: tests/libc_scan_test.cpp $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) userspace/libc/scan_internal.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all "$<" $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) -lm -o "$@"

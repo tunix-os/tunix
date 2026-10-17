@@ -531,7 +531,7 @@ signal mask and with no libc-owned locks held.
 
 After user prepare handlers, fork blocks supported signals and acquires locks in
 this order: lifecycle transactions, thread/key registry, active once frames,
-named-semaphore mapping cache, stdio registry/streams, allocator, atexit table,
+named-semaphore mapping cache, environment, stdio registry/streams, allocator, atexit table,
 atfork registrations. The child releases/rebuilds all internal
 ownership before restoring the mask and running child handlers. Once frames on
 vanished sibling stacks are reset before those stacks/TLS mappings are reclaimed;
@@ -693,8 +693,8 @@ base-zero octal/hexadecimal detection, signs, end pointers and saturation with
 ERANGE. Invalid bases fail with EINVAL; no-digit input returns zero and the
 original pointer without changing errno. C23 binary prefixes are not supported.
 atoi/atol/atoll and imaxdiv are also present. The ctype functions use the C locale
-and support all unsigned-byte values plus EOF. Floating-point parsing, scanf,
-locale selection and locale-specific variants remain pending.
+and support all unsigned-byte values plus EOF. General scanf and locale-specific
+conversion variants remain pending.
 
 `make test-libc-format` runs a native x86-64-v3 host differential harness against
 the production formatter objects, covering 32,054 cases including random finite
@@ -704,3 +704,44 @@ Guest tests require `userspace: libc formatting/conversions passed`, including
 truncation, positional output, arithmetic limits, all-base round trips, concurrent
 format/parse calls and stream errors. Four-/sixteen-CPU and forced-FXSAVE full
 userspace suites passed, as did a production ring-3/keytest boot.
+
+
+## Floating conversion, environment and C locale
+
+strtof/strtod/strtold and atof use the adapted musl floating scanner with a
+string cursor, independent of native FILE storage. Decimal/hexadecimal input,
+end pointers, infinities/NaNs, subnormals and directed rounding are supported.
+The scanner preserves the input sign when cancellation under directed rounding
+produces zero. `make test-libc-scan` compares production objects with host libc
+across 32,340 cases; only the host harness is ASan/UBSan-instrumented. Guest tests
+require `userspace: libc floating conversions passed` and exercise guard-page
+boundaries, range errors, signed zero and decimal round trips. This does not
+provide scanf or a complete public math library.
+
+Startup publishes environ before constructors. getenv/setenv/unsetenv/putenv/
+clearenv serialize libc access; setenv owns copies, while putenv retains the
+caller buffer. Mutations prepare a replacement vector before publication and
+reclaim only libc-owned strings no longer referenced by environ, including
+interior-pointer references. Application-provided vectors are borrowed. Reclamation
+currently scans owned strings against the environment; it is intended for small
+shell environments, not a constant-time large environment index.
+
+getenv returns a borrowed pointer whose lifetime must be synchronized with
+mutations. Direct environ edits and caller-owned putenv buffers also require
+application synchronization. The lock joins fork recovery before stdio and the
+allocator; it is reset in the child. The original main envp remains a startup
+snapshot; execve still receives an explicit environment vector.
+
+setlocale supports C and POSIX (both reported as C), including LC_ALL/category/
+LANG precedence for an empty name. Unsupported selections fail without changing
+the locale. Environment selection reads under the environment lock. localeconv
+provides C conventions, strcoll/strxfrm byte collation, and strcasecmp/strncasecmp
+ASCII case folding. Locale objects, other encodings and multibyte APIs remain
+unimplemented. The guest marker `userspace: libc environment/locale/fork passed`
+covers ownership, aliases, external vectors, locale precedence and mutation
+concurrent with fork.
+
+Four- and sixteen-CPU full userspace suites, forced-FXSAVE userspace coverage,
+and a production ring-3/keytest boot passed for this increment. Production GPR
+instruction auditing also passed; these are functional results, not throughput
+measurements.

@@ -14,6 +14,8 @@
 #include <sys/socket.h>
 
 extern "C" void __signal_restorer();
+extern "C" void __tunix_environment_prefork() __attribute__((weak));
+extern "C" void __tunix_environment_postfork(long) __attribute__((weak));
 extern "C" void __tunix_stdio_prefork() __attribute__((weak));
 extern "C" void __tunix_stdio_postfork(long) __attribute__((weak));
 extern "C" void __tunix_stdio_exit() __attribute__((weak));
@@ -120,7 +122,7 @@ pid_t fork() {
     long result = -masked;
     if (!masked) {
         // Lock order: runtime transactions/registry -> once -> named cache ->
-        // stdio registry/streams -> allocator -> atexit -> atfork.
+        // environment -> stdio registry/streams -> allocator -> atexit -> atfork.
         // Signals cannot run application callbacks while these are held.
         if (__tunix_thread_prefork)
             __tunix_thread_prefork();
@@ -128,6 +130,8 @@ pid_t fork() {
             __tunix_sync_prefork();
         if (__tunix_named_prefork)
             __tunix_named_prefork();
+        if (__tunix_environment_prefork)
+            __tunix_environment_prefork();
         if (__tunix_stdio_prefork)
             __tunix_stdio_prefork();
         if (__tunix_malloc_prefork)
@@ -141,6 +145,8 @@ pid_t fork() {
             __tunix_malloc_postfork(result);
         if (__tunix_stdio_postfork)
             __tunix_stdio_postfork(result);
+        if (__tunix_environment_postfork)
+            __tunix_environment_postfork(result);
         if (__tunix_named_postfork)
             __tunix_named_postfork(result);
         // Once frames in vanished stacks must be repaired before reclamation.

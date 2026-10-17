@@ -444,10 +444,12 @@ void destructors(Control* c) {
 }
 }
 
+extern "C" void __tunix_environment_startup(char**) __attribute__((weak));
 extern "C" void __tunix_stdio_startup() __attribute__((weak));
 
 extern "C" void __tunix_thread_startup(uintptr_t* stack) {
     auto* aux = stack + stack[0] + 2;
+    auto** environment = reinterpret_cast<char**>(aux);
     while (*aux)
         ++aux;
     for (++aux; *aux; aux += 2)
@@ -467,6 +469,8 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
         raw(TU_SET_TID_ADDRESS, uintptr_t(&c->kernel_tid)) < 0)
         _exit(127);
     unmap(reinterpret_cast<void*>(layout->bootstrap), layout->bootstrap_bytes, false);
+    if (__tunix_environment_startup)
+        __tunix_environment_startup(environment);
     tunix::sync::initialize_wait();
     if (__tunix_stdio_startup)
         __tunix_stdio_startup();

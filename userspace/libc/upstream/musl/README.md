@@ -45,3 +45,18 @@ header and symbol names change. The local header fixes the native x86-64 SysV
 long-double layout and normal SSE expression-evaluation contract. These are
 private formatter dependencies, not a complete public math library. Original
 hashes and adapted-file names are recorded in the manifest; COPYRIGHT applies.
+
+
+## Floating scanner adaptation
+
+`scan/floatscan.c` comes from `src/internal/floatscan.c`; `fmodl.c` and `scalbnl.c`
+come from `src/math/`. Original hashes and adapted files are in the manifest.
+Local `scan_impl.h` supplies a NUL-bounded string cursor, private symbol names,
+and the existing native floating layout. `strtox.c` is the Tunix adapter; public
+wrappers live in convert.cpp. No musl FILE implementation is imported.
+
+The scanner algorithm is retained except that decimal/hexadecimal final zero
+results explicitly retain the input sign: bias cancellation under directed
+rounding could otherwise produce negative zero for positive input. The host
+comparison covers that correction in all four rounding modes. Math helpers only
+change headers/symbol names and remain private, not public libm APIs.

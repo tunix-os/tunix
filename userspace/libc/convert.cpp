@@ -2,6 +2,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <inttypes.h>
+#include "scan_internal.h"
 
 extern "C" {
 int isalpha(int c) {
@@ -164,4 +165,20 @@ long long atoll(const char* text) {
 imaxdiv_t imaxdiv(intmax_t n, intmax_t d) {
     return {n / d, n % d};
 }
+}
+
+extern "C" float strtof(const char* text, char** end) {
+    return __tunix_strtox(text, end, 0);
+}
+
+extern "C" double strtod(const char* text, char** end) {
+    return __tunix_strtox(text, end, 1);
+}
+
+extern "C" long double strtold(const char* text, char** end) {
+    return __tunix_strtox(text, end, 2);
+}
+
+extern "C" double atof(const char* text) {
+    return strtod(text, nullptr);
 }

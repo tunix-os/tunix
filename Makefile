@@ -24,6 +24,7 @@ help:
 	  'make smoke            Verify memory and interrupt self-tests in QEMU' \
 	  'make test             Run host memory, ACPI, deferred-work tests with ASan/UBSan' \
 	  'make test-libc-format Compare native formatter with host libc (x86-64-v3)' \
+	  'make test-libc-scan Compare native floating parser with host libc' \
 	  'make test-faults      Verify paging, guards, aliases, and TLB protection in QEMU' \
 	  'make test-interrupts  Verify descriptor tables, interrupt return, and fatal exceptions' \
 	  'make test-platform   Verify SMP, Q35 HPET, PM fallback, and sparse CPU IDs' \

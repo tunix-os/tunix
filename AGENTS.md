@@ -643,4 +643,11 @@ Formatting uses a sink-adapted musl engine plus native stream/string wrappers.
 `make test-libc-format` compares production formatter objects with host libc;
 its native host must support x86-64-v3. Guest regressions require
 `userspace: libc formatting/conversions passed`. Read the C-locale and integer
-conversion limits in docs/userspace.md; floating parsing and scanf are pending.
+conversion limits in docs/userspace.md; general scanf remains pending.
+`make test-libc-scan` compares production floating parsing with host libc, including
+all four rounding modes. Preserve `userspace: libc floating conversions passed`
+and `userspace: libc environment/locale/fork passed` guest markers. Environment
+mutation owns only libc allocations and joins the fork lock order before stdio
+and malloc. getenv returns borrowed storage; direct environ/putenv-buffer edits
+need application synchronization. Locale support is C/POSIX only; unsupported
+selections fail without changing the current locale.

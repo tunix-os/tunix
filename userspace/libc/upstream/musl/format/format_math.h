@@ -9,7 +9,7 @@ union ldshape {
     long double f;
 
     struct {
-        uint64_t mantissa;
+        uint64_t m;
         uint16_t se;
     } i;
 };
