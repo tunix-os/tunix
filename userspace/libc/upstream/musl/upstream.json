@@ -21,6 +21,16 @@
     "src/string/strspn.c": "906d82e1ffe26848e99bcc8b3179812f00a8717c44b409c1fdfd24beae2566ef",
     "src/string/strcspn.c": "b66dc7ead73fadbae54dcf2d4a913bf13b5d05dc9ee49961994c2e185692868d",
     "src/string/strpbrk.c": "4ad60f73e32e0b01b2829dbd734daaf59c7dcd190e1d14a6f4dc2159701c8dc7",
-    "src/string/strstr.c": "11158e28318076b70bbaa40c04294b01d02cae475ff72385087c9b966aa14d44"
-  }
+    "src/string/strstr.c": "11158e28318076b70bbaa40c04294b01d02cae475ff72385087c9b966aa14d44",
+    "src/malloc/mallocng/malloc.c": "ea50e97cccc60331d7306f6226949d2af94797ce2d39d474d226aa53cfb830d3",
+    "src/malloc/mallocng/free.c": "c8c06d9847b3cfce57fd1067e8c886370bdfb81c0d198573871721b20a7e817b",
+    "src/malloc/mallocng/realloc.c": "b8ef6d11c48a1c188b8ba888b6d857c46f151f615612c014a2195944fbcbc858",
+    "src/malloc/mallocng/aligned_alloc.c": "8a1c955672db354c52fe3d743725d3a1dffd4d758ec792ff7a38c35fb9762348",
+    "src/malloc/mallocng/meta.h": "42865d840d0724b6925d79dc5bc5a8595a67b19466cfd16dff903586211d0fe7"
+  },
+  "adapted_files": [
+    "src/malloc/mallocng/malloc.c",
+    "src/malloc/mallocng/free.c",
+    "src/malloc/mallocng/realloc.c"
+  ]
 }

@@ -14,6 +14,11 @@
 #include <sys/socket.h>
 
 extern "C" void __signal_restorer();
+extern "C" void __tunix_stdio_prefork() __attribute__((weak));
+extern "C" void __tunix_stdio_postfork(long) __attribute__((weak));
+extern "C" void __tunix_stdio_exit() __attribute__((weak));
+extern "C" void __tunix_malloc_prefork() __attribute__((weak));
+extern "C" void __tunix_malloc_postfork(long) __attribute__((weak));
 extern "C" void __tunix_thread_prefork() __attribute__((weak));
 extern "C" void __tunix_thread_postfork(long) __attribute__((weak));
 extern "C" void __tunix_named_prefork() __attribute__((weak));
@@ -114,7 +119,8 @@ pid_t fork() {
     const auto masked = pthread_sigmask(SIG_SETMASK, &all, &previous);
     long result = -masked;
     if (!masked) {
-        // Lock order: runtime transactions/registry -> once -> named cache -> atexit -> atfork.
+        // Lock order: runtime transactions/registry -> once -> named cache ->
+        // stdio registry/streams -> allocator -> atexit -> atfork.
         // Signals cannot run application callbacks while these are held.
         if (__tunix_thread_prefork)
             __tunix_thread_prefork();
@@ -122,11 +128,19 @@ pid_t fork() {
             __tunix_sync_prefork();
         if (__tunix_named_prefork)
             __tunix_named_prefork();
+        if (__tunix_stdio_prefork)
+            __tunix_stdio_prefork();
+        if (__tunix_malloc_prefork)
+            __tunix_malloc_prefork();
         lock_exit();
         lock_fork();
         result = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
         unlock_fork();
         __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
+        if (__tunix_malloc_postfork)
+            __tunix_malloc_postfork(result);
+        if (__tunix_stdio_postfork)
+            __tunix_stdio_postfork(result);
         if (__tunix_named_postfork)
             __tunix_named_postfork(result);
         // Once frames in vanished stacks must be repaired before reclamation.
@@ -263,7 +277,9 @@ pid_t waitpid(pid_t pid, int* s, int options) {
         lock_exit();
         if (!exit_count) {
             __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
-            _exit(s); // Console writes are unbuffered; stdio is a later libc feature.
+            if (__tunix_stdio_exit)
+                __tunix_stdio_exit();
+            _exit(s);
         }
         auto function = exit_functions[--exit_count];
         __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);

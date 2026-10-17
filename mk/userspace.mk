@@ -13,7 +13,9 @@ endif
 USER_CFLAGS = $(filter-out -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit,$(USER_FLAGS)) -std=c11
 USER_STRING_SOURCES := $(wildcard userspace/libc/upstream/musl/string/*.c)
 USER_STRING_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_STRING_SOURCES))
-USER_COMMON += $(USER_STRING_OBJECTS)
+USER_ALLOC_SOURCES := $(wildcard userspace/libc/upstream/musl/mallocng/*.c)
+USER_ALLOC_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_ALLOC_SOURCES))
+USER_COMMON += $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
 $(BUILD_DIR)/userspace/libc/upstream/musl/%.o: userspace/libc/upstream/musl/%.c $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) $(USER_CFLAGS) -Wno-parentheses -Wno-sign-compare -nostdinc -isystem "$(shell $(CC) -print-file-name=include)" \
@@ -32,7 +34,7 @@ $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/main.o \
-  $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/pthread.o \
+  $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/pthread.o \
   $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/tests/capability.o $(BUILD_DIR)/userspace/tests/credentials.o $(BUILD_DIR)/userspace/tests/ipc.o $(BUILD_DIR)/userspace/tests/ipc_rights.o $(BUILD_DIR)/userspace/tests/services.o $(BUILD_DIR)/userspace/tests/shared_memory.o $(BUILD_DIR)/userspace/tests/pshared.o $(BUILD_DIR)/userspace/tests/ring.o $(BUILD_DIR)/userspace/tests/resources.o $(BUILD_DIR)/userspace/tests/identity.o $(BUILD_DIR)/userspace/tests/sysv_sem.o $(BUILD_DIR)/userspace/tests/sysv_msg.o $(BUILD_DIR)/userspace/tests/mqueue.o $(BUILD_DIR)/userspace/tests/named_memory.o $(BUILD_DIR)/userspace/tests/sysv_memory.o $(BUILD_DIR)/userspace/bench/tasks.o $(BUILD_DIR)/userspace/bench/sync.o $(BUILD_DIR)/userspace/bench/ipc.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/shared.o: userspace/tests/shared.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
@@ -65,3 +67,7 @@ bash-source:
 	$(PYTHON) tools/prepare-bash.py --build-dir "$(BUILD_DIR)"
 
 -include $(BUILD_DIR)/userspace/tests/libc_strings.d
+
+-include $(BUILD_DIR)/userspace/tests/libc_alloc.d
+
+-include $(BUILD_DIR)/userspace/tests/libc_stdio.d

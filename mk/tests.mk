@@ -11,6 +11,8 @@ test-userspace test-user-irqs:
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
 	  --require 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: libc stdio/fork passed' \
+	  --require 'userspace: libc allocation/fork passed' \
 	  --require 'userspace: libc string boundaries passed' \
 	  --require 'userspace: static PIE pthread TLS passed' \
 	  --require 'userspace: VM rollback/COW OOM passed' \

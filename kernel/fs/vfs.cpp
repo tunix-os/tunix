@@ -662,17 +662,21 @@ long open(Files& files, Dentry* base, const char* name, unsigned flags,
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC;
     if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
         return -TU_EINVAL;
-    if (flags & (TU_O_CREAT | TU_O_TRUNC))
-        return -TU_EROFS;
     Dentry* node;
     const auto error = resolve(base, name, node, credentials);
     if (error)
-        return error;
+        return error == -TU_ENOENT && (flags & TU_O_CREAT) ? -TU_EROFS : error;
+    // Existing device nodes need no namespace mutation for fopen("w").
+    // Exclusive creation still fails, and immutable regular data cannot truncate.
+    if ((flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL))
+        return -TU_EEXIST;
     if ((flags & TU_O_DIRECTORY) && !directory(*node))
         return -TU_ENOTDIR;
-    if (directory(*node) && (flags & TU_O_ACCMODE) != TU_O_RDONLY)
+    if (directory(*node) &&
+        ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & (TU_O_CREAT | TU_O_TRUNC))))
         return -TU_EISDIR;
-    if ((node->node->mode & TU_S_IFMT) == TU_S_IFREG && (flags & TU_O_ACCMODE) != TU_O_RDONLY)
+    if ((node->node->mode & TU_S_IFMT) == TU_S_IFREG &&
+        ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & TU_O_TRUNC)))
         return -TU_EROFS;
     const auto mode = flags & TU_O_ACCMODE;
     const unsigned access = mode == TU_O_RDONLY ? 4 : mode == TU_O_WRONLY ? 2 : 6;

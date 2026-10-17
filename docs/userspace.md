@@ -531,7 +531,8 @@ signal mask and with no libc-owned locks held.
 
 After user prepare handlers, fork blocks supported signals and acquires locks in
 this order: lifecycle transactions, thread/key registry, active once frames,
-named-semaphore mapping cache, atexit table, atfork registrations. The child releases/rebuilds all internal
+named-semaphore mapping cache, stdio registry/streams, allocator, atexit table,
+atfork registrations. The child releases/rebuilds all internal
 ownership before restoring the mask and running child handlers. Once frames on
 vanished sibling stacks are reset before those stacks/TLS mappings are reclaimed;
 frames belonging to the caller survive, including fork from inside an initializer.
@@ -546,7 +547,14 @@ under their table lock but run outside it, as do key destructors and once
 initializers. Signal dispositions/masks reside in the kernel; synchronization
 wait policy is immutable apart from explicit diagnostic overrides. Directory
 streams have caller-owned buffers and no global libc registry; users serialize
-access to a shared stream. There is no buffered stdio or general malloc state.
+access to a shared directory stream. Buffered stdio has a registry and per-stream
+locks; fork quiesces streams before the allocator and resets inherited wait
+state in the child. The general
+allocator uses adapted musl mallocng with native mmap and a PAUSE/futex lock;
+fork acquires that lock and resets its inherited wait state in the child before
+application callbacks. Atomic free publication and allocation-slot initialization
+follow the upstream allocator contract; in-flight sibling allocations can become
+unreachable in the child, as with ordinary multithreaded fork.
 
 This is an audit of the implemented libc, not arbitrary post-fork application
 safety. Application mutexes/conditions/semaphores are not globally registered or
@@ -589,3 +597,68 @@ includes guest wall time, instrumentation and host descheduling. Shadow direct-m
 split counts require SELF_TESTS or PERF_TESTS. No kernel addresses are exposed.
 Detached pthread cleanup consumes an intrusive candidate queue, not full registry
 scans. Fork repair still visits allocated registry pages to remove vanished siblings.
+
+
+## General libc allocation (Bash foundation)
+
+`malloc`, `calloc`, `realloc`, `reallocarray`, `free`, `aligned_alloc`,
+`posix_memalign`, `strdup` and `strndup` use musl 1.2.6 mallocng with native
+mapping and synchronization adapters. Allocations are at least 16-byte aligned;
+zero-sized malloc may return an owned pointer. Tunix's `realloc(p, 0)` releases
+`p` and returns null. Overflow fails with ENOMEM without releasing the original
+allocation. `free` preserves errno; `posix_memalign` returns errors directly and
+preserves errno and the output pointer on failure. `aligned_alloc` requires a
+nonzero power-of-two alignment and a size that is its multiple.
+
+Metadata has separate guarded mappings and upstream consistency checks. Its
+cookie is seeded from mixed TSC/address/process values, **not cryptographic
+randomness**. Secure startup entropy remains future work. Small-group reuse and
+atomic free paths remain upstream; allocation uses a shared lock, so scalability
+needs measurement before adding arenas/caches. Large realloc uses copy/free
+because Tunix has no mremap. Whole freed groups unmap; optional interior-page
+advice is omitted. Metadata reserves grow up to 8 MiB per region and remain for
+process lifetime, with reusable metadata slots; this is not an RSS claim.
+
+Guest tests cover sizes through 1 MiB, copy preservation, zeroing, overflow,
+alignment, cross-thread free, concurrent churn and fork while siblings allocate.
+The required marker is `userspace: libc allocation/fork passed`.
+
+
+## Buffered stdio (Bash foundation)
+
+The native opaque `FILE` layer provides fopen/fdopen/fclose, fread/fwrite,
+character and line I/O, getline/getdelim, one-byte ungetc, EOF/error indicators,
+setvbuf/setbuf, fflush, and 64-bit file positions/seeking. Formats, scanning,
+wide streams, freopen, temporary files, fmemopen/open_memstream, public stream
+locking and cancellation cleanup remain pending. The header declares only the
+implemented subset. Native stream ownership and I/O are separate from the
+planned upstream formatting algorithms.
+
+Each stream has its own PAUSE/futex lock and a default 4096-byte buffer;
+stderr is unbuffered. Startup probes descriptors before application constructors;
+stdout is line buffered on a terminal and fully buffered otherwise. Terminal
+read APIs flush line-buffered output before acquiring the input stream lock.
+Read/write calls serialize a whole operation on a shared stream. setvbuf is
+supported before the first I/O operation; a caller-provided buffer remains
+caller-owned until close. At least one pushed-back byte is supported.
+
+fdopen takes descriptor ownership only on success. fopen uses real native open
+flags; it cannot create or truncate immutable regular files. Buffered input
+positions account for read-ahead and pushback. fflush on seekable input restores
+the descriptor position; on nonseekable input with unread bytes it returns
+ESPIPE and retains those bytes. Failed writes retain the unwritten buffered
+suffix for clearerr/fflush retry. EOF and error state are independent.
+
+The lock order is registry -> stream -> allocator. Individual I/O never takes
+the registry while holding a stream lock. fclose marks its stream closed before
+removing it from the registry. Fork acquires the registry and all stream locks,
+then the allocator; this can wait for an outstanding blocking I/O operation.
+Applications must arrange for such operations to complete before forking. This
+is not cancellation-safe stdio or an async-signal-safe API. The child repairs
+lock wait state before application atfork callbacks. Buffer contents survive
+fork unchanged: callers should flush before fork when duplicate output is
+unwanted. exit flushes streams after atexit callbacks; _exit and exec do not.
+
+The guest marker `userspace: libc stdio/fork passed` covers embedded files,
+line buffering, dynamic lines, offsets, EOF/pushback, nonblocking flush retry,
+exit flushing, copied fork buffers and concurrent stream/fork recovery.

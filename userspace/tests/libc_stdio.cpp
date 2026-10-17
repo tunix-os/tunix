@@ -1,0 +1,183 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pthread.h>
+#include <poll.h>
+
+#if TUNIX_SELF_TESTS
+namespace {
+void check(bool condition, const char* label) {
+    if (!condition) {
+        const char prefix[] = "libc stdio: FAILED ";
+        write(2, prefix, sizeof(prefix) - 1);
+        write(2, label, strlen(label));
+        write(2, "\n", 1);
+        _exit(97);
+    }
+}
+
+void reap(pid_t child) {
+    int status;
+    check(waitpid(child, &status, 0) == child && !status, "child status");
+}
+
+FILE* shared;
+uint32_t stop, ready;
+
+void* writer(void*) {
+    __atomic_add_fetch(&ready, 1u, __ATOMIC_RELEASE);
+    do {
+        check(fputs("shared stream\n", shared) >= 0, "concurrent output");
+    } while (!__atomic_load_n(&stop, __ATOMIC_ACQUIRE));
+    return nullptr;
+}
+}
+
+extern "C" void libc_stdio_tests() {
+    FILE* file = fopen("/bin/init", "rb");
+    check(file && fileno(file) >= 0, "embedded file");
+    unsigned char magic[4];
+    check(fread(magic, 2, 2, file) == 2 && !memcmp(magic, "\177ELF", 4), "binary elements");
+    check(ftell(file) == 4, "logical read position");
+    check(ungetc('X', file) == 'X' && ftell(file) == 3, "pushback position");
+    check(fgetc(file) == 'X' && ftell(file) == 4, "pushback byte");
+    check(!fseek(file, -4, SEEK_CUR) && fgetc(file) == 0x7f, "relative buffered seek");
+    check(!fflush(file) && lseek(fileno(file), 0, SEEK_CUR) == 1, "synchronize input offset");
+    check(!fseek(file, 0, SEEK_END) && fgetc(file) == EOF && feof(file), "EOF state");
+    check(ungetc('Z', file) == 'Z' && !feof(file) && fgetc(file) == 'Z', "pushback clears EOF");
+    rewind(file);
+    check(!feof(file) && !ferror(file) && ftello(file) == 0, "rewind");
+    check(!fclose(file), "close embedded file");
+
+    int descriptors[2];
+    check(!pipe(descriptors), "line pipe");
+    check(fdopen(descriptors[0], "w") == nullptr && errno == EINVAL, "fdopen mode mismatch");
+    check(fcntl(descriptors[0], F_GETFD) >= 0, "failed fdopen retains descriptor");
+    FILE* input = fdopen(descriptors[0], "r");
+    FILE* output = fdopen(descriptors[1], "we");
+    check(input && output && fcntl(fileno(output), F_GETFD) == FD_CLOEXEC, "fdopen ownership");
+    char buffer[32];
+    check(!setvbuf(output, buffer, _IOLBF, sizeof(buffer)), "line buffering");
+    check(fputs("first", output) >= 0, "partial line output");
+    pollfd pending{descriptors[0], POLLIN, 0};
+    check(poll(&pending, 1, 0) == 0, "partial line stays buffered");
+    check(fputs("\nsecond\nlast", output) >= 0, "line output");
+    check(poll(&pending, 1, 0) == 1 && (pending.revents & POLLIN), "newline flushes");
+    check(!fclose(output), "flush on close");
+    char line[16];
+    check(fgets(line, sizeof(line), input) && !strcmp(line, "first\n"), "fgets newline");
+    char* dynamic = nullptr;
+    size_t capacity = 0;
+    check(getline(&dynamic, &capacity, input) == 7 && !strcmp(dynamic, "second\n"), "getline");
+    check(getdelim(&dynamic, &capacity, 't', input) == 4 && !strcmp(dynamic, "last"), "getdelim");
+    check(getline(&dynamic, &capacity, input) == -1 && feof(input) && !ferror(input), "line EOF");
+    check(!fread(line, 0, 100, input) && feof(input), "zero-size input");
+    clearerr(input);
+    check(!feof(input) && !ferror(input), "clearerr");
+    free(dynamic);
+    check(!fclose(input), "close pipe input");
+
+    check(!pipe(descriptors), "prompt pipe");
+    output = fdopen(descriptors[1], "w");
+    check(output && !setvbuf(output, nullptr, _IOLBF, 0), "prompt line buffering");
+    check(fputs("prompt", output) >= 0, "buffer prompt");
+    FILE* terminal = fopen("/dev/tty0", "r");
+    check(terminal && fgets(line, 1, terminal) == line && line[0] == 0, "terminal read path");
+    pending = {descriptors[0], POLLIN, 0};
+    check(poll(&pending, 1, 0) == 1 && read(descriptors[0], line, sizeof(line)) == 6 &&
+              !memcmp(line, "prompt", 6),
+          "terminal access flushes line output");
+    check(!fclose(terminal) && !fclose(output), "close prompt streams");
+    close(descriptors[0]);
+
+    check(!pipe(descriptors), "fork buffer pipe");
+    output = fdopen(descriptors[1], "w");
+    check(output && fputs("copy", output) >= 0, "pending fork output");
+    const auto buffered_child = fork();
+    check(buffered_child >= 0, "buffer fork");
+    if (!buffered_child) {
+        close(descriptors[0]);
+        check(!fclose(output), "child inherited buffer");
+        _exit(0);
+    }
+    reap(buffered_child);
+    check(!fclose(output), "parent inherited buffer");
+    check(read(descriptors[0], line, sizeof(line)) == 8 && !memcmp(line, "copycopy", 8),
+          "fork preserves independent pending buffers");
+    close(descriptors[0]);
+
+    check(!pipe(descriptors), "exit pipe");
+    const auto child = fork();
+    check(child >= 0, "exit fork");
+    if (!child) {
+        close(descriptors[0]);
+        FILE* stream = fdopen(descriptors[1], "w");
+        check(stream && fputs("exit flush", stream) >= 0, "buffer before exit");
+        exit(0);
+    }
+    close(descriptors[1]);
+    check(read(descriptors[0], line, sizeof(line)) == 10 && !memcmp(line, "exit flush", 10),
+          "exit flushes registered stream");
+    close(descriptors[0]);
+    reap(child);
+
+    check(!pipe(descriptors), "nonblocking pipe");
+    check(!fcntl(descriptors[1], F_SETFL, O_NONBLOCK), "nonblocking writer");
+    unsigned char bytes[4096];
+    memset(bytes, 'q', sizeof(bytes));
+    size_t queued = 0;
+    for (;;) {
+        const auto count = write(descriptors[1], bytes, sizeof(bytes));
+        if (count < 0) {
+            check(errno == EAGAIN, "fill nonblocking pipe");
+            break;
+        }
+        check(count > 0, "pipe progress");
+        queued += size_t(count);
+    }
+    output = fdopen(descriptors[1], "w");
+    check(output && fwrite("retry", 1, 5, output) == 5, "buffer pending suffix");
+    check(fflush(output) == EOF && ferror(output) && errno == EAGAIN, "flush error");
+    while (queued) {
+        const auto count =
+            read(descriptors[0], bytes, queued < sizeof(bytes) ? queued : sizeof(bytes));
+        check(count > 0, "drain full pipe");
+        queued -= size_t(count);
+    }
+    clearerr(output);
+    check(!fflush(output) && !ferror(output), "retry buffered suffix");
+    check(read(descriptors[0], line, sizeof(line)) == 5 && !memcmp(line, "retry", 5),
+          "retry bytes preserved");
+    check(!fclose(output), "close retry stream");
+    close(descriptors[0]);
+
+    check(fopen("/bin/init", "w") == nullptr && errno == EROFS, "immutable truncation");
+    check(fopen("/dev/null", "wx") == nullptr && errno == EEXIST, "exclusive existing node");
+    check(fopen("/no-such-file", "w") == nullptr && errno == EROFS, "immutable creation");
+    shared = fopen("/dev/null", "w");
+    check(shared, "shared stream");
+    pthread_t threads[4];
+    for (auto& thread : threads) {
+        check(!pthread_create(&thread, nullptr, writer, nullptr), "writer thread");
+    }
+    while (__atomic_load_n(&ready, __ATOMIC_ACQUIRE) != 4) {
+        sched_yield();
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto forked = fork();
+        check(forked >= 0, "fork under stdio contention");
+        if (!forked) {
+            check(fputs("child", shared) >= 0 && !fclose(shared), "child stream recovery");
+            _exit(0);
+        }
+        reap(forked);
+    }
+    __atomic_store_n(&stop, 1u, __ATOMIC_RELEASE);
+    for (auto thread : threads) {
+        check(!pthread_join(thread, nullptr), "writer join");
+    }
+    check(!fclose(shared), "close shared stream");
+    const char marker[] = "userspace: libc stdio/fork passed\n";
+    write(1, marker, sizeof(marker) - 1);
+}
+#endif

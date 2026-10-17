@@ -444,6 +444,8 @@ void destructors(Control* c) {
 }
 }
 
+extern "C" void __tunix_stdio_startup() __attribute__((weak));
+
 extern "C" void __tunix_thread_startup(uintptr_t* stack) {
     auto* aux = stack + stack[0] + 2;
     while (*aux)
@@ -466,6 +468,8 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
         _exit(127);
     unmap(reinterpret_cast<void*>(layout->bootstrap), layout->bootstrap_bytes, false);
     tunix::sync::initialize_wait();
+    if (__tunix_stdio_startup)
+        __tunix_stdio_startup();
 }
 
 extern "C" {

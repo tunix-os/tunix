@@ -632,5 +632,9 @@ prepares hash-pinned upstream sources under BUILD_DIR without replacing an exist
 prepared checkout. Selected libc imports live in `userspace/libc/upstream/musl/`,
 with original-file hashes and COPYRIGHT; preserve their upstream formatting. Native
 C compilation excludes host libc headers and shares the userspace ISA/state policy.
-Keep the `userspace: libc string boundaries passed` guest regression marker. A host
+Keep the `userspace: libc string boundaries passed` and
+`userspace: libc allocation/fork passed` and `userspace: libc stdio/fork passed`
+guest regression markers. The allocator
+uses adapted musl mallocng with native mmap, wait helpers and fork lock repair;
+read its contract in docs/userspace.md before extending libc-owned state. A host
 Bash build is only an audit aid, never evidence of Tunix binary compatibility.

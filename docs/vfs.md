@@ -236,3 +236,13 @@ F_SETFL and mq_setattr, so an old-attributes copy and its update serialize witho
 holding a descriptor-table spinlock across faultable copies. Process retirement
 releases its file table before publishing waitable exit status, even if internal
 Process snapshots still retain metadata.
+
+
+### Existing nodes with creation/truncation flags
+
+Open resolves the path before rejecting mutation. O_CREAT on an existing node
+requires no namespace mutation; O_CREAT|O_EXCL returns EEXIST. O_TRUNC is ignored
+for existing device nodes, allowing native fopen("/dev/null", "w"). Immutable
+regular files still reject write access/truncation with EROFS, and creating a
+missing path still fails with EROFS. Directory write/create/truncate requests
+fail with EISDIR. This does not add a writable filesystem.

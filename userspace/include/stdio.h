@@ -1,0 +1,48 @@
+#pragma once
+#include <tunix.h>
+
+#define EOF (-1)
+#define BUFSIZ 4096
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2
+
+typedef struct tunix_file FILE;
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern FILE* stdin;
+extern FILE* stdout;
+extern FILE* stderr;
+FILE* fopen(const char*, const char*);
+FILE* fdopen(int, const char*);
+int fclose(FILE*);
+int fflush(FILE*);
+size_t fread(void*, size_t, size_t, FILE*);
+size_t fwrite(const void*, size_t, size_t, FILE*);
+int fgetc(FILE*);
+int getc(FILE*);
+int getchar(void);
+int fputc(int, FILE*);
+int putc(int, FILE*);
+int putchar(int);
+char* fgets(char*, int, FILE*);
+int fputs(const char*, FILE*);
+int puts(const char*);
+int ungetc(int, FILE*);
+int feof(FILE*);
+int ferror(FILE*);
+void clearerr(FILE*);
+int fileno(FILE*);
+int setvbuf(FILE*, char*, int, size_t);
+void setbuf(FILE*, char*);
+int fseek(FILE*, long, int);
+int fseeko(FILE*, off_t, int);
+long ftell(FILE*);
+off_t ftello(FILE*);
+void rewind(FILE*);
+ssize_t getdelim(char**, size_t*, int, FILE*);
+ssize_t getline(char**, size_t*, FILE*);
+#ifdef __cplusplus
+}
+#endif

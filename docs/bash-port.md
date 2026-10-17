@@ -99,6 +99,22 @@ the full userspace suite, including unsigned-byte comparisons, copy/padding,
 substring searches and guarded-page string tests. The required serial marker is
 `userspace: libc string boundaries passed`.
 
-Allocation, stdio and the remaining libc groups are not complete. Bash native
+General allocation is now implemented with adapted musl mallocng and native
+mmap/locking/fork hooks. Guest coverage includes overflow, zeroing, resize
+preservation, alignment, cross-thread frees and fork under allocation contention.
+The full userspace suite passed with four and sixteen CPUs and with forced
+FXSAVE on four CPUs. Allocator disassembly includes BLSI, TZCNT and LZCNT; no
+allocator throughput improvement has yet been measured.
+See the allocation contract in [userspace.md](userspace.md).
+
+Native buffered stdio now implements byte/line I/O, buffering, positions,
+EOF/error state, descriptor ownership, exit flushing and stream fork recovery.
+Its guest tests cover files and pipes, flush retries, and concurrent stream use.
+The complete userspace suite passed on four/sixteen CPUs and with forced FXSAVE;
+a production build reached ring 3 and the keyboard prompt. The PS/2/VGA keyboard
+suite also passed. The VFS now accepts creation/truncation flags on existing
+devices while preserving exclusive-create errors and immutable regular files.
+Formatted output/scanning, conversions, locale and CET-safe nonlocal jumps remain
+pending; see [the libc contracts](userspace.md) for precise limits. Bash native
 compilation and guest execution remain pending; neither the host audit nor
 source preparation establishes native shell coverage.

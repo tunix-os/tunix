@@ -1,0 +1,648 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "wait_internal.hpp"
+
+struct tunix_file {
+    tunix::sync::Lock lock;
+    FILE* next;
+    int fd;
+    bool readable, writable, permanent;
+    bool eof, error, used;
+    int buffering, direction; // 0: neutral, 1: reading, 2: writing.
+    int pushed;
+    unsigned char* buffer;
+    size_t capacity, position, end;
+    bool terminal;
+};
+
+namespace {
+unsigned char input_buffer[BUFSIZ], output_buffer[BUFSIZ], error_buffer[1];
+
+constexpr FILE permanent_stream(FILE* next, int fd, bool readable, bool writable, int buffering,
+                                unsigned char* buffer, size_t capacity) {
+    FILE result{};
+    result.next = next;
+    result.fd = fd;
+    result.readable = readable;
+    result.writable = writable;
+    result.permanent = true;
+    result.buffering = buffering;
+    result.pushed = EOF;
+    result.buffer = buffer;
+    result.capacity = capacity;
+    return result;
+}
+
+constinit FILE error_stream = permanent_stream(nullptr, 2, false, true, _IONBF, error_buffer, 1);
+constinit FILE output_stream =
+    permanent_stream(&error_stream, 1, false, true, _IOLBF, output_buffer, BUFSIZ);
+constinit FILE input_stream =
+    permanent_stream(&output_stream, 0, true, false, _IOFBF, input_buffer, BUFSIZ);
+FILE* streams = &input_stream;
+tunix::sync::Lock stream_list;
+
+struct Guard {
+    FILE* file;
+
+    explicit Guard(FILE* value) : file(value) {
+        file->lock.lock();
+    }
+
+    ~Guard() {
+        file->lock.unlock();
+    }
+};
+
+int fail(FILE* file, int error) {
+    file->error = true;
+    errno = error;
+    return EOF;
+}
+
+// Retain an unwritten suffix after short writes or EAGAIN/EINTR. Clearerr and
+// fflush can retry it without duplicating bytes already accepted by the kernel.
+int flush_output(FILE* file) {
+    if (file->direction != 2) {
+        return 0;
+    }
+    size_t done = 0;
+    while (done < file->end) {
+        const auto count = write(file->fd, file->buffer + done, file->end - done);
+        if (count <= 0) {
+            if (!count) {
+                errno = EIO;
+            }
+            file->error = true;
+            file->end -= done;
+            memmove(file->buffer, file->buffer + done, file->end);
+            return EOF;
+        }
+        done += size_t(count);
+    }
+    file->end = 0;
+    return 0;
+}
+
+// Acquire registry/other stream locks before the input stream lock. This makes
+// prompts visible without introducing an input -> output lock-order inversion.
+void flush_prompts(FILE* input) {
+    if (!input->terminal) {
+        return;
+    }
+    const int saved = errno;
+    stream_list.lock();
+    for (auto* file = streams; file; file = file->next) {
+        if (file == input || !file->writable) {
+            continue;
+        }
+        Guard guard(file);
+        if (file->fd >= 0 && file->buffering == _IOLBF) {
+            flush_output(file);
+        }
+    }
+    stream_list.unlock();
+    errno = saved;
+}
+
+size_t unread(FILE* file) {
+    return file->end - file->position + (file->pushed != EOF);
+}
+
+int synchronize(FILE* file) {
+    if (flush_output(file)) {
+        return EOF;
+    }
+    if (file->direction == 1 && unread(file)) {
+        if (lseek(file->fd, -off_t(unread(file)), SEEK_CUR) < 0) {
+            file->error = true;
+            return EOF;
+        }
+    }
+    file->direction = 0;
+    file->position = file->end = 0;
+    file->pushed = EOF;
+    return 0;
+}
+
+int prepare_read(FILE* file) {
+    file->used = true;
+    if (!file->readable || file->fd < 0) {
+        return fail(file, EBADF);
+    }
+    if (file->direction == 2) {
+        if (flush_output(file)) {
+            return EOF;
+        }
+        file->position = file->end = 0;
+    }
+    file->direction = 1;
+    return 0;
+}
+
+int read_character(FILE* file) {
+    if (prepare_read(file)) {
+        return EOF;
+    }
+    if (file->pushed != EOF) {
+        int result = file->pushed;
+        file->pushed = EOF;
+        return result;
+    }
+    if (file->position != file->end) {
+        return file->buffer[file->position++];
+    }
+    if (file->eof) {
+        return EOF;
+    }
+    const auto count = read(file->fd, file->buffer, file->buffering == _IONBF ? 1 : file->capacity);
+    if (count <= 0) {
+        file->error |= count < 0;
+        file->eof |= !count;
+        return EOF;
+    }
+    file->position = 1;
+    file->end = size_t(count);
+    return file->buffer[0];
+}
+
+size_t write_bytes(FILE* file, const unsigned char* source, size_t size) {
+    file->used = true;
+    if (!file->writable || file->fd < 0) {
+        fail(file, EBADF);
+        return 0;
+    }
+    if (file->direction == 1 && synchronize(file)) {
+        return 0;
+    }
+    file->direction = 2;
+    size_t done = 0;
+    while (done < size) {
+        if (file->buffering == _IONBF) {
+            const auto count = write(file->fd, source + done, size - done);
+            if (count <= 0) {
+                file->error = true;
+                if (!count) {
+                    errno = EIO;
+                }
+                break;
+            }
+            done += size_t(count);
+            continue;
+        }
+        if (file->end == file->capacity && flush_output(file)) {
+            break;
+        }
+        size_t count = file->capacity - file->end;
+        if (count > size - done) {
+            count = size - done;
+        }
+        const bool newline = file->buffering == _IOLBF && memchr(source + done, '\n', count);
+        const size_t buffered = file->end;
+        memcpy(file->buffer + file->end, source + done, count);
+        file->end += count;
+        done += count;
+        if ((newline || file->end == file->capacity) && flush_output(file)) {
+            const size_t flushed = buffered + count - file->end;
+            // Count only bytes from this call actually emitted before failure.
+            return done - count + (flushed > buffered ? flushed - buffered : 0);
+        }
+    }
+    return done;
+}
+
+struct Mode {
+    int flags;
+    bool read, write, append, cloexec;
+};
+
+bool parse_mode(const char* text, Mode& mode) {
+    if (!text || !*text || (*text != 'r' && *text != 'w' && *text != 'a')) {
+        errno = EINVAL;
+        return false;
+    }
+    const char first = *text++;
+    mode = {first == 'r' ? O_RDONLY : O_WRONLY, first == 'r', first != 'r', first == 'a', false};
+    if (first != 'r') {
+        mode.flags |= O_CREAT | (first == 'w' ? O_TRUNC : O_APPEND);
+    }
+    for (; *text; ++text) {
+        switch (*text) {
+        case '+':
+            mode.read = mode.write = true;
+            mode.flags = (mode.flags & ~O_ACCMODE) | O_RDWR;
+            break;
+        case 'b':
+            break;
+        case 'e':
+            mode.cloexec = true;
+            mode.flags |= O_CLOEXEC;
+            break;
+        case 'x':
+            mode.flags |= O_EXCL;
+            break;
+        default:
+            errno = EINVAL;
+            return false;
+        }
+    }
+    return true;
+}
+}
+
+extern "C" {
+FILE* stdin = &input_stream;
+FILE* stdout = &output_stream;
+FILE* stderr = &error_stream;
+
+FILE* fdopen(int fd, const char* text) {
+    Mode mode;
+    if (!parse_mode(text, mode)) {
+        return nullptr;
+    }
+    const int flags = fcntl(fd, F_GETFL);
+    if (flags < 0) {
+        return nullptr;
+    }
+    if ((mode.read && (flags & O_ACCMODE) == O_WRONLY) ||
+        (mode.write && (flags & O_ACCMODE) == O_RDONLY)) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    auto* file = static_cast<FILE*>(calloc(1, sizeof(FILE) + BUFSIZ));
+    if (!file) {
+        return nullptr;
+    }
+    if ((mode.append && !(flags & O_APPEND) && fcntl(fd, F_SETFL, flags | O_APPEND) < 0) ||
+        (mode.cloexec && fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)) {
+        const int error = errno;
+        free(file);
+        errno = error;
+        return nullptr;
+    }
+    file->fd = fd;
+    file->readable = mode.read;
+    file->writable = mode.write;
+    file->pushed = EOF;
+    file->buffer = reinterpret_cast<unsigned char*>(file + 1);
+    file->capacity = BUFSIZ;
+    const int saved = errno;
+    file->terminal = isatty(fd);
+    file->buffering = file->terminal ? _IOLBF : _IOFBF;
+    errno = saved;
+    stream_list.lock();
+    file->next = streams;
+    streams = file;
+    stream_list.unlock();
+    return file;
+}
+
+FILE* fopen(const char* path, const char* text) {
+    Mode mode;
+    if (!parse_mode(text, mode)) {
+        return nullptr;
+    }
+    int fd = open(path, mode.flags, 0666);
+    if (fd < 0) {
+        return nullptr;
+    }
+    FILE* file = fdopen(fd, text);
+    if (!file) {
+        const int error = errno;
+        close(fd);
+        errno = error;
+    }
+    return file;
+}
+
+int fflush(FILE* file) {
+    if (file) {
+        Guard guard(file);
+        return synchronize(file);
+    }
+    int result = 0;
+    stream_list.lock();
+    for (auto* current = streams; current; current = current->next) {
+        if (!current->writable) {
+            continue;
+        }
+        Guard guard(current);
+        if (current->fd >= 0 && flush_output(current)) {
+            result = EOF;
+        }
+    }
+    stream_list.unlock();
+    return result;
+}
+
+int fclose(FILE* file) {
+    int result;
+    {
+        Guard guard(file);
+        result = flush_output(file);
+        if (close(file->fd)) {
+            result = EOF;
+        }
+        // Registry walkers can encounter this entry until it is removed.
+        file->fd = -1;
+        file->position = file->end = 0;
+    }
+    if (!file->permanent) {
+        stream_list.lock();
+        FILE** link = &streams;
+        while (*link != file) {
+            link = &(*link)->next;
+        }
+        *link = file->next;
+        stream_list.unlock();
+        free(file);
+    }
+    return result;
+}
+
+size_t fwrite(const void* source, size_t size, size_t count, FILE* file) {
+    if (!size || !count) {
+        return 0;
+    }
+    Guard guard(file);
+    size_t bytes;
+    if (__builtin_mul_overflow(size, count, &bytes)) {
+        fail(file, EOVERFLOW);
+        return 0;
+    }
+    return write_bytes(file, static_cast<const unsigned char*>(source), bytes) / size;
+}
+
+size_t fread(void* destination, size_t size, size_t count, FILE* file) {
+    if (!size || !count) {
+        return 0;
+    }
+    flush_prompts(file);
+    Guard guard(file);
+    size_t bytes;
+    if (__builtin_mul_overflow(size, count, &bytes)) {
+        fail(file, EOVERFLOW);
+        return 0;
+    }
+    auto* output = static_cast<unsigned char*>(destination);
+    size_t done = 0;
+    while (done < bytes) {
+        if (prepare_read(file)) {
+            break;
+        }
+        if (file->pushed == EOF && file->position < file->end) {
+            size_t available = file->end - file->position;
+            if (available > bytes - done) {
+                available = bytes - done;
+            }
+            memcpy(output + done, file->buffer + file->position, available);
+            file->position += available;
+            done += available;
+        } else {
+            int c = read_character(file);
+            if (c == EOF) {
+                break;
+            }
+            output[done++] = c;
+        }
+    }
+    return done / size;
+}
+
+int fgetc(FILE* file) {
+    flush_prompts(file);
+    Guard guard(file);
+    return read_character(file);
+}
+
+int getc(FILE* file) {
+    return fgetc(file);
+}
+
+int getchar() {
+    return fgetc(stdin);
+}
+
+int fputc(int c, FILE* file) {
+    const unsigned char byte = c;
+    return fwrite(&byte, 1, 1, file) == 1 ? byte : EOF;
+}
+
+int putc(int c, FILE* file) {
+    return fputc(c, file);
+}
+
+int putchar(int c) {
+    return fputc(c, stdout);
+}
+
+int fputs(const char* text, FILE* file) {
+    const size_t length = strlen(text);
+    return fwrite(text, 1, length, file) == length ? 0 : EOF;
+}
+
+int puts(const char* text) {
+    Guard guard(stdout);
+    const size_t length = strlen(text);
+    return write_bytes(stdout, reinterpret_cast<const unsigned char*>(text), length) == length &&
+                   write_bytes(stdout, reinterpret_cast<const unsigned char*>("\n"), 1) == 1
+               ? 0
+               : EOF;
+}
+
+char* fgets(char* output, int size, FILE* file) {
+    if (size <= 0) {
+        return nullptr;
+    }
+    flush_prompts(file);
+    Guard guard(file);
+    int n = 0;
+    while (n < size - 1) {
+        int c = read_character(file);
+        if (c == EOF) {
+            if (!n || file->error) {
+                return nullptr;
+            }
+            break;
+        }
+        output[n++] = char(c);
+        if (c == '\n') {
+            break;
+        }
+    }
+    output[n] = 0;
+    return output;
+}
+
+int ungetc(int c, FILE* file) {
+    Guard guard(file);
+    if (c == EOF || prepare_read(file) || file->pushed != EOF) {
+        return EOF;
+    }
+    file->eof = false;
+    return file->pushed = static_cast<unsigned char>(c);
+}
+
+int feof(FILE* file) {
+    Guard guard(file);
+    return file->eof;
+}
+
+int ferror(FILE* file) {
+    Guard guard(file);
+    return file->error;
+}
+
+void clearerr(FILE* file) {
+    Guard guard(file);
+    file->error = file->eof = false;
+}
+
+int fileno(FILE* file) {
+    Guard guard(file);
+    return file->fd;
+}
+
+int setvbuf(FILE* file, char* buffer, int mode, size_t size) {
+    Guard guard(file);
+    if (file->used || (mode != _IONBF && mode != _IOFBF && mode != _IOLBF) ||
+        (buffer && !size && mode != _IONBF)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (buffer && size && mode != _IONBF) {
+        file->buffer = reinterpret_cast<unsigned char*>(buffer);
+        file->capacity = size;
+    }
+    file->buffering = mode;
+    return 0;
+}
+
+void setbuf(FILE* file, char* buffer) {
+    setvbuf(file, buffer, buffer ? _IOFBF : _IONBF, BUFSIZ);
+}
+
+int fseeko(FILE* file, off_t offset, int origin) {
+    Guard guard(file);
+    if (flush_output(file)) {
+        return -1;
+    }
+    if (origin == SEEK_CUR && file->direction == 1 &&
+        __builtin_sub_overflow(offset, off_t(unread(file)), &offset)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    if (lseek(file->fd, offset, origin) < 0) {
+        return -1;
+    }
+    file->direction = 0;
+    file->position = file->end = 0;
+    file->pushed = EOF;
+    file->eof = false;
+    file->used = true;
+    return 0;
+}
+
+int fseek(FILE* file, long offset, int origin) {
+    return fseeko(file, offset, origin);
+}
+
+off_t ftello(FILE* file) {
+    Guard guard(file);
+    off_t position = lseek(file->fd, 0, SEEK_CUR), result;
+    if (position < 0) {
+        return -1;
+    }
+    const off_t adjustment = file->direction == 1 ? -off_t(unread(file)) : off_t(file->end);
+    if (__builtin_add_overflow(position, adjustment, &result)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    return result;
+}
+
+long ftell(FILE* file) {
+    return ftello(file);
+}
+
+void rewind(FILE* file) {
+    fseeko(file, 0, SEEK_SET);
+    clearerr(file);
+}
+
+ssize_t getdelim(char** output, size_t* capacity, int delimiter, FILE* file) {
+    if (!output || !capacity) {
+        errno = EINVAL;
+        return -1;
+    }
+    flush_prompts(file);
+    Guard guard(file);
+    size_t used = 0;
+    for (;;) {
+        if (!*output || *capacity - (used < *capacity ? used : *capacity) < 2) {
+            size_t next = *output ? *capacity : 0;
+            if (next > size_t(INT64_MAX) / 2) {
+                fail(file, EOVERFLOW);
+                return -1;
+            }
+            next = next < 128 ? 128 : next * 2;
+            auto* replacement = static_cast<char*>(realloc(*output, next));
+            if (!replacement) {
+                file->error = true;
+                return -1;
+            }
+            *output = replacement;
+            *capacity = next;
+        }
+        int c = read_character(file);
+        if (c == EOF) {
+            (*output)[used] = 0;
+            return file->error || !used ? -1 : ssize_t(used);
+        }
+        (*output)[used++] = char(c);
+        if (c == static_cast<unsigned char>(delimiter)) {
+            (*output)[used] = 0;
+            return ssize_t(used);
+        }
+    }
+}
+
+ssize_t getline(char** output, size_t* capacity, FILE* file) {
+    return getdelim(output, capacity, '\n', file);
+}
+
+void __tunix_stdio_prefork() {
+    stream_list.lock();
+    for (auto* file = streams; file; file = file->next) {
+        file->lock.lock();
+    }
+}
+
+void __tunix_stdio_postfork(long result) {
+    for (auto* file = streams; file; file = file->next) {
+        if (!result) {
+            __atomic_store_n(&file->lock.state, 0, __ATOMIC_RELEASE);
+        } else {
+            file->lock.unlock();
+        }
+    }
+    if (!result) {
+        __atomic_store_n(&stream_list.state, 0, __ATOMIC_RELEASE);
+    } else {
+        stream_list.unlock();
+    }
+}
+
+void __tunix_stdio_startup() {
+    const int saved = errno;
+    input_stream.terminal = isatty(0);
+    output_stream.terminal = isatty(1);
+    error_stream.terminal = isatty(2);
+    output_stream.buffering = output_stream.terminal ? _IOLBF : _IOFBF;
+    errno = saved;
+}
+
+void __tunix_stdio_exit() {
+    fflush(nullptr);
+}
+}
