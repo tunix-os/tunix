@@ -28,6 +28,13 @@ CPPFLAGS += -Iinclude -Ikernel/include
 LOG_LEVEL ?= 2
 SELF_TESTS ?= 1
 SCHED_DEBUG ?= 1
+SCHED_POLICY ?= eevdf
+SCHED_PROTECT_NS ?= 50000
+CPPFLAGS += -DTUNIX_SCHED_PROTECT_NS=$(SCHED_PROTECT_NS)
+ifeq ($(filter $(SCHED_POLICY),fifo eevdf),)
+$(error SCHED_POLICY must be fifo or eevdf)
+endif
+CPPFLAGS += -DTUNIX_SCHED_EEVDF=$(if $(filter eevdf,$(SCHED_POLICY)),1,0)
 FORCE_FXSAVE ?= 0
 FORCE_XSAVE ?= 0
 FORCE_XSAVEC ?= 0

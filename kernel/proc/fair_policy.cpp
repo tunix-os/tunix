@@ -76,6 +76,7 @@ bool FairPolicy::advance(uint64_t now) {
             if (!rebase() || !account_.charge(current_->account_, elapsed))
                 return false;
         }
+        protection_left_ = elapsed < protection_left_ ? protection_left_ - elapsed : 0;
         sync(*current_);
     }
     observed_ = now;
@@ -120,14 +121,16 @@ bool FairPolicy::wake(FairTask& t, uint64_t now) {
     return true;
 }
 
-bool FairPolicy::begin(uint64_t now, FairTask*& out) {
-    if (current_ || !advance(now))
+bool FairPolicy::begin(uint64_t now, FairTask*& out, uint64_t protection_ns) {
+    if (current_ || protection_ns > FairAccount::maximum_request || !advance(now))
         return false;
     auto* t = task(ready_.eligible(account_.virtual_time()));
     if (t) {
         unindex(*t);
         t->state_ = FairState::running;
         current_ = t;
+        protection_left_ =
+            protection_ns < t->account_.remaining() ? protection_ns : t->account_.remaining();
     } else {
         invariant(ready_.count() == 0);
     }
@@ -149,6 +152,7 @@ bool FairPolicy::stop(uint64_t now, FairStop disposition) {
         return false;
     auto& t = *current_;
     current_ = nullptr;
+    protection_left_ = 0;
     if (disposition == FairStop::retired) {
         invariant(account_.remove(t.account_));
         unlink(t);
@@ -270,6 +274,16 @@ bool FairPolicy::observe(uint64_t now, FairDecision& decision) {
                     next.after_ns = event;
             }
         }
+    }
+    if (current_ && protection_left_ && next.after_ns < protection_left_) {
+        // Only defer an otherwise due event. Do not introduce a timer for a
+        // sole runner or shorten a later request boundary. Every observation
+        // still charges/prunes; wakeups cannot renew this interval.
+        next.candidate = current_;
+        next.preempt = false;
+        next.after_ns = protection_left_ < current_->account_.remaining()
+                            ? protection_left_
+                            : current_->account_.remaining();
     }
     decision = next;
     return true;

@@ -15,7 +15,7 @@ SGR = re.compile(r'\x1b\[[0-9;]*m')
 LOADS = {'pinned', 'balanced', 'floating', 'sleeper'}
 
 
-def parse(output, cpus):
+def parse(output, cpus, policy="fifo", protect_ns=0):
     records = {}
     for line in SGR.sub('', output).splitlines():
         if not line.startswith(('sched-bench-config ', 'sched-topology ', 'sched-case ',
@@ -35,8 +35,10 @@ def parse(output, cpus):
     if len(configs) != 1 or configs[0]['cpus'] != cpus:
         raise ValueError('missing/duplicate/mismatched scheduler configuration')
     config = configs[0]
-    if config['policy'] != 'fifo' or config['samples'] != 3 or config['warmup'] != 1:
+    if config['policy'] != policy or config['samples'] != 3 or config['warmup'] != 1:
         raise ValueError('unexpected policy or sample configuration')
+    if config.get('protect_ns', 0) != protect_ns:
+        raise ValueError('unexpected dispatch protection')
     topology = records.get('sched-topology', [])
     if sorted(r['cpu'] for r in topology) != list(range(cpus)):
         raise ValueError('incomplete guest topology')
@@ -88,8 +90,10 @@ def parse(output, cpus):
                 raise ValueError('histogram/dispatch accounting mismatch')
         cpu_rows = rows('sched-cpu')
         latencies = rows('sched-latency')
+        if sorted(r['cpu'] for r in cpu_rows) != list(range(cpus)):
+            raise ValueError('invalid CPU counter coverage')
         if name in LOADS:
-            if sorted(r['cpu'] for r in cpu_rows) != list(range(cpus)) or latencies:
+            if latencies:
                 raise ValueError('invalid CPU counter coverage')
             if any(r['contended'] > r['locks'] or r['steals'] > r['probes'] for r in cpu_rows):
                 raise ValueError('invalid CPU counters')
@@ -98,7 +102,7 @@ def parse(output, cpus):
             if (name == 'same-cpu' and target != 0 or name == 'same-llc' and target not in same or
                     name == 'cross-llc' and target not in other):
                 raise ValueError('handoff target contradicts guest topology')
-            if cpu_rows or len(latencies) != 254 or any(r['task'] not in (0, 1) or r['ns'] < 0 for r in latencies):
+            if len(latencies) != 254 or any(r['task'] not in (0, 1) or r['ns'] < 0 for r in latencies):
                 raise ValueError('invalid handoff samples')
             if any(sum(r['task'] == task for r in latencies) != 127 for task in (0, 1)):
                 raise ValueError('missing handoff direction')
@@ -139,10 +143,14 @@ def main():
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cpus', type=int, required=True)
+    parser.add_argument('--policy', choices=('fifo', 'eevdf-local'), default='eevdf-local')
+    parser.add_argument('--protect-ns', type=int, help='default: 50000 for EEVDF, 0 for FIFO')
     parser.add_argument('--topology', required=True)
     parser.add_argument('--vcpu-cpus', required=True)
     parser.add_argument('--helper-cpus', required=True)
     args = parser.parse_args()
+    if args.protect_ns is None:
+        args.protect_ns = 50000 if args.policy == 'eevdf-local' else 0
     if args.output.exists():
         parser.error('output exists; preserve previous measurements')
     args.output.mkdir(parents=True)
@@ -167,7 +175,7 @@ def main():
         raise SystemExit(f'VM failed: {args.output}/serial.log')
     if hashlib.sha256(args.disk.read_bytes()).hexdigest() != image_hash:
         raise ValueError('benchmark image changed during run')
-    data = parse(output, args.cpus)
+    data = parse(output, args.cpus, args.policy, args.protect_ns)
     affinity = json.loads((args.output/'affinity.json').read_text())
     check_placement(data, affinity)
     source_paths = subprocess.check_output(

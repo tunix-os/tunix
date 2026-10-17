@@ -91,14 +91,19 @@ void print_counters(const char* name, unsigned sample, const thread::SchedulerSt
         console::printf(
             color,
             "sched-cpu name=%s sample=%u cpu=%u locks=%u contended=%u acquire_ns=%u "
-            "hold_ns=%u kicks=%u sent=%u coalesced=%u received=%u probes=%u steals=%u slices=%u\n",
+            "hold_ns=%u kicks=%u sent=%u coalesced=%u received=%u probes=%u steals=%u slices=%u "
+            "policy_checks=%u policy_preempts=%u dispatch_preempts=%u short_events=%u "
+            "timer_programs=%u timer_reuses=%u\n",
             name, uint64_t(sample), uint64_t(cpu), after.queue.acquisitions - b.queue.acquisitions,
             after.queue.contentions - b.queue.contentions,
             after.queue.acquire_ns - b.queue.acquire_ns, after.queue.hold_ns - b.queue.hold_ns,
             after.local_kicks - b.local_kicks, after.remote_ipis - b.remote_ipis,
             after.coalesced_ipis - b.coalesced_ipis, after.received_ipis - b.received_ipis,
             after.steal_probes - b.steal_probes, after.steals - b.steals,
-            after.slice_expiries - b.slice_expiries);
+            after.slice_expiries - b.slice_expiries, after.policy_checks - b.policy_checks,
+            after.policy_preempts - b.policy_preempts,
+            after.dispatch_preempts - b.dispatch_preempts, after.short_events - b.short_events,
+            after.timer_programs - b.timer_programs, after.timer_reuses - b.timer_reuses);
     }
 }
 
@@ -183,12 +188,16 @@ void handoff(const char* name, unsigned target, unsigned sample) {
         tasks[i] = thread::create(ping_worker, &ping.sides[i], {ping.sides[i].cpu});
         require(tasks[i]);
     }
+    thread::SchedulerStatistics before[x86::max_cpus], after[x86::max_cpus];
+    counters(before);
     ping.sent = clock::now();
     ping.start.signal();
     for (unsigned i = 0; i < 2; ++i)
         finish(*tasks[i], results[i]);
+    counters(after);
     for (unsigned i = 0; i < 2; ++i)
         require(thread::reap(*tasks[i]));
+    print_counters(name, sample, before, after);
     console::printf(color, "sched-case name=%s sample=%u tasks=2 target=%u\n", name,
                     uint64_t(sample), uint64_t(target));
     for (unsigned i = 0; i < 2; ++i) {
@@ -203,8 +212,15 @@ void handoff(const char* name, unsigned target, unsigned sample) {
 void run(void*) {
     console::write("sched-bench: placement checkpoint\n");
     require(thread::sleep_until(clock::now() + 1000000000));
-    console::printf(color, "sched-bench-config policy=fifo cpus=%u samples=%u warmup=1\n",
-                    uint64_t(smp::online_count()), uint64_t(repetitions - 1));
+#if TUNIX_SCHED_EEVDF
+    constexpr auto policy = "eevdf-local";
+#else
+    constexpr auto policy = "fifo";
+#endif
+    console::printf(color,
+                    "sched-bench-config policy=%s cpus=%u samples=%u warmup=1 protect_ns=%u\n",
+                    policy, uint64_t(smp::online_count()), uint64_t(repetitions - 1),
+                    uint64_t(TUNIX_SCHED_EEVDF ? TUNIX_SCHED_PROTECT_NS : 0));
     unsigned same = UINT32_MAX, other = UINT32_MAX;
     const auto first = x86::topology::get(0);
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {

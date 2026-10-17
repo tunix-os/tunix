@@ -199,7 +199,13 @@ bool initialize_local() {
         cpu.use_tsc = false;
         cpu.deadline_timer = false;
     }
-    return cpu.lapic_hz >= 10000;
+    if (cpu.lapic_hz < 10000)
+        return false;
+    // The selected backend is immutable after calibration. Program its LVT
+    // mode once, before the timer core owns all subsequent event updates.
+    apic::write(0x320, (cpu.deadline_timer ? 2u << 17 : 0) | apic::timer_vector);
+    asm volatile("mfence" : : : "memory"); // Order xAPIC MMIO before deadline WRMSR.
+    return true;
 }
 
 uint64_t now() {
@@ -268,8 +274,6 @@ void arm_event(uint64_t deadline) {
     if (delta > 100000000)
         delta = 100000000;
     if (cpu.deadline_timer) {
-        apic::write(0x320, (2u << 17) | apic::timer_vector);
-        asm volatile("mfence" : : : "memory"); // xAPIC MMIO must precede deadline WRMSR.
         const auto ticks = delta * tsc_hz / 1000000000ull;
         x86::wrmsr(0x6e0, tsc() + (ticks ? ticks : 1));
     } else {
@@ -278,7 +282,6 @@ void arm_event(uint64_t deadline) {
             ticks = 1;
         if (ticks > UINT32_MAX)
             ticks = UINT32_MAX;
-        apic::write(0x320, apic::timer_vector);
         apic::write(0x380, ticks);
     }
 }

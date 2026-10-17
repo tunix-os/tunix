@@ -162,6 +162,98 @@ void weighted_service() {
     }
 }
 
+void protected_dispatch() {
+    FairPolicy policy;
+    FairTask a, b;
+    assert(a.initialize(1, 1024, 1000) && b.initialize(2, 1024, 1000));
+    assert(policy.admit(a, 0) && policy.admit(b, 0));
+    FairTask* running;
+    assert(!policy.begin(0, running, FairAccount::maximum_request + 1));
+    assert(policy.begin(0, running, 50) && running == &a);
+    FairDecision decision;
+    // Do not turn protection into an extra timer when the next event is later.
+    assert(policy.observe(0, decision) && decision.after_ns == 1000);
+    for (uint64_t now = 1; now < 50; ++now) {
+        assert(policy.observe(now, decision) && !decision.preempt);
+        assert(decision.candidate == &a && decision.after_ns == 50 - now);
+        assert(a.account().remaining() == 1000 - now);
+    }
+    assert(policy.observe(50, decision) && decision.preempt && decision.candidate == &b);
+    assert(policy.stop(50, FairStop::ready));
+    // Yield did not erase debt or renew the physical request.
+    assert(a.account().remaining() == 950);
+    assert(policy.begin(50, running, 50) && running == &b);
+    assert(policy.stop(60, FairStop::retired));
+    assert(policy.begin(60, running, 50) && running == &a);
+    assert(policy.observe(61, decision) && decision.after_ns == UINT64_MAX);
+    assert(policy.observe(10000, decision) && decision.after_ns == UINT64_MAX);
+    assert(policy.stop(10000, FairStop::retired));
+
+    FairPolicy tiny;
+    assert(a.initialize(1, 1024, 20) && b.initialize(2, 1024, 20));
+    assert(tiny.admit(a, 0) && tiny.admit(b, 0));
+    assert(tiny.begin(0, running, 50));
+    assert(tiny.observe(1, decision) && !decision.preempt && decision.after_ns == 19);
+    // Late delivery may overshoot several requests; protection must not renew.
+    assert(tiny.observe(71, decision) && decision.preempt);
+    assert(a.account().remaining() == 9);
+    assert(tiny.stop(71, FairStop::retired) && tiny.retire(b, 71));
+}
+
+void protected_arrival_storm() {
+    FairPolicy policy;
+    FairTask runner, newcomer;
+    assert(runner.initialize(1, 1024, 1000) && newcomer.initialize(2, 1024, 10));
+    assert(policy.admit(runner, 0));
+    FairTask* selected;
+    assert(policy.begin(0, selected, 50) && selected == &runner);
+    FairDecision decision;
+    for (uint64_t now = 1; now < 50; ++now) {
+        // A newly eligible shorter request would preempt without protection.
+        // Repeated membership changes must not push the absolute event later.
+        assert(policy.admit(newcomer, now));
+        assert(policy.observe(now, decision) && !decision.preempt);
+        assert(decision.candidate == &runner && decision.after_ns == 50 - now);
+        if (now < 49)
+            assert(policy.retire(newcomer, now));
+    }
+    assert(runner.account().remaining() == 951);
+    assert(policy.observe(50, decision) && decision.preempt && decision.candidate == &newcomer);
+    assert(policy.stop(50, FairStop::retired) && policy.retire(newcomer, 50));
+}
+
+void protected_weighted_service() {
+    FairPolicy policy;
+    FairTask tasks[3];
+    uint64_t service[3]{};
+    const uint32_t weights[3] = {1, 2, 7};
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(tasks[i].initialize(i + 1, weights[i], 1000));
+        assert(policy.admit(tasks[i], 0));
+    }
+    FairTask* running;
+    assert(policy.begin(0, running, 50));
+    // Frequent external observations exercise ineligibility between policy
+    // events. Deliberately late observations also exercise timer overshoot.
+    for (uint64_t now = 1; now <= 1000000; ++now) {
+        ++service[running->identity() - 1];
+        if (now % 7 && now % 103)
+            continue;
+        FairDecision decision;
+        assert(policy.observe(now, decision));
+        if (decision.preempt || now % 103 == 0) {
+            assert(policy.stop(now, FairStop::ready));
+            assert(policy.begin(now, running, 50));
+        }
+    }
+    assert(policy.stop(1000000, FairStop::ready));
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto ideal = uint64_t(weights[i]) * 100000;
+        assert(service[i] + 1100 >= ideal && service[i] <= ideal + 1100);
+        assert(policy.retire(tasks[i], 1000000));
+    }
+}
+
 void retirement_reclamation() {
     // Actually free each state under ASan, then continue touching both indexes
     // and the accounting membership chain. Retired objects must be unreachable.
@@ -214,7 +306,7 @@ void randomized_transitions() {
             if (!policy.current()) {
                 assert(decision.candidate == expected);
                 FairTask* chosen;
-                assert(policy.begin(now, chosen) && chosen == expected);
+                assert(policy.begin(now, chosen, random() % 200) && chosen == expected);
             } else if (decision.preempt) {
                 assert(decision.candidate == expected && decision.after_ns == 0);
             }
@@ -320,6 +412,9 @@ int main(int argc, char** argv) {
     remote_arrival_and_sole_runner();
     migration_and_failure();
     weighted_service();
+    protected_dispatch();
+    protected_arrival_storm();
+    protected_weighted_service();
     retirement_reclamation();
     randomized_transitions();
     puts(

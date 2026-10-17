@@ -27,7 +27,8 @@ void notify(Thread& thread); // IRQ-safe reschedule kick; caller owns its lifeti
 bool set_affinity(Thread& thread, CpuMask mask);
 CpuMask affinity(const Thread& thread);
 x86::CpuId assigned_cpu(Thread& thread);
-void reschedule(); // Scheduler checkpoint, including preemptible deferred workers.
+void reschedule();           // Scheduler checkpoint, including preemptible deferred workers.
+void reschedule_if_needed(); // Reevaluate fair policy for an involuntary checkpoint.
 bool start_workers();
 void wake_worker(); // Current CPU, IRQ-safe.
 bool is_worker();

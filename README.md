@@ -9,7 +9,9 @@ a native POSIX-oriented pthread lifecycle/TLS/key and private/shared synchroniza
 and a driver-thread IRQ API. Memory uses demand paging, concurrent page domains,
 SMEP/SMAP, always-on KPTI, and kernel/userspace CET shadow stacks. INVPCID and
 PKU are required; PKRU is preserved per thread. The loader supports static/dynamic PIE, startup TLS
-and non-cryptographic ASLR. The scheduler is deliberately simple. A kernel VFS
+and non-cryptographic ASLR. CPU-local EEVDF is the default scheduler, with 50-us bounded dispatch protection.
+`SCHED_POLICY=fifo` retains the simple FIFO policy for experiments; see [the scheduler comparison](docs/scheduler-comparison.md)
+for validation, benchmark results and remaining LLC policy work. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
 rings and initial POSIX/SysV IPC subsets are implemented. Persistent filesystems

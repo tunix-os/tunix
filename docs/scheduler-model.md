@@ -7,9 +7,9 @@ provides the allocation-free intrusive AVL eligibility index, and
 `kernel/proc/fair_account.cpp` implements bounded integer CPU-local accounting.
 `kernel/proc/fair_policy.cpp` now joins that ledger and two queue indexes into a
 CPU-local policy with tested state transitions and an explicit ownership-lease
-contract. These components are not wired into dispatch: the running kernel still
-uses FIFO. Kernel Thread references, clock sampling and the context-switch adapter
-remain integration work. The [comparison report](scheduler-comparison.md) retains the measured
+contract. The default `SCHED_POLICY=eevdf` runtime adapter now connects these
+components to real threads; `SCHED_POLICY=fifo` retains the comparison policy. See the runtime section
+below for ownership, clock attribution and validation limits. The [comparison report](scheduler-comparison.md) retains the measured
 FIFO baselines; these model results are correctness experiments, not performance
 measurements or a reason to select an H1/H2 default.
 
@@ -178,8 +178,9 @@ without putting the active stack in a ready tree. Events include request complet
 an earlier-deadline competitor becoming eligible and delayed-sleeper expiry.
 Prefix-runtime augmentation avoids scanning the ready queue for eligibility events.
 A sole accounted runner returns no fairness event; a second arrival gets either
-an immediate preemption decision or a finite event. Runtime timer installation,
-minimum service protection and remote IPI/rearm ordering remain adapter work.
+an immediate preemption decision or a finite event. This describes the strict
+core; the runtime timer/IPI adapter and bounded protection extension are
+documented below.
 
 Rebasing translates both indexes in O(n) while preserving AVL structure and
 augmentation; it does not reinsert every node. Normal insertion, selection,
@@ -318,25 +319,21 @@ finite test observations, not universal lag bounds.
 
 The kernel build passes the GPR audit with the new container compiled. A four-CPU
 KVM boot reaches the keyboard prompt after kernel/userspace regressions. Because
-dispatch remains FIFO, that boot establishes compatibility of this development
-step, not execution coverage for either EEVDF candidate.
+dispatch remained FIFO at that development step, that boot established compatibility, not execution coverage for either EEVDF candidate.
 
 ## Remaining S3 and integration gates
 
-- Adapt the combined policy to kernel Thread ownership, off-stack handoff and
-  the run-queue lock, preserving checked failures and the source/destination gap.
-- Extend the local-fairness migration rule to runtime affinity, yield, sleep and
-  thread-creation stress. Do not promise process/group fairness from per-thread
-  weights alone.
-- Implement the specified lease with real Thread references, including exit,
-  wake-before-park, affinity changes and timed-wait cleanup.
-- Derive one-shot events from charged execution; test delayed interrupts, IRQ
-  attribution, second arrival, clock fallback, rounding and external wake storms.
+The CPU-local adapter below implements the Thread lease, off-stack handoff,
+queue-clock integration and initial one-shot event handling. Remaining work:
+
+- Extend stress coverage for delayed interrupts, IRQ attribution, simultaneous
+  remote wake storms and migration. Per-thread weights do not promise
+  process/group fairness.
+- Add bounded LLC assistance and topology/affinity placement after reviewing
+  local accounting overhead, then compare H2 with the same pinned workloads.
 - For H2, replace exponential rate enumeration, define shared-domain migration,
   and account simultaneous runners coherently before each membership decision.
-- Integrate H1 first behind explicit policy selection. Add bounded LLC assistance
-  after local accounting works, then compare H2 with the same pinned workloads.
-  Retain FIFO and policy identification until correctness and overhead are known.
+- Retain FIFO and policy identification until correctness and overhead are known.
 
 The current scheduler's off-stack handoff must remain the publication boundary.
 A running entity remains accounted while absent from the selectable index;
@@ -359,7 +356,8 @@ Validation for the integer addition is retained in
 22 model/differential tests, sanitizer arithmetic/container tests, the 63-object
 GPR audit, kernel/image build and four-CPU KVM kernel/userspace boot through
 `keytest: ready>`. The freestanding accounting object has no undefined symbols.
-The VM still executes FIFO; integer policy execution is currently host coverage.
+That integer-only validation used FIFO in the VM; it covered integer policy
+execution only on the host.
 
 The subsequent combined-policy validation is retained in
 `build/scheduler-policy-{regression,final,smoke}.log`: full host regressions,
@@ -367,3 +365,111 @@ the 23-test model/differential suite and combined-policy sanitizer tests, a
 64-object GPR audit, kernel/image build and four-CPU KVM kernel/userspace boot
 through `keytest: ready>`. That boot still executes FIFO; no H1/H2 performance
 result or new SMP scheduling guarantee follows from it.
+
+
+## CPU-local runtime adapter
+
+`SCHED_POLICY=eevdf` is the default and selects `eevdf-local`;
+`SCHED_POLICY=fifo` remains available for experiments. This is
+local EEVDF integration, not completed H1: bounded LLC assistance and topology
+placement remain pending, as does H2. All tasks currently use weight 1024 and a
+fixed 5-ms request. There is no userspace weight API or burst adaptation.
+
+Each per-CPU queue owns its policy and timestamp under the existing run-queue
+lock. Remote admissions catch up current service before changing membership.
+The timestamp is floored at the last queue observation to absorb qualified
+cross-CPU clock skew. Charges include interrupt time, switch preparation/tail and
+VM descheduling; they represent elapsed dispatch time, not host CPU residency.
+An O(log n) AVL selects local work. An auxiliary intrusive ready list retains the
+existing affinity-filtered idle stealing; donor scans and initial load-based
+placement are still unbounded in CPU/task count and are not the final H1 design.
+Owned wakeups and yields preserve their CPU when affinity/pins permit, avoiding
+an unnecessary placement scan. Migration exports lag under the source lock,
+then admits at the destination after the unlocked affinity-revalidation gap.
+No source lock is held while acquiring the destination lock.
+
+A policy membership retains a real Thread reference through delayed and neutral
+sleep, and through detached migration. Exit withdraws this lease on the idle
+stack before publishing retirement. No active stack enters a selectable queue.
+Wakeup, index insertion, auxiliary-list insertion and ready-state publication
+share one queue-lock scope. Local claims remain lifetime-pinned while the queue
+lock is dropped for Thread-lock validation.
+
+Policy observations rearm one-shot deadlines for request/eligibility/debt events;
+a sole accounted runner needs no fairness timer. Remote wakeups kick the owner
+for reevaluation. Explicit yield still hands off, while involuntary checkpoints
+reevaluate eligibility. Signal notifications, affinity exclusion and bootstrap
+deferred callbacks retain required handoffs. The first integration boot exposed
+that bootstrap dependency: suppressing a sole-runner handoff prevented an idle
+continuation from delivering the timer callback that wakes its peer. The adapter
+now preserves that handoff without introducing a periodic tick.
+
+Reproduction:
+
+```sh
+make -j4 test disk check-gpr BUILD_DIR=build/eevdf SCHED_POLICY=eevdf
+python3 tools/smoke.py --disk build/eevdf/images/tunix.img --cpus 4 --cpu-pm \
+  --timeout 120 --expect 'keytest: ready>' --require 'policy=eevdf-local'
+```
+
+Full host tests and 1/4/16-CPU KVM boots through `keytest: ready>` passed,
+including non-yielding xstate rendezvous/migration, timed waits and userspace
+lifecycle/IPC/synchronization tests. A four-CPU `SELF_TESTS=0 SCHED_DEBUG=0`
+production image also reached ring 3 and the keyboard prompt. Four-CPU
+reference-clock/HLT fallback and default-FIFO regression boots passed too. Logs are under
+`build/eevdf-*`. These establish initial integration coverage, not scalability
+or an H1/H2 performance winner.
+
+### Bounded dispatch protection experiment
+
+The strict oracle remains the zero-protection policy. `FairPolicy::begin()` now
+accepts an optional protection interval: selection still chooses an eligible
+minimum-deadline task, then subsequent observations may defer a fairness event
+until that dispatch has consumed `min(protection, remaining_request)` time.
+The runtime exposes `SCHED_PROTECT_NS`; 50000 ns is the measured starting default
+for default EEVDF, and zero retains strict preemption. FIFO ignores it.
+
+Protection only delays an earlier policy event. It does not create a timer for a
+sole runner, shorten a later request boundary, or discount execution. Every
+membership event still catches up accounting and prunes eligible sleepers.
+Repeated observations/wakeups cannot renew protection; elapsed time decrements
+it, and late delivery saturates it at zero even across multiple request renewals.
+Stopping ends that dispatch's protection. A later dispatch must pass strict
+selection again; yielding does not reset the entity's request or service debt.
+Signals, termination notifications, affinity exclusion and bootstrap deferred
+work bypass fairness protection in the runtime adapter.
+
+This intentionally departs from instantaneous EEVDF preemption, with at most one
+configured protection interval of additional policy deferral per dispatch.
+Interrupt-disabled regions and VM descheduling remain separate latency limits;
+this is not a real-time guarantee or an SMP fairness proof. There is no userspace
+control over the interval. Tests retain the 2000-transition exact rational oracle
+at protection zero, and add protection expiry under repeated observations,
+request caps, overshoot, sole-runner behavior, weighted service and protected
+randomized lifecycle/migration transitions.
+
+The initial trace disproved dispatch-start rejection as the main same-CPU
+handoff cause: three measured samples had zero such rejections, but 598 positive
+sub-50-us policy deadlines and 444 scheduler timer expirations. The first 50-us
+protection trial eliminated those expirations and reduced median handoff time
+from 10.61 to 6.43 us, before the timer-programming optimization below. These are
+single exploratory runs; the interleaved matrix supplies the comparison data.
+
+### Timer programming ownership
+
+The local clock backend and APIC LVT mode are immutable after calibration. Set
+that mode once, ordering xAPIC MMIO before subsequent TSC-deadline writes. The
+timer core remembers the last programmed absolute minimum under owner-CPU IRQ
+exclusion. An unchanged minimum needs no repeated APIC/MSR write. Interrupt
+entry invalidates this cache before processing expirations: a one-shot was
+consumed, possibly early due to rounding or the 100-ms maximum arm interval,
+and the same absolute deadline must then be eligible for rearming. Initialization
+starts invalid, so the initial disarm is still performed. Stale interrupts are
+handled by the same invalidation/recomputation rule.
+
+The boot timer test now repeatedly refreshes a deadline beyond the hardware arm
+clamp, checking eventual delivery and cancellation. Existing periodic, queued
+cancellation and timed-wait tests continue to cover event ownership. PERF_TESTS
+reports actual program requests and unchanged-deadline reuses along with policy
+checks, immediate decisions, dispatch-start decisions and short future events.
+Counters are diagnostics, not a claim that each program request causes a VM exit.

@@ -52,7 +52,7 @@ struct FairDecision {
     uint64_t after_ns = UINT64_MAX; // No fairness event, or relative to observed now.
 };
 
-// CPU-local ownership/selection core, not yet a runtime scheduler adapter.
+// CPU-local ownership/selection core; the runtime adapter owns clocks and locks.
 // Serialize ALL operations under the owning run-queue lock, with IRQs masked.
 // Supply a monotonic queue clock; every membership event first accounts current
 // execution. A failed operation may still advance that clock/charge execution.
@@ -62,7 +62,9 @@ class FairPolicy {
 public:
     bool admit(FairTask& task, uint64_t now, int64_t lag = 0);
     bool wake(FairTask& task, uint64_t now);
-    bool begin(uint64_t now, FairTask*& task);
+    // Selection is always strict. A bounded dispatch protection interval may
+    // defer subsequent fairness preemption; it never discounts charged service.
+    bool begin(uint64_t now, FairTask*& task, uint64_t protection_ns = 0);
     bool stop(uint64_t now, FairStop disposition);
     bool retire(FairTask& task, uint64_t now);                // Off-CPU tasks only.
     bool extract(FairTask& task, uint64_t now, int64_t& lag); // Ready migration only.
@@ -110,7 +112,7 @@ private:
     FairQueue ready_, delayed_;
     FairTask* current_ = nullptr;
     size_t owned_ = 0;
-    uint64_t observed_ = 0;
+    uint64_t observed_ = 0, protection_left_ = 0;
     bool clock_started_ = false;
 };
 }

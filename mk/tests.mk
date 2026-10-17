@@ -329,8 +329,8 @@ SCHED_COMPARE_REPEATS ?= 3
 SCHED_COMPARE_OUTPUT ?= $(BUILD_DIR)/scheduler-baseline-$(SCHED_COMPARE_CPUS)
 .PHONY: benchmark-scheduler-baseline test-qemu-affinity
 benchmark-scheduler-baseline: check-qemu test-qemu-affinity
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/ipc-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 IPC_BENCHMARK=1
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/scheduler_compare.py \
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/ipc-benchmark" SCHED_POLICY=fifo SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 IPC_BENCHMARK=1
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/scheduler_compare.py --policy fifo --protect-ns 0 --label fifo-baseline \
 	  --disk "$(BUILD_DIR)/ipc-benchmark/images/tunix.img" --cpus "$(SCHED_COMPARE_CPUS)" \
 	  --repeats "$(SCHED_COMPARE_REPEATS)" --output "$(SCHED_COMPARE_OUTPUT)"
 
@@ -342,6 +342,8 @@ test-qemu-affinity:
 benchmark-scheduler: check-qemu test-qemu-affinity test-cpu-topology test-scheduler-parser
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/scheduler-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/scheduler_compare.py --suite scheduler \
+	  --policy $(if $(filter eevdf,$(SCHED_POLICY)),eevdf-local,fifo) --label "$(SCHED_POLICY)" \
+	  --protect-ns $(if $(filter eevdf,$(SCHED_POLICY)),$(SCHED_PROTECT_NS),0) \
 	  --disk "$(BUILD_DIR)/scheduler-benchmark/images/tunix.img" --cpus "$(SCHED_COMPARE_CPUS)" \
 	  --repeats "$(SCHED_COMPARE_REPEATS)" --output "$(SCHED_COMPARE_OUTPUT)"
 

@@ -21,9 +21,8 @@ def fixture():
                 lines.append(f'sched-hist {prefix} bucket=2 count=2')
                 if name == 'same-cpu':
                     lines.extend(f'sched-latency {prefix} ns=100' for _ in range(127))
-            if name != 'same-cpu':
-                lines.append(f'sched-cpu name={name} sample={sample} cpu=0 '
-                             'locks=10 contended=1 steals=0 probes=0')
+            lines.append(f'sched-cpu name={name} sample={sample} cpu=0 '
+                         'locks=10 contended=1 steals=0 probes=0')
     return '\n'.join(lines)
 
 
@@ -44,6 +43,20 @@ class ParserTests(unittest.TestCase):
         for value in variants:
             with self.subTest(value=value[:60]), self.assertRaises(ValueError):
                 parse(value, 1)
+
+    def test_expected_policy(self):
+        output = fixture().replace('policy=fifo', 'policy=eevdf-local')
+        self.assertEqual(parse(output, 1, 'eevdf-local')['config']['policy'], 'eevdf-local')
+        with self.assertRaises(ValueError):
+            parse(output, 1)
+        with self.assertRaises(ValueError):
+            parse(fixture(), 1, 'eevdf-local')
+
+    def test_protection_configuration(self):
+        output = fixture().replace('warmup=1', 'warmup=1 protect_ns=50000')
+        self.assertEqual(parse(output, 1, protect_ns=50000)['config']['protect_ns'], 50000)
+        with self.assertRaises(ValueError):
+            parse(output, 1)
 
     def test_host_mapping(self):
         rows = [dict(cpu=0, siblings=1, llc=3, known=1),

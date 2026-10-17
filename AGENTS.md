@@ -14,10 +14,10 @@ behavior; keep these instructions updated when contracts or commands change.
 - Require the common AMD Zen 3 / Intel Tiger Lake hardware feature baseline.
   Admission uses CPUID features, not CPU model names. Newer optional features,
   including AVX-512, must remain usable through capability checks.
-- The runtime scheduler remains per-CPU FIFO. The user has approved comparing
-  per-CPU EEVDF with bounded LLC peer assistance against shared-LLC EEVDF.
-  Follow docs/scheduler-plan.md and docs/scheduler-comparison.md for the staged
-  work, accounting gates and pinned benchmarks; neither candidate is integrated yet.
+- CPU-local EEVDF is the runtime default; retain FIFO for explicit experiments.
+  The user has approved comparing bounded LLC peer assistance against shared-LLC
+  EEVDF. Follow docs/scheduler-plan.md and docs/scheduler-comparison.md for the
+  remaining work, accounting gates and pinned benchmarks.
 - Boot from raw disk sectors using BIOS GRUB and Multiboot2. A filesystem is
   unnecessary for current boot; implementing ext2 or another filesystem is out
   of scope for now and is reserved for future work, to be worked on when
@@ -63,7 +63,7 @@ implemented subset and limits; do not claim full POSIX or Linux compatibility.
 | `kernel/arch/x86_64/` | Boot/AP entry, CPU policy, descriptors, IRQ entry, APICs, clocks, paging, context and extended state |
 | `kernel/include/kernel/` | Kernel interfaces and hardware/concurrency contracts |
 | `kernel/mm/` | Boot memory map, sharded page allocation, frame caches, heap, safe scheduling checkpoints |
-| `kernel/proc/` | Process ownership, FIFO scheduler, preemption, waits and synchronization |
+| `kernel/proc/` | Process ownership, EEVDF/FIFO schedulers, preemption, waits and synchronization |
 | `kernel/irq/` | Timer queues, deferred queues and CPU-affine workers |
 | `kernel/firmware/` | ACPI parsing and platform discovery |
 | `kernel/drivers/` | VGA text, COM1 serial and kernel PS/2 keyboard |
@@ -516,9 +516,9 @@ No affinity or fair-policy behavior changes with these diagnostics.
 local/shared accounting models, bounded integer ledger, AVL indexes and combined policy with
 ASan/UBSan. Results and source hashes go under BUILD_DIR/scheduler-model.
 Read docs/scheduler-model.md for migration debt, shared capacity/affinity and
-event-progress limits. The combined CPU-local policy is not integrated into dispatch;
-real Thread reference leases, queue clocks and off-stack handoff remain adapter work;
-model service units and observed lag bounds are not hardware benchmark results.
+event-progress limits. The CPU-local runtime adapter supplies real Thread leases,
+queue clocks and off-stack handoff. Shared-LLC integration remains pending; model
+service units and observed lag bounds are not hardware benchmark results.
 Keep carried service remainders and partial requests across migration/reweighting.
 Empty destinations deliberately normalize local lag; this is not global entitlement.
 Ledger failures are transactional: never ignore a rejected charge or stale index
@@ -529,3 +529,28 @@ lease to the caller until destination admission or rollback. Never release it
 in the inter-queue gap. Retire removes all policy membership before reclamation.
 All timestamped operations catch up current service before changing membership;
 failed admission can still charge that service. Supply a monotonic queue clock.
+
+
+## Experimental scheduler runtime
+
+CPU-local EEVDF is the default (`SCHED_POLICY=eevdf`), with 50-us bounded dispatch
+protection. `SCHED_POLICY=fifo` retains the comparison policy. Use separate
+BUILD_DIR values for policy variants. Read
+`docs/scheduler-model.md` and `docs/scheduler-comparison.md` before changing it.
+Real Thread leases survive sleeping and detached migration; release them on the
+idle stack before retirement. Wake/index/ready publication is atomic under the
+queue lock. Queue timestamps serialize remote admissions and charge elapsed
+running time, including IRQ/VM descheduling, not host CPU residency. Preserve
+bootstrap deferred-work handoffs even when fairness has no competing entity.
+Bounded LLC assistance and shared-LLC EEVDF remain pending. Controlled benchmark
+output identifies `fifo` or `eevdf-local`; pass `--policy eevdf-local` to the
+scheduler benchmark/comparison runners to require that image policy.
+
+EEVDF dispatch protection is a bounded, charged-service experiment controlled by
+`SCHED_PROTECT_NS` (default 50000 ns; zero retains the strict model). Signals/termination, affinity
+exclusion and bootstrap deferred work bypass it. Never reset request/debt on
+yield or wake. Timer mode is set once after CPU calibration; the timer core
+caches the programmed absolute deadline and invalidates it on every timer IRQ,
+including early/clamped delivery. Preserve that invalidation when changing
+one-shot event handling. `tools/scheduler_variants.py` compares supplied images
+sequentially with rotating variant order and validated host/guest LLC placement.

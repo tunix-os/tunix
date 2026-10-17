@@ -23,6 +23,8 @@ struct SchedulerStatistics {
     QueueStatistics queue;
     uint64_t local_kicks = 0, remote_ipis = 0, coalesced_ipis = 0, received_ipis = 0;
     uint64_t steal_probes = 0, steals = 0, slice_expiries = 0;
+    uint64_t timer_programs = 0, timer_reuses = 0;
+    uint64_t policy_checks = 0, policy_preempts = 0, dispatch_preempts = 0, short_events = 0;
 };
 
 // PERF_TESTS only. A thread snapshot requires the current or a retired thread

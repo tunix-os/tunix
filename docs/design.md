@@ -8,9 +8,9 @@ keyboard/terminal stack are implemented; persistent filesystems and a shell rema
 future work. Channels, pipes, socket pairs, scoped services, shared backing/rings
 and the POSIX/SysV IPC subsets are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend
 boundaries and the current file/terminal subset.
-[Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The initial scheduler
-is deliberately a simple per-CPU FIFO policy. Immutable CPUID core/LLC groups are
-discovered at boot, with singleton fallback for unknown topology; cache/SMT/NUMA
+[Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The default scheduler
+is CPU-local EEVDF; `SCHED_POLICY=fifo` retains the original comparison policy.
+Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback for unknown topology; cache/SMT/NUMA
 placement policy remains deferred. Performance-only scheduler diagnostics and
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
@@ -211,9 +211,10 @@ broadcast timer, or MWAITX timeout policy is enabled. `MONITOR_IDLE=0` forces HL
 
 ## Scheduler and synchronization
 
-Per-CPU FIFO queues, 5-ms competing-thread quanta, simple load-based placement,
-CPU affinity, and idle stealing are placeholders. There is no priority, cache,
-SMT, or NUMA policy. Current capacity is 16 CPUs, 64 threads, and 32 kernel
+CPU-local EEVDF is the default, with 5-ms requests and bounded 50-us dispatch
+protection. `SCHED_POLICY=fifo` retains per-CPU FIFO queues and 5-ms competing-thread
+quanta for comparison. Simple load-based placement, CPU affinity and idle stealing
+remain placeholders. There is no user priority, cache, SMT or NUMA policy. Current capacity is 16 CPUs, 64 threads, and 32 kernel
 process groups. A bounded CPU-mask helper handles empty/full masks and TLB
 acknowledgment width is compile-time checked; increasing capacity still requires
 larger storage and CPU sets.
@@ -221,8 +222,10 @@ larger storage and CPU sets.
 The [tickless SMP/LLC scheduler proposal](scheduler-plan.md) records researched
 replacement options and a staged implementation plan. Topology, telemetry,
 [accounting models, integer ledger and fair queue index](scheduler-model.md) are implemented;
-the FIFO policy described here remains the current runtime behavior. Shared-memory
-truncation has a separate [VM ownership and invalidation plan](vm-shared-resize-plan.md).
+the CPU-local EEVDF adapter documented in the model report is now the default. Its bounded
+dispatch protection is controlled by `SCHED_PROTECT_NS`; zero keeps strict
+instantaneous eligibility. LLC assistance and shared-LLC policy remain pending.
+Shared-memory truncation has a separate [VM ownership and invalidation plan](vm-shared-resize-plan.md).
 
 Thread state, references, saved stacks, waits, and callback lifetime are explicit.
 An active stack is never queued; the old idle continuation publishes it only

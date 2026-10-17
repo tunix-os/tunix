@@ -12,11 +12,23 @@ namespace {
 // One hardware event serves three deadlines: the first software timer,
 // short-counter maintenance, and the scheduler's current timeslice.
 void reprogram() {
-    auto* first = x86::current_cpu().timers.first();
+    auto& cpu = x86::current_cpu();
+    auto* first = cpu.timers.first();
     const auto maintenance = clock::maintenance_deadline();
     auto deadline = first && first->deadline < maintenance ? first->deadline : maintenance;
     if (thread::slice_deadline() < deadline)
         deadline = thread::slice_deadline();
+    if (cpu.timer_programmed && cpu.timer_programmed_deadline == deadline) {
+#if TUNIX_PERF_TESTS
+        ++cpu.timer_reuses;
+#endif
+        return;
+    }
+    cpu.timer_programmed_deadline = deadline;
+    cpu.timer_programmed = true;
+#if TUNIX_PERF_TESTS
+    ++cpu.timer_programs;
+#endif
     if (deadline == UINT64_MAX) {
         clock::disarm_event();
         return;
@@ -29,6 +41,10 @@ void reprogram() {
 void interrupt(x86::InterruptFrame&) {
     auto& cpu = x86::current_cpu();
     ++cpu.timer_interrupts;
+    // Hardware consumed this one-shot, possibly before the requested absolute
+    // deadline (countdown rounding or the 100-ms clamp). It must be rearmed even
+    // if the software minimum did not change. This also handles stale IRQs.
+    cpu.timer_programmed = false;
     (void)clock::reference_now(); // Service reference wrap even with TSC reads.
     const auto now = clock::now();
     thread::on_timer(now);
@@ -172,6 +188,25 @@ bool self_test() {
         x86::pause();
     }
     x86::disable_interrupts();
-    return calls >= 4 && cancel(t);
+    if (calls < 4 || !cancel(t))
+        return false;
+    // Repeated refresh must neither postpone an unchanged event nor suppress
+    // rearming after the hardware's 100-ms clamp expires before this deadline.
+    const auto prior = calls;
+    const auto far_deadline = clock::now() + 130000000;
+    if (!arm(t, far_deadline))
+        return false;
+    x86::enable_interrupts();
+    const auto far_limit = far_deadline + 200000000;
+    while (calls == prior && clock::now() < far_limit) {
+        {
+            x86::IrqGuard guard;
+            refresh();
+        }
+        irq::drain_deferred(8);
+        x86::pause();
+    }
+    x86::disable_interrupts();
+    return calls == prior + 1 && clock::now() >= far_deadline && cancel(t);
 }
 }

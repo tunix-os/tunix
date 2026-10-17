@@ -27,9 +27,15 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cpus', type=int, default=4)
     parser.add_argument('--repeats', type=int, default=3)
-    parser.add_argument('--label', default='fifo-baseline', help='image policy label, not auto-detected')
+    parser.add_argument('--label', help='image label; defaults to the expected policy')
+    parser.add_argument('--policy', choices=('fifo', 'eevdf-local'), default='eevdf-local')
+    parser.add_argument('--protect-ns', type=int, help='default: 50000 for EEVDF, 0 for FIFO')
     parser.add_argument('--suite', choices=('ipc', 'scheduler'), default='ipc')
     args = parser.parse_args()
+    if args.protect_ns is None:
+        args.protect_ns = 50000 if args.policy == 'eevdf-local' else 0
+    if args.label is None:
+        args.label = args.policy
     if args.repeats < 2:
         parser.error('at least two repetitions are needed for interleaving')
     if args.output.exists():
@@ -38,7 +44,7 @@ def main():
     profiles = dict(same_llc=plan(rows, args.cpus, 1), split_llc=plan(rows, args.cpus, 2))
     args.output.mkdir(parents=True)
     image_hash = digest(args.disk)
-    manifest = dict(label=args.label, suite=args.suite, image_sha256=image_hash, profiles=profiles, host=rows,
+    manifest = dict(label=args.label, suite=args.suite, expected_policy=args.policy, protect_ns=args.protect_ns, image_sha256=image_hash, profiles=profiles, host=rows,
                     completed=False, runs=[],
                     note='Pinned KVM baseline; host activity and frequency are uncontrolled. '
                          'The supplied image determines scheduler policy, not --label.')
@@ -59,6 +65,8 @@ def main():
                        '--cpus', str(args.cpus), '--topology', assignment['topology'],
                        '--vcpu-cpus', ','.join(map(str, assignment['vcpu_cpus'])),
                        '--helper-cpus', ','.join(map(str, assignment['helper_cpus']))]
+            if args.suite == 'scheduler':
+                command += ['--policy', args.policy, '--protect-ns', str(args.protect_ns)]
             if digest(args.disk) != image_hash:
                 raise RuntimeError('benchmark image changed between runs')
             print(f'{args.label} repeat={repetition} profile={profile} '

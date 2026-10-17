@@ -74,6 +74,6 @@ void checkpoint() {
     if (flags.flags & (1ull << 9))
         asm volatile("sti" : : : "memory");
     if (schedule)
-        thread::reschedule();
+        thread::reschedule_if_needed();
 }
 }

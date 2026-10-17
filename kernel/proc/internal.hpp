@@ -6,6 +6,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/xstate.hpp>
 #include <kernel/scheduler_stats.hpp>
+#include <kernel/fair_policy.hpp>
 
 namespace kernel::thread {
 
@@ -23,7 +24,26 @@ enum class State : uint8_t {
 };
 
 struct Thread {
-    Thread() : sleeper(wake, this) {}
+    Thread()
+        :
+#if TUNIX_SCHED_EEVDF
+          fair(this),
+#endif
+          sleeper(wake, this) {
+    }
+
+#if TUNIX_SCHED_EEVDF
+    struct FairTask : sched::FairTask {
+        Thread* thread;
+
+        explicit FairTask(Thread* value) : thread(value) {}
+    } fair;
+
+    Thread* fair_previous = nullptr;
+    unsigned fair_cpu = 0;
+    int64_t fair_lag = 0;
+    bool fair_lease = false;
+#endif
 
     x86::xstate::Context machine;
     memory::PageAllocation extended_state;

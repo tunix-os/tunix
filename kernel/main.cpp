@@ -46,7 +46,7 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     KLOG(info, "cet", "supervisor shadow stack and protected IRQ/IST return ready");
     if (TUNIX_SELF_TESTS && !kernel::thread::self_test())
         kernel::debug::panic("thread", "yield/sleep test failed");
-    KLOG(info, "thread", "process ownership, FIFO, full context and IRQ-return preemption ready");
+    KLOG(info, "thread", "process ownership, full context and IRQ-return preemption ready");
 
     // Admit APs before finalizing the common clock epoch. Cross-CPU tests
     // then exercise the same ownership rules used by normal execution.

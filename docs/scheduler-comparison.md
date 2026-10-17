@@ -6,8 +6,9 @@ topology discovery, performance-only scheduler telemetry and controlled schedule
 workloads are now implemented. Exact-rational accounting models, the intrusive
 fair queue index, bounded integer accounting and combined CPU-local policy core are available; see the
 [model report](scheduler-model.md).
-Runtime EEVDF ownership/integration and topology-aware placement policy remain
-outstanding. The kernel still runs per-CPU FIFO.
+The default `SCHED_POLICY=eevdf` CPU-local runtime adapter is implemented.
+Bounded LLC assistance, topology-aware placement and shared-LLC H2 remain
+outstanding. `SCHED_POLICY=fifo` remains available for experiments.
 
 The [scheduler proposal](scheduler-plan.md) and [hybrid review](scheduler-muqss-review.md)
 define the subsequent policy work. Keep MuQSS-inspired bounded selection-time
@@ -298,3 +299,145 @@ production-smoke,userspace-4,userspace-16,smt,sparse,reference-1,reference-16}.l
 The measured matrix remains under `build/scheduler-controlled-4/`. No new EEVDF
 policy, weighted fairness guarantee, hybrid-core capacity model, NUMA balancing,
 32-CPU support or burst-based adaptation is claimed by these tests.
+
+## CPU-local EEVDF integration measurements
+
+The first runtime adapter (`SCHED_POLICY=eevdf`, reported as `eevdf-local`) passed
+full host regressions and 1/4/16-CPU KVM userspace boots, plus four-CPU production
+and reference-clock/HLT boots. FIFO was still the default during this experiment and passed a four-CPU
+regression boot. See the model report for lifetime and elapsed-time accounting.
+
+Six instrumented CPU-local EEVDF runs used the same pinned profiles and three
+alternating repetitions as the controlled FIFO baseline. All affinity/topology
+checks passed. Raw output is in `build/scheduler-eevdf-local-4/`; the manifest is
+complete. The image SHA-256 is
+`59db1f8d746af55eedc85ffb26748c92f9def958521853ddca90bb35aed1b9d4`.
+
+These are medians of nine measured sample summaries per layout. Handoff columns
+are medians of per-sample p50s (microseconds), not pooled distributions:
+
+| Workload | FIFO same LLC | EEVDF same LLC | FIFO split LLC | EEVDF split LLC |
+| --- | ---: | ---: | ---: | ---: |
+| Same-CPU handoff, us | 4.78 | 10.58 | 5.55 | 10.61 |
+| Same-LLC handoff, us | 5.92 | 5.11 | 6.87 | 5.00 |
+| Cross-LLC handoff, us | unavailable | unavailable | 6.97 | 7.53 |
+| Balanced compute, million operations | 582.69 | 583.08 | 565.42 | 565.08 |
+| Floating compute, million operations | 575.64 | 583.12 | 561.31 | 565.69 |
+
+The FIFO data is from `build/scheduler-controlled-4/`, measured earlier, not
+interleaved with these EEVDF images. Host frequency/activity are uncontrolled.
+This comparison is exploratory; apparent improvements do not establish a win.
+
+The same-CPU short-burst regression needs investigation before default selection.
+For example, same-LLC run 0, sample 1 performed 351 task dispatches and 47 IRQ
+preemptions under EEVDF, versus 258 dispatches and zero IRQ preemptions under FIFO.
+The EEVDF sample p99 medians were 31.70/31.89 us for the two layouts. Inspect
+eligibility events near dispatch, switch-time charging and premature preemption
+of a thread about to park. Measure timer and policy costs separately before
+changing request lengths or adding any preemption tolerance. Keep the exact
+accounting model as the reference; any protection/granularity departure needs
+explicit semantics and fairness tests.
+
+Bounded LLC assistance and H2 remain outstanding. The next runtime work should
+address this short-burst cost, then add bounded peer selection/topology placement
+and rerun contemporaneous policy comparisons. These local results are not the
+requested final H1 versus H2 comparison.
+
+To reproduce the CPU-local matrix with policy verification:
+
+```sh
+make benchmark-scheduler BUILD_DIR=build/eevdf-comparison SCHED_POLICY=eevdf \
+  SCHED_COMPARE_CPUS=4 SCHED_COMPARE_REPEATS=3 \
+  SCHED_COMPARE_OUTPUT=build/scheduler-eevdf-new
+```
+
+## Protected EEVDF and timer programming comparison
+
+The subsequent experiment isolated three variants built with the same timer
+optimization: FIFO, strict CPU-local EEVDF, and CPU-local EEVDF with 50-us
+non-renewing dispatch protection. Protection retains full service/debt accounting
+and strict dispatch selection; see the model report for its bounded preemption
+departure. The timer optimization avoids unchanged absolute-deadline writes and
+sets the immutable APIC timer mode only once after calibration.
+
+`tools/scheduler_variants.py` ran 18 VMs sequentially: three variants, two pinned
+LLC layouts and three repetitions. Variant order rotated each repetition; layout
+order alternated. All runs validated the actual host affinity, guest topology,
+image hash, policy, protection interval and complete workload records. No other
+test VMs or builds ran during this matrix. Host frequency and unrelated host
+activity remain uncontrolled. Raw records and per-image/source hashes are in
+`build/scheduler-protection-matrix/`, whose manifest is complete.
+
+Values below are medians of nine measured sample summaries per cell. Handoff
+values are microseconds, with per-sample p50/p99 medians reported separately;
+they are not pooled quantiles or confidence intervals.
+
+| Workload / layout | FIFO | Strict EEVDF | Protected EEVDF |
+| --- | ---: | ---: | ---: |
+| Same-CPU p50, same LLC layout | 3.35 | 8.71 | 4.19 |
+| Same-CPU p99, same LLC layout | 4.01 | 26.15 | 4.52 |
+| Same-CPU p50, split LLC layout | 3.99 | 24.17 | 4.20 |
+| Same-CPU p99, split LLC layout | 5.28 | 27.47 | 5.88 |
+| Same-LLC p50, same LLC layout | 4.93 | 4.38 | 4.37 |
+| Same-LLC p50, split LLC layout | 6.12 | 4.95 | 4.45 |
+| Cross-LLC p50, split LLC layout | 6.06 | 6.03 | 5.84 |
+| Balanced compute, same LLC, million operations | 583.02 | 582.48 | 581.77 |
+| Balanced compute, split LLC, million operations | 565.37 | 564.32 | 564.01 |
+
+Protected EEVDF eliminated scheduler timer expirations in every measured
+same-CPU handoff sample. It substantially reduced the strict policy's short-event
+churn while retaining comparable compute throughput in this experiment. It still
+costs more than FIFO on same-CPU handoffs; these results do not establish overall
+superiority. Runnable-wait maxima, per-thread scheduled time and raw counters
+remain available alongside the latency summaries. The 50-us interval is a useful
+starting setting, not workload tuning or a real-time guarantee.
+
+Accordingly, `SCHED_PROTECT_NS=50000` became the default for then-opt-in
+`SCHED_POLICY=eevdf`; `SCHED_PROTECT_NS=0` retains strict behavior and exact-model
+comparison. FIFO remained the OS default during this experiment. Bounded LLC assistance,
+topology-aware placement and H2 remain outstanding. The next comparison must
+retain this protected local baseline and identical timer behavior across policies.
+
+Validation includes full host regressions/model comparisons; protected 1/4/16-CPU
+KVM userspace runs; production boot; reference-clock/xAPIC/countdown/HLT fallback;
+and the timer test covering repeated refresh past the hardware arm clamp.
+`build/eevdf-protect-*` retains the implementation experiments, and
+`build/scheduler-final-*` retains final default/FIFO regression checks.
+
+Reproduce the matrix after building separate PERF_TESTS/SCHED_BENCHMARK images:
+
+```sh
+python3 tools/scheduler_variants.py \
+  --variant fifo fifo 0 build/fifo-timer-perf/images/tunix.img \
+  --variant strict eevdf-local 0 build/eevdf-trace/images/tunix.img \
+  --variant protected eevdf-local 50000 build/eevdf-protect-perf/images/tunix.img \
+  --cpus 4 --repeats 3 --output build/scheduler-protection-new
+```
+
+For each image, build with `SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1
+SCHED_BENCHMARK=1`, the corresponding `BUILD_DIR`, `SCHED_POLICY=fifo` or `eevdf`,
+and explicit `SCHED_PROTECT_NS=0` or `50000`. The single-image
+`make benchmark-scheduler` target forwards and verifies its protection setting.
+
+
+## Development default: CPU-local EEVDF
+
+Following user direction, `SCHED_POLICY=eevdf` is now the build/development default,
+retaining 50-us dispatch protection. This makes ongoing development exercise the
+fair scheduler rather than reserving it for opt-in runs. It is a development
+policy decision, not a claim that these small benchmarks establish universal
+performance superiority. Tuning and more advanced workloads remain future work.
+`SCHED_POLICY=fifo` remains supported for benchmark/design experiments; the
+explicit `benchmark-scheduler-baseline` target continues to build FIFO.
+
+HPET is active in the QEMU VM as the calibration/reference counter (100 MHz in
+the validated logs). Normal boots select the qualified common TSC for clock
+reads and local APIC TSC-deadline interrupts. Forced-reference/xAPIC/HLT testing
+also passed using HPET directly for time and LAPIC countdown for interrupts.
+HPET comparator interrupts are not used; its main counter and the CPU-local
+interrupt timers have separate roles.
+
+The default build (without a `SCHED_POLICY` override) passed the GPR audit and a
+four-CPU KVM boot through the full userspace suite and `keytest: ready>`, requiring
+both `policy=eevdf-local protect-ns=50000` and `clock: reference=HPET` markers.
+Logs: `build/scheduler-default-{build,smoke}.log`.

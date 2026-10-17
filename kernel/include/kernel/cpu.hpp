@@ -105,6 +105,11 @@ struct alignas(4096) CpuLocal {
     bool use_tsc = false, deadline_timer = false;
     timer::Queue timers;
     uint64_t timer_interrupts = 0, timer_max_lateness = 0;
+    uint64_t timer_programmed_deadline = UINT64_MAX;
+    bool timer_programmed = false; // Owner CPU, IF clear; invalidated on delivery.
+#if TUNIX_PERF_TESTS
+    uint64_t timer_programs = 0, timer_reuses = 0;
+#endif
     bool online = false;
     alignas(4096) Tss tss{};
     alignas(16) uint64_t gdt[7]{};
