@@ -5,14 +5,17 @@ static_assert(sizeof(threads) / sizeof(threads[0]) <= sched::SharedPolicy::max_t
 static_assert(TUNIX_SCHED_PROTECT_NS >= 0 && TUNIX_SCHED_PROTECT_NS <= 1000000000);
 
 struct alignas(64) SharedDomain {
-    SpinLock lock;
+    QueuedSpinLock lock;
     sched::SharedPolicy policy;
     unsigned index = 0, active_hint = 0, mobile_hint = 0, mobile = 0, cursor = 0;
     uint64_t cpus_hint = 0, clock = 0, balance_due = UINT64_MAX;
+    sched::TaskMask mobile_members = 0;
 };
 
 constinit SharedDomain shared_domains[x86::max_cpus]{};
 unsigned shared_map[x86::max_cpus]{};
+// IRQ exclusion and the one-domain-at-a-time contract pin each node.
+constinit QueuedSpinLock::Node shared_nodes[x86::max_cpus];
 constexpr uint64_t shared_balance_interval = 5000000;
 
 void shared_check(bool ok) {
@@ -41,7 +44,7 @@ public:
 #if TUNIX_PERF_TESTS
         const auto before = clock::now();
         bool contended = false;
-        d_.lock.lock(&contended);
+        d_.lock.lock(shared_nodes[x86::current_cpu().id.value], &contended);
         acquired_ = clock::now();
         rebuilds_ = d_.policy.rebuilds();
         flows_ = d_.policy.flows();
@@ -50,7 +53,7 @@ public:
         stats.contentions += contended;
         stats.acquire_ns += acquired_ - before;
 #else
-        d_.lock.lock();
+        d_.lock.lock(shared_nodes[x86::current_cpu().id.value]);
 #endif
     }
 
@@ -83,7 +86,7 @@ public:
         stats.shared_rebuilds += d_.policy.rebuilds() - rebuilds_;
         stats.shared_flows += d_.policy.flows() - flows_;
 #endif
-        d_.lock.unlock();
+        d_.lock.unlock(shared_nodes[x86::current_cpu().id.value]);
         auto pending = notify;
         while (pending) {
             const auto cpu = unsigned(__builtin_ctzll(pending));
@@ -116,9 +119,21 @@ void shared_initialize() {
 
 void shared_finalize() {
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
+        const auto mask = x86::topology::get(cpu).llc;
+        sched::SharedRates::Workspace* workspace = nullptr;
+        if (unsigned(__builtin_ctzll(mask)) == cpu && (mask & (mask - 1))) {
+            // Singleton bootstrap domains use the closed-form rate path.
+            // Permanent flow scratch is needed only by real multi-CPU LLCs;
+            // prepare it outside every domain lock before publishing topology.
+            auto* storage = memory::allocate(sizeof(sched::SharedRates::Workspace),
+                                             alignof(sched::SharedRates::Workspace));
+            shared_check(storage != nullptr);
+            workspace = new (storage) sched::SharedRates::Workspace;
+        }
         SharedGuard guard(shared_domains[cpu]);
         shared_check(shared_domains[cpu].policy.owned() == 0);
-        const auto mask = x86::topology::get(cpu).llc;
+        if (workspace)
+            shared_domains[cpu].policy.provide(*workspace);
         if (unsigned(__builtin_ctzll(mask)) == cpu)
             shared_check(shared_domains[cpu].policy.configure(mask));
     }
@@ -145,7 +160,22 @@ void shared_mobile(SharedDomain& d, Thread& t, bool ready) {
             --d.mobile;
         }
         t.shared_mobile = mobile;
+        const auto bit = sched::task_bit(t.shared.index());
+        if (mobile)
+            d.mobile_members |= bit;
+        else
+            d.mobile_members &= ~bit;
     }
+}
+
+Thread* shared_candidate(SharedDomain& d, sched::TaskMask& remaining) {
+    if (!remaining)
+        return nullptr;
+    const auto higher = remaining & (~sched::TaskMask(0) << d.cursor);
+    const auto index = sched::task_first(higher ? higher : remaining);
+    remaining &= ~sched::task_bit(index);
+    d.cursor = (index + 1) % sched::SharedPolicy::max_tasks;
+    return shared_thread(d.policy.member(index));
 }
 
 void shared_enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
@@ -228,9 +258,9 @@ void shared_pull() {
         if (d.policy.active() * destination_cpus <
             destination_load * source_cpus + source_cpus + destination_cpus)
             return;
-        for (unsigned scan = 0; scan < 4; ++scan) {
-            auto* t = shared_thread(d.policy.member(d.cursor));
-            d.cursor = (d.cursor + 1) % sched::SharedPolicy::max_tasks;
+        auto remaining = d.mobile_members;
+        for (unsigned scan = 0; scan < 4 && remaining; ++scan) {
+            auto* t = shared_candidate(d, remaining);
 #if TUNIX_PERF_TESTS
             ++scheduler().statistics.assist_threads;
 #endif
@@ -298,9 +328,9 @@ void shared_assist() {
 #if TUNIX_PERF_TESTS
         ++scheduler().statistics.assist_attempts;
 #endif
-        for (unsigned scan = 0; scan < 4; ++scan) {
-            auto* t = shared_thread(d.policy.member(d.cursor));
-            d.cursor = (d.cursor + 1) % sched::SharedPolicy::max_tasks;
+        auto remaining = d.mobile_members;
+        for (unsigned scan = 0; scan < 4 && remaining; ++scan) {
+            auto* t = shared_candidate(d, remaining);
 #if TUNIX_PERF_TESTS
             ++scheduler().statistics.assist_threads;
 #endif
@@ -361,8 +391,7 @@ bool shared_preempt() {
         else if (d.balance_due == UINT64_MAX)
             d.balance_due = now + shared_balance_interval;
         const bool balance = demand && now >= d.balance_due;
-        if (d.balance_due < s.deadline)
-            s.deadline = d.balance_due;
+        s.deadline = sched::balance_event(d.balance_due, s.deadline);
         const bool forced = __atomic_exchange_n(&s.force_reschedule, false, __ATOMIC_ACQ_REL);
         preempt = decision.preempt || balance || forced ||
                   (!worker_started() && x86::current_cpu().deferred.pending());

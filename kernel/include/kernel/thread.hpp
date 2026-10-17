@@ -5,6 +5,7 @@
 
 namespace kernel::thread {
 struct Thread;
+constexpr unsigned maximum_threads = 128;
 
 struct Id {
     uint64_t value;
@@ -18,7 +19,10 @@ Thread* create(Function function, void* context, x86::CpuId cpu = automatic_cpu)
 Thread* create(process::Process& owner, Function function, void* context,
                x86::CpuId cpu = automatic_cpu);
 Thread* create_suspended(process::Process& owner, Function function, void* context);
-bool start(Thread& thread);  // Publish fully prepared execution state once.
+bool start(Thread& thread); // Publish fully prepared execution state once.
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+bool initial_weight(Thread& thread, uint32_t weight); // Unpublished diagnostic tasks only.
+#endif
 bool cancel(Thread& thread); // Consume an unpublished creator reference.
 void notify(Thread& thread); // IRQ-safe reschedule kick; caller owns its lifetime.
 [[noreturn]] void exit_current();
@@ -36,6 +40,9 @@ bool worker_started();
 bool in_deferred();
 void set_deferred(bool active);
 bool multitasking_self_test();
+#if TUNIX_SELF_TESTS
+void diagnose_scheduler();
+#endif
 Thread* current();           // Borrowed, current thread only. Null on the boot/idle stack.
 bool interruption_pending(); // Current-thread signal/termination flag; false without a thread.
 Id id(const Thread& thread);

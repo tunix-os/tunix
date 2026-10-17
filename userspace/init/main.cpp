@@ -379,7 +379,7 @@ void futex_tests() {
     tunix_wait_info info{};
     check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0) &&
               info.version == 1 && info.bytes == sizeof(info) && info.features == capabilities &&
-              info.cpus > 0 && info.cpus <= 16 && !info.reserved,
+              info.cpus > 0 && info.cpus <= 32 && !info.reserved,
           "versioned wait topology/rate query");
     check(tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, 0, 0, 0, 0, 0) == -EFAULT,
           "wait info bad pointer");

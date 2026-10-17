@@ -10,8 +10,8 @@ and the POSIX/SysV IPC subsets are described in [the IPC contract](ipc.md). [VFS
 boundaries and the current file/terminal subset.
 [Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The default scheduler
 is CPU-local EEVDF; `SCHED_POLICY=fifo` retains the original comparison policy.
-Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback for unknown topology; cache/SMT/NUMA
-placement policy remains deferred. Performance-only scheduler diagnostics and
+Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback for unknown topology; placement now prefers idle physical cores and applies bounded LLC affinity.
+NUMA placement and SMT capacity weighting remain deferred. Performance-only scheduler diagnostics and
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
 ## CPU and compilation contract
@@ -214,10 +214,12 @@ broadcast timer, or MWAITX timeout policy is enabled. `MONITOR_IDLE=0` forces HL
 CPU-local EEVDF is the default, with 5-ms requests and bounded 50-us dispatch
 protection. `SCHED_POLICY=fifo` retains per-CPU FIFO queues and 5-ms competing-thread
 quanta for comparison. Bounded LLC assistance adds source-owned busy pushes and
-idle pulls; `SCHED_LLC_ASSIST=0` retains the local baseline. Initial least-load
-placement still scans the CPU array. There is no user priority, group cache
-aggregation, SMT capacity or NUMA policy. Current capacity is 16 CPUs, 64 threads, and 32 kernel
-process groups. A bounded CPU-mask helper handles empty/full masks and TLB
+idle pulls; `SCHED_LLC_ASSIST=0` retains the local baseline. Initial topology-aware
+placement scans the bounded CPU array, preferring idle
+physical cores and then idle SMT siblings. Optional `SCHED_GROUP_LLC=1` adds
+measured process LLC hints; it is not hierarchical group scheduling. There is no
+user priority, SMT capacity scaling or NUMA policy. Current capacity is 32 CPUs,
+128 threads, and 32 kernel process groups. A bounded CPU-mask helper handles empty/full masks and TLB
 acknowledgment width is compile-time checked; increasing capacity still requires
 larger storage and CPU sets.
 

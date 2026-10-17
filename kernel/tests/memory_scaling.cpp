@@ -61,8 +61,8 @@ void concurrent(void* pointer) {
         const auto allocation = allocate_pages(129, true);
         require(allocation.base != nullptr);
         require((reinterpret_cast<uintptr_t>(allocation.base) - allocation_base) /
-                    (allocation_pages / x86::max_cpus * page_size) ==
-                cpu);
+                    (allocation_pages / allocation_arenas * page_size) ==
+                cpu % allocation_arenas);
         auto* words = static_cast<volatile uint64_t*>(allocation.base);
         for (size_t i = 0; i < allocation.count * 512; i += 512) {
             require(words[i] == 0);
@@ -74,10 +74,11 @@ void concurrent(void* pointer) {
         require(free_pages(allocation));
         drain_frame_caches(); // Race remote refills and drains without RPCs.
         // Independent PML4 branches and contended shared ancestors both retire.
+        // Keep shared leaves separate from CPU 31's private branch-base leaf.
         const auto frame = pages.allocate();
         require(frame != 0);
         const uintptr_t aliases[] = {mapping_base + (uintptr_t(cpu) << 39),
-                                     mapping_base + (31ull << 39) + cpu * page_size};
+                                     mapping_base + (31ull << 39) + (2ull << 20) + cpu * page_size};
         for (const auto va : aliases) {
             require(map_page({va}, {frame}, Access::read_write));
             *reinterpret_cast<volatile uint64_t*>(va) = cpu + round;

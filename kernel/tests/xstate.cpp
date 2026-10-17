@@ -4,6 +4,7 @@
 #include <kernel/smp.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/irq_state.hpp>
+#include <kernel/preempt.hpp>
 #include <kernel/x86_io.hpp>
 #if TUNIX_SELF_TESTS
 namespace kernel::thread {
@@ -101,11 +102,16 @@ void nested_clobber(x86::InterruptFrame& f) {
 void run(void* pointer) {
     auto& p = *static_cast<Probe*>(pointer);
     p.ok = compiled_math(p.slot + 1);
+    if (!p.ok)
+        KLOG(error, "xstate", "compiled math/sleep failed slot=%u", uint64_t(p.slot));
     for (unsigned mode = 0; mode < 2; ++mode) {
         p.mmx = mode;
         p.own = &p.counters[mode];
         p.peer = &probes[p.slot ^ 1].counters[mode];
-        p.ok &= x86_simd_probe(&p);
+        const auto registers_ok = x86_simd_probe(&p);
+        if (!registers_ok)
+            KLOG(error, "xstate", "GPR/TLS probe failed slot=%u mode=%u", uint64_t(p.slot), p.mmx);
+        p.ok &= registers_ok;
         // Architectural state only: skip reserved bytes and instruction/data
         // pointer fields with vendor-specific legacy FXSAVE behavior.
         p.ok &= equal(p, 0, 5) && equal(p, 24, 4) && equal(p, 160, 256);
@@ -169,16 +175,20 @@ bool extended_state_self_test(bool migrate) {
                     fill(p.seed + x86::xstate::component_offset(i), x86::xstate::component_bytes(i),
                          slot * 128 + i * 32);
             workers[slot] = create(run, &p, {cpu});
-            if (!workers[slot])
+            if (!workers[slot]) {
+                KLOG(error, "xstate", "worker admission failed slot=%u", uint64_t(slot));
                 return false;
+            }
         }
     }
     x86::enable_interrupts();
-    const auto limit = clock::reference_now() + 5000000000ull;
+    const auto started = clock::reference_now();
+    const auto limit = started + 5000000000ull;
     bool all;
+    unsigned dispatched = 0;
     do {
         irq::drain_deferred(32);
-        run_one();
+        dispatched += run_one();
         all = true;
         for (unsigned i = 0; i < cpus * 2; ++i)
             all &= finished(*workers[i]);
@@ -186,11 +196,27 @@ bool extended_state_self_test(bool migrate) {
             x86::pause();
     } while (!all && clock::reference_now() < limit);
     x86::disable_interrupts();
-    if (!all)
+    if (!all) {
+        diagnose_scheduler();
+        KLOG(error, "xstate", "timeout dispatches=%u current=%u preempt=%u draining=%u irq=%u",
+             uint64_t(dispatched), uint64_t(current() != nullptr), uint64_t(preempt::depth()),
+             uint64_t(x86::current_cpu().draining_work),
+             uint64_t(x86::current_cpu().interrupt_depth));
+        for (unsigned i = 0; i < cpus * 2; ++i)
+            if (!finished(*workers[i]))
+                KLOG(error, "xstate", "rendezvous timeout slot=%u rounds=%u/%u", uint64_t(i),
+                     __atomic_load_n(&probes[i].counters[0], __ATOMIC_RELAXED),
+                     __atomic_load_n(&probes[i].counters[1], __ATOMIC_RELAXED));
         return false;
+    }
+    KLOG(info, "xstate", "completed migration=%u elapsed-ns=%u dispatches=%u", uint64_t(migrate),
+         clock::reference_now() - started, uint64_t(dispatched));
     for (unsigned i = 0; i < cpus * 2; ++i) {
-        if (!probes[i].ok || !reap(*workers[i]))
+        if (!probes[i].ok || !reap(*workers[i])) {
+            KLOG(error, "xstate", "worker state/reap failed slot=%u state-ok=%u", uint64_t(i),
+                 uint64_t(probes[i].ok));
             return false;
+        }
     }
     for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
         uint64_t count = 0;
@@ -203,8 +229,10 @@ bool extended_state_self_test(bool migrate) {
                     x86::set_interrupt_handler(0xf6, nullptr);
                 },
                 &count) ||
-            count < 16)
+            count < 16) {
+            KLOG(error, "xstate", "handoff coverage failed CPU=%u count=%u", uint64_t(cpu), count);
             return false;
+        }
         KLOG(debug, "scheduler", "CPU=%u asynchronous handoffs=%u", uint64_t(cpu), count);
     }
     KLOG(

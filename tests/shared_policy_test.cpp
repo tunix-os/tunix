@@ -90,6 +90,25 @@ void weighted_service() {
     assert(service[1] > 2 * now / 3 - 3000 && service[1] < 2 * now / 3 + 3000);
 }
 
+void event_selection() {
+    auto p = std::make_unique<SharedPolicy>();
+    assert(p->configure(1));
+    SharedTask a, b;
+    assert(a.initialize(1, 1024, 5000000) && b.initialize(2, 1024, 5000000));
+    assert(p->admit(a, 0, 1) && p->admit(b, 0, 1));
+    SharedTask* running;
+    SharedDecision next;
+    assert(p->begin(0, 0, 50000, running) && running == &a);
+    assert(p->observe(0, 0, next, 50000));
+    assert(!next.preempt && next.after_ns == 5000000);
+    // A shorter-deadline arrival still gets a bounded event during protection.
+    SharedTask urgent;
+    assert(urgent.initialize(3, 1024, 1000) && p->admit(urgent, 100, 1));
+    assert(p->observe(0, 100, next, 50000));
+    assert(!next.preempt && next.after_ns == 49900);
+    assert(p->observe(0, 50000, next, 50000) && next.preempt);
+}
+
 void interleaved_slots() {
     auto p = std::make_unique<SharedPolicy>();
     assert(p->configure(15));
@@ -127,11 +146,89 @@ void interleaved_slots() {
     }
 }
 
+void affinity_notifications() {
+    auto p = std::make_unique<SharedPolicy>();
+    assert(p->configure(3));
+    SharedTask tasks[3];
+    for (unsigned i = 0; i < 3; ++i)
+        assert(tasks[i].initialize(i + 1, 1024, 5000000) && p->admit(tasks[i], 0, 3));
+    SharedTask* slots[2];
+    assert(p->begin(0, 0, 50000, slots[0]) && slots[0]);
+    assert(p->begin(1, 0, 50000, slots[1]) && slots[1]);
+    for (auto& t : tasks) {
+        if (t.state() != SharedState::ready)
+            continue;
+        const auto rate = t.rate();
+        p->notifications();
+        assert(p->affinity(t, 1, 1) && t.rate() == rate);
+        assert((p->notifications() & 3) == 3);
+    }
+}
+
+void dispatch_commitment() {
+    auto p = std::make_unique<SharedPolicy>();
+    assert(p->configure(3));
+    SharedTask a, b, waiter, arrival;
+    assert(a.initialize(1, 1024, 5000000) && p->admit(a, 0, 1));
+    assert(b.initialize(2, 1024, 5000000) && p->admit(b, 0, 2));
+    SharedTask* out;
+    assert(p->begin(0, 0, 0, out) && out == &a);
+    assert(p->begin(1, 0, 0, out) && out == &b);
+    assert(waiter.initialize(3, 1024, 1000) && p->admit(waiter, 1, 1));
+    SharedDecision next;
+    assert(p->observe(0, 1, next, 50) && next.preempt);
+    // CPU 0 has accepted the handoff but still owns a live stack. Subsequent
+    // higher-priority arrivals and affinity churn cannot redirect its waiter.
+    assert(arrival.initialize(4, 65536, 1) && p->admit(arrival, 1, 3));
+    for (unsigned i = 0; i < 100; ++i) {
+        assert(p->affinity(arrival, 1, i % 2 ? 1 : 3));
+        assert(p->observe(1, 1, next, 50));
+    }
+    assert(p->stop(0, 1, SharedStop::ready));
+    assert(p->begin(0, 1, 50, out) && out == &waiter);
+    // The commitment ends on dispatch: a later preemption can select arrival.
+    assert(p->observe(0, 51, next, 50) && next.preempt);
+    // A committed task whose affinity excludes the destination must release it.
+    assert(p->affinity(arrival, 51, 2));
+    assert(p->stop(0, 51, SharedStop::ready));
+    assert(p->publish(a, 51, 1));
+    assert(p->begin(0, 51, 50, out) && out == &a);
+    assert(p->extract(arrival, 51));
+}
+
+void full_admission() {
+    static_assert(task_bits(128) == ~TaskMask(0));
+    assert(task_first(task_bit(63)) == 63 && task_first(task_bit(64)) == 64 &&
+           task_first(task_bit(127)) == 127);
+    auto p = std::make_unique<SharedPolicy>();
+    assert(p->configure(UINT32_MAX));
+    SharedTask tasks[128], overflow;
+    for (unsigned i = 0; i < 128; ++i)
+        assert(tasks[i].initialize(i + 1, 1024, 5000000) && p->admit(tasks[i], 0, UINT32_MAX));
+    assert(overflow.initialize(129, 1024, 5000000) && !p->admit(overflow, 0, UINT32_MAX));
+    TaskMask selected = 0;
+    for (unsigned cpu = 0; cpu < 32; ++cpu) {
+        SharedTask* t;
+        assert(p->begin(cpu, 0, 50000, t) && t);
+        assert(!(selected & task_bit(t->identity() - 1)));
+        selected |= task_bit(t->identity() - 1);
+    }
+    for (unsigned cpu = 0; cpu < 32; ++cpu)
+        assert(p->stop(cpu, 100000, SharedStop::ready));
+    for (auto& t : tasks)
+        assert(p->extract(t, 100000));
+    assert(!p->owned());
+}
+
 int main() {
     ownership();
     sole_runner();
     weighted_service();
+    event_selection();
     interleaved_slots();
+    full_admission();
+    affinity_notifications();
+    dispatch_commitment();
     puts(
         "Shared policy: coherent charging, exclusive/off-stack claims, debt, migration, weighted service and interleavings passed");
 }

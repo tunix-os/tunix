@@ -25,6 +25,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cpus', type=int, default=4)
     parser.add_argument('--repeats', type=int, default=3)
+    parser.add_argument('--memory', default='128M')
+    parser.add_argument('--smt', action='store_true')
     args = parser.parse_args()
     if args.repeats < 2 or args.output.exists():
         parser.error('require at least two repetitions and a new output directory')
@@ -42,7 +44,8 @@ def main():
         variants.append(dict(label=label, policy=policy, protect_ns=int(protection),
                              disk=str(path), image_sha256=digest(path)))
     host = host_topology()
-    profiles = dict(same_llc=plan(host, args.cpus, 1), split_llc=plan(host, args.cpus, 2))
+    profiles = dict(same_llc=plan(host, args.cpus, 1, args.smt),
+                    split_llc=plan(host, args.cpus, 2, args.smt))
     args.output.mkdir(parents=True)
     manifest = dict(variants=variants, profiles=profiles, host=host, runs=[], completed=False,
                     note='Sequential KVM runs; variant order rotates and layout order alternates. '
@@ -66,7 +69,8 @@ def main():
                            '--cpus', str(args.cpus), '--topology', assignment['topology'],
                            '--vcpu-cpus', ','.join(map(str, assignment['vcpu_cpus'])),
                            '--helper-cpus', ','.join(map(str, assignment['helper_cpus'])),
-                           '--policy', variant['policy'], '--protect-ns', str(variant['protect_ns'])]
+                           '--policy', variant['policy'], '--protect-ns', str(variant['protect_ns']),
+                           '--memory', args.memory]
                 print(directory.name, flush=True)
                 result = subprocess.run(command, capture_output=True, text=True)
                 directory.mkdir(exist_ok=True)

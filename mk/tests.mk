@@ -325,6 +325,11 @@ benchmark-ipc: check-qemu
 	  --cpus "$(USER_TEST_CPUS)" --output "$(BUILD_DIR)/ipc-benchmark/results-$(USER_TEST_CPUS)"
 
 SCHED_COMPARE_CPUS ?= 4
+SCHED_COMPARE_MEMORY ?= $(if $(filter 1,$(SCHED_EXTENDED)),512M,128M)
+SCHED_COMPARE_SMT ?= 0
+ifeq ($(filter $(SCHED_COMPARE_SMT),0 1),)
+$(error SCHED_COMPARE_SMT must be 0 or 1)
+endif
 SCHED_COMPARE_REPEATS ?= 3
 SCHED_COMPARE_OUTPUT ?= $(BUILD_DIR)/scheduler-baseline-$(SCHED_COMPARE_CPUS)
 .PHONY: benchmark-scheduler-baseline test-qemu-affinity
@@ -342,6 +347,7 @@ test-qemu-affinity:
 benchmark-scheduler: check-qemu test-qemu-affinity test-cpu-topology test-scheduler-parser
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/scheduler-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/scheduler_compare.py --suite scheduler \
+	  --memory "$(SCHED_COMPARE_MEMORY)" $(if $(filter 1,$(SCHED_COMPARE_SMT)),--smt) \
 	  --policy $(if $(filter eevdf-shared,$(SCHED_POLICY)),eevdf-shared,$(if $(filter eevdf,$(SCHED_POLICY)),$(if $(filter 1,$(SCHED_LLC_ASSIST)),eevdf-llc,eevdf-local),fifo)) --label "$(SCHED_POLICY)" \
 	  --protect-ns $(if $(filter eevdf eevdf-shared,$(SCHED_POLICY)),$(SCHED_PROTECT_NS),0) \
 	  --disk "$(BUILD_DIR)/scheduler-benchmark/images/tunix.img" --cpus "$(SCHED_COMPARE_CPUS)" \
@@ -421,13 +427,39 @@ test-shared-scheduler: $(BUILD_DIR)/tests/shared_rates_test $(BUILD_DIR)/tests/s
 	$(BUILD_DIR)/tests/shared_rates_test
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/shared_rates_oracle_test.py "$(BUILD_DIR)/tests/shared_rates_test"
 
-$(BUILD_DIR)/tests/shared_rates_test: tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_rates.hpp
+$(BUILD_DIR)/tests/shared_rates_test: tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_rates.hpp kernel/include/kernel/task_mask.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp -o "$@"
 
 
-$(BUILD_DIR)/tests/shared_policy_test: tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_policy.hpp kernel/include/kernel/shared_rates.hpp
+$(BUILD_DIR)/tests/shared_policy_test: tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_policy.hpp kernel/include/kernel/shared_rates.hpp kernel/include/kernel/task_mask.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp -o "$@"
+
+.PHONY: test-scheduler-placement
+test: test-scheduler-placement
+test-scheduler-placement: $(BUILD_DIR)/tests/scheduler_placement_test
+	$(BUILD_DIR)/tests/scheduler_placement_test
+
+$(BUILD_DIR)/tests/scheduler_placement_test: tests/scheduler_placement_test.cpp kernel/include/kernel/scheduler_placement.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+SCHED_QUALIFICATION_OUTPUT ?= $(BUILD_DIR)/scheduler-qualification
+.PHONY: test-scheduler-smp
+test-scheduler-smp: check-qemu
+	$(PYTHON) tools/scheduler_qualification.py --policy "$(SCHED_POLICY)" \
+	  --output "$(SCHED_QUALIFICATION_OUTPUT)"
+
+.PHONY: test-queued-spinlock
+test: test-queued-spinlock
+test-queued-spinlock: $(BUILD_DIR)/tests/queued_spinlock_test
+	$(BUILD_DIR)/tests/queued_spinlock_test
+
+$(BUILD_DIR)/tests/queued_spinlock_test: tests/queued_spinlock_test.cpp kernel/include/kernel/queued_spinlock.hpp kernel/include/kernel/preempt.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"

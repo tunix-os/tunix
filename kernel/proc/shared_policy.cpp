@@ -49,7 +49,7 @@ bool SharedPolicy::advance(uint64_t now) {
         return false;
     const auto elapsed = now - observed_;
     for (auto mask = members_; mask; mask &= mask - 1) {
-        auto* t = tasks_[__builtin_ctzll(mask)];
+        auto* t = tasks_[task_first(mask)];
         if (!t || !active(*t))
             continue;
         const auto lag = t->lag_ + __int128(elapsed) * t->rate_ -
@@ -58,7 +58,7 @@ bool SharedPolicy::advance(uint64_t now) {
             return false;
     }
     for (auto mask = members_; mask; mask &= mask - 1) {
-        auto* t = tasks_[__builtin_ctzll(mask)];
+        auto* t = tasks_[task_first(mask)];
         if (!t || !active(*t))
             continue;
         t->lag_ += __int128(elapsed) * t->rate_;
@@ -81,7 +81,7 @@ void SharedPolicy::refresh() {
     SharedTask* members[max_tasks];
     active_ = 0;
     for (auto mask = members_; mask; mask &= mask - 1) {
-        auto* t = tasks_[__builtin_ctzll(mask)];
+        auto* t = tasks_[task_first(mask)];
         if (active(*t)) {
             members[active_] = t;
             weights[active_] = t->weight_;
@@ -89,15 +89,19 @@ void SharedPolicy::refresh() {
         }
     }
     invariant(allocator_.solve(weights, masks, active_, cpus_, rates));
-    for (unsigned i = 0; i < active_; ++i)
+    uint64_t affected = 0;
+    for (unsigned i = 0; i < active_; ++i) {
+        if (members[i]->rate_ != rates[i])
+            affected |= members[i]->allowed_;
         members[i]->rate_ = rates[i];
+    }
 #if __STDC_HOSTED__ || TUNIX_PERF_TESTS
     ++rebuilds_;
 #endif
     // Rate/membership changes can require a timer even when the selected task
-    // is unchanged. Every occupied slot must reevaluate its local event timer.
+    // is unchanged. Affected occupied slots must reevaluate their local event timers.
     for (unsigned cpu = 0; cpu < max_cpus; ++cpu)
-        if (running_[cpu])
+        if (running_[cpu] && (affected & (1ull << cpu)))
             notify_ |= 1ull << cpu;
 }
 
@@ -110,6 +114,10 @@ bool SharedPolicy::before(const SharedTask& a, const SharedTask& b) {
         if (lhs != rhs)
             return lhs < rhs;
     }
+    return deadline_before(a, b);
+}
+
+bool SharedPolicy::deadline_before(const SharedTask& a, const SharedTask& b) {
     const auto lhs = (__int128(a.remaining_) * scale - a.lag_) * b.rate_;
     const auto rhs = (__int128(b.remaining_) * scale - b.lag_) * a.rate_;
     return lhs != rhs ? lhs < rhs : a.identity_ < b.identity_;
@@ -118,6 +126,19 @@ bool SharedPolicy::before(const SharedTask& a, const SharedTask& b) {
 bool SharedPolicy::claim(SharedTask* t, uint64_t& seen, uint64_t fixed) {
     auto allowed = t->allowed_ & ~seen & ~fixed;
     const auto preferred = t->cpu_ < max_cpus ? 1ull << t->cpu_ : 0;
+    // Preserve higher-priority placements when a free slot can accommodate
+    // this task. Augment only when restrictions actually require displacement.
+    auto empty = allowed;
+    while (empty) {
+        const auto bit = (empty & preferred) ? preferred : empty & -empty;
+        empty &= ~bit;
+        const auto cpu = unsigned(__builtin_ctzll(bit));
+        if (!selected_[cpu]) {
+            selected_[cpu] = t;
+            seen |= bit;
+            return true;
+        }
+    }
     while (allowed) {
         const auto bit = (allowed & preferred) ? preferred : allowed & -allowed;
         const auto cpu = unsigned(__builtin_ctzll(bit));
@@ -136,38 +157,72 @@ bool SharedPolicy::claim(SharedTask* t, uint64_t& seen, uint64_t fixed) {
 void SharedPolicy::plan() {
     SharedTask* previous[max_cpus];
     uint64_t fixed = 0;
+    TaskMask committed = 0;
     selected_count_ = 0;
     for (unsigned cpu = 0; cpu < max_cpus; ++cpu) {
         previous[cpu] = selected_[cpu];
         auto* t = running_[cpu];
         selected_[cpu] = nullptr;
-        if (t && t->protection_ && (t->allowed_ & (1ull << cpu))) {
-            selected_[cpu] = t;
+        auto* pending = dispatch_[cpu];
+        // A ready task selected by observe() owns a dispatch commitment.
+        // Replanning must not keep moving it ahead of an occupied CPU while
+        // that CPU acknowledges the handoff. Membership and affinity changes
+        // may cancel the commitment; begin() consumes it under this same lock.
+        if (pending && pending->owner_ == this && pending->state_ == SharedState::ready &&
+            (pending->allowed_ & (1ull << cpu))) {
+            selected_[cpu] = pending;
+            committed |= task_bit(pending->index_);
             fixed |= 1ull << cpu;
             ++selected_count_;
+        } else {
+            dispatch_[cpu] = nullptr;
+            if (t && t->protection_ && (t->allowed_ & (1ull << cpu))) {
+                selected_[cpu] = t;
+                fixed |= 1ull << cpu;
+                ++selected_count_;
+            }
         }
     }
     SharedTask* order[max_tasks];
     unsigned count = 0;
     for (auto mask = members_; mask; mask &= mask - 1) {
-        auto* t = tasks_[__builtin_ctzll(mask)];
+        auto* t = tasks_[task_first(mask)];
         if (!t || (t->state_ != SharedState::ready && t->state_ != SharedState::running) ||
+            (committed & task_bit(t->index_)) ||
             (t->state_ == SharedState::running && (fixed & (1ull << t->cpu_))))
             continue;
-        unsigned at = count;
-        while (at && before(*t, *order[at - 1])) {
-            order[at] = order[at - 1];
-            --at;
+        order[count++] = t;
+    }
+    // Bounded in-place heap sort avoids quadratic comparisons at full
+    // admission. Deadlines/rates can change together, so this is rebuilt from
+    // the coherent observation rather than retaining stale ordering keys.
+    const auto sift = [&](unsigned root, unsigned size) {
+        auto* value = order[root];
+        while (root * 2 + 1 < size) {
+            unsigned child = root * 2 + 1;
+            if (child + 1 < size && before(*order[child], *order[child + 1]))
+                ++child;
+            if (!before(*value, *order[child]))
+                break;
+            order[root] = order[child];
+            root = child;
         }
-        order[at] = t;
-        ++count;
+        order[root] = value;
+    };
+    for (unsigned i = count / 2; i; --i)
+        sift(i - 1, count);
+    for (unsigned size = count; size > 1; --size) {
+        auto* last = order[size - 1];
+        order[size - 1] = order[0];
+        order[0] = last;
+        sift(0, size - 1);
     }
     for (unsigned i = 0; i < count; ++i) {
         uint64_t seen = 0;
         selected_count_ += claim(order[i], seen, fixed);
     }
     for (unsigned cpu = 0; cpu < max_cpus; ++cpu)
-        if (selected_[cpu] != previous[cpu])
+        if (selected_[cpu] != previous[cpu] && selected_[cpu] != running_[cpu])
             notify_ |= 1ull << cpu;
 }
 
@@ -175,12 +230,12 @@ bool SharedPolicy::admit(SharedTask& t, uint64_t now, uint64_t allowed) {
     if (t.owner_ || !t.identity_ || owned_ == max_tasks || !allowed || (allowed & ~cpus_))
         return false;
     for (auto mask = members_; mask; mask &= mask - 1)
-        if (tasks_[__builtin_ctzll(mask)]->identity_ == t.identity_)
+        if (tasks_[task_first(mask)]->identity_ == t.identity_)
             return false;
     if (!advance(now))
         return false;
-    const auto index = unsigned(__builtin_ctzll(~members_));
-    members_ |= 1ull << index;
+    const auto index = task_first(~members_);
+    members_ |= task_bit(index);
     tasks_[index] = &t;
     t.index_ = index;
     t.owner_ = this;
@@ -208,7 +263,7 @@ bool SharedPolicy::publish(SharedTask& t, uint64_t now, uint64_t allowed) {
 
 void SharedPolicy::remove(SharedTask& t) {
     tasks_[t.index_] = nullptr;
-    members_ &= ~(1ull << t.index_);
+    members_ &= ~(task_bit(t.index_));
     t.owner_ = nullptr;
     t.state_ = SharedState::detached;
     t.rate_ = 0;
@@ -231,9 +286,16 @@ bool SharedPolicy::affinity(SharedTask& t, uint64_t now, uint64_t allowed) {
     if (t.owner_ != this || !allowed || (allowed & ~cpus_) || !advance(now))
         return false;
     if (t.allowed_ != allowed) {
+        const auto affected = t.allowed_ | allowed;
         t.allowed_ = allowed;
-        if (active(t))
+        if (active(t)) {
             refresh();
+            // Eligibility can move to another protected CPU without changing
+            // any fluid rate. That CPU still needs its event timer refreshed.
+            for (unsigned cpu = 0; cpu < max_cpus; ++cpu)
+                if (running_[cpu] && (affected & (1ull << cpu)))
+                    notify_ |= 1ull << cpu;
+        }
     }
     plan();
     return true;
@@ -307,17 +369,25 @@ bool SharedPolicy::observe(unsigned cpu, uint64_t now, SharedDecision& out, uint
     SharedDecision next;
     auto* current = running_[cpu];
     if (current && current != selected_[cpu]) {
+        if (selected_[cpu] && selected_[cpu]->state_ == SharedState::ready)
+            dispatch_[cpu] = selected_[cpu];
         next.preempt = true;
         next.after_ns = 0;
     } else if (current && selected_count_ < active_) {
         next.after_ns = current->remaining_;
-        if (current->protection_ && current->protection_ < next.after_ns)
-            next.after_ns = current->protection_;
         for (auto mask = members_; mask; mask &= mask - 1) {
-            auto* t = tasks_[__builtin_ctzll(mask)];
-            if (t->state_ == SharedState::ready && t->lag_ < 0) {
-                auto crossing = ceil_div(static_cast<unsigned __int128>(-t->lag_), t->rate_);
-                if (crossing < event_floor)
+            auto* t = tasks_[task_first(mask)];
+            if (t->state_ == SharedState::ready && (t->allowed_ & (1ull << cpu)) &&
+                deadline_before(*t, *current)) {
+                auto crossing =
+                    t->lag_ < 0 ? ceil_div(static_cast<unsigned __int128>(-t->lag_), t->rate_) : 0;
+                if (crossing && crossing < event_floor)
+                    crossing = event_floor;
+                if (crossing < current->protection_)
+                    crossing = current->protection_;
+                // Matching may assign this candidate to another CPU. Avoid a
+                // zero-delay event while that CPU acknowledges its handoff.
+                if (!crossing)
                     crossing = event_floor;
                 if (crossing < next.after_ns)
                     next.after_ns = crossing;

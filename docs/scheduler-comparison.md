@@ -692,3 +692,265 @@ python3 tools/smoke.py --disk build/h2/images/tunix.img \
   --require 'bounded busy-queue assistance passed CPUs=16 restricted=1' \
   --expect 'keytest: ready>'
 ```
+
+## Five-stage scheduler follow-up (2026-10-16)
+
+The follow-up implements useful-event H2 timers and affected-assignment IPIs,
+bounded balance-event coalescing, an occupied movable-member index for H2
+cross-domain assistance, topology-aware placement, opt-in measured process LLC
+hints, compact H2 scratch and heap sorting, and expanded qualification workloads.
+H1 remains the default EEVDF policy; FIFO and H2 remain comparison options.
+
+The event experiment (`build/sched-events-comparison`) ran eight sequential pinned
+four-vCPU KVM runs: two rotating repetitions, same/split LLC, original/event H2.
+Each cell summarizes six measured samples. Same-LLC balanced throughput rose
+from 558.04 to 579.37 million operations, and pinned contention from 127.17 to
+143.01 million. One balanced sample reduced timer expirations from 2,428 to 450
+and sent IPIs from 1,062 to 573. This has a tradeoff: median maximum runnable wait
+for floating work increased from 5.28 to 16.55 ms, and imbalanced work from 5.27
+to 19.02 ms. Fewer short reevaluations are not an unconditional latency win.
+
+The next eight-run experiment (`build/sched-balanced-comparison`) compared event
+H2 with the movable bitmap and balance coalescing. Split-LLC imbalanced workloads'
+median least/most-served thread times improved from 87.82/127.50 to 93.85/109.21 ms.
+Floating maximum runnable wait improved from 22.54 to 17.52 ms; throughput rose
+from 547.61 to 557.76 million operations. Same-LLC throughput was essentially
+unchanged. These are bounded local balancing observations, not a global weighted
+fairness guarantee. The mobile index visits at most four real movable members
+per pass instead of spending its budget on empty or sleeping slots.
+
+The eight-run H1 group-hint experiment (`build/sched-group-comparison`, 512 MiB)
+uses the extended workload suite and identical topology-aware placement in both
+variants. Median shared-data operations were 28.65/28.53 million with hints
+off/on in one LLC and 39.92/62.47 million across LLCs. The initial private random-access case (then labeled `streaming`) was 24.00/23.80
+million in one LLC and 31.08/31.42 million across LLCs. This synthetic shared-data
+benefit is encouraging, but not broad enough to enable group hints by default.
+`SCHED_GROUP_LLC=0` avoids their dispatch-time observation cost; set it to 1 to
+continue the experiment. The warmup establishes two real process groups, then
+measures their shared buffers; it does not directly seed scheduler preference.
+
+All these matrices use the 5950X with pinned vCPUs and separate helper cores,
+rotating variant order, verified guest LLC masks, preserved image hashes and
+raw samples. Frequency and unrelated host activity are uncontrolled. Service
+means guest scheduled wall time, not host residency; quantiles are summarized
+per sample, not pooled. The first three matrices predate expanded admission and
+compact scratch; their image hashes identify the actual tested implementations.
+
+H2 now keeps 62 KiB of static domain structures at 32-CPU capacity (native debug
+build symbol size, including accepted dispatch commitments), plus 38.8125 KiB of scratch for each actual multi-CPU LLC, rather
+than approximately 855 KiB at the previous 16-CPU capacity. Per-CPU queued-lock nodes add 2 KiB. Two LLCs therefore
+need about 142 KiB before allocator overhead. Singleton domains allocate no scratch.
+The selector uses in-place heap sorting; affinity matching still has bounded
+augmenting-path costs and the domain lock remains a scaling limit to measure.
+
+Admission is now 32 CPUs and 128 total threads, with 32 process groups unchanged.
+CPU membership/shootdown masks retain explicit 32-bit checks. VM allocation
+arenas stay at 16 independently of CPU count. Ordinary kernel thread stacks are
+64 KiB; CET shadow stacks remain 32 KiB. The larger thread pool admits permanent
+per-CPU workers alongside the expanded tests; it is not a promise of 128
+simultaneous user threads in addition to kernel workers.
+
+`SCHED_EXTENDED=1` adds one-second weighted and sustained compute, shared-data,
+streaming, affinity-churn and many-producer fan-in workloads. Weighted service
+uses 1:2:4:8 weights on one CPU; weights remain an internal test interface.
+Shared-data uses dependent random reads; the final streaming case sequentially
+reads private buffers with a running checksum. Neither is a conformant STREAM
+implementation or an application performance forecast. Final images publish
+`streaming_seq=1`; earlier images used private random reads under that label.
+`tools/scheduler_variants.py --smt --cpus 8` pins two hardware threads per core
+and verifies both host placement and guest topology. Thirty-two-vCPU boots are
+functional coverage: reserving separate helper cores on this 32-thread host
+precludes an equivalent fully pinned 32-vCPU performance claim.
+
+`make test-scheduler-smp SCHED_POLICY=eevdf-shared` runs the sequential functional
+matrix in a new output directory: 1/4/16/32 CPUs, sparse APIC IDs, group hints,
+reference clock/xAPIC/countdown/HLT, XSAVEC with SMT, and production ring 3.
+Use `SCHED_QUALIFICATION_OUTPUT` to preserve each run. The initial matrix exposed
+and corrected placement of prepared AP threads before online publication;
+affinity admission already permits those targets during startup. The 32-CPU run also exposed a test-address collision between CPU 31's private
+mapping and the shared mapping probe, plus a stale userspace 16-CPU query bound.
+The mapping probes now use separate leaves; the query test admits 32 CPUs.
+Neither fix weakens production VM retirement. Failed logs remain in
+`build/scheduler-final-h2`, `-v2` and `-v3` and are not counted as coverage.
+
+
+### Qualification hardening (2026-10-17)
+
+Repeated 32-CPU testing exposed intermittent five-second migration-test timeouts
+with the shared-domain test-and-test-and-set lock. Captured state showed claimable
+ready work and no retained active-stack or preemption exclusion on the BSP.
+Adding an extra reference-clock read changed the outcome, so a passing diagnostic
+run was not accepted as a fix. H2 now uses a queued lock with preallocated per-CPU
+nodes: each waiter spins locally and existing waiters cannot be overtaken by
+reacquisition. No global kernel lock replacement or context-switch protocol changed.
+
+With the original five-second deadline and original clock-read frequency restored,
+50 consecutive 32-CPU migration runs passed (`build/scheduler-queued-stress-*`),
+including five reference-clock selections. Maximum measured migration-test time
+was 2.521 seconds. The host lock test checks ordered handoff, mutual exclusion,
+node reuse and balanced preemption pinning. These checks do not bound host
+vCPU descheduling or prove a universal scheduler lag bound.
+
+A separate reference-clock run exposed a test that could miss an entire 30-ms
+park interval before observing it. Such completed attempts are now reaped and
+retried with a fixed retry bound; they never count as affinity/park coverage.
+The required twelve observed park/migration cases and their result checks remain.
+Failure diagnostics distinguish worker admission, rendezvous timeout, register
+state, reclamation and preemption coverage. Scheduler dumps copy state under the
+domain lock and print after releasing it; all diagnostics compile out of production.
+
+The compact allocator's traversal vectors now live with its flow scratch instead
+of consuming nearly 7 KiB on boot/idle stacks. Its flow-routine stack frame fell
+from 6,856 to 72 bytes in the native build. All 1,357 exact allocator comparisons
+still pass. Workspace lifetime remains permanent after topology publication.
+
+A separate native-host allocator comparison used the same 64-task/16-CPU
+mixed-affinity case from commit `2e1f997` and the compact implementation, compiled
+with `g++ -O2`, pinned to host CPU 1, and run in alternating order without VMs.
+After one warmup pair, the median of five 100-solve means fell from 23.488 to
+18.911 us (`build/scheduler-rate-cost/results.json`). This is a host microbenchmark,
+not an IRQ latency bound or a guaranteed speedup for every affinity pattern.
+
+Reproduce extended comparisons with fresh build/output directories:
+
+```sh
+make -j4 disk check-gpr BUILD_DIR=build/sched-h1 SCHED_POLICY=eevdf \
+  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1 SCHED_EXTENDED=1
+make -j4 disk check-gpr BUILD_DIR=build/sched-h2 SCHED_POLICY=eevdf-shared \
+  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1 SCHED_EXTENDED=1
+python3 tools/scheduler_variants.py \
+  --variant h1 eevdf-llc 50000 build/sched-h1/images/tunix.img \
+  --variant h2 eevdf-shared 50000 build/sched-h2/images/tunix.img \
+  --cpus 8 --smt --memory 512M --repeats 2 --output build/sched-smt-new
+make benchmark-scheduler SCHED_EXTENDED=1 SCHED_COMPARE_CPUS=8 \
+  SCHED_COMPARE_SMT=1 SCHED_COMPARE_OUTPUT=build/sched-single-policy-new
+```
+
+The root extended benchmark target selects 512 MiB automatically; override with
+`SCHED_COMPARE_MEMORY`. Direct variant-runner calls must specify adequate RAM.
+Use `SCHED_GROUP_LLC=1` in a separate H1 build to compare process hints. Keep all
+VMs/builds sequential during performance runs and retain the negative results.
+
+### Asynchronous dispatch qualification
+
+The first final eight-vCPU SMT comparison failed in
+`build/scheduler-release-compare-8/1-split_llc-h2`: one affinity-churn worker did
+no useful work within the common 200-ms interval. The run remains a failure;
+the progress assertion was not relaxed. The earlier four-vCPU matrix completed,
+but neither that result nor the queued-lock stress established churn progress.
+
+H2 now preserves a ready-task destination once its owner observes and accepts a
+preemption handoff. Replanning previously could redirect that destination before
+the owner stopped. The commitment survives until dispatch, removal or incompatible
+affinity; it never releases an active stack remotely. Merely proposed assignments
+remain replannable. A host regression adds a more urgent arrival and repeated
+affinity changes between acceptance and dispatch, then checks cancellation and
+reuse. Weighted-service, exclusive ownership and asynchronous interleaving tests
+continue to pass. Benchmark failures now print the failing worker and source line.
+
+The first corrected split-LLC SMT run (`build/scheduler-dispatch-check-8`) passed
+all 42 measured workload samples. Affinity-churn totals were 171–172 million
+operations, but maximum runnable waits still approached 193 ms. This is a
+remaining policy weakness, not a low-latency result or a universal progress bound.
+Repeated comparisons and functional qualification are recorded below.
+
+### Final pinned SMT comparison
+
+`build/scheduler-dispatch-compare-8` completed eight sequential runs: two
+repetitions of H1/H2 in same/split LLC layouts, eight vCPUs with two hardware
+threads per core, 512 MiB guest RAM. Every workload/progress check and both
+host/guest topology checks passed. Each table cell is the median of six measured
+samples; runnable wait is the median of each sample's maximum, not a bound.
+Operations are totals over the workload interval, not operations per second.
+
+| Metric | H1 same LLC | H2 same LLC | H1 split LLC | H2 split LLC |
+| --- | ---: | ---: | ---: | ---: |
+| Balanced compute, million operations / 200 ms | 981.40 | 936.01 | 957.07 | 950.90 |
+| Floating maximum runnable wait, ms | 46.88 | 12.23 | 50.41 | 10.64 |
+| Sustained compute, million operations / 1 s | 4830.84 | 4838.66 | 4717.64 | 4704.88 |
+| Sustained maximum runnable wait, ms | 52.28 | 12.26 | 51.47 | 15.04 |
+| Sustained migrations | 19 | 1244 | 17 | 1281.5 |
+| Fan-in per-sample p99, us | 26.87 | 36.93 | 30.51 | 48.65 |
+| Affinity churn, million operations / 200 ms | 416.99 | 115.18 | 370.09 | 170.58 |
+| Affinity churn maximum runnable wait, ms | 2.10 | 163.31 | 2.16 | 192.47 |
+| Shared data, million operations / 400 ms | 56.38 | 54.23 | 62.13 | 63.12 |
+| Sequential streaming, million reads / 400 ms | 2085.35 | 2222.98 | 3020.51 | 2816.07 |
+
+H2 distributes sustained service more evenly: median least/most-served thread
+wall times were 493.13/498.73 ms in one LLC, versus H1's 466.32/542.22 ms;
+split-LLC values were 491.36/498.76 versus 467.31/545.43 ms. Both variants retained
+approximately 1:2:4:8 weighted service. H2 achieves this with substantially more
+migration and shared-domain work. For same-LLC sustained work, median aggregate
+domain-lock hold time was 32.86 ms versus H1's 2.54 ms of per-CPU queue hold time;
+these sums are not a single critical-section latency or a host CPU-time measure.
+
+H1 remains the default. H2 is a useful fairness/design experiment, but the churn,
+fan-in and migration costs do not justify making it the default. Further H2 work
+should target affinity-change allocation cost and unnecessary dispatch relocation,
+with explicit accounting/ownership regressions; simply shortening requests or
+resetting migration debt would obscure the mechanism and change fairness.
+
+The corresponding final four-vCPU matrix
+(`build/scheduler-dispatch-compare-4`, eight runs, one hardware thread per core)
+also passed all checks. It shows why the SMT gains should not be generalized:
+
+| Metric | H1 same LLC | H2 same LLC | H1 split LLC | H2 split LLC |
+| --- | ---: | ---: | ---: | ---: |
+| Balanced compute, million operations / 200 ms | 577.85 | 569.91 | 561.15 | 560.02 |
+| Sustained compute, million operations / 1 s | 2861.44 | 2859.72 | 2787.36 | 2779.46 |
+| Sustained maximum runnable wait, ms | 22.67 | 16.06 | 17.82 | 20.03 |
+| Fan-in per-sample p99, us | 9.25 | 12.92 | 11.83 | 14.85 |
+| Affinity churn, million operations / 200 ms | 253.65 | 174.10 | 223.75 | 173.92 |
+| Sequential streaming, million reads / 400 ms | 2606.36 | 2601.27 | 3242.04 | 3206.17 |
+
+H2 still narrowed the imbalanced workload's service spread: median least/most
+service was 93.83/104.74 ms versus H1's 89.98/114.82 ms in one LLC, and
+94.19/108.26 versus 89.98/114.81 ms across LLCs. The accepted-handoff rule is not
+free: this final same-LLC balanced case had a median 509.5 timer expirations and
+528.5 sent IPIs, above the earlier pre-commitment four-CPU matrix. Correctness,
+event count and dispatch locality must be evaluated together.
+
+### Final process-hint comparison and validation
+
+`build/scheduler-dispatch-group` passed eight four-vCPU runs with hints off/on,
+same/split LLC placement and reversed variant order. These use the corrected
+sequential streaming case, unlike the earlier private-random-access experiment.
+Medians of six measured samples per cell are:
+
+| Workload, million operations per 400 ms | Off, same LLC | On, same LLC | Off, split LLC | On, split LLC |
+| --- | ---: | ---: | ---: | ---: |
+| Shared data | 28.49 | 29.27 | 29.64 | 66.10 |
+| Sequential streaming reads | 2639.97 | 2675.08 | 3254.32 | 3121.26 |
+
+Shared-data locality improved substantially across LLCs, but split-LLC streaming
+fell about 4.1%. Individual shared-data samples also varied materially: hint-on
+split-LLC samples ranged from 37.74 to 69.06 million operations. The evidence
+supports retaining `SCHED_GROUP_LLC=0` by default, with the mechanism available
+for applications and later workload-driven investigation.
+
+All five follow-up stages are implemented and qualified within the documented
+limits. Final validation includes:
+
+- Full host regressions, ASan/UBSan policy/allocator/lock checks, 1,357 exact rate
+  comparisons, production GPR audits, formatting and whitespace checks.
+- H1 and H2 full functional matrices at 1/4/16/32 CPUs, sparse APIC IDs, optional
+  group hints, forced reference clock/xAPIC/countdown/HLT, SMT with XSAVEC, and
+  production ring-3/keyboard boots. These include the existing userspace, IPC,
+  synchronization, lifecycle, signal and CET regressions. H1's matrix is in
+  `build/scheduler-final-h1`; its subsequent 32-CPU rerun is
+  `build/scheduler-qualified-h1-32.log`. The final H2 matrix, including accepted
+  dispatch commitments, is `build/scheduler-dispatch-qualified-h2`.
+- FIFO and topology-disabled H1 functional/GPR regressions in
+  `build/scheduler-final-fifo-*` and `build/scheduler-final-topology-off-*`.
+- Twenty-four final sequential pinned performance runs across the two H1/H2
+  matrices and the group-hint matrix above. All final progress, counter,
+  workload-completion and affinity checks passed. Earlier failed runs remain
+  preserved and are not counted as passes.
+
+`build/scheduler-dispatch-validation.log` records completion of the final pipeline;
+`build/scheduler-dispatch-host.log` and the per-matrix manifests/logs retain its
+commands and results. Generated artifacts stay outside Git. Active PCID and
+WAITPKG still require capable hardware; these scheduler tests do not create that
+coverage. Remaining work is workload-driven tuning and research—especially H2
+churn/relocation costs, broader process-hint evidence, SMT capacity weighting and
+NUMA—not unfinished steps in this five-stage implementation.

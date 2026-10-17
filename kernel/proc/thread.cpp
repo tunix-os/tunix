@@ -2,6 +2,8 @@
 #include <kernel/preempt.hpp>
 #include <kernel/spinlock.hpp>
 #include <kernel/virtual_memory.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/queued_spinlock.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/irq_state.hpp>
 #include <kernel/x86_io.hpp>
@@ -10,6 +12,7 @@
 #include <kernel/apic.hpp>
 #include <kernel/cpu_policy.hpp>
 #include <kernel/scheduler_peers.hpp>
+#include <kernel/scheduler_placement.hpp>
 #include <kernel/userspace.hpp>
 #include <new> // Placement construction only; no global allocating new/delete.
 
@@ -21,8 +24,8 @@ bool interruption_pending() {
 }
 
 namespace {
-alignas(Thread) uint8_t storage[64][sizeof(Thread)];
-Thread* threads[64];
+alignas(Thread) uint8_t storage[maximum_threads][sizeof(Thread)];
+Thread* threads[maximum_threads];
 uint64_t next_id = 1;
 SpinLock pool_lock;
 
@@ -233,11 +236,21 @@ void kick(x86::CpuId cpu) {
     }
 }
 
-// This is intentionally a basic load-based policy. Timer cleanup and other
-// migration pins override affinity-based placement until ownership is released.
+// Timer cleanup and other migration pins override placement until ownership
+// is released. Affinity can include prepared APs before online publication.
 x86::CpuId placement(Thread& t) {
     if (t.migration_pins)
         return t.cpu;
+#if TUNIX_SCHED_TOPOLOGY
+    sched::PlacementCpu cpus[x86::max_cpus];
+    for (unsigned i = 0; i < x86::max_cpus; ++i)
+        cpus[i] = {__atomic_load_n(&schedulers[i].load, __ATOMIC_RELAXED),
+                   x86::topology::get(i).siblings};
+    auto preferred = process::preferred_cpus(*t.process);
+    if (!preferred && t.cpu.value < smp::online_count())
+        preferred = x86::topology::get(t.cpu.value).llc;
+    return {sched::place(cpus, x86::max_cpus, t.affinity, preferred, t.cpu.value)};
+#else
     auto best = t.cpu;
     unsigned minimum = UINT32_MAX;
     for (unsigned i = 0; i < x86::max_cpus; ++i) {
@@ -250,6 +263,7 @@ x86::CpuId placement(Thread& t) {
         }
     }
     return best;
+#endif
 }
 
 #if TUNIX_SCHED_SHARED
@@ -520,8 +534,7 @@ bool fair_preempt(bool dispatch = false) {
         else if (s.balance_due == UINT64_MAX)
             s.balance_due = now + balance_interval;
         const bool balance = demand && now >= s.balance_due;
-        if (s.balance_due < s.deadline)
-            s.deadline = s.balance_due;
+        s.deadline = sched::balance_event(s.balance_due, s.deadline);
 #if TUNIX_PERF_TESTS
         s.statistics.balance_expiries += balance && !dispatch;
 #endif
@@ -679,7 +692,7 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     Thread* result = nullptr;
     {
         LockedIrq pool(pool_lock);
-        for (size_t i = 0; i < 64; ++i) {
+        for (size_t i = 0; i < maximum_threads; ++i) {
             if (threads[i] && __atomic_load_n(&threads[i]->state, __ATOMIC_ACQUIRE) != State::free)
                 continue;
             result = new (storage[i]) Thread;
@@ -700,7 +713,7 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     if (!result)
         return nullptr;
     auto& t = *result;
-    t.allocation = memory::allocate_pages(8, true);
+    t.allocation = memory::allocate_pages(16, true);
     if (t.allocation.base)
         t.extended_state = memory::allocate_pages((x86::xstate::bytes() + 4095) / 4096);
     if (!t.extended_state.base) {
@@ -767,6 +780,21 @@ bool start(Thread& t) {
     enqueue(t);
     return true;
 }
+
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
+bool initial_weight(Thread& t, uint32_t weight) {
+    LockedIrq guard(t.lock);
+    if (t.state != State::constructing || !weight || weight > 65536)
+        return false;
+#if TUNIX_SCHED_EEVDF
+    return t.fair.initialize(t.identity.value, weight, 5000000);
+#elif TUNIX_SCHED_SHARED
+    return t.shared.initialize(t.identity.value, weight, 5000000);
+#else
+    return weight == 1024;
+#endif
+}
+#endif
 
 void notify(Thread& t) {
     LockedIrq guard(t.lock);
@@ -993,7 +1021,15 @@ bool run_one() {
     t->ready_timed = false;
 #endif
 #endif
+#if TUNIX_SCHED_GROUP_LLC
+    const auto group_start = clock::now();
+#endif
     x86_switch_context(&s.idle, &t->machine);
+#if TUNIX_SCHED_GROUP_LLC
+    const auto group_now = clock::now();
+    process::observe_execution(*t->process, x86::current_cpu().id.value, group_now,
+                               group_now - group_start);
+#endif
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
     const auto elapsed = clock::now() - t->execution_start;
     t->scheduled_ns += elapsed;
@@ -1193,6 +1229,54 @@ void interrupt_return(x86::InterruptFrame& frame) {
     }
     x86_switch_context(&t->machine, &s.idle);
 }
+
+#if TUNIX_SELF_TESTS
+void diagnose_scheduler() {
+#if TUNIX_SCHED_SHARED
+    struct Sample {
+        uint64_t id, state, cpu, allowed, rate, remaining, debt, lag;
+    } samples[sched::SharedPolicy::max_tasks];
+
+    uint64_t running[x86::max_cpus], selected[x86::max_cpus];
+    for (unsigned leader = 0; leader < smp::online_count(); ++leader) {
+        if (shared_index(leader) != leader)
+            continue;
+        unsigned count = 0;
+        uint64_t cpus;
+        {
+            SharedGuard guard(shared_domains[leader]);
+            const auto& policy = shared_domains[leader].policy;
+            cpus = policy.cpus();
+            for (unsigned cpu = 0; cpu < x86::max_cpus; ++cpu) {
+                const auto* r = policy.running(cpu);
+                const auto* s = policy.selected(cpu);
+                running[cpu] = r ? r->identity() : 0;
+                selected[cpu] = s ? s->identity() : 0;
+            }
+            for (unsigned i = 0; i < sched::SharedPolicy::max_tasks; ++i) {
+                const auto* t = policy.member(i);
+                if (!t)
+                    continue;
+                const auto lag = t->lag() / sched::SharedPolicy::scale;
+                samples[count++] = {
+                    t->identity(), uint64_t(t->state()), t->cpu(), t->allowed(),
+                    t->rate(),     t->remaining(),       lag < 0,  uint64_t(lag < 0 ? -lag : lag)};
+            }
+        }
+        for (unsigned cpu = 0; cpu < x86::max_cpus; ++cpu)
+            if (cpus & (1ull << cpu))
+                KLOG(error, "sched-dump", "CPU=%u running=%u selected=%u", uint64_t(cpu),
+                     running[cpu], selected[cpu]);
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& t = samples[i];
+            KLOG(error, "sched-dump",
+                 "id=%u state=%u cpu=%u allowed=%x rate=%u remaining=%u debt=%u lag-ns=%u", t.id,
+                 t.state, t.cpu, t.allowed, t.rate, t.remaining, t.debt, t.lag);
+        }
+    }
+#endif
+}
+#endif
 
 bool finished(const Thread& thread) {
     return __atomic_load_n(&thread.state, __ATOMIC_ACQUIRE) == State::retired;

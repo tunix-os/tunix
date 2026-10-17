@@ -171,9 +171,9 @@ loop device, or installation of GRUB onto a host disk.
 
 ## Concurrency rules in the current design
 
-- Current limits are 16 CPUs, 64 threads, and 32 kernel process groups. Dense
+- Current limits are 32 CPUs, 128 threads, and 32 kernel process groups. Dense
   CPU indexes differ from firmware APIC IDs. CPU-mask widths and backing storage
-  must be audited together when increasing limits, which will soon be needed.
+  must be audited together before any further increase.
 - Kernel threads share one CR3; user processes own private lower halves.
   Full roots share permanent supervisor ancestors. Always-on KPTI user roots
   share lower tables but expose only isolated entry code/data/descriptors/stacks.
@@ -520,7 +520,7 @@ local/shared accounting models, bounded integer ledger, AVL indexes and combined
 ASan/UBSan. Results and source hashes go under BUILD_DIR/scheduler-model.
 Read docs/scheduler-model.md for migration debt, shared capacity/affinity and
 event-progress limits. The CPU-local runtime adapter supplies real Thread leases,
-queue clocks and off-stack handoff. Shared-LLC integration remains pending; model
+queue clocks and off-stack handoff. Shared-LLC H2 is opt-in with `SCHED_POLICY=eevdf-shared`; model
 service units and observed lag bounds are not hardware benchmark results.
 Keep carried service remainders and partial requests across migration/reweighting.
 Empty destinations deliberately normalize local lag; this is not global entitlement.
@@ -567,10 +567,41 @@ requires `imbalanced` samples.
 
 EEVDF dispatch protection is a bounded, charged-service experiment controlled by
 `SCHED_PROTECT_NS` (default 50000 ns; zero retains H1's strict model, while H2
-retains its separate eligibility-event floor). Signals/termination, affinity
+retains its separate eligibility-event floor and accepted dispatch commitments). Signals/termination, affinity
 exclusion and bootstrap deferred work bypass it. Never reset request/debt on
 yield or wake. Timer mode is set once after CPU calibration; the timer core
 caches the programmed absolute deadline and invalidates it on every timer IRQ,
 including early/clamped delivery. Preserve that invalidation when changing
 one-shot event handling. `tools/scheduler_variants.py` compares supplied images
 sequentially with rotating variant order and validated host/guest LLC placement.
+
+## Scheduler follow-up contracts
+
+Admission is 32 CPUs/128 total threads (including permanent workers), with
+32 process groups. Ordinary thread stacks are 64 KiB, CET shadows 32 KiB.
+VM allocation arenas remain 16; do not equate arena count with CPU count.
+`SCHED_TOPOLOGY=1` prefers idle physical cores before idle SMT siblings and uses
+bounded LLC locality preference. Prepared AP threads may be queued before online
+publication: placement must honor their validated affinity. `SCHED_GROUP_LLC=1`
+enables optional process-owned decaying execution hints; default 0. These hints
+never change fairness entitlement. Exec resets them; process ownership pins them.
+H2 has 128-bit task membership, compact scratch allocated only for multi-CPU LLCs,
+heap ordering, and a bounded occupied mobile-member cursor. Scratch is prepared
+outside locks; matching and rate updates still run under one domain lock.
+`SCHED_EXTENDED=1` enables weighted/sustained/cache/fan-in/affinity benchmarks.
+`make test-scheduler-smp` runs sequential functional coverage through 32 CPUs;
+use a new `SCHED_QUALIFICATION_OUTPUT` for each run. Pinned SMT comparisons use
+`tools/scheduler_variants.py --smt --cpus 8`. Read the comparison report for
+measured tradeoffs; do not infer host residency or universal fairness from them.
+
+H2 domain locks use preallocated per-CPU queued-lock nodes. Keep local IRQs masked
+and hold at most one domain lock: nesting would reuse a live node. FIFO handoff
+prevents lock reacquisition from overtaking waiters; it does not bound host vCPU
+preemption. Flow/traversal scratch is about 39 KiB per actual multi-CPU LLC and
+stays off boot/idle stacks. Scheduler diagnostic snapshots and xstate timeout
+reports are SELF_TESTS-only; never print while holding a domain lock.
+
+An H2 owner accepting a preemption to a ready task commits its destination until
+dispatch, removal or incompatible affinity. Replanning must not redirect an
+accepted handoff indefinitely. The commitment does not release a live CPU slot;
+only its owner can acknowledge off-stack. Preserve the host churn regression.

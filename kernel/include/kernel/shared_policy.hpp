@@ -41,6 +41,10 @@ struct SharedTask {
         return cpu_;
     }
 
+    unsigned index() const {
+        return index_;
+    }
+
 private:
     friend class SharedPolicy;
     SharedPolicy* owner_ = nullptr;
@@ -67,6 +71,12 @@ public:
     static constexpr unsigned max_tasks = SharedRates::max_tasks, max_cpus = SharedRates::max_cpus;
     static constexpr uint64_t scale = SharedRates::scale;
     static constexpr __int128 lag_limit = __int128(1) << 90;
+
+    // Empty, quiescent domain; scratch must outlive every subsequent operation.
+    void provide(SharedRates::Workspace& workspace) {
+        allocator_.provide(workspace);
+    }
+
     bool configure(uint64_t cpus); // Empty, quiescent domain only.
     bool admit(SharedTask&, uint64_t now, uint64_t allowed);
     bool publish(SharedTask&, uint64_t now, uint64_t allowed);
@@ -79,6 +89,15 @@ public:
     bool observe(unsigned cpu, uint64_t now, SharedDecision& out, uint64_t event_floor);
     uint64_t notifications(); // Consume enqueue-before-notify publication mask.
     bool claimable(unsigned cpu) const;
+#if TUNIX_SELF_TESTS
+    const SharedTask* selected(unsigned cpu) const {
+        return selected_[cpu];
+    }
+
+    const SharedTask* running(unsigned cpu) const {
+        return running_[cpu];
+    }
+#endif
 
     SharedTask* member(unsigned index) const {
         return index < max_tasks ? tasks_[index] : nullptr;
@@ -118,11 +137,14 @@ private:
     void remove(SharedTask&);
     static bool active(const SharedTask&);
     static bool before(const SharedTask&, const SharedTask&);
+    static bool deadline_before(const SharedTask&, const SharedTask&);
     SharedRates allocator_;
     SharedTask* tasks_[max_tasks]{};
     SharedTask* running_[max_cpus]{};
     SharedTask* selected_[max_cpus]{};
-    uint64_t cpus_ = 0, members_ = 0, observed_ = 0, notify_ = 0;
+    SharedTask* dispatch_[max_cpus]{};
+    uint64_t cpus_ = 0, observed_ = 0, notify_ = 0;
+    TaskMask members_ = 0;
 #if __STDC_HOSTED__ || TUNIX_PERF_TESTS
     uint64_t rebuilds_ = 0;
 #endif

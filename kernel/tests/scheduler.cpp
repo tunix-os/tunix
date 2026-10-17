@@ -233,21 +233,28 @@ void wait_tests(unsigned cpus) {
         yield(); // Callback claimed but not complete.
     for (unsigned n = 0; n < 12; ++n) {
         WaitProbe probe;
-        auto* task = create(wait_migrate, &probe, {cpus - 1});
-        check(task);
-        // Observe the published park state; a wake here can race the actual
-        // switch and must never publish the still-active stack to another CPU.
-        const auto limit = clock::now() + 1000000000;
-        for (;;) {
-            bool blocked;
-            {
-                LockedIrq guard(task->lock);
-                blocked = __atomic_load_n(&task->state, __ATOMIC_ACQUIRE) == State::sleeping;
+        Thread* task;
+        for (unsigned attempt = 0;; ++attempt) {
+            check(attempt < 8);
+            task = create(wait_migrate, &probe, {cpus - 1});
+            check(task);
+            // A descheduled observer can miss the entire timed wait. Retry
+            // that inconclusive attempt, never count it as migration coverage.
+            const auto limit = clock::now() + 1000000000;
+            bool blocked = false;
+            for (;;) {
+                {
+                    LockedIrq guard(task->lock);
+                    blocked = __atomic_load_n(&task->state, __ATOMIC_ACQUIRE) == State::sleeping;
+                }
+                if (blocked || finished(*task))
+                    break;
+                check(clock::now() < limit);
+                yield();
             }
             if (blocked)
                 break;
-            check(clock::now() < limit);
-            yield();
+            check(probe.result == WaitResult::timed_out && reap(*task));
         }
         const auto target = 0u;
         check(set_affinity(*task, 1ull << target));

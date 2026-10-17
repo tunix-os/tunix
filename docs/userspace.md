@@ -204,7 +204,7 @@ Exec unshares CLONE_FILES before CLOEXEC processing and a nonleader becomes the
 public group leader. Spinlocks cover only metadata; allocation, blocking copies,
 root retirement and RPCs occur outside them.
 
-Current capacity remains 16 CPUs, 64 total kernel/user threads and 32 dynamic
+Current capacity remains 32 CPUs, 128 total kernel/user threads and 32 dynamic
 kernel ownership groups, with at most 32 public processes. These are explicit
 bring-up limits rather than a claim of unlimited scalability.
 
@@ -274,7 +274,7 @@ must coordinate process lifetime themselves rather than relying on raw threads
 to keep a process alive after its last pthread exits.
 
 Thread identities encode a registry slot and 56-bit generation, independently of
-kernel TIDs. There are 256 outstanding runtime records; the kernel's 64 total
+kernel TIDs. There are 256 outstanding runtime records; the kernel's 128 total
 thread slots impose a lower live-thread limit including kernel workers. Exhausted
 generations retire their slot rather than wrapping. Default stacks are 256 KiB
 plus a 4-KiB low guard, with a 16-KiB minimum. Guards are rounded up to pages and

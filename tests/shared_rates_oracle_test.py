@@ -17,6 +17,10 @@ for _ in range(1000):
 for _ in range(10):
     cases.append((16, [rng.randrange(1, 65537) for _ in range(64)],
                   [rng.randrange(1, 65536) for _ in range(64)]))
+for _ in range(4):
+    cases.append((32, [rng.randrange(1, 65537) for _ in range(128)],
+                  [rng.choice([1 << rng.randrange(32), 0xffff, 0xffff0000, 0xffffffff])
+                   for _ in range(128)]))
 source = ''.join(f'{len(weights)} {(1 << cpus)-1} ' +
                  ' '.join(f'{w} {m}' for w, m in zip(weights, masks)) + '\n'
                  for cpus, weights, masks in cases)
@@ -32,7 +36,8 @@ for (cpus, weights, masks), row in zip(cases, rows):
         error = abs(a-b)
         worst = max(worst, error)
         assert error <= F(128, 1 << 32), (cpus, weights, masks, a, b)
-    for subset in range(1, 1 << cpus):
+    subsets = range(1, 1 << cpus) if cpus <= 16 else [rng.randrange(1, 1 << cpus) for _ in range(4096)]
+    for subset in subsets:
         # Exhaustive capacity check is a test only; never used in the kernel.
         assert sum(r for r,m in zip(rates,masks) if m & subset == m) <= subset.bit_count()
 print(f'Shared rates: {len(cases)} exact comparisons passed; maximum observed rate error={float(worst):.12g}')

@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include <kernel/spinlock.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/scheduler_placement.hpp>
 #include <new>
 
 namespace kernel::process {
@@ -15,6 +16,9 @@ struct Process {
     SpinLock lock;
     thread::Thread* threads = nullptr;
     size_t count = 0;
+#if TUNIX_SCHED_GROUP_LLC
+    sched::CacheGroup<x86::max_cpus> cache{};
+#endif
 };
 
 namespace {
@@ -55,6 +59,30 @@ const AddressSpace& address_space(const Process& p) {
 
 void set_address_space(Process& p, const AddressSpace& space) {
     p.space = &space;
+#if TUNIX_SCHED_GROUP_LLC
+    p.cache.reset(); // Exec replaces the working set, not service entitlement.
+#endif
+}
+
+uint64_t preferred_cpus(const Process& p) {
+#if TUNIX_SCHED_GROUP_LLC
+    return &p == &kernel_owner ? 0 : p.cache.preferred();
+#else
+    (void)p;
+    return 0;
+#endif
+}
+
+void observe_execution(Process& p, unsigned cpu, uint64_t now, uint64_t elapsed) {
+#if TUNIX_SCHED_GROUP_LLC
+    if (&p != &kernel_owner && __atomic_load_n(&p.count, __ATOMIC_RELAXED) > 1)
+        p.cache.observe(cpu, now, elapsed, [](unsigned i) { return x86::topology::get(i).llc; });
+#else
+    (void)p;
+    (void)cpu;
+    (void)now;
+    (void)elapsed;
+#endif
 }
 
 size_t thread_count(Process& p) {
@@ -128,7 +156,7 @@ void attach(Process& p, thread::Thread& t) {
     t.process = &p;
     t.process_next = p.threads;
     p.threads = &t;
-    ++p.count;
+    __atomic_add_fetch(&p.count, size_t(1), __ATOMIC_RELAXED);
 }
 
 void detach(Process& p, thread::Thread& t) {
@@ -140,7 +168,7 @@ void detach(Process& p, thread::Thread& t) {
         if (!*link)
             debug::panic("process", "missing thread membership");
         *link = t.process_next;
-        --p.count;
+        __atomic_sub_fetch(&p.count, size_t(1), __ATOMIC_RELAXED);
         t.process = nullptr;
         t.process_next = nullptr;
     }

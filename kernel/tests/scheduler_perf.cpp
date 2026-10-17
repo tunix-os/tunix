@@ -7,6 +7,9 @@
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/x86_io.hpp>
+#include <kernel/virtual_memory.hpp>
+#include <kernel/cpu_policy.hpp>
+#include <new>
 
 namespace kernel {
 namespace {
@@ -14,9 +17,11 @@ constexpr auto color = console::Color::light_gray;
 constexpr unsigned repetitions = 4; // First repetition warms each workload.
 constexpr uint64_t duration = 200000000;
 
-void require(bool condition) {
-    if (!condition)
+void require(bool condition, unsigned line = __builtin_LINE()) {
+    if (!condition) {
+        KLOG(error, "sched-bench", "workload invariant failed line=%u", uint64_t(line));
         debug::panic("sched-bench", "workload invariant failed");
+    }
 }
 
 void finish(thread::Thread& task, thread::RunStatistics& stats) {
@@ -52,6 +57,10 @@ struct alignas(64) Work {
     uint64_t operations = 0, checksum = 1;
     thread::CpuMask allowed = 0, visited = 0;
     bool sleeper = false;
+    bool churn = false;
+    bool streaming = false;
+    const uint64_t* buffer = nullptr;
+    size_t words = 0;
 };
 
 void compute(void* pointer) {
@@ -66,15 +75,31 @@ void compute(void* pointer) {
         }
         // Dependent scalar work with a visible checksum. No cooperative yield:
         // competing compute threads must progress through IRQ preemption.
-        for (unsigned i = 0; i < 256; ++i) {
-            w.checksum ^= w.checksum << 13;
-            w.checksum ^= w.checksum >> 7;
-            w.checksum ^= w.checksum << 17;
+        if (w.streaming) {
+            // Sequential read bandwidth, with an observable running checksum.
+            // Private buffers exceed the LLC in aggregate; wrap is power-of-two.
+            for (unsigned i = 0; i < 256; ++i)
+                w.checksum += w.buffer[(w.operations + i) & (w.words - 1)];
             asm volatile("" : "+r"(w.checksum));
+        } else {
+            for (unsigned i = 0; i < 256; ++i) {
+                w.checksum ^= w.checksum << 13;
+                w.checksum ^= w.checksum >> 7;
+                w.checksum ^= w.checksum << 17;
+                if (w.buffer)
+                    w.checksum += w.buffer[(w.checksum >> 8) & (w.words - 1)];
+                asm volatile("" : "+r"(w.checksum));
+            }
         }
         w.operations += 256;
         if (w.sleeper)
             require(thread::sleep_until(clock::now() + 1000000));
+        if (w.churn && !(w.operations & 8191)) {
+            const auto target = (x86::current_cpu().id.value + 1) % smp::online_count();
+            require(thread::set_affinity(*thread::current(), 1ull << target));
+            thread::yield();
+            require(x86::current_cpu().id.value == target);
+        }
     }
 }
 
@@ -116,7 +141,7 @@ void print_counters(const char* name, unsigned sample, const thread::SchedulerSt
 
 void load(const char* name, unsigned kind, unsigned sample) {
     const auto cpus = smp::online_count();
-    const unsigned count = kind == 0 || kind == 3 ? 4 : cpus * 2;
+    const unsigned count = kind == 0 || kind == 3 || kind == 5 ? 4 : cpus * 2;
     thread::Thread* tasks[x86::max_cpus * 2]{};
     Work work[x86::max_cpus * 2]{};
     thread::RunStatistics results[x86::max_cpus * 2]{};
@@ -124,18 +149,75 @@ void load(const char* name, unsigned kind, unsigned sample) {
     thread::SchedulerStatistics after[x86::max_cpus];
     thread::Completion gate;
     uint64_t end = 0;
+    process::Process* owners[2]{};
+    memory::PageAllocation buffers[x86::max_cpus * 2]{};
+    const bool grouped = kind == 7 || kind == 8;
+    if (grouped) {
+        for (auto& owner : owners) {
+            owner = process::create_kernel("cache-benchmark");
+            require(owner != nullptr);
+        }
+        const unsigned allocations = kind == 7 ? 2 : count;
+        const unsigned megabytes = kind == 7 ? 32 : cpus > 8 ? 4 : 16;
+        for (unsigned i = 0; i < allocations; ++i) {
+            buffers[i] = memory::allocate_pages(megabytes * 256);
+            require(buffers[i].base);
+            auto* words = static_cast<uint64_t*>(buffers[i].base);
+            for (size_t n = 0; n < buffers[i].count * 512; ++n)
+                words[n] = n * 17 + i + 1;
+        }
+        // Real execution seeds each group's history and data cache before the
+        // measured children are placed. No synthetic scheduler observations.
+        Work warm[4];
+        thread::Thread* seeds[4];
+        thread::Completion ready;
+        uint64_t warm_end = clock::now() + 150000000;
+        unsigned remote = 0;
+        for (unsigned cpu = 1; cpu < cpus; ++cpu)
+            if (!(x86::topology::get(0).llc & (1ull << cpu))) {
+                remote = cpu;
+                break;
+            }
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto group = i / 2, cpu = group ? remote : 0;
+            warm[i] = {&ready, &warm_end, 0, i + 1ull, 1ull << cpu};
+            warm[i].buffer = static_cast<const uint64_t*>(buffers[group].base);
+            warm[i].words = buffers[group].count * 512;
+            warm[i].streaming = kind == 8;
+            seeds[i] = thread::create(*owners[group], compute, &warm[i], {cpu});
+            require(seeds[i]);
+        }
+        warm_end = clock::now() + 150000000;
+        ready.signal();
+        for (auto* seed : seeds) {
+            thread::RunStatistics discarded;
+            finish(*seed, discarded);
+            require(thread::reap(*seed));
+        }
+    }
     for (unsigned i = 0; i < count; ++i) {
-        const uint64_t mask = kind == 2 || (kind == 4 && i >= cpus) ? (1ull << cpus) - 1
-                              : kind == 1 || kind == 4              ? 1ull << (i % cpus)
-                                                                    : 1;
+        const uint64_t mask = kind == 2 || kind >= 6 || (kind == 4 && i >= cpus)
+                                  ? x86::cpu_bits(cpus)
+                              : kind == 1 || kind == 4 ? 1ull << (i % cpus)
+                                                       : 1;
         work[i] = {&gate, &end, 0, i + 1ull, mask, 0, kind == 3 && i == 0};
-        tasks[i] = thread::create_suspended(process::kernel_process(), compute, &work[i]);
+        work[i].churn = kind == 9;
+        work[i].streaming = kind == 8;
+        if (grouped) {
+            const auto buffer = kind == 7 ? i % 2 : i;
+            work[i].buffer = static_cast<const uint64_t*>(buffers[buffer].base);
+            work[i].words = buffers[buffer].count * 512;
+        }
+        auto& owner = grouped ? *owners[i % 2] : process::kernel_process();
+        tasks[i] = thread::create_suspended(owner, compute, &work[i]);
         const uint64_t initial = kind == 4 && i >= cpus ? 1 : mask;
+        if (kind == 5)
+            require(tasks[i] && thread::initial_weight(*tasks[i], 1024u << i));
         require(tasks[i] && thread::set_affinity(*tasks[i], initial) && thread::start(*tasks[i]));
     }
     counters(before);
     const auto begin = clock::now();
-    end = begin + duration;
+    end = begin + (kind == 5 || kind == 6 ? 1000000000 : grouped ? 400000000 : duration);
     {
         x86::IrqGuard guard;
         gate.signal(); // Publishes the immutable common deadline before workers run.
@@ -157,8 +239,15 @@ void load(const char* name, unsigned kind, unsigned sample) {
     console::printf(color, "sched-case name=%s sample=%u tasks=%u elapsed_ns=%u\n", name,
                     uint64_t(sample), uint64_t(count), elapsed);
     for (unsigned i = 0; i < count; ++i) {
-        require(work[i].operations && work[i].checksum && work[i].visited);
         print(name, sample, i, work[i].operations, results[i]);
+        require(work[i].operations && work[i].checksum && work[i].visited);
+    }
+    if (grouped) {
+        for (auto& buffer : buffers)
+            if (buffer.base)
+                require(memory::free_pages(buffer));
+        for (auto* owner : owners)
+            require(process::destroy(*owner));
     }
 }
 
@@ -228,6 +317,106 @@ void handoff(const char* name, unsigned target, unsigned sample) {
     }
 }
 
+#if TUNIX_SCHED_EXTENDED
+struct FanIn {
+    thread::Completion gate;
+    thread::WaitQueue incoming;
+    unsigned consumed[x86::max_cpus]{};
+
+    struct Producer {
+        FanIn* owner = nullptr;
+        unsigned index = 0, sequence = 0;
+        uint64_t sent = 0, latency[128]{};
+        thread::WaitQueue acknowledged;
+    } producers[x86::max_cpus];
+};
+
+void produce(void* pointer) {
+    auto& p = *static_cast<FanIn::Producer*>(pointer);
+    require(p.owner->gate.wait() == thread::WaitResult::ready);
+    for (unsigned n = 1; n <= 128; ++n) {
+        p.sent = clock::now();
+        __atomic_store_n(&p.sequence, n, __ATOMIC_RELEASE);
+        p.owner->incoming.wake_one();
+        require(p.acknowledged.wait(
+                    [](void* pointer) {
+                        auto& p = *static_cast<FanIn::Producer*>(pointer);
+                        return __atomic_load_n(&p.owner->consumed[p.index], __ATOMIC_ACQUIRE) ==
+                               __atomic_load_n(&p.sequence, __ATOMIC_RELAXED);
+                    },
+                    &p) == thread::WaitResult::ready);
+    }
+}
+
+void consume(void* pointer) {
+    auto& fan = *static_cast<FanIn*>(pointer);
+    require(fan.gate.wait() == thread::WaitResult::ready);
+    unsigned done = 0;
+    while (done < smp::online_count() * 128) {
+        require(fan.incoming.wait(
+                    [](void* pointer) {
+                        auto& f = *static_cast<FanIn*>(pointer);
+                        for (unsigned i = 0; i < smp::online_count(); ++i)
+                            if (__atomic_load_n(&f.producers[i].sequence, __ATOMIC_ACQUIRE) !=
+                                __atomic_load_n(&f.consumed[i], __ATOMIC_RELAXED))
+                                return true;
+                        return false;
+                    },
+                    &fan) == thread::WaitResult::ready);
+        for (unsigned i = 0; i < smp::online_count(); ++i) {
+            auto& p = fan.producers[i];
+            const auto sequence = __atomic_load_n(&p.sequence, __ATOMIC_ACQUIRE);
+            if (sequence == __atomic_load_n(&fan.consumed[i], __ATOMIC_RELAXED))
+                continue;
+            p.latency[sequence - 1] = clock::now() - p.sent;
+            __atomic_store_n(&fan.consumed[i], sequence, __ATOMIC_RELEASE);
+            ++done;
+            p.acknowledged.wake_one();
+        }
+    }
+}
+
+void fan_in(unsigned sample) {
+    const auto allocation = memory::allocate_pages((sizeof(FanIn) + 4095) / 4096);
+    require(allocation.base);
+    auto& fan = *new (allocation.base) FanIn;
+    thread::Thread* tasks[x86::max_cpus + 1];
+    thread::RunStatistics results[x86::max_cpus + 1];
+    const auto cpus = smp::online_count();
+    for (unsigned i = 0; i < cpus; ++i) {
+        auto& p = fan.producers[i];
+        p.owner = &fan;
+        p.index = i;
+        tasks[i] = thread::create(produce, &p, {(i + 1) % cpus});
+        require(tasks[i]);
+    }
+    tasks[cpus] = thread::create(consume, &fan, {0});
+    require(tasks[cpus]);
+    thread::SchedulerStatistics before[x86::max_cpus], after[x86::max_cpus];
+    counters(before);
+    fan.gate.signal();
+    for (unsigned i = 0; i <= cpus; ++i)
+        finish(*tasks[i], results[i]);
+    counters(after);
+    for (unsigned i = 0; i <= cpus; ++i)
+        require(thread::reap(*tasks[i]));
+    print_counters("fan-in", sample, before, after);
+    console::printf(color, "sched-case name=fan-in sample=%u tasks=%u\n", uint64_t(sample),
+                    uint64_t(cpus + 1));
+    for (unsigned i = 0; i <= cpus; ++i) {
+        print("fan-in", sample, i, i == cpus ? cpus * 128 : 128, results[i]);
+        if (i == cpus)
+            continue;
+        require(fan.consumed[i] == 128);
+        for (unsigned n = 1; n < 128; ++n)
+            console::printf(color, "sched-latency name=fan-in sample=%u task=%u ns=%u\n",
+                            uint64_t(sample), uint64_t(i), fan.producers[i].latency[n]);
+    }
+    fan.~FanIn();
+    require(memory::free_pages(allocation));
+}
+#endif
+
 void run(void*) {
     console::write("sched-bench: placement checkpoint\n");
     require(thread::sleep_until(clock::now() + 1000000000));
@@ -239,9 +428,12 @@ void run(void*) {
     constexpr auto policy = "fifo";
 #endif
     console::printf(
-        color, "sched-bench-config policy=%s cpus=%u samples=%u warmup=1 protect_ns=%u\n", policy,
-        uint64_t(smp::online_count()), uint64_t(repetitions - 1),
-        uint64_t((TUNIX_SCHED_EEVDF || TUNIX_SCHED_SHARED) ? TUNIX_SCHED_PROTECT_NS : 0));
+        color,
+        "sched-bench-config policy=%s cpus=%u samples=%u warmup=1 protect_ns=%u topology=%u group_llc=%u extended=%u streaming_seq=1\n",
+        policy, uint64_t(smp::online_count()), uint64_t(repetitions - 1),
+        uint64_t((TUNIX_SCHED_EEVDF || TUNIX_SCHED_SHARED) ? TUNIX_SCHED_PROTECT_NS : 0),
+        uint64_t(TUNIX_SCHED_TOPOLOGY), uint64_t(TUNIX_SCHED_GROUP_LLC),
+        uint64_t(TUNIX_SCHED_EXTENDED));
     unsigned same = UINT32_MAX, other = UINT32_MAX;
     const auto first = x86::topology::get(0);
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
@@ -261,6 +453,16 @@ void run(void*) {
         load("floating", 2, sample);
         load("imbalanced", 4, sample);
         load("sleeper", 3, sample);
+#if TUNIX_SCHED_EXTENDED
+#if TUNIX_SCHED_EEVDF || TUNIX_SCHED_SHARED
+        load("weighted", 5, sample);
+#endif
+        load("sustained", 6, sample);
+        load("group-shared", 7, sample);
+        load("streaming", 8, sample);
+        load("affinity-churn", 9, sample);
+        fan_in(sample);
+#endif
         handoff("same-cpu", 0, sample);
         if (same != UINT32_MAX)
             handoff("same-llc", same, sample);
@@ -275,7 +477,7 @@ bool scheduler_benchmark() {
     if (!task)
         return false;
     x86::enable_interrupts();
-    const auto limit = clock::reference_now() + 60000000000ull;
+    const auto limit = clock::reference_now() + 120000000000ull;
     while (!thread::finished(*task) && clock::reference_now() < limit)
         if (!thread::run_one())
             x86::pause();

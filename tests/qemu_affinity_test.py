@@ -43,6 +43,14 @@ class AffinityTests(unittest.TestCase):
         self.assertEqual(result['vcpu_cpus'], [3, 5, 11, 13])
         self.assertEqual(result['helper_cpus'], [1, 9])
 
+    def test_smt(self):
+        result = affinity.plan(topology(), 8, 2, True)
+        self.assertEqual(result['vcpu_cpus'], [1, 17, 2, 18, 9, 25, 10, 26])
+        self.assertEqual(result['topology'], '8,sockets=1,dies=2,cores=2,threads=2')
+        affinity.validate_pins(result['vcpu_cpus'], result['helper_cpus'], topology())
+        with self.assertRaises(ValueError):
+            affinity.plan([r for r in topology() if r['cpu'] < 16], 8, 2, True)
+
     def test_invalid_affinity(self):
         for pins, helpers in (([1, 1], [0]), ([1], [17]), ([1], [32]), ([], [0]),
                               ([1], []), ([1], [0, 0])):

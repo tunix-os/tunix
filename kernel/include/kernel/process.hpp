@@ -39,4 +39,7 @@ void retain(Process& process);
 void release(Process& process);
 bool destroy(Process& process); // False while referenced or nonempty.
 void set_address_space(Process& process, const AddressSpace& space);
+uint64_t
+preferred_cpus(const Process& process); // Approximate cache hint, owning reference required.
+void observe_execution(Process& process, unsigned cpu, uint64_t now, uint64_t elapsed);
 }

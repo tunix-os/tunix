@@ -161,7 +161,7 @@ on serial afterward, so one message does not change another's foreground.
 ```text
 kernel/arch/x86_64/   Boot/CPU policy, APICs, clocks, descriptors, paging, state
 kernel/mm/           Physical/virtual allocation, heap and scheduling checkpoints
-kernel/proc/         Process ownership, FIFO scheduler, preemption and waits
+kernel/proc/         Process ownership, EEVDF/FIFO schedulers, preemption and waits
 kernel/irq/          Timers and CPU-affine deferred work
 kernel/firmware/     Validated ACPI discovery
 kernel/drivers/      VGA, COM1 and PS/2 keyboard
@@ -210,3 +210,13 @@ service recovery. Shared backing/seals, process-shared synchronization, SPSC rin
 POSIX named memory/semaphores/priority queues and SysV semaphores/messages/shared
 attachments have explicit limits documented there; full POSIX compatibility is
 not claimed.
+
+Scheduler experiments use `SCHED_TOPOLOGY=1` by default; optional
+`SCHED_GROUP_LLC=1` adds measured process LLC placement hints. Set
+`SCHED_EXTENDED=1` with scheduler benchmarks for weighted, sustained, shared-data,
+streaming, fan-in and affinity workloads. The extended runner defaults to 512 MiB
+RAM (`SCHED_COMPARE_MEMORY` overrides it); `SCHED_COMPARE_SMT=1` with
+`SCHED_COMPARE_CPUS=8` selects pinned SMT pairs. `make test-scheduler-smp` runs a
+sequential KVM functional matrix through 32 CPUs; use a fresh
+`SCHED_QUALIFICATION_OUTPUT=build/scheduler-qualification-new` each time.
+See [scheduler measurements and limits](docs/scheduler-comparison.md).

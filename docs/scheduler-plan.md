@@ -1,7 +1,7 @@
 # Tickless SMP and LLC-aware scheduler proposal
 
-Status: research and implementation options, updated 2026-10-16. No scheduler behavior
-has changed. Parameters such as request lengths, migration hysteresis and scan
+Status: research proposal with implementation updates, 2026-10-17. CPU-local
+EEVDF is now the default; shared-LLC EEVDF remains experimental. Parameters such as request lengths, migration hysteresis and scan
 budgets remain tunable; this proposal chooses mechanisms and invariants first.
 The recommended direction is per-CPU EEVDF-style fair scheduling plus hierarchical
 CPU placement and bounded LLC affinity. Implement topology and measurement first.
@@ -12,11 +12,11 @@ policy. The leading candidate combines CPU-local EEVDF with bounded LLC peer
 assistance; shared-LLC EEVDF is a serious experimental alternative requiring a
 separate multiprocessor accounting model. The user has approved beginning the
 H1/H2 comparison; the [pinned baseline report](scheduler-comparison.md) records
-the first implementation and measurements. Neither EEVDF variant is integrated yet.
-The [accounting model report](scheduler-model.md) records the partial S3
-implementation and counterexamples that must constrain integration.
+the implementation and measurements. Both variants are integrated.
+The [accounting model report](scheduler-model.md) records the accounting contracts
+and counterexamples that constrain integration.
 
-## Current Tunix baseline
+## Original Tunix baseline (before scheduler implementation)
 
 Reviewed `kernel/proc/thread.cpp`, `internal.hpp`, `preempt.cpp`, `wait.cpp`,
 `kernel/irq/timer.cpp`, `kernel/tests/scheduler.cpp`, and the CPU/SMP/clock headers.
@@ -331,14 +331,16 @@ processes. Core scheduling/SMT isolation is a separate optional policy project.
 ## Implementation and validation sequence
 
 Current implementation status: CPU-local EEVDF and bounded LLC assistance run
-in the kernel; FIFO and assistance-off remain comparison switches. The new
-busy-queue tests and `imbalanced` benchmark cover the first balancing portion of
-S5. Process-group cache preference, richer placement, sustained-load/SMT/32-CPU
-qualification and the other S5/S6 criteria remain open. H2 now has an opt-in
-shared-domain kernel adapter, an integer allocator compared against exact
-oracles, and explicit asynchronous running-slot ownership.
-See [the comparison report](scheduler-comparison.md) for runtime evidence and
-[the model report](scheduler-model.md) for H2's remaining implementation gates.
+in the kernel; FIFO and assistance-off remain comparison switches. H2 is an
+opt-in shared-domain adapter with compact integer allocation and explicit
+asynchronous running-slot ownership. Topology-aware placement, optional measured
+process LLC hints, occupied-member cross-domain balancing, weighted/sustained/
+fan-in/cache/affinity workloads, pinned SMT tooling and audited 32-CPU/128-thread
+admission are implemented. Group hints remain off by default; execution bursts
+remain telemetry. These mechanisms do not implement hierarchical group fairness,
+NUMA policy or SMT capacity weighting. See [the comparison report](scheduler-comparison.md)
+for the qualification results and measured tradeoffs, and
+[the model report](scheduler-model.md) for ownership and accounting contracts.
 
 | Stage | Deliverable | Exit criteria |
 | --- | --- | --- |

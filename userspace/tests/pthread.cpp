@@ -271,13 +271,13 @@ extern "C" void pthread_tests() {
         }
         check(!pthread_attr_destroy(&a), "detached attributes destroy");
         gate = 0;
-        pthread_t crowded[64];
+        pthread_t crowded[128];
         unsigned count = 0;
         int exhausted = 0;
-        while (count < 64 &&
+        while (count < 128 &&
                !(exhausted = pthread_create(&crowded[count], nullptr, blocked, nullptr)))
             ++count;
-        check(count && count < 64 && exhausted == EAGAIN, "kernel thread capacity failure");
+        check(count && count < 128 && exhausted == EAGAIN, "kernel thread capacity failure");
         open_gate();
         for (unsigned i = 0; i < count; ++i)
             check(!pthread_join(crowded[i], nullptr), "capacity recovery join");

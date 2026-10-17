@@ -57,9 +57,10 @@ def host_topology(root=Path('/sys/devices/system/cpu'), allowed=None):
     return rows
 
 
-def plan(rows, count, domains):
-    """One hardware thread per physical core, reserving whole helper cores."""
-    if domains < 1 or count < domains or count % domains:
+def plan(rows, count, domains, smt=False):
+    """One or two hardware threads per core, reserving whole helper cores."""
+    threads = 2 if smt else 1
+    if domains < 1 or count < domains * threads or count % (domains * threads):
         raise ValueError('vCPU count must be a positive multiple of LLC domains')
     groups = {}
     for row in rows:
@@ -70,23 +71,29 @@ def plan(rows, count, domains):
     # Leave the first core in each selected domain free for host/helper work.
     candidates = [(llc, sorted(cores.values(), key=lambda row: row['cpu']))
                   for llc, cores in sorted(groups.items())
-                  if len(cores) > count // domains]
+                  if len(cores) > count // (domains * threads)]
     if len(candidates) < domains:
         raise ValueError('not enough separate cores after reserving helper cores')
     selected = candidates[:domains]
-    pins = [row['cpu'] for _, cores in selected for row in cores[1:1 + count // domains]]
+    allowed = {row['cpu'] for row in rows}
+    pins = []
+    for _, cores in selected:
+        for row in cores[1:1 + count // (domains * threads)]:
+            siblings = sorted(set(row['siblings']) & allowed)
+            if len(siblings) < threads:
+                raise ValueError('not enough permitted SMT siblings on selected core')
+            pins.extend(siblings[:threads])
     # Use the same reserved cores across single/split-LLC profiles, so changing
     # vCPU placement does not also change the helper CPU placement.
-    allowed = {row['cpu'] for row in rows}
     housekeeping = sorted({cpu for cores in groups.values()
                            for cpu in min(cores.values(), key=lambda row: row['cpu'])['siblings']
                            if cpu in allowed})
     if not housekeeping:
         raise ValueError('no separate helper cores')
     return dict(vcpu_cpus=pins, helper_cpus=housekeeping,
-                topology=f'{count},sockets=1,dies={domains},cores={count // domains},threads=1',
+                topology=f'{count},sockets=1,dies={domains},cores={count // (domains * threads)},threads={threads}',
                 host_llcs=[list(llc) for llc, _ in selected],
-                note='One vCPU per physical core; host tasks are not isolated.')
+                note=f'{threads} vCPU(s) per physical core; host tasks are not isolated.')
 
 
 class Qmp:

@@ -6,6 +6,10 @@
 using namespace kernel::sched;
 
 int main() {
+    static_assert(balance_event(UINT64_MAX, UINT64_MAX) == UINT64_MAX);
+    static_assert(balance_event(100000, 120000) == 120000);
+    static_assert(balance_event(100000, 160000) == 100000);
+    static_assert(balance_event(100000, 90000) == 90000);
     std::mt19937_64 random(0x11c);
     for (unsigned trial = 0; trial < 10000; ++trial) {
         const unsigned self = random() % 64;

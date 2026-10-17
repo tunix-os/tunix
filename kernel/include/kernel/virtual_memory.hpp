@@ -26,6 +26,7 @@ constexpr uintptr_t mapping_end = 0xffffd00000000000ull;
 constexpr uintptr_t device_mapping_base = mapping_end - (16ull << 20);
 constexpr uintptr_t allocation_base = mapping_end;
 constexpr size_t allocation_pages = 262144; // 1 GiB of pageable kernel VA; RAM is not capped.
+constexpr size_t allocation_arenas = 16; // Allocation sharding is independent of online CPU count.
 
 // Process/boot context on any CPU; no caller-held spinlocks/preemption guards.
 // IF is preserved but may be enabled while waiting for region locks or shootdowns.

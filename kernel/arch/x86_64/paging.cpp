@@ -20,7 +20,7 @@ constexpr uint64_t uncached = (1ull << 3) | (1ull << 4);
 // They let free_pages reject partial, mismatched, or borrowed allocations.
 constexpr uint64_t owned = 1ull << 9, first = 1ull << 10, last = 1ull << 11, guarded = 1ull << 52;
 constexpr uint64_t address_mask = 0x000ffffffffff000ull;
-constexpr size_t mapping_domains = 32, allocation_domains = 16;
+constexpr size_t mapping_domains = 32, allocation_domains = allocation_arenas;
 constexpr size_t arena_pages = allocation_pages / allocation_domains;
 constexpr size_t legacy_domain = mapping_domains + allocation_domains;
 constexpr size_t direct_domains = 15;

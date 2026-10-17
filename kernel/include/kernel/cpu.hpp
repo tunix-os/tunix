@@ -10,7 +10,7 @@ struct Space;
 }
 
 namespace kernel::x86 {
-constexpr uint32_t max_cpus = 16; // Explicit bring-up limit; firmware overflow fails.
+constexpr uint32_t max_cpus = 32; // Dense CPU masks and TLB acknowledgements are audited to 32.
 
 // CpuId is a dense kernel-array index. ApicId is a hardware destination ID;
 // the two may differ, especially with sparse firmware topology.

@@ -13,6 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 SGR = re.compile(r'\x1b\[[0-9;]*m')
 LOADS = {'pinned', 'balanced', 'floating', 'sleeper', 'imbalanced'}
+EXTENDED = {'weighted', 'sustained', 'group-shared', 'streaming', 'affinity-churn'}
 
 
 def parse(output, cpus, policy="fifo", protect_ns=0):
@@ -39,6 +40,8 @@ def parse(output, cpus, policy="fifo", protect_ns=0):
         raise ValueError('unexpected policy or sample configuration')
     if config.get('protect_ns', 0) != protect_ns:
         raise ValueError('unexpected dispatch protection')
+    loads = LOADS | ((EXTENDED - ({'weighted'} if policy == 'fifo' else set()))
+                     if config.get('extended', 0) else set())
     topology = records.get('sched-topology', [])
     if sorted(r['cpu'] for r in topology) != list(range(cpus)):
         raise ValueError('incomplete guest topology')
@@ -55,7 +58,9 @@ def parse(output, cpus, policy="fifo", protect_ns=0):
             first['llc'] & (1 << p['cpu']) and not first['siblings'] & (1 << p['cpu'])]
     other = [p['cpu'] for p in topology if p['known'] and first['known'] and
              not first['llc'] & (1 << p['cpu'])]
-    names = LOADS | {'same-cpu'} | ({'same-llc'} if same else set()) | ({'cross-llc'} if other else set())
+    names = loads | {'same-cpu'} | ({'same-llc'} if same else set()) | ({'cross-llc'} if other else set())
+    if config.get('extended', 0):
+        names.add('fan-in')
     cases = records.get('sched-case', [])
     expected = {(name, sample) for name in names for sample in range(4)}
     identities = [(r['name'], r['sample']) for r in cases]
@@ -67,7 +72,9 @@ def parse(output, cpus, policy="fifo", protect_ns=0):
     summary = []
     for case in cases:
         name, sample = case['name'], case['sample']
-        count = (cpus * 2 if name in ('balanced', 'floating', 'imbalanced') else 4) if name in LOADS else 2
+        count = (4 if name in ('pinned', 'sleeper', 'weighted') else cpus * 2) if name in loads else 2
+        if name == 'fan-in':
+            count = cpus + 1
         if case['tasks'] != count:
             raise ValueError('wrong task count')
 
@@ -106,11 +113,18 @@ def parse(output, cpus, policy="fifo", protect_ns=0):
                         row['assist_threads'] > 4 * row['assist_attempts'] +
                         (4 if policy == 'eevdf-shared' else 2) * row['probes']):
                     raise ValueError('assistance counters exceed work bounds')
-        if name in LOADS:
+        if name in loads:
             if latencies:
                 raise ValueError('invalid CPU counter coverage')
             if any(r['contended'] > r['locks'] or r['steals'] > r['probes'] for r in cpu_rows):
                 raise ValueError('invalid CPU counters')
+        elif name == 'fan-in':
+            if len(latencies) != cpus * 127 or any(r['task'] >= cpus for r in latencies):
+                raise ValueError('invalid fan-in latency samples')
+            if any(sum(r['task'] == task for r in latencies) != 127 for task in range(cpus)):
+                raise ValueError('missing fan-in producer samples')
+            if any(t['ops'] != (cpus * 128 if t['task'] == cpus else 128) for t in tasks):
+                raise ValueError('fan-in producer did not complete')
         else:
             target = case['target']
             if (name == 'same-cpu' and target != 0 or name == 'same-llc' and target not in same or
@@ -162,6 +176,7 @@ def main():
     parser.add_argument('--topology', required=True)
     parser.add_argument('--vcpu-cpus', required=True)
     parser.add_argument('--helper-cpus', required=True)
+    parser.add_argument('--memory', default='128M')
     args = parser.parse_args()
     if args.protect_ns is None:
         args.protect_ns = 50000 if args.policy != 'fifo' else 0
@@ -180,7 +195,7 @@ def main():
                '--helper-cpus', args.helper_cpus, '--affinity-report', str(args.output/'affinity.json'),
                '--pin-checkpoint', 'sched-bench: placement checkpoint',
                '--pin-measurement-start', 'sched-bench-config', '--expect', 'sched-bench: passed',
-               '--timeout', '90']
+               '--timeout', '180', '--memory', args.memory]
     image_hash = hashlib.sha256(args.disk.read_bytes()).hexdigest()
     result = subprocess.run(command, capture_output=True, text=True)
     output = result.stdout + result.stderr

@@ -7,19 +7,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent/'tools'))
 from scheduler_benchmark import parse, check_placement
 
 
-def fixture():
-    lines = ['sched-bench-config policy=fifo cpus=1 samples=3 warmup=1',
+def fixture(extended=False, policy='fifo'):
+    lines = [f'sched-bench-config policy={policy} cpus=1 samples=3 warmup=1 extended={int(extended)}',
              'sched-topology cpu=0 siblings=1 llc=1 known=1']
+    names = ['pinned', 'balanced', 'floating', 'sleeper', 'imbalanced', 'same-cpu']
+    if extended:
+        names += ['sustained', 'group-shared', 'streaming', 'affinity-churn', 'fan-in']
+        if policy != 'fifo':
+            names += ['weighted']
     for sample in range(4):
-        for name in ('pinned', 'balanced', 'floating', 'sleeper', 'imbalanced', 'same-cpu'):
-            count = 4 if name in ('pinned', 'sleeper') else 2
+        for name in names:
+            count = 4 if name in ('pinned', 'sleeper', 'weighted') else 2
             lines.append(f'sched-case name={name} sample={sample} tasks={count} target=0')
             for task in range(count):
                 prefix = f'name={name} sample={sample} task={task}'
                 lines.append(f'sched-task {prefix} ops=128 scheduled_ns=1000 dispatches=2 '
                              'migrations=0 cross_llc=0 ready_max_ns=10')
                 lines.append(f'sched-hist {prefix} bucket=2 count=2')
-                if name == 'same-cpu':
+                if name == 'same-cpu' or (name == 'fan-in' and task == 0):
                     lines.extend(f'sched-latency {prefix} ns=100' for _ in range(127))
             lines.append(f'sched-cpu name={name} sample={sample} cpu=0 '
                          'locks=10 contended=1 steals=0 probes=0 '
@@ -30,6 +35,15 @@ def fixture():
 
 
 class ParserTests(unittest.TestCase):
+    def test_extended(self):
+        output = fixture(True, 'eevdf-llc')
+        data = parse(output, 1, 'eevdf-llc')
+        self.assertEqual(len(data['summary']), 36)
+        with self.assertRaises(ValueError):
+            parse(output.replace('sched-latency name=fan-in', 'ignored name=fan-in', 1), 1, 'eevdf-llc')
+        with self.assertRaises(ValueError):
+            parse(output.replace('sched-case name=weighted', 'ignored name=weighted', 1), 1, 'eevdf-llc')
+
     def test_complete_and_warmup_excluded(self):
         data = parse(fixture(), 1)
         self.assertEqual(len(data['summary']), 18)

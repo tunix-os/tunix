@@ -31,7 +31,11 @@ def main():
     parser.add_argument('--policy', choices=('fifo', 'eevdf-local', 'eevdf-llc', 'eevdf-shared'), default='eevdf-llc')
     parser.add_argument('--protect-ns', type=int, help='default: 50000 for EEVDF, 0 for FIFO')
     parser.add_argument('--suite', choices=('ipc', 'scheduler'), default='ipc')
+    parser.add_argument('--memory', default='128M', help='guest RAM for the scheduler suite')
+    parser.add_argument('--smt', action='store_true')
     args = parser.parse_args()
+    if args.suite != 'scheduler' and args.memory != '128M':
+        parser.error('--memory applies only to the scheduler suite')
     if args.protect_ns is None:
         args.protect_ns = 50000 if args.policy != 'fifo' else 0
     if args.label is None:
@@ -41,7 +45,7 @@ def main():
     if args.output.exists():
         parser.error('output already exists; preserve previous measurements')
     rows = host_topology()
-    profiles = dict(same_llc=plan(rows, args.cpus, 1), split_llc=plan(rows, args.cpus, 2))
+    profiles = dict(same_llc=plan(rows, args.cpus, 1, args.smt), split_llc=plan(rows, args.cpus, 2, args.smt))
     args.output.mkdir(parents=True)
     image_hash = digest(args.disk)
     manifest = dict(label=args.label, suite=args.suite, expected_policy=args.policy, protect_ns=args.protect_ns, image_sha256=image_hash, profiles=profiles, host=rows,
@@ -66,7 +70,8 @@ def main():
                        '--vcpu-cpus', ','.join(map(str, assignment['vcpu_cpus'])),
                        '--helper-cpus', ','.join(map(str, assignment['helper_cpus']))]
             if args.suite == 'scheduler':
-                command += ['--policy', args.policy, '--protect-ns', str(args.protect_ns)]
+                command += ['--policy', args.policy, '--protect-ns', str(args.protect_ns),
+                            '--memory', args.memory]
             if digest(args.disk) != image_hash:
                 raise RuntimeError('benchmark image changed between runs')
             print(f'{args.label} repeat={repetition} profile={profile} '

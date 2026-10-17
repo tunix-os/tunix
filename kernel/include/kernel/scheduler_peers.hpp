@@ -43,4 +43,13 @@ inline Peers peers(unsigned self, uint64_t online, uint64_t llc, PeerCursor& cur
 constexpr bool useful_move(unsigned source, unsigned destination) {
     return source > destination && source - destination >= 2;
 }
+
+// A fairness event already within 50 us can also service the balance demand.
+// The original due time never moves, so repeated observations cannot defer it
+// indefinitely. Other IRQs may still service the demand at its original time.
+constexpr uint64_t balance_event(uint64_t due, uint64_t fairness) {
+    if (due == UINT64_MAX || fairness < due || fairness - due <= 50000)
+        return fairness;
+    return due;
+}
 }

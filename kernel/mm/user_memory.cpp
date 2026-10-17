@@ -12,6 +12,8 @@
 extern "C" char entry_text_start[], entry_text_end[], entry_data_start[], entry_data_end[];
 
 namespace kernel::user {
+static_assert(x86::max_cpus <= 32, "address-space active-CPU masks require expansion");
+
 struct SharedObject {
     unsigned references = 1;
     uint32_t uid;
