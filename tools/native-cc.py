@@ -27,12 +27,30 @@ def main():
                                   '-I' + str(root / 'include'), '-U__linux__', '-U__linux',
                                   '-Ulinux', '-U__gnu_linux__', '-D__tunix__=1']
     linking = not any(flag in forwarded for flag in ('-c', '-S', '-E', '-M', '-MM'))
+    # Upstream ports build their own static archives. Resolve them explicitly
+    # beneath BUILD_DIR so -l cannot accidentally select a host shared library.
+    directories = []
+    for index, flag in enumerate(forwarded):
+        if flag.startswith('-L'):
+            if len(flag) == 2 and index + 1 == len(forwarded):
+                continue
+            value = flag[2:] if len(flag) > 2 else forwarded[index + 1]
+            directory = Path(value).resolve()
+            if directory.is_relative_to(build):
+                directories.append(directory)
     for flag in forwarded:
-        if flag.startswith('-l') and flag not in ('-lc', '-lgcc'):
-            print(f"native-cc: no native library for {flag}", file=sys.stderr)
-            return 1
-    command += [str(build / 'userspace/libc.a') if flag == '-lc' else flag
-                for flag in forwarded]
+        if flag == '-lc':
+            command.append(str(build / 'userspace/libc.a'))
+        elif flag.startswith('-l') and flag != '-lgcc':
+            archives = [directory / ('lib' + flag[2:] + '.a') for directory in directories]
+            archive = next((path for path in archives
+                            if path.is_file() and path.resolve().is_relative_to(build)), None)
+            if archive is None:
+                print(f"native-cc: no native static archive for {flag}", file=sys.stderr)
+                return 1
+            command.append(str(archive))
+        else:
+            command.append(flag)
     if linking:
         command += ['-nostdlib', '-static', '-no-pie',
                     '-Wl,-z,shstk,--gc-sections,-T,' + str(root / 'userspace/linker.ld'),

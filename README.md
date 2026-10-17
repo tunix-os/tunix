@@ -19,8 +19,9 @@ provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canon
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
 rings and initial POSIX/SysV IPC subsets are implemented. Persistent filesystems
 and pathname socket/FIFO integration remain future work. A [native Bash port](docs/bash-port.md)
-is in progress; `make bash-source` prepares its pinned upstream sources, not a
-runnable guest shell.
+runs statically against Tunix libc. `make run BASH=1` builds and embeds it, then
+starts an interactive shell on the PS/2 terminal. `make test-bash` validates the
+reduced native profile; the default `BASH=0` keeps the keyboard demo.
 
 ## Build and run
 
@@ -174,7 +175,7 @@ kernel/tests/        Boot self-tests and opt-in performance measurements
 kernel/sys/         Syscall entry dispatch and user interfaces
 kernel/ipc/          Copied transports, socket pairs and readiness
 include/tunix/       Shared syscall, signal and IRQ ABI
-userspace/           Static init/libc, process tests; future shell/services
+userspace/           Static init/libc, native Bash tests; future services
 mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
 ```
 

@@ -5,6 +5,7 @@
 #include <sys/msg.h>
 #include <sys/sem.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <tunix.h>
 #include <tunix/tls.h>
 #include <tunix/capability.h>
@@ -603,11 +604,30 @@ off_t lseek(int fd, off_t offset, int origin) {
 }
 
 char* getcwd(char* buffer, size_t bytes) {
-    if (!buffer || !bytes) {
-        errno = EINVAL;
-        return nullptr;
+    if (buffer) {
+        if (!bytes) {
+            errno = EINVAL;
+            return nullptr;
+        }
+        return call(TU_GETCWD, pointer(buffer), bytes) < 0 ? nullptr : buffer;
     }
-    return call(TU_GETCWD, pointer(buffer), bytes) < 0 ? nullptr : buffer;
+    size_t capacity = bytes ? bytes : 128;
+    for (;;) {
+        auto* result = static_cast<char*>(malloc(capacity));
+        if (!result) {
+            return nullptr;
+        }
+        if (call(TU_GETCWD, pointer(result), capacity) >= 0) {
+            return result;
+        }
+        const int error = errno;
+        free(result);
+        if (error != ERANGE || bytes || capacity > SIZE_MAX / 2) {
+            errno = error;
+            return nullptr;
+        }
+        capacity *= 2;
+    }
 }
 
 int chdir(const char* name) {

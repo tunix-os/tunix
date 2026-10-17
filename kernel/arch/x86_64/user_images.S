@@ -24,4 +24,11 @@ tunix_ldso_end:
 tunix_testso_start:
 .incbin TUNIX_TESTSO_ELF
 tunix_testso_end:
+#if TUNIX_BASH
+.balign 16
+.global tunix_bash_start, tunix_bash_end
+tunix_bash_start:
+.incbin TUNIX_BASH_ELF
+tunix_bash_end:
+#endif
 .section .note.GNU-stack,"",@progbits

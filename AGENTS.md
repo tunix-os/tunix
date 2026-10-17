@@ -33,7 +33,8 @@ COW fork, clone, exec, exit/wait, basic POSIX-oriented signals, minimal libc/ini
 and driver-thread IRQ notifications are implemented. The kernel VFS provides an
 immutable embedded root, devfs and real open-file descriptions; PS/2 input feeds a terminal and
 userspace typing demo. Copied channels, pipes, poll/select and UNIX stream/sequenced-packet socket pairs are implemented;
-persistent filesystems, the shell and remaining IPC stages are future work. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
+persistent filesystems and remaining IPC stages are future work. A reduced native
+Bash runs with `make run BASH=1`. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
 ## Collaboration and execution
@@ -74,7 +75,7 @@ implemented subset and limits; do not claim full POSIX or Linux compatibility.
 | `kernel/fs/` | Kernel VFS, embedded root/devfs, file/descriptor ownership |
 | `kernel/ipc/` | Bounded copied transports, UNIX stream/sequenced-packet pairs and readiness |
 | `include/tunix/` | Shared process, signal and IRQ ABI |
-| `userspace/` | Static init/libc, process tests, future shell/services |
+| `userspace/` | Static init/libc, native Bash tests, future services |
 | `tests/` | Host tests using production implementations or pure policy helpers |
 | `tools/` | Raw disk builder, bounded QEMU smoke runner, instruction audit, cleanup |
 | `docs/design.md` | Detailed architecture, ownership rules, limits and future work |
@@ -626,7 +627,7 @@ identities, retirement, timers, H1/VA scaling and libc. Target up to 65,536 task
 in a guest with up to 32 GiB RAM. H2 remains a bounded experiment. Neither this
 target nor million-task qualification is established by Stage 1.
 
-## Native Bash port (in progress)
+## Native Bash port
 
 Read `docs/bash-port.md` for the accepted scope and current status. `make bash-source`
 prepares hash-pinned upstream sources under BUILD_DIR without replacing an existing
@@ -665,9 +666,13 @@ coroutines. Preserve `userspace: libc CET nonlocal jumps/signals passed` coverag
 `make native-libc` builds the archive used by native port probes. `make bash-configure`
 uses tools/native-cc.py and ports/bash/config.site; never substitute host libc
 results or link host libraries to satisfy missing target APIs. `make bash-build`
-currently exposes remaining compile gaps and does not install a shell. Port source
-copies are keyed by upstream/local-patch identity and preserve local edits. Read
-updated docs/bash-port.md before continuing the port.
+builds the static executable under BUILD_DIR/ports. `make run BASH=1` embeds it
+as /bin/bash and launches the interactive shell; default BASH=0 retains keytest.
+`make test-bash` runs the native command suite and QMP PS/2/VGA/EOF tests in a
+separate build directory. Native archives must resolve below BUILD_DIR; never
+silently search host libraries. Port source copies are keyed by patch identity;
+build objects are invalidated when patches, native flags, headers or wrappers
+change. Read docs/bash-port.md before extending the reduced profile.
 
 Preserve `userspace: libc sorting/search passed` and
 `userspace: libc account/sleep/terminal/abort passed`. Account lookup currently has
@@ -682,5 +687,16 @@ AT_EACCESS. Keep capability-mode directory delegation/LOOKUP checks identical to
 other path operations, and preserve the guest marker
 `userspace: libc path access/real IDs/confinement passed`. Read docs/vfs.md before
 changing access semantics. Shared timeval lives in sys/time.h; this does not
-provide realtime clocks. The latest Bash compile inventory and remaining gaps
-are recorded in docs/bash-port.md.
+provide realtime clocks. The supported Bash profile and remaining work are recorded in docs/bash-port.md.
+Bash uses a private monotonic helper for elapsed time; EPOCH variables and current
+wall-time printf requests are unavailable. Alarm-backed TMOUT fails explicitly;
+timed read uses select. Small here-documents use pipes, and larger temporary-file
+requests fail EROFS. Do not advertise these private adaptations as libc POSIX
+implementations. Native getcwd(NULL, size) allocates caller-owned storage; zero
+size grows it on ERANGE. Keep its allocation/error tests.
+
+Calendar conversion and strftime support UTC/C locale only; unsupported TZ fails
+ENOTSUP. Preserve the native calendar marker and make test-libc-time comparisons.
+Current time/gettimeofday, realtime clocks, timezone databases and alarms remain
+separate future work. Bash launch neither adds job control/terminal signals nor
+changes the kernel's clock contracts.

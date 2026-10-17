@@ -72,3 +72,20 @@ GCC 15 otherwise diagnoses the local array address retained in caller scratch.
 Original hashes and adapted-file names are recorded in upstream.json. The
 algorithm uses bounded stack storage and no allocator; native disassembly uses
 TZCNT. No workload speedup over another sort has been measured.
+
+## Calendar adaptation
+
+`time/` imports the Gregorian conversion helpers and strftime from src/time.
+Original file hashes and adapted-file names are in upstream.json. Private symbol
+names come from the local time_impl.h; the year/month helpers add that include.
+The tm-to-seconds helper widens `tm_mday - 1` before subtraction so INT_MIN can
+normalize without signed overflow. The core seconds-to-calendar algorithm is
+unchanged. Native wrappers publish results only after successful conversion.
+
+strftime retains the upstream parser, ISO-week calculation and bounded-output
+algorithm. Its locale lookup uses immutable C-locale strings in time_impl.h;
+there is no public locale_t/nl_langinfo/strftime_l implementation. Native tm field
+names replace musl's internal aliases, and the caller-supplied zone label is used
+for %Z. Tunix supplies gmtime/localtime/timegm/mktime/difftime wrappers and
+thread-local storage separately. Current-time acquisition and timezone database
+loading are not part of this import.

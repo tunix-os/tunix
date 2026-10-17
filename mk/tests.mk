@@ -11,6 +11,7 @@ test-userspace test-user-irqs:
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
 	  --require 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: libc UTC calendar/formatting passed' \
 	  --require 'userspace: libc path access/real IDs/confinement passed' \
 	  --require 'userspace: libc account/sleep/terminal/abort passed' \
 	  --require 'userspace: libc sorting/search passed' \
@@ -532,3 +533,19 @@ $(BUILD_DIR)/tests/libc_scan_test: tests/libc_scan_test.cpp $(USER_SCAN_OBJECTS)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all "$<" $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) -lm -o "$@"
+
+.PHONY: test-libc-time
+test: test-libc-time
+test-libc-time: $(BUILD_DIR)/tests/libc_time_test
+	$(BUILD_DIR)/tests/libc_time_test
+$(BUILD_DIR)/tests/time-strftime.o: $(BUILD_DIR)/userspace/libc/upstream/musl/time/strftime.o
+	@mkdir -p "$(@D)"
+	$(CROSS)objcopy --redefine-sym strftime=tunix_test_strftime "$<" "$@"
+$(BUILD_DIR)/tests/libc_time_test: tests/libc_time_test.cpp $(filter-out $(BUILD_DIR)/userspace/libc/upstream/musl/time/strftime.o,$(USER_TIME_OBJECTS)) $(BUILD_DIR)/tests/time-strftime.o
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror $^ -o "$@"
+
+.PHONY: test-bash
+test-bash:
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/bash-test" BASH=1 SELF_TESTS=1
+	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/bash-test/images/tunix.img" --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 120 --expect 'tunix$$ ' --require 'userspace: native Bash command suite passed'
+	$(PYTHON) tools/keyboard_test.py --disk "$(BUILD_DIR)/bash-test/images/tunix.img" --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 120 --bash

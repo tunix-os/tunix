@@ -95,6 +95,11 @@ void* account_worker(void* other) {
 extern "C" void libc_posix_tests() {
     static_assert(sizeof(timeval) == 16 && sizeof(time_t) == 8);
     path_checks();
+    char* cwd = getcwd(nullptr, 0);
+    check(cwd && !strcmp(cwd, "/"), "allocated cwd");
+    free(cwd);
+    check(!getcwd(nullptr, 1) && errno == ERANGE, "allocated cwd short buffer");
+
     char overlap[] = "abcdef";
     bcopy(overlap, overlap + 1, 5);
     check(!memcmp(overlap, "aabcde", 6), "bcopy overlap");

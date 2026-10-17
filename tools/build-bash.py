@@ -12,7 +12,12 @@ import tempfile
 
 
 def run(command, **options):
-    subprocess.run(command, check=True, **options)
+    environment = dict(options.pop('env', os.environ))
+    # Tunix's BUILD_DIR and other command-line make variables must not override
+    # unrelated variables in upstream recursive Makefiles. Use our explicit jobs.
+    for name in ('MAKEFLAGS', 'MFLAGS', 'MAKEOVERRIDES', 'MAKELEVEL'):
+        environment.pop(name, None)
+    subprocess.run(command, check=True, env=environment, **options)
 
 
 def main():
@@ -51,6 +56,22 @@ def main():
                 tree.rename(source)
         output = ports / 'bash-native-build'
         output.mkdir(exist_ok=True)
+        # Upstream make does not track changes to our wrapper's CPU flags or
+        # native headers. A changed build contract must invalidate every object.
+        inputs = [build / 'userspace/flags', root / 'ports/bash/config.site',
+                  root / 'tools/native-cc.py', Path(__file__).resolve()]
+        inputs += sorted((root / 'userspace/include').rglob('*.h'))
+        inputs += sorted((root / 'include/tunix').glob('*.h'))
+        fingerprint = hashlib.sha256(identity.encode() + args.cc.encode())
+        for path in inputs:
+            fingerprint.update(path.read_bytes())
+        build_identity = fingerprint.hexdigest()
+        build_stamp = output / '.tunix-build-manifest'
+        if (output / 'Makefile').is_file() and (not build_stamp.is_file() or
+                                               build_stamp.read_text().strip() != build_identity):
+            # A different source path can retain older copied timestamps. Make
+            # cannot infer that existing objects belong to a different patch set.
+            run(['make', 'clean'], cwd=output)
         environment = os.environ.copy()
         environment['CC'] = shlex.join(['python3', str(root / 'tools/native-cc.py'),
                                        '--build-dir', str(build), '--cc', args.cc])
@@ -63,8 +84,9 @@ def main():
         run([str(source / 'configure'), '--host=x86_64-unknown-tunix', '--build=' + triplet,
              '--enable-minimal-config', '--disable-nls', '--disable-multibyte',
              '--without-bash-malloc', '--prefix=/usr'], cwd=output, env=environment)
+        build_stamp.write_text(build_identity + '\n')
         if not args.configure_only:
-            run(['make', '-j' + str(args.jobs)], cwd=output, env=environment)
+            run(['make', '-j' + str(args.jobs), 'bash'], cwd=output, env=environment)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,64 @@
+--- a/lib/sh/shtty.c
++++ b/lib/sh/shtty.c
+@@ -107,13 +107,17 @@
+   /* XXX - might not want this -- it disables erase and kill processing. */
+   ttp->c_lflag &= ~ICANON;
+ 
++#  ifdef ISIG
+   ttp->c_lflag |= ISIG;
++#  endif
+ #  ifdef IEXTEN
+   ttp->c_lflag |= IEXTEN;
+ #  endif
+ 
+   ttp->c_iflag |= ICRNL;	/* make sure we get CR->NL on input */
++#  ifdef INLCR
+   ttp->c_iflag &= ~INLCR;	/* but no NL->CR */
++#  endif
+ 
+ #  ifdef OPOST
+   ttp->c_oflag |= OPOST;
+@@ -209,9 +213,14 @@
+ tt_seteightbit (TTYSTRUCT *ttp)
+ {
+ #if defined (TERMIOS_TTY_DRIVER) || defined (TERMIO_TTY_DRIVER)
++#  if !defined (__tunix__)
+   ttp->c_iflag &= ~ISTRIP;
+   ttp->c_cflag |= CS8;
+   ttp->c_cflag &= ~PARENB;
++#  else
++  /* Tunix console input is already eight-bit; it has no parity controls. */
++  (void) ttp;
++#  endif
+ #else
+   ttp->sg_flags |= ANYP;
+ #endif
+--- a/externs.h
++++ b/externs.h
+@@ -308,7 +308,7 @@
+ #endif /* !HAVE_GETDTABLESIZE */
+ 
+ #if !defined (HAVE_GETHOSTNAME)
+-extern int gethostname (char *, int);
++extern int gethostname (char *, size_t);
+ #endif /* !HAVE_GETHOSTNAME */
+ 
+ extern int getmaxgroups (void);
+--- a/lib/sh/oslib.c
++++ b/lib/sh/oslib.c
+@@ -203,8 +203,13 @@
+ int
+ gethostname (char *name, size_t namelen)
+ {
+-  strncpy (name, "unknown", namelen);
+-  name[namelen] = '\0';
++  /* This fallback has no host identity source.  Never write beyond NAMELEN. */
++  if (namelen < sizeof ("unknown"))
++    {
++      errno = ENAMETOOLONG;
++      return -1;
++    }
++  strcpy (name, "unknown");
+   return 0;
+ }
+ #  endif /* !HAVE_UNAME */

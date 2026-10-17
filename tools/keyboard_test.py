@@ -24,6 +24,7 @@ def main():
     parser.add_argument('--machine', default='pc')
     parser.add_argument('--timeout', type=float, default=60)
     parser.add_argument('--require-vfs-tests', action='store_true')
+    parser.add_argument('--bash', action='store_true', help='exercise the native interactive Bash profile')
     args = parser.parse_args()
     if args.cpus < 1 or args.timeout <= 0:
         parser.error('cpus and timeout must be positive')
@@ -100,6 +101,25 @@ def main():
                 if 'QMP' not in greeting:
                     raise RuntimeError('invalid QMP greeting')
                 command('qmp_capabilities')
+                if args.bash:
+                    wait('tunix$ ')
+                    # Compare complete output lines so terminal echo cannot pass
+                    # a test without the shell actually executing the command.
+                    keys(['e', 'c', 'h', 'o', 'spc', 'n', 'a', 't', 'i', 'v', 'x',
+                          'backspace', 'e', 'minus', 'b', 'a', 's', 'h', 'ret'])
+                    wait('\nnative-bash\r\n')
+                    keys(['p', 'w', 'd', 'ret'])
+                    wait('\n/\r\n')
+                    vga = work / 'vga.bin'
+                    command('human-monitor-command', {
+                        'command-line': f'pmemsave 0xb8000 4000 "{vga}"'})
+                    if not vga.exists() or b'native-bash' not in vga.read_bytes()[::2]:
+                        raise RuntimeError('Bash output missing from VGA')
+                    key('ctrl-d')
+                    wait('init: Bash exited cleanly')
+                    print(transcript().strip())
+                    print('PASS: native Bash PS/2 commands, line editing, VGA and EOF/reaping')
+                    return
                 wait('keytest: ready>')
                 if args.require_vfs_tests:
                     wait('userspace: VFS/devfs/descriptors passed')

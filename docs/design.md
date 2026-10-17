@@ -4,8 +4,8 @@ The kernel is mostly monolithic, with separate process, memory, interrupt,
 firmware, driver, and IPC boundaries. Static init/libc, private user address
 spaces, COW fork/clone/exec/exit/wait, basic signals and driver-thread IRQ delivery
 are implemented. A kernel VFS with an embedded root/devfs and a kernel PS/2
-keyboard/terminal stack are implemented; persistent filesystems and a shell remain
-future work. Channels, pipes, socket pairs, scoped services, shared backing/rings
+keyboard/terminal stack and a reduced static native Bash are implemented; persistent
+filesystems remain future work. `BASH=1` selects the shell image and terminal launch. Channels, pipes, socket pairs, scoped services, shared backing/rings
 and the POSIX/SysV IPC subsets are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend
 boundaries and the current file/terminal subset.
 [Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The default scheduler

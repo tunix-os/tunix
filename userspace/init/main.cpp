@@ -21,6 +21,8 @@ extern "C" void libc_scan_tests();
 extern "C" void libc_jump_tests();
 extern "C" void libc_sort_tests();
 extern "C" void libc_posix_tests();
+extern "C" void libc_time_tests();
+extern "C" void bash_tests();
 extern "C" void libc_environment_tests();
 extern "C" void resource_tests();
 extern "C" void sysv_message_tests();
@@ -972,6 +974,7 @@ extern "C" int main(int argc, char** argv, char**) {
     libc_jump_tests();
     libc_sort_tests();
     libc_posix_tests();
+    libc_time_tests();
     libc_environment_tests();
     fork_tests();
     clone_tests();
@@ -1004,6 +1007,9 @@ extern "C" int main(int argc, char** argv, char**) {
     sync_tests();
     atfork_tests();
     wait_tests();
+#if TUNIX_BASH
+    bash_tests();
+#endif
     print("tunix: userspace process and IRQ tests passed\n");
 #endif
 #if TUNIX_PERF_TESTS
@@ -1013,17 +1019,36 @@ extern "C" int main(int argc, char** argv, char**) {
     sync_benchmarks();
 #endif
 #endif
-    const auto keyboard_child = fork();
-    check(keyboard_child >= 0, "typing demo fork");
-    if (!keyboard_child) {
+    const auto interactive_child = fork();
+    check(interactive_child >= 0, "interactive process fork");
+    if (!interactive_child) {
+#if TUNIX_BASH
+        char name[] = "/bin/bash";
+        char profile[] = "--noprofile", rc[] = "--norc", interactive[] = "-i";
+        char path[] = "PATH=/bin", home[] = "HOME=/", term[] = "TERM=dumb";
+        char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0";
+        char* environment[] = {path, home, term, prompt, zone, nullptr};
+        char* arguments[] = {name, profile, rc, interactive, nullptr};
+        execve(name, arguments, environment);
+#else
         char name[] = "/bin/keytest";
         char* arguments[] = {name, nullptr};
         execve(name, arguments, nullptr);
-        fail("typing demo exec");
+#endif
+        fail("interactive process exec");
     }
     // Init remains the orphan reaper. PID 1 exiting is a fatal system error.
     for (;;) {
-        while (waitpid(-1, nullptr, WNOHANG) > 0) {
+        int status;
+        pid_t child;
+        while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
+#if TUNIX_BASH
+            if (child == interactive_child) {
+                print(WIFEXITED(status) && WEXITSTATUS(status) == 0
+                          ? "init: Bash exited cleanly\n"
+                          : "init: Bash exited abnormally\n");
+            }
+#endif
         }
         delay(100000000);
     }

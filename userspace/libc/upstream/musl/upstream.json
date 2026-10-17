@@ -35,7 +35,12 @@
     "src/math/scalbnl.c": "f4da2cc8aa06122ce93867a80516abf3f4002abb9fdaf2da826c2c1986759345",
     "src/stdlib/qsort.c": "dc9a8fd43bd2c98c437c05c214a8715df22ed746a2912969eb154fa9090213f4",
     "src/stdlib/qsort_nr.c": "ba6ce7460e7b4b22d70c8d7acab2bdb5d3916f428d50b42bb29e4da5eec484d9",
-    "src/stdlib/bsearch.c": "91d170a3505dff3d9605e241122ba60d0c4e98b0d0fd6b30ee6a726f70045189"
+    "src/stdlib/bsearch.c": "91d170a3505dff3d9605e241122ba60d0c4e98b0d0fd6b30ee6a726f70045189",
+    "src/time/__secs_to_tm.c": "36562b874b867912bf5368d505a6402244fab067d5fdf3c905904d225f3e3d06",
+    "src/time/__tm_to_secs.c": "dbba28fd7ccb3a774b50732b77d675a3b5b6e4a48a7c713bd31d625018be88c1",
+    "src/time/__year_to_secs.c": "c11dea580c3810de90a2222c07bbb0b0a127fb326b60ed92e4205bbaace999f1",
+    "src/time/__month_to_secs.c": "ec626ffe4ac4521d7376b148b74cf6eecfe17142e4a1daefd18f9f68c4b01eae",
+    "src/time/strftime.c": "89d63a7d0eab750829a12dcefdc513cd3cee6d7261c883df08f630ead46e3a51"
   },
   "adapted_files": [
     "src/malloc/mallocng/malloc.c",
@@ -47,6 +52,10 @@
     "src/internal/floatscan.c",
     "src/math/fmodl.c",
     "src/math/scalbnl.c",
-    "src/stdlib/qsort.c"
+    "src/stdlib/qsort.c",
+    "src/time/__tm_to_secs.c",
+    "src/time/strftime.c",
+    "src/time/__year_to_secs.c",
+    "src/time/__month_to_secs.c"
   ]
 }

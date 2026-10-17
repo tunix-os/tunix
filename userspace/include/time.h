@@ -1,2 +1,25 @@
 #pragma once
 #include <tunix.h>
+
+struct tm {
+    int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year;
+    int tm_wday, tm_yday, tm_isdst;
+    long tm_gmtoff;
+    const char* tm_zone;
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+struct tm* gmtime(const time_t*);
+struct tm* gmtime_r(const time_t*, struct tm*);
+struct tm* localtime(const time_t*);
+struct tm* localtime_r(const time_t*, struct tm*);
+time_t timegm(struct tm*);
+time_t mktime(struct tm*);
+double difftime(time_t, time_t);
+size_t strftime(char*, size_t, const char*, const struct tm*);
+void tzset(void);
+#ifdef __cplusplus
+}
+#endif

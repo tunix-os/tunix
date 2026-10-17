@@ -26,7 +26,9 @@ or the automated keyboard test.
 ## Namespace and backends
 
 The embedded root contains `/bin/init`, `/bin/child`, and `/bin/keytest` as
-read-only executable regular files. /lib contains ld-tunix.so and libtest.so;
+read-only executable regular files. `BASH=1` adds `/bin/bash` with the same immutable
+0555 executable contract and selects it for init's terminal launch. The Bash profile
+is documented in [bash-port.md](bash-port.md); `make run BASH=1` enables it. /lib contains ld-tunix.so and libtest.so;
 these permanent immutable payloads support the initial dynamic loader without a
 disk filesystem. Devfs covers `/dev` and publishes:
 

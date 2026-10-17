@@ -26,6 +26,8 @@ CPPFLAGS += -Iinclude -Ikernel/include
 # Debug/test controls remain separate from the hardware admission contract.
 # Forced backends exercise fallback code; they do not lower the required ISA.
 LOG_LEVEL ?= 2
+BASH ?= 0
+CPPFLAGS += -DTUNIX_BASH=$(BASH)
 SELF_TESTS ?= 1
 SCHED_DEBUG ?= 1
 SCHED_POLICY ?= eevdf
@@ -67,7 +69,7 @@ MONITOR_IDLE ?= 1
 ifeq ($(filter $(LOG_LEVEL),0 1 2 3 4),)
 $(error LOG_LEVEL must be 0 (error) through 4 (trace))
 endif
-$(foreach option,SELF_TESTS SCHED_DEBUG SCHED_LLC_ASSIST SCHED_TOPOLOGY SCHED_GROUP_LLC PERF_TESTS IPC_BENCHMARK SCHED_BENCHMARK SCHED_EXTENDED MONITOR_IDLE FORCE_FXSAVE FORCE_XSAVE FORCE_XSAVEC FORCE_MSR_TLS FORCE_XAPIC FORCE_REFERENCE_CLOCK FORCE_COUNTDOWN,$(if $(filter $($(option)),0 1),,$(error $(option) must be 0 or 1)))
+$(foreach option,BASH SELF_TESTS SCHED_DEBUG SCHED_LLC_ASSIST SCHED_TOPOLOGY SCHED_GROUP_LLC PERF_TESTS IPC_BENCHMARK SCHED_BENCHMARK SCHED_EXTENDED MONITOR_IDLE FORCE_FXSAVE FORCE_XSAVE FORCE_XSAVEC FORCE_MSR_TLS FORCE_XAPIC FORCE_REFERENCE_CLOCK FORCE_COUNTDOWN,$(if $(filter $($(option)),0 1),,$(error $(option) must be 0 or 1)))
 ifeq ($(SCHED_BENCHMARK),1)
 ifneq ($(PERF_TESTS),1)
 $(error SCHED_BENCHMARK requires PERF_TESTS=1)

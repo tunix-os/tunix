@@ -113,6 +113,12 @@ int replace(const char* name, size_t length, char* value, Owned* allocation) {
 }
 
 extern "C" {
+bool __tunix_utc_environment() {
+    Guard guard;
+    const char* zone = find("TZ", 2);
+    return !zone || !*zone || !strcmp(zone, "UTC") || !strcmp(zone, "UTC0");
+}
+
 bool __tunix_c_locale_environment(int category) {
     Guard guard;
     const char* names[] = {"LC_CTYPE",   "LC_NUMERIC",  "LC_TIME",

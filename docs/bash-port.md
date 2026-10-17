@@ -1,5 +1,47 @@
 # Native Bash bring-up
 
+## Running the native shell
+
+The reduced Bash 5.3 port now links as a static native ELF and runs in Tunix.
+It uses Tunix libc, the native syscall ABI, native TLS and active CET shadow
+stacks. It does not link glibc or execute through Linux emulation.
+
+```sh
+make run BASH=1
+make test-bash
+make test-bash USER_TEST_CPUS=16
+```
+
+`BASH=1` builds the pinned source, embeds `/bin/bash` in the immutable root and
+launches it from init with `--noprofile --norc -i`, PATH=/bin, HOME=/, TZ=UTC0 and
+`tunix$ ` as the prompt. Type in the QEMU window: serial stdin is not PS/2 input.
+The terminal provides Backspace/Ctrl-U editing and Ctrl-D EOF. Init reaps the
+shell without respawning it. The default `BASH=0` retains the keyboard demo.
+There is no general coreutils installation; external commands must exist in the
+embedded namespace. Bash itself can execute nested `bash -c` commands.
+
+The command suite covers functions, arithmetic/parameter expansion, loops/case,
+globbing, cwd, exported variables, command substitution, pipes, here-documents,
+descriptor redirection, external exec/status, traps, background wait, timed read,
+and expected syntax/command/unsupported-feature failures. Interactive checks
+inject real PS/2 keys, verify executed output on serial and VGA, and test EOF/reaping.
+
+The deliberately reduced profile has these limits:
+
+- No Readline, history, multibyte locales, NLS, job control, network redirections
+  or process substitution. Terminal-generated signals/sessions remain absent.
+- Files are immutable. Device redirection works; file creation and temporary-file
+  operations fail EROFS. Here-documents up to 4096 bytes use a pipe; larger ones
+  currently fail rather than creating a temporary file.
+- Elapsed timing uses a shell-private monotonic helper. EPOCHSECONDS/EPOCHREALTIME
+  are not provided, and printf's current/start wall-time requests (-1/-2) fail.
+  Explicit timestamps format through the native UTC/C-locale calendar APIs.
+- `read -t` uses select, including POSIX mode. Interactive TMOUT reports an error
+  and exits because alarm timers are unavailable. No libc alarm/realtime stub is
+  installed. Random fallback seeds are not a cryptographic entropy source.
+- The static executable is ET_EXEC, not PIE. Existing exec argument/environment
+  limits apply. This is a source port, not a glibc ABI or full POSIX implementation.
+
 ## Scope and milestones
 
 Build a static native Bash using Tunix's libc and syscall ABI. This is a source
@@ -89,7 +131,7 @@ implementations. Verify inaccessible adjacent pages never get touched. Retain
 raw measurements under BUILD_DIR, distinguish host and guest results, and do
 not infer performance from instruction availability alone.
 
-## Current status
+## Libc foundation
 
 Source pinning and initial host symbol audit are complete. The first libc slice
 imports 19 unmodified musl string routines, with private alias declarations and
@@ -122,62 +164,97 @@ Environment ownership, mutation and fork recovery, plus C/POSIX locale selection
 and collation, have native guest tests. CET-aware setjmp/longjmp and signal-aware
 variants now pass deep/repeated/nested-signal, cross-thread rejection and fork
 coverage. Sorting/search and initial account, sleep, terminal-name and abort
-helpers also pass native guest tests. General scanf and remaining native
-compile/link gaps remain pending; see [the libc contracts](userspace.md) for precise limits. Native Bash configuration now succeeds and target compilation has begun, but
-linking and guest execution remain pending. Neither the host audit nor source
-preparation establishes native shell coverage.
+helpers also pass native guest tests. General scanf remains pending; see [the libc contracts](userspace.md) for precise
+limits. Required native Bash paths now compile, link and execute. Host audit and
+source preparation alone are not counted as native shell coverage.
 
 
-## Native build and next port gaps
+## Native build contracts
 
-`make bash-configure` builds the native libc archive and runs Bash configure with
-`tools/native-cc.py`. This wrapper reuses the actual userspace compiler flags
-(including FXSAVE policy), removes C++ options and the project-wide Werror policy
-for upstream C, excludes host libc headers/CRT, and links the native entry,
-archive and compiler libgcc. Unsupported `-l` libraries are rejected. Configure
-and compiler logs retain warnings; missing declarations remain compiler errors.
-Host-only generators use GCC with GNU C11. No guest program is executed as a
-configure probe. `ports/bash/config.site` supplies the subset of runtime answers
-established by guest tests and prevents host /dev detection.
+`make native-libc` produces the native archive. `make bash-configure` and
+`make bash-build` use tools/native-cc.py with native headers/CRT and the actual
+userspace CPU flags. Upstream warnings remain visible; missing declarations
+remain errors. Host-only generators use host GCC with GNU C11. No native configure
+probe executes on the build host. Runtime cache answers have corresponding guest
+tests; unsupported host /dev detection is disabled.
 
-`tools/build-bash.py` copies the pinned sources into a port tree named by the
-manifest/local-patch hash under BUILD_DIR/ports. Existing port trees and local
-edits are preserved. The local patches admit the Tunix target, select integer wait status and
-termios without advertising full POSIX conformance, and repair upstream
-minimal/single-byte configuration guards.
-Build products live in `BUILD_DIR/ports/bash-native-build`; original pinned
-sources remain untouched. `make bash-build` attempts compilation but is currently
-expected to fail on the remaining gaps. It is not a runnable-shell target yet.
+The wrapper resolves port static archives explicitly under BUILD_DIR and rejects
+unavailable -l dependencies. libc and compiler libgcc are the only implicit target
+libraries. Bash's environment override is disabled in favor of native libc, and
+native allocating getcwd avoids an incompatible upstream replacement.
 
-The first complete `make -k -j8` native compile inventory is retained locally in
-`build/ports/bash-native-inventory.log`. Next work is:
+Source trees retain their upstream/local-patch identity. Build objects are cleaned
+when that identity, native flags, headers, configuration or compiler wrappers
+change, preventing reuse across forced-FXSAVE and ordinary builds. Only the Bash
+executable target is built; host documentation converters are unnecessary.
+`BASH=1` strips debug sections from the embedded copy, preserving the ELF loader
+and SHSTK properties. The full debug executable stays in ports/bash-native-build.
 
-1. The nojobs wait-status assumption, single-byte glob/printf declarations and
-   disabled-network includes are now fixed. Keep these paths enabled in native
-   builds; avoid advertising unsupported POSIX options to select code paths.
-2. access/faccessat, bcopy/bzero and shared timeval declarations are implemented.
-   Continue with file-operation errors for the immutable VFS and other missing
-   libc contracts exposed by compilation.
-   Fix terminal adaptation to match the supported flags; do not silently accept
-   unsupported ISIG, serial parity or job-control behavior.
-3. Resolve timer/calendar dependencies explicitly. alarm and timer-driven shell
-   timeouts need either a native timer implementation or an explicit reduced
-   shell feature. struct timeval/tm and calendar conversions can be supplied
-   separately from current wall time. Never substitute uptime for CLOCK_REALTIME.
-4. Finish the link inventory (including any scanf/format helpers actually needed),
-   embed the static ELF and start the planned `bash -c` guest cases.
+### Earlier bring-up notes
 
-Sorting uses musl smoothsort with BMI1 trailing-zero operations in native code.
-Guest coverage includes guard-page record boundaries and concurrent sorting; no
-comparative throughput claim is made. Bootstrap account metadata is intentionally
-limited to UID 0; see [the libc contracts](userspace.md).
+The following notes record dependencies resolved before the runnable profile.
 
+### Terminal adaptation follow-up
 
-The next compile inventory is `build/ports/bash-access-inventory.log`. The
-minimal-configuration fixes compile successfully; current errors concentrate on
-alarm/time/calendar routines, terminal flags, and pathname mutation/temp-file
-helpers. This is still a compile inventory, not successful shell execution.
-Native access checks passed real-vs-effective credential, read-only namespace,
-capability confinement and descriptor-lookup-rights tests. The full userspace
-suite passed on four/sixteen CPUs and forced FXSAVE; host tests and production
-ring-3/keytest/GPR checks passed as well.
+Patch 0005 adapts Bash's one-character input helper to the supported termios
+controls. Tunix has no ISIG, NL-to-CR input conversion, or serial parity controls;
+its console already passes eight-bit input. Supported termios constants are now
+also macros so upstream `#ifdef OPOST`/`ONLCR` checks select existing behavior.
+No terminal signal or job-control support is implied.
+
+The patch also corrects Bash's fallback gethostname declaration and a one-byte
+out-of-bounds write. Without a hostname provider Bash still reports `unknown`;
+short buffers now fail with ENAMETOOLONG without writing outside the buffer.
+This is a Bash-local fallback, not a new libc system-identity API.
+
+`make test-bash-support` compiles the actual native Bash terminal/OS helper objects
+and links only their pure helper sections into a hosted harness. It checks input
+and output flags, no-echo/eight-bit behavior and hostname buffer boundaries.
+It does not execute a native ELF or establish guest shell coverage. The separate
+four-CPU `make test-keyboard` regression passed PS/2, VGA, canonical/raw input and
+reader lifecycle checks. Native configuration and the updated compile inventory
+are in `build/ports/bash-terminal-{configure,inventory}.log`; the terminal and
+hostname objects compiled at this point; the remaining dependencies were resolved
+by calendar APIs and the explicit runtime profile above.
+
+### Calendar conversion follow-up
+
+Native libc now supplies UTC calendar conversion, normalized timegm/mktime,
+thread-local gmtime/localtime, difftime and C-locale strftime using selected musl
+arithmetic. See docs/userspace.md for the deliberately UTC-only TZ contract.
+This resolves the calendar types/conversion/formatting dependency independently
+of a current wall clock. No uptime is exposed as calendar time, and no successful
+alarm or wall-clock stub has been added.
+
+Validation: `make test-libc-time` passed 30,031 host comparisons and formatting
+bounds; full userspace tests passed on four and sixteen CPUs and with forced
+FXSAVE. Logs are retained under `build/ports/calendar-*`. The updated native
+compile inventory is `build/ports/calendar-inventory.log`; this inventory led to the explicit runtime adaptations described above.
+Calendar qualification also passed production ring-3/keytest and GPR checks.
+Subsequent native shell execution is covered by the Bash-specific tests above.
+
+## Follow-up work
+
+The five-stage minimal-shell bring-up is implemented. Expansion beyond this
+profile should add actual wall-clock acquisition and alarm semantics, writable
+anonymous temporary backing, broader utilities and script files, and eventually
+sessions/foreground groups/terminal signals before enabling job control or
+Readline/history. Persistent filesystems remain a separate user-directed task.
+General scanf, non-UTC timezones and fuller locale/standards conformance are libc
+follow-ups, not hidden prerequisites for the current shell.
+
+## Validation results
+
+The native command suite passed on four and sixteen KVM CPUs. The four-CPU
+forced-FXSAVE build also passed the complete userspace and Bash suites. Fresh
+build directories passed `make test-bash`, including PS/2 typing, Backspace,
+executed command output, VGA rendering, Ctrl-D and init reaping. The production
+SELF_TESTS=0/SCHED_DEBUG=0 build passed the same interactive checks. Kernel GPR
+checks and the full host suite passed. ELF inspection confirms a static ET_EXEC
+with SHSTK property, native TLS and no interpreter segment.
+
+Logs are under `build/ports/bash-target-test.log`, `bash-16cpu-test.log`,
+`bash-fxsave-test.log`, `bash-production-test.log` and `bash-all-host.log`.
+These are functional VM results, not hardware throughput measurements. The
+upstream build environment strips inherited MAKEFLAGS/MAKEOVERRIDES so Tunix's
+BUILD_DIR cannot override Bash's unrelated recursive-build variable.

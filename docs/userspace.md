@@ -4,7 +4,7 @@ Tunix boots static and dynamically linked ELF64 programs in ring 3. Init is user
 orphaned children. The kernel ownership process is ID 0; internal kernel-thread
 and ownership-group IDs are separate from the public userspace PID/TID namespace.
 Public IDs are positive signed 32-bit values and are never recycled during a boot.
-The existing FIFO scheduler serves both kernel and user threads.
+The default CPU-local EEVDF scheduler serves both kernel and user threads.
 
 ## Build and boot
 
@@ -18,19 +18,20 @@ make test-userspace USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC USER_TEST_CPUS=4
 ```
 
 `mk/userspace.mk` builds freestanding libc/startup, `/bin/init`, `/bin/child`,
-`/bin/keytest`, `/lib/ld-tunix.so`, and `/lib/libtest.so`.
+`/bin/keytest`, `/lib/ld-tunix.so`, and `/lib/libtest.so`. `BASH=1` also builds
+and embeds the static `/bin/bash`; see [the native shell profile](bash-port.md).
 The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel
 and these payloads from the existing raw-sector image; no filesystem, mount,
 partition table, or host disk installation is involved. The executable catalog
 uses the immutable embedded filesystem backend. `execve` resolves bundled
-executables through the kernel VFS, including relative paths. `/bin/keytest` is also bundled. Persistent filesystems, the shell
+executables through the kernel VFS, including relative paths. Persistent filesystems
 remain future work. See [the IPC contract](ipc.md) for credentials, confinement,
 channels/pipes, UNIX socket pairs, scoped services, descriptor passing, shared
 backing/seals, SPSC rings and the implemented POSIX/SysV compatibility subsets.
 
 `SELF_TESTS=1` includes the userspace regression program. `SELF_TESTS=0` builds
-a small init that prints on VGA/serial, launches `/bin/keytest`, and reaps adopted
-children. Init remains alive; its termination is a fatal system error.
+a small init that prints on VGA/serial, launches `/bin/keytest` (or `/bin/bash`
+with BASH=1), and reaps adopted children. Init remains alive; its termination is a fatal system error.
 Descriptors 0–2 open `/dev/console`; stdin now reads PS/2 terminal input.
 [VFS and keyboard design](vfs.md) documents shared open-file descriptions,
 devfs, pathname resolution, terminal controls, testing and remaining limits.
@@ -843,3 +844,40 @@ encodings without enabling their creation. bcopy uses overlap-safe movement and
 bzero clears exactly the requested range. The expanded libc tests include these
 helpers and path access; four/sixteen-CPU, forced-FXSAVE and production/GPR checks
 passed, along with host regressions.
+
+### Calendar conversion subset
+
+`<time.h>` now provides struct tm, gmtime/gmtime_r, localtime/localtime_r,
+timegm/mktime, difftime, strftime and tzset. Gregorian conversion uses selected
+musl 1.2.6 arithmetic with signed 64-bit seconds and overflow checking against
+struct tm's signed-int year. timegm/mktime normalize out-of-range fields and
+publish the normalized result only on success. A valid timestamp of -1 is not
+an error; conversion overflow sets EOVERFLOW. Non-reentrant conversion functions
+share one result per thread. difftime avoids signed subtraction overflow and
+preserves small differences between large timestamps.
+
+Local time currently supports only UTC: absent/empty TZ, UTC and UTC0. Other TZ
+values cause localtime/localtime_r and mktime to fail with ENOTSUP; tzset records
+that error through errno. UTC conversion is independent of TZ. Environment
+selection uses libc's existing lock/fork recovery; there is no separate timezone
+cache or new fork lock. Timezone files, offset/DST rule parsing and public
+legacy timezone globals remain deferred.
+
+strftime uses the C locale, including calendar names, composite formats, ISO
+week numbers and numeric UTC offsets. It formats supplied timestamps and does
+not read a clock. This addition does **not** implement time/gettimeofday,
+CLOCK_REALTIME or alarm timers. CLOCK_MONOTONIC retains its existing meaning.
+
+`make test-libc-time` compares production calendar arithmetic and the formatting
+algorithm with host libc over 30,031 cases, including negative and distant dates,
+normalization, leap/century boundaries and output buffer limits. Native guest
+coverage checks the wrappers, TLS isolation, error rollback, timezone rejection
+and formatting through Tunix libc. Four-/sixteen-CPU and forced-FXSAVE full
+userspace suites passed.
+
+
+Native getcwd supports the allocating extension: a null buffer with nonzero size
+allocates that capacity, and a null buffer with size zero grows storage on ERANGE.
+The caller frees successful results. Failures free intermediate storage and retain
+the kernel error; a nonnull buffer with size zero still fails EINVAL. Native Bash
+uses this implementation rather than its directory-walking replacement.
