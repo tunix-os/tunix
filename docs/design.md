@@ -339,15 +339,18 @@ on KVM as well.
 The TLB test directly replaces a solely owned PTE after warming every CPU's
 translation, then tests both the production full shootdown and the exact
 INVPCID type-1 helper; descriptor PCID=0 works even with CR4.PCIDE clear.
-This host's native and KVM CPUID report PCID absent. A disposable guest with
+That historical host's native and KVM CPUID reported PCID absent. A disposable
+guest with
 QEMU's forced PCID override raised #GP on the CR4.PCIDE write. Production
-gates PCID independently and requires INVPCID for invalidation; an active
-PCID boot still needs a capable platform. Do not infer support from Zen model
+gates PCID independently and requires INVPCID for invalidation. The N100
+subsequently passed active-PCID KVM tests on 2026-10-18, including warmed TLB
+replacement, acknowledged shootdowns and the userspace/Bash suite on four CPUs.
+Do not infer support from Zen model
 names or conflate INVPCID with PCID. The architectural tests verify behavior,
 not performance. The initial tag pair is recycled on scheduler admission rather
 than retained for inactive processes.
 
-Build the pinned local emulator with `make qemu-build` before any VM validation;
+Build the local emulator with `make qemu-build` before any VM validation;
 all Makefile VM targets use that binary across BUILD_DIR variants. See
 [build prerequisites](../README.md#build-and-run) for dependencies and cleanup behavior.
 
@@ -355,7 +358,7 @@ The CET baseline was validated with local QEMU 11.0.0/KVM at 1, 4 and 16 CPUs,
 including user/kernel enforcement, allocation rollback, signal nesting, and
 XSAVE/XSAVEC/FXSAVE PKRU preservation. Production builds, PS/2/VGA tests,
 xAPIC/countdown/reference-clock fallback, native monitor wakes, and platform/fault
-regressions passed. The current KVM profile exposes XCR0=0x207 and no PCID;
+regressions passed. That historical KVM profile exposed XCR0=0x207 and no PCID;
 AVX-512 execution and active PCID are not coverage claims for this CET run.
 The four-CPU KVM microbenchmark reported approximately 2160/2855 TSC ticks for
 GPR/full-state IRQ entry and 1754–2732 ticks for a shared-space 256-byte copyout/in.
@@ -390,7 +393,8 @@ preserving the caller's identity. Stage 4 adds atomic/futex synchronization,
 bounded capability-qualified hardware waits, and benchmarks. The IPC work extends
 this with backing-object futex identity and process-shared primitives.
 The futex hash mixes full keys to avoid aligned-object bucket concentration.
-The general atfork/libc-lock audit remains stage 5. See
+The stage-5 atfork/libc-lock audit is implemented, including the later Bash libc
+state domains. See
 [synchronization and measurements](synchronization.md) and
 [userspace contracts](userspace.md#thread-runtime-stages-13) for POSIX behavior,
 resource bounds, raw-clone interoperability, and supported API limits.

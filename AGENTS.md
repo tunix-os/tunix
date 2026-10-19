@@ -32,10 +32,38 @@ thread extended-state preservation. Ring-3 execution, private address spaces,
 COW fork, clone, exec, exit/wait, basic POSIX-oriented signals, minimal libc/init,
 and driver-thread IRQ notifications are implemented. The kernel VFS provides an
 immutable embedded root, devfs and real open-file descriptions; PS/2 input feeds a terminal and
-userspace typing demo. Copied channels, pipes, poll/select and UNIX stream/sequenced-packet socket pairs are implemented;
-persistent filesystems and remaining IPC stages are future work. A reduced native
+userspace typing demo. Copied channels, pipes, poll/select, UNIX socket pairs,
+descriptor transfer, scoped
+services, shared backing/rings and bounded POSIX/SysV IPC subsets are implemented;
+persistent filesystems and the extensions listed in docs/ipc.md remain future
+work. A reduced native
 Bash runs by default with `make run` (`BASH=0` selects keytest). Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
+
+## Current development host (2026-10-18)
+
+The development host is an Intel N100 with four cores, no SMT and one LLC.
+Run directly on the host. Guest performance checks must use fewer than four
+vCPUs, normally two, with sequential VM runs and no concurrent build/stress
+workloads. Spare cores reduce but do not eliminate host interference. Functional
+coverage may use four or more vCPUs when its purpose requires it; do not treat
+oversubscribed functional runs as performance evidence. Benchmark defaults are
+now two CPUs (`QEMU_CPUS`, `USER_TEST_CPUS`, `SCHED_COMPARE_CPUS` overrides).
+For synchronization comparisons, pin vCPUs to host CPUs 1/2 and QEMU helpers
+to 0/3 using `SYNC_BENCH_VCPU_CPUS=1,2 SYNC_BENCH_HELPER_CPUS=0,3`; add
+`SYNC_BENCH_REQUIRE_BACKEND=waitpkg` for WAITPKG comparisons. Retain
+verified affinity reports. Pinning prevents vCPU migration, not unrelated host
+execution or interrupts on those cores. Reject WAITPKG performance comparisons
+when common-TSC/CPL3 qualification fails. Split-LLC and SMT benchmark profiles
+require a different host.
+
+Keep the initialized vanilla QEMU v11.1.2 checkout (`4fc49f46dc`). The historical
+superproject gitlink (`4dbb133bcd`) records an unpublished MWAITX passthrough patch
+that is unavailable here. Do not reset the checkout or try to recover that patch
+as part of routine N100 work. The N100 has no MWAITX. Active PCID passed the KVM
+TLB/shootdown and userspace/Bash suites; WAITPKG passed CPL3 qualification and is
+selected by libc AUTO on this Intel host;
+see docs/synchronization.md for selection and validation evidence.
 
 ## Collaboration and execution
 
@@ -99,8 +127,11 @@ make run
 ```
 
 `make qemu-build` is a required setup step. `tools/build-qemu.sh` builds the
-`qemu/` submodule (forked from v11.1.2), initializing it if absent, with GTK/KVM/TCG
-support and no system install. Preserve initialized checkouts and local patches. It defaults to eight build jobs (`QEMU_BUILD_JOBS` overrides this).
+`qemu/` checkout with GTK/KVM/TCG support and no system install. Preserve the
+initialized vanilla v11.1.2 checkout on the N100. Automatic submodule initialization
+uses the historical unpublished gitlink and cannot recover it here; fresh setups
+need vanilla v11.1.2 supplied at `qemu/`. Preserve existing local patches elsewhere.
+It defaults to eight build jobs (`QEMU_BUILD_JOBS` overrides this).
 `make clean` with the default BUILD_DIR also deletes this tool; rebuild it afterward.
 
 Native x86_64 GCC/binutils work without linking host libc or libstdc++.
@@ -110,10 +141,13 @@ GRUB modules are installed somewhere other than `/usr/lib/grub/i386-pc`.
 
 `make run` (alias `make qemu`), `make run-headless`, and `make debug` default to
 `-cpu host,migratable=off -accel kvm`. They intentionally do not silently fall back to TCG.
-Interactive targets default to `QEMU_WAIT=mwaitx` with `cpu-pm=on`;
-select `QEMU_WAIT=waitpkg` for WAITPKG exposure or `QEMU_WAIT=none` to mask both.
-Neither profile forces unsupported features; WAITPKG remains diagnostic in libc.
-Test/benchmark opt-ins are independent. QEMU defaults to four CPUs and 4096 MiB RAM; use `QEMU_CPUS=4` for SMP and
+Interactive targets default to `QEMU_WAIT=waitpkg` with `cpu-pm=off`;
+`QEMU_WAIT=none` masks user wait extensions. Masks for the fork-only `mwaitx`
+property are emitted only when QEMU recognizes it. The historical `mwaitx` profile
+retains `cpu-pm=on`, but needs the unavailable AMD patch and actual host support.
+No profile forces unsupported features; libc AUTO uses qualified hardware waits.
+Test/benchmark opt-ins are independent. Interactive QEMU defaults to four CPUs
+and 4096 MiB RAM; benchmark targets default to two CPUs. Use `QEMU_CPUS=4` for functional SMP and
 `QEMU_MEMORY=5G` for high-memory coverage. Ctrl-a x exits terminal QEMU.
 
 ```sh
@@ -284,7 +318,8 @@ git diff --check
 
 Smoke and regression targets now default to **KVM** with `host,migratable=off`.
 CET virtualization needs QEMU 11+ and a supporting host kernel; QEMU 8.2 masks CET
-on this host even though `/dev/kvm` advertises it. Build the pinned emulator first
+on the historical AMD host even though `/dev/kvm` advertised it. Build the local
+emulator first
 with `make qemu-build`; every VM target uses `build/tools/qemu-build/qemu-system-x86_64`
 independently of `BUILD_DIR` and ignores `QEMU` overrides.
 Never fake CPUID support. TCG is retained for intentional baseline rejection.
@@ -294,7 +329,7 @@ Never fake CPUID support. TCG is retained for intentional baseline rejection.
 make disk BUILD_DIR=build/kvm
 python3 tools/smoke.py --disk build/kvm/images/tunix.img --accel kvm --cpu host --cpus 4 --timeout 45
 make test-kvm test-kvm-monitor
-make benchmark QEMU_CPUS=4
+make benchmark QEMU_CPUS=2
 ```
 
 The KVM test targets default to `KVM_TEST_CPU=host,migratable=off` and
@@ -335,12 +370,11 @@ AVX-512 components passed using XSAVEOPT and forced XSAVEC. Reference-clock/HLT
 fallbacks, the ACPI-PM reference variant, and production builds also passed;
 host tests remain useful; this predates the mandatory CET baseline.
 
-Active PCID is still unvalidated on capable hardware: native host and KVM CPUID
-both report it absent here, and forcing its advertisement in a disposable guest
-caused #GP at the CR4.PCIDE write. Keep the feature-based gate; do not infer
-support from AMD generation names or confuse INVPCID with PCID. Recheck
-capabilities on each machine and distinguish host access from tool sandbox
-visibility. TCG timing is not evidence of hardware performance.
+The earlier AMD host and KVM profile reported PCID absent; forcing its advertisement
+caused #GP at CR4.PCIDE. The N100 now supplies active-PCID functional coverage,
+including TLB/shootdowns and userspace/Bash. Keep the feature-based gate; do not
+infer support from generation names or confuse INVPCID with PCID. Recheck actual
+capabilities on each machine. TCG timing is not hardware performance evidence.
 
 ## Userspace-specific workflow
 
@@ -385,7 +419,7 @@ Terminal waits hold no file/terminal mutex while sleeping; signals/termination
 wake readers, and checked EFAULT copies must not consume queued input.
 Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control, ISIG, USB/mouse,
 LED updates, extra layouts, mutable namespaces, disk filesystems,
-remaining IPC stages and actual userspace filesystem/device backends remain deferred.
+pathname IPC integration and actual userspace filesystem/device backends remain deferred.
 
 ## VM/isolation/loader validation additions
 
@@ -397,8 +431,8 @@ counter/TSC generator; no security-strength entropy claim is made.
 
 Host tests include the production interpreter parser/relocation validation.
 Userspace tests require demand/COW race and KPTI/ELF markers. Use a boot requiring
-keytest: ready> to include static PIE/TLS coverage. Active PCID still requires
-capable hardware; do not count forced CPUID or successful no-PCID boot as coverage.
+keytest: ready> to include static PIE/TLS coverage. Preserve the active-PCID N100
+coverage; forced CPUID or successful no-PCID boot is not equivalent coverage.
 
 ## CET/PKU validation update (2026-10-14)
 
@@ -434,29 +468,39 @@ Read docs/synchronization.md before extending these contracts.
 
 Hardware-wait enumeration is distinct from CPL3 execution qualification. Libc
 probes before constructors, uses at most four independently bounded attempts,
-and parks promptly on one CPU. Qualified MWAITX is preferred for semaphore/condition
-handoffs (including condition lock/mutex reacquisition) based on native and VM
-measurements; unrelated locks retain PAUSE/futex; WAITPKG remains diagnostic pending real hardware coverage.
-The current host executes MWAITX natively; KVM omits it from supported CPUID,
-but the QEMU fork permits gated native passthrough with cpu-pm=on and actual host
-support. CPL3 waits, store/timer behavior and KVM exit rates passed at 4/16 CPUs
-without a KVM patch. `make test-mwaitx` reproduces this experiment. Never force
+and parks promptly on one CPU. AUTO prefers qualified MWAITX, then WAITPKG,
+for event waits, internal metadata locks and shared rings. WAITPKG-backed
+mutex/RW acquisition instead uses PAUSE/futex, following pinned N100 comparisons;
+MWAITX retains its hardware preference. Explicit modes bypass this AUTO policy
+exception but never qualification. If neither backend qualifies, AUTO uses
+bounded PAUSE/futex.
+When returning to the MWAITX host, follow the open benchmarking checklist in
+`docs/synchronization.md#follow-up-rebenchmark-auto-on-the-mwaitx-system` before
+extending the WAITPKG mutex/RW exception to MWAITX.
+WAITPKG is the normal AUTO backend on the N100; explicit diagnostic modes remain
+available. Qualification establishes legal execution, not a universal speedup.
+The historical AMD host executed MWAITX natively and through an unpublished QEMU
+patch with cpu-pm=on. CPL3 waits, store/timer behavior and KVM exit rates passed
+at 4/16 CPUs without a KVM patch. `make test-mwaitx` requires that QEMU patch and
+a supporting AMD host; vanilla QEMU on the N100 cannot reproduce it. Never force
 unsupported feature bits to turn unavailable guest coverage into a pass.
 `make test-sync` aliases userspace regressions; `make benchmark-userspace` retains
 samples/metadata under BUILD_DIR; `make test-user-waits` tests production helpers
 in a native host harness. Keep benchmark counters under PERF_TESTS and libc
 selection/counters under SELF_TESTS or PERF_TESTS. Scheduler policy is unchanged.
 
-For the account-independent continuation plan, read
-[docs/thread-runtime-handoff.md](docs/thread-runtime-handoff.md). It records the
-completed stages 1–6, CPU/state contracts, optional-hardware limits, and reproduction
-commands. Follow the user's next instruction before advancing stages.
+For thread-runtime history, read
+[docs/thread-runtime-handoff.md](docs/thread-runtime-handoff.md). It records
+stages 1–6 and historical measurements; use the current userspace, synchronization
+and task-scalability docs for contracts and reproduction. Follow the user's next
+instruction before starting new implementation work.
 
 ## Thread runtime stages 5/6
 
 `pthread_atfork` snapshots up to 128 registrations and invokes prepare in reverse,
 parent/child in forward order, outside libc locks. Internal fork lock order is
-transactions -> thread/key registry -> active once frames -> named semaphore cache -> atexit -> atfork.
+transactions -> thread/key registry -> active once frames -> named semaphore cache ->
+environment -> stdio registry/streams -> allocator -> atexit -> atfork.
 Repair sibling once initializers before reclaiming vanished stacks; preserve the
 caller's active initializer frames. Application locks are not automatically repaired.
 Read the lifecycle audit in docs/userspace.md before adding libc-owned shared state.
@@ -485,8 +529,8 @@ files and register readiness subscriptions; unsubscribe before dropping pins.
 Signals/retirement wake Task::interrupt_wait while tasks_lock protects its lifetime;
 wait predicates must never acquire tasks_lock. Source/queue notifications occur
 after releasing transport state locks. Read copyout reserves the queue head and
-consumes only after success. Read docs/ipc.md for limits and remaining stages.
-`make benchmark-ipc USER_TEST_CPUS=4` retains VM round-trip samples. RAM copy
+consumes only after success. Read docs/ipc.md for the delivered subset and remaining extensions.
+`make benchmark-ipc USER_TEST_CPUS=2` retains VM round-trip samples. RAM copy
 helpers use baseline-safe REP instructions with ERMS/FSRM tuning; never pass raw
 user pointers or MMIO, weaken checked-copy locking, or enable SIMD globally.
 
@@ -622,11 +666,11 @@ dispatch, removal or incompatible affinity. Replanning must not redirect an
 accepted handoff indefinitely. The commitment does not release a live CPU slot;
 only its owner can acknowledge off-stack. Preserve the host churn regression.
 
-For dynamic task/process work, read `docs/task-scalability-plan.md`. Stage 1
-implements dynamic kernel objects and admission; later stages address indexed
-identities, retirement, timers, H1/VA scaling and libc. Target up to 65,536 tasks
-in a guest with up to 32 GiB RAM. H2 remains a bounded experiment. Neither this
-target nor million-task qualification is established by Stage 1.
+For dynamic task/process work, read `docs/task-scalability-plan.md`. Stages 1–6
+implement dynamic admission, indexed identities, queued retirement, intrusive
+timers, H1/VA scaling and libc registries. Historical AMD qualification reached
+65,536 application pthreads in a 32-GiB guest. This is not N100 capacity evidence
+or million-task qualification. H2 remains a bounded experiment.
 
 ## Native Bash port
 

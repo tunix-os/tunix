@@ -949,8 +949,9 @@ limits. Final validation includes:
 
 `build/scheduler-dispatch-validation.log` records completion of the final pipeline;
 `build/scheduler-dispatch-host.log` and the per-matrix manifests/logs retain its
-commands and results. Generated artifacts stay outside Git. Active PCID and
-WAITPKG still require capable hardware; these scheduler tests do not create that
-coverage. Remaining work is workload-driven tuning and research—especially H2
+commands and results. Generated artifacts stay outside Git. These historical
+scheduler tests did not exercise active PCID or WAITPKG. Subsequent N100 coverage
+is recorded in design.md and synchronization.md; these results are not
+measurements of those features on the N100. Remaining work is workload-driven tuning and research—especially H2
 churn/relocation costs, broader process-hint evidence, SMT capacity weighting and
 NUMA—not unfinished steps in this five-stage implementation.

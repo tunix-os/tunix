@@ -336,6 +336,12 @@ void lifecycle_benchmarks() {
 }
 
 extern "C" void sync_benchmarks() {
+    // The host runner pauses here to move late QEMU helpers off vCPU cores.
+    // Missing this window is a runner failure, never partially pinned evidence.
+    const char checkpoint[] = "sync-bench: placement checkpoint\n";
+    check(write(1, checkpoint, sizeof(checkpoint) - 1) == sizeof(checkpoint) - 1);
+    const timespec placement_delay{1, 0};
+    check(!nanosleep(&placement_delay, nullptr));
     tunix_wait_info info{};
     check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0));
     frequency = info.tsc_hz;
@@ -348,21 +354,31 @@ extern "C" void sync_benchmarks() {
     configuration.field("warmups", warmups);
     configuration.field("samples", samples);
     configuration.field("iterations", iterations);
+    configuration.field("interleaved_modes", 1);
     configuration.finish();
+    bool available[5]{};
     for (int mode = TUNIX_SYNC_AUTO; mode <= TUNIX_SYNC_WAITPKG; ++mode) {
-        if (tunix_sync_set_wait(mode)) {
+        available[mode] = !tunix_sync_set_wait(mode);
+        if (!available[mode]) {
             Line unavailable;
             unavailable.text("sync-bench-unavailable mode=");
             unavailable.text(modes[mode]);
             unavailable.finish();
-            continue;
         }
-        for (unsigned threads = 1; threads <= maximum_threads; threads *= 2) {
-            for (unsigned workload = 0; workload <= 7; ++workload) {
-                if ((workload == 4 || workload == 5) && threads != 2)
+    }
+    for (unsigned threads = 1; threads <= maximum_threads; threads *= 2) {
+        for (unsigned workload = 0; workload <= 7; ++workload) {
+            if ((workload == 4 || workload == 5) && threads != 2)
+                continue;
+            if (threads == 1 && workload != 0 && workload != 6)
+                continue;
+            // Compare the same workload adjacently and rotate the first mode
+            // across cases so that AUTO does not always run first.
+            for (unsigned offset = 0; offset < 5; ++offset) {
+                const auto mode = (threads + workload + offset) % 5;
+                if (!available[mode])
                     continue;
-                if (threads == 1 && workload != 0 && workload != 6)
-                    continue;
+                check(!tunix_sync_set_wait(mode));
                 benchmark(mode, workload, threads);
             }
         }

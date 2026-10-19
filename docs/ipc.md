@@ -295,7 +295,7 @@ described below; pathname-bound sockets remain pending.
 
 ## Copy tuning and benchmark reproduction
 
-`make benchmark-ipc USER_TEST_CPUS=4` runs thread/process round trips through pipes
+`make benchmark-ipc USER_TEST_CPUS=2` runs thread/process round trips through pipes
 and channels at 16/64/256/4096 bytes, retaining nine warmed samples per workload,
 p50/p95/p99/max and metadata under BUILD_DIR. These are virtualized round-trip
 wall times, including clock-read syscall and scheduler costs; they are neither

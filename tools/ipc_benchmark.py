@@ -17,7 +17,7 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--cpus', type=int, default=4)
+    parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--topology', help='guest -smp layout')
     parser.add_argument('--vcpu-cpus', help='ordered host CPU assignment')
     parser.add_argument('--helper-cpus', help='host CPU assignment for QEMU helpers')

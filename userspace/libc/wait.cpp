@@ -16,7 +16,7 @@ namespace {
 uint64_t usable;
 unsigned cpus = 1, ticks = 1;
 int selected = TUNIX_SYNC_AUTO;
-int handoff_mode = TUNIX_SYNC_PAUSE;
+int automatic_mode = TUNIX_SYNC_PAUSE;
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 __thread tunix_sync_stats counters;
 // sem_post may run in a signal handler while another operation updates these
@@ -95,16 +95,23 @@ void initialize_wait() {
     sigaction(SIGSEGV, &old_segv, nullptr);
     sigaction(SIGILL, &old_ill, nullptr);
     errno = saved_errno;
-    // VM handoff measurements favor MWAITX; mutex/RW results are mixed.
-    // Qualification and the bounded PAUSE/futex fallback apply independently.
+    // Prefer an execution-qualified hardware wait for bounded contention.
     if (usable & TU_WAIT_MWAITX)
-        handoff_mode = TUNIX_SYNC_MWAITX;
+        automatic_mode = TUNIX_SYNC_MWAITX;
+    else if (usable & TU_WAIT_WAITPKG)
+        automatic_mode = TUNIX_SYNC_WAITPKG;
 }
 
-void brief_wait(uint32_t* word, uint32_t expected, bool handoff) {
+void brief_wait(uint32_t* word, uint32_t expected, WaitKind kind) {
     int mode = __atomic_load_n(&selected, __ATOMIC_RELAXED);
-    if (mode == TUNIX_SYNC_AUTO)
-        mode = handoff ? handoff_mode : TUNIX_SYNC_PAUSE;
+    if (mode == TUNIX_SYNC_AUTO) {
+        mode = automatic_mode;
+        // Pinned N100 comparisons favor PAUSE/futex for mutex/RW acquisition,
+        // while semaphore handoffs benefit from WAITPKG. Keep this exception
+        // backend-specific; forced diagnostics still exercise every path.
+        if (mode == TUNIX_SYNC_WAITPKG && kind == WaitKind::lock)
+            mode = TUNIX_SYNC_PAUSE;
+    }
     if (cpus < 2 || mode == TUNIX_SYNC_PARK)
         return;
     // Fixed attempt count also bounds spinning when the TSC is not qualified.

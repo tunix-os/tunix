@@ -25,7 +25,7 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--cpus', type=int, default=4)
+    parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--label', help='image label; defaults to the expected policy')
     parser.add_argument('--policy', choices=('fifo', 'eevdf-local', 'eevdf-llc', 'eevdf-shared'), default='eevdf-llc')

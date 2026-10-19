@@ -62,9 +62,9 @@ def summarize(text):
     if not results:
         raise ValueError("no benchmark samples")
     for result in results:
-        if (result["mode"] == "auto" and result["case"] not in
-                ("cond-pingpong", "sem-pingpong") and result["hardware_attempts"]):
-            raise ValueError("AUTO lock policy unexpectedly used a hardware wait")
+        if (result["mode"] == "auto" and result["hardware_attempts"] and
+                (configuration["cpus"] < 2 or not configuration["usable"])):
+            raise ValueError("AUTO used a hardware wait without a qualified SMP backend")
     lifecycle = []
     for case, rows in runtime.items():
         if sorted(r["sample"] for r in rows) != list(range(configuration["samples"])):
@@ -82,11 +82,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=ROOT / "build/sync-benchmark/results")
-    parser.add_argument("--cpus", type=int, default=4)
+    parser.add_argument("--cpus", type=int, default=2)
     parser.add_argument("--cpu", default="host,migratable=off")
     parser.add_argument("--cpu-pm", action="store_true")
+    parser.add_argument("--vcpu-cpus", help="ordered host CPU list, one core per vCPU")
+    parser.add_argument("--helper-cpus", help="separate host CPUs for QEMU helper threads")
+    parser.add_argument("--require-backend", choices=("mwaitx", "waitpkg"),
+                        help="stop and fail if the requested backend does not qualify")
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
+    if (args.vcpu_cpus is None) != (args.helper_cpus is None):
+        parser.error("pinning requires both --vcpu-cpus and --helper-cpus")
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "results.json").unlink(missing_ok=True)
     command = [sys.executable, str(ROOT / "tools/smoke.py"), "--disk", str(args.disk),
@@ -95,12 +101,25 @@ def main():
                "userspace: synchronization benchmarks passed"]
     if args.cpu_pm:
         command.append("--cpu-pm")
+    unavailable_marker = f"sync-bench-unavailable mode={args.require_backend}"
+    if args.require_backend:
+        command += ["--expect-any", unavailable_marker]
+    affinity_path = args.output / "affinity.json"
+    if args.vcpu_cpus is not None:
+        command += ["--vcpu-cpus", args.vcpu_cpus, "--helper-cpus", args.helper_cpus,
+                    "--affinity-report", str(affinity_path),
+                    "--pin-checkpoint", "sync-bench: placement checkpoint",
+                    "--pin-measurement-start", "sync-bench-config"]
     usage_before = resource.getrusage(resource.RUSAGE_CHILDREN)
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (args.output / "serial.log").write_text(result.stdout)
     if result.returncode:
         print(result.stdout)
         return result.returncode
+    if args.require_backend and unavailable_marker in result.stdout:
+        print(result.stdout)
+        print(f"FAIL: required {args.require_backend} backend did not qualify")
+        return 1
     data = summarize(result.stdout)
     usage_after = resource.getrusage(resource.RUSAGE_CHILDREN)
     xstate = re.search(r"xstate: save=(\S+) bytes=(\d+) mask=(0x[0-9a-fA-F]+)", result.stdout)
@@ -110,6 +129,8 @@ def main():
         "host_child_cpu_seconds": (usage_after.ru_utime + usage_after.ru_stime -
                                    usage_before.ru_utime - usage_before.ru_stime),
         "host": platform.platform(), "allowed_host_cpus": sorted(os.sched_getaffinity(0)),
+        "affinity": (json.loads(affinity_path.read_text())
+                     if args.vcpu_cpus is not None else None),
         "host_cpuinfo": Path("/proc/cpuinfo").read_text().split("\n\n", 1)[0],
         "qemu_sha256": hashlib.sha256(QEMU.read_bytes()).hexdigest(),
         "disk_sha256": hashlib.sha256(args.disk.read_bytes()).hexdigest(),

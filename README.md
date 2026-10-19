@@ -39,21 +39,29 @@ make run
 `make run`, `make run-headless`, and `make debug` default to **`-cpu host,migratable=off -accel kvm`**.
 KVM must be available and accessible; these targets do not silently fall back.
 The guest must satisfy the CPUID feature contract even when launched with host
-features. Interactive launches default to `QEMU_WAIT=mwaitx`, enabling native
-MWAITX passthrough with `cpu-pm=on` for the Zen 3 development host. Use
-`make run QEMU_WAIT=waitpkg` on a WAITPKG host or `make run QEMU_WAIT=none`
-to disable both user wait extensions. These profiles mask the other extension;
-they never force unsupported features on. Migration remains disabled.
-WAITPKG exposure enables qualification and diagnostic tests; libc AUTO retains
-PAUSE/futex until WAITPKG performance is validated on real hardware.
+features. Interactive launches default to `QEMU_WAIT=waitpkg`, exposing available
+WAITPKG with `cpu-pm=off` on the Intel N100 development host.
+`make run QEMU_WAIT=none` masks user wait extensions. The historical
+`QEMU_WAIT=mwaitx` profile uses `cpu-pm=on` and needs the unpublished AMD
+passthrough patch for MWAITX execution. Masks for its custom `mwaitx` property
+are added only when the emulator recognizes it. Profiles never force unsupported
+features on. Migration remains disabled.
+Libc AUTO prefers execution-qualified MWAITX, then WAITPKG, with PAUSE/futex
+fallback. WAITPKG-backed mutex/RW acquisition uses PAUSE/futex following pinned
+N100 comparisons; event waits retain hardware waits. All waits are bounded;
+one-CPU guests promptly park.
 Regression and benchmark targets retain their separate wait opt-ins.
 Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
 
-Building the local **QEMU fork based on v11.1.2 is a prerequisite** for running
-or testing the OS. `make qemu-build` builds the `qemu/` submodule with x86-64
-KVM/TCG and GTK support, initializing that submodule if absent. The superproject's
-gitlink pins the source revision; initialized checkouts and local patches are
-preserved. The first build needs network access for QEMU's build dependencies.
+Building local **QEMU v11.1.2 is a prerequisite** for running or testing the OS.
+`make qemu-build` builds the `qemu/` submodule with x86-64
+KVM/TCG and GTK support, preserving initialized checkouts and local patches.
+The N100 uses vanilla tag `v11.1.2` (`4fc49f46dc`). The superproject's older
+gitlink names the AMD MWAITX patch (`4dbb133bcd`), which was never pushed and is
+unavailable on this host. Keep the intentional checkout difference. Automatic
+submodule initialization needs that recorded commit; a fresh setup must instead
+provide vanilla v11.1.2 at `qemu/` until the historical fork is recovered. The
+first build needs network access for QEMU's build dependencies.
 Set `QEMU_BUILD_JOBS=4 make qemu-build` to limit parallelism (default: 8).
 Repeated invocations reuse compiled objects. When migrating from the old tarball
 source, the script preserves the old build as `build/tools/qemu-build.previous.*`
@@ -92,7 +100,7 @@ make test-user-waits                 # native-host hardware-wait helper tests
 make test-mwaitx                     # native guest MWAITX timing/store/VM-exit qualification
 make test-keyboard                   # inject real PS/2 keys; verify VGA and terminal reads
 make test-userspace USER_TEST_CPUS=16 # full userspace suite with SMP stress
-make benchmark QEMU_CPUS=4            # host/KVM performance measurements
+make benchmark QEMU_CPUS=2            # host/KVM performance measurements
 make debug                           # paused KVM guest, GDB on localhost:1234
 gdb build/kernel/tunix.elf
 # target remote :1234
@@ -109,11 +117,19 @@ hobby VMs do not need migration between hosts; expose that feature with
 `QEMU_CPU=host,migratable=off`. Native monitor waits additionally need the QEMU
 `-overcommit cpu-pm=on` opt-in (`QEMU_FLAGS='-overcommit cpu-pm=on'`). The dedicated
 KVM tests set these options and verify the selected paths through serial markers.
-The QEMU fork also exposes actual host MWAITX support under this opt-in;
-`make test-mwaitx` validates CPL3 execution, timed/store wakes and KVM exit rates.
+The historical AMD QEMU patch exposed actual host MWAITX support under this opt-in;
+`make test-mwaitx` requires that patch and a supporting host. It is unavailable
+on this N100 with vanilla QEMU.
 See [synchronization experiments](docs/synchronization.md#mwaitx-vm-experiment-2026-10-15).
 `test-kvm-monitor` requires at least two CPUs and native monitor support;
 `KVM_TEST_CPUS` defaults to 4, and `KVM_TEST_CPU` to `host,migratable=off`.
+
+Guest performance checks on the four-core N100 must use fewer than four vCPUs;
+use two by default and run VMs sequentially. Kernel, userspace, IPC and scheduler
+benchmark defaults are two vCPUs; functional test defaults remain four. Override
+with `QEMU_CPUS=2`, `USER_TEST_CPUS=2` or `SCHED_COMPARE_CPUS=2` as appropriate.
+Spare cores reduce host interference without eliminating it. The N100 has one LLC
+and no SMT, so the historical split-LLC/SMT comparison profiles are unavailable.
 
 ## Build controls
 
@@ -192,11 +208,12 @@ future service boundaries, keyboard tests and current limits.
 signal semantics, driver API, validation, and current POSIX limits.
 
 [docs/design.md](docs/design.md) describes the current contracts, limits,
-validation coverage, and work remaining. KVM tests on a Ryzen 9950X validate
-common TSC, native monitor idle, context-0 INVPCID, and live AVX-512 state
-preservation with XSAVEOPT and XSAVEC. This host does not advertise PCID;
-active PCID still needs a capable platform. TCG throughput is not a hardware
-performance measurement.
+validation coverage, and work remaining. Historical Ryzen results cover common
+TSC, native monitor idle and optional AVX-512 state. On 2026-10-18 the N100
+passed four-vCPU KVM userspace/Bash tests with active PCID, CET/PKRU and
+common TSC; WAITPKG passed the CPL3 probe. See the current
+[wait-policy evidence](docs/synchronization.md#n100-validation-2026-10-18).
+TCG throughput is not a hardware performance measurement.
 
 [docs/synchronization.md](docs/synchronization.md) records stage-4 primitive contracts,
 hardware-wait qualification, benchmark methodology, and current measurement limits.

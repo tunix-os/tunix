@@ -139,6 +139,9 @@ test-baseline: disk
 	    --expect 'tunix: CPU requires Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK)' || exit 1; \
 	done
 
+# Leave host CPU capacity for QEMU helpers and other work on the four-core N100.
+# Explicit command-line CPU counts still override these performance defaults.
+benchmark: QEMU_CPUS = 2
 benchmark:
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/benchmark" PERF_TESTS=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/benchmark/images/tunix.img" \
@@ -285,10 +288,17 @@ $(BUILD_DIR)/tests/thread_abi_test: tests/thread_abi_test.cpp userspace/include/
 	  -x c -fsyntax-only -include pthread.h -include semaphore.h -include tunix/capability.h /dev/null
 
 .PHONY: test-sync benchmark-userspace
+SYNC_BENCH_VCPU_CPUS ?=
+SYNC_BENCH_HELPER_CPUS ?=
+SYNC_BENCH_REQUIRE_BACKEND ?=
+benchmark-userspace: USER_TEST_CPUS = 2
 benchmark-userspace: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/sync-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1
 	$(PYTHON) tools/sync_benchmark.py --disk "$(BUILD_DIR)/sync-benchmark/images/tunix.img" \
 	  --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  $(if $(SYNC_BENCH_VCPU_CPUS),--vcpu-cpus "$(SYNC_BENCH_VCPU_CPUS)") \
+	  $(if $(SYNC_BENCH_HELPER_CPUS),--helper-cpus "$(SYNC_BENCH_HELPER_CPUS)") \
+	  $(if $(SYNC_BENCH_REQUIRE_BACKEND),--require-backend "$(SYNC_BENCH_REQUIRE_BACKEND)") \
 	  --output "$(BUILD_DIR)/sync-benchmark/results-$(USER_TEST_CPUS)"
 
 .PHONY: test-user-waits
@@ -332,12 +342,13 @@ $(BUILD_DIR)/tests/credentials_test: tests/credentials_test.cpp kernel/include/k
 	  -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"
 
 .PHONY: benchmark-ipc
+benchmark-ipc: USER_TEST_CPUS = 2
 benchmark-ipc: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/ipc-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 IPC_BENCHMARK=1
 	$(PYTHON) tools/ipc_benchmark.py --disk "$(BUILD_DIR)/ipc-benchmark/images/tunix.img" \
 	  --cpus "$(USER_TEST_CPUS)" --output "$(BUILD_DIR)/ipc-benchmark/results-$(USER_TEST_CPUS)"
 
-SCHED_COMPARE_CPUS ?= 4
+SCHED_COMPARE_CPUS ?= 2
 SCHED_COMPARE_MEMORY ?= $(if $(filter 1,$(SCHED_EXTENDED)),512M,128M)
 SCHED_COMPARE_SMT ?= 0
 ifeq ($(filter $(SCHED_COMPARE_SMT),0 1),)

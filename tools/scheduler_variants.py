@@ -23,7 +23,7 @@ def main():
     parser.add_argument('--variant', nargs=4, action='append', required=True,
                         metavar=('LABEL', 'POLICY', 'PROTECT_NS', 'DISK'))
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--cpus', type=int, default=4)
+    parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--memory', default='128M')
     parser.add_argument('--smt', action='store_true')

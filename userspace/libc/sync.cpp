@@ -69,8 +69,7 @@ uint64_t identity(bool shared = false) {
     return shared ? uint64_t(__tunix_thread_tid()) : pthread_self();
 }
 
-int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* timeout,
-                  bool handoff = false) {
+int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* timeout) {
     if (!public_mutex)
         return EINVAL;
     auto& m = object<Mutex>(public_mutex);
@@ -92,7 +91,7 @@ int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* 
                                      __ATOMIC_RELAXED)) {
         if (try_only)
             return EBUSY;
-        brief_wait(&m.state, expected, handoff);
+        brief_wait(&m.state, expected, WaitKind::lock);
         // State 2 records a wake obligation before futex admission. A barging
         // fast-path owner may reset it to 1; this waiter republishes 2 before
         // sleeping. Timeout never clears another waiter's obligation.
@@ -125,7 +124,7 @@ void remove(Condition& c, CondWaiter& w) {
 int shared_condition_wait(Condition& c, pthread_mutex_t* mutex, const timespec* timeout) {
     if (!object<Mutex>(mutex).shared)
         return EINVAL;
-    c.lock.lock(true, true);
+    c.lock.lock(true);
     if (c.clock == destroyed || c.waiters == UINT32_MAX) {
         c.lock.unlock(true);
         return c.clock == destroyed ? EINVAL : EAGAIN;
@@ -139,18 +138,18 @@ int shared_condition_wait(Condition& c, pthread_mutex_t* mutex, const timespec* 
         return error;
     }
     c.lock.unlock(true);
-    brief_wait(low_word(&c.sequence), uint32_t(sequence), true);
+    brief_wait(low_word(&c.sequence), uint32_t(sequence));
     while (__atomic_load_n(&c.sequence, __ATOMIC_ACQUIRE) == sequence) {
         error = park64(&c.sequence, sequence, timeout, true);
         if (error && error != EAGAIN && error != EINTR)
             break;
     }
-    c.lock.lock(true, true);
+    c.lock.lock(true);
     if (__atomic_load_n(&c.sequence, __ATOMIC_ACQUIRE) != sequence)
         error = 0;
     --c.waiters;
     c.lock.unlock(true);
-    const auto acquired = mutex_acquire(mutex, false, nullptr, true);
+    const auto acquired = mutex_acquire(mutex, false, nullptr);
     return acquired ? acquired : error;
 }
 
@@ -164,7 +163,7 @@ int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const ti
     if (c.shared)
         return shared_condition_wait(c, mutex, timeout);
     CondWaiter waiter;
-    c.lock.lock(true);
+    c.lock.lock();
     if (c.clock == destroyed || (c.binding && c.binding != mutex)) {
         c.lock.unlock();
         return EINVAL;
@@ -184,19 +183,19 @@ int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const ti
         return error;
     }
     c.lock.unlock();
-    brief_wait(&waiter.notified, 0, true);
+    brief_wait(&waiter.notified, 0);
     while (!load(&waiter.notified)) {
         error = park(&waiter.notified, 0, timeout);
         if (error && error != EINTR && error != EAGAIN)
             break;
     }
-    c.lock.lock(true);
+    c.lock.lock();
     // Notification and timeout arbitrate while the stack node remains pinned.
     // The signaler completes its wake syscall before releasing this lock.
     error = load(&waiter.notified) ? 0 : error;
     remove(c, waiter);
     c.lock.unlock();
-    const int acquired = mutex_acquire(mutex, false, nullptr, true);
+    const int acquired = mutex_acquire(mutex, false, nullptr);
     return acquired ? acquired : error;
 }
 
@@ -243,7 +242,7 @@ int semaphore_wait(sem_t* public_sem, bool try_only, const timespec* timeout) {
     if (try_only)
         return EAGAIN;
     __atomic_fetch_add(&s.state, waiter_unit, __ATOMIC_RELAXED);
-    brief_wait(low_word(&s.state), 0, true);
+    brief_wait(low_word(&s.state), 0);
     int error = 0;
     for (;;) {
         value = __atomic_load_n(&s.state, __ATOMIC_RELAXED);
@@ -299,7 +298,7 @@ int rw_acquire(pthread_rwlock_t* public_rw, bool writer, bool try_only, const ti
         if (!waiting) {
             __atomic_fetch_add(&r.state, waiter_unit, __ATOMIC_RELAXED);
             waiting = true;
-            brief_wait(low_word(&r.state), active);
+            brief_wait(low_word(&r.state), active, WaitKind::lock);
         } else {
             const int error = park(low_word(&r.state), active, timeout, r.shared);
             if (error && error != EINTR && error != EAGAIN) {
@@ -387,7 +386,7 @@ int pthread_cond_destroy(pthread_cond_t* public_cond) {
     if (!public_cond)
         return EINVAL;
     auto& c = object<Condition>(public_cond);
-    c.lock.lock(true, c.shared);
+    c.lock.lock(c.shared);
     const int error = c.clock == destroyed                              ? EINVAL
                       : (c.shared ? c.waiters != 0 : c.head != nullptr) ? EBUSY
                                                                         : 0;
@@ -420,7 +419,7 @@ static int notify(pthread_cond_t* public_cond, bool broadcast) {
     if (!public_cond)
         return EINVAL;
     auto& c = object<Condition>(public_cond);
-    c.lock.lock(true, c.shared);
+    c.lock.lock(c.shared);
     const int error = c.clock == destroyed ? EINVAL : 0;
     if (!error && c.shared) {
         if (c.waiters) {

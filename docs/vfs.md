@@ -194,7 +194,6 @@ make -j6 test                     # includes sanitized production scan-code deco
 make test-userspace              # includes VFS/descriptor/process tests
 make test-keyboard               # actual PS/2 keys injected through QMP; host KVM
 make test-keyboard USER_TEST_CPUS=16
-make test-keyboard BUILD_DIR=build/tcg USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC
 ```
 
 The keyboard runner waits for the demo, sends real emulated make/break sequences,

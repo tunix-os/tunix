@@ -16,9 +16,10 @@ help:
 	  'make                  Build the freestanding x86_64 kernel' \
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
-	  'make bash-source      Prepare hash-pinned Bash sources (port in progress)' \
+	  'make bash-source      Prepare hash-pinned Bash sources and native patches' \
 	  'make bash-configure   Configure Bash with native libc probes' \
-	  'make bash-build       Attempt native Bash build (remaining port gaps)' \
+	  'make bash-build       Build the reduced static native Bash executable' \
+	  'make test-bash        Validate native Bash commands and PS/2/VGA/EOF' \
 	  'make disk / image     Create a bootable raw disk; no filesystem' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run-headless     Boot raw disk in terminal (Ctrl-a x exits)' \
@@ -47,7 +48,7 @@ help:
 	  'make test-keyboard    Validate PS/2 IRQ input, VGA, devfs and terminal reads' \
 	  'make test-user-irqs   Run the userspace suite including a real PIT driver' \
 	  'make benchmark       Measure IRQ, clock and memory paths using host CPU/KVM' \
-	  'make qemu-build       Build the required QEMU submodule (GTK/KVM/TCG)' \
+	  'make qemu-build       Build the local QEMU 11.1.2 checkout (GTK/KVM/TCG)' \
 	  'make check-tools      Check tools for build, images, and QEMU' \
 	  'make clean            Remove generated build artifacts' \
 	  'Overrides: CROSS=x86_64-elf- QEMU_MEMORY=128M QEMU_CPUS=4 DISK_SIZE_MB=64' \

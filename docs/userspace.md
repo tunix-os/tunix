@@ -3,7 +3,9 @@
 Tunix boots static and dynamically linked ELF64 programs in ring 3. Init is userspace PID 1 and adopts
 orphaned children. The kernel ownership process is ID 0; internal kernel-thread
 and ownership-group IDs are separate from the public userspace PID/TID namespace.
-Public IDs are positive signed 32-bit values and are never recycled during a boot.
+Public IDs are positive signed 32-bit values and may be recycled after all process,
+task and group claims disappear. Internal generation-aware identities and owning
+references protect against numeric reuse; exhausted generations retire their slot.
 The default CPU-local EEVDF scheduler serves both kernel and user threads.
 
 ## Build and boot
@@ -14,7 +16,6 @@ make disk
 make run
 make test-userspace
 make test-userspace USER_TEST_CPUS=16
-make test-userspace USER_TEST_ACCEL=tcg USER_TEST_CPU=EPYC USER_TEST_CPUS=4
 ```
 
 `mk/userspace.mk` builds freestanding libc/startup, `/bin/init`, `/bin/child`,
@@ -141,7 +142,8 @@ admission invalidates tag 1 before reuse; entry/exit can then use no-flush loads
 Both tags are invalidated on shootdown. INVPCID is required and also serves
 context-0 flushes when PCID is absent. Multiple cached process
 pairs and generation-based retention across scheduling remain future optimization.
-Active PCID execution still needs validation on genuinely capable hardware.
+Active PCID passed four-vCPU N100 KVM TLB/shootdown and userspace/Bash tests on
+2026-10-18. This is functional coverage, not a measured PCID speedup.
 
 Ordinary kernel and IRQ code stays GPR-only. Switches eagerly preserve full
 enabled extended state and TLS, including AVX-512 when available. Exec restores
@@ -370,9 +372,13 @@ arbitration, signal interruption/restart deadlines, and immediate stack/TLS
 reclamation after completion. VM boot tests cover atomic-store COW, allocation
 failure, alignment, permission and shadow-stack rejection. Direct-host KVM runs
 at 1, 4 and 16 CPUs passed, including forced XSAVE/XSAVEC/FXSAVE backends and a
-production build. The current host exercises x87/SSE/AVX/PKRU; it does not provide
-new AVX-512 or XSAVES execution coverage. Stage-4 benchmarks compare available backends; native MWAITX helper execution
-is separate from KVM guest coverage, where MWAITX/WAITPKG are currently absent.
+production build. Those historical runs exercised x87/SSE/AVX/PKRU. Later AMD
+experiments executed MWAITX through a local QEMU patch. The N100 with vanilla
+QEMU executes WAITPKG in the startup probe and AUTO contention paths. AUTO
+prefers qualified MWAITX, then WAITPKG, with PAUSE/futex fallback. WAITPKG-backed
+mutex/RW acquisition uses PAUSE/futex following pinned N100 comparisons; one CPU
+skips brief waits. See synchronization.md for current evidence.
+Neither result establishes AVX-512 or XSAVES coverage on the N100.
 
 `make test-pthreads` and `make test-sync` alias the complete userspace suite and requires
 the pthread and static-PIE markers before the keyboard prompt. Tests include
@@ -401,7 +407,8 @@ remains deferred; the VM/isolation/loader foundations are now available:
 - Shared-backing futex keys and process-shared primitives are implemented.
   Robust-owner recovery, priority inheritance, requeue, cancellation, and full
   pthread/POSIX conformance remain separate extensions.
-- Extend the fork lock audit when adding buffered stdio, malloc or dynamic loading;
+- Extend the existing environment/stdio/malloc fork audit when adding new libc
+  state or dynamic loading;
   arbitrary application lock state and asynchronous fork are not supported.
 
 These extensions are outside the implemented private/shared synchronization subset.
@@ -412,8 +419,8 @@ The five foundation areas above are implemented with explicit limits. Next
 extensions include shared file-page caching/reclaim, shorter topology leases,
 multiple retained PCID pairs per CPU, and a stronger ASLR generator/seed source.
 The current PCID pair is safely reused at each scheduling admission; it does not
-retain translations for inactive processes. No PCID-capable hardware is available
-on the current host, so execution of that optional path remains unvalidated.
+retain translations for inactive processes. The N100 now provides active-PCID
+execution coverage; retaining multiple pairs remains a separate optimization.
 
 Host ASan/UBSan tests now also exercise the production interpreter's malformed
 metadata, relocation bounds, unsupported formats, weak symbols and TLS offsets.
@@ -448,7 +455,8 @@ Binding grants exclusive process ownership of its firmware-resolved IRQ0 source,
 not an arbitrary IDT vector. Mediated device_write8/device_read8 allow only ports
 0x40..0x43 and only to the current owner. This provides a concrete driver without
 granting IOPL or privileged controller ports. General capability delegation,
-MMIO device grants, PCI/MSI discovery, DMA/IOMMU and remaining IPC stages are future work.
+MMIO device grants, PCI/MSI discovery and DMA/IOMMU remain future work. The
+delivered IPC subset and its remaining extensions are documented in ipc.md.
 
 The hard IRQ masks the source before APIC EOI and publishes an allocation-free
 sequence notification. A normal preemptible userspace thread services the device.

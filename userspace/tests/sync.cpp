@@ -21,6 +21,37 @@ unsigned count, waiting, turn;
 uint32_t calls, signal_done;
 pid_t signal_tid;
 
+void check_auto_wait(bool lock_wait) {
+    tunix_sync_stats stats;
+    tunix_sync_get_stats(&stats, 0);
+    tunix_wait_info info{};
+    check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0),
+          "AUTO wait capabilities");
+    const auto usable = tunix_sync_usable_waits();
+    if (info.cpus < 2) {
+        check(!stats.hardware_attempts && !stats.pauses, "AUTO single-CPU parking");
+    } else if ((usable & TU_WAIT_MWAITX) || ((usable & TU_WAIT_WAITPKG) && !lock_wait)) {
+        check(stats.hardware_attempts && !stats.pauses, "AUTO qualified hardware wait");
+    } else {
+        check(!stats.hardware_attempts && stats.pauses, "AUTO PAUSE selection");
+    }
+}
+
+void* auto_lock_waits(void*) {
+    // The parent holds both objects until join: neither timeout races unlock.
+    const timespec expired{0, 0};
+    tunix_sync_stats stats;
+    tunix_sync_get_stats(&stats, 1);
+    check(pthread_mutex_clocklock(&mutex, CLOCK_MONOTONIC, &expired) == ETIMEDOUT,
+          "AUTO mutex timeout");
+    check_auto_wait(true);
+    tunix_sync_get_stats(&stats, 1);
+    check(pthread_rwlock_clockrdlock(&rw, CLOCK_MONOTONIC, &expired) == ETIMEDOUT,
+          "AUTO RW timeout");
+    check_auto_wait(true);
+    return nullptr;
+}
+
 void* increment(void*) {
     for (unsigned i = 0; i < 2000; ++i) {
         check(!pthread_mutex_lock(&mutex), "mutex lock");
@@ -382,6 +413,10 @@ extern "C" void sync_tests() {
         join(extra, 1);
         check(!pthread_rwlock_unlock(&rw), "writer release after timeouts");
         tunix_sync_set_wait(TUNIX_SYNC_AUTO);
+        check(!pthread_mutex_lock(&mutex) && !pthread_rwlock_wrlock(&rw), "AUTO lock holders");
+        spawn(extra, 1, auto_lock_waits);
+        join(extra, 1);
+        check(!pthread_mutex_unlock(&mutex) && !pthread_rwlock_unlock(&rw), "AUTO lock release");
         tunix_sync_stats stats;
         tunix_sync_get_stats(&stats, 1);
         once = 0;
@@ -400,8 +435,12 @@ extern "C" void sync_tests() {
               "empty semaphore");
         const timespec expired{0, 0};
         check(sem_trywait(&go) == -1 && errno == EAGAIN, "empty trywait");
+        tunix_sync_get_stats(&stats, 1);
+        // No producer can satisfy this wait: observe AUTO selection without a
+        // scheduling race, and retain the single-CPU and unavailable fallbacks.
         check(sem_clockwait(&go, CLOCK_MONOTONIC, &expired) == -1 && errno == ETIMEDOUT,
               "semaphore timeout");
+        check_auto_wait(false);
 
         struct sigaction action = {};
 

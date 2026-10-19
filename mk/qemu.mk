@@ -16,7 +16,7 @@ QEMU_MEMORY ?= 4096M
 # Interactive launches expose host capabilities with hardware acceleration.
 # CET execution needs KVM and QEMU 11 or newer. TCG is used for rejection tests.
 QEMU_ACCEL ?= kvm
-# Keep native-only features (invariant TSC and opted-in MWAITX) visible.
+# Keep native-only features such as invariant TSC visible.
 QEMU_CPU ?= host,migratable=off
 QEMU_TEST_CPU ?= host,migratable=off
 QEMU_TEST_ACCEL ?= kvm
@@ -26,15 +26,18 @@ GDB_PORT ?= 1234
 
 # Interactive native-wait profile. Only mask unwanted features: host/KVM
 # enumeration and libc's CPL3 probe still decide whether execution is usable.
-QEMU_WAIT ?= mwaitx
+QEMU_WAIT ?= waitpkg
+# Vanilla QEMU has no mwaitx CPU property. The historical AMD fork added it;
+# only pass its mask when the selected local binary recognizes that property.
+QEMU_MWAITX_MASK := $(shell "$(QEMU)" -cpu help 2>/dev/null | grep -qw mwaitx && printf ',mwaitx=off')
 ifeq ($(QEMU_WAIT),mwaitx)
 QEMU_WAIT_CPU := ,waitpkg=off
 QEMU_WAIT_FLAGS := -overcommit cpu-pm=on
 else ifeq ($(QEMU_WAIT),waitpkg)
-QEMU_WAIT_CPU := ,mwaitx=off
+QEMU_WAIT_CPU := $(QEMU_MWAITX_MASK)
 QEMU_WAIT_FLAGS := -overcommit cpu-pm=off
 else ifeq ($(QEMU_WAIT),none)
-QEMU_WAIT_CPU := ,mwaitx=off,waitpkg=off
+QEMU_WAIT_CPU := $(QEMU_MWAITX_MASK),waitpkg=off
 QEMU_WAIT_FLAGS := -overcommit cpu-pm=off
 else
 $(error QEMU_WAIT must be mwaitx, waitpkg, or none)

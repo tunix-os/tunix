@@ -112,7 +112,7 @@ ssize_t transfer(tunix_ring* ring, void* buffer, size_t bytes, int flags, const 
             return 0;
         if (flags & MSG_DONTWAIT)
             return failure(EAGAIN);
-        tunix::sync::brief_wait(reinterpret_cast<uint32_t*>(&peer.event), uint32_t(event), true);
+        tunix::sync::brief_wait(reinterpret_cast<uint32_t*>(&peer.event), uint32_t(event));
         __atomic_store_n(&peer.sleeping, 1, __ATOMIC_SEQ_CST);
         // Paired with the publisher's exchange: either it observes enrollment,
         // or this check observes publication. The futex checks the full event.

@@ -1,7 +1,20 @@
-# Pthread runtime handoff and remaining implementation plan
+# Pthread runtime implementation history
 
-This is the continuation point for tunix's userspace threading, TLS, and fast
-synchronization work. Stages 1 and 2 are implemented and committed as `e2eee62`.
+This document records the 2026-10-14–15 thread-runtime implementation and its
+historical measurements. It is not the current host setup guide. Later scheduler,
+IPC, task-scalability and Bash work supersedes the original capacity, ownership
+and build assumptions. Use [design.md](design.md), [userspace.md](userspace.md),
+[task-scalability-plan.md](task-scalability-plan.md), [bash-port.md](bash-port.md)
+and [synchronization.md](synchronization.md) for current contracts. The N100 uses
+vanilla QEMU v11.1.2; the historical MWAITX patch was not pushed. Performance
+checks on the N100 use two vCPUs, and PCID/WAITPKG coverage is recorded in the
+current design and synchronization docs. The current libc AUTO policy prefers
+qualified MWAITX, then WAITPKG, with PAUSE/futex fallback. WAITPKG-backed
+mutex/RW acquisition uses PAUSE/futex after pinned N100 comparisons. These
+policies supersede the handoff-only policy recorded below.
+
+The historical implementation sequence follows. Stages 1 and 2 were committed
+as `e2eee62`.
 Stage 3 is committed as `94932f6`; stage 4 and measured wait defaults are committed
 as `c6219ed`, with the QEMU passthrough commit `4dbb133bcd` recorded by its gitlink.
 Stages 5 and 6 are complete: ordered atfork, audited
@@ -9,7 +22,8 @@ libc/once recovery, diagnostic execution accounting, lifecycle/TLS benchmarks an
 a consolidated validation matrix. The final condition handoff policy also uses
 qualified waits for its internal lock and mutex reacquisition. The six-stage
 native subset is complete; optional hardware coverage and broader POSIX features
-remain explicit limits. Scheduler policy is unchanged.
+remain explicit limits. The later development default is CPU-local EEVDF with
+bounded LLC assistance; FIFO remains an explicit experiment.
 
 Read `AGENTS.md`, `README.md`, `docs/design.md`, `docs/userspace.md`, and the relevant
 source before editing. Source and Makefiles determine behavior. This handoff is
@@ -18,7 +32,7 @@ stored in Git so continuation does not depend on account-specific chat history.
 ## Objectives and settled decisions
 
 - Build a clean, scalable, performant native pthread runtime over 1:1 kernel
-  threads. Keep the kernel's FIFO/round-robin scheduling policy simple.
+  threads. Current scheduling uses CPU-local EEVDF with bounded LLC assistance.
 - Uncontended synchronization must execute entirely in userspace. Contended
   operations can use bounded hardware-assisted waits, then futex parking.
 - Preserve always-on kernel/user CET shadow stacks, inherited PKRU, TLS, and all
@@ -32,8 +46,10 @@ stored in Git so continuation does not depend on account-specific chat history.
   optimizing it. Detect capabilities rather than relying on generation names.
 - Build and test incrementally. Resolve routine details autonomously; discuss
   genuine architectural changes. Do not claim full POSIX/Linux compatibility.
-- Current limits are 16 CPUs, 64 total kernel/user threads, and 32 public
-  processes. Account for kernel workers and any libc reaper when stress testing.
+- Current capacity is 32 CPUs; default H1/FIFO admission allows 4096 threads,
+  1024 kernel owners and 1024 MiB of charged storage. H2 retains smaller limits.
+  Account for reserves, workers, reapers and retired-but-held objects; see the
+  task-scalability plan for accounting and historical 65,536-task qualification.
 
 ## Recent implementation history
 
@@ -47,8 +63,9 @@ stored in Git so continuation does not depend on account-specific chat history.
 Earlier completed foundations include SMP preemptive kernel/user scheduling,
 APIC interrupts/timers, IRQ workers, waits/mutexes/joins, physical and virtual
 allocation, COW fork, clone, exec/exit/wait, basic signals, VFS/devfs, and PS/2
-terminal input. Generic IPC, persistent filesystems, and a shell remain separate
-future work. The earlier five VM/isolation/loader areas have implemented initial
+terminal input. Later work added the IPC subsets and native Bash. Persistent
+filesystems remain separate future work. The earlier five VM/isolation/loader
+areas have implemented initial
 contracts, with limits recorded in `docs/userspace.md`.
 
 ## Stage 1 implemented ABI and lifetime foundations
@@ -72,7 +89,7 @@ The lifecycle is preparing -> running -> exiting -> exited -> reclaimed.
 Reclamation ownership is separate: joinable, join_claimed, or detached. These
 are now active stage-3 runtime machinery.
 
-On thread exit, BSP maintenance now publishes clear-child-TID only after the
+On thread exit, a CPU-local retirement worker publishes clear-child-TID only after the
 thread has left its stack/root, kernel thread storage is reaped, and its protected
 user shadow mapping is released. Publication uses an aligned atomic release
 store. A joiner must acquire-load zero and independently own reclamation
@@ -105,7 +122,8 @@ Removal arbitrates completion under the bucket lock. A wake claimed before
 removal wins over concurrent timeout/interruption; otherwise the timeout or
 interruption consumes no notification. Timer callbacks drain before the waiter
 and its private queue leave scope. Object destruction/unmap/reuse still requires
-application lifetime coordination. Shared-backing futex keys are not implemented.
+application lifetime coordination. Shared-backing futex keys were subsequently
+implemented; see ipc.md.
 
 The ABI adds TU_CLOCK_GETTIME and CLOCK_MONOTONIC, plus native futex operation
 TU_FUTEX_WAIT_MONOTONIC (256, optionally ORed with PRIVATE). It requires an absolute
@@ -458,7 +476,7 @@ The QEMU change is committed separately before recording the superproject gitlin
 | Signals and state | `kernel/proc/signals.cpp`, `kernel/arch/x86_64/xstate.cpp`, `kernel/arch/x86_64/context_switch.S`, `kernel/arch/x86_64/exception_entry.S` |
 | Existing tests/build | `userspace/init/main.cpp`, `tests/thread_abi_test.cpp`, `mk/userspace.mk`, `mk/tests.mk` |
 
-## Suggested prompt for the next session
+## Historical continuation prompt (superseded by current AGENTS.md)
 
 > Read AGENTS.md and docs/thread-runtime-handoff.md in /home/timmy/Devel/tunix.
 > Stages 1–6 are implemented. Review the working tree, synchronization.md and
@@ -496,6 +514,11 @@ The QEMU change is committed separately before recording the superproject gitlin
   Timing variability is reported rather than used to pass correctness tests.
 
 ## Event-driven retirement follow-up (2026-10-15)
+
+This section describes the intermediate BSP worker. The later task-scalability
+work replaced registry scans with CPU-local intrusive retirement queues and a
+separate BSP controller-finalization phase. The wait-profile defaults below are
+historical; current launches default to WAITPKG with vanilla QEMU on the N100.
 
 Interactive QEMU wait profiles are committed as `c6a7614`: `make run` enables
 native MWAITX passthrough by default; `QEMU_WAIT=waitpkg` exposes host WAITPKG

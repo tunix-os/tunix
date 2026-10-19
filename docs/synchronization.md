@@ -96,16 +96,17 @@ These instructions neither park the scheduler thread nor provide memory ordering
 One-CPU guests skip polling/wait instructions and promptly park. The PAUSE fallback
 has the same four-attempt bound, including when common TSC qualification fails.
 
-Native and VM measurements favor MWAITX for semaphore/condition handoffs, so
-automatic selection prefers it there after CPL3 and common-TSC qualification.
-Unrelated mutexes, RW locks, once and internal metadata locks retain PAUSE/futex
-because the VM lock results were mixed. Condition metadata locking and its mutex
-reacquisition use the handoff preference: stage-6 comparisons demonstrated a
-consistent benefit for those specific lock paths. Explicit diagnostic modes still apply to all
-primitives; AUTO benchmarks exercise the production per-primitive selection.
-WAITPKG remains selectable in diagnostic builds pending real execution and timing
-coverage. Otherwise automatic selection uses PAUSE/futex. Diagnostic builds
-(SELF_TESTS or PERF_TESTS) expose `<tunix/sync.h>` for quiescent-phase selection of
+AUTO prefers MWAITX, then WAITPKG, after CPL3 and common-TSC qualification.
+Event waits (conditions, once, semaphores, internal metadata locks and shared
+rings) use that hardware preference. Mutex/RW acquisition instead uses PAUSE/futex
+when WAITPKG is the selected backend, including condition mutex reacquisition.
+Pinned N100 measurements support this operation-class exception; MWAITX retains
+its hardware preference because this host cannot measure it. This is a static
+backend/operation policy, not per-object runtime training or a claim of optimal
+selection for every application or WAITPKG CPU. If neither backend qualifies,
+AUTO uses bounded PAUSE before futex parking. On the N100, WAITPKG remains the
+AUTO backend for event waits. Explicit diagnostic modes still apply to all primitives; AUTO benchmarks exercise production selection.
+Diagnostic builds (SELF_TESTS or PERF_TESTS) expose `<tunix/sync.h>` for quiescent-phase selection of
 park, PAUSE, MWAITX or WAITPKG, and thread-local wait/wake/hardware-attempt counters.
 Unavailable backends return ENOTSUP; forcing them cannot override qualification.
 Counters are absent from production, and uncontended operations do not consult
@@ -119,21 +120,208 @@ and [POSIX condition clock waits](https://pubs.opengroup.org/onlinepubs/97999197
 A successful probe establishes legal execution, not effective residency: firmware,
 microcode and virtualization can make waits return immediately.
 
+## N100 validation (2026-10-18)
+
+The current host has four Intel N100 cores, no SMT and one LLC. Use fewer than
+four guest vCPUs for performance checks, normally two, and run them sequentially
+without concurrent builds/stress. Spare cores reduce host interference; they do
+not isolate measurements from host scheduling, frequency or other processes.
+Vanilla QEMU v11.1.2 is intentional. The unavailable AMD MWAITX patch is not a
+prerequisite for PCID or WAITPKG on this host.
+
+The code paths have distinct roles:
+
+- `kernel/arch/x86_64/features.cpp` enables CR4.PCIDE when enumerated. KPTI
+  entry/return uses full-root tag 0 and restricted-root tag 1 with conditional
+  no-flush CR3 loads. Scheduler/exec root replacement and tag recycling prevent
+  reuse across unrelated address spaces; shootdowns invalidate both tags.
+  Pthread syscalls and returns use the same kernel path, without a libc PCID API. Four-vCPU KVM tests passed `PCID-active=4`, warmed TLB replacement,
+  shootdowns, CET/PKRU and the complete userspace/Bash suite. This is functional
+  coverage, not an isolated measurement of PCID benefit.
+- `kernel/arch/x86_64/cpu.cpp` sets IA32_UMWAIT_CONTROL to 4097 on every WAITPKG
+  CPU (4096-tick cap, C0.2 disabled). It publishes the all-CPU capability
+  intersection and qualified TSC rate. Kernel idle still uses separately gated
+  MONITOR/MWAIT or HLT, not WAITPKG.
+- `userspace/libc/wait.cpp` qualifies CPL3 execution before constructors, then
+  selects the qualified AUTO backend or explicit `TUNIX_SYNC_WAITPKG` diagnostics.
+  `wait_x86.S` executes UMONITOR/recheck/UMWAIT with a bounded deadline. Contended pthread mutex,
+  condition, RW, once and semaphore paths reach this helper through `brief_wait`.
+  Uncontended paths remain free of wait instructions. AUTO selects qualified
+  MWAITX first, then WAITPKG; on this Intel host it therefore uses WAITPKG.
+  TPAUSE is not used.
+
+Before the hardware-first AUTO update,
+`make -j2 benchmark-userspace BASH=0 USER_TEST_CPUS=2` passed with vanilla QEMU,
+`host,migratable=off`, and no cpu-pm opt-in. The guest reported `cpuid=2 usable=2`
+(WAITPKG), with MWAITX unavailable. In 28 WAITPKG workload groups, nine samples
+each, diagnostic counters recorded 508,365 hardware helper attempts: 295,320 in
+condition ping-pong and 98,270 in semaphore ping-pong, with additional mutex/RW
+contention attempts. All 28 AUTO groups reported zero hardware attempts. Counters
+measure helper attempts, not C-state residency, energy savings or store-wake
+latency. This confirms that pthread diagnostics actually reach WAITPKG beyond
+the startup probe. Those samples describe the previous AUTO policy.
+
+Two-vCPU functional boots also passed the complete userspace/Bash suite with
+`PCID-active=2`: one with WAITPKG (`cpuid=2 usable=2`), and one with
+`host,migratable=off,waitpkg=off` (`cpuid=0 usable=0`). Logs are
+`build/host-review/n100-pcid-waitpkg.log` and `n100-waits-masked.log`. The launch
+profiles were checked against vanilla QEMU; none emits an unknown `mwaitx`
+property. These initial review boots preceded the AUTO policy update.
+
+Raw samples, image/emulator hashes and host metadata are in
+`build/sync-benchmark/results-2/{serial.log,results.json}`; the build/run log is
+`build/host-review/n100-sync-build-run.log`. Future tuning can use repeated
+workload-specific comparisons and residency/store-wake measurements. The earlier
+AMD timing tables below remain historical results.
+
+After the initial hardware-first AUTO update, the full userspace/Bash suite passed again with WAITPKG
+on two CPUs, with WAITPKG masked on two CPUs, and with WAITPKG on one CPU.
+A deterministic empty-semaphore regression checks that AUTO actually invokes
+qualified hardware waits on SMP, uses PAUSE when unavailable, and skips both on
+one CPU. Existing uncontended-path checks still require zero waits and pauses.
+PCID remained active in all three boots. Logs are
+`build/host-review/n100-auto-{waitpkg,masked,single}.log`.
+
+A two-vCPU benchmark of that initial hardware-first policy passed with `cpuid=2 usable=2`.
+Its 28 AUTO groups (nine samples each) recorded 519,269 hardware helper attempts,
+including mutex/RW contention, conditions, semaphores and paired locks. The
+uncontended independent-lock groups recorded none. Selected two-thread medians:
+
+| Workload | AUTO ns/op | PAUSE ns/op | Forced WAITPKG ns/op |
+| --- | ---: | ---: | ---: |
+| Shared mutex | 38.33 | 34.09 | 37.60 |
+| Mixed RW | 57.26 | 47.12 | 58.80 |
+| Condition ping-pong | 7442.23 | 7440.67 | 7395.99 |
+| Semaphore ping-pong | 1487.71 | 7229.09 | 1446.13 |
+
+This short VM comparison shows a semaphore-handoff improvement, essentially
+unchanged condition throughput and overhead in these small mutex/RW cases.
+It confirms AUTO reaches WAITPKG; it does not establish a universal speedup or
+power/residency benefit. Raw samples and metadata are preserved separately at
+`build/host-review/auto-waits-results/{serial.log,results.json}`. Both default
+and benchmark builds passed the production GPR instruction audit.
+
+### Pinned comparisons and selective AUTO (2026-10-18)
+
+The synchronization runner now forwards `--vcpu-cpus` and `--helper-cpus` to
+QMP-based placement. On this N100, vCPU 0/1 run on host CPUs 1/2; QEMU helpers
+run on 0/3. QEMU starts paused, and a guest checkpoint before measurement allows
+late-created KVM helpers to be moved off the vCPU cores. The runner verifies
+placement before boot, at the checkpoint and at completion, retaining
+`affinity.json` and its contents in `results.json`. A missed checkpoint or affinity
+drift fails the run. This prevents vCPU migration and sharing cores with QEMU
+helpers; Linux tasks and interrupts are not isolated from those cores.
+
+Modes now run adjacently for each workload/thread count, with the first mode
+rotated across cases. Each mode retains two warmups and nine samples. Of three
+initial pinned boots, the first rejected the common TSC and correctly reported
+`tsc_hz=0 usable=0`; it is excluded from WAITPKG comparisons. Both subsequent
+boots qualified WAITPKG. In those two runs, across 2/4/8/16 guest worker threads,
+forced WAITPKG cost 11–29% more than PAUSE for the shared mutex, 20–34% more for
+mixed RW locks, and 16–47% more for the longer critical-section mutex workload.
+Two-thread semaphore ping-pong was 4.4–6.2 times faster with WAITPKG. Condition
+ping-pong changed little. Independent-lock controls execute no wait instructions
+and still vary, so small differences are not evidence for policy changes.
+
+AUTO therefore uses PAUSE/futex for pthread mutex/RW acquisition when its
+qualified backend is WAITPKG. Other waits retain hardware preference; MWAITX
+selection is unchanged. Explicit modes still bypass the policy exception.
+The rule requires no per-object profiling, timing, new public ABI or production
+counters. Paired-lock results at higher worker counts were mixed: this rule is a
+measured compromise, not a per-call optimum. More workload types or another
+WAITPKG CPU may warrant revisiting it.
+
+The new `--require-backend waitpkg` option stops early and fails when the guest
+reports WAITPKG unavailable, including a common-TSC qualification failure.
+It does not force a feature or weaken admission. A masked-WAITPKG guest verifies
+this rejection. Without this option, unavailable backends remain explicit skips
+for general regression/benchmark use.
+
+Baseline records are `build/host-review/pinned-hardware-first-{1,2,3}` (only 2/3
+qualify), using the saved `build/host-review/hardware-first.img`. The selective
+policy passes the full userspace/Bash suite with WAITPKG, with it masked, and on
+one CPU; logs are `build/host-review/n100-selective-{waitpkg,masked,single}.log`.
+Regression assertions cover mutex/RW PAUSE selection, semaphore hardware waits,
+unavailable fallback and single-CPU parking. Both builds pass the GPR audit.
+
+Two qualified selective-policy repetitions used the same pinned placement.
+Pooled medians below include 18 samples per cell (nine per run), with two guest
+worker threads. PAUSE/forced-WAITPKG controls come from the selective-policy runs:
+
+| Workload | Hardware-first AUTO ns/op | Selective AUTO ns/op | PAUSE ns/op | Forced WAITPKG ns/op |
+| --- | ---: | ---: | ---: | ---: |
+| Shared mutex | 39.12 | 33.85 | 34.01 | 38.71 |
+| Longer critical-section mutex | 174.12 | 129.92 | 128.92 | 184.27 |
+| Mixed RW | 55.93 | 45.00 | 47.50 | 63.38 |
+| Paired mutexes | 168.12 | 137.61 | 130.49 | 168.82 |
+| Condition ping-pong | 7271.35 | 7274.06 | 7260.65 | 7285.98 |
+| Semaphore ping-pong | 1348.06 | 1288.63 | 7179.57 | 1320.33 |
+
+AUTO recorded zero hardware attempts in all mutex/RW workload groups and
+399,775/382,938 attempts in condition/semaphore groups in the two runs.
+Semaphore AUTO run medians varied from 1.03 to 1.79 us/op, illustrating remaining
+scheduling noise even with pinning. These are instrumented KVM measurements,
+not bare-metal or energy results. Samples, hashes and verified affinity are in
+`build/host-review/pinned-selective-{2,3}`; the pooled table is also retained as
+`build/host-review/pinned-wait-comparison.json`. Selective attempt 1 lacked common
+TSC qualification and was stopped/excluded. The deliberate masked-feature
+rejection is recorded in `build/host-review/pinned-required-masked`.
+
+### Follow-up: rebenchmark AUTO on the MWAITX system
+
+The backend asymmetry is intentional and remains an open benchmarking task:
+
+| Operation in AUTO | Qualified WAITPKG backend | Qualified MWAITX backend |
+| --- | --- | --- |
+| Pthread mutex/RW acquisition, including condition mutex reacquisition | PAUSE/futex | MWAITX |
+| Condition/semaphore/once waits, internal metadata locks and shared-ring waits | WAITPKG | MWAITX |
+
+Both backends retain execution/common-TSC qualification, bounded attempts and
+single-CPU parking. The N100 results justify only the WAITPKG exception; they do
+not establish the best MWAITX lock policy. Earlier AMD mutex/RW results were
+mixed, and the historical handoff-only policy differs from current AUTO.
+
+When the MWAITX host is available again:
+
+- Recover the required QEMU passthrough support on that host, enable cpu-pm,
+  and require actual MWAITX qualification. Keep the N100's vanilla checkout.
+- Repeat pinned comparisons of current AUTO, forced PAUSE, immediate parking
+  and forced MWAITX, retaining raw samples, image/emulator hashes and verified
+  affinity. Use two guest vCPUs initially, distinct host cores and separate
+  helper cores chosen from that host's topology; do not assume the N100 IDs.
+- Compare shared/longer-critical-section/paired mutex and mixed RW workloads
+  across guest worker counts, with independent locks as a noise control.
+  Retain condition/semaphore handoffs to detect regressions from changing
+  condition mutex reacquisition. Check throughput, sampled tails and futex
+  rates across repeated qualified boots.
+- If PAUSE wins consistently for MWAITX mutex/RW acquisition, benchmark a
+  candidate AUTO exception against current AUTO before adopting it. Do not
+  copy the Intel exception solely for symmetry. Run synchronization regressions,
+  unavailable-backend fallback and single-CPU tests after any policy change.
+
+Use `USER_TEST_CPU_PM=1 SYNC_BENCH_REQUIRE_BACKEND=mwaitx` with
+`make benchmark-userspace BASH=0 USER_TEST_CPUS=2`, plus host-appropriate
+`SYNC_BENCH_VCPU_CPUS` and `SYNC_BENCH_HELPER_CPUS`. An unavailable backend or
+failed common-TSC qualification is not performance evidence.
+
 ## Benchmarks and reproduction
 
 ```sh
 make test-sync                         # Full userspace regression plus synchronization
 make test-sync USER_TEST_CPUS=1         # Prompt parking on one CPU
 make test-sync USER_TEST_CPUS=16
-make benchmark-userspace USER_TEST_CPUS=4
-make benchmark-userspace USER_TEST_CPUS=16
+make benchmark-userspace USER_TEST_CPUS=2 \
+  SYNC_BENCH_VCPU_CPUS=1,2 SYNC_BENCH_HELPER_CPUS=0,3 \
+  SYNC_BENCH_REQUIRE_BACKEND=waitpkg # Reject unqualified comparison boots
 make test-user-waits                    # Native Linux host helper tests/measurements
 build/tests/user_wait_test 1700         # Optional per-attempt tick budget, 1..4096
 ```
 
 The guest benchmark runs with SELF_TESTS=0, SCHED_DEBUG=0, PERF_TESTS=1 on the fixed
 QEMU/KVM executable. It creates workers before each workload's measurement phase,
-warms up twice, then records nine samples. Workloads cover one shared lock, short
+warms up twice, then records nine samples. Modes are compared adjacently for
+each workload/thread count; the first mode rotates across cases to reduce order
+bias (`interleaved_modes=1` in metadata). Workloads cover one shared lock, short
 critical work, independent and striped 256-byte-spaced locks, contending lock pairs,
 condition/semaphore ping-pong and 1:7 writer/reader mixing. Thread counts are
 1/2/4/8/16; handshakes use two threads. Each worker performs 4096 operations/sample.
@@ -171,15 +359,18 @@ and the [LOCKIN lock benchmark family](https://github.com/LPD-EPFL/lockin), rela
 to the libslock work. These are small tunix-specific algorithms, not ports of the
 suites, and results are not comparable to those projects' published scores.
 
-## Current evidence and limits (2026-10-14–15)
+## Historical AMD evidence and limits (2026-10-14–15)
 
-The current host reports Ryzen 9 5950X, Linux 7.2.10-waffle-xanmod1 and QEMU 11.1.2.
-Native CPUID advertises MWAITX and native CPL3 tests execute it. KVM's supported
-CPUID API still omits MWAITX. The local QEMU submodule now supports gated native
+The historical AMD host reported Ryzen 9 5950X, Linux 7.2.10-waffle-xanmod1 and QEMU 11.1.2.
+Native CPUID advertised MWAITX and native CPL3 tests executed it. KVM's supported
+CPUID API omitted MWAITX. The unpublished local QEMU patch supported gated native
 passthrough using the existing KVM interception-disable capability; **no host
-kernel patch was needed**. WAITPKG remains unavailable on this machine.
+kernel patch was needed**. WAITPKG was unavailable on that machine.
 
 ### MWAITX VM experiment (2026-10-15)
+
+This is historical AMD coverage. Its local QEMU patch was never pushed and is
+unavailable on the N100, which uses vanilla v11.1.2 and has no MWAITX.
 
 The QEMU change names CPUID.80000001:ECX[29] and exposes it only when the actual
 host advertises it, `cpu-pm=on` is selected, and KVM supports disabling MWAIT
@@ -288,7 +479,7 @@ forced xstate backends, CET negative tests and production boot sequentially.
 `USER_TEST_CPU_PM=1` enables native waits for `test-userspace` and
 `benchmark-userspace`; unavailable optional backends remain explicit skips.
 AUTO is now benchmarked alongside forced park/PAUSE/MWAITX/WAITPKG. The runner
-rejects unexpected hardware attempts on AUTO mutex/RW/independent-lock workloads.
+rejects AUTO hardware attempts without a qualified backend or on a single CPU.
 
 `TU_ARCH_THREAD_STATS` is a read-only, versioned **current-thread** snapshot of
 scheduled nanoseconds, dispatches, IRQ-return preemptions, CPU migrations and
@@ -329,7 +520,7 @@ results. Timing variation is reported, not used as a synchronization correctness
 threshold; the dedicated MWAITX qualification experiment has its own explicit
 hardware-effectiveness thresholds.
 
-### Final policy and follow-up evidence
+### Historical stage-6 policy and follow-up evidence
 
 The first stage-6 matrix isolated an additional condition-path gain: keeping
 condition metadata and mutex reacquisition on PAUSE made AUTO handoffs take
@@ -344,20 +535,18 @@ those specific lock acquisitions produced the following final-policy medians:
 | 16 | Condition ping-pong | 2872 | 6057 | 6065 |
 
 Raw samples, telemetry and metadata are in `build/stage6-bench/handoff-{4,16}`.
-Unrelated mutex/RW results remain mixed, so their AUTO policy remains PAUSE/futex.
+Unrelated mutex/RW results were mixed, so that historical AUTO policy kept them
+on PAUSE/futex. The N100 AUTO policy above supersedes that selection.
 The final handoff policy passed userspace tests at 1/4/16 CPUs and production
 boot (`build/stage6-handoff-test-*.log`, `build/stage6-production.log`).
 
 Create/join medians in the initial stage-6 matrix were ~1.08–1.40 ms/operation,
 while batched detached creation was ~56–630 us/operation with ~0.84–1.25 ms to
-observe final reclamation. There is a concrete underlying follow-up candidate:
-`kernel/proc/userspace.cpp::maintenance` sleeps for 1 ms between retirement scans.
-This is consistent with the join/reclamation quantization, not an isolated causal
-measurement. An event-driven notification after off-stack retirement could wake
-BSP maintenance promptly while retaining a periodic fallback and its exclusive
-creator-reference ownership. Measure that independently before attributing a
-speedup; it does not require changing scheduler policy. No retirement mechanism
-was changed as part of this six-stage implementation.
+observe final reclamation. Those historical runs used polling BSP maintenance.
+Subsequent work removed polling, then replaced scans with CPU-local intrusive
+retirement queues whose workers park on events and drain at most 32 items before
+yielding. See task-scalability-plan.md for the current ownership and measurements;
+the old timings do not describe the current implementation.
 
 
 ## Process-shared objects
