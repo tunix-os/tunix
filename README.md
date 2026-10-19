@@ -2,7 +2,8 @@
 
 A mostly C++ UNIX-like hobby kernel for the common AMD Zen 3 / Intel Tiger Lake
 feature baseline, with x86_64 assembly entry code and future userspace services.
-It currently boots from raw disk bytes, prints to VGA and serial, and runs
+It boots through BIOS or UEFI GRUB, prints to VGA text or an RGB framebuffer
+and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.
 Userspace supports COW fork, clone, exec, exit/wait, targeted futex waits, basic POSIX-oriented signals,
 a native POSIX-oriented pthread lifecycle/TLS/key and private/shared synchronization subset,
@@ -130,6 +131,53 @@ benchmark defaults are two vCPUs; functional test defaults remain four. Override
 with `QEMU_CPUS=2`, `USER_TEST_CPUS=2` or `SCHED_COMPARE_CPUS=2` as appropriate.
 Spare cores reduce host interference without eliminating it. The N100 has one LLC
 and no SMT, so the historical split-LLC/SMT comparison profiles are unavailable.
+`make test` excludes the CPU-intensive 16-thread queued-spinlock stress test;
+run `make test-queued-spinlock` explicitly when that coverage is needed.
+
+## UEFI boot
+
+The same kernel ELF supports BIOS and x86-64 UEFI GRUB through Multiboot2.
+The existing `make run` and raw-sector BIOS image remain available. For UEFI:
+
+```sh
+sudo apt install grub-efi-amd64-bin ovmf dosfstools mtools
+make disk-uefi
+make run-uefi QEMU_CPUS=2
+make test-uefi test-keyboard-uefi QEMU_CPUS=2
+```
+
+`build/images/tunix-uefi.img` contains a FAT32 EFI System Partition and a
+standalone GRUB at `EFI/BOOT/BOOTX64.EFI`, with the configuration and kernel
+embedded. Image creation needs no mount, loop device or host GRUB installation.
+This FAT filesystem is read by firmware/GRUB; tunix still uses its embedded root.
+BIOS and UEFI currently use separate disk images.
+
+`run-uefi-headless` and `debug-uefi` provide the corresponding terminal/GDB modes.
+`OVMF_CODE` and `OVMF_VARS` override the matching firmware files (defaults:
+`/usr/share/OVMF/OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`). Each VM gets a disposable
+copy of the variable store. Use firmware with Secure Boot disabled.
+
+For an existing GRUB-EFI installation, copy `build/kernel/tunix.elf` onto a
+filesystem GRUB can read and add an entry like this, adjusting GRUB's root and path:
+
+```grub
+menuentry "tunix" {
+    insmod all_video
+    multiboot2 /boot/tunix.elf
+    set gfxpayload=800x600x32,auto
+    boot
+}
+```
+
+The [GRUB mode list](https://www.gnu.org/software/grub/manual/grub/html_node/gfxpayload.html)
+tries 800x600x32 first and falls back to an available graphics mode.
+GRUB exits EFI boot services and supplies the memory map, ACPI data and
+framebuffer. Tunix uses its existing protected-mode entry, then enters long mode;
+no EFI stub or runtime-service dependency is needed. A supported RGB framebuffer
+(24/32-bit, at least 640x400) provides an 80x25 text console and software cursor.
+COM1 diagnostics and PS/2 input remain available. USB keyboards, Secure Boot,
+EFI runtime services and accelerated graphics are outside this implementation.
+See [boot architecture](docs/design.md#boot-and-protection) for memory contracts.
 
 ## Build controls
 
@@ -183,7 +231,7 @@ kernel/mm/           Physical/virtual allocation, heap and scheduling checkpoint
 kernel/proc/         Process ownership, EEVDF/FIFO schedulers, preemption and waits
 kernel/irq/          Timers and CPU-affine deferred work
 kernel/firmware/     Validated ACPI discovery
-kernel/drivers/      VGA, COM1 and PS/2 keyboard
+kernel/drivers/      VGA/RGB display, COM1 and PS/2 keyboard
 kernel/fs/           Kernel VFS, embedded root, devfs and descriptor ownership
 kernel/tty/          Terminal editing, input waits and termios subset
 kernel/include/      Kernel interfaces and hardware policies
@@ -198,7 +246,7 @@ mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
 `make run` starts `/bin/bash`: focus the QEMU guest window and type commands at
 `tunix$ `. `make run BASH=0` selects the keyboard test instead.
 Backspace edits, Enter submits, Ctrl-U clears the unfinished line, and Ctrl-D
-submits it or ends input when empty. Output appears on VGA and serial. Typing
+submits it or ends input when empty. Output appears on the boot display and serial. Typing
 in the serial terminal does not feed the PS/2 keyboard; headless input can use QMP.
 
 [docs/vfs.md](docs/vfs.md) describes the VFS/device/terminal interfaces, ownership,

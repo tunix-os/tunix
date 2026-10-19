@@ -5,11 +5,14 @@ and a kernel PS/2 driver feeding a terminal. It is a POSIX-oriented subset;
 it does not implement a persistent filesystem or require changes to raw-sector
 GRUB boot. `make run` still uses host CPU features and KVM.
 
+UEFI uses the same terminal through an RGB framebuffer: run `make run-uefi`,
+or `make test-keyboard-uefi QEMU_CPUS=2` for PS/2 and rendered-pixel validation.
+
 ## Try typing
 
 Run `make run BASH=0`, focus QEMU's graphical guest window, and wait for
 `keytest: ready>`. Type a line and press Enter. The program reads stdin using
-`read()` and prints `keytest: received: ...` to stdout, visible on VGA and serial.
+`read()` and prints `keytest: received: ...` to stdout, visible on the boot display and serial.
 Backspace erases the last character; Ctrl-U discards the unfinished line.
 Ctrl-D submits an unfinished line without a newline, or returns EOF when the
 line is empty. In this profile, init launches `/bin/keytest` and remains the orphan reaper.
@@ -34,7 +37,7 @@ disk filesystem. Devfs covers `/dev` and publishes:
 
 | Path | Operations |
 | --- | --- |
-| `/dev/console` | Bootstrap terminal input and VGA/serial output |
+| `/dev/console` | Bootstrap terminal input and display/serial output |
 | `/dev/tty0` | Same terminal state, exposed as the first virtual terminal |
 | `/dev/null` | Read EOF, discard writes |
 | `/dev/zero` | Read zeros, discard writes |
@@ -155,9 +158,9 @@ so TCSADRAIN has no asynchronous transmit queue to wait for. TCSAFLUSH also
 flushes input. Changing canonical to noncanonical publishes an unfinished line;
 other queued input is retained. Mode changes do not retroactively reinterpret
 stored bytes. Terminal output applies newline processing before sending raw
-bytes to VGA and COM1; kernel logs retain their existing newline/color behavior.
-VGA supports carriage return, line feed, backspace, tabs, scrolling and a visible
-hardware cursor. NUL writes are counted but do not render a glyph.
+bytes to the selected display and COM1; kernel logs retain their existing newline/color behavior.
+Both VGA and RGB consoles support carriage return, line feed, backspace, tabs
+and scrolling. VGA uses its hardware cursor; RGB uses a software underline. NUL writes are counted but do not render a glyph.
 
 Terminal waits are interruptible. Signals produce EINTR or restart read with
 SA_RESTART; a killed/exec-retired reader releases its file operation pin before

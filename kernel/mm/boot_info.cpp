@@ -21,6 +21,8 @@ bool overlaps(Range a, Range b) {
 bool BootInfo::parse(const void* data, size_t available) {
     data_ = map_ = nullptr;
     size_ = 0;
+    framebuffer_ = {};
+    efi_ = false;
     if (!data || available < 16)
         return false;
     const auto* bytes = static_cast<const uint8_t*>(data);
@@ -28,7 +30,8 @@ bool BootInfo::parse(const void* data, size_t available) {
     if (total < 16 || total > available || (total & 7) || u32(bytes + 4))
         return false;
     const uint8_t* map = nullptr;
-    bool old_acpi = false, new_acpi = false;
+    bool old_acpi = false, new_acpi = false, efi = false;
+    Framebuffer framebuffer;
     for (size_t offset = 8; offset <= total - 8;) {
         const auto* tag = bytes + offset;
         const auto type = u32(tag);
@@ -41,7 +44,55 @@ bool BootInfo::parse(const void* data, size_t available) {
             data_ = bytes;
             map_ = map;
             size_ = total;
+            framebuffer_ = framebuffer;
+            efi_ = efi;
             return true;
+        }
+        if (type == 18) // EFI boot services must already be terminated by GRUB.
+            return false;
+        if (type == 11 || type == 12) {
+            if (size != (type == 11 ? 12u : 16u))
+                return false;
+            efi = true;
+        }
+        if (type == 8) {
+            if (framebuffer.bytes || size < 32)
+                return false;
+            auto& f = framebuffer;
+            f.address = u64(tag + 8);
+            f.pitch = u32(tag + 16);
+            f.width = u32(tag + 20);
+            f.height = u32(tag + 24);
+            f.bpp = tag[28];
+            f.type = tag[29];
+            f.bytes = uint64_t(f.pitch) * f.height;
+            if (!f.bytes || f.bytes > framebuffer_limit || !f.address ||
+                f.address > UINT64_MAX - f.bytes)
+                return false;
+            if (f.type == 1) {
+                if (size < 38 || (f.bpp != 24 && f.bpp != 32) || f.width < 640 || f.height < 400 ||
+                    f.address < 0x100000 || uint64_t(f.width) * (f.bpp / 8) > f.pitch)
+                    return false;
+                f.red_position = tag[32];
+                f.red_bits = tag[33];
+                f.green_position = tag[34];
+                f.green_bits = tag[35];
+                f.blue_position = tag[36];
+                f.blue_bits = tag[37];
+                uint32_t mask = 0;
+                for (unsigned i = 0; i < 3; ++i) {
+                    const auto position = tag[32 + i * 2], bits = tag[33 + i * 2];
+                    if (!bits || bits > 8 || position + bits > f.bpp)
+                        return false;
+                    const uint32_t channel = ((1u << bits) - 1) << position;
+                    if (channel & mask)
+                        return false;
+                    mask |= channel;
+                }
+            } else if (f.type != 2 || f.address != 0xb8000 || f.bpp != 16 || f.width != 80 ||
+                       f.height != 25 || f.pitch != 160) {
+                return false; // Indexed graphics and nonstandard text modes are unsupported.
+            }
         }
         if (type == 6) {
             if (map || size < 16 || u32(tag + 8) < 24 || u32(tag + 12) != 0)
@@ -124,7 +175,7 @@ namespace kernel::memory {
 // A containing usable range is insufficient if any reserved range overlaps.
 // This conservative rule handles contradictory loader memory-map entries.
 bool BootInfo::usable(Range range) const {
-    if (range.begin >= range.end)
+    if (range.begin >= range.end || overlaps_framebuffer(range))
         return false;
     bool covered = false;
     for (size_t i = 0; i < region_count(); ++i) {
@@ -169,5 +220,27 @@ uint64_t BootInfo::ram_end() const {
             end = range.end;
     }
     return end;
+}
+}
+
+namespace kernel::memory {
+bool BootInfo::overlaps_framebuffer(Range range) const {
+    // Reserve whole backing pages, including padding before an unaligned base.
+    // Compare inclusive page indexes to avoid overflow when rounding the end.
+    return framebuffer_.bytes && range.begin < range.end &&
+           range.begin / page_size <= (framebuffer_.address + framebuffer_.bytes - 1) / page_size &&
+           framebuffer_.address / page_size <= (range.end - 1) / page_size;
+}
+
+uint64_t BootInfo::ap_page(Range kernel, Range info) const {
+    // Low memory is excluded from the general allocator. Select one free page
+    // below the EBDA/VGA area, retaining all loader and firmware reservations.
+    for (uint64_t address = 0x1000; address < 0x90000; address += page_size) {
+        const Range candidate{address, address + page_size};
+        if (usable(candidate) && !overlaps(candidate, kernel) && !overlaps(candidate, info) &&
+            !overlaps_module(candidate))
+            return address;
+    }
+    return 0;
 }
 }

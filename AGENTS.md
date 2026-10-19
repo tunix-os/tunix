@@ -18,11 +18,10 @@ behavior; keep these instructions updated when contracts or commands change.
   The user has approved comparing bounded LLC peer assistance against shared-LLC
   EEVDF. Follow docs/scheduler-plan.md and docs/scheduler-comparison.md for the
   remaining work, accounting gates and pinned benchmarks.
-- Boot from raw disk sectors using BIOS GRUB and Multiboot2. A filesystem is
-  unnecessary for current boot; implementing ext2 or another filesystem is out
-  of scope for now and is reserved for future work, to be worked on when
-  the user asks.
-- Keep visible VGA output as well as COM1 serial/debug output. The kernel prints
+- Boot through BIOS or x86-64 UEFI GRUB using Multiboot2. BIOS uses raw sectors;
+  the EFI image uses a FAT32 ESP read by firmware/GRUB. Tunix still needs no disk
+  filesystem; implementing a kernel disk filesystem remains future work.
+- Keep visible VGA text or UEFI RGB framebuffer output as well as COM1 serial/debug output. The kernel prints
   `Hello world from tunix (x86_64 kernel)!` during boot.
 
 Current functionality includes protected higher-half paging, physical/virtual
@@ -95,7 +94,7 @@ see docs/synchronization.md for selection and validation evidence.
 | `kernel/proc/` | Process ownership, EEVDF/FIFO schedulers, preemption, waits and synchronization |
 | `kernel/irq/` | Timer queues, deferred queues and CPU-affine workers |
 | `kernel/firmware/` | ACPI parsing and platform discovery |
-| `kernel/drivers/` | VGA text, COM1 serial and kernel PS/2 keyboard |
+| `kernel/drivers/` | VGA/RGB display, COM1 serial and kernel PS/2 keyboard |
 | `kernel/tty/` | Canonical/noncanonical terminal input and termios subset |
 | `kernel/console.cpp`, `kernel/debug.cpp` | Scoped foreground colors, shared kernel formatter and serialized printf/log records |
 | `kernel/tests/` | Boot self-tests and opt-in performance measurements |
@@ -165,6 +164,28 @@ boot code occupies LBA 0, core.img starts at LBA 1, and the kernel ELF starts at
 LBA 2048. GRUB loads it through an embedded blocklist. Remaining bytes are unused.
 There is no partition table or filesystem, and image creation needs no mount,
 loop device, or installation of GRUB onto a host disk.
+
+## UEFI workflow
+
+Install `grub-efi-amd64-bin ovmf dosfstools mtools` in addition to the BIOS tools.
+`make disk-uefi` builds `$(BUILD_DIR)/images/tunix-uefi.img` without mounts or host
+GRUB installation. The MBR type-0xef FAT32 ESP contains standalone GRUB with the
+kernel embedded at `EFI/BOOT/BOOTX64.EFI`; the BIOS image remains separate.
+Use `make run-uefi QEMU_CPUS=2`, `run-uefi-headless`, or `debug-uefi`.
+`GRUB_EFI_DIR`, `OVMF_CODE`, and `OVMF_VARS` override installed modules/firmware.
+Each OVMF VM receives its own temporary variable store; Secure Boot is disabled.
+
+Validate changes to boot, paging or display with `make test-uefi test-keyboard-uefi QEMU_CPUS=2`, plus BIOS tests.
+The UEFI smoke target reaches userspace; keyboard coverage checks real RGB pixels.
+Test production (`SELF_TESTS=0 SCHED_DEBUG=0`) and high RAM where relevant.
+Keep GRUB's protected-mode Multiboot2 handoff and require exited boot services.
+The bootstrap identity map spans 4 GiB; the initial allocator stays below 1 GiB.
+Never assume EFI places the boot block below 1 GiB or that page 0x8000 is free.
+Select AP trampoline storage from usable low RAM. Preserve explicit protected
+kernel aliases for EFI-reserved ELF backing. Validate framebuffer tag arithmetic,
+exclude its pages from allocation/WB aliases, and use supervisor NX/UC mappings.
+The console supports 24/32-bit RGB, at least 640x400, at most 64 MiB, with an
+80x25 text grid. USB input, EFI runtime services and Secure Boot are out of scope.
 
 ## CPU and state contracts
 
@@ -277,6 +298,10 @@ loop device, or installation of GRUB onto a host disk.
   QEMU TCG has rejected nonzero MWAIT ECX despite advertising that capability.
 
 ## Validation workflow
+
+`test-queued-spinlock` is an explicit opt-in and is excluded from `make test`.
+Its sixteen spinning host threads overwhelm the four-core N100; do not run it
+alongside VM validation or as a routine background check.
 
 Use the root `.clang-format` for C++ source and headers: four-space indentation,
 100-column code, unchanged include order, and expanded control-flow statements.

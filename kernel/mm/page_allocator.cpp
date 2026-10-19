@@ -141,7 +141,7 @@ void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info) {
             const uint64_t address = (word * 64 + bit) * page_size;
             const Range range{address, address + page_size};
             if (address < 0x100000 || overlaps(range, kernel) || overlaps(range, info) ||
-                boot.overlaps_module(range))
+                boot.overlaps_module(range) || boot.overlaps_framebuffer(range))
                 eligible_[word] &= ~mask;
             else
                 ++shards_[shard_for(word)].free;

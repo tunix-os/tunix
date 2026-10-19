@@ -73,6 +73,75 @@ struct Fixture {
 
 // Malformed tag sizes and overflowing ranges must fail before a borrowed
 // BootInfo view becomes visible to allocator or firmware consumers.
+void efi_tests() {
+    Fixture f;
+    f.map({{0, 0x1000000, 1}, {0x1000, 0x1000, 2}});
+    f.module(0x2000, 0x3000);
+    const auto efi = f.bytes.size();
+    f.bytes.resize(efi + 16);
+    f.put32(efi, 12);
+    f.put32(efi + 4, 16);
+    const auto frame = f.bytes.size();
+    f.bytes.resize(frame + 40);
+    f.put32(frame, 8);
+    f.put32(frame + 4, 38);
+    f.put64(frame + 8, 0x800000);
+    f.put32(frame + 16, 3200);
+    f.put32(frame + 20, 800);
+    f.put32(frame + 24, 600);
+    f.bytes[frame + 28] = 32;
+    f.bytes[frame + 29] = 1;
+    f.bytes[frame + 32] = 16;
+    f.bytes[frame + 33] = 8;
+    f.bytes[frame + 34] = 8;
+    f.bytes[frame + 35] = 8;
+    f.bytes[frame + 36] = 0;
+    f.bytes[frame + 37] = 8;
+    f.finish();
+    BootInfo info;
+    assert(f.parse(info) && info.efi());
+    assert(info.framebuffer().bytes == 3200 * 600);
+    assert(!info.usable({0x800000, 0x801000}));
+    assert(info.ap_page({0x100000, 0x200000}, {0x3000, 0x4000}) == 0x4000);
+    PageAllocator allocator;
+    assert(allocator.initialize(info, {0x100000, 0x200000}, {0x3000, 0x4000}));
+    assert(!allocator.allocate(1, 1, 0x800000, 0x801000));
+    for (unsigned mode = 0; mode < 7; ++mode) {
+        auto bad = f;
+        if (mode == 0)
+            bad.put32(efi, 18); // Live EFI boot services.
+        if (mode == 1)
+            bad.put32(frame + 4, 32); // Missing RGB fields.
+        if (mode == 2)
+            bad.put64(frame + 8, UINT64_MAX - 100);
+        if (mode == 3)
+            bad.put32(frame + 16, 8); // Pitch smaller than a row.
+        if (mode == 4)
+            bad.bytes[frame + 34] = 16; // Overlapping channels.
+        if (mode == 5)
+            bad.bytes[frame + 33] = 9; // Unsupported channel width.
+        if (mode == 6)
+            bad.put32(frame + 24, UINT32_MAX);
+        assert(!bad.parse(info));
+        assert(!info.efi() && !info.framebuffer().bytes && !info.region_count());
+    }
+    auto high = f;
+    high.put64(frame + 8, 0x120000000ull);
+    assert(high.parse(info) && info.framebuffer().address == 0x120000000ull);
+    auto rgb24 = f;
+    rgb24.bytes[frame + 28] = 24;
+    rgb24.put32(frame + 16, 2404); // Padded 24-bit rows.
+    assert(rgb24.parse(info));
+    auto unaligned = f;
+    unaligned.put64(frame + 8, 0x800080);
+    assert(unaligned.parse(info));
+    assert(info.overlaps_framebuffer({0x800000, 0x800010}));
+    auto unavailable = f;
+    // Reserve every candidate trampoline page: failure must not select firmware storage.
+    unavailable.put32(8 + 16 + 16, 2);
+    assert(unavailable.parse(info) && !info.ap_page({}, {}));
+}
+
 void parser_tests() {
     BootInfo info;
     Fixture valid;
@@ -347,6 +416,7 @@ void sharded_concurrency_tests() {
 
 int main() {
     parser_tests();
+    efi_tests();
     firmware_tests();
     allocator_tests();
     expanded_allocator_tests();

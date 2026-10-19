@@ -10,6 +10,7 @@ import tempfile
 import time
 from qemu_affinity import (Qmp, cpu_list, host_topology, pin_helpers, pin_vcpus,
                            validate_pins, verify_affinity)
+import uefi
 
 EXPECTED = b"tunix: interrupt and kthread bring-up complete"
 SGR = re.compile(rb"\x1b\[[0-9;]*m")
@@ -39,6 +40,7 @@ def main():
     parser.add_argument("--expect", default=EXPECTED.decode("ascii"))
     parser.add_argument("--expect-any", action="append", default=[], help="additional acceptable result, for optional backends")
     parser.add_argument("--require", action="append", default=[], help="require each additional serial marker at completion")
+    uefi.arguments(parser)
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("timeout must be positive")
@@ -72,6 +74,7 @@ def main():
         with (Path(work) / "qemu.log").open("w+b") as log:
             environment = os.environ.copy()
             environment["TMPDIR"] = work
+            firmware = uefi.flags(args, work)
             extra = ["-global", f"hpet.hpet-intcap={args.hpet_intcap}"] if args.hpet_intcap else []
             if args.cpu_pm:
                 extra += ["-overcommit", "cpu-pm=on"]
@@ -89,7 +92,7 @@ def main():
                 "-drive", f"file={args.disk.resolve()},format=raw,if=ide,index=0",
                 "-boot", "c", "-display", "none", "-monitor", "none",
                 "-serial", f"file:{serial}", "-nic", "none", "-snapshot",
-                "-no-reboot", "-no-shutdown", *extra,
+                "-no-reboot", "-no-shutdown", *firmware, *extra,
             ]
             process = subprocess.Popen(command, stdout=log, stderr=log, env=environment)
             qmp = None

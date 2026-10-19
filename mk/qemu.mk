@@ -62,3 +62,29 @@ debug: disk
 smoke: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" \
 	  --accel "$(QEMU_TEST_ACCEL)" --memory "$(QEMU_MEMORY)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)"
+
+OVMF_CODE ?= /usr/share/OVMF/OVMF_CODE_4M.fd
+OVMF_VARS ?= /usr/share/OVMF/OVMF_VARS_4M.fd
+.PHONY: run-uefi run-uefi-headless debug-uefi
+run-uefi run-uefi-headless debug-uefi: check-qemu disk-uefi
+
+run-uefi run-uefi-headless debug-uefi:
+	$(PYTHON) tools/run_uefi.py --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
+	  "$(QEMU)" $(QEMU_COMMON) -drive file=$(UEFI_IMAGE),format=raw,if=ide,index=0 -boot c \
+	  -serial mon:stdio $(if $(filter run-uefi-headless debug-uefi,$@),-display none) \
+	  $(if $(filter debug-uefi,$@),-S -gdb tcp:127.0.0.1:$(GDB_PORT)) $(QEMU_FLAGS)
+
+.PHONY: smoke-uefi test-uefi
+smoke-uefi test-uefi: check-qemu disk-uefi
+	$(PYTHON) tools/smoke.py --disk "$(UEFI_IMAGE)" --uefi \
+	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --accel "$(QEMU_TEST_ACCEL)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" \
+	  --memory "$(QEMU_MEMORY)" --timeout 180 --expect '$(if $(filter 1,$(BASH)),tunix$$ ,keytest: ready>)' \
+	  --require 'firmware=UEFI display=RGB'
+
+.PHONY: test-keyboard-uefi
+test-keyboard-uefi: check-qemu disk-uefi
+	$(PYTHON) tools/keyboard_test.py --disk "$(UEFI_IMAGE)" --uefi \
+	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" --timeout 180 \
+	  $(if $(filter 1,$(BASH)),--bash)

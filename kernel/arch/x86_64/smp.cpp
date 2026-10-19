@@ -161,7 +161,8 @@ bool initialize() {
     const auto temporary_root = x86::prepare_ap_trampoline();
     if (!temporary_root)
         return false;
-    auto* parameters = static_cast<volatile uint64_t*>(memory::physical_pointer({0x8e00}));
+    auto* parameters = static_cast<volatile uint64_t*>(
+        memory::physical_pointer({x86::ap_trampoline_address() + 0xe00}));
     uint64_t root;
     asm volatile("mov %%cr3,%0" : "=r"(root));
     parameters[0] = temporary_root;
@@ -177,10 +178,10 @@ bool initialize() {
         clock::delay(10000000);
         if (!apic::send(cpu.apic_id, 0x8500))
             return false; // INIT deassert.
-        if (!apic::send(cpu.apic_id, 0x608))
-            return false; // SIPI: physical 0x8000.
+        if (!apic::send(cpu.apic_id, 0x600 | uint32_t(x86::ap_trampoline_address() >> 12)))
+            return false; // SIPI: selected low-memory page.
         clock::delay(200000);
-        if (!apic::send(cpu.apic_id, 0x608))
+        if (!apic::send(cpu.apic_id, 0x600 | uint32_t(x86::ap_trampoline_address() >> 12)))
             return false;
         const auto limit = clock::reference_now() + 1000000000;
         while (!__atomic_load_n(&cpu.online, __ATOMIC_ACQUIRE) && clock::reference_now() < limit)

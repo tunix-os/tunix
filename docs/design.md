@@ -55,7 +55,15 @@ without PCID. Multiple cached process pairs remain future work. No global PTEs a
 
 ## Boot and protection
 
-BIOS loads GRUB from raw sectors. GRUB loads the ELF64 kernel using Multiboot2.
+BIOS loads GRUB from raw sectors; UEFI loads x86-64 GRUB from an EFI System
+Partition. Both load the same ELF64 kernel using the Multiboot2 i386 handoff.
+GRUB must terminate EFI boot services; a live-services tag is rejected.
+No EFI entry stub or runtime-service calls are used. The bootstrap identity map
+covers the 32-bit handoff address range (4 GiB); initial allocator metadata
+still uses RAM below 1 GiB. Loaded kernel pages and the retained boot block
+receive explicit protected direct aliases even when EFI marks them reserved.
+The AP trampoline selects a usable, unoccupied page below 0x90000 rather than
+assuming 0x8000 is free; its GDT and far-jump addresses are patched before SIPI.
 Assembly starts in protected mode, creates temporary low/high mappings, enters
 long mode, validates the CPU, and calls C++ on the high-half stack. The runtime
 kernel lives at `0xffffffff80000000 + physical`; its direct RAM map starts at
@@ -66,14 +74,30 @@ and unmapped guards through kernel aliases. The direct map uses suitable 1 GiB
 or 2 MiB leaves and 4 KiB leaves at holes and protection boundaries. Physical
 address width and RAM coverage are validated. RAM above 4 GiB is supported;
 physical allocator metadata initially comes from the low bootstrap window.
-VGA text memory has a supervisor high-half UC mapping shared by user roots. Console output goes to VGA and COM1.
+Console output goes to COM1 and a display selected from Multiboot2 tag 8.
+BIOS raw images select VGA text; EFI uses GRUB's GOP-backed RGB framebuffer.
+The parser validates pitch, dimensions, address arithmetic and disjoint RGB masks;
+24/32-bit modes at least 640x400 and at most 64 MiB are supported. Indexed modes
+are rejected. Framebuffer pages are excluded from allocator ownership and the
+write-back direct map, and mapped supervisor-only, NX and UC at
+`0xffffe00000000000` (including an unaligned physical-page offset). Full process
+roots share this mapping; restricted KPTI roots do not expose it. Paging self-tests
+check framebuffer attributes and absence of a conflicting direct alias.
+The allocation-free renderer uses an 80x25 RAM cell buffer, an 8x16 ASCII font,
+scoped foreground colors, scrolling and an underline cursor. Only changed cells
+and old/new cursor cells are repainted. The initial framebuffer clear is bounded
+by the validated byte size. UC rendering prioritizes correctness; write-combining
+and GPU acceleration remain future work. Before permanent paging/display setup,
+boot diagnostics reach serial only. EFI without a supported display fails with
+a serial diagnostic; BIOS without a display tag retains the VGA fallback.
+The VGA alias is supervisor-only as well.
 The console's 16 foreground colors use VGA attributes and scoped ANSI SGR on
 serial. Debug severity colors affect only their initial tag; bodies remain in
 the normal foreground. `console::printf` and logs share an allocation-free
 formatter and record lock. The lock excludes local IRQ/preemption reentry;
 it must not be acquired from IRQ/NMI/fatal paths. Plain emergency writes bypass
 it and may interleave. A color is a call argument, never shared mutable state,
-so interrupting one write cannot change its VGA foreground. The smoke runner
+so interrupting one write cannot change its display foreground. The smoke runner
 strips SGR only for matching diagnostics and preserves color in displayed logs.
 
 Each CPU owns a GDT, 104-byte TSS, guarded emergency stacks, GS-based local state,
@@ -364,13 +388,31 @@ The four-CPU KVM microbenchmark reported approximately 2160/2855 TSC ticks for
 GPR/full-state IRQ entry and 1754–2732 ticks for a shared-space 256-byte copyout/in.
 These are single-run measurements, not an isolated measurement of CET overhead.
 
-## Raw disk layout
+## Boot disk layouts
 
 Sectors are 512 bytes. LBA 0 contains patched GRUB BIOS boot code; core.img
 starts at LBA 1, and the kernel ELF starts at LBA 2048. The remaining bytes are
 unused. User executable/interpreter/library ELF bytes are embedded in kernel read-only storage.
 No filesystem, partition table, mount, loop device, or privileged host
 installation is involved. GRUB's embedded blocklist names the kernel's sectors.
+This remains the default BIOS image, `images/tunix.img`.
+
+`make disk-uefi` separately produces `images/tunix-uefi.img`: an MBR with a
+64-MiB FAT32 EFI System Partition (type 0xef) starting at LBA 2048. It contains
+`EFI/BOOT/BOOTX64.EFI`, built by `grub-mkstandalone` with the kernel and GRUB
+configuration embedded. Firmware/GRUB read FAT; tunix needs no disk filesystem.
+OVMF runners use a private temporary variable store and the ordinary disk boot
+path, never QEMU's direct kernel loader. `make test-uefi QEMU_CPUS=2` reaches
+Bash (or keytest with `BASH=0`), while `test-keyboard-uefi` injects PS/2 keys and
+checks actual screenshot pixels. Secure Boot, EFI runtime services and USB input
+are not implemented.
+
+On 2026-10-18, two-vCPU KVM boots on the N100 passed BIOS/VGA and OVMF/RGB
+Bash command, PS/2 editing, rendered-output and clean-exit checks. OVMF with
+5 GiB RAM passed the kernel/userspace suites, including RAM above 4 GiB, SMP,
+active PCID/INVPCID, KPTI and CET coverage. Both firmware paths reached ring 3
+and Bash with `SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0`. These are emulator
+functional results; physical UEFI firmware has not yet been tested.
 
 Architectural references: [GCC x86 options](https://gcc.gnu.org/onlinedocs/gcc/x86-Options.html),
 [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),

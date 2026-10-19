@@ -1,6 +1,6 @@
 #include <kernel/console.hpp>
 #include <kernel/serial.hpp>
-#include <kernel/vga.hpp>
+#include <kernel/display.hpp>
 #include <kernel/spinlock.hpp>
 #include <stddef.h>
 
@@ -72,13 +72,12 @@ void Record::printf(const char* format, ...) {
 
 void initialize() {
     serial::initialize();
-    vga::initialize();
 }
 
-// Both sinks receive the same text. VGA may skip contended emergency output;
+// Both sinks receive the same text. The display may skip contended emergency output;
 // serial still provides the boot/test transcript and fatal diagnostic stream.
 void write(const char* text, Color color) {
-    vga::write(text, color);
+    display::write(text, color);
     serial::write(text, color);
 }
 

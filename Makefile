@@ -21,11 +21,16 @@ help:
 	  'make bash-build       Build the reduced static native Bash executable' \
 	  'make test-bash        Validate native Bash commands and PS/2/VGA/EOF' \
 	  'make disk / image     Create a bootable raw disk; no filesystem' \
+	  'make disk-uefi        Create an EFI System Partition with standalone GRUB' \
+	  'make run-uefi         Boot through OVMF (also run-uefi-headless/debug-uefi)' \
+	  'make test-uefi        Validate OVMF boot through the userspace prompt' \
+	  'make test-keyboard-uefi  Validate PS/2 input and rendered framebuffer pixels' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run-headless     Boot raw disk in terminal (Ctrl-a x exits)' \
 	  'make debug            Boot raw disk paused with GDB server on :1234' \
 	  'make smoke            Verify memory and interrupt self-tests in QEMU' \
 	  'make test             Run host memory, ACPI, deferred-work tests with ASan/UBSan' \
+	  'make test-queued-spinlock  Opt-in 16-thread host contention stress (CPU intensive)' \
 	  'make test-libc-format Compare native formatter with host libc (x86-64-v3)' \
 	  'make test-libc-scan Compare native floating parser with host libc' \
 	  'make test-faults      Verify paging, guards, aliases, and TLB protection in QEMU' \

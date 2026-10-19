@@ -1,7 +1,7 @@
 /* GRUB Multiboot2 enters in protected mode even for our ELF64 image. */
 
 /* The header is kept near the start of the ELF by linker.ld. GRUB requests
- * a memory map and text console, then hands magic/address in EAX/EBX. */
+ * a memory map and a display descriptor, then hands magic/address in EAX/EBX. */
 .section .multiboot,"a"
 .balign 8
 header:
@@ -15,7 +15,11 @@ header:
     .balign 8
     .short 4, 0                   /* console flags tag, required */
     .long 12
-    .long 3                       /* console required, EGA text supported */
+    .long 2                       /* EGA supported; early failures can use serial */
+    .balign 8
+    .short 5, 1                   /* optional RGB framebuffer preference */
+    .long 20
+    .long 800, 600, 32
     .balign 8
     .short 0, 0                   /* end tag */
     .long 8
@@ -43,10 +47,10 @@ _start:
     test $(1 << 29), %edx
     jz unsupported_cpu
 
-    /* Identity-map the first GiB using 512 two-MiB pages. */
+    /* Identity-map the first four GiB; Multiboot2 pointers are 32-bit. */
     mov $page_tables, %edi
     xor %eax, %eax
-    mov $(4 * 4096 / 4), %ecx
+    mov $(7 * 4096 / 4), %ecx
     rep stosl
     mov $(pdpt + 3), %eax
     mov %eax, pml4
@@ -54,6 +58,13 @@ _start:
     mov %eax, pml4 + 511 * 8
     mov $(page_directory + 3), %eax
     mov %eax, pdpt
+    add $4096, %eax
+    mov %eax, pdpt + 8
+    add $4096, %eax
+    mov %eax, pdpt + 16
+    add $4096, %eax
+    mov %eax, pdpt + 24
+    mov $(page_directory + 3), %eax
     mov %eax, high_pdpt + 510 * 8
     xor %ecx, %ecx
 1:
@@ -62,7 +73,7 @@ _start:
     or $0x83, %eax               /* present, writable, huge page */
     mov %eax, page_directory(,%ecx,8)
     inc %ecx
-    cmp $512, %ecx
+    cmp $2048, %ecx
     jne 1b
 
 
@@ -150,7 +161,7 @@ gdt_pointer:
 page_tables:
 pml4: .skip 4096
 pdpt: .skip 4096
-page_directory: .skip 4096
+page_directory: .skip 16384
 high_pdpt: .skip 4096
 .balign 16
 bootstrap_stack: .skip 16384

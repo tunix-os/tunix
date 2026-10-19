@@ -89,7 +89,6 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
         kernel::console::write("tunix: invalid Multiboot2 handoff\n",
                                kernel::console::Color::light_red);
     } else {
-        kernel::console::write("Hello world from tunix (x86_64 kernel)!\n");
         if (!kernel::memory::initialize(boot_info)) {
             kernel::console::write("tunix: memory initialization failed\n",
                                    kernel::console::Color::light_red);

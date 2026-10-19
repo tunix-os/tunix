@@ -46,8 +46,9 @@ def main():
 
         # GRUB's (hd0) sector blocklist locates the kernel without a filesystem.
         # Keep its sector count synchronized with the emitted image bytes.
+        # Override the optional RGB header preference after multiboot2 loads it.
         config.write_text(
-            f"multiboot2 (hd0){KERNEL_LBA}+{kernel_sectors}\nboot\n",
+            f"multiboot2 (hd0){KERNEL_LBA}+{kernel_sectors}\nset gfxpayload=text\nboot\n",
             encoding="ascii",
         )
         core_path = work / "core.img"

@@ -9,7 +9,10 @@
 
 namespace kernel::memory {
 constexpr uint64_t page_size = 4096;
-constexpr uint64_t physical_limit = 1ull << 30; // Bootstrap window only.
+constexpr uint64_t physical_limit = 1ull << 30;     // Bootstrap window only.
+constexpr uint64_t boot_address_limit = 1ull << 32; // Multiboot2 i386 handoff.
+constexpr uintptr_t framebuffer_base = 0xffffe00000000000ull;
+constexpr uint64_t framebuffer_limit = 64ull << 20;
 constexpr uintptr_t kernel_base = 0xffffffff80000000ull;
 constexpr uintptr_t direct_base = 0xffff800000000000ull;
 constexpr uint64_t direct_capacity = 1ull << 46; // 64 TiB, four-level layout.
@@ -23,6 +26,14 @@ struct Range {
 struct ByteView {
     const uint8_t* data = nullptr;
     size_t size = 0;
+};
+
+struct Framebuffer {
+    uint64_t address = 0, bytes = 0;
+    uint32_t pitch = 0, width = 0, height = 0;
+    uint8_t bpp = 0, type = 0;
+    uint8_t red_position = 0, red_bits = 0, green_position = 0, green_bits = 0;
+    uint8_t blue_position = 0, blue_bits = 0;
 };
 
 class BootInfo {
@@ -41,10 +52,23 @@ public:
     ByteView acpi_rsdp() const;
     bool firmware(Range range) const;
 
+    const Framebuffer& framebuffer() const {
+        return framebuffer_;
+    }
+
+    bool efi() const {
+        return efi_;
+    }
+
+    bool overlaps_framebuffer(Range range) const;
+    uint64_t ap_page(Range kernel, Range info) const;
+
 private:
     const uint8_t* data_ = nullptr;
     const uint8_t* map_ = nullptr;
     size_t size_ = 0;
+    Framebuffer framebuffer_{};
+    bool efi_ = false;
 };
 
 // Sharded for SMP; process/boot context. Physical frame ownership belongs to the caller.

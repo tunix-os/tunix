@@ -213,6 +213,7 @@ public:
 
 uint64_t root_address, physical_end;
 Range retained_info;
+uint64_t ap_address = 0;
 bool active;
 // Reuse the pure augmented range index; VM/backing fields are unused here.
 // Metadata uses physical frames, avoiding recursive entry through the heap.
@@ -615,11 +616,30 @@ bool initialize_paging(const memory::BootInfo& boot, memory::Range info) {
             pa += span;
         }
     }
+    // EFI loaders may mark the loaded ELF as reserved rather than usable RAM.
+    // Its owned backing still needs the same protected, NX direct aliases.
+    for (auto va = kernel_first; va < kernel_last; va += page_size) {
+        const auto pa = va - kernel_base;
+        const auto flags = direct_flags(pa);
+        if (flags && !build_mapping(direct_base + pa, pa, flags, 12))
+            return fail();
+    }
     // The loader's block remains reserved and accessible even if its RAM type
     // is conservative. It was already validated within the bootstrap window.
     for (auto pa = info.begin & ~(page_size - 1); pa < info.end; pa += page_size)
         if (!build_mapping(direct_base + pa, pa, direct_flags(pa), 12))
             return fail();
+    const auto& fb = boot.framebuffer();
+    if (fb.type == 1 && fb.bytes) {
+        const auto first = fb.address & ~(page_size - 1);
+        if (fb.address >= physical_end || fb.bytes > physical_end - fb.address)
+            return fail();
+        for (auto pa = first; pa < fb.address + fb.bytes; pa += page_size) {
+            if (!build_mapping(framebuffer_base + pa - first, pa,
+                               present | writable | nx | uncached, 12))
+                return fail();
+        }
+    }
     // Publish every dynamic kernel branch before any private root copies it.
     // Each managed arena owns one PDPT; lower PD/PT tables populate lazily and
     // may be reclaimed under that arena's lock after acknowledged shootdowns.
@@ -667,6 +687,17 @@ bool paging_self_test() {
                 return false;
             if (!query({direct_base + va - kernel_base}, mapping) || mapping.executable ||
                 (mapping.access == Access::read_write) != bool(flags & writable))
+                return false;
+        }
+    }
+    const auto& fb = boot_information().framebuffer();
+    if (fb.bytes && fb.type == 1) {
+        const auto first = fb.address & ~(page_size - 1);
+        for (auto pa = first; pa < fb.address + fb.bytes; pa += page_size) {
+            if (!query({framebuffer_base + pa - first}, mapping) ||
+                mapping.physical.value != pa || mapping.executable ||
+                mapping.access != Access::read_write || mapping.cache != Cache::uncached ||
+                (pa < direct_capacity && query({direct_base + pa}, mapping)))
                 return false;
         }
     }
@@ -1273,15 +1304,22 @@ bool paging_failure_self_test() {
 }
 
 extern "C" char ap_trampoline_start[], ap_trampoline_end[];
+extern "C" char ap_trampoline_gdt[], ap_trampoline_gdtr[];
+extern "C" char ap_trampoline_target[], ap_trampoline_long[];
 
 namespace kernel::x86 {
 
-// APs start at physical 0x8000 and need a low-address CR3 before long mode.
+// APs start in a validated low page and need a low-address CR3 before long mode.
 // The temporary root shares runtime tables but adds the trampoline identity leaf.
 uint64_t prepare_ap_trampoline() {
-    VmGuard transaction(domain_mask(0x8000));
     using namespace memory;
-    const Range low{0x8000, 0x9000};
+    ap_address = boot_information().ap_page(
+        {reinterpret_cast<uintptr_t>(kernel_text_start) - kernel_base,
+         reinterpret_cast<uintptr_t>(kernel_end) - kernel_base}, retained_info);
+    if (!ap_address)
+        return 0;
+    VmGuard transaction(domain_mask(ap_address));
+    const Range low{ap_address, ap_address + page_size};
     if (!writable_context() || !boot_information().usable(low) ||
         boot_information().overlaps_module(low) ||
         (retained_info.begin < low.end && low.begin < retained_info.end))
@@ -1292,6 +1330,14 @@ uint64_t prepare_ap_trampoline() {
         return 0;
     for (size_t i = 0; i < bytes; ++i)
         destination[i] = ap_trampoline_start[i];
+    const auto patch = [&](size_t offset, uint32_t value) {
+        for (unsigned byte = 0; byte < 4; ++byte)
+            destination[offset + byte] = uint8_t(value >> (byte * 8));
+    };
+    patch(ap_trampoline_gdtr - ap_trampoline_start + 2,
+          uint32_t(ap_address + (ap_trampoline_gdt - ap_trampoline_start)));
+    patch(ap_trampoline_target - ap_trampoline_start,
+          uint32_t(ap_address + (ap_trampoline_long - ap_trampoline_start)));
     if (!insert(low.begin, low.begin, present))
         return 0;
     const auto root = pages.allocate(1, 1, 0x100000, 1ull << 32);
@@ -1306,11 +1352,15 @@ uint64_t prepare_ap_trampoline() {
     return root;
 }
 
+uint64_t ap_trampoline_address() {
+    return ap_address;
+}
+
 // All APs now use the runtime CR3. Remove low executable access and retire
 // the temporary root only after a broadcast invalidation completes.
 void finish_ap_trampoline(uint64_t temporary_root) {
-    VmGuard transaction(domain_mask(0x8000));
-    remove(0x8000);
+    VmGuard transaction(domain_mask(ap_address));
+    remove(ap_address);
     retire_frame(temporary_root);
 }
 }

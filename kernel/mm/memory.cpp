@@ -1,4 +1,5 @@
 #include <kernel/console.hpp>
+#include <kernel/display.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -20,15 +21,17 @@ const BootInfo& boot_information() {
 // Memory initialization is staged: validate loader data, establish a low-RAM
 // allocator, replace bootstrap paging, then expand allocator metadata.
 bool initialize(uintptr_t boot_info) {
-    if ((boot_info & 7) || boot_info < page_size || boot_info >= physical_limit)
+    if ((boot_info & 7) || boot_info < page_size || boot_info >= boot_address_limit)
         return false;
-    if (!boot.parse(reinterpret_cast<const void*>(boot_info), physical_limit - boot_info)) {
+    if (!boot.parse(reinterpret_cast<const void*>(boot_info), boot_address_limit - boot_info)) {
         KLOG(error, "mm", "invalid or missing Multiboot2 memory map");
         return false;
     }
     const Range kernel{reinterpret_cast<uintptr_t>(kernel_phys_start),
                        reinterpret_cast<uintptr_t>(kernel_phys_end)};
     const Range info{boot_info, boot_info + boot.size()};
+    if (boot.overlaps_framebuffer(kernel) || boot.overlaps_framebuffer(info))
+        return false;
     if (!pages.initialize(boot, kernel, info))
         return false;
     if (!x86::initialize_paging(boot, info)) {
@@ -50,9 +53,18 @@ bool initialize(uintptr_t boot_info) {
     const auto metadata = pages.allocate(count);
     if (!metadata || !pages.expand(boot, kernel, info, physical_pointer({metadata}), bytes, limit))
         return false;
+    if (!display::initialize(boot)) {
+        KLOG(error, "boot", "no supported boot display");
+        return false;
+    }
+    console::write("Hello world from tunix (x86_64 kernel)!\n");
+    console::printf("tunix: firmware=%s display=%s\n", boot.efi() ? "UEFI" : "BIOS",
+                    boot.framebuffer().bytes && boot.framebuffer().type == 1 ? "RGB" : "VGA");
     if constexpr (TUNIX_SELF_TESTS) {
-        if (!x86::paging_self_test())
+        if (!x86::paging_self_test()) {
+            KLOG(error, "mm", "paging permission self-test failed");
             return false;
+        }
         // Ensure RAM outside the bootstrap mapping is actually usable, including
         // remapped RAM above the PCI hole on machines with more than 4 GiB.
         if (boot.ram_end() > physical_limit) {

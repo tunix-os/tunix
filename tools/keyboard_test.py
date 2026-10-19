@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import uefi
 
 
 LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qemu-system-x86_64"
@@ -25,6 +26,7 @@ def main():
     parser.add_argument('--timeout', type=float, default=60)
     parser.add_argument('--require-vfs-tests', action='store_true')
     parser.add_argument('--bash', action='store_true', help='exercise the native interactive Bash profile')
+    uefi.arguments(parser)
     args = parser.parse_args()
     if args.cpus < 1 or args.timeout <= 0:
         parser.error('cpus and timeout must be positive')
@@ -40,7 +42,8 @@ def main():
                 '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                 '-boot', 'c', '-display', 'none', '-monitor', 'none',
                 '-qmp', f'unix:{qmp},server=on,wait=off', '-serial', f'file:{serial}',
-                '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown'
+                '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
+                *uefi.flags(args, work)
             ], stdout=log, stderr=log, env=environment)
             connection = None
             stream = None
@@ -78,6 +81,45 @@ def main():
                     if 'return' in response:
                         return response['return']
 
+            def display_contains(expected):
+                if not args.uefi:
+                    capture = work / 'vga.bin'
+                    command('human-monitor-command', {
+                        'command-line': f'pmemsave 0xb8000 4000 "{capture}"'})
+                    if not capture.exists() or expected.encode() not in capture.read_bytes()[::2]:
+                        raise RuntimeError('expected text missing from VGA')
+                    return
+                # Decode actual rendered pixels, independently of serial and
+                # the kernel's RAM cell buffer. QEMU exposes the display as PPM.
+                capture = work / 'display.ppm'
+                command('screendump', {'filename': str(capture)})
+                magic, dimensions, maximum, pixels = capture.read_bytes().split(b'\n', 3)
+                width, height = map(int, dimensions.split())
+                if magic != b'P6' or maximum != b'255' or width < 640 or height < 400:
+                    raise RuntimeError('unexpected framebuffer screenshot')
+                font = Path(__file__).resolve().parent.parent / 'kernel/drivers/font8x8.hpp'
+                glyphs = []
+                for line in font.read_text().splitlines():
+                    values = re.findall(r'0x([0-9A-Fa-f]{2})', line.split('//')[0])
+                    if len(values) == 8:
+                        glyphs.append(tuple(int(value, 16) for value in values))
+                alphabet = {glyphs[code]: chr(code) for code in range(32, 127)}
+                screen = ''
+                for row in range(25):
+                    for column in range(80):
+                        bits = []
+                        for y in range(8):
+                            pattern = 0
+                            for x in range(8):
+                                offset = ((row * 16 + y * 2) * width + column * 8 + x) * 3
+                                if any(pixels[offset:offset + 3]):
+                                    pattern |= 1 << x
+                            bits.append(pattern)
+                        screen += alphabet.get(tuple(bits), '?')
+                    screen += '\n'
+                if expected not in screen:
+                    raise RuntimeError(f'expected text missing from RGB display: {screen!r}')
+
             def key(name):
                 # QEMU generates make/break bytes through the emulated keyboard,
                 # not a kernel injection hook or a serial-input substitution.
@@ -110,15 +152,11 @@ def main():
                     wait('\nnative-bash\r\n')
                     keys(['p', 'w', 'd', 'ret'])
                     wait('\n/\r\n')
-                    vga = work / 'vga.bin'
-                    command('human-monitor-command', {
-                        'command-line': f'pmemsave 0xb8000 4000 "{vga}"'})
-                    if not vga.exists() or b'native-bash' not in vga.read_bytes()[::2]:
-                        raise RuntimeError('Bash output missing from VGA')
+                    display_contains('native-bash')
                     key('ctrl-d')
                     wait('init: Bash exited cleanly')
                     print(transcript().strip())
-                    print('PASS: native Bash PS/2 commands, line editing, VGA and EOF/reaping')
+                    print('PASS: native Bash PS/2 commands, line editing, display and EOF/reaping')
                     return
                 wait('keytest: ready>')
                 if args.require_vfs_tests:
@@ -126,15 +164,7 @@ def main():
                 keys(['shift-h', 'e', 'l', 'l', 'x', 'backspace', 'o', 'comma',
                       'spc', 'caps_lock', 'w', 'caps_lock', 'o', 'r', 'l', 'd', 'shift-1', 'ret'])
                 wait('keytest: received: Hello, World!')
-                # Validate the VGA sink independently of the serial transcript.
-                vga = work / 'vga.bin'
-                result = command('human-monitor-command', {
-                    'command-line': f'pmemsave 0xb8000 4000 "{vga}"'})
-                if not vga.exists():
-                    raise RuntimeError(f'VGA capture failed: {result}')
-                screen = vga.read_bytes()[::2]
-                if b'keytest: received: Hello, World!' not in screen:
-                    raise RuntimeError('typed text was not rendered in VGA memory')
+                display_contains('keytest: received: Hello, World!')
                 keys(['shift-minus', 'shift-minus', 't', 'e', 's', 't',
                       'shift-minus', 'shift-minus', 'ret'])
                 wait('keytest: canonical partial ready')
@@ -156,7 +186,7 @@ def main():
                 key('s')
                 wait('tunix: VFS and PS/2 keyboard tests passed')
                 print(transcript().strip())
-                print('PASS: PS/2 IRQ input, VGA rendering, canonical/raw reads and lifecycle')
+                print('PASS: PS/2 IRQ input, display rendering, canonical/raw reads and lifecycle')
             except Exception as error:
                 log.seek(0)
                 raise SystemExit(f'{error}\nQEMU:\n{log.read().decode(errors="replace")}\nSerial:\n{transcript()}') from error

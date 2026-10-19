@@ -1,20 +1,21 @@
-/* Copied into reserved physical 0x8000. All early addresses are explicit;
- * no linker relocations depend on the final high-half location of this blob. */
+/* Copied into a firmware-map-validated low page. The BSP patches the GDT
+ * base and far-jump target; all real-mode data references are CS-relative. */
 .section .rodata.ap_trampoline,"a"
 .balign 16
 .global ap_trampoline_start, ap_trampoline_end
 ap_trampoline_start:
 
-/* A SIPI starts execution in real mode at physical 0x8000. The BSP fills
- * the shared parameter block at 0x8e00 before starting this AP. */
+/* SIPI establishes CS=page>>4. Parameter slots begin at page offset 0xe00. */
 .code16
     cli
     cld
-    xor %ax, %ax
+    mov %cs, %ax
+    movzwl %ax, %ebx
+    shl $4, %ebx
     mov %ax, %ds
     mov %ax, %es
     mov %ax, %ss
-    lgdtl 0x8000 + (ap_gdtr - ap_trampoline_start)
+    lgdtl (ap_trampoline_gdtr - ap_trampoline_start)
     mov %cr4, %eax
     and $~((1 << 18) | (1 << 16)), %eax
     or $((1 << 5) | (1 << 9) | (1 << 10)), %eax
@@ -22,7 +23,7 @@ ap_trampoline_start:
 
     /* Parameter slots: temporary CR3, runtime CR3, stack, CpuLocal pointer,
      * and secondary_main address. The temporary root fits in 32 bits. */
-    movl 0x8e00, %eax
+    movl 0xe00, %eax
     mov %eax, %cr3
     mov $0xc0000080, %ecx
     rdmsr
@@ -33,9 +34,14 @@ ap_trampoline_start:
     or $((1 << 1) | (1 << 5)), %eax
     or $((1 << 31) | (1 << 16) | 1), %eax
     mov %eax, %cr0
-    ljmpl $8, $(0x8000 + ap_long - ap_trampoline_start)
+    .byte 0x66, 0xea             /* ljmpl ptr16:32 */
+.global ap_trampoline_target
+ap_trampoline_target:
+    .long 0                     /* BSP patches physical long-mode target */
+    .word 8
 .code64
-ap_long:
+.global ap_trampoline_long
+ap_trampoline_long:
     mov $0x10, %ax
     mov %ax, %ds
     mov %ax, %es
@@ -46,9 +52,9 @@ ap_long:
 
     /* Long mode can now load the full runtime CR3 and high-half stack. Keep
      * the trampoline identity leaf until every AP completes startup. */
-    mov 0x8e08, %rax
+    mov 0xe08(%rbx), %rax
     mov %rax, %cr3
-    mov 0x8e10, %rsp
+    mov 0xe10(%rbx), %rsp
     fninit
     sub $8, %rsp
     movl $0x1f80, (%rsp)
@@ -61,15 +67,17 @@ ap_long:
     movabs $x86_validate_boot_cpu, %rax
     call *%rax
     add $8, %rsp
-    mov 0x8e18, %rdi
-    mov 0x8e20, %rax
+    mov 0xe18(%rbx), %rdi
+    mov 0xe20(%rbx), %rax
     xor %ebp, %ebp
     jmp *%rax
 .balign 8
-ap_gdt:
+.global ap_trampoline_gdt
+ap_trampoline_gdt:
     .quad 0, 0x00af9b000000ffff, 0x00cf93000000ffff
-ap_gdtr:
+.global ap_trampoline_gdtr
+ap_trampoline_gdtr:
     .word 23
-    .long 0x8000 + (ap_gdt - ap_trampoline_start)
+    .long 0                     /* BSP patches physical GDT base */
 ap_trampoline_end:
 .section .note.GNU-stack,"",@progbits

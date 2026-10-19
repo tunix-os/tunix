@@ -1,7 +1,7 @@
 #include <kernel/terminal.hpp>
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
-#include <kernel/vga.hpp>
+#include <kernel/display.hpp>
 #include <kernel/serial.hpp>
 
 namespace kernel::terminal {
@@ -50,13 +50,13 @@ void output(const char* text) {
         buffer[used++] = *text;
         if (used >= 254) {
             buffer[used] = 0;
-            vga::write_terminal(buffer);
+            display::write_terminal(buffer);
             serial::write_raw(buffer);
             used = 0;
         }
     }
     buffer[used] = 0;
-    vga::write_terminal(buffer);
+    display::write_terminal(buffer);
     serial::write_raw(buffer);
 }
 

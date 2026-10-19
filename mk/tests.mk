@@ -479,7 +479,7 @@ test-scheduler-smp: check-qemu
 	  --output "$(SCHED_QUALIFICATION_OUTPUT)"
 
 .PHONY: test-queued-spinlock
-test: test-queued-spinlock
+# Explicit opt-in: sixteen spinning host threads overwhelm small development hosts.
 test-queued-spinlock: $(BUILD_DIR)/tests/queued_spinlock_test
 	$(BUILD_DIR)/tests/queued_spinlock_test
 

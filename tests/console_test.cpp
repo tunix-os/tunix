@@ -60,7 +60,7 @@ void enable() {
 }
 }
 
-namespace kernel::vga {
+namespace kernel::display {
 void initialize() {}
 
 void write(const char* text, Color color) {
