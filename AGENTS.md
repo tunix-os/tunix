@@ -64,6 +64,16 @@ TLB/shootdown and userspace/Bash suites; WAITPKG passed CPL3 qualification and i
 selected by libc AUTO on this Intel host;
 see docs/synchronization.md for selection and validation evidence.
 
+While developing the kernel/userspace architecture, include explicit service
+hardware-wait coverage: `make -j2 test-service-execution SERVICE_TEST_WAIT=waitpkg`
+on this host, alongside AUTO and fallback checks. The required profile must pass
+common-TSC/CPL3 qualification and record service-worker hardware attempts with no
+PAUSE fallback; merely exposing host CPUID is insufficient. On a supporting AMD
+host use `SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` with a compatible QEMU.
+Keep two guest CPUs for hardware-wait profiles: one-CPU guests intentionally park.
+The vanilla N100 QEMU checkout stays unchanged. These are functional checks, not
+performance comparisons; retain the affinity rules above for benchmarks.
+
 ## Collaboration and execution
 
 - For substantial changes, present the intended changes before implementation.
@@ -324,6 +334,7 @@ git diff --check
 | Target | Coverage |
 | --- | --- |
 | `test` | Host loader bounds/relocations, region index, console formatting/colors/record concurrency, allocator, heap, ACPI, deferred work, timers, CPU admission and xstate tests; ASan/UBSan where configured; capability-gated real XSAVEC/XRSTOR round-trip |
+| `test-service-state`, `test-service-execution` | Private service protocol/state host tests; bounded copied dispatcher, fixed workers, setup, backpressure, cancellation, completion enrollment and shutdown in KVM (two vCPUs by default; `SERVICE_TEST_CPUS=1` for single-CPU coverage) |
 | `check-gpr` | Disassemble production C++ objects; reject FP/SIMD use and optional scalar instructions in early CPU admission |
 | `smoke` | Boot raw image and require the final bring-up serial marker; boot self-tests run by default |
 | `test-platform` | SMP, Q35/HPET, PM fallback, RAM above 4 GiB, sparse APIC IDs |

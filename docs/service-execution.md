@@ -1,7 +1,9 @@
 # Service execution contract and implementation scope
 
-Status: specification and source audit, 2026-10-19. The service runtime and tests
-proposed here are not implemented yet. This is the first software milestone of
+Status: copied-runtime slice implemented, 2026-10-19. Protocol/state helpers have
+focused host coverage; the copied-mode dispatcher and fixed workers have guest
+integration coverage. Shared pools, complete failure/restart coverage, a pending
+client-request API and production demo/measurements remain unfinished. This is the first software milestone of
 [the kernel/userspace architecture](userspace-kernelspace-split.md), using the
 existing [IPC](ipc.md), [descriptor authority](vfs.md#descriptor-authority), and
 ordinary CPU-local EEVDF scheduler. It introduces no syscall,
@@ -54,7 +56,10 @@ control records. The dispatcher routes accepted work through private bounded
 queues. This avoids treating a service PID as a particular worker or attempting
 to pass anonymous endpoints with SCM_RIGHTS, which is currently unsupported.
 
-Connection setup is a bounded HELLO/OFFER/READY exchange with a deadline:
+Connection setup is a bounded HELLO/OFFER/READY exchange with a deadline. The
+implemented copied profile authenticates peers and negotiates slot/payload limits
+without shared objects or handles. The shared-object steps below describe the
+next slice:
 
 1. Authenticate the peer against launcher policy and agree on a protocol version,
    supported operations, limits, and a fresh service-instance generation.
@@ -305,10 +310,13 @@ migration, or add a kernel table mapping endpoints to worker TIDs.
 
 ## Code-backed gap analysis
 
-This is a source audit, not a claim that new tests have executed. The existing
-service regression is four client threads in one process, with a server worker
-holding each connection; it is not yet a bounded pool multiplexing independently
-failing client processes.
+The original source audit found that `userspace/tests/services.cpp` used four
+client threads in one process, with a server worker holding each connection.
+The new `userspace/tests/service_execution.cpp` exercises the bounded copied
+runtime with four independent client processes. Independent crash/restart cases
+with shared leases remain; the original regression is retained separately.
+The table records the original gaps; implemented slices and validation are tracked
+below it.
 
 | Contract area | Existing implementation and evidence | Work for this milestone |
 | --- | --- | --- |
@@ -374,19 +382,41 @@ for establishing the lifecycle contract.
 
 ## Bounded implementation slices
 
-Proposed placement (these files/targets are not created by this specification):
-protocol/state helpers and the reusable runtime under
-`userspace/services/reference/`, composed regressions in
-`userspace/tests/service_execution.cpp`, and host tests of the same pure helpers
-in `tests/service_state_test.cpp`. Extend `mk/userspace.mk` and `mk/tests.mk` for
-the selected executable and focused profiles. A later focused runner under
+Implemented placement: protocol/state helpers under
+`userspace/services/reference/` and tests of those same helpers in
+`tests/service_state_test.cpp`. `make test-service-state`, also included in
+`make test`, runs the focused ASan/UBSan tests and compiles the helpers with
+freestanding userspace flags. The helpers now run in init's guest regression
+sequence with the copied runtime.
+See [their ownership/accounting contract](../userspace/services/README.md).
+
+The host tests cover malformed/unaligned/truncated records, identity/bounds checks,
+preparation rollback, both serialized claim/cancel orderings, start-deadline
+boundaries, exactly one terminal selection, ACK-before-final delivery, retained
+credits until RELEASE, aggregate exhaustion across connections, out-of-order
+completion, stale IDs/generations, counter overflow, and disconnect in each phase.
+They do not establish process-failure, notification, shared-memory ordering or
+scheduler fairness coverage from S01–S17. No QEMU/performance claim follows from
+these host state-machine tests.
+
+Composed copied-runtime regressions now live in
+`userspace/tests/service_execution.cpp`, with the reusable runtime beside the
+helpers. `make test-service-execution` builds a separate image and requires the
+new service marker plus existing VM/CET/IPC coverage through the keytest prompt.
+The full userspace target also requires that marker. Packaging a separately
+selectable executable and benchmark profiles remains future work. A later focused runner under
 `tools/` should reuse smoke/affinity handling and keep generated evidence under
 BUILD_DIR. Do not make the demo replace the normal Bash startup by default.
 
-1. Add versioned private protocol/state/credit helpers with focused state-machine
-   tests for acceptance, claim/cancel, terminal, RELEASE, overflow and rollback.
-2. Implement the dispatcher and fixed workers using current seqpacket/poll/private
-   condition/pipe mechanisms; integrate the copied-payload control baseline.
+1. Implemented: versioned private protocol/state/credit helpers with focused
+   state-machine tests for acceptance, claim/cancel, terminal, RELEASE, overflow
+   and rollback. Runtime synchronization, actual storage and transport remain
+   the caller's responsibilities.
+2. Implemented: dispatcher and fixed workers using current seqpacket/poll/private
+   condition/pipe mechanisms, copied setup and payloads, bounded rejection outbox,
+   rotating dispatch, cancellation/expiry, completion enrollment and clean shutdown
+   regressions. A pending-request client API remains to be built; current tests
+   explicitly own and correlate their request/slot tables.
 3. Add attenuated shared pools and leases, then independent client failure,
    service restart, resource exhaustion and retention cases. Shared mode must
    satisfy the same observable request semantics as copied mode.
@@ -398,3 +428,140 @@ BUILD_DIR. Do not make the demo replace the normal Bash startup by default.
 Kernel changes are limited to defects established by these tests. Socket
 integration remains deferred to network-stack design. PCI/IOMMU/DMA and scheduler
 handoff/donation remain subsequent, independently reviewed work.
+
+## Copied-runtime qualification
+
+The runtime fixes storage at four connection slots and at most eight 1-KiB
+input/output pairs per connection, with two workers by default. It allocates no
+per-request storage. A private mutex serializes admission, worker claim, terminal
+publication and retirement. The ledger itself supplies bounded job and completion
+storage. Dispatch handles at most four input and four output records per connection
+per pass, rotates its starting connection, and admits at most four connections per
+pass. Workers independently rotate connections and slots. No scheduler ABI changed.
+
+The copied regression covers setup expiry, instance mismatch, forbidden ancillary
+handles, connection capacity+1, four independent clients and 512 pipelined
+transforms, queued cancellation versus already claimed execution, latest-start
+expiry, duplicate RELEASE and slot reuse. It fills a rejection outbox while another
+connection cancels work, stops the service with two executing workers and queued
+work, and gates completion publication after notification drain and immediately
+before poll enrollment. It checks that all logical request/byte/response charges
+return to zero after joining workers. It does not measure exact kernel/allocator
+page reclamation or recover service crashes with shared leases.
+
+Another test deliberately releases before consuming replies, filling the kernel's
+byte queue independently of request credits. Current seqpacket POLLOUT promises
+space for a small record, not a full reply. With the sole sender owning the
+endpoint, a first-send EAGAIN after POLLOUT triggers bounded connection teardown.
+This avoids an immediate POLLOUT/EAGAIN loop. Ordinary record-count backpressure
+keeps the pending outbox and parks. Non-reading peers otherwise retain only bounded
+storage; there is no established-session eviction timer. Client-side queued terminal
+records are drained before EOF and remain valid after this disconnect.
+
+Validation on the N100 uses sequential one- and two-vCPU KVM runs through the
+keytest prompt, including existing VM/CET/IPC markers. The one-vCPU profile masks
+WAITPKG; no hardware-wait timing claim is made. Host protocol/state tests use
+ASan/UBSan. The runtime also compiles with SELF_TESTS=0, which excludes test
+callbacks; production execution of a selectable demo (S17) remains pending.
+Commands:
+
+```sh
+make test-service-state
+make -j2 test-service-execution
+make -j2 test-service-execution SERVICE_TEST_WAIT=waitpkg
+make -j2 test-service-execution SERVICE_TEST_WAIT=park USER_TEST_CPU=host,migratable=off,waitpkg=off
+make -j2 test-service-execution SERVICE_TEST_CPUS=1 USER_TEST_CPU=host,migratable=off,waitpkg=off
+```
+
+During architecture development, the explicit hardware profile is required on a
+supporting host, alongside AUTO/fallback coverage. `SERVICE_TEST_WAIT=waitpkg`
+requires common-TSC and CPL3 qualification, forces the qualified libc backend for
+all service participants, and checks worker hardware-attempt counters with zero
+PAUSE fallback. Counters are reset after worker startup and just before dispatcher
+execution; startup qualification cannot satisfy the workload counter requirement.
+The runner requires the selected profile's completion marker and fails on missing
+qualification or execution. Diagnostic counters are SELF_TESTS-only. Explicit
+selection does not change production AUTO's operation-specific WAITPKG policy.
+
+Use `SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` on a supporting AMD host with
+compatible QEMU. That profile is available but has no execution evidence on the
+N100. Do not force unsupported CPUID features or modify the vanilla Intel checkout.
+Both hardware profiles require two or more CPUs because one-CPU libc waits park.
+
+On 2026-10-19, sequential two-vCPU KVM runs on the N100 passed the full service
+regression and reached the keytest prompt with these profiles:
+
+| Profile | Worker hardware attempts | Dispatcher hardware attempts | PAUSE attempts | Result |
+| --- | ---: | ---: | ---: | --- |
+| Explicit WAITPKG | 1203 | 155 | 0 | Common-TSC/CPL3 qualified; passed |
+| PARK, WAITPKG masked | 0 | 0 | 0 | Futex fallback passed |
+| AUTO | 1698 | 4 | 845 | Qualified WAITPKG plus operation-specific PAUSE passed |
+
+These are helper-attempt counts, not retired-instruction counts or performance
+measurements. Reusing the required-WAITPKG image with `waitpkg=off` failed at
+`required hardware wait qualification`, as intended. Local logs are
+`build/service-waitpkg.log`, `build/service-park.log`, `build/service-auto.log`,
+and `build/service-waitpkg-masked.log`; generated logs are not committed.
+The GPR audit and a `SELF_TESTS=0 SCHED_DEBUG=0` runtime compilation also passed.
+
+The bounded implementation and its ownership API are described in
+[the service README](../userspace/services/README.md). Request timeout/EINTR tokens,
+shared pools, retained-reference and kill/restart testing, and whole-service
+benchmarks remain later work; this is not full S01–S17 qualification.
+
+## Copied setup wire format, version 1
+
+HELLO=7, OFFER=8 and READY=9 are 48-byte little-endian records. The first 24 bytes
+use the request header's version/kind/length/instance/connection offsets. At offsets
+24 and 28, 32-bit fields specify the slot count (1..8) and payload limit (1..1024).
+Offset 32 contains operation mask 3 (transform and counter); offset 36 contains
+transport mode 1 (copied); the eight bytes at offset 40 are reserved zero.
+HELLO names the expected instance with connection zero. OFFER supplies a fresh
+nonzero connection identity and may reduce the offered slot count to server policy.
+READY must echo the offered identities and geometry exactly. Unknown modes, flags,
+operations, extra bytes, truncated records and all ancillary handles are rejected.
+Setup timeouts are absolute monotonic deadlines, independent of request deadlines.
+The default deadline is two seconds; the regression uses 500 ms for expiry coverage.
+Shared mode will require an explicit extension for geometry and handle validation.
+
+## Private post-READY wire format, version 1
+
+The first helper slice encodes an 80-byte little-endian header followed by exactly
+`inline_size` opaque bytes. It does not cast the buffer to a C++ structure and
+accepts unaligned input. This is private service protocol, not a syscall ABI.
+The copied HELLO/OFFER/READY exchange is specified above; request records may
+only be used after setup. Shared-handle validation remains future work.
+
+| Byte offset | Width | Field |
+| --- | --- | --- |
+| 0 | 2 | Version, currently 1 |
+| 2 | 2 | Kind: SUBMIT=1, CANCEL=2, RELEASE=3, ACCEPTED=4, TERMINAL=5, REJECTED=6 |
+| 4 | 4 | Total record length, including inline bytes |
+| 8 | 8 | Nonzero service instance generation |
+| 16 | 8 | Nonzero connection identity |
+| 24 | 8 | Nonzero request ID |
+| 32 | 8 | Nonzero slot generation |
+| 40 | 4 | Slot index, below the negotiated count (at most 8) |
+| 44 | 4 | SUBMIT operation (transform=1, counter=2) or TERMINAL outcome (done=1, failed=2, cancelled=3, expired=4); otherwise zero |
+| 48 | 4 | SUBMIT input length; otherwise zero |
+| 52 | 4 | SUBMIT output capacity or TERMINAL output length; otherwise zero |
+| 56 | 8 | Absolute monotonic latest-start deadline; zero unless enabled |
+| 64 | 4 | Flags: bit 0 enables start deadline on SUBMIT, bit 1 selects inline payload on SUBMIT/TERMINAL |
+| 68 | 4 | Inline payload length, at most 1024; zero without the inline flag |
+| 72 | 8 | Reserved, must be zero |
+
+Shared input/output begin at the start of their respective slot; this version
+does not accept arbitrary byte offsets. Each length is bounded by 65536 and by
+the private negotiated slot size. Inline SUBMIT requires the input length to
+equal the trailing payload length and output capacity at most 1024. Inline
+TERMINAL requires output length to equal trailing payload length. Cancelled and
+expired results have zero output. CANCEL, RELEASE, ACCEPTED and REJECTED have no
+payload, code or flags; REJECTED means admission failed without effect. Unknown
+kinds/flags, nonzero reserved fields, identity mismatch and length mismatch fail
+decoding without modifying its output. Encoding writes only the header; callers
+must copy the validated payload and handle transport truncation/ancillary data.
+
+The ledger separately validates negotiated bounds and monotonic SUBMIT IDs.
+Clients must additionally correlate terminal/ACK keys and bound reported output
+against their pending request. The codec does not authenticate wire identities,
+establish memory ordering for shared payloads, or replace endpoint authority.

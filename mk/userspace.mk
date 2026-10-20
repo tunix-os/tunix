@@ -33,6 +33,25 @@ $(BUILD_DIR)/userspace/libc/upstream/musl/%.o: userspace/libc/upstream/musl/%.c 
 	  -Iuserspace/include -Iinclude -include userspace/libc/upstream/musl/compat.h \
 	  -MMD -MP -c "$<" -o "$@"
 .PHONY: userspace force-user-flags
+USER_SERVICE_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/reference/,protocol.o state.o runtime.o)
+SERVICE_TEST_WAIT ?= auto
+SERVICE_TEST_WAIT_MODES := auto park pause mwaitx waitpkg
+ifeq ($(filter $(SERVICE_TEST_WAIT),$(SERVICE_TEST_WAIT_MODES)),)
+$(error SERVICE_TEST_WAIT must be auto, park, pause, mwaitx or waitpkg)
+endif
+SERVICE_TEST_WAIT_auto := 0
+SERVICE_TEST_WAIT_park := 1
+SERVICE_TEST_WAIT_pause := 2
+SERVICE_TEST_WAIT_mwaitx := 3
+SERVICE_TEST_WAIT_waitpkg := 4
+$(BUILD_DIR)/userspace/service-test-flags: force-user-flags
+	@mkdir -p "$(@D)"
+	@printf '%s\n' '$(SERVICE_TEST_WAIT)' > "$@.tmp"
+	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
+$(BUILD_DIR)/userspace/tests/service_execution.o: $(BUILD_DIR)/userspace/service-test-flags
+$(BUILD_DIR)/userspace/tests/service_execution.o: SERVICE_TEST_CPPFLAGS := -DTUNIX_SERVICE_TEST_WAIT=$(SERVICE_TEST_WAIT_$(SERVICE_TEST_WAIT))
+-include $(USER_SERVICE_OBJECTS:.o=.d) $(BUILD_DIR)/userspace/tests/service_execution.d
+$(BUILD_DIR)/userspace/init.elf: $(USER_SERVICE_OBJECTS) $(BUILD_DIR)/userspace/tests/service_execution.o
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"
@@ -40,7 +59,7 @@ $(BUILD_DIR)/userspace/flags: force-user-flags
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
-	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_BASH=$(BASH) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
+	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_BASH=$(BASH) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"

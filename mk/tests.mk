@@ -51,6 +51,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: process-shared synchronization passed' \
 	  --require 'userspace: shared memory/futex/seals passed' \
 	  --require 'userspace: scoped services/recovery passed' \
+	  --require 'userspace: bounded service execution passed' \
 	  --require 'userspace: descriptor transfer passed' \
 	  --require 'userspace: channels/pipes/poll passed' \
 	  --require 'userspace: credentials/capability mode passed' \
@@ -497,6 +498,34 @@ $(BUILD_DIR)/tests/task_budget_test: tests/task_budget_test.cpp kernel/include/k
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+.PHONY: test-service-state
+test: test-service-state
+SERVICE_STATE_SOURCES := userspace/services/reference/protocol.cpp userspace/services/reference/state.cpp
+SERVICE_STATE_OBJECTS := $(patsubst userspace/%.cpp,$(BUILD_DIR)/userspace/%.o,$(SERVICE_STATE_SOURCES))
+-include $(SERVICE_STATE_OBJECTS:.o=.d)
+test-service-state: $(BUILD_DIR)/tests/service_state_test $(SERVICE_STATE_OBJECTS)
+	$(BUILD_DIR)/tests/service_state_test
+
+.PHONY: test-service-execution
+SERVICE_TEST_CPUS ?= 2
+test-service-execution: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-test" BASH=0 SELF_TESTS=1 SERVICE_TEST_WAIT="$(SERVICE_TEST_WAIT)"
+	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/service-test/images/tunix.img" \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --timeout 120 \
+	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  --expect-any 'service-execution: FAILED' \
+	  --expect 'keytest: ready>' --require 'userspace: bounded service execution passed' \
+	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
+	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
+	  --require 'userspace: CET return/store/WRSS enforcement passed' \
+	  --require 'userspace: scoped services/recovery passed' --require 'userspace: shared rings passed'
+
+$(BUILD_DIR)/tests/service_state_test: tests/service_state_test.cpp $(SERVICE_STATE_SOURCES) userspace/services/reference/protocol.hpp userspace/services/reference/state.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/service_state_test.cpp $(SERVICE_STATE_SOURCES) -o "$@"
 
 .PHONY: test-id-index
 test: test-id-index

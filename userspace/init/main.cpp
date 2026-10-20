@@ -8,6 +8,7 @@ extern "C" void credential_tests();
 extern "C" void ipc_tests();
 extern "C" void ipc_rights_tests();
 extern "C" void service_tests();
+extern "C" void service_execution_tests();
 extern "C" void shared_memory_tests();
 extern "C" void pshared_tests();
 extern "C" void ring_tests();
@@ -993,6 +994,7 @@ extern "C" int main(int argc, char** argv, char**) {
     ipc_tests();
     ipc_rights_tests();
     service_tests();
+    service_execution_tests();
     shared_memory_tests();
     pshared_tests();
     ring_tests();

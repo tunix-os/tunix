@@ -16,7 +16,9 @@ controlled benchmarks are described in [the comparison report](scheduler-compari
 
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
 [The service execution contract](service-execution.md) defines the first software
-milestone and its code-backed gap analysis; its new runtime is not implemented yet.
+milestone and its code-backed gap analysis. Its copied-mode reference dispatcher
+and fixed worker pool have guest regression coverage; shared buffers and recovery
+remain subsequent work.
 
 ## CPU and compilation contract
 

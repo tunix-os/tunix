@@ -1,0 +1,87 @@
+#pragma once
+
+#include "protocol.hpp"
+
+namespace service_reference {
+
+enum class Phase { free, preparing, queued, executing, terminal, delivered, exhausted };
+enum class Result { ok, ignored, rejected, protocol_error, wrong_state, closed };
+
+struct Usage {
+    uint64_t requests{};
+    uint64_t bytes{};
+    uint64_t responses{};
+};
+
+// Aggregate across connections. The same private lock must cover this budget and
+// all ledgers using it. This accounts reservations, not allocator/kernel charges.
+class Budget {
+public:
+    explicit Budget(Usage limit) : limit_(limit) {}
+
+    Budget(const Budget&) = delete;
+    Budget& operator=(const Budget&) = delete;
+    Usage usage() const;
+
+private:
+    friend class Ledger;
+    bool reserve(uint64_t bytes);
+    void release(uint64_t bytes);
+    Usage limit_;
+    Usage used_{};
+};
+
+struct Entry {
+    Phase phase{Phase::free};
+    uint64_t generation{1};
+    Record submission{};
+    Outcome outcome{Outcome::none};
+    uint32_t output_size{};
+    uint64_t charge{};
+    bool acknowledged{};
+};
+
+// Caller owns synchronization and backing storage. No allocations, syscalls,
+// queue pointers or implicit cleanup. Entries are the bounded job/completion
+// ledger: queued entries are claimable, terminal entries are sendable.
+// Copy/validate input outside the lock between prepare and accept. After local
+// cleanup, reject preparation or discard disconnected entries under the lock.
+// finish is called only after the worker's last buffer access. Retire all entries
+// before destroying this object or its Budget; never copy a live ledger.
+class Ledger {
+public:
+    Ledger(Budget& budget, Identity identity, uint32_t slots, uint32_t slot_bytes);
+    Ledger(const Ledger&) = delete;
+    Ledger& operator=(const Ledger&) = delete;
+
+    Result prepare(const Record& submission);
+    Result reject_preparation(Key key);
+    Result accept(Key key);
+    Result claim(Key key, uint64_t monotonic_now);
+    Result cancel(Key key);
+    Result finish(Key key, Outcome outcome, uint32_t output_size);
+    Result acknowledge(Key key);
+    Result deliver(Key key);
+    Result release(Key key);
+    void disconnect();
+    Result discard(Key key);
+
+    const Entry* entry(uint32_t slot) const;
+    uint64_t high_water() const;
+    bool closed() const;
+
+private:
+    Result find(Key key, Entry*& entry);
+    void retire(Entry& entry, bool advance);
+    void terminal(Entry& entry, Outcome outcome, uint32_t output_size);
+
+    Budget& budget_;
+    Identity identity_;
+    uint32_t slots_;
+    uint32_t slot_bytes_;
+    uint64_t high_water_{};
+    bool closed_{};
+    Entry entries_[max_slots]{};
+};
+
+}
