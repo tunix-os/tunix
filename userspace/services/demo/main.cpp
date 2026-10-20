@@ -1,0 +1,272 @@
+#include "../reference/client.hpp"
+#include <tunix/ipc.h>
+#include <tunix/capability.h>
+#include <sys/socket.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+using namespace service_reference;
+
+bool check(bool ok, const char* reason) {
+    if (!ok) {
+        printf("service-demo: FAILED %s (errno=%d)\n", reason, errno);
+    }
+    return ok;
+}
+
+[[noreturn]] void child_fail(const char* reason) {
+    check(false, reason);
+    _exit(1);
+}
+
+bool ready(int fd) {
+    const uint64_t deadline = monotonic_ns() + 5000000000;
+    for (;;) {
+        const uint64_t now = monotonic_ns();
+        if (now >= deadline) {
+            errno = ETIMEDOUT;
+            return false;
+        }
+        pollfd event{fd, POLLIN, 0};
+        const int result = poll(&event, 1, int((deadline - now + 999999) / 1000000));
+        if (result > 0) {
+            return true;
+        }
+        if (result < 0 && errno != EINTR) {
+            return false;
+        }
+    }
+}
+
+int reap(pid_t pid) {
+    int status;
+    pid_t result;
+    do {
+        result = waitpid(pid, &status, 0);
+    } while (result < 0 && errno == EINTR);
+    return result == pid && WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : -1;
+}
+
+void close_fd(int& fd) {
+    if (fd >= 0) {
+        close(fd);
+        fd = -1;
+    }
+}
+
+struct Launcher {
+    int scope{-1}, stop[2]{-1, -1}, published[2]{-1, -1}, report[2]{-1, -1};
+    pid_t server{-1}, clients[2]{-1, -1};
+
+    ~Launcher() {
+        // Parent-only cleanup. Children use _exit after closing unused inherited
+        // endpoints, so parent death/cleanup cannot leave a stop writer behind.
+        close_fd(stop[1]);
+        for (auto& child : clients) {
+            if (child > 0) {
+                kill(child, SIGKILL);
+                reap(child);
+            }
+        }
+        if (server > 0) {
+            reap(server);
+        }
+        close_fd(scope);
+        for (unsigned i = 0; i < 3; ++i) {
+            int* pair = i == 0 ? stop : i == 1 ? published : report;
+            close_fd(pair[0]);
+            close_fd(pair[1]);
+        }
+    }
+};
+
+bool client_run(int scope, pid_t server, bool shared) {
+    ServiceClient client;
+    const int connected = shared ? client.connect_shared(scope, "reference", 1, server)
+                                 : client.connect(scope, "reference", 1, server);
+    if (!check(!connected, "authenticated connection")) {
+        return false;
+    }
+    const unsigned bytes = shared ? max_slot_bytes : max_inline;
+    auto* input = static_cast<uint8_t*>(malloc(bytes));
+    if (!check(input != nullptr, "bounded input scratch")) {
+        return false;
+    }
+    bool ok = true;
+    for (unsigned round = 0; ok && round < 2; ++round) {
+        RequestToken tokens[max_slots];
+        for (unsigned slot = 0; ok && slot < max_slots; ++slot) {
+            memset(input, round * max_slots + slot, bytes);
+            ok = check(!client.submit(Operation::transform, input, bytes, bytes, tokens[slot]),
+                       "submit transform");
+        }
+        for (unsigned slot = 0; ok && slot < max_slots; ++slot) {
+            RequestResult result{};
+            ok = check(!client.wait(tokens[slot], result, monotonic_ns() + 5000000000) &&
+                           result.state == RequestState::terminal &&
+                           result.outcome == Outcome::done && result.accepted &&
+                           result.size == bytes,
+                       "collect transform");
+            for (unsigned i = 0; ok && i < bytes; ++i) {
+                ok = check(result.data[i] == ((round * max_slots + slot) ^ 0x5a),
+                           "transform contents");
+            }
+            if (ok) {
+                ok = check(!client.release(tokens[slot]), "release transform");
+            }
+        }
+    }
+    free(input);
+    if (!ok) {
+        return false;
+    }
+    RequestToken counter;
+    RequestResult result{};
+    if (!check(!client.submit(Operation::counter, nullptr, 0, 8, counter) &&
+                   !client.wait(counter, result, monotonic_ns() + 5000000000) &&
+                   result.state == RequestState::terminal && result.outcome == Outcome::done &&
+                   result.size == 8,
+               "service counter")) {
+        return false;
+    }
+    uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        value |= uint64_t(result.data[i]) << (8 * i);
+    }
+    if (!check(value >= 1 && value <= 2 && !client.release(counter), "counter result/release")) {
+        return false;
+    }
+    printf("service-demo: %s passed requests=17 payload=%u\n", shared ? "shared" : "copied", bytes);
+    return true;
+}
+
+bool run(bool copied, bool shared) {
+    Launcher launcher;
+    auto& h = launcher;
+    h.scope = tunix_service_scope(O_CLOEXEC);
+    if (!check(h.scope >= 0 && !pipe2(h.stop, O_CLOEXEC) && !pipe2(h.published, O_CLOEXEC) &&
+                   !pipe2(h.report, O_CLOEXEC),
+               "launcher resources")) {
+        return false;
+    }
+    h.server = fork();
+    if (!check(h.server >= 0, "service fork")) {
+        return false;
+    }
+    if (!h.server) {
+        close_fd(h.stop[1]);
+        close_fd(h.published[0]);
+        close_fd(h.report[0]);
+        const int listener = tunix_service_listen(h.scope, "reference",
+                                                  SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 4);
+        close_fd(h.scope);
+        close(0);
+        // Only diagnostic writes survive alongside listener/stop/report handles.
+        for (int descriptor = 1; descriptor <= 2; ++descriptor) {
+            uint64_t rights;
+            if (!tunix_fd_rights_get(descriptor, &rights)) {
+                if (tunix_fd_rights_limit(descriptor, rights & (TU_RIGHT_WRITE | TU_RIGHT_STAT))) {
+                    child_fail("diagnostic descriptor attenuation");
+                }
+            }
+        }
+        if (listener < 0 || tunix_device_rights_limit(0) || tunix_cap_enter()) {
+            child_fail("service admission/confinement");
+        }
+        Config config{};
+        // Exactly one instance in this freshly created scope; no restart/replay.
+        config.instance = 1;
+        config.allowed_uid = geteuid();
+        const uint8_t byte = 1;
+        if (write(h.published[1], &byte, 1) != 1) {
+            child_fail("publish ready");
+        }
+        close_fd(h.published[1]);
+        Statistics statistics{};
+        if (run_service(listener, h.stop[0], config, statistics) ||
+            write(h.report[1], &statistics, sizeof(statistics)) != sizeof(statistics)) {
+            child_fail("service shutdown/report");
+        }
+        _exit(0);
+    }
+    close_fd(h.stop[0]);
+    close_fd(h.published[1]);
+    close_fd(h.report[1]);
+    uint8_t byte;
+    if (!check(ready(h.published[0]) && read(h.published[0], &byte, 1) == 1 && byte == 1,
+               "service ready")) {
+        return false;
+    }
+    close_fd(h.published[0]);
+    unsigned count = 0;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        if (!(mode ? shared : copied)) {
+            continue;
+        }
+        const pid_t child = fork();
+        if (!check(child >= 0, "client fork")) {
+            return false;
+        }
+        if (!child) {
+            close_fd(h.stop[1]);
+            close_fd(h.report[0]);
+            const bool ok = client_run(h.scope, h.server, mode != 0);
+            close_fd(h.scope);
+            _exit(ok ? 0 : 1);
+        }
+        h.clients[count++] = child;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        const int result = reap(h.clients[i]);
+        h.clients[i] = -1;
+        if (!check(!result, "client retirement")) {
+            return false;
+        }
+    }
+    close_fd(h.stop[1]); // EOF requests clean shutdown after every client quiesces.
+    Statistics statistics{};
+    if (!check(ready(h.report[0]) &&
+                   read(h.report[0], &statistics, sizeof(statistics)) == sizeof(statistics),
+               "service accounting")) {
+        return false;
+    }
+    const int status = reap(h.server);
+    h.server = -1;
+    if (!check(!status && statistics.workers_started == 2 && statistics.accepted == count * 17 &&
+                   statistics.completed == count * 17 && statistics.counter == count &&
+                   !statistics.remaining.requests && !statistics.remaining.bytes &&
+                   !statistics.remaining.responses,
+               "worker join and logical credit reclamation")) {
+        return false;
+    }
+    printf("service-demo: clean shutdown workers=2 requests=%u\n", count * 17);
+    return true;
+}
+}
+
+extern "C" int main(int argc, char** argv, char**) {
+    // This native demo needs only standard output/error from its caller. The
+    // current native table has 256 slots (kernel::vfs::max_descriptors); update
+    // this bound with that contract until a descriptor enumeration API exists.
+    for (int descriptor = 3; descriptor < 256; ++descriptor) {
+        close(descriptor);
+    }
+    bool copied = true, shared = true;
+    if (argc == 2 && !strcmp(argv[1], "copied")) {
+        shared = false;
+    } else if (argc == 2 && !strcmp(argv[1], "shared")) {
+        copied = false;
+    } else if (argc != 1 && !(argc == 2 && !strcmp(argv[1], "both"))) {
+        printf("usage: service-demo [copied|shared|both]\n");
+        return 2;
+    }
+    printf("service-demo: starting wait=AUTO self-tests=%d\n", TUNIX_SELF_TESTS);
+    if (!run(copied, shared)) {
+        return 1;
+    }
+    printf("service-demo: passed\n");
+    return 0;
+}

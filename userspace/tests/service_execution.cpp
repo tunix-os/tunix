@@ -99,17 +99,22 @@ void gate(void* context, Gate stage, Identity identity, Key key) {
         const uint8_t byte = 'D';
         check(write(gates.events, &byte, 1) == 1, "terminal queued without client consumption");
     }
-    if ((!gates.race || gates.race == 6) && stage == Gate::claimed && identity.connection == 1 &&
-        key.request <= 2) {
+    if ((!gates.race || gates.race == 6 || gates.race == 7) && stage == Gate::claimed &&
+        identity.connection == 1 && key.request <= 2) {
         const uint8_t byte = uint8_t(key.request);
         check(write(gates.events, &byte, 1) == 1, "publish worker gate");
         check(read_byte(gates.unblock) == 1, "release worker gate");
     }
-    if (gates.race == 6 && stage == Gate::accepted && key.request == 3) {
+    if ((gates.race == 6 || gates.race == 7) && stage == Gate::accepted && key.request == 3) {
         const uint8_t byte = 'A';
         check(write(gates.events, &byte, 1) == 1, "third request queued before client death");
     }
-    if (gates.race == 6 && stage == Gate::disconnected) {
+    if (gates.race == 7 && stage == Gate::accepted && key.request == 4) {
+        const uint8_t byte = 'L';
+        check(write(gates.events, &byte, 1) == 1,
+              "inherited endpoint remains live after owner exit");
+    }
+    if ((gates.race == 6 || gates.race == 7) && stage == Gate::disconnected) {
         const uint8_t byte = 'X';
         check(write(gates.events, &byte, 1) == 1, "client EOF observed before worker release");
     }
@@ -1139,6 +1144,81 @@ void shared_client_death() {
           "client death retires queued work and releases pools after worker quiescence");
 }
 
+void inherited_endpoint_lifetime() {
+    const unsigned baseline = available_shared_objects();
+    auto h = start(true, 32, 7);
+    int identity[2], command[2];
+    check(!pipe2(identity, O_CLOEXEC) && !pipe2(command, O_CLOEXEC), "inherited endpoint fixture");
+    const pid_t owner = fork();
+    check(owner >= 0, "endpoint owner fork");
+    if (!owner) {
+        close(identity[0]);
+        close(command[1]);
+        close(h.stop);
+        close(h.report);
+        close(h.events);
+        close(h.unblock);
+        close(h.resume);
+        ServiceClient client;
+        open_client(client, h, true);
+        close(h.scope);
+        RequestToken tokens[3];
+        for (auto& token : tokens) {
+            check(!client.submit(Operation::counter, nullptr, 0, 8, token), "inherited submission");
+        }
+        const pid_t holder = fork();
+        check(holder >= 0, "inherited holder fork");
+        if (!holder) {
+            close(identity[1]);
+            check(read_byte(command[0]) == 1, "wait for original owner retirement");
+            RequestToken extra;
+            check(!client.submit(Operation::counter, nullptr, 0, 8, extra) &&
+                      extra.key.request == 4,
+                  "use inherited connection after original owner exit");
+            check(read_byte(command[0]) == 2, "release final inherited control reference");
+            client.abandon();
+            _exit(0);
+        }
+        check(write(identity[1], &holder, sizeof(holder)) == sizeof(holder), "publish holder PID");
+        // Deliberately exit without shutdown: holder owns the same endpoint and pools.
+        _exit(0);
+    }
+    close(identity[1]);
+    close(command[0]);
+    pid_t holder;
+    ready(identity[0], POLLIN);
+    check(read(identity[0], &holder, sizeof(holder)) == sizeof(holder),
+          "read inherited holder PID");
+    close(identity[0]);
+    int status;
+    check(waitpid(owner, &status, 0) == owner && WIFEXITED(status) && !WEXITSTATUS(status),
+          "original owner retired");
+    unsigned observed = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint8_t event = read_byte(h.events);
+        check(event == 1 || event == 2 || event == 'A', "inherited request gates");
+        observed |= event == 'A' ? 4 : 1u << (event - 1);
+    }
+    check(observed == 7, "inherited executing and queued requests");
+    uint8_t byte = 1;
+    check(write(command[1], &byte, 1) == 1 && read_byte(h.events) == 'L',
+          "process death is not endpoint death");
+    check(available_shared_objects() + 2 == baseline, "inherited mappings remain charged");
+    byte = 2;
+    check(write(command[1], &byte, 1) == 1, "close final inherited owner");
+    close(command[1]);
+    // This suite runs in init, which adopts the holder when its parent exits.
+    check(waitpid(holder, &status, 0) == holder && WIFEXITED(status) && !WEXITSTATUS(status),
+          "adopted holder retired");
+    check(read_byte(h.events) == 'X', "last endpoint reference publishes EOF");
+    release_workers(h);
+    const auto statistics = finish(h);
+    check(statistics.accepted == 4 && statistics.completed == 2 && statistics.counter == 2 &&
+              available_shared_objects() == baseline,
+          "inherited control lifetime and final pool reclamation");
+    printf("userspace: service inherited endpoint lifetime passed\n");
+}
+
 void shared_bulk_clients() {
     auto h = start(false);
     pid_t children[connection_limit];
@@ -1229,6 +1309,7 @@ extern "C" void service_execution_tests() {
     shared_setup_expiry();
     shared_snapshot_and_retention();
     shared_client_death();
+    inherited_endpoint_lifetime();
     shared_bulk_clients();
     printf("userspace: service shared pools/lifecycle/retention passed\n");
     const uint64_t hardware = worker_waits.hardware_attempts + dispatcher_waits.hardware_attempts;

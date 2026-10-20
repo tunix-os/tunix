@@ -22,7 +22,9 @@ retains request ownership through timeout/EINTR and classifies unresolved reques
 as unknown on service loss; same-name restart requires a fresh instance and tokens.
 Shared mode uses attenuated per-connection pools, private input snapshots and
 worker-held mapping lifetimes. Bulk, protection, restart and retained-object quota
-tests pass; the full failure/retained-reference matrix and production demo remain.
+tests pass, including an inherited endpoint surviving its original owner. The
+selectable `/bin/service-demo` exercises copied/shared mode without self-tests;
+the full failure/fairness matrix and whole-service measurements remain.
 
 ## CPU and compilation contract
 

@@ -175,6 +175,19 @@ LBA 2048. GRUB loads it through an embedded blocklist. Remaining bytes are unuse
 There is no partition table or filesystem, and image creation needs no mount,
 loop device, or installation of GRUB onto a host disk.
 
+## Reference service demo
+
+`/bin/service-demo [copied|shared|both]` is an embedded static PIE. `SERVICE_DEMO=1`
+runs it before the normal Bash/keytest launch; the default is zero. It launches a
+confined service with two workers and independent copied/shared clients, validates
+outputs, joins children and verifies empty logical request credits. Use
+`make -j2 test-service-demo` and `test-service-demo-uefi` for SELF_TESTS=0,
+SCHED_DEBUG=0, PERF_TESTS=0 execution on two vCPUs. Production uses libc AUTO;
+explicit WAITPKG/MWAITX execution counters remain in `test-service-execution`.
+The demo discards inherited descriptors 3..255 before creating its scope; this
+bound follows kernel::vfs::max_descriptors and must change with that contract.
+The service retains only write/stat diagnostic rights plus its protocol handles.
+
 ## UEFI workflow
 
 Install `grub-efi-amd64-bin ovmf dosfstools mtools` in addition to the BIOS tools.
@@ -334,7 +347,7 @@ git diff --check
 | Target | Coverage |
 | --- | --- |
 | `test` | Host loader bounds/relocations, region index, console formatting/colors/record concurrency, allocator, heap, ACPI, deferred work, timers, CPU admission and xstate tests; ASan/UBSan where configured; capability-gated real XSAVEC/XRSTOR round-trip |
-| `test-service-state`, `test-service-execution` | Private service protocol/state host tests; bounded copied/shared dispatcher/workers, setup, backpressure, cancellation, completion enrollment, shutdown, client timeout/EINTR tokens, malformed replies, unknown outcomes/restart, pool protection and retained-object quota in KVM (two vCPUs by default; `SERVICE_TEST_CPUS=1` for single-CPU coverage) |
+| `test-service-state`, `test-service-execution` | Private service protocol/state host tests; bounded copied/shared dispatcher/workers, setup, backpressure, cancellation, completion enrollment, shutdown, client timeout/EINTR tokens, malformed replies, unknown outcomes/restart, inherited endpoint lifetime, pool protection and retained-object quota in KVM (two vCPUs by default; `SERVICE_TEST_CPUS=1` for single-CPU coverage) |
 | `check-gpr` | Disassemble production C++ objects; reject FP/SIMD use and optional scalar instructions in early CPU admission |
 | `smoke` | Boot raw image and require the final bring-up serial marker; boot self-tests run by default |
 | `test-platform` | SMP, Q35/HPET, PM fallback, RAM above 4 GiB, sparse APIC IDs |

@@ -1021,6 +1021,19 @@ extern "C" int main(int argc, char** argv, char**) {
     sync_benchmarks();
 #endif
 #endif
+#if TUNIX_SERVICE_DEMO
+    const auto demo = fork();
+    check(demo >= 0, "service demo fork");
+    if (!demo) {
+        char name[] = "/bin/service-demo";
+        char* arguments[] = {name, nullptr};
+        execve(name, arguments, nullptr);
+        fail("service demo exec");
+    }
+    const int demo_status = collect(demo);
+    check(WIFEXITED(demo_status) && !WEXITSTATUS(demo_status), "service demo exit status");
+    print("init: service demo exited cleanly\n");
+#endif
     const auto interactive_child = fork();
     check(interactive_child >= 0, "interactive process fork");
     if (!interactive_child) {

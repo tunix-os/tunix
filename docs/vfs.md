@@ -28,7 +28,8 @@ or the automated keyboard test.
 
 ## Namespace and backends
 
-The embedded root contains `/bin/init`, `/bin/child`, and `/bin/keytest` as
+The embedded root contains `/bin/init`, `/bin/child`, `/bin/keytest`, and
+`/bin/service-demo` as
 read-only executable regular files. The default `BASH=1` adds `/bin/bash` with the same immutable
 0555 executable contract and selects it for init's terminal launch. The Bash profile
 is documented in [bash-port.md](bash-port.md); `make run` launches it. /lib contains ld-tunix.so and libtest.so;

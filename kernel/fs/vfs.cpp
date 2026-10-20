@@ -7,7 +7,8 @@
 
 extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start[],
     tunix_child_end[], tunix_keytest_start[], tunix_keytest_end[], tunix_ldso_start[],
-    tunix_ldso_end[], tunix_testso_start[], tunix_testso_end[];
+    tunix_ldso_end[], tunix_testso_start[], tunix_testso_end[], tunix_service_demo_start[],
+    tunix_service_demo_end[];
 
 #if TUNIX_BASH
 extern "C" const uint8_t tunix_bash_start[], tunix_bash_end[];
@@ -42,8 +43,8 @@ struct Dentry {
 namespace {
 // Namespace and mounts are published once, before init starts. Lookup needs no
 // global lock. Future mutable directories must serialize lookup and pin paths.
-Node nodes[14 + TUNIX_BASH];
-Dentry dentries[14 + TUNIX_BASH];
+Node nodes[15 + TUNIX_BASH];
+Dentry dentries[15 + TUNIX_BASH];
 Mount root_mount{}, dev_mount{};
 bool initialized;
 
@@ -319,6 +320,15 @@ bool initialize() {
                  &regular_ops};
     dentries[14] = {"bash", &dentries[1], &nodes[14]};
 #endif
+    constexpr unsigned demo = 14 + TUNIX_BASH;
+    nodes[demo] = {&root_mount,
+                   24,
+                   TU_S_IFREG | 0555,
+                   0,
+                   tunix_service_demo_start,
+                   size_t(tunix_service_demo_end - tunix_service_demo_start),
+                   &regular_ops};
+    dentries[demo] = {"service-demo", &dentries[1], &nodes[demo]};
     initialized = true;
     return true;
 }

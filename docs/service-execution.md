@@ -4,7 +4,8 @@ Status: copied/shared runtime and pending client implemented, 2026-10-19.
 Protocol/state helpers have focused host coverage; the dispatcher and fixed workers
 have guest integration coverage, including local wait interruption, shared leases
 and selected service/client death cases. The full failure/retained-reference
-matrix and production demo/measurements remain unfinished. This is the first
+matrix and whole-service measurements remain unfinished; the selectable production
+demo is implemented. This is the first
 software milestone of
 [the kernel/userspace architecture](userspace-kernelspace-split.md), using the
 existing [IPC](ipc.md), [descriptor authority](vfs.md#descriptor-authority), and
@@ -404,10 +405,10 @@ Composed runtime regressions now live in
 `userspace/tests/service_execution.cpp`, with the reusable runtime beside the
 helpers. `make test-service-execution` builds a separate image and requires the
 new service marker plus existing VM/CET/IPC coverage through the keytest prompt.
-The full userspace target also requires that marker. Packaging a separately
-selectable executable and benchmark profiles remains future work. A later focused runner under
-`tools/` should reuse smoke/affinity handling and keep generated evidence under
-BUILD_DIR. Do not make the demo replace the normal Bash startup by default.
+The full userspace target also requires that marker. `/bin/service-demo` is a
+separate selectable executable; production targets reuse the bounded smoke runner
+for BIOS/OVMF. A future benchmark runner should reuse affinity handling and keep
+generated evidence under BUILD_DIR. The demo does not replace normal Bash startup.
 
 1. Implemented: versioned private protocol/state/credit helpers with focused
    state-machine tests for acceptance, claim/cancel, terminal, RELEASE, overflow
@@ -421,12 +422,12 @@ BUILD_DIR. Do not make the demo replace the normal Bash startup by default.
    protocol stress cases still explicitly manage their own request tables.
 3. Implemented: attenuated shared pools and leases, shared client timeout/EINTR
    and restart semantics, executing-client death, setup rollback and retained
-   mapping/object accounting. Remaining cases include inherited control FDs,
-   broader failure injection and the full resource/fairness matrix.
-4. Package a selectable reference executable and focused runner, validate the
-   production profile, then add measurements under PERF_TESTS and bounded
-   diagnostic counters. Record baseline results before proposing direct-ring
-   multiplexing or endpoint-aware scheduler handoff.
+   mapping/object accounting, plus inherited control FDs surviving owner exit.
+   Broader failure injection and the full resource/fairness matrix remain.
+4. Implemented: selectable reference executable and bounded production BIOS/OVMF
+   targets. Next add whole-service measurements under PERF_TESTS and bounded
+   diagnostic counters, plus remaining fairness/failure cases. Record baseline
+   results before proposing direct-ring multiplexing or scheduler handoff.
 
 Kernel changes are limited to defects established by these tests. Socket
 integration remains deferred to network-stack design. PCI/IOMMU/DMA and scheduler
@@ -465,7 +466,7 @@ Validation on the N100 uses sequential one- and two-vCPU KVM runs through the
 keytest prompt, including existing VM/CET/IPC markers. The one-vCPU profile masks
 WAITPKG; no hardware-wait timing claim is made. Host protocol/state tests use
 ASan/UBSan. The runtime also compiles with SELF_TESTS=0, which excludes test
-callbacks; production execution of a selectable demo (S17) remains pending.
+callbacks; the separate production demo now exercises S17.
 Commands:
 
 ```sh
@@ -508,8 +509,7 @@ and `build/service-waitpkg-masked.log`; generated logs are not committed.
 The GPR audit and a `SELF_TESTS=0 SCHED_DEBUG=0` runtime compilation also passed.
 
 The bounded implementation and its ownership API are described in
-[the service README](../userspace/services/README.md). Remaining inherited-reference,
-failure/fairness testing and whole-service
+[the service README](../userspace/services/README.md). Remaining failure/fairness testing and whole-service
 benchmarks remain later work; this is not full S01–S17 qualification.
 
 ## Copied-client qualification
@@ -544,8 +544,9 @@ establish functional path coverage, not performance.
 One-vCPU AUTO with WAITPKG masked also passed with zero hardware/PAUSE attempts
 (`build/service-client-one-cpu.log`). The client/runtime compiled with
 `SELF_TESTS=0 SCHED_DEBUG=0`, the host protocol/ledger ASan/UBSan tests passed,
-and the VM targets passed the production GPR audit. Production runtime execution
-of the selectable demo remains S17 work; compilation alone does not establish it.
+and the VM targets passed the production GPR audit. That earlier compilation alone
+did not establish S17; the later selectable demo
+provides production execution evidence below.
 
 ## Shared-pool qualification
 
@@ -591,7 +592,52 @@ Two-vCPU AUTO and one-vCPU AUTO with WAITPKG masked also passed
 (`build/service-shared-auto.log`, `build/service-shared-one-cpu.log`). The latter
 recorded no hardware or PAUSE attempts. Updated protocol/ledger host tests passed
 ASan/UBSan; pool/runtime/client compiled with `SELF_TESTS=0 SCHED_DEBUG=0`. All VM
-targets passed the GPR audit. Production service execution remains S17 work.
+targets passed the GPR audit. See the subsequent S17 execution evidence below.
+
+## Inherited endpoint and production demo qualification
+
+The inherited-endpoint regression forks a holder after a shared client submits
+three requests. The original client exits; its descendant then submits a fourth
+request on the same connection. A dispatcher acceptance gate confirms the endpoint
+remains live without relying on a quiet timeout. Only the final holder's exit
+produces EOF. Two executing requests retain the pools until their last access;
+two queued requests retire without execution. Init adopts/reaps the holder, and
+logical credits and the original object-quota baseline return after workers join.
+This covers the reference-lifetime distinction in S11, without process-death
+notification or remote-map revocation.
+
+`/bin/service-demo [copied|shared|both]` is a separately embedded static PIE.
+It launches one confined service and independent clients for the selected modes.
+Each client performs sixteen transforms and one counter operation. The supervisor
+checks results and statuses, closes its shutdown pipe, joins the service's two
+workers and validates empty logical credits. It discards unrelated inherited
+handles before setup; clients close supervisor pipe handles. Every invocation
+has a fresh scope with one service instance, without replay or restart.
+`SERVICE_DEMO=1` selects it before the usual Bash/keytest launch; the default zero
+preserves normal startup. It can also be invoked from Bash directly.
+
+`make -j2 test-service-demo` and `test-service-demo-uefi` force SELF_TESTS=0,
+SCHED_DEBUG=0 and PERF_TESTS=0, reuse the bounded smoke runner, and require both
+client completion markers, service shutdown, init's successful reap and the
+keytest prompt. Test gates, diagnostic wait overrides and attempt counters are
+absent; production uses libc AUTO. Explicit hardware-path evidence comes from the
+separate instrumented suite, not from the production boot alone. The ordinary
+production demo verifies operation/credit counts, not physical-page accounting.
+
+Validation on 2026-10-19 used sequential N100 KVM runs. The inherited-endpoint
+suite passed with explicit WAITPKG (1821 worker and 304 dispatcher hardware-helper
+attempts, zero PAUSE fallback) and with WAITPKG masked under PARK. Logs are
+`build/service-endpoint-waitpkg.log` and `build/service-endpoint-park.log`.
+The production demo passed BIOS and OVMF, plus BIOS with WAITPKG masked, all with
+two vCPUs and both clients completing 34 total operations. Logs are
+`build/service-demo-bios.log`, `build/service-demo-uefi.log` and
+`build/service-demo-masked.log`. ELF inspection confirms a PIE with the SHSTK
+property and no diagnostic wait override/counter symbols. These close the
+implemented S11 case and S17 interaction; they do not establish the complete
+failure matrix or whole-service performance. One-vCPU AUTO with WAITPKG masked
+also passed (`build/service-endpoint-one-cpu.log`), as did the host ASan/UBSan
+protocol/ledger tests and GPR audits. The BASH=1 embedded namespace branch was
+compiled separately; no new interactive Bash execution claim is made here.
 
 ## Setup wire format, version 1
 

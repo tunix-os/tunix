@@ -56,6 +56,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: service client unknown/restart passed' \
 	  --require 'userspace: service client reply validation passed' \
 	  --require 'userspace: service shared pools/lifecycle/retention passed' \
+	  --require 'userspace: service inherited endpoint lifetime passed' \
 	  --require 'userspace: descriptor transfer passed' \
 	  --require 'userspace: channels/pipes/poll passed' \
 	  --require 'userspace: credentials/capability mode passed' \
@@ -524,6 +525,7 @@ test-service-execution: check-qemu
 	  --require 'userspace: service client unknown/restart passed' \
 	  --require 'userspace: service client reply validation passed' \
 	  --require 'userspace: service shared pools/lifecycle/retention passed' \
+	  --require 'userspace: service inherited endpoint lifetime passed' \
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
 	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
 	  --require 'userspace: CET return/store/WRSS enforcement passed' \
@@ -599,3 +601,16 @@ test-bash:
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/bash-test" BASH=1 SELF_TESTS=1
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/bash-test/images/tunix.img" --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 120 --expect 'tunix$$ ' --require 'userspace: native Bash command suite passed'
 	$(PYTHON) tools/keyboard_test.py --disk "$(BUILD_DIR)/bash-test/images/tunix.img" --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 120 --bash
+
+.PHONY: test-service-demo test-service-demo-uefi
+test-service-demo test-service-demo-uefi: check-qemu
+	$(MAKE) $(if $(filter test-service-demo-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/service-demo" BASH=0 SERVICE_DEMO=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0
+	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/service-demo/images/tunix$(if $(filter test-service-demo-uefi,$@),-uefi).img" \
+	  $(if $(filter test-service-demo-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  --expect-any 'service-demo: FAILED' --expect-any 'userspace: FAILED' --expect 'keytest: ready>' \
+	  --require 'service-demo: starting wait=AUTO self-tests=0' \
+	  --require 'service-demo: copied passed requests=17 payload=1024' \
+	  --require 'service-demo: shared passed requests=17 payload=65536' \
+	  --require 'service-demo: clean shutdown workers=2 requests=34' \
+	  --require 'service-demo: passed' --require 'init: service demo exited cleanly'

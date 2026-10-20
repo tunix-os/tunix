@@ -33,6 +33,7 @@ help:
 	  'make test-queued-spinlock  Opt-in 16-thread host contention stress (CPU intensive)' \
 	  'make test-service-state  Validate private service protocol, lifecycle and credits' \
 	  'make test-service-execution  Validate copied/shared services in KVM (2 vCPUs)' \
+	  'make test-service-demo  Run production service demo (also test-service-demo-uefi)' \
 	  'make test-libc-format Compare native formatter with host libc (x86-64-v3)' \
 	  'make test-libc-scan Compare native floating parser with host libc' \
 	  'make test-faults      Verify paging, guards, aliases, and TLB protection in QEMU' \

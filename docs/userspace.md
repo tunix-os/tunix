@@ -19,7 +19,7 @@ make test-userspace USER_TEST_CPUS=16
 ```
 
 `mk/userspace.mk` builds freestanding libc/startup, `/bin/init`, `/bin/child`,
-`/bin/keytest`, `/lib/ld-tunix.so`, and `/lib/libtest.so`. The default `BASH=1` also builds
+`/bin/keytest`, `/bin/service-demo`, `/lib/ld-tunix.so`, and `/lib/libtest.so`. The default `BASH=1` also builds
 and embeds the static `/bin/bash`; see [the native shell profile](bash-port.md).
 The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel
 and these payloads from the existing raw-sector image; no filesystem, mount,

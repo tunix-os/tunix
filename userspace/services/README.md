@@ -10,7 +10,7 @@ That target runs ASan/UBSan host tests and compiles the same helpers with native
 userspace flags. `reference/runtime.{hpp,cpp}` now supplies the copied-control
 dispatcher, fixed worker pool and authenticated setup. Init's SELF_TESTS sequence
 exercises it through `tests/service_execution.cpp`; normal production startup
-does not launch a service. `reference/client.{hpp,cpp}` supplies bounded pending
+does not launch a service unless `SERVICE_DEMO=1` selects the demo. `reference/client.{hpp,cpp}` supplies bounded pending
 request tokens over copied or shared payloads. `reference/pool.{hpp,cpp}` owns
 attenuated shared objects, mappings, and OFFER transfer/validation.
 
@@ -183,8 +183,7 @@ service after counter commit but before its terminal publication, drain a differ
 queued terminal through EOF, and restart under the same scope/name with a fresh
 generation. Killing before the ACCEPTED record arrives also produces UNKNOWN.
 A synthetic peer checks terminal-before-ACK, foreign instance, stale generation,
-oversized output and duplicate ACK rejection. Client death in every phase,
-inherited endpoint retention and exact whole-system resource accounting still
+oversized output and duplicate ACK rejection. Client death in every phase and exact whole-system resource accounting still
 require separate qualification.
 
 
@@ -244,3 +243,51 @@ both objects until quiescence, and exact object quota returns afterward. Retaine
 old mappings remain charged after service exit and cannot affect fresh connection
 objects; dropping the final references restores the original object quota. This
 is object-accounting evidence, not a whole-kernel physical-page leak proof.
+
+
+## Selectable production demo
+
+`/bin/service-demo [copied|shared|both]` is an embedded static PIE; the default is
+both modes. It starts one confined service with two fixed workers and one child
+client per selected mode. Each client pipelines sixteen transforms through eight
+slots, then submits a counter operation. Copied payloads are 1 KiB and shared
+payloads 64 KiB. The supervisor checks child statuses, asks the service to stop by
+closing its shutdown pipe, joins it, and verifies the operation counts and empty
+logical credits. This is a functional demonstration, not a benchmark.
+
+```sh
+# In native Bash:
+/bin/service-demo
+/bin/service-demo copied
+/bin/service-demo shared
+# Select at boot, then continue to the usual shell/keyboard program:
+make run SERVICE_DEMO=1 SELF_TESTS=0 SCHED_DEBUG=0 QEMU_CPUS=2
+# Bounded production checks through BIOS and OVMF:
+make -j2 test-service-demo
+make -j2 test-service-demo-uefi
+make -j2 test-service-demo USER_TEST_CPU=host,migratable=off,waitpkg=off
+```
+
+`SERVICE_DEMO` defaults to zero and does not change BASH selection. Init checks
+and reaps the demo before starting its usual interactive child. The executable
+always exists, so it can also be launched manually from Bash. It closes inherited
+nonstandard FDs using the current native 256-descriptor bound before creating its
+scope. Server setup closes unneeded pipe/scope/stdin handles, attenuates diagnostic
+FDs to existing WRITE/STAT rights, drops device rights and enters capability mode.
+Clients close inherited supervisor stop/report handles, so they cannot prevent
+shutdown EOF. Supervisor failure cleanup closes shutdown, kills/reaps remaining
+clients and reaps the service. Each invocation uses a fresh scope with one instance;
+there is no restart or uncertain replay in the demo.
+
+Production targets force SELF_TESTS=0, SCHED_DEBUG=0 and PERF_TESTS=0. Test gates,
+wait override APIs and wait counters are absent; libc uses AUTO. These boots
+establish production execution, not explicit hardware-wait attempt coverage. Use
+the instrumented `test-service-execution SERVICE_TEST_WAIT=waitpkg` (or supported
+MWAITX profile) alongside them.
+
+The regression additionally covers an inherited control endpoint after its original
+process exits. A descendant submits another request on that same connection; only
+the descendant's subsequent close/exit produces EOF. Executing workers still retain
+both pool objects, queued work retires without execution, and the final object
+quota returns after workers finish. This tests endpoint ownership, not automatic
+process-death notification or remote-map revocation.

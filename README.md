@@ -23,6 +23,9 @@ and pathname socket/FIFO integration remain future work. A [native Bash port](do
 runs statically against Tunix libc. `make run` builds and embeds it by default, then
 starts an interactive shell on the PS/2 terminal. `make test-bash` validates the
 reduced native profile; `make run BASH=0` selects the keyboard demo.
+The bundled `/bin/service-demo [copied|shared|both]` exercises the reference service.
+`SERVICE_DEMO=1` runs it before the normal shell/keyboard program;
+`make -j2 test-service-demo` validates its production profile (also `test-service-demo-uefi`).
 
 ## Build and run
 

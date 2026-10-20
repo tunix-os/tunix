@@ -31,4 +31,9 @@ tunix_bash_start:
 .incbin TUNIX_BASH_ELF
 tunix_bash_end:
 #endif
+.balign 16
+.global tunix_service_demo_start, tunix_service_demo_end
+tunix_service_demo_start:
+.incbin TUNIX_SERVICE_DEMO_ELF
+tunix_service_demo_end:
 .section .note.GNU-stack,"",@progbits
