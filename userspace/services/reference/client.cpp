@@ -109,6 +109,12 @@ int ServiceClient::submit(Operation operation, const void* input, uint32_t input
     __atomic_thread_fence(__ATOMIC_RELEASE);
     const size_t size = wire_size + record.inline_size;
     const ssize_t count = send(fd_, bytes, size, MSG_DONTWAIT | MSG_NOSIGNAL);
+#if TUNIX_PERF_TESTS
+    ++transport_.sends;
+    if (count > 0) {
+        transport_.sent_bytes += uint64_t(count);
+    }
+#endif
     if (count < 0 && errno == EAGAIN) {
         return -1;
     }
@@ -174,6 +180,12 @@ int ServiceClient::dispatch() {
     for (unsigned i = 0; fd_ >= 0 && i < 2 * max_slots; ++i) {
         uint8_t bytes[wire_size + max_inline];
         const ssize_t count = receive_copied(fd_, bytes, sizeof(bytes));
+#if TUNIX_PERF_TESTS
+        ++transport_.receives;
+        if (count > 0) {
+            transport_.received_bytes += uint64_t(count);
+        }
+#endif
         if (count < 0 && errno == EAGAIN) {
             return 0;
         }
@@ -219,6 +231,9 @@ int ServiceClient::wait(RequestToken token, RequestResult& result, uint64_t dead
             timeout = milliseconds > INT_MAX ? INT_MAX : int(milliseconds);
         }
         pollfd event{fd_, POLLIN, 0};
+#if TUNIX_PERF_TESTS
+        ++transport_.polls;
+#endif
         if (poll(&event, 1, timeout) < 0) {
             // EINTR is local to this wait, with all request ownership intact.
             return -1;
@@ -236,6 +251,12 @@ int ServiceClient::control(Kind kind, Key key) {
         return fail(EINVAL);
     }
     const ssize_t count = send(fd_, bytes, sizeof(bytes), MSG_DONTWAIT | MSG_NOSIGNAL);
+#if TUNIX_PERF_TESTS
+    ++transport_.sends;
+    if (count > 0) {
+        transport_.sent_bytes += uint64_t(count);
+    }
+#endif
     if (count == sizeof(bytes)) {
         return 0;
     }

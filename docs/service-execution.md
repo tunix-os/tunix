@@ -1,11 +1,11 @@
 # Service execution contract and implementation scope
 
-Status: copied/shared runtime and pending client implemented, 2026-10-19.
-Protocol/state helpers have focused host coverage; the dispatcher and fixed workers
-have guest integration coverage, including local wait interruption, shared leases
-and selected service/client death cases. The full failure/retained-reference
-matrix and whole-service measurements remain unfinished; the selectable production
-demo is implemented. This is the first
+Status: copied/shared runtime, bounded client and production demo implemented,
+with setup-failure, lifecycle and mixed-load coverage plus pinned whole-service
+baselines, 2026-10-20. Protocol/state helpers have focused host coverage; the
+dispatcher and fixed workers have guest integration coverage, including local wait
+interruption, shared leases and service/client death. Detailed resident-memory/copy
+attribution and longer sustained-tail studies remain. This is the first
 software milestone of
 [the kernel/userspace architecture](userspace-kernelspace-split.md), using the
 existing [IPC](ipc.md), [descriptor authority](vfs.md#descriptor-authority), and
@@ -407,7 +407,7 @@ helpers. `make test-service-execution` builds a separate image and requires the
 new service marker plus existing VM/CET/IPC coverage through the keytest prompt.
 The full userspace target also requires that marker. `/bin/service-demo` is a
 separate selectable executable; production targets reuse the bounded smoke runner
-for BIOS/OVMF. A future benchmark runner should reuse affinity handling and keep
+for BIOS/OVMF. The benchmark runner reuses verified affinity handling and keeps
 generated evidence under BUILD_DIR. The demo does not replace normal Bash startup.
 
 1. Implemented: versioned private protocol/state/credit helpers with focused
@@ -423,11 +423,16 @@ generated evidence under BUILD_DIR. The demo does not replace normal Bash startu
 3. Implemented: attenuated shared pools and leases, shared client timeout/EINTR
    and restart semantics, executing-client death, setup rollback and retained
    mapping/object accounting, plus inherited control FDs surviving owner exit.
-   Broader failure injection and the full resource/fairness matrix remain.
+   Busy/sparse clients and unrelated runnable work now have composed progress
+   coverage. Setup resource failures are injected before each pool creation/sealing/
+   mapping/attenuation operation and dispatcher snapshot allocation; exact object
+   and descriptor capacity is restored.
 4. Implemented: selectable reference executable and bounded production BIOS/OVMF
-   targets. Next add whole-service measurements under PERF_TESTS and bounded
-   diagnostic counters, plus remaining fairness/failure cases. Record baseline
-   results before proposing direct-ring multiplexing or scheduler handoff.
+   targets. Whole-service measurements under PERF_TESTS now include pinned
+   copied/shared samples, transport-call/byte counters, scheduled guest time and
+   mixed-client progress/tails. See [baseline results](service-benchmark.md).
+   Detailed memory/copy attribution and longer sustained-tail experiments remain
+   before proposing direct-ring multiplexing or scheduler handoff.
 
 Kernel changes are limited to defects established by these tests. Socket
 integration remains deferred to network-stack design. PCI/IOMMU/DMA and scheduler
@@ -484,7 +489,7 @@ all service participants, and checks worker hardware-attempt counters with zero
 PAUSE fallback. Counters are reset after worker startup and just before dispatcher
 execution; startup qualification cannot satisfy the workload counter requirement.
 The runner requires the selected profile's completion marker and fails on missing
-qualification or execution. Diagnostic counters are SELF_TESTS-only. Explicit
+qualification or execution. Diagnostic counters are enabled by SELF_TESTS or PERF_TESTS. Explicit
 selection does not change production AUTO's operation-specific WAITPKG policy.
 
 Use `SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` on a supporting AMD host with
@@ -509,8 +514,8 @@ and `build/service-waitpkg-masked.log`; generated logs are not committed.
 The GPR audit and a `SELF_TESTS=0 SCHED_DEBUG=0` runtime compilation also passed.
 
 The bounded implementation and its ownership API are described in
-[the service README](../userspace/services/README.md). Remaining failure/fairness testing and whole-service
-benchmarks remain later work; this is not full S01–S17 qualification.
+[the service README](../userspace/services/README.md). Setup rollback and mixed-client measurements now have additional coverage below;
+this is not an exhaustive fault-injection or whole-kernel accounting claim.
 
 ## Copied-client qualification
 
@@ -638,6 +643,113 @@ failure matrix or whole-service performance. One-vCPU AUTO with WAITPKG masked
 also passed (`build/service-endpoint-one-cpu.log`), as did the host ASan/UBSan
 protocol/ledger tests and GPR audits. The BASH=1 embedded namespace branch was
 compiled separately; no new interactive Bash execution claim is made here.
+
+## Mixed-client progress qualification
+
+The guest regression now runs an eight-request pipelined busy client alongside a
+sparse client with one outstanding counter request and an unrelated compute
+thread. Each client owns its own connection and event loop. The compute thread
+makes no service calls, sleeps or voluntary yields; it publishes progress once
+per bounded arithmetic batch. The busy client stays active until at least sixteen
+sparse requests finish and both other participants advance during the observation
+interval. An absolute five-second deadline bounds that interval. All participants
+join before shutdown, and accepted/completed counts, counter effects, the maximum
+of nine outstanding requests and empty final credits are checked exactly.
+
+Both copied and shared modes run with a fixed dispatcher, two workers and three
+client-process threads. These are functional progress checks, not timing samples
+or a CPU-share guarantee. The existing rotating worker selection and four-record
+per-connection dispatcher batches were inspected and required no change. A passing
+run does not prove a latency bound under arbitrary load. The separate
+[pinned benchmark](service-benchmark.md) now
+records sparse-client latency and busy-client/compute progress; longer sustained
+tail characterization remains.
+
+On 2026-10-20, the expanded suite passed sequential N100 KVM runs with two CPUs
+under explicit WAITPKG, masked PARK and AUTO, plus one CPU with WAITPKG masked
+under AUTO. All reached the keytest prompt and passed the production GPR audit.
+The WAITPKG run qualified common TSC/CPL3 and recorded 1981 worker and 223
+dispatcher hardware-helper attempts with zero PAUSE fallback. Masked PARK and
+single-CPU AUTO recorded no hardware or PAUSE attempts. Logs are
+`build/service-progress-waitpkg.log`, `build/service-progress-park.log`,
+`build/service-progress-auto.log` and `build/service-progress-one-cpu.log`.
+These aggregate suite counters establish backend execution, not performance or
+per-case instruction counts.
+
+## Setup failure and notification saturation qualification
+
+SELF_TESTS-only fault injection fails each of eight pool-creation resource steps:
+creating and sealing each object, mapping each alias, and attenuating each handle.
+Receiver tests also fail the first and second mapping after real descriptor
+transfer, with source references already dropped. Existing resources are real;
+the selected operation returns a simulated ENOMEM before execution. Each failure
+must leave an empty reusable pool and restore both the shared-object quota and
+available descriptor count. This catches retained mapping references after a
+second-map failure as well as leaked descriptors. The separate existing ENFILE
+case continues to exercise actual kernel quota exhaustion.
+
+A dispatcher snapshot-allocation failure occurs after both pools have been mapped.
+It rejects setup while a copied peer continues to execute, and clean shutdown
+restores descriptor/object capacity. Injection state and callback fields are
+absent when SELF_TESTS=0. These cases validate rollback, not every possible kernel
+allocation failure or physical-page accounting.
+
+The completion-enrollment test also holds the dispatcher after notification drain,
+then fills the actual nonblocking notification pipe before a worker publishes its
+one-byte wake. The ordinary write must hit EAGAIN exactly once. Resuming the
+dispatcher still delivers the authoritative ledger result and reclaims credits.
+This tests real pipe saturation without relying on probabilistic background load.
+
+Startup tests also use actual kernel quotas in isolated child processes. After
+warming libc's permanent retirement helper, task limits admit zero or one of the
+two service workers. Both EAGAIN paths must join any worker that started and
+restore the original process task count and charged task bytes. A separate case
+leaves just one descriptor slot, forcing notification-pipe creation to fail with
+EMFILE. It verifies descriptor rollback and listener-name retirement. The helper
+itself remains part of the explicit baseline; this is not a claim that libc caches
+or all kernel memory disappear after each invocation.
+
+The final expanded suite passed sequential N100 KVM profiles on 2026-10-20:
+two-vCPU explicit WAITPKG, AUTO and WAITPKG-masked PARK, plus one-vCPU masked
+AUTO. WAITPKG qualified and recorded 2052 worker and 269 dispatcher hardware
+attempts with zero PAUSE fallback. The masked PARK and single-CPU runs recorded
+no hardware/PAUSE attempts. Every run required startup/setup rollback, mixed-client
+progress, inherited endpoint and existing IPC/VM/CET markers through keytest.
+Logs are `build/service-final-waitpkg.log`, `service-final-park.log`,
+`service-final-auto.log` and `service-final-one-cpu.log` under `build/`.
+
+Two-vCPU AUTO with WAITPKG masked also passed, recording zero hardware attempts
+and 2883 PAUSE attempts (`build/service-final-masked-auto.log`). Final production
+demo boots passed BIOS, OVMF and masked-WAITPKG BIOS on two CPUs
+(`build/service-final-demo-bios.log`, `service-final-demo-uefi.log` and
+`service-final-demo-masked.log` under `build/`). Symbol inspection confirms no
+fault-injection or benchmark/wait-diagnostic symbols in the production demo.
+Host protocol/state sanitizer checks, benchmark evidence-rejection tests, GPR
+audits and source formatting checks passed. No kernel ABI or wait policy changed.
+
+## Coverage index for the software milestone
+
+These are bounded observations tied to the tests, not a claim to exhaustively
+explore every interleaving or kernel allocation site. The implementation continues
+to use the scheduler and descriptor/VM contracts described above.
+
+| Cases | Current evidence |
+| --- | --- |
+| S01–S02 | Host malformed wire/geometry validation; guest authentication, bad/extra handles, capacity+1, setup expiry, eight pool resource failures, both receiver mapping failures, snapshot failure and independent copied/shared clients |
+| S03–S06 | Host state/credit arbitration and wrap checks; gated claim/cancel/expiry; client token correlation, timeout/EINTR retention, malformed replies, loss before ACK and loss after counter commit |
+| S07–S08 | Bounded job/rejection/byte pressure, actual full notification pipe, completion after drain and before poll, repeated worker parking/wakeup |
+| S09–S12 | Executing client death, queued retirement, service kill/restart without replay, inherited endpoint, retained pool quota, private snapshots, output write fault and mapping/rights rejection |
+| S13 | Stale/duplicate RELEASE and slot reuse, host near-wrap transitions, owner-only client API and explicit quiescent pool reset; concurrent calls on one client remain unsupported |
+| S14 | Two-vCPU AUTO, explicit WAITPKG and masked PARK; one-vCPU masked AUTO; MWAITX is implemented but awaits an AMD host |
+| S15 | Bounded copied/shared busy/sparse/compute progress and two pinned baseline runs with overlapping progress and latency samples; no general latency or CPU-share guarantee |
+| S16 | Exact logical credit and shared-object/descriptor recovery, retained-reference accounting, real partial worker/pipe startup failure with process task/byte recovery, repeated independent benchmark lifecycles |
+| S17 | Separate production executable, SELF_TESTS=0/SCHED_DEBUG=0/PERF_TESTS=0 BIOS/OVMF interaction, unchanged default init selection |
+
+The software-service baseline is now in place. Detailed resident-memory/copy and
+page-fault attribution, longer sustained tail studies, AMD measurements and any
+optional handoff experiment remain separate follow-ups. Device protection,
+PCI/IOMMU/DMA and networking remain the later architecture stages; this milestone
+adds no device authority or scheduler ABI.
 
 ## Setup wire format, version 1
 

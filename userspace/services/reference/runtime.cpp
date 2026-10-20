@@ -106,6 +106,11 @@ struct Server {
     }
 
     void notify() {
+#if TUNIX_SELF_TESTS
+        if (config.before_notify) {
+            config.before_notify(config.gate_context, notification[1]);
+        }
+#endif
         const uint8_t byte = 1;
         ssize_t result;
         do {
@@ -193,9 +198,31 @@ struct Server {
     }
 };
 
+#if TUNIX_PERF_TESTS
+// Scheduled guest time includes preemption/accounting effects; it is not host
+// residency. Each participant snapshots itself before its ordinary work loop.
+tunix_thread_stats execution_snapshot() {
+    tunix_thread_stats result{};
+    require(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_THREAD_STATS, uintptr_t(&result), 0, 0, 0, 0));
+    return result;
+}
+
+void add_execution(tunix_thread_stats& total, const tunix_thread_stats& before) {
+    const auto after = execution_snapshot();
+    total.scheduled_ns += after.scheduled_ns - before.scheduled_ns;
+    total.dispatches += after.dispatches - before.dispatches;
+    total.preemptions += after.preemptions - before.preemptions;
+    total.migrations += after.migrations - before.migrations;
+    total.parks += after.parks - before.parks;
+}
+#endif
+
 void* worker(void* pointer) {
     auto& server = *static_cast<Server*>(pointer);
-#if TUNIX_SELF_TESTS
+#if TUNIX_PERF_TESTS
+    const auto execution_before = execution_snapshot();
+#endif
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
     tunix_sync_stats sample{};
     tunix_sync_get_stats(&sample, 1);
 #endif
@@ -230,7 +257,10 @@ void* worker(void* pointer) {
             }
         }
         if (server.stopping) {
-#if TUNIX_SELF_TESTS
+#if TUNIX_PERF_TESTS
+            add_execution(server.statistics.worker_execution, execution_before);
+#endif
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
             tunix_sync_get_stats(&sample, 0);
             server.statistics.worker_waits.waits += sample.waits;
             server.statistics.worker_waits.wakes += sample.wakes;
@@ -298,7 +328,12 @@ bool handle_record(Server& s, Connection& c, const uint8_t* bytes, size_t size) 
                 if (c.pool.create(c.slots, c.bytes)) {
                     return false;
                 }
-                c.snapshot = static_cast<uint8_t*>(malloc(size_t(c.slots) * c.bytes));
+#if TUNIX_SELF_TESTS
+                if (!s.config.fail_snapshot_allocation)
+#endif
+                {
+                    c.snapshot = static_cast<uint8_t*>(malloc(size_t(c.slots) * c.bytes));
+                }
                 if (!c.snapshot) {
                     return false;
                 }
@@ -386,6 +421,12 @@ void receive_batch(Server& s, Connection& c) {
     uint8_t bytes[wire_size + max_inline];
     for (unsigned i = 0; i < dispatch_batch && !c.rejecting && c.setup != SetupPhase::offer; ++i) {
         const ssize_t count = receive_copied(c.fd, bytes, sizeof(bytes));
+#if TUNIX_PERF_TESTS
+        ++s.statistics.transport.receives;
+        if (count > 0) {
+            s.statistics.transport.received_bytes += uint64_t(count);
+        }
+#endif
         if (count < 0 && (errno == EAGAIN || errno == EINTR)) {
             return;
         }
@@ -455,6 +496,12 @@ void send_batch(Server& s, Connection& c, bool writable) {
                 ? send_pool_offer(
                       c.fd, {SetupKind::offer, c.identity, c.slots, c.bytes, c.transport}, c.pool)
                 : send(c.fd, bytes, size, MSG_DONTWAIT | MSG_NOSIGNAL);
+#if TUNIX_PERF_TESTS
+        ++s.statistics.transport.sends;
+        if (result > 0) {
+            s.statistics.transport.sent_bytes += uint64_t(result);
+        }
+#endif
         if (result < 0 && (errno == EAGAIN || errno == EINTR)) {
             if (errno == EAGAIN) {
                 ++s.statistics.send_blocked;
@@ -561,6 +608,9 @@ int dispatch(Server& s, int listener, int stop_fd) {
             events[3 + i] = {c.fd, mask, 0};
         }
         fire(s.config, Gate::before_poll);
+#if TUNIX_PERF_TESTS
+        ++s.statistics.transport.polls;
+#endif
         const int result = poll(events, 3 + connection_limit, timeout);
         if (result < 0) {
             if (errno == EINTR) {
@@ -658,11 +708,17 @@ int run_service(int listener, int stop_fd, const Config& config, Statistics& sta
             }
         }
         if (!error) {
-#if TUNIX_SELF_TESTS
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
             tunix_sync_get_stats(&s.statistics.dispatcher_waits, 1);
 #endif
+#if TUNIX_PERF_TESTS
+            const auto execution_before = execution_snapshot();
+#endif
             error = dispatch(s, listener, stop_fd);
-#if TUNIX_SELF_TESTS
+#if TUNIX_PERF_TESTS
+            add_execution(s.statistics.dispatcher_execution, execution_before);
+#endif
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
             tunix_sync_get_stats(&s.statistics.dispatcher_waits, 0);
 #endif
         }

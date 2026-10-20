@@ -5,6 +5,12 @@
 
 namespace service_reference {
 
+#if TUNIX_SELF_TESTS
+// Quiescent caller only; fail the Nth setup resource operation on this thread.
+// Zero disables injection. Production builds contain no injection state/branches.
+void pool_test_fail_after(unsigned operation);
+#endif
+
 // Two fixed objects, page-aligned slot stride. No shared mutable control metadata.
 // The owner must quiesce all local accesses before reset/destruction. Remote
 // handles/mappings remain real owners and are never revoked by local teardown.

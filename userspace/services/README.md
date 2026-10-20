@@ -46,8 +46,9 @@ storage before acceptance and separately bound connection setup, fixed pool
 allocations and rejection/control responses. Both response credits remain charged
 until retirement, even after ACK delivery. Copies, allocations, IPC and resource
 cleanup run outside the private mutex; the runtime must enforce local quiescence
-before invoking retirement helpers. The full failure/retained-reference matrix
-still needs qualification; the implemented cases are listed below.
+before invoking retirement helpers. Bounded failure/retained-reference coverage is
+listed below and indexed in the service execution contract; it does not establish
+whole-kernel physical-memory accounting or arbitrary-interleaving exhaustiveness.
 
 ## Service runtime
 
@@ -117,7 +118,12 @@ four independent clients with 512 pipelined requests, exact credit restoration,
 gated cancellation versus claim, expiry, full rejection and byte queues,
 in-flight shutdown, and completion enrollment races. Test gates exist
 only with SELF_TESTS. The full userspace target also requires the service marker.
-These are functional checks; benchmarks remain pending.
+The suite also overlaps an eight-request busy client, a one-request sparse
+client and unrelated runnable computation in both copied/shared modes. All must
+progress within a bounded observation interval; shutdown checks exact operation
+counts and empty credits. These functional checks are complemented by
+[`benchmark-service`](../../docs/service-benchmark.md), with verified affinity,
+backend qualification, isolated and mixed-load samples.
 
 For ongoing architecture work, require an explicit hardware-wait profile as well:
 
@@ -137,7 +143,8 @@ or if any PAUSE fallback occurred. Startup probes are excluded from these counts
 The runner requires the named profile's success marker in addition to the complete
 service suite, so unavailability is failure. Explicit modes exercise all libc
 wait classes; AUTO's WAITPKG mutex/RW PAUSE policy remains unchanged. Mode selection
-is restored to AUTO afterward, and these counters are absent with SELF_TESTS=0.
+is restored to AUTO afterward. Counters are absent when both SELF_TESTS and
+PERF_TESTS are zero.
 Counts describe helper attempts, not retired-instruction counts or performance.
 
 ## Client ownership
@@ -291,3 +298,20 @@ the descendant's subsequent close/exit produces EOF. Executing workers still ret
 both pool objects, queued work retires without execution, and the final object
 quota returns after workers finish. This tests endpoint ownership, not automatic
 process-death notification or remote-map revocation.
+
+
+## Diagnostic coverage and measurements
+
+Pool setup injection exists only under SELF_TESTS. Eight creation/seal/map/rights
+steps and two receiver map steps exercise rollback against real descriptor and
+shared-object quotas. A dispatcher snapshot-allocation failure leaves copied
+clients usable. A held-dispatcher gate fills the real notification pipe and checks
+that EAGAIN coalesces a wake without losing the ledger completion.
+
+PERF_TESTS adds thread-local wait counters, aggregated worker/dispatcher scheduled
+guest time, and owner-local transport send/receive/poll attempts and transferred
+record bytes. Client transport counters begin after READY; dispatcher counters
+include handshake records. These fields and setup fault hooks are absent from
+ordinary production. `make -j2 benchmark-service` uses the production runtime with
+SELF_TESTS=0, with independently validated evidence parsing and verified affinity.
+See [measurement scope and results](../../docs/service-benchmark.md).

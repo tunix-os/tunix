@@ -57,6 +57,9 @@ test-userspace test-user-irqs:
 	  --require 'userspace: service client reply validation passed' \
 	  --require 'userspace: service shared pools/lifecycle/retention passed' \
 	  --require 'userspace: service inherited endpoint lifetime passed' \
+	  --require 'userspace: service mixed-client progress passed' \
+	  --require 'userspace: service setup failure rollback passed' \
+	  --require 'userspace: service startup quota rollback passed' \
 	  --require 'userspace: descriptor transfer passed' \
 	  --require 'userspace: channels/pipes/poll passed' \
 	  --require 'userspace: credentials/capability mode passed' \
@@ -526,6 +529,9 @@ test-service-execution: check-qemu
 	  --require 'userspace: service client reply validation passed' \
 	  --require 'userspace: service shared pools/lifecycle/retention passed' \
 	  --require 'userspace: service inherited endpoint lifetime passed' \
+	  --require 'userspace: service mixed-client progress passed' \
+	  --require 'userspace: service setup failure rollback passed' \
+	  --require 'userspace: service startup quota rollback passed' \
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
 	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
 	  --require 'userspace: CET return/store/WRSS enforcement passed' \
@@ -614,3 +620,20 @@ test-service-demo test-service-demo-uefi: check-qemu
 	  --require 'service-demo: shared passed requests=17 payload=65536' \
 	  --require 'service-demo: clean shutdown workers=2 requests=34' \
 	  --require 'service-demo: passed' --require 'init: service demo exited cleanly'
+
+SERVICE_BENCH_OUTPUT ?= $(BUILD_DIR)/service-benchmark/results
+SERVICE_BENCH_VCPU_CPUS ?= 1,2
+SERVICE_BENCH_HELPER_CPUS ?= 0,3
+SERVICE_BENCH_REQUIRE_BACKEND ?= waitpkg
+.PHONY: benchmark-service
+benchmark-service: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-benchmark" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SERVICE_BENCHMARK=1
+	$(PYTHON) tools/service_benchmark.py --disk "$(BUILD_DIR)/service-benchmark/images/tunix.img" \
+	  --output "$(SERVICE_BENCH_OUTPUT)" --vcpu-cpus "$(SERVICE_BENCH_VCPU_CPUS)" \
+	  --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" --require-backend "$(SERVICE_BENCH_REQUIRE_BACKEND)" \
+	  --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm)
+
+.PHONY: test-service-benchmark-runner
+test: test-service-benchmark-runner
+test-service-benchmark-runner:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/service_benchmark_test.py

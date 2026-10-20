@@ -5,6 +5,21 @@
 
 namespace service_reference {
 namespace {
+#if TUNIX_SELF_TESTS
+thread_local unsigned failure_countdown;
+
+bool injected_failure() {
+    if (failure_countdown && !--failure_countdown) {
+        errno = ENOMEM;
+        return true;
+    }
+    return false;
+}
+#else
+constexpr bool injected_failure() {
+    return false;
+}
+#endif
 constexpr uint64_t output_rights = TU_RIGHT_MAP_READ | TU_RIGHT_STAT | TU_RIGHT_TRANSFER;
 constexpr uint64_t input_rights = output_rights | TU_RIGHT_MAP_WRITE;
 
@@ -17,6 +32,12 @@ int failure(int error) {
     return -1;
 }
 }
+
+#if TUNIX_SELF_TESTS
+void pool_test_fail_after(unsigned operation) {
+    failure_countdown = operation;
+}
+#endif
 
 SharedPool::~SharedPool() {
     reset();
@@ -43,7 +64,9 @@ int SharedPool::map(uint32_t slots, uint32_t bytes, bool server) {
     server_ = server;
     for (unsigned i = 0; i < 2; ++i) {
         const int permissions = PROT_READ | ((server ? i == 1 : i == 0) ? PROT_WRITE : 0);
-        void* address = mmap(nullptr, size_, permissions, MAP_SHARED, fd_[i], 0);
+        void* address = injected_failure()
+                            ? MAP_FAILED
+                            : mmap(nullptr, size_, permissions, MAP_SHARED, fd_[i], 0);
         if (address == MAP_FAILED) {
             const int error = errno;
             reset();
@@ -60,8 +83,8 @@ int SharedPool::create(uint32_t slots, uint32_t bytes) {
     }
     const size_t total = size_t(slots) * ((bytes + 4095u) & ~4095u);
     for (unsigned i = 0; i < 2; ++i) {
-        fd_[i] = tunix_shm_create(total, O_CLOEXEC);
-        if (fd_[i] < 0 || tunix_shm_add_seals(fd_[i], TU_SHM_SEAL_SEAL)) {
+        fd_[i] = injected_failure() ? -1 : tunix_shm_create(total, O_CLOEXEC);
+        if (fd_[i] < 0 || injected_failure() || tunix_shm_add_seals(fd_[i], TU_SHM_SEAL_SEAL)) {
             const int error = errno;
             reset();
             return failure(error);
@@ -72,7 +95,7 @@ int SharedPool::create(uint32_t slots, uint32_t bytes) {
     if (map(slots, bytes, true)) {
         return -1;
     }
-    if (tunix_fd_rights_limit(fd_[0], input_rights) ||
+    if (injected_failure() || tunix_fd_rights_limit(fd_[0], input_rights) || injected_failure() ||
         tunix_fd_rights_limit(fd_[1], output_rights)) {
         const int error = errno;
         reset();

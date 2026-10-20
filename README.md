@@ -26,6 +26,8 @@ reduced native profile; `make run BASH=0` selects the keyboard demo.
 The bundled `/bin/service-demo [copied|shared|both]` exercises the reference service.
 `SERVICE_DEMO=1` runs it before the normal shell/keyboard program;
 `make -j2 test-service-demo` validates its production profile (also `test-service-demo-uefi`).
+`make -j2 benchmark-service` records pinned copied/shared baselines and mixed-client
+progress/latency; see [service measurements](docs/service-benchmark.md).
 
 ## Build and run
 

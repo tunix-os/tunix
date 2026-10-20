@@ -61,6 +61,12 @@ public:
     // Explicit local abandonment; unresolved requests become unknown. Unlike
     // dispatch/EOF this does not drain queued replies. Known finals are retained.
     void abandon();
+#if TUNIX_PERF_TESTS
+    // Owner-only snapshot; post-READY transport calls, including failed attempts.
+    TransportStatistics transport_statistics() const {
+        return transport_;
+    }
+#endif
 
 private:
     struct Pending {
@@ -76,6 +82,9 @@ private:
     const Pending* find(RequestToken token) const;
     int control(Kind kind, Key key);
     bool consume(const uint8_t* bytes, size_t count);
+#if TUNIX_PERF_TESTS
+    TransportStatistics transport_{};
+#endif
     int fd_{-1};
     Session session_{};
     SharedPool pool_;

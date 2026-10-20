@@ -24,7 +24,10 @@ Shared mode uses attenuated per-connection pools, private input snapshots and
 worker-held mapping lifetimes. Bulk, protection, restart and retained-object quota
 tests pass, including an inherited endpoint surviving its original owner. The
 selectable `/bin/service-demo` exercises copied/shared mode without self-tests;
-the full failure/fairness matrix and whole-service measurements remain.
+busy/sparse clients also progress alongside unrelated runnable work. Setup failure
+injection checks descriptor/object rollback, including partial mappings.
+[Whole-service measurements](service-benchmark.md) retain pinned copied/shared and
+mixed-load baselines; deeper memory/copy attribution and longer tail studies remain.
 
 ## CPU and compilation contract
 

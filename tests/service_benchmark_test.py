@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Reject incomplete or unqualified service benchmark evidence."""
+import importlib.util
+from pathlib import Path
+import unittest
+
+spec = importlib.util.spec_from_file_location(
+    'service_benchmark', Path(__file__).resolve().parents[1] / 'tools/service_benchmark.py')
+benchmark = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(benchmark)
+
+
+def fixture():
+    lines = ['service-bench-config cpus=2 tsc_hz=1000 features=2 usable=2 hardware=waitpkg '
+             'samples=5 warmup=32 iterations=128 workers=2 batch=4 header_bytes=80']
+    workloads = [('isolated', transport, size, depth)
+                 for transport in ('copied', 'shared') for size in (64, 1024, 65536)
+                 if transport == 'shared' or size <= 1024 for depth in (1, 8)]
+    workloads += [('mixed', transport, 1024, 1) for transport in ('copied', 'shared')]
+    for mode in ('auto', 'park', 'waitpkg'):
+        for case, transport, size, depth in workloads:
+            for sample in range(5):
+                row = dict(mode=mode, case=case, transport=transport, bytes=size, depth=depth,
+                           sample=sample, requests=128, ns=1000, peak_requests=depth,
+                           p50_ns=1, p95_ns=2, p99_ns=3, max_ns=4,
+                           busy_measured_requests=8 if case == 'mixed' else 0,
+                           compute_batches=1 if case == 'mixed' else 0,
+                           client_tx_bytes=128*(160 + (size if transport == 'copied' else 0)),
+                           client_rx_bytes=128*(160 + (size if transport == 'copied' else 0)))
+                for who in ('client', 'worker', 'dispatcher', 'busy'):
+                    row[who + '_hardware'] = int(mode != 'park')
+                    row[who + '_pauses'] = 0
+                lines.append('service-bench ' + ' '.join(f'{key}={value}' for key, value in row.items()))
+    return '\n'.join(lines)
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_complete(self):
+        _, rows = benchmark.parse(fixture(), 'waitpkg')
+        self.assertEqual(len(rows), 36)
+
+    def test_reject_invalid_evidence(self):
+        original = fixture()
+        corruptions = [
+            original.rsplit('\n', 1)[0],  # Missing sample.
+            original + '\n' + original.splitlines()[-1],
+            original.replace('cpus=2', 'cpus=1'),
+            original.replace('tsc_hz=1000', 'tsc_hz=0'),
+            original.replace('usable=2', 'usable=0'),
+            original.replace('features=2', 'features=0'),
+            original.replace('worker_hardware=1', 'worker_hardware=0'),
+            original.replace('worker_pauses=0', 'worker_pauses=1'),
+            original.replace('compute_batches=1', 'compute_batches=0'),
+            original.replace('busy_measured_requests=8', 'busy_measured_requests=0'),
+            original.replace('p99_ns=3', 'p99_ns=5'),
+            original.replace('client_tx_bytes=28672', 'client_tx_bytes=1'),
+            original + '\nservice-bench: FAILED errno=12',
+        ]
+        for number, corrupted in enumerate(corruptions):
+            with self.subTest(number=number), self.assertRaises(ValueError):
+                benchmark.parse(corrupted, 'waitpkg')
+
+
+if __name__ == '__main__':
+    unittest.main()

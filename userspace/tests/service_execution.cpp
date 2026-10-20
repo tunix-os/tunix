@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -56,7 +57,28 @@ struct Gates {
     int resume;
     unsigned race;
     unsigned armed{};
+    unsigned filled{};
 };
+
+void fill_notification(void* context, int fd) {
+    auto& gates = *static_cast<Gates*>(context);
+    if (__atomic_exchange_n(&gates.filled, 1u, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    check(__atomic_load_n(&gates.armed, __ATOMIC_ACQUIRE) == 2,
+          "notification saturation requires held dispatcher");
+    uint8_t bytes[4096]{};
+    // Fill the actual nonblocking kernel pipe. Bound attempts independently of
+    // its current 16-KiB capacity; the following one-byte notify must see EAGAIN.
+    for (unsigned i = 0; i < 256; ++i) {
+        const ssize_t result = write(fd, bytes, sizeof(bytes));
+        if (result < 0 && errno == EAGAIN) {
+            return;
+        }
+        check(result == sizeof(bytes), "fill completion notification pipe");
+    }
+    check(false, "bounded notification pipe capacity");
+}
 
 void gate(void* context, Gate stage, Identity identity, Key key) {
     auto& gates = *static_cast<Gates*>(context);
@@ -74,7 +96,8 @@ void gate(void* context, Gate stage, Identity identity, Key key) {
         check(write(gates.events, &byte, 1) == 1, "acceptance without wire acknowledgement");
         check(read_byte(gates.unblock) == 1, "hold dispatcher before acknowledgement");
     }
-    if (gates.race && gates.race <= 2 && identity.connection == 1 && key.request == 1) {
+    if ((gates.race == 1 || gates.race == 2 || gates.race == 8) && identity.connection == 1 &&
+        key.request == 1) {
         if (stage == Gate::committed) {
             __atomic_store_n(&gates.armed, 1u, __ATOMIC_RELEASE);
             const uint8_t byte = 'C';
@@ -85,8 +108,8 @@ void gate(void* context, Gate stage, Identity identity, Key key) {
             check(write(gates.events, &byte, 1) == 1, "completion notification published");
         }
     }
-    if (gates.race && gates.race <= 2 &&
-        stage == (gates.race == 1 ? Gate::drained : Gate::before_poll)) {
+    if ((gates.race == 1 || gates.race == 2 || gates.race == 8) &&
+        stage == (gates.race == 2 ? Gate::before_poll : Gate::drained)) {
         unsigned expected = 1;
         if (__atomic_compare_exchange_n(&gates.armed, &expected, 2u, false, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE)) {
@@ -131,7 +154,7 @@ struct Harness {
 };
 
 Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0,
-              int existing_scope = -1) {
+              int existing_scope = -1, bool fail_snapshot = false) {
     static uint64_t next_instance = 73;
     const uint64_t instance = next_instance++;
     const int scope = existing_scope >= 0 ? fcntl(existing_scope, F_DUPFD_CLOEXEC, 0)
@@ -157,9 +180,11 @@ Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0
         config.allowed_uid = geteuid();
         config.setup_timeout_ms = 500;
         config.budget.requests = request_limit;
+        config.fail_snapshot_allocation = fail_snapshot;
         Gates gates{events[1], unblock[0], resume[0], race};
         if (gates_enabled) {
             config.gate = gate;
+            config.before_notify = race == 8 ? fill_notification : nullptr;
             config.gate_context = &gates;
         }
         check(!tunix_device_rights_limit(0) && !tunix_cap_enter(), "confine reference service");
@@ -522,7 +547,8 @@ void shutdown_in_flight() {
 }
 
 void completion_enrollment() {
-    for (unsigned race = 1; race <= 2; ++race) {
+    const unsigned races[]{1, 2, 8};
+    for (unsigned race : races) {
         auto h = start(true, 32, race);
         auto client = connect(h);
         submit(client, {1, 1, 0}, 32);
@@ -552,6 +578,8 @@ void completion_enrollment() {
         const auto statistics = finish(h);
         check(statistics.accepted == 1 && statistics.completed == 1,
               "completion survived notification/enrollment race");
+        check(race != 8 || statistics.notification_full == 1,
+              "saturated notification pipe preserves ledger completion");
     }
     const char done[] = "userspace: service completion enrollment races passed\n";
     write(1, done, sizeof(done) - 1);
@@ -1004,6 +1032,153 @@ void shared_setup_rejection() {
     check(available_shared_objects() == baseline, "setup rollback restores quota");
 }
 
+unsigned available_descriptors() {
+    int held[256];
+    unsigned count = 0;
+    while (count < 256) {
+        const int fd = fcntl(1, F_DUPFD_CLOEXEC, 3);
+        if (fd < 0) {
+            check(errno == EMFILE, "descriptor quota boundary");
+            break;
+        }
+        held[count++] = fd;
+    }
+    check(count < 256, "bounded native descriptor table");
+    for (unsigned i = 0; i < count; ++i) {
+        close(held[i]);
+    }
+    return count;
+}
+
+void service_startup_limits() {
+    for (unsigned admitted = 0; admitted <= 2; ++admitted) {
+        const pid_t child = fork();
+        check(child >= 0, "startup limit child");
+        if (!child) {
+            // Establish the permanent libc reaper before measuring the baseline.
+            // The quota then allows zero or one of the two service workers.
+            pthread_t warm;
+            check(!pthread_create(
+                      &warm, nullptr, [](void*) -> void* { return nullptr; }, nullptr) &&
+                      !pthread_join(warm, nullptr),
+                  "warm startup quota baseline");
+            tunix_task_usage baseline{}, after{};
+            check(!tunix_get_task_usage(&baseline), "startup task baseline");
+            const unsigned descriptors = available_descriptors();
+            const int scope = tunix_service_scope(O_CLOEXEC);
+            int stop[2];
+            check(scope >= 0 && !pipe2(stop, O_CLOEXEC), "startup resources");
+            const int listener = tunix_service_listen(
+                scope, "startup", SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 4);
+            check(listener >= 0, "startup listener");
+            int held[256];
+            unsigned count = 0;
+            if (admitted < 2) {
+                const rlimit limit{baseline.process_tasks + admitted, RLIM_INFINITY};
+                check(!setrlimit(RLIMIT_TUNIX_THREADS, &limit), "limit service worker admission");
+            } else {
+                // Leave one FD slot, so notification pipe creation must roll back
+                // its partial descriptor reservation without starting any worker.
+                while (count < 256) {
+                    const int fd = fcntl(1, F_DUPFD_CLOEXEC, 3);
+                    if (fd < 0) {
+                        check(errno == EMFILE, "startup descriptor exhaustion");
+                        break;
+                    }
+                    held[count++] = fd;
+                }
+                check(count && count < 256, "bounded startup descriptor fill");
+                close(held[--count]);
+            }
+            Config config{};
+            config.allowed_uid = geteuid();
+            Statistics stats{};
+            check(run_service(listener, stop[0], config, stats) ==
+                          (admitted < 2 ? int(EAGAIN) : int(EMFILE)) &&
+                      stats.workers_started == (admitted < 2 ? admitted : 0) && !stats.accepted &&
+                      !stats.remaining.requests && !stats.remaining.bytes &&
+                      !stats.remaining.responses,
+                  "partial service startup unwinds workers and credits");
+            for (unsigned i = 0; i < count; ++i) {
+                close(held[i]);
+            }
+            check(tunix_service_connect(scope, "startup", SOCK_NONBLOCK) == -1 && errno == ENOENT,
+                  "failed startup retires published listener");
+            close(stop[0]);
+            close(stop[1]);
+            close(scope);
+            check(available_descriptors() == descriptors && !tunix_get_task_usage(&after) &&
+                      after.process_tasks == baseline.process_tasks &&
+                      after.process_bytes == baseline.process_bytes,
+                  "startup restores descriptor and charged task baselines");
+            _exit(0);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+              "join startup quota child");
+    }
+    printf("userspace: service startup quota rollback passed\n");
+}
+
+void shared_setup_failures() {
+    const unsigned objects = available_shared_objects();
+    const unsigned descriptors = available_descriptors();
+    // Real objects, mappings and attenuation precede the injected syscall-style
+    // failure. In particular second-map failure must unmap the first alias.
+    for (unsigned stage = 1; stage <= 8; ++stage) {
+        SharedPool pool;
+        pool_test_fail_after(stage);
+        check(pool.create(2, 8192) == -1 && errno == ENOMEM && !pool.size() &&
+                  pool.descriptor(0) == -1 && pool.descriptor(1) == -1,
+              "injected pool creation rollback");
+        pool_test_fail_after(0);
+        check(available_shared_objects() == objects && available_descriptors() == descriptors,
+              "creation rollback releases descriptors and mapping/object references");
+        check(!pool.create(2, 8192), "reuse pool after creation rollback");
+    }
+    for (unsigned stage = 1; stage <= 2; ++stage) {
+        SharedPool source, receiver;
+        check(!source.create(2, 8192), "receiver failure source");
+        int sockets[2];
+        check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets),
+              "receiver failure transport");
+        Setup offer{SetupKind::offer, {701, 1}, 2, 8192, Transport::shared};
+        check(send_pool_offer(sockets[0], offer, source) == ssize_t(setup_size),
+              "receiver failure offer");
+        source.reset(); // Queued/installed references now own all backing.
+        Setup requested{SetupKind::hello, {701, 0}, 2, 8192, Transport::shared}, ignored{};
+        pool_test_fail_after(stage);
+        check(receive_pool_offer(sockets[1], requested, ignored, receiver) == -1 &&
+                  errno == ENOMEM && !receiver.size(),
+              "receiver mapping rollback");
+        pool_test_fail_after(0);
+        close(sockets[0]);
+        close(sockets[1]);
+        check(available_shared_objects() == objects && available_descriptors() == descriptors,
+              "receiver rollback closes installed descriptors and mapped aliases");
+    }
+    auto h = start(false, 32, 0, -1, true);
+    {
+        ServiceClient failed;
+        check(failed.connect_shared(h.scope, "reference", h.instance, h.pid) == -1,
+              "dispatcher snapshot allocation failure rejects setup");
+        ServiceClient healthy;
+        open_client(healthy, h);
+        RequestToken token;
+        RequestResult result{};
+        check(!healthy.submit(Operation::counter, nullptr, 0, 8, token) &&
+                  !healthy.wait(token, result, wait_deadline()) &&
+                  result.state == RequestState::terminal && result.outcome == Outcome::done &&
+                  !healthy.release(token),
+              "copied peer progresses after shared snapshot allocation failure");
+    }
+    const auto stats = finish(h);
+    check(stats.accepted == 1 && stats.completed == 1 && stats.counter == 1 &&
+              available_shared_objects() == objects && available_descriptors() == descriptors,
+          "snapshot failure releases both mapped objects and dispatcher descriptors");
+    printf("userspace: service setup failure rollback passed\n");
+}
+
 void shared_setup_expiry() {
     const unsigned baseline = available_shared_objects();
     auto h = start(false);
@@ -1219,6 +1394,97 @@ void inherited_endpoint_lifetime() {
     printf("userspace: service inherited endpoint lifetime passed\n");
 }
 
+struct ProgressLoad {
+    const Harness* harness;
+    bool shared;
+    unsigned stop{}, rounds{}, compute{};
+};
+
+void* compute_progress(void* pointer) {
+    auto& load = *static_cast<ProgressLoad*>(pointer);
+    // Independent runnable work: no service calls, sleeps or voluntary yields.
+    // Publish once per batch so the counter itself does not dominate execution.
+    uint64_t value = 1;
+    while (!__atomic_load_n(&load.stop, __ATOMIC_ACQUIRE)) {
+        for (unsigned i = 0; i < 4096; ++i) {
+            asm volatile("" : "+r"(value));
+            value = value * 6364136223846793005ULL + 1;
+        }
+        __atomic_add_fetch(&load.compute, 1u, __ATOMIC_RELEASE);
+    }
+    return nullptr;
+}
+
+void* busy_progress(void* pointer) {
+    auto& load = *static_cast<ProgressLoad*>(pointer);
+    ServiceClient client;
+    open_client(client, *load.harness, load.shared);
+    uint8_t input[max_inline];
+    memset(input, 0x39, sizeof(input));
+    do {
+        RequestToken tokens[max_slots];
+        for (auto& token : tokens) {
+            check(!client.submit(Operation::transform, input, sizeof(input), sizeof(input), token),
+                  "busy progress submit");
+        }
+        for (auto token : tokens) {
+            RequestResult result{};
+            check(!client.wait(token, result, wait_deadline()) &&
+                      result.state == RequestState::terminal && result.outcome == Outcome::done &&
+                      result.size == sizeof(input),
+                  "busy progress completion");
+            for (unsigned i = 0; i < result.size; ++i) {
+                check(result.data[i] == (0x39 ^ 0x5a), "busy progress output");
+            }
+            check(!client.release(token), "busy progress release");
+        }
+        __atomic_add_fetch(&load.rounds, 1u, __ATOMIC_RELEASE);
+    } while (!__atomic_load_n(&load.stop, __ATOMIC_ACQUIRE));
+    return nullptr;
+}
+
+void mixed_client_progress(bool shared) {
+    auto h = start(false);
+    ProgressLoad load{&h, shared};
+    pthread_t busy, compute;
+    check(!pthread_create(&busy, nullptr, busy_progress, &load) &&
+              !pthread_create(&compute, nullptr, compute_progress, &load),
+          "fixed progress participants");
+    uint64_t sparse = 0;
+    {
+        ServiceClient client;
+        open_client(client, h, shared);
+        const uint64_t deadline = wait_deadline();
+        // Keep the busy client active until sparse work has completed and both
+        // other participants have progressed during this observation interval.
+        const unsigned initial_rounds = __atomic_load_n(&load.rounds, __ATOMIC_ACQUIRE);
+        const unsigned initial_compute = __atomic_load_n(&load.compute, __ATOMIC_ACQUIRE);
+        do {
+            check(monotonic_ns() < deadline, "bounded mixed-client progress");
+            RequestToken token;
+            check(!client.submit(Operation::counter, nullptr, 0, sizeof(uint64_t), token),
+                  "sparse progress submit");
+            RequestResult result{};
+            check(!client.wait(token, result, deadline) && result.state == RequestState::terminal &&
+                      result.outcome == Outcome::done && result.size == sizeof(uint64_t),
+                  "sparse progress completion");
+            uint64_t counter;
+            memcpy(&counter, result.data, sizeof(counter));
+            check(counter == ++sparse, "sparse progress counter");
+            check(!client.release(token), "sparse progress release");
+        } while (sparse < 16 || __atomic_load_n(&load.rounds, __ATOMIC_ACQUIRE) == initial_rounds ||
+                 __atomic_load_n(&load.compute, __ATOMIC_ACQUIRE) == initial_compute);
+    }
+    __atomic_store_n(&load.stop, 1u, __ATOMIC_RELEASE);
+    check(!pthread_join(busy, nullptr) && !pthread_join(compute, nullptr),
+          "join progress participants");
+    const auto statistics = finish(h);
+    const uint64_t expected = uint64_t(load.rounds) * max_slots + sparse;
+    check(statistics.accepted == expected && statistics.completed == expected &&
+              statistics.counter == sparse && statistics.peak_requests <= max_slots + 1,
+          "mixed-client accounting and bounded outstanding work");
+}
+
 void shared_bulk_clients() {
     auto h = start(false);
     pid_t children[connection_limit];
@@ -1306,11 +1572,16 @@ extern "C" void service_execution_tests() {
     client_tokens(true);
     client_unknown_and_restart(true);
     shared_setup_rejection();
+    service_startup_limits();
+    shared_setup_failures();
     shared_setup_expiry();
     shared_snapshot_and_retention();
     shared_client_death();
     inherited_endpoint_lifetime();
     shared_bulk_clients();
+    mixed_client_progress(false);
+    mixed_client_progress(true);
+    printf("userspace: service mixed-client progress passed\n");
     printf("userspace: service shared pools/lifecycle/retention passed\n");
     const uint64_t hardware = worker_waits.hardware_attempts + dispatcher_waits.hardware_attempts;
     const uint64_t pauses = worker_waits.pauses + dispatcher_waits.pauses;

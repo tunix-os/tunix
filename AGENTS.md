@@ -188,6 +188,22 @@ The demo discards inherited descriptors 3..255 before creating its scope; this
 bound follows kernel::vfs::max_descriptors and must change with that contract.
 The service retains only write/stat diagnostic rights plus its protocol handles.
 
+## Whole-service benchmark
+
+`make -j2 benchmark-service` builds a separate SELF_TESTS=0/SCHED_DEBUG=0,
+PERF_TESTS=1 image and runs exactly two vCPUs. Defaults pin vCPUs to 1/2 and
+helpers to 0/3; `SERVICE_BENCH_VCPU_CPUS`, `SERVICE_BENCH_HELPER_CPUS` and
+`SERVICE_BENCH_OUTPUT` override placement/output. Runs must remain sequential
+without concurrent builds or stress. The runner requires common-TSC/CPL3
+qualification, verified affinity and actual worker hardware attempts in each
+required-backend sample. `SERVICE_BENCH_REQUIRE_BACKEND=waitpkg` is the N100
+default; supporting AMD uses `mwaitx USER_TEST_CPU_PM=1` with compatible QEMU.
+PARK, AUTO and the required backend are interleaved in one run. Preserve raw
+serial, JSON, source/image hashes and affinity reports under BUILD_DIR. Read
+docs/service-benchmark.md before interpreting latency, guest scheduled time,
+transport counts or configured pool sizes. `test-service-benchmark-runner`
+rejects incomplete/unqualified evidence and is part of `make test`.
+
 ## UEFI workflow
 
 Install `grub-efi-amd64-bin ovmf dosfstools mtools` in addition to the BIOS tools.

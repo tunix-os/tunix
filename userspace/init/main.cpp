@@ -34,6 +34,7 @@ extern "C" void wait_tests();
 extern "C" void sync_benchmarks();
 extern "C" void task_scale();
 extern "C" void ipc_benchmarks();
+extern "C" void service_benchmarks();
 
 namespace {
 void print(const char* text) {
@@ -1015,7 +1016,9 @@ extern "C" int main(int argc, char** argv, char**) {
     print("tunix: userspace process and IRQ tests passed\n");
 #endif
 #if TUNIX_PERF_TESTS
-#if TUNIX_IPC_BENCHMARK
+#if TUNIX_SERVICE_BENCHMARK
+    service_benchmarks();
+#elif TUNIX_IPC_BENCHMARK
     ipc_benchmarks();
 #else
     sync_benchmarks();

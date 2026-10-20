@@ -3,7 +3,7 @@
 #include "state.hpp"
 #include "pool.hpp"
 #include <tunix.h>
-#if TUNIX_SELF_TESTS
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 #include <tunix/sync.h>
 #endif
 
@@ -26,6 +26,7 @@ enum class Gate {
 };
 #if TUNIX_SELF_TESTS
 using TestGate = void (*)(void*, Gate, Identity, Key);
+using TestNotifyGate = void (*)(void*, int);
 #endif
 
 struct Config {
@@ -36,18 +37,30 @@ struct Config {
     unsigned setup_timeout_ms{2000};
     Usage budget{connection_limit * max_slots, 8 * 1024 * 1024, 2 * connection_limit* max_slots};
 #if TUNIX_SELF_TESTS
+    bool fail_snapshot_allocation{};
     TestGate gate{};
+    TestNotifyGate before_notify{};
     void* gate_context{};
 #endif
 };
+
+#if TUNIX_PERF_TESTS
+struct TransportStatistics {
+    uint64_t sends{}, receives{}, polls{}, sent_bytes{}, received_bytes{};
+};
+#endif
 
 struct Statistics {
     uint64_t accepted{}, completed{}, cancelled{}, expired{}, rejected{}, disconnected{};
     uint64_t peak_requests{}, send_blocked{}, notification_full{}, counter{};
     Usage remaining{};
     unsigned workers_started{};
-#if TUNIX_SELF_TESTS
+#if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
     tunix_sync_stats worker_waits{}, dispatcher_waits{};
+#endif
+#if TUNIX_PERF_TESTS
+    tunix_thread_stats worker_execution{}, dispatcher_execution{};
+    TransportStatistics transport{};
 #endif
 };
 
