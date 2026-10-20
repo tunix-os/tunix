@@ -17,8 +17,10 @@ controlled benchmarks are described in [the comparison report](scheduler-compari
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
 [The service execution contract](service-execution.md) defines the first software
 milestone and its code-backed gap analysis. Its copied-mode reference dispatcher
-and fixed worker pool have guest regression coverage; shared buffers and recovery
-remain subsequent work.
+and fixed worker pool have guest regression coverage. The bounded copied client
+retains request ownership through timeout/EINTR and classifies unresolved requests
+as unknown on service loss; same-name restart requires a fresh instance and tokens.
+Shared buffers and the remaining failure/retained-reference matrix are subsequent work.
 
 ## CPU and compilation contract
 

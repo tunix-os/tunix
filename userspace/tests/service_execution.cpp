@@ -1,10 +1,12 @@
 #include "../services/reference/runtime.hpp"
+#include "../services/reference/client.hpp"
 #include <tunix/ipc.h>
 #include <tunix/capability.h>
 #include <sys/socket.h>
 #include <poll.h>
 #include <tunix/sync.h>
 #include <stdio.h>
+#include <pthread.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -57,6 +59,20 @@ struct Gates {
 
 void gate(void* context, Gate stage, Identity identity, Key key) {
     auto& gates = *static_cast<Gates*>(context);
+    if (gates.race == 4 && stage == Gate::committed && key.request == 1) {
+        const uint8_t byte = 'C';
+        check(write(gates.events, &byte, 1) == 1, "counter committed before service death");
+        check(read_byte(gates.unblock) == 1, "hold committed request without reply");
+    }
+    if (gates.race == 4 && stage == Gate::delivered && key.request == 2) {
+        const uint8_t byte = 'D';
+        check(write(gates.events, &byte, 1) == 1, "other terminal queued before service death");
+    }
+    if (gates.race == 5 && stage == Gate::accepted) {
+        const uint8_t byte = 'A';
+        check(write(gates.events, &byte, 1) == 1, "acceptance without wire acknowledgement");
+        check(read_byte(gates.unblock) == 1, "hold dispatcher before acknowledgement");
+    }
     if (gates.race && gates.race <= 2 && identity.connection == 1 && key.request == 1) {
         if (stage == Gate::committed) {
             __atomic_store_n(&gates.armed, 1u, __ATOMIC_RELEASE);
@@ -99,10 +115,12 @@ struct Harness {
     uint64_t instance;
 };
 
-Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0) {
+Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0,
+              int existing_scope = -1) {
     static uint64_t next_instance = 73;
     const uint64_t instance = next_instance++;
-    const int scope = tunix_service_scope(O_CLOEXEC);
+    const int scope = existing_scope >= 0 ? fcntl(existing_scope, F_DUPFD_CLOEXEC, 0)
+                                          : tunix_service_scope(O_CLOEXEC);
     int stop[2], report[2], events[2], unblock[2], resume[2];
     check(scope >= 0 && !pipe2(stop, O_CLOEXEC) && !pipe2(report, O_CLOEXEC) &&
               !pipe2(events, O_CLOEXEC) && !pipe2(unblock, O_CLOEXEC) && !pipe2(resume, O_CLOEXEC),
@@ -566,6 +584,308 @@ void premature_release_pressure() {
     write(1, done, sizeof(done) - 1);
 }
 
+uint64_t wait_deadline() {
+    return monotonic_ns() + 5000000000;
+}
+
+void open_client(CopiedClient& client, const Harness& h) {
+    check(!client.connect(h.scope, "reference", h.instance, h.pid), "open token client");
+}
+
+struct InterruptWait {
+    pid_t tid;
+    unsigned done{};
+};
+
+volatile sig_atomic_t wait_signals;
+
+void interrupt_handler(int) {
+    wait_signals = 1;
+}
+
+void* interrupt_wait(void* pointer) {
+    auto& interrupt = *static_cast<InterruptWait*>(pointer);
+    for (unsigned i = 0; i < 200 && !__atomic_load_n(&interrupt.done, __ATOMIC_ACQUIRE); ++i) {
+        check(!tgkill(getpid(), interrupt.tid, SIGUSR1), "signal client wait owner");
+        const timespec delay{0, 1000000};
+        nanosleep(&delay, nullptr);
+    }
+    return nullptr;
+}
+
+void client_tokens() {
+    auto h = start(true);
+    CopiedClient client;
+    open_client(client, h);
+    RequestToken tokens[max_slots];
+    const uint8_t input[]{7, 19, 251};
+    for (unsigned i = 0; i < max_slots; ++i) {
+        check(!client.submit(i < 2 ? Operation::counter : Operation::transform,
+                             i < 2 ? nullptr : input, i < 2 ? 0 : sizeof(input), 8, tokens[i],
+                             i == 3 ? monotonic_ns() - 1 : 0),
+              "bounded token publication");
+    }
+    wait_workers(h);
+    RequestToken untouched = tokens[0];
+    check(client.submit(Operation::counter, nullptr, 0, 8, untouched) == -1 && errno == EAGAIN &&
+              untouched.key.request == tokens[0].key.request,
+          "full client table preserves token and ownership");
+    RequestResult result{};
+    check(client.wait(tokens[0], result, monotonic_ns() + 1000000) == -1 && errno == ETIMEDOUT,
+          "local deadline ends only wait");
+    check(!client.inspect(tokens[0], result) && result.state == RequestState::accepted &&
+              result.accepted && client.release(tokens[0]) == -1 && errno == EBUSY,
+          "timed-out accepted request retains slot");
+    auto forged = tokens[0];
+    ++forged.identity.instance;
+    check(client.inspect(forged, result) == -1 && errno == EINVAL,
+          "token includes service incarnation");
+
+    struct sigaction action{}, previous{};
+    action.sa_handler = interrupt_handler;
+    sigset_t signal{}, old_mask{};
+    sigemptyset(&signal);
+    sigaddset(&signal, SIGUSR1);
+    check(!sigaction(SIGUSR1, &action, &previous) && !sigprocmask(SIG_UNBLOCK, &signal, &old_mask),
+          "prepare interrupted client wait");
+    wait_signals = 0;
+    InterruptWait interrupt{gettid()};
+    pthread_t sender;
+    check(!pthread_create(&sender, nullptr, interrupt_wait, &interrupt), "client signal sender");
+    const int waited = client.wait(tokens[0], result, wait_deadline());
+    const int wait_error = errno;
+    __atomic_store_n(&interrupt.done, 1u, __ATOMIC_RELEASE);
+    check(!pthread_join(sender, nullptr), "join client signal sender");
+    check(waited == -1 && wait_error == EINTR && wait_signals &&
+              !client.inspect(tokens[0], result) && result.state == RequestState::accepted,
+          "EINTR retains accepted request");
+    check(!sigaction(SIGUSR1, &previous, nullptr) && !sigprocmask(SIG_SETMASK, &old_mask, nullptr),
+          "restore signal state after wait");
+
+    check(!client.cancel(tokens[2]) && !client.cancel(tokens[2]) &&
+              !client.wait(tokens[2], result, wait_deadline()) &&
+              result.state == RequestState::terminal && result.outcome == Outcome::cancelled &&
+              !result.size,
+          "coalesced cancellation after timeout leaves one no-effect result");
+    const RequestToken stale = tokens[2];
+    check(
+        !client.release(tokens[2]) && client.release(stale) == -1 && errno == EINVAL &&
+            !client.submit(Operation::transform, input, sizeof(input), sizeof(input), tokens[2]) &&
+            tokens[2].key.slot == stale.key.slot &&
+            tokens[2].key.generation == stale.key.generation + 1 &&
+            client.inspect(stale, result) == -1 && errno == EINVAL,
+        "ordered release/reuse rejects stale tokens");
+    release_workers(h);
+    for (unsigned i = 0; i < max_slots; ++i) {
+        check(!client.wait(tokens[i], result, wait_deadline()) &&
+                  result.state == RequestState::terminal && result.accepted,
+              "collect late completion after timeout and EINTR");
+        if (i == 3) {
+            check(result.outcome == Outcome::expired && !result.size,
+                  "service start deadline independent of local wait deadline");
+        } else {
+            check(result.outcome == Outcome::done && result.size == (i < 2 ? 8 : sizeof(input)),
+                  "completed token output bounds");
+            if (i >= 2) {
+                for (unsigned j = 0; j < sizeof(input); ++j) {
+                    check(result.data[j] == (input[j] ^ 0x5a), "private token output");
+                }
+            }
+        }
+        check(!client.release(tokens[i]), "release final token");
+    }
+    client.abandon();
+    const auto statistics = finish(h);
+    check(statistics.accepted == 9 && statistics.counter == 2 && statistics.cancelled == 1 &&
+              statistics.expired == 1,
+          "token lifecycle exact server outcomes");
+
+    auto limited = start(true, 1);
+    CopiedClient retry;
+    open_client(retry, limited);
+    RequestToken held, rejected;
+    check(!retry.submit(Operation::counter, nullptr, 0, 8, held) && read_byte(limited.events) == 1,
+          "hold service admission budget");
+    for (unsigned i = 0; i < 2; ++i) {
+        check(!retry.submit(Operation::counter, nullptr, 0, 8, rejected) &&
+                  rejected.key.slot == 1 && rejected.key.generation == 1 &&
+                  !retry.wait(rejected, result, wait_deadline()) &&
+                  result.state == RequestState::rejected && !result.accepted &&
+                  !retry.release(rejected),
+              "rejected submission consumes ID but preserves slot generation");
+    }
+    const uint8_t byte = 1;
+    check(write(limited.unblock, &byte, 1) == 1 && !retry.wait(held, result, wait_deadline()) &&
+              !retry.release(held),
+          "complete admitted request after overload");
+    retry.abandon();
+    check(finish(limited).rejected == 2, "exact overload rejection count");
+    const char done[] = "userspace: service client tokens/timeout/EINTR passed\n";
+    write(1, done, sizeof(done) - 1);
+}
+
+void kill_service(Harness& h) {
+    check(!kill(h.pid, SIGKILL), "kill reference service");
+    int status;
+    check(waitpid(h.pid, &status, 0) == h.pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+          "service death and retirement");
+    check(tunix_service_connect(h.scope, "reference", SOCK_NONBLOCK) == -1 && errno == ENOENT,
+          "dead service name retired");
+    close(h.scope);
+    close(h.stop);
+    close(h.report);
+    close(h.events);
+    close(h.unblock);
+    close(h.resume);
+}
+
+void client_unknown_and_restart() {
+    auto h = start(true, 32, 4);
+    CopiedClient client;
+    open_client(client, h);
+    RequestToken committed, delivered;
+    check(!client.submit(Operation::counter, nullptr, 0, 8, committed) &&
+              !client.submit(Operation::counter, nullptr, 0, 8, delivered),
+          "publish counter operations before crash");
+    const uint8_t first = read_byte(h.events), second = read_byte(h.events);
+    check((first == 'C' && second == 'D') || (first == 'D' && second == 'C'),
+          "one counter committed without reply, another reply queued");
+    const int scope = fcntl(h.scope, F_DUPFD_CLOEXEC, 0);
+    check(scope >= 0, "supervisor retains scope for restart");
+    kill_service(h);
+    RequestResult result{};
+    check(!client.wait(committed, result, wait_deadline()) &&
+              result.state == RequestState::unknown && result.accepted && client.descriptor() == -1,
+          "committed without terminal is unknown even after ACCEPTED");
+    check(!client.wait(delivered, result, wait_deadline()) &&
+              result.state == RequestState::terminal && result.outcome == Outcome::done &&
+              result.size == 8,
+          "queued terminal drained before EOF remains authoritative");
+    RequestToken ignored;
+    check(client.submit(Operation::counter, nullptr, 0, 8, ignored) == -1 && errno == EPIPE,
+          "dead client never reconnects or replays");
+    check(!client.release(committed) && !client.release(delivered),
+          "retire dead connection tokens");
+
+    auto restarted = start(false, 32, 0, scope);
+    close(scope);
+    CopiedClient fresh;
+    open_client(fresh, restarted);
+    RequestToken new_request;
+    check(!fresh.submit(Operation::counter, nullptr, 0, 8, new_request) &&
+              new_request.identity.instance != committed.identity.instance &&
+              fresh.inspect(committed, result) == -1 && errno == EINVAL &&
+              !fresh.wait(new_request, result, wait_deadline()) &&
+              result.state == RequestState::terminal && result.size == 8,
+          "fresh handshake and tokens for same-name restart");
+    uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        value |= uint64_t(result.data[i]) << (8 * i);
+    }
+    check(value == 1 && !fresh.release(new_request), "restart has no automatic uncertain replay");
+    fresh.abandon();
+    check(finish(restarted).counter == 1, "new instance performed only explicit operation");
+
+    auto unacknowledged = start(true, 32, 5);
+    CopiedClient unacked;
+    open_client(unacked, unacknowledged);
+    RequestToken token;
+    check(!unacked.submit(Operation::counter, nullptr, 0, 8, token) &&
+              read_byte(unacknowledged.events) == 'A',
+          "service accepted before acknowledgement");
+    check(unacked.wait(token, result, monotonic_ns() + 1000000) == -1 && errno == ETIMEDOUT &&
+              !unacked.inspect(token, result) && result.state == RequestState::submitted &&
+              !result.accepted,
+          "local timeout before ACCEPTED retains submitted token");
+    kill_service(unacknowledged);
+    check(!unacked.wait(token, result, wait_deadline()) && result.state == RequestState::unknown &&
+              !result.accepted && !unacked.release(token),
+          "missing ACCEPTED cannot prove nonexecution");
+    const char done[] = "userspace: service client unknown/restart passed\n";
+    write(1, done, sizeof(done) - 1);
+}
+
+void client_invalid_replies() {
+    for (unsigned scenario = 0; scenario < 5; ++scenario) {
+        const int scope = tunix_service_scope(O_CLOEXEC);
+        int published[2];
+        check(scope >= 0 && !pipe2(published, O_CLOEXEC), "invalid peer resources");
+        const pid_t child = fork();
+        check(child >= 0, "invalid peer fork");
+        if (!child) {
+            close(published[0]);
+            const int listener =
+                tunix_service_listen(scope, "invalid", SOCK_SEQPACKET | SOCK_CLOEXEC, 1);
+            close(scope);
+            const uint8_t byte = 1;
+            check(listener >= 0 && write(published[1], &byte, 1) == 1, "invalid peer ready");
+            close(published[1]);
+            const int fd = tunix_service_accept(listener, SOCK_NONBLOCK | SOCK_CLOEXEC);
+            check(fd >= 0, "invalid peer accept");
+            close(listener);
+            uint8_t bytes[wire_size + max_inline]{};
+            ready(fd, POLLIN);
+            Setup setup{};
+            check(receive_copied(fd, bytes, sizeof(bytes)) == setup_size &&
+                      decode_setup(bytes, setup_size, setup),
+                  "invalid peer HELLO");
+            setup.kind = SetupKind::offer;
+            setup.identity.connection = 1;
+            check(encode_setup(setup, bytes, sizeof(bytes)), "invalid peer OFFER");
+            send_bytes(fd, bytes, setup_size);
+            ready(fd, POLLIN);
+            check(receive_copied(fd, bytes, sizeof(bytes)) == setup_size, "invalid peer READY");
+            ready(fd, POLLIN);
+            const ssize_t count = receive_copied(fd, bytes, sizeof(bytes));
+            Record request{};
+            check(count > 0 && decode_record(bytes, size_t(count), setup.identity, request),
+                  "invalid peer receives request");
+            Record reply{};
+            reply.identity = request.identity;
+            reply.key = request.key;
+            reply.kind = Kind::accepted;
+            if (scenario != 0) {
+                check(encode_header(reply, bytes, sizeof(bytes)), "invalid peer ACK");
+                send_bytes(fd, bytes, wire_size);
+            }
+            if (scenario != 4) {
+                reply.kind = Kind::terminal;
+                reply.code = uint32_t(Outcome::done);
+                reply.flags = inline_flag;
+                reply.inline_size = reply.output_size = scenario == 3 ? 9 : 8;
+            }
+            if (scenario == 1) {
+                ++reply.identity.instance;
+            }
+            if (scenario == 2) {
+                ++reply.key.generation;
+            }
+            check(encode_header(reply, bytes, sizeof(bytes)), "encode invalid correlated reply");
+            send_bytes(fd, bytes, wire_size + reply.inline_size);
+            close(fd);
+            _exit(0);
+        }
+        close(published[1]);
+        check(read_byte(published[0]) == 1, "invalid peer published");
+        close(published[0]);
+        CopiedClient client;
+        check(!client.connect(scope, "invalid", 900 + scenario, child), "connect invalid peer");
+        RequestToken token;
+        RequestResult result{};
+        check(!client.submit(Operation::counter, nullptr, 0, 8, token) &&
+                  client.wait(token, result, wait_deadline()) == -1 && errno == EINVAL &&
+                  !client.inspect(token, result) && result.state == RequestState::unknown &&
+                  client.descriptor() == -1 && !client.release(token),
+              "reject early terminal, foreign/stale token, oversize output or duplicate ACK");
+        int status;
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+              "invalid peer retired");
+        close(scope);
+    }
+    const char done[] = "userspace: service client reply validation passed\n";
+    write(1, done, sizeof(done) - 1);
+}
+
 }
 
 extern "C" void service_execution_tests() {
@@ -593,6 +913,9 @@ extern "C" void service_execution_tests() {
     shutdown_in_flight();
     completion_enrollment();
     premature_release_pressure();
+    client_tokens();
+    client_unknown_and_restart();
+    client_invalid_replies();
     const uint64_t hardware = worker_waits.hardware_attempts + dispatcher_waits.hardware_attempts;
     const uint64_t pauses = worker_waits.pauses + dispatcher_waits.pauses;
     printf("service-execution: wait mode=%s worker-hardware=%llu dispatcher-hardware=%llu "

@@ -52,6 +52,9 @@ test-userspace test-user-irqs:
 	  --require 'userspace: shared memory/futex/seals passed' \
 	  --require 'userspace: scoped services/recovery passed' \
 	  --require 'userspace: bounded service execution passed' \
+	  --require 'userspace: service client tokens/timeout/EINTR passed' \
+	  --require 'userspace: service client unknown/restart passed' \
+	  --require 'userspace: service client reply validation passed' \
 	  --require 'userspace: descriptor transfer passed' \
 	  --require 'userspace: channels/pipes/poll passed' \
 	  --require 'userspace: credentials/capability mode passed' \
@@ -516,6 +519,9 @@ test-service-execution: check-qemu
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect-any 'service-execution: FAILED' \
 	  --expect 'keytest: ready>' --require 'userspace: bounded service execution passed' \
+	  --require 'userspace: service client tokens/timeout/EINTR passed' \
+	  --require 'userspace: service client unknown/restart passed' \
+	  --require 'userspace: service client reply validation passed' \
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
 	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
 	  --require 'userspace: CET return/store/WRSS enforcement passed' \

@@ -10,8 +10,8 @@ That target runs ASan/UBSan host tests and compiles the same helpers with native
 userspace flags. `reference/runtime.{hpp,cpp}` now supplies the copied-mode
 dispatcher, fixed worker pool and authenticated setup. Init's SELF_TESTS sequence
 exercises it through `tests/service_execution.cpp`; normal production startup
-does not launch a service. Shared payloads and a pending-request client API remain
-future work.
+does not launch a service. `reference/client.{hpp,cpp}` supplies bounded pending
+request tokens over copied mode. Shared payloads remain future work.
 
 Construct a ledger only after authenticated setup succeeds. One private mutex
 must serialize a budget and all its ledgers, including entry inspection. Retain
@@ -45,8 +45,8 @@ storage before acceptance and separately bound connection setup, fixed pool
 allocations and rejection/control responses. Both response credits remain charged
 until retirement, even after ACK delivery. Copies, allocations, IPC and resource
 cleanup run outside the private mutex; the runtime must enforce local quiescence
-before invoking retirement helpers. Shared-payload ordering and independently
-failing process recovery remain future work.
+before invoking retirement helpers. Shared-payload ordering and the full
+failure/retained-reference matrix remain future work.
 
 ## Copied runtime
 
@@ -57,7 +57,7 @@ allowed client UID. The dispatcher checks SO_PEERCRED and owns every accepted
 endpoint until close; workers never access those FDs. `connect_copied` checks the
 service's creation PID and the client's effective UID, then performs bounded
 HELLO/OFFER/READY setup. This helper establishes a session; it does not implement
-request tokens, local timeout/replay policy or concurrent client callers.
+request tokens. The `CopiedClient` wrapper below owns the subsequent lifecycle.
 
 The runtime allocates one fixed server object containing four connection slots,
 eight input/output pairs of at most 1024 bytes per connection, the ledgers and
@@ -134,3 +134,49 @@ service suite, so unavailability is failure. Explicit modes exercise all libc
 wait classes; AUTO's WAITPKG mutex/RW PAUSE policy remains unchanged. Mode selection
 is restored to AUTO afterward, and these counters are absent with SELF_TESTS=0.
 Counts describe helper attempts, not retired-instruction counts or performance.
+
+## Copied client ownership
+
+`CopiedClient` owns one authenticated connection and eight fixed pending entries
+with private output storage. It does not allocate per request. One event-loop
+owner serializes every call, including destruction; it may move ownership between
+threads only while quiescent. Do not call from signal handlers or leave live users
+of inherited/duplicated endpoints. `descriptor()` is borrowed for poll only.
+A client object connects once; a new connection uses a fresh object and tokens.
+
+- `submit` copies input into one bounded seqpacket and returns a token containing
+  instance, connection, request ID, slot and generation. Zero means a token exists,
+  not that the service accepted it. EAGAIN/invalid input leaves the output token
+  and slot ownership unchanged. Any other ambiguous send closes the connection
+  and creates an UNKNOWN token; it is never retried automatically.
+- `dispatch` drains a bounded reply batch for all pending requests. It requires
+  matching identities, exactly one ACCEPTED before TERMINAL, and copied output
+  within the submitted capacity. Invalid replies close the connection. EOF is
+  interpreted only after queued records are consumed. Known terminal/rejected
+  results survive connection loss; unresolved requests become UNKNOWN.
+- `wait` takes an absolute monotonic nanosecond deadline (zero means infinite).
+  ETIMEDOUT/EINTR ends only that wait and preserves its token. Zero returns a
+  terminal, rejected or unknown result; callers must inspect the state. Waiting
+  for one token also correlates replies for other tokens. `inspect` does no I/O.
+- `cancel` coalesces successful cancellation sends. It makes no promise that the
+  worker has not started; only a CANCELLED terminal proves no effect. Nonblocking
+  control EAGAIN leaves the token available for retry.
+- `release` rejects nonfinal tokens. For a live terminal it sends RELEASE before
+  making the slot reusable; transport order places the next SUBMIT afterward.
+  Rejected tokens consume a request ID but retain their slot generation. Released
+  tokens are invalid, including a second local release. Output pointers remain
+  valid only until release/destruction. A control-send failure other than EAGAIN
+  closes the connection but retains the final token for a subsequent local release.
+- `abandon` explicitly closes without draining and marks unresolved requests
+  UNKNOWN; already known finals survive. Destruction closes the owned endpoint.
+  There is no reconnect, replay, background receiver or concurrent-caller API.
+
+Guest tests hold both workers to check timeout/EINTR, cancellation, start expiry,
+capacity, late collection and ordered generation reuse. Further tests kill a
+service after counter commit but before its terminal publication, drain a different
+queued terminal through EOF, and restart under the same scope/name with a fresh
+generation. Killing before the ACCEPTED record arrives also produces UNKNOWN.
+A synthetic peer checks terminal-before-ACK, foreign instance, stale generation,
+oversized output and duplicate ACK rejection. Shared pools, client death in every
+phase, inherited endpoint retention and exact whole-system resource accounting
+still require separate qualification.

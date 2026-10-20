@@ -334,7 +334,7 @@ git diff --check
 | Target | Coverage |
 | --- | --- |
 | `test` | Host loader bounds/relocations, region index, console formatting/colors/record concurrency, allocator, heap, ACPI, deferred work, timers, CPU admission and xstate tests; ASan/UBSan where configured; capability-gated real XSAVEC/XRSTOR round-trip |
-| `test-service-state`, `test-service-execution` | Private service protocol/state host tests; bounded copied dispatcher, fixed workers, setup, backpressure, cancellation, completion enrollment and shutdown in KVM (two vCPUs by default; `SERVICE_TEST_CPUS=1` for single-CPU coverage) |
+| `test-service-state`, `test-service-execution` | Private service protocol/state host tests; bounded copied dispatcher/workers, setup, backpressure, cancellation, completion enrollment, shutdown, client timeout/EINTR tokens, malformed replies and unknown outcomes/restart in KVM (two vCPUs by default; `SERVICE_TEST_CPUS=1` for single-CPU coverage) |
 | `check-gpr` | Disassemble production C++ objects; reject FP/SIMD use and optional scalar instructions in early CPU admission |
 | `smoke` | Boot raw image and require the final bring-up serial marker; boot self-tests run by default |
 | `test-platform` | SMP, Q35/HPET, PM fallback, RAM above 4 GiB, sparse APIC IDs |

@@ -1,9 +1,10 @@
 # Service execution contract and implementation scope
 
-Status: copied-runtime slice implemented, 2026-10-19. Protocol/state helpers have
+Status: copied runtime and pending client implemented, 2026-10-19. Protocol/state helpers have
 focused host coverage; the copied-mode dispatcher and fixed workers have guest
-integration coverage. Shared pools, complete failure/restart coverage, a pending
-client-request API and production demo/measurements remain unfinished. This is the first software milestone of
+integration coverage, including local wait interruption and service-loss semantics.
+Shared pools, complete failure/restart coverage and production demo/measurements
+remain unfinished. This is the first software milestone of
 [the kernel/userspace architecture](userspace-kernelspace-split.md), using the
 existing [IPC](ipc.md), [descriptor authority](vfs.md#descriptor-authority), and
 ordinary CPU-local EEVDF scheduler. It introduces no syscall,
@@ -415,8 +416,9 @@ BUILD_DIR. Do not make the demo replace the normal Bash startup by default.
 2. Implemented: dispatcher and fixed workers using current seqpacket/poll/private
    condition/pipe mechanisms, copied setup and payloads, bounded rejection outbox,
    rotating dispatch, cancellation/expiry, completion enrollment and clean shutdown
-   regressions. A pending-request client API remains to be built; current tests
-   explicitly own and correlate their request/slot tables.
+   regressions. The bounded `CopiedClient` now owns request/slot correlation,
+   timeout/EINTR tokens, cancellation, release and unknown outcomes. Low-level
+   protocol stress cases still explicitly manage their own request tables.
 3. Add attenuated shared pools and leases, then independent client failure,
    service restart, resource exhaustion and retention cases. Shared mode must
    satisfy the same observable request semantics as copied mode.
@@ -505,9 +507,44 @@ and `build/service-waitpkg-masked.log`; generated logs are not committed.
 The GPR audit and a `SELF_TESTS=0 SCHED_DEBUG=0` runtime compilation also passed.
 
 The bounded implementation and its ownership API are described in
-[the service README](../userspace/services/README.md). Request timeout/EINTR tokens,
-shared pools, retained-reference and kill/restart testing, and whole-service
+[the service README](../userspace/services/README.md). Shared pools,
+retained-reference and remaining failure testing, and whole-service
 benchmarks remain later work; this is not full S01–S17 qualification.
+
+## Copied-client qualification
+
+`userspace/services/reference/client.{hpp,cpp}` adds a single-owner connection
+with eight fixed pending entries and private result storage. Tokens correlate
+instance, connection, request, slot and generation. Local wait timeout/EINTR
+preserves ownership; callers can wait again, cancel, or explicitly abandon. A
+successful submit means a token exists, not that acceptance or execution occurred.
+There is no automatic retry after an ambiguous send and no reconnect/replay.
+See the [client API contract](../userspace/services/README.md#copied-client-ownership)
+for errors, output lifetime, bounded dispatch and RELEASE ordering.
+
+Gated guest cases cover waits before/after ACCEPTED, local timeout and real signal
+EINTR, late completion, coalesced cancellation, service start expiry, table
+capacity, rejection without generation advance, and stale tokens after reuse.
+Crash cases kill the service after counter commit but before terminal publication,
+preserve a different terminal queued before EOF, and restart under the same scope
+and name with a fresh instance. Missing ACCEPTED is also classified as UNKNOWN.
+A synthetic peer verifies rejection of early terminal, foreign identity, stale
+generation, oversized output and duplicate ACCEPTED records. These establish
+selected copied-mode S03–S06/S10/S13 cases, not the full shared-buffer or
+retained-reference matrix. No new kernel/scheduler interface was needed.
+
+On 2026-10-19, the expanded suite passed sequential two-vCPU KVM runs with explicit
+WAITPKG, masked PARK and AUTO. WAITPKG qualified at CPL3 and recorded 1309 worker
+and 237 dispatcher hardware-helper attempts with zero PAUSE fallback. PARK
+recorded no hardware/PAUSE attempts. Logs are `build/service-client-waitpkg.log`,
+`build/service-client-park.log` and `build/service-client-auto.log`. These counts
+establish functional path coverage, not performance.
+
+One-vCPU AUTO with WAITPKG masked also passed with zero hardware/PAUSE attempts
+(`build/service-client-one-cpu.log`). The client/runtime compiled with
+`SELF_TESTS=0 SCHED_DEBUG=0`, the host protocol/ledger ASan/UBSan tests passed,
+and the VM targets passed the production GPR audit. Production runtime execution
+of the selectable demo remains S17 work; compilation alone does not establish it.
 
 ## Copied setup wire format, version 1
 

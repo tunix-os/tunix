@@ -62,7 +62,7 @@ struct Session {
     uint32_t payload_bytes{};
 };
 
-// Bounded setup helper, not a request/wait/replay client library. Returns a new
+// Bounded setup primitive used by CopiedClient (client.hpp). Returns a new
 // nonblocking CLOEXEC endpoint or -1/errno. Both peers authenticate creation
 // credentials; this client requires the launcher's exact service PID and own UID.
 int connect_copied(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
