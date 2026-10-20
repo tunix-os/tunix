@@ -1,0 +1,400 @@
+# Service execution contract and implementation scope
+
+Status: specification and source audit, 2026-10-19. The service runtime and tests
+proposed here are not implemented yet. This is the first software milestone of
+[the kernel/userspace architecture](userspace-kernelspace-split.md), using the
+existing [IPC](ipc.md), [descriptor authority](vfs.md#descriptor-authority), and
+ordinary CPU-local EEVDF scheduler. It introduces no syscall,
+priority donation, device grant, networking API, or filesystem implementation.
+
+## First milestone
+
+Build a bounded reference service with multiple clients and a fixed worker pool.
+Use copied, pollable control records and shared bulk buffers. Demonstrate request
+acceptance, execution, completion, cancellation, overload, disconnect, restart,
+and reclamation before optimizing dispatch or introducing device DMA.
+
+The initial test profile is four connections, two workers, and at most eight
+outstanding accepted requests per connection. Each connection has separate input
+and output shared objects, each containing eight 64-KiB slots. These are test
+profile limits, not new kernel ABI limits; smaller profiles exercise exhaustion.
+A worker has at most one executing request. The service creates no thread per
+request or connection. Admission also enforces an aggregate service memory/request cap.
+
+The copied-payload comparison uses at most 1 KiB inline per request/reply, leaving
+space for headers within the existing 4096-byte record limit. Shared mode supports
+the larger slot limit. Compare both modes at matching small sizes; label larger
+shared-only measurements separately. Copied mode keeps the same request credit
+and RELEASE lifecycle, with private result storage instead of shared slots.
+
+The baseline operations are a bounded byte transform/checksum and a synthetic
+counter operation whose commit can be observed by test instrumentation. The
+counter is service-local and not durable across restart. It demonstrates uncertain
+completion and cancellation semantics without touching storage or hardware.
+Test gates can stop a request at defined transitions; production execution must
+not depend on those gates.
+
+First integrate with the existing userspace regression harness. Factor protocol
+and runtime logic out of test orchestration so it can later run in a separate
+embedded executable and with SELF_TESTS disabled. A general service manager and
+kernel worker registry are unnecessary for this milestone.
+
+## Connection authority, setup, and identities
+
+A trusted launcher creates a service scope, delegates only needed rights, and
+starts the service. Reuse `tunix_service_listen/connect/accept` with
+`SOCK_SEQPACKET`, nonblocking endpoints, and close-on-exec flags. The service
+publishes its listener before entering capability mode and drops device rights.
+The existing channel authenticates connection-creation credentials through
+`SO_PEERCRED`; user-supplied PID fields never authorize requests.
+
+One dispatcher owns all control reads, writes, connection admission, and protocol
+state. Workers share the process's descriptor table but do not concurrently read
+control records. The dispatcher routes accepted work through private bounded
+queues. This avoids treating a service PID as a particular worker or attempting
+to pass anonymous endpoints with SCM_RIGHTS, which is currently unsupported.
+
+Connection setup is a bounded HELLO/OFFER/READY exchange with a deadline:
+
+1. Authenticate the peer against launcher policy and agree on a protocol version,
+   supported operations, limits, and a fresh service-instance generation.
+2. The service creates fixed-size shared objects and transfers attenuated handles
+   with SCM_RIGHTS. The client gets input MAP_READ/MAP_WRITE and output MAP_READ,
+   STAT and TRANSFER under the current SCM_RIGHTS contract. The service maps
+   input for reading and output for writing. Do not delegate seal, resize, or
+   execute authority. Existing unrelated inherited authority must also be removed
+   by the launcher.
+3. Both sides validate object sizes, expected descriptor count, rights, slot
+   geometry, and mapping success before READY. Reject MSG_TRUNC/MSG_CTRUNC or
+   unexpected handles, closing every received handle on failure. No request is
+   admissible until setup is complete.
+
+Current SCM_RIGHTS requires TRANSFER on the source handle and carries its rights
+snapshot to the receiver. This baseline therefore permits onward delegation of
+the already attenuated shared-object rights; it cannot promise nondelegable
+buffers. A peer can also retain inherited mappings. Treat those as real owning
+references in teardown and quotas. Enforcing a nondelegable received handle would
+require a separate transfer-API decision, not a cooperative promise that the
+receiver will drop TRANSFER after receiving it.
+
+The launcher supplies a monotonically increasing service generation for this
+experiment. A private connection identity distinguishes connections to the same
+instance. Each connection uses monotonically increasing nonzero 64-bit request
+IDs and slot generations. Close/reconnect before any counter wraps; never reset a
+live connection's IDs. These values prevent stale protocol references; they are
+not cryptographic credentials or a substitute for endpoint authority.
+
+Every control record carries a version, message kind and length, instance and
+connection identities, and a request ID when applicable. Submission also carries
+an operation, slot ID/generation, validated input/output bounds, and an optional
+absolute monotonic start deadline. Specify fixed-width field encoding and reserved
+fields in a versioned protocol header before implementation; do not transmit raw
+pointers or rely on implicit C++ padding. All quantities are checked against
+private negotiated bounds with overflow-safe arithmetic.
+
+A valid SUBMIT ID must exceed the connection's last seen SUBMIT ID. IDs are
+consumed even by a definitive admission rejection, so retry uses a new ID. An
+old or duplicate SUBMIT is a protocol error and must never execute again.
+CANCEL and RELEASE refer to existing IDs and follow the separate rules below.
+Do not infer identity from an FD number or reused PID. New connections and
+service instances get new objects; old handles are never retargeted.
+
+## Request state and observable outcomes
+
+Transport publication and service acceptance are distinct. Successful `sendmsg`
+means a record entered the transport, not that a worker accepted or executed it.
+The application may stop waiting without changing the service's request state.
+
+| Service state | Owner and invariant | Allowed transition |
+| --- | --- | --- |
+| Preparing | Dispatcher holds connection/buffer references and provisional quota; metadata is validated and input copied into bounded private scratch | Reject without effect, or atomically accept |
+| Accepted/queued | Private ledger entry, worker-queue entry, completion capacity, and buffer lease are all reserved | Worker claims execution, or cancellation/deadline/shutdown claims a no-effect terminal result |
+| Executing | Exactly one worker owns execution; no second worker can claim the ID | Publish one terminal result after finishing all accesses to shared buffers |
+| Terminal pending delivery | Private immutable status and bounded output exist; one final response is queued | Deliver final response or retire on disconnect |
+| Delivered, awaiting RELEASE | No worker may access the slot; the service retains bounded ledger/slot ownership for client consumption | Matching RELEASE retires the lease and returns credit |
+| Retired | Private references and charges are released; slot generation can advance | No further execution or completion for this request |
+
+Acceptance is the atomic private transition that installs the ledger/queue entry
+and all required reservations. It occurs after validation and the input snapshot,
+before execution becomes possible. Reserve space for the ACCEPTED indication and
+terminal response at that point. Ordered outbound records put ACCEPTED before the
+terminal response for a given request; delivery of ACCEPTED is not a prerequisite
+for execution. Different requests may complete out of order.
+
+The observable terminal results distinguish:
+
+- **DONE:** operation completed, with status and validated output length.
+- **FAILED:** operation completed unsuccessfully. The operation defines whether
+  any effect occurred; this is not a generic no-effect guarantee.
+- **CANCELLED_NO_EFFECT:** cancellation won before execution started.
+- **EXPIRED_NO_EFFECT:** the start deadline elapsed before execution started.
+- **REJECTED_NO_EFFECT:** admission failed before acceptance; no worker or output
+  lease remains. The client may reclaim that submission's slot immediately.
+
+Once accepted, exactly one terminal outcome can be selected. Delivery can fail,
+so this is not exactly-once delivery or exactly-once execution across restart.
+If the connection disappears without a definitive terminal response, a submitted
+request has an **unknown outcome**, including one for which ACCEPTED was never
+received. Drain already queued records before interpreting transport EOF; a
+validated terminal record that was received remains authoritative.
+
+The client keeps a bounded request table keyed by connection and request ID.
+Its submit/wait/release interface exposes a pending-request token whose lifetime
+outlasts an individual wait call. Initially each client process has one event-loop
+owner for its connection; concurrent application callers must serialize through
+that owner rather than independently consuming the same control endpoint.
+A local wait timeout or EINTR ends that wait only. It does not release its slot,
+prove nonexecution, cancel the operation, or authorize automatic replay. The
+caller may resume waiting, request cancellation, or abandon the connection.
+Only DONTWAIT/EAGAIN before publication establishes that a submission was not
+queued; an ambiguous interruption/termination is treated conservatively.
+
+## Cancellation, deadlines, and release
+
+CANCEL is an ordinary copied control record. The dispatcher and worker claim
+serialize through the private request-state lock. If cancellation wins while
+queued, remove the job and publish CANCELLED_NO_EFFECT. If the worker already
+claimed it, the bounded operation continues and publishes its ordinary terminal
+result. No pthread asynchronous cancellation or forced worker teardown is used.
+Repeated CANCEL for a still-live ID is coalesced and cannot allocate new jobs or
+response reservations. A terminal result is not overwritten by a later cancel.
+
+The optional deadline is a latest-start deadline: check it when claiming queued
+work under the same arbitration as cancellation. It is not a hard execution-time
+limit or an EEVDF virtual deadline. Client wait deadlines are independent. A
+future operation needing mid-execution cancellation must define its own safe
+points and partial-effect semantics.
+
+After receiving a terminal response for an accepted request, the client finishes
+reading output and sends RELEASE with the matching request and slot generation.
+Only then does the service return that slot/credit, after confirming no worker
+reference remains. Until the release is processed, a new SUBMIT for that slot
+cannot be accepted. The dispatcher preserves control-record order; a client may
+queue RELEASE then the next generation's SUBMIT on the same connection.
+
+Within a connection, repeated RELEASE for an already retired request is ignored
+without changing credit; unknown future IDs or mismatched live slot generations
+are protocol errors. Keep a monotonically advancing per-slot generation and the
+connection's SUBMIT high-water mark so this does not require an unbounded history.
+Late CANCEL for a retired ID likewise has no effect. Session/connection mismatches
+always fail validation rather than accessing an old table entry.
+
+## Buffers, trust, and accounting
+
+The cooperative client writes an input slot before SUBMIT and leaves it unchanged
+until terminal handling allows reuse. The service snapshots input into private
+bounded storage before acceptance. A hostile client can race that copy, so the
+snapshot may contain arbitrary mixed bytes: validate all interpreted content and
+never use peer data as an unchecked address, length, or authority. The initial
+transform treats payload as opaque bytes. A mapping that is read-only in the
+service does not make the client's writable aliases immutable.
+
+Output is published before its terminal control response, with explicit memory
+ordering in the protocol helpers. The client reads only within the private
+negotiated bounds and reported validated length. It cannot write the service's
+output mapping through its attenuated handle. Do not use cross-process mutex
+ownership to protect protocol state: robust owner-death recovery is not currently
+implemented. Private worker-queue locks live only in the service process.
+
+Kernel shared-object and transport quotas keep their existing ownership rules.
+The service additionally accounts for setup reservations, active connections,
+queued/executing requests, private snapshots, unsent responses, and terminal
+results awaiting RELEASE. These remain charged until actual retirement. A timeout
+must not make accounting disappear while a worker retains access.
+
+Admission reserves the whole lifecycle's bounded storage, including final-response
+capacity. ACKs, rejection responses, and cancellation traffic also have explicit
+per-connection outbox limits. Stop accepting/reading more work when those limits
+are reached; do not allocate an unbounded error queue. Malformed or persistently
+non-reading peers can be disconnected under a documented bounded resource policy.
+Other connections continue to receive a rotating, bounded dispatch opportunity.
+
+Use fresh backing objects for every new connection, even if an old client retains
+handles or mappings after disconnect. Local retirement can drop the service's
+references, but does not revoke remote mappings or guarantee that the kernel
+shared-object charge is immediately refunded. Tests must account separately for
+service-owned resources and intentionally retained peer references.
+
+## Waits, multiplexing, and worker dispatch
+
+The initial dispatcher uses `poll` on the listener, connection control endpoints,
+and a private completion-notification pipe. All network-facing terminology here
+refers to existing local sequenced-packet IPC, not a network socket design.
+Use DONTWAIT operations after readiness, handle EAGAIN, and request POLLOUT only
+while a bounded outbox contains records. POLLHUP does not discard queued terminal
+records; drain available input before final peer-loss handling.
+
+Workers block on a private condition variable when no job is available. A worker
+publishes completion to a bounded private queue and then writes a notification to
+a nonblocking pipe. Queue state is authoritative; pipe bytes only prompt a scan.
+If the pipe is full, an existing readable notification already covers the pending
+scan. Never busy-retry a notification write or block holding the queue lock.
+The dispatcher drains notifications and checks completion queues before its next
+poll; race tests must verify publication against pipe drain and poll enrollment.
+
+Dispatch rotates among connections and limits records processed per pass. Worker
+selection uses a bounded per-connection rotation, so one client's backlog cannot
+occupy every newly freed execution slot indefinitely. A blocked client outbox
+must not block workers servicing other connections. Select concrete batch limits
+in the implementation profile and record them with measurements.
+
+This baseline uses copied control records deliberately: current `poll` cannot
+observe a userspace ring's event counter, and WAIT64 cannot atomically wait for a
+ring event or control-FD closure. Polling a shared-memory FD does not make its
+contents a readiness source. Periodic timeout scans would hide the missing
+notification contract and are not the default idle mechanism.
+
+The existing standalone SPSC ring remains a comparison transport, with its own
+single-producer/single-consumer and enrollment/recheck rules intact. Do not add a
+second consumer or have a supervisor impersonate the dead producer's close path.
+Before using direct rings for this multi-client lifecycle, separately specify a
+race-safe aggregate notification/lifetime bridge, or a wait-set mechanism, and
+prove idle closure and restart behavior. No such kernel API is required for the
+first copied-control/shared-payload milestone. Its end-to-end measurements include
+control syscalls; it does not claim a syscall-free request path.
+
+## Disconnect, shutdown, and restart
+
+EOF/shutdown describes the endpoint's lifetime, not an arbitrary process's life.
+Inherited or duplicated descriptors can keep it alive. The launcher closes unused
+fork-inherited endpoints and mappings, and the runtime prohibits concurrent
+close/reuse of descriptors owned by the dispatcher. Abort uses endpoint shutdown
+and local quiescence; closing an unrelated duplicate cannot cancel an admitted
+poll that already pins the file description.
+
+On peer loss, stop admissions, retire queued work without execution, and let
+already executing bounded operations finish or reach their defined safe point.
+Discard responses that can no longer be delivered. Release mappings only after
+local workers and client-library operations have stopped accessing them. This
+milestone has no DMA, so there are no device references to drain.
+
+A clean service shutdown stops listening, rejects new admissions, and drains or
+cancels queued work under the same rules before joining workers. A worker failure
+that threatens private process state is treated as service failure; do not try to
+recover a potentially held ordinary mutex by replacing that worker in place.
+
+A dead service may never send a final message. Its clients wake through control
+endpoint closure, preserve known terminal results, and classify remaining requests
+as unknown. The supervisor waits for retirement before reusing the service name,
+starts a new generation, and requires a new handshake and backing objects. An
+old mapping or delayed completion never gains access to the new instance.
+There is no automatic replay of uncertain operations. The synthetic counter test
+must demonstrate why a request can commit even though the client receives no reply.
+
+## Scheduler compatibility
+
+All dispatcher and worker threads use ordinary EEVDF admission, wake, block,
+preemption, and retirement. Execution is charged to the executing service thread,
+including its ordinary syscall work under existing accounting rules; clients do
+not donate budgets. Do not create extra workers or renew requests to evade debt.
+The fixed pool bounds the service's runnable participants, but does not establish
+per-process CPU quotas or equal shares among services with different thread counts.
+
+Preserve wait queue -> thread -> run queue lock order, current affinity, and the
+rule that an active stack cannot be queued on another CPU. No queue spinlock,
+private request-state lock, or retained VM pointer spans IPC, allocation, or a
+blocking wait. Prepare resources, publish state, and perform notification/cleanup
+outside the appropriate short lock scope. The userspace dispatcher releases its
+request lock before copying payload or invoking potentially blocking library APIs.
+
+`FairPolicy::advance/begin/stop/wake` already accounts elapsed execution and
+preserves the ready/blocked/delayed distinctions. Handoff experiments must later
+respect service debt, virtual deadline eligibility, unfinished requests, and
+bounded protection. This milestone does not modify those functions, force worker
+migration, or add a kernel table mapping endpoints to worker TIDs.
+
+## Code-backed gap analysis
+
+This is a source audit, not a claim that new tests have executed. The existing
+service regression is four client threads in one process, with a server worker
+holding each connection; it is not yet a bounded pool multiplexing independently
+failing client processes.
+
+| Contract area | Existing implementation and evidence | Work for this milestone |
+| --- | --- | --- |
+| Discovery, authority, endpoint lifetime | [services.cpp](../kernel/ipc/services.cpp): `service_listen/connect/accept`, `release_listener`; [service tests](../userspace/tests/services.cpp) cover scope isolation, backlog, credentials, crash/restart | Reuse; add handshake, supervisor generations, independently exiting clients and setup rollback |
+| Copied control and handles | [transport.cpp](../kernel/ipc/transport.cpp): `socket_message`, `socket_message_header`, `socket_shutdown`, readiness; [vfs.cpp](../kernel/fs/vfs.cpp): `get_transfer`; [rights tests](../userspace/tests/ipc_rights.cpp) exercise SCM_RIGHTS and attenuation | Reuse seqpacket; validate malformed/truncated setup, descriptor counts and rights; TRANSFER propagates, so do not promise nondelegation; do not transfer endpoints |
+| Shared payloads and seals | [shared_memory.cpp](../kernel/ipc/shared_memory.cpp), [shared-memory tests](../userspace/tests/shared_memory.cpp) | Build per-connection pool/lease protocol; no new memory object or general revocation primitive |
+| Multiple descriptor waits | [poll.cpp](../kernel/ipc/poll.cpp): `wait_descriptors` pins files and subscribes before waiting, unsubscribes before releasing | Reuse for control and worker notification; add lifecycle and backpressure integration tests |
+| Shared-ring waits | [ring.cpp](../userspace/libc/ring.cpp), [ring API](../userspace/include/tunix/ring.h), [ring tests](../userspace/tests/ring.cpp) | No pollable aggregate/death bridge exists; defer direct-ring service multiplexing and preserve current API |
+| Bounded hardware waits | [wait.cpp](../userspace/libc/wait.cpp): `brief_wait`, `park64`, `wake`; [futex.cpp](../kernel/proc/futex.cpp) | Reuse qualification and operation policy; do not add an independent service busy-wait loop |
+| Requests and worker ownership | [service tests](../userspace/tests/services.cpp) have version/generation/ID records and a crash gate | Add private state machine, bounded rotating dispatch, acceptance/terminal reservations, cancellation arbitration and RELEASE |
+| Process exit and resources | [userspace.cpp](../kernel/proc/userspace.cpp) drops the retiring process's file-table reference before waitable status; existing service test checks name reuse | Add shared-pool/in-flight retirement tests, retained-reference accounting and inherited-FD cases |
+| Scheduler contracts | [fair_policy.cpp](../kernel/proc/fair_policy.cpp), [wait.cpp](../kernel/proc/wait.cpp), [thread.cpp](../kernel/proc/thread.cpp); [policy tests](../tests/fair_policy_test.cpp) | No new scheduler mechanism; add composed service fairness/progress coverage |
+| Packaging and measurements | [service scaffold](../userspace/services/README.md), [test targets](../mk/tests.mk), [IPC benchmark runner](../tools/ipc_benchmark.py) | Factor reusable userspace code, add focused test/benchmark integration and whole-service accounting; existing ring counters are not whole-system counts |
+
+No required kernel ABI gap has been identified for the first milestone. A failing
+composition test may expose a concrete kernel bug; fix that narrowly rather than
+adding speculative scheduler or wait-set infrastructure. A direct-ring lifecycle
+bridge is an explicit later design gap, not an implemented capability.
+
+## Acceptance-test matrix
+
+Extend existing tests and add deterministic transition gates under SELF_TESTS.
+Use gates/barriers and resource assertions rather than arbitrary sleeps to claim
+race coverage. The cases below are required new integration coverage, not implied
+by the existing broad suite's pass markers.
+
+| ID | Scenario | Required observation |
+| --- | --- | --- |
+| S01 | Valid handshake; wrong version, geometry, rights, missing/extra handles, MSG_CTRUNC; allocation failure at each setup stage | Only valid peers reach READY; rejected setup closes all local/queued ownership and restores charges when references are gone |
+| S02 | Distinct client processes, repeated connect/disconnect, capacity+1 client | Fixed worker count and connection/resource bounds; explicit rejection/backpressure; admitted peers continue |
+| S03 | Many outstanding requests, out-of-order completion, duplicate IDs, wrong connection/generation, stale slot | Correct correlation; no duplicate execution or cross-connection access; malformed peers isolated |
+| S04 | Gate before acceptance, after acceptance, after worker claim and after commit | Transport send and ACCEPTED have distinct meanings; death without terminal response yields unknown, including the committed-without-reply case |
+| S05 | Cancellation races worker claim; repeated cancellation; cancellation after terminal/release | Exactly one terminal outcome; CANCELLED_NO_EFFECT proves no operation began; no duplicate credit or unbounded replies |
+| S06 | Start deadline races claim; client wait timeout/EINTR before or after acceptance | No late start after service expiry wins; local wait termination leaves ownership intact; late valid completion can still be collected |
+| S07 | Fill job queues, response outbox and completion pipe; client stops reading/releasing | Bounded storage and worker count, no lock-held blocking/busy retry, other clients progress, credit restored only at retirement |
+| S08 | Publish completion around notification drain and poll enrollment; worker goes idle as new work arrives | No lost wakeups; idle service parks without periodic scanning; all accepted bounded work eventually resolves with live cooperative peers |
+| S09 | Client dies or shuts down while preparing, queued, executing or reading output | No use-after-unmap or double release; queued work retired; active worker retains backing until its last access |
+| S10 | Service killed with requests in each phase, then restarted under the same name | Old handles close without retargeting; new handshake/objects/generation required; unknown requests are not replayed |
+| S11 | Duplicate/inherited control FD and shared-object reference held past owner exit | EOF and quota release follow actual references; no false promise of process-death notification or remote-map revocation |
+| S12 | Client mutates input/metadata, attempts output write, submits overflow bounds | Memory safety and authority preserved; arbitrary snapshot bytes cannot become unchecked pointers; no immutable-input claim |
+| S13 | Duplicate/late RELEASE, slot reuse before release, near-wrap IDs/generations, close racing library users | Credit remains exact; no stale access; reconnect before wrap; local quiescence precedes unmap |
+| S14 | One CPU; two CPUs; AUTO with wait features masked; PARK diagnostic profile | Progress without hardware waits, bounded fallback, same lifecycle semantics; no unavailable backend counted as coverage |
+| S15 | Busy client, sparse client, and unrelated runnable work with fixed thread counts | All make progress; dispatch rotates within stated batch bounds; record service distribution/tail latency without inventing CPU-share guarantees |
+| S16 | Repeated clean shutdown, failure/restart, quotas exhausted then references released | Request/pool/FD/thread accounting returns to the defined baseline; deliberately retained peer mappings remain charged |
+| S17 | SELF_TESTS=0/SCHED_DEBUG=0 build running the reference interaction | Protocol and cleanup work without gates/counters; normal init/Bash behavior remains unchanged unless explicitly selecting the demo |
+
+Run functional profiles sequentially with one and two guest vCPUs. Performance
+profiles use two vCPUs on the N100, with no concurrent builds/stress and verified
+vCPU/helper affinity. Do not run the opt-in queued-spinlock host stress test.
+Require existing userspace IPC/VM/CET markers plus new per-case service markers;
+a kernel bring-up marker alone is insufficient. Scope host model tests to the
+production request-state/credit helpers, not a duplicate implementation.
+
+Measure setup separately from steady-state operation and teardown. Record control
+record and payload sizes, outstanding depth, worker/batch limits, copied vs shared
+payload mode, backend qualification, latency distributions, throughput, syscall/
+wake counts, per-participant CPU time where available, and memory high-water use.
+Report dispatcher, workers and clients rather than only the caller. The baseline
+with copied control includes its syscalls even when shared payload avoids large
+transport copies. Guest CPU-time/host residency and functional/timing evidence
+remain distinct. No numerical latency improvement is an acceptance prerequisite
+for establishing the lifecycle contract.
+
+## Bounded implementation slices
+
+Proposed placement (these files/targets are not created by this specification):
+protocol/state helpers and the reusable runtime under
+`userspace/services/reference/`, composed regressions in
+`userspace/tests/service_execution.cpp`, and host tests of the same pure helpers
+in `tests/service_state_test.cpp`. Extend `mk/userspace.mk` and `mk/tests.mk` for
+the selected executable and focused profiles. A later focused runner under
+`tools/` should reuse smoke/affinity handling and keep generated evidence under
+BUILD_DIR. Do not make the demo replace the normal Bash startup by default.
+
+1. Add versioned private protocol/state/credit helpers with focused state-machine
+   tests for acceptance, claim/cancel, terminal, RELEASE, overflow and rollback.
+2. Implement the dispatcher and fixed workers using current seqpacket/poll/private
+   condition/pipe mechanisms; integrate the copied-payload control baseline.
+3. Add attenuated shared pools and leases, then independent client failure,
+   service restart, resource exhaustion and retention cases. Shared mode must
+   satisfy the same observable request semantics as copied mode.
+4. Package a selectable reference executable and focused runner, validate the
+   production profile, then add measurements under PERF_TESTS and bounded
+   diagnostic counters. Record baseline results before proposing direct-ring
+   multiplexing or endpoint-aware scheduler handoff.
+
+Kernel changes are limited to defects established by these tests. Socket
+integration remains deferred to network-stack design. PCI/IOMMU/DMA and scheduler
+handoff/donation remain subsequent, independently reviewed work.

@@ -14,6 +14,10 @@ Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback 
 NUMA placement and SMT capacity weighting remain deferred. Performance-only scheduler diagnostics and
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
+The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
+[The service execution contract](service-execution.md) defines the first software
+milestone and its code-backed gap analysis; its new runtime is not implemented yet.
+
 ## CPU and compilation contract
 
 Every BSP/AP passes a generic, general-register-only CPUID gate before entering

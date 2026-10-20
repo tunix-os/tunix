@@ -1,180 +1,346 @@
-# Asymmetric Hybrid OS Architectural Specification
+# Kernelspace and userspace architecture
 
-This document defines the system boundaries, privilege separation, and execution contracts for TUNIX, an asymmetric monolithic/microkernel hybrid OS. The design pairs an in-kernel, unified storage and memory management subsystem with high-performance, userland I/O services driven by hardware-monitored asynchronous IPC.
+Tunix will combine kernel-owned storage and memory management with isolated
+userspace I/O services. The goal is a small set of explicit ownership boundaries,
+efficient communication, and failures that can be contained without sacrificing
+memory protection or scheduler fairness.
 
----
+This document records the architectural direction agreed on 2026-10-19. It
+separates that direction from existing implementation and experiments that still
+need qualification. It does not define new syscall numbers or authorize starting
+all of the subsystems below. Persistent filesystems, networking, and hardware
+support remain separately scheduled implementation tasks.
 
-## 1. System Boundary Breakdown
+## Existing foundations and planned ownership
 
-| Component / Subsystem | Execution Domain | Access & Privilege Model | Communication / Interconnect |
-| --- | --- | --- | --- |
-| **Thread Scheduler** | **Kernelspace (Ring 0)** | Full hardware privilege; manages thread control blocks (TCBs), core affinity, and timeslice donation. See scheduler documentation for details. | Direct kernel execution / Hardware APIC timers. |
-| **Virtual Memory & Allocator** | **Kernelspace (Ring 0)** | Manages page tables, physical frame allocators, slab/buddy allocators. | Internal kernel function calls. |
-| **VFS & Page Cache** | **Kernelspace (Ring 0)** | Owns unified page cache, dentry cache, inode tables, and file descriptor tables. | Internal kernel function calls. |
-| **Filesystem Drivers** | **Kernelspace (Ring 0)** | Direct integration with VFS and Block layer (FAT32, ext2, etc.). | Internal kernel function calls. |
-| **Block Drivers (NVMe, AHCI)** | **Kernelspace (Ring 0)** | Exclusive Ring 0 MMIO and kernel-managed DMA channels to physical storage. | In-kernel submission/completion rings; MSI-X interrupts. |
-| **Platform Hardware Core** | **Kernelspace (Ring 0)** | PCIe root complex enumeration, IOMMU/SMMU programming, ACPI power/sleep states, CPU MSRs, frequency governors. | Direct hardware I/O instructions (`in`/`out`, MSR reads/writes). |
-| **IPC Broker & Handshake** | **Kernelspace (Ring 0)** | Validates driver identity, constructs shared-memory rings, and assigns exclusive hardware grants. | Trap/Syscall setup interface (`sys_ipc_connect`, `sys_hw_grant`). |
-| **Core Network Stack** | **Userland (Ring 3)** | Unprivileged service daemon executing full TCP/IP, UDP, routing, and socket abstraction. | Asynchronous shared-memory rings with client apps (`UMWAIT`/`MWAITX`). |
-| **Network Interface Driver** | **Userland (Ring 3)** | Authorized driver process with direct, exclusive IOMMU-constrained MMIO access to NIC queues. | Direct hardware MMIO for TX/RX descriptors; IPC to Network Stack. |
-| **GPU & Display Compositor** | **Userland (Ring 3)** | Driver process with direct MMIO to submit command buffers, parse shaders, and arbitrate displays. | Ring 3 shared memory for draw calls; direct hardware command rings. |
-| **Peripheral Drivers** | **Userland (Ring 3)** | Sandboxed userland daemons (USB, Bluetooth, Audio, HID). | Message passing / shared memory rings mediated by driver framework. |
-| **User Applications** | **Userland (Ring 3)** | Standard sandboxed processes without direct hardware privileges. | Async shared-memory rings to system daemons; system calls for VFS/memory operations. |
+The kernel currently provides scheduling, memory management, an immutable
+embedded VFS root/devfs, credentials and descriptor rights, IPC transports,
+scoped services, shared backing, and process-shared futexes. Libc provides SPSC
+record rings and qualified bounded hardware waits followed by kernel parking.
+The userspace IRQ facility currently grants the PIT; it is not yet a general
+PCI/MMIO/DMA driver framework. The boot display and PS/2 input remain in-kernel.
+A unified disk page cache, persistent filesystem and block drivers, PCI/IOMMU
+assignment, and network/GPU services are future work.
 
----
+The table describes intended ownership as those facilities are implemented:
 
-## 2. Core Subsystem Implementations
-
-### Storage & Virtual Memory Integration
-
-* **Unified Page Cache:** Keeping the VFS, filesystems, and block controllers inside Ring 0 prevents IPC round-trips for storage I/O. The filesystem maps logical file offsets directly into physical memory page frames held in the page cache.
-* **Zero-Overhead Memory Mapping (`mmap`):** Page faults dereferencing memory-mapped files resolve entirely within the kernel's fault handler. The kernel reads block addresses directly through its native storage driver, executes the DMA transfer, populates the frame, and returns to user execution without synchronous userland messaging loops.
-* **Native Bootstrapping:** The kernel accesses NVMe/SATA storage directly at boot, eliminating the requirement for userland ramdisk pivoting to mount the root filesystem.
-
-### Userland Hardware-Accelerated I/O (NIC, GPU, etc.)
-
-* **The Registration & Grant Handshake:**
-1. During initialization, an authorized userland driver daemon sends a signed manifest to the kernel via `sys_hw_grant(device_id, credentials)`.
-2. The kernel verifies process credentials, asserts exclusive reservation of the device, and programs the **IOMMU (Intel VT-d / AMD-Vi)** with dedicated page tables that restrict the device's DMA boundaries strictly to the driver’s allocated physical memory buffers.
-3. The kernel maps the peripheral's MMIO register space directly into the driver’s Ring 3 virtual address space with uncacheable (`UC`) or write-combining (`WC`) memory attributes.
-
-
-* **Direct Hardware Multiplexing:**
-* **Networking:** Applications do not access raw NIC rings. They write network payloads into shared-memory buffers monitored by the Userland Network Daemon. The daemon runs the TCP/IP stack, constructs packet headers, and writes descriptors directly to hardware MMIO.
-* **Graphics:** Applications push render commands into shared rings connected to the Userland GPU Driver/Compositor, which validates batches, manages VRAM buffers, and submits commands directly to the GPU's hardware command processor.
-
----
-
-## 3. IPC Architecture & Hardware-Monitored Synchronization
-
-Inter-Process Communication is split cleanly into a **kernel setup plane** and a **zero-copy userland data plane**.
-
-```
-  [ Producer Application ]                          [ Userland Driver / Daemon ]
-             │                                                    │
-             │── (1) Atomic Write to Shared Ring Buffer ─────────>│
-             │                                                    │ (Active UMWAIT/MWAITX)
-             │── (2) Cacheline Invalidation Event ───────────────>│ (Wakes within 40-100 cycles)
-             │                                                    │
-    [ If Ring Full / Timeout ]                          [ If Queue Idle ]
-             │                                                    │
-             └── (3) sys_directed_yield(daemon_pid) ─────────────>└── (Processes batch, resumes wait)
-
-```
-
-### Protocol Mechanics
-
-1. **Channel Setup:** The kernel mediates connection establishment via a system call, allocating a shared-memory pool (lockless single-producer/single-consumer or multi-producer/single-consumer ring buffer) mapped into both the application and the target service daemon.
-2. **Data Transfer:** The producer writes data and updates the tail pointer using atomic operations with acquire/release memory semantics (`std::atomic::store(std::memory_order_release)`).
-3. **Hardware-Assisted Signaling (`WAITPKG` / `MWAITX`):**
-  * The consumer monitors the queue's head/tail pointer cacheline using `UMONITOR` (Intel/AMD Zen 5+) or `MONITORX` (AMD Zen).
-  * The consumer enters a low-power, pipeline-halted wait state using `UMWAIT` or `MWAITX`. In the lightweight `C0.1` state, execution unit pipeline slots are released to sibling SMT threads while unhalt latency drops to **40–100 clock cycles** upon cacheline invalidation.
-4. **No-Privilege Fast Path:** In steady-state operation, thousands of IPC transactions execute with **zero system calls, zero kernel context switches, and zero TLB invalidations**.
-
----
-
-## 4. Dynamic Scheduling & Directed Yield Architecture
-
-Because the system hosts more concurrent services (NIC driver, IP stack, GPU compositor, USB/audio daemons) than available physical hardware threads ($M > N$), static core pinning is disallowed. All applications and service daemons belong to a unified, fully preemptive dynamic scheduling pool.
-
-To prevent pipeline stalls and starvation during IPC, the scheduler relies on **speculative hardware monitoring backed by kernel-level timeslice donation (Directed Yielding)**.
-
-```
-┌───────────────────────────┐                 ┌───────────────────────────┐
-│   Producer Application    │                 │   Consumer Service Daemon │
-└─────────────┬─────────────┘                 └─────────────┬─────────────┘
-              │                                             │
-      (1) Write to Ring                                     │
-              │                                             │
-      (2) UMWAIT / MWAITX                                   │
-          [Bounded TSC Deadline]                            │
-              │                                             │
-      [ Deadline Expires ]                                  │
-              │                                             │
-      (3) sys_directed_yield(daemon_pid)                    │
-              │                                             │
-              ├─────────── [ In-Kernel Scheduler ] ─────────┤
-              │            Transfers Remaining Quantum      │
-              ▼            Direct Context Switch            ▼
-       (Puts App to Sleep) ─────────────────────────> (Runs Daemon Immediately)
-                                                            │
-                                                    (4) Drains Ring Buffer
-                                                            │
-                                                    (5) Reciprocal Yield or
-                                                        UMWAIT for next batch
-
-```
-
-### IPC Synchronization Lifecycle under Contention
-
-#### 1. Speculative Hardware Wait (Userland Fast Path)
-
-When an application enqueues work into a service's shared-memory ring:
-
-* The application reads the CPU Time Stamp Counter via `RDTSC` / `RDPRU` and computes a hard deadline:
-
-$$\text{Target TSC} = \text{Current TSC} + \Delta_{\text{speculate}}$$
-
-
-* $\Delta_{\text{speculate}}$ is configured to a tight threshold (typically **200 to 500 nanoseconds** / roughly 500–1,500 clock cycles).
-* The application sets up an address monitor via `UMONITOR` / `MONITORX` on the ring buffer's completion/acknowledgment cacheline and halts pipeline execution using `UMWAIT` (in `C0.1` low-power state) or `MWAITX`.
-* **Fast-Path Scenario:** If the target service daemon is concurrently running on another CPU core or an SMT sibling, it processes the request and invalidates the cacheline within 50–100 cycles. The application wakes up instantly and continues execution with **zero system calls**.
-* This system should be configured / tied into the kernel's scheduler, which is already a highly scalable design with deadlines
-
-#### 2. Speculation Expiry & Directed Yield (Kernel Fallback)
-
-If the queue is not acknowledged and the TSC deadline expires, the consumer is presumed descheduled or waiting in a runqueue.
-
-* The application skips standard spin-polling and immediately issues the fallback syscall:
-```c
-sys_directed_yield(pid_t target_pid, uint32_t flags);
-
-```
-
-* Note: the application needs an atomic verification that the ring's unserviced counter is still non-zero to eliminate race conditions where the daemon serviced the request right as the hardware timeout tripped.
-
-#### 3. In-Kernel Timeslice Donation Mechanics
-
-Upon receiving `sys_directed_yield`:
-
-1. **Target Runqueue Search:** The scheduler locates the Thread Control Block (TCB) of `target_pid`.
-2. **Execution State Check:**
-* **If `target_pid` is already running on another core:** The scheduler returns immediately or puts the calling thread into a lightweight scheduler wait queue pending an event, preventing CPU waste.
-* **If `target_pid` is in a runnable state (waiting on a runqueue):** The scheduler bypasses normal round-robin or priority queue selection.
-
-
-3. **Timeslice Transfer:** The calling thread donates the remainder of its current execution quantum directly to `target_pid`.
-4. **Direct Context Switch:** The scheduler removes `target_pid` from its current runqueue and context-switches directly into it on the **current CPU core**. This preserves cache warmth, as the target service immediately accesses the shared-memory ring buffer that the caller just modified.
-
-#### 4. Transitive Timeslice Donation (Cascading Yields)
-
-For multi-hop service architectures (e.g., `Client Application` $\to$ `Userland TCP/IP Stack` $\to$ `Userland NIC Driver`):
-
-* If Thread A donates its timeslice to Thread B (the network daemon), and Thread B discovers it must push raw descriptors to Thread C (the NIC driver) which is also preempted, Thread B invokes `sys_directed_yield(Thread_C_PID)`.
-* The kernel resolves the chain transitively: Thread A's original donated budget carries over to Thread C. The scheduler limits transitive yield depths (maximum 3 hops) to avoid priority inversion cycles and recursive scheduling deadlocks.
-
-### Anti-Abuse and Starvation Protections
-
-* **Strict Budget Deduction:** A thread cannot gain infinite CPU time by constantly yielding to a collaborator. When Thread A donates its quantum to Thread B, the consumed cycles are charged against Thread A's overall CPU accounting. Once Thread A's base scheduling allowance is depleted, it cannot execute further directed yields until the next epoch replenishment.
-* **Preemption on Quantum Depletion:** If a service daemon exhausts the donated timeslice without finishing its ring processing, the kernel preempts it normally and places it at the front of that priority tier's runqueue, preventing it from holding the CPU indefinitely.
-* **Reciprocal Yielding:** Upon clearing its ingress ring, the service daemon inspects the ID of the thread that yielded to it. If work is complete, the daemon can invoke `sys_directed_yield(caller_pid)` to immediately return execution back to the client application without waiting for a scheduler re-balance.
-
----
-
-## 5. Failure Isolation & Crash Recovery Matrix
-
-| Crashed Component | Impact Radius | Recovery Procedure |
+| Subsystem | Domain | Ownership and responsibility |
 | --- | --- | --- |
-| **Userland Network Stack / NIC Driver** | Dropped in-flight connections; temporary loss of network I/O. | 1. Kernel traps process termination.<br>
+| Scheduler and thread lifecycle | Kernel | CPU allocation, eligibility, affinity, preemption, waits, execution accounting, and retirement |
+| Virtual and physical memory | Kernel | Page tables, frames, mappings, permissions, reclaim, and backing-object lifetime |
+| VFS, page cache, filesystems | Kernel | File namespace and metadata, cached file data, file-backed faults, writeback, and descriptor infrastructure |
+| Block drivers | Kernel | Storage queues, device-specific commands, DMA submission/completion, and storage error handling |
+| Platform and device protection | Kernel | PCI discovery, assignment boundaries, IOMMU and interrupt remapping, restricted MMIO mappings, reset/revocation, and privileged platform operations |
+| IPC authority and waiting | Kernel | Authenticated endpoints, rights, shared-memory objects, quotas, readiness, blocking, and peer-lifetime notifications |
+| Service/device management policy | Userspace | Service startup, capability delegation, supervision, restart policy, and coordination of device ownership |
+| Network protocols | Userspace | TCP/IP, UDP, routing, connection state, and packet processing; application socket integration is deferred |
+| NIC drivers | Userspace | Device-specific queue operations and packet-buffer submission within a kernel-enforced grant |
+| GPU driver service | Userspace | Device-specific submission, GPU resource management, and command validation within a kernel-enforced grant |
+| Compositor and shader compiler | Userspace | Display composition and shader translation, logically separate from device ownership |
+| USB, audio, Bluetooth, HID services | Userspace | Device-specific protocols under an appropriate controller/interrupt/DMA grant |
+| Applications | Userspace | Ordinary memory/VFS APIs and capability-controlled service connections; no implicit hardware access |
 
-<br>2. Kernel triggers **PCIe Function-Level Reset (FLR)** on the NIC to clear active DMA engines.<br>
+Logical boundaries do not require a process for every component from the first
+implementation. For example, an initial network stack and NIC driver may share a
+service process, with their interfaces kept explicit. Splitting them later must
+preserve ownership and failure semantics. A GPU driver, compositor, and compiler
+should have distinct responsibilities even if some initially share a process.
 
-<br>3. Kernel tears down and resets IOMMU mappings.<br>
+The kernel retains the mechanisms needed to enforce protection and lifecycle.
+Userspace can make policy decisions, including restart and power-management
+requests, without receiving unrestricted access to PCI configuration, CPU MSRs,
+or platform-wide controls.
 
-<br>4. Service manager respawns daemon; hardware re-granted. Machine remains online. |
-| **Userland GPU Driver** | Display freezes momentarily; running 3D contexts reset. | 1. Kernel detects process failure; resets GPU engine via PCIe bus command.<br>
+## Storage and memory management
 
-<br>2. Compositor/Driver restarts; displays re-initialize without crashing OS core. |
-| **User Application** | Localized to process memory space. | Standard process cleanup; shared-memory rings unmapped and closed. |
-| **Kernel Filesystem / Storage Driver** | Fatal system halt (Kernel Panic / BSOD equivalent). | Controlled crash dump to non-volatile storage; defensive asserts prevent silent data corruption on disk. |
+VFS, the page cache, filesystems, and block drivers stay together in the kernel.
+This provides kernel-local file-backed fault resolution and lets reclaim,
+writeback, and filesystem metadata coordinate through ordinary kernel interfaces.
+It avoids a mandatory userspace service round trip on the storage path.
 
+A file-backed cache miss still requires validation, allocation, synchronization,
+and possibly storage I/O. The faulting thread normally blocks while an
+asynchronous device operation completes; it does not busy-wait in an exception
+handler. No ordinary spinlock or retained VM pointer may span that wait. The
+specific fault, truncate, dirty-page, writeback, and reclaim contracts must be
+designed with the future page cache. This is not a zero-overhead `mmap` claim.
+
+Kernel-owned storage can eventually load a root filesystem directly. The
+existing embedded root remains a useful bootstrap and recovery source; this
+architecture does not require removing it or prescribe a filesystem format.
+
+This placement deliberately includes filesystem parsers and storage drivers in
+the kernel's trusted computing base. Malformed metadata and driver bugs can
+threaten the whole system. Bounds checking, permission enforcement, ownership
+rules, and corruption handling remain necessary despite avoiding IPC crossings.
+
+## Device authority and DMA lifetime
+
+A device grant is an owning kernel object associated with an authorized driver
+process and a hardware isolation boundary. An untrusted PID, device identifier,
+or signed manifest is not sufficient authority. Init or a trusted device manager
+should delegate a narrowly scoped handle; the kernel validates the caller's
+rights and the requested operation. Signatures may later establish code
+provenance, but do not replace authorization or runtime isolation.
+
+Device assignment must distinguish three protections:
+
+- CPU page tables restrict which MMIO regions the driver can access. Cache
+  attributes follow the device/register specification; UC and WC are not
+  interchangeable defaults.
+- IOMMU mappings restrict device DMA to registered backing with explicit access
+  rights. CPU virtual mappings alone do not constrain bus mastering.
+- Interrupt routing and remapping constrain device-generated interrupts. The
+  kernel retains control of privileged configuration and interrupt programming;
+  a grant must not expose registers that bypass these controls.
+
+Assignment is possible only at the isolation granularity actually supported by
+the device and interconnect. Multiple PCI functions may share an isolation or
+reset boundary. Such functions cannot be assigned to mutually untrusted owners
+as though each were independently protected. The kernel must reject unsafe
+assignment rather than infer isolation from a device name or CPU generation.
+[Linux VFIO's isolation model](https://docs.kernel.org/driver-api/vfio.html#groups-devices-and-iommus)
+provides useful background for these hardware constraints.
+
+Before enabling device access, the kernel must establish DMA protection, allowed
+MMIO mappings, interrupt ownership, accounting, and a supported teardown path.
+The driver can then operate its queues directly. Descriptor rings commonly live
+in DMA-visible RAM; MMIO doorbells notify hardware of submissions. Device-specific
+ordering and completion rules remain the driver's responsibility within that
+grant.
+
+DMA registration must retain backing frames for the entire device-access period,
+with defined behavior for unmap, fork/COW, resize, process exit, and cancellation.
+Mappings require explicit direction/permissions, bounds, and resource charges.
+Releasing a user mapping or an ordinary descriptor does not prove that a device
+has stopped accessing its backing. Fork, exec, delegation, and grant revocation
+need explicit rules before general device grants are exposed.
+
+Containment must cover a compromised driver, not only cooperative shutdown. If
+safe bus-mastering isolation is unavailable, the device cannot be exposed as a
+sandboxed userspace driver under this design.
+
+## IPC and shared-buffer ownership
+
+Reuse the mechanisms in [ipc.md](ipc.md): authenticated control connections,
+capability transfer, shared backing, readiness, and existing bounded rings.
+The kernel enforces authority, lifetime, quotas, and sleeping/waking. Userspace
+libraries and services implement versioned protocols and operate shared queues.
+The kernel does not need to inspect every data record or allocate a bespoke ring
+for every protocol.
+
+Small control messages should normally be copied. Bulk traffic can use reusable,
+registered buffer pools whose ownership transitions are explicit. A pool protocol
+must specify buffer IDs and generations, offsets and lengths, permitted readers
+and writers, publication, completion, cancellation, and the point at which reuse
+is safe. Connection, request, queued-byte, pinned-memory, and outstanding-DMA
+limits must remain bounded and charged through retirement.
+
+Begin with one producer and one consumer per direction. Multiple clients or
+workers can use separate queues. Add MPSC/MPMC only when a workload demonstrates
+the need and its reservation/publication protocol handles abandoned operations.
+Queue capacity, batch size, and per-client service limits must prevent a busy
+client from monopolizing a shared service.
+
+Acquire/release publication establishes ordering for cooperating participants;
+it does not make a hostile peer's writable memory immutable. Validate shared
+indices and lengths against private bounds, and copy security-sensitive metadata
+before interpreting it. That private snapshot still needs validation. Payloads
+that must remain stable require an enforceable ownership or immutability
+mechanism, not merely a read-only receiver mapping.
+
+The current SPSC record API copies records into and out of shared storage. A
+future bulk-buffer API can avoid those copies where safe and useful. Neither
+shared memory nor DMA alone establishes end-to-end zero-copy operation. Measure
+registration, synchronization, cache traffic, validation, and reclamation as part
+of its cost.
+
+## Hardware waits and kernel parking
+
+Correctness and progress must hold with MWAITX and WAITPKG unavailable or masked.
+Keep the current qualification and fallback policy in
+[synchronization.md](synchronization.md): CPUID enumeration is insufficient;
+execution and clock qualification are required. AUTO retains its measured
+backend/operation distinctions. The N100's WAITPKG results do not establish the
+best MWAITX policy on a different system.
+
+The wait protocol is:
+
+1. Publish data and advance the associated event with the required atomic ordering.
+   Notify the kernel when the peer may be parked.
+2. A waiter checks its predicate. If useful and supported, it makes bounded
+   monitor/recheck/wait attempts using the existing wait helpers; otherwise it
+   uses the bounded fallback or parks promptly.
+3. Before parking, enroll as a potential sleeper and recheck the event. The
+   kernel wait checks the expected event value atomically with wait enrollment.
+4. Publication, completion, closure, timeout, signals, and peer death resolve
+   through the defined event/lifetime protocol. Recheck the predicate on wake.
+
+An atomic check of an unserviced counter alone is insufficient: publication can
+race the transition from checking to sleeping. Preserve the existing ring's
+paired enrollment/recheck and conditional-wake protocol when extending it.
+
+UMWAIT/MWAITX do not park a schedulable thread, run another thread on its CPU, or
+wake a peer that is already asleep in the kernel. A timeout does not establish
+that the peer is descheduled: it may be processing other work, blocked on I/O,
+or preempted. Hardware waits may return without the desired predicate becoming
+true, so every path remains bounded and rechecks state.
+
+Keep backend-specific timing and state hints inside the helpers. UMWAIT uses an
+absolute TSC deadline; timed MWAITX has a different operand contract. C0.1 is an
+Intel WAITPKG state description, not a universal MWAITX mode. Use the qualified
+clock conversion instead of assuming CPU frequency equals TSC frequency or that
+an arbitrary counter instruction is interchangeable with RDTSC.
+
+There is no fixed 40–100-cycle wake or request-completion guarantee. Speculation
+windows are tuning parameters, and wake latency is distinct from service time.
+[Intel's instruction documentation](https://cdrdv2-public.intel.com/671294/252046-sdm-change-document.pdf)
+describes implementation-dependent waiting behavior and OS timeout controls.
+
+A useful performance target is no IPC-induced syscall or context switch for an
+uncontended transfer between concurrently running peers. This does not promise
+that interrupts, preemption, or other activity disappear. The N100 has no SMT;
+benefits from releasing resources to an SMT sibling require a different host.
+
+## Scheduling and optional service handoff
+
+Applications and services remain in the ordinary preemptive CPU-local EEVDF
+scheduler. Affinity and per-queue worker placement remain available. Having more
+services than CPUs requires multiplexing, but does not justify prohibiting
+pinning or assuming every service owns a dedicated core.
+
+The baseline uses existing waits, wakeups, and scheduling. A later experiment may
+add an endpoint-associated wait with an optional service-handoff hint. This is a
+proposal, not an implemented syscall or a prerequisite for userspace drivers.
+
+The endpoint would identify an authorized service relationship and retain its
+lifetime. A generation-safe request/completion identity would identify the work
+being awaited. The design must define how a worker associates with that endpoint
+and how dispatch changes when several workers can service it. An arbitrary PID
+neither identifies the responsible worker nor establishes authority to affect it.
+
+A handoff hint may favor an eligible worker while respecting affinity, execution
+state, CPU ownership, service debt, virtual deadlines, unfinished requests, and
+bounded dispatch protection. It cannot force an ineligible thread to run, make a
+thread execute on two CPUs, or bypass an unrelated wait dependency. Ignoring the
+hint must preserve correctness and eventual progress under ordinary scheduling.
+
+Do not always migrate the worker onto the caller's CPU. Placement must consider
+the worker's queue ownership, interrupt affinity, and working set as well as the
+caller's freshly written data. A local handoff is a possible optimization, not a
+cache-warmth guarantee. Completion wakes the caller through the normal event
+protocol; reciprocal PID-based yielding is unnecessary for correctness.
+
+The accounting requirements in [scheduler-plan.md](scheduler-plan.md) and the
+current [scheduler comparison](scheduler-comparison.md) remain authoritative.
+Yield, block/wake, migration, and handoff must not manufacture a fresh request or
+erase debt. EEVDF virtual deadlines do not guarantee wall-clock IPC deadlines.
+There is no new epoch-replenishment or priority-tier front-insertion policy here.
+
+Actual budget donation, priority inheritance, and transitive donation are later,
+separate proposals. Before implementation they need a model covering concurrent
+clients, batched work, partial completion, cancellation, caller exit, cross-CPU
+charging, dependency cycles, and interaction with ordinary service entitlement.
+A hop limit bounds traversal but does not prevent cycles or prove fairness.
+Evaluate a simpler handoff first; adopt donation only if its benefit justifies the
+additional accounting and lifetime machinery.
+
+## Socket integration deferred
+
+The userspace network-stack direction is agreed; the application socket boundary
+is intentionally open until networking work begins. This document does not choose
+a kernel socket proxy, a libc-only adapter, or a final socket descriptor ownership
+model.
+
+That work will decide how native asynchronous operations and POSIX-facing APIs
+interact with read/write, readiness, descriptor duplication and transfer,
+fork/exec/close, blocking, signals, and service restart. Existing implemented
+local IPC and descriptor contracts continue to apply in the meantime. No change
+to those contracts is implied by this architecture document.
+
+## Failure containment and recovery
+
+Containment is mandatory; successful restart depends on the device and failure.
+Kernel enforcement must remain effective when the service cannot cooperate.
+A service supervisor can decide whether and when to restart after the kernel
+reports the resource state.
+
+For a device-owning process, teardown must stop new admissions, revoke CPU access
+to submission/control mappings, control interrupt delivery, and quiesce or
+isolate DMA before reclaiming backing. Acknowledged CPU TLB shootdowns and the
+required IOMMU/device translation invalidations are part of revocation. The
+precise reset, DMA-drain, and invalidation ordering is hardware-specific; an
+issued reset or invalidation request is not proof that outstanding accesses have
+finished.
+
+FLR and independent engine resets are not universally supported. Reset can fail
+or affect other functions within a shared reset boundary. The framework must
+report these limits and prevent conflicting ownership. If safe completion cannot
+be established, quarantine the device and retain affected backing rather than
+reassigning it or freeing pages still exposed to DMA. See the
+[PCI reset interface](https://www.kernel.org/doc/html/next/driver-api/pci/pci.html)
+for examples of supported, unsupported, and failed reset outcomes.
+
+| Failure | Required containment and client behavior | Conditional recovery |
+| --- | --- | --- |
+| Application exit | Retire its operations and references; retain shared or DMA backing while other owners or devices still need it | Other clients continue subject to service protocol and quotas |
+| Network stack or software service exit | Fail old connections and wake affected clients; do not retarget old handles to a replacement instance | Supervisor starts a new generation; clients explicitly reconnect |
+| NIC or peripheral driver exit | Revoke device authority, contain DMA/interrupts, and fail affected operations | Reset and regrant only after isolation and safe resource retirement are established |
+| GPU driver exit | Contain device access; report lost contexts and possible display loss | Reinitialize supported hardware; uninterrupted display recovery is not guaranteed |
+| Kernel storage/filesystem fault | Handle ordinary I/O errors explicitly; a kernel integrity failure can require a fatal stop | Crash dump only if a separately reliable path exists; the failed storage stack cannot guarantee it |
+
+A request timeout or disconnected service does not prove an operation never
+executed. Protocols must define acceptance and completion, cancellation races,
+and whether retry is safe. Use connection generations and request IDs; do not
+silently replay non-idempotent operations after restart. A dead process cannot
+reliably publish a shared-ring closure, so control-connection lifetime and kernel
+notifications remain necessary. Unmapping one process does not revoke another
+process's retained mapping.
+
+## Implementation sequence and acceptance gates
+
+The first software milestone is specified in [the service execution contract](service-execution.md),
+including a source audit, identified gaps, and acceptance tests.
+
+This sequence describes dependencies for future work, not a request to implement
+all stages now. Kernel storage work can proceed independently when requested;
+networking is not a prerequisite for adding a filesystem.
+
+1. **Specify ownership and lifecycle.** Define service/worker association,
+   request acceptance/completion, buffer transitions, quotas, shutdown, and
+   restart generations. Preserve the existing IPC and scheduler contracts.
+2. **Exercise software services first.** Extend the existing synthetic service
+   and ring tests using ordinary EEVDF. Validate malformed peers, full queues,
+   enrollment/publication races, cancellation, client/service death, and cleanup.
+   Establish copied-message and shared-buffer baselines without handoff hints.
+3. **Build device-protection infrastructure.** Add PCI discovery, isolation-group
+   ownership, IOMMU and interrupt handling, restricted MMIO, registered DMA
+   backing, and revocation/reset state machines. Admit bus mastering only after
+   protection and failure paths are validated.
+4. **Bring up one userspace NIC service.** Choose a supported device with a
+   documented programming/reset model. Validate packet flow, bounded resource
+   use, driver death, and supported restart or quarantine. Decide the deferred
+   socket boundary as part of network-stack design.
+5. **Measure optional handoff.** Use an endpoint-aware experiment only after the
+   baseline is functional. Model accounting and lifetime races, then compare
+   latency, CPU consumption, throughput, fairness, and migration against ordinary
+   wakes. Keep the optimization optional unless evidence supports adoption.
+6. **Expand device services and revisit donation.** Apply proven ownership rules
+   to peripherals and graphics. Design GPU-specific memory, command validation,
+   reset, and display ownership separately. Transitive donation remains deferred
+   until the simpler mechanisms demonstrate a need.
+
+Validation must cover hardware waits enabled and disabled, single-CPU progress,
+multiple clients, cross-CPU operation, resource exhaustion, and retirement after
+faults. Fairness tests must include a busy service, competing clients, and an
+unrelated runnable workload so that lower IPC latency cannot hide starvation.
+DMA lifetime tests must cover unmap/exit with outstanding work and failed reset;
+no test may treat an unavailable isolation mechanism as successful coverage.
+
+For performance work on the N100, use two guest vCPUs, sequential runs, and no
+concurrent build or host stress workload. Record verified affinity, backend and
+clock qualification, message/batch sizes, placement, and latency distributions.
+Measure copies, registration, wakeups, context switches, migrations, CPU time,
+and sustained load where relevant. Keep functional emulator results distinct
+from physical-device isolation tests and hardware performance claims. Do not run
+the opt-in sixteen-thread queued-spinlock stress test as a background check.
