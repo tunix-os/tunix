@@ -111,7 +111,9 @@ bool next_generation(uint64_t current, uint64_t& next) {
 
 bool encode_setup(const Setup& s, void* bytes, size_t capacity) {
     if (!bytes || capacity < setup_size || !s.identity.instance || !s.slots ||
-        s.slots > max_slots || !s.payload_bytes || s.payload_bytes > max_inline ||
+        s.slots > max_slots || !s.payload_bytes ||
+        s.payload_bytes > (s.transport == Transport::copied ? max_inline : max_slot_bytes) ||
+        (s.transport != Transport::copied && s.transport != Transport::shared) ||
         (s.kind != SetupKind::hello && s.kind != SetupKind::offer && s.kind != SetupKind::ready) ||
         ((s.kind == SetupKind::hello) != (s.identity.connection == 0))) {
         return false;
@@ -125,7 +127,7 @@ bool encode_setup(const Setup& s, void* bytes, size_t capacity) {
     write_le(p + 24, s.slots, 4);
     write_le(p + 28, s.payload_bytes, 4);
     write_le(p + 32, 3, 4);
-    write_le(p + 36, 1, 4);
+    write_le(p + 36, uint32_t(s.transport), 4);
     write_le(p + 40, 0, 8);
     return true;
 }
@@ -136,13 +138,14 @@ bool decode_setup(const void* bytes, size_t size, Setup& setup) {
     }
     const auto* p = static_cast<const uint8_t*>(bytes);
     if (read_le(p, 2) != protocol_version || read_le(p + 4, 4) != setup_size ||
-        read_le(p + 32, 4) != 3 || read_le(p + 36, 4) != 1 || read_le(p + 40, 8)) {
+        read_le(p + 32, 4) != 3 || read_le(p + 40, 8)) {
         return false;
     }
     Setup s{SetupKind(read_le(p + 2, 2)),
             {read_le(p + 8, 8), read_le(p + 16, 8)},
             uint32_t(read_le(p + 24, 4)),
-            uint32_t(read_le(p + 28, 4))};
+            uint32_t(read_le(p + 28, 4)),
+            Transport(read_le(p + 36, 4))};
     uint8_t scratch[setup_size];
     if (!encode_setup(s, scratch, sizeof(scratch))) {
         return false;

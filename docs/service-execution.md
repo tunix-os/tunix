@@ -1,10 +1,11 @@
 # Service execution contract and implementation scope
 
-Status: copied runtime and pending client implemented, 2026-10-19. Protocol/state helpers have
-focused host coverage; the copied-mode dispatcher and fixed workers have guest
-integration coverage, including local wait interruption and service-loss semantics.
-Shared pools, complete failure/restart coverage and production demo/measurements
-remain unfinished. This is the first software milestone of
+Status: copied/shared runtime and pending client implemented, 2026-10-19.
+Protocol/state helpers have focused host coverage; the dispatcher and fixed workers
+have guest integration coverage, including local wait interruption, shared leases
+and selected service/client death cases. The full failure/retained-reference
+matrix and production demo/measurements remain unfinished. This is the first
+software milestone of
 [the kernel/userspace architecture](userspace-kernelspace-split.md), using the
 existing [IPC](ipc.md), [descriptor authority](vfs.md#descriptor-authority), and
 ordinary CPU-local EEVDF scheduler. It introduces no syscall,
@@ -58,9 +59,8 @@ queues. This avoids treating a service PID as a particular worker or attempting
 to pass anonymous endpoints with SCM_RIGHTS, which is currently unsupported.
 
 Connection setup is a bounded HELLO/OFFER/READY exchange with a deadline. The
-implemented copied profile authenticates peers and negotiates slot/payload limits
-without shared objects or handles. The shared-object steps below describe the
-next slice:
+copied profile authenticates peers and negotiates slot/payload limits without
+handles. Shared mode additionally implements these steps:
 
 1. Authenticate the peer against launcher policy and agree on a protocol version,
    supported operations, limits, and a fresh service-instance generation.
@@ -313,9 +313,9 @@ migration, or add a kernel table mapping endpoints to worker TIDs.
 
 The original source audit found that `userspace/tests/services.cpp` used four
 client threads in one process, with a server worker holding each connection.
-The new `userspace/tests/service_execution.cpp` exercises the bounded copied
-runtime with four independent client processes. Independent crash/restart cases
-with shared leases remain; the original regression is retained separately.
+The new `userspace/tests/service_execution.cpp` exercises copied/shared payloads
+with four independent client processes and selected shared-lease crash/restart
+cases; the original regression is retained separately.
 The table records the original gaps; implemented slices and validation are tracked
 below it.
 
@@ -388,7 +388,7 @@ Implemented placement: protocol/state helpers under
 `tests/service_state_test.cpp`. `make test-service-state`, also included in
 `make test`, runs the focused ASan/UBSan tests and compiles the helpers with
 freestanding userspace flags. The helpers now run in init's guest regression
-sequence with the copied runtime.
+sequence with the copied/shared runtime.
 See [their ownership/accounting contract](../userspace/services/README.md).
 
 The host tests cover malformed/unaligned/truncated records, identity/bounds checks,
@@ -400,7 +400,7 @@ They do not establish process-failure, notification, shared-memory ordering or
 scheduler fairness coverage from S01–S17. No QEMU/performance claim follows from
 these host state-machine tests.
 
-Composed copied-runtime regressions now live in
+Composed runtime regressions now live in
 `userspace/tests/service_execution.cpp`, with the reusable runtime beside the
 helpers. `make test-service-execution` builds a separate image and requires the
 new service marker plus existing VM/CET/IPC coverage through the keytest prompt.
@@ -416,12 +416,13 @@ BUILD_DIR. Do not make the demo replace the normal Bash startup by default.
 2. Implemented: dispatcher and fixed workers using current seqpacket/poll/private
    condition/pipe mechanisms, copied setup and payloads, bounded rejection outbox,
    rotating dispatch, cancellation/expiry, completion enrollment and clean shutdown
-   regressions. The bounded `CopiedClient` now owns request/slot correlation,
+   regressions. The bounded `ServiceClient` now owns request/slot correlation,
    timeout/EINTR tokens, cancellation, release and unknown outcomes. Low-level
    protocol stress cases still explicitly manage their own request tables.
-3. Add attenuated shared pools and leases, then independent client failure,
-   service restart, resource exhaustion and retention cases. Shared mode must
-   satisfy the same observable request semantics as copied mode.
+3. Implemented: attenuated shared pools and leases, shared client timeout/EINTR
+   and restart semantics, executing-client death, setup rollback and retained
+   mapping/object accounting. Remaining cases include inherited control FDs,
+   broader failure injection and the full resource/fairness matrix.
 4. Package a selectable reference executable and focused runner, validate the
    production profile, then add measurements under PERF_TESTS and bounded
    diagnostic counters. Record baseline results before proposing direct-ring
@@ -433,7 +434,7 @@ handoff/donation remain subsequent, independently reviewed work.
 
 ## Copied-runtime qualification
 
-The runtime fixes storage at four connection slots and at most eight 1-KiB
+The copied profile fixes storage at four connection slots and at most eight 1-KiB
 input/output pairs per connection, with two workers by default. It allocates no
 per-request storage. A private mutex serializes admission, worker claim, terminal
 publication and retirement. The ledger itself supplies bounded job and completion
@@ -449,7 +450,7 @@ connection cancels work, stops the service with two executing workers and queued
 work, and gates completion publication after notification drain and immediately
 before poll enrollment. It checks that all logical request/byte/response charges
 return to zero after joining workers. It does not measure exact kernel/allocator
-page reclamation or recover service crashes with shared leases.
+page reclamation. Additional shared-lease cases are documented below.
 
 Another test deliberately releases before consuming replies, filling the kernel's
 byte queue independently of request credits. Current seqpacket POLLOUT promises
@@ -507,8 +508,8 @@ and `build/service-waitpkg-masked.log`; generated logs are not committed.
 The GPR audit and a `SELF_TESTS=0 SCHED_DEBUG=0` runtime compilation also passed.
 
 The bounded implementation and its ownership API are described in
-[the service README](../userspace/services/README.md). Shared pools,
-retained-reference and remaining failure testing, and whole-service
+[the service README](../userspace/services/README.md). Remaining inherited-reference,
+failure/fairness testing and whole-service
 benchmarks remain later work; this is not full S01–S17 qualification.
 
 ## Copied-client qualification
@@ -519,7 +520,7 @@ instance, connection, request, slot and generation. Local wait timeout/EINTR
 preserves ownership; callers can wait again, cancel, or explicitly abandon. A
 successful submit means a token exists, not that acceptance or execution occurred.
 There is no automatic retry after an ambiguous send and no reconnect/replay.
-See the [client API contract](../userspace/services/README.md#copied-client-ownership)
+See the [client API contract](../userspace/services/README.md#client-ownership)
 for errors, output lifetime, bounded dispatch and RELEASE ordering.
 
 Gated guest cases cover waits before/after ACCEPTED, local timeout and real signal
@@ -546,28 +547,81 @@ One-vCPU AUTO with WAITPKG masked also passed with zero hardware/PAUSE attempts
 and the VM targets passed the production GPR audit. Production runtime execution
 of the selectable demo remains S17 work; compilation alone does not establish it.
 
-## Copied setup wire format, version 1
+## Shared-pool qualification
+
+`pool.{hpp,cpp}` implements fixed anonymous per-connection input/output objects,
+exact attenuation and OFFER transfer, receiver validation and mapping rollback.
+`run_service` and `ServiceClient::connect_shared` compose it with the existing
+ledger and copied control records. `run_copied_service` and `CopiedClient` remain
+source-compatible aliases. Shared mode supports eight slots of up to 65536 bytes;
+stride is page-rounded and never taken from peer-provided offsets. Private input
+snapshots are allocated during setup and populated before acceptance. The default
+request budget is 32 requests, 8 MiB of logical reserved bytes and 64 responses;
+setup is independently bounded to four connection slots. Maximum per-connection
+pool storage is 1 MiB shared plus 512 KiB private snapshots, excluding the fixed
+server object and kernel descriptor/mapping overhead.
+
+The service retains an executing ledger entry as the worker's mapping lease.
+Only after its last access and ledger retirement may the dispatcher unmap/free
+outside the private mutex. Client mappings remain owned by the client object
+through EOF and known result consumption. Local cleanup never revokes remote
+aliases. Read [the pool ownership contract](../userspace/services/README.md#shared-pools-and-leases)
+for explicit publication ordering, handle rights and remaining limits.
+
+The guest suite repeats timeout/EINTR, cancellation, expiry, overload, stale-token,
+service-kill and same-name restart cases with shared payloads. Four independent
+clients pipeline 64 transforms of 64 KiB through all eight slots. Separate cases
+verify an actual output write fault and denied writable mmap/mprotect, input
+mutation after the service snapshot, missing/extra/CTRUNC handles, excessive rights,
+wrong size, aliased input/output, invalid/truncated offers, partial creation under
+quota exhaustion, and OFFER timeout without READY. An independent client is killed
+with two workers executing and one queued request: the queued request never runs,
+executing workers retain both objects, and exact object quota returns at quiescence.
+Old mappings remain charged after service exit and cannot alter fresh connection
+objects. Dropping the final references restores the measured object-quota baseline.
+These are object and logical-request accounting checks, not exact whole-kernel
+physical-page accounting or complete S01–S17 coverage.
+
+On 2026-10-19, explicit WAITPKG passed on two-vCPU N100 KVM with common-TSC/CPL3
+qualification, 1663 worker and 181 dispatcher hardware-helper attempts and no PAUSE
+fallback (`build/service-shared-waitpkg.log`). Masked PARK passed with zero hardware
+or PAUSE attempts (`build/service-shared-park.log`). These are functional runs,
+not affinity-controlled performance comparisons. MWAITX execution still awaits AMD.
+Two-vCPU AUTO and one-vCPU AUTO with WAITPKG masked also passed
+(`build/service-shared-auto.log`, `build/service-shared-one-cpu.log`). The latter
+recorded no hardware or PAUSE attempts. Updated protocol/ledger host tests passed
+ASan/UBSan; pool/runtime/client compiled with `SELF_TESTS=0 SCHED_DEBUG=0`. All VM
+targets passed the GPR audit. Production service execution remains S17 work.
+
+## Setup wire format, version 1
 
 HELLO=7, OFFER=8 and READY=9 are 48-byte little-endian records. The first 24 bytes
 use the request header's version/kind/length/instance/connection offsets. At offsets
-24 and 28, 32-bit fields specify the slot count (1..8) and payload limit (1..1024).
-Offset 32 contains operation mask 3 (transform and counter); offset 36 contains
-transport mode 1 (copied); the eight bytes at offset 40 are reserved zero.
+24 and 28, 32-bit fields specify slot count (1..8) and payload limit (1..1024
+for copied mode, 1..65536 for shared mode). Offset 32 contains operation mask 3
+(transform and counter); offset 36 contains transport mode 1 (copied) or 2
+(shared). The eight bytes at offset 40 remain reserved zero. Shared stride is
+derived privately as the payload limit rounded up to 4096 bytes; each of the
+two objects must have exactly `slots * stride` bytes.
 HELLO names the expected instance with connection zero. OFFER supplies a fresh
 nonzero connection identity and may reduce the offered slot count to server policy.
 READY must echo the offered identities and geometry exactly. Unknown modes, flags,
-operations, extra bytes, truncated records and all ancillary handles are rejected.
+operations, extra bytes and truncated records are rejected. Only shared OFFER
+carries ancillary handles: exactly input then output, with attenuated rights,
+seals, sizes, distinct object identities and mappings checked before READY.
+Every other message rejects handles, including copied OFFER.
 Setup timeouts are absolute monotonic deadlines, independent of request deadlines.
 The default deadline is two seconds; the regression uses 500 ms for expiry coverage.
-Shared mode will require an explicit extension for geometry and handle validation.
+`pool.cpp` implements transfer validation/rollback and shared mapping ownership.
 
 ## Private post-READY wire format, version 1
 
 The first helper slice encodes an 80-byte little-endian header followed by exactly
 `inline_size` opaque bytes. It does not cast the buffer to a C++ structure and
 accepts unaligned input. This is private service protocol, not a syscall ABI.
-The copied HELLO/OFFER/READY exchange is specified above; request records may
-only be used after setup. Shared-handle validation remains future work.
+The HELLO/OFFER/READY exchange is specified above; request records may only be
+used after setup. Shared requests/terminals have no inline flag or payload;
+lengths refer to the selected slot in the private negotiated pool geometry.
 
 | Byte offset | Width | Field |
 | --- | --- | --- |

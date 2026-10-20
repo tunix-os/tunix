@@ -7,11 +7,12 @@ The kernel remains mostly monolithic. The first hybrid milestone follows the
 versioned post-READY records and a bounded request ledger. They are reusable
 freestanding code, tested directly by `make test-service-state` (also in `make test`).
 That target runs ASan/UBSan host tests and compiles the same helpers with native
-userspace flags. `reference/runtime.{hpp,cpp}` now supplies the copied-mode
+userspace flags. `reference/runtime.{hpp,cpp}` now supplies the copied-control
 dispatcher, fixed worker pool and authenticated setup. Init's SELF_TESTS sequence
 exercises it through `tests/service_execution.cpp`; normal production startup
 does not launch a service. `reference/client.{hpp,cpp}` supplies bounded pending
-request tokens over copied mode. Shared payloads remain future work.
+request tokens over copied or shared payloads. `reference/pool.{hpp,cpp}` owns
+attenuated shared objects, mappings, and OFFER transfer/validation.
 
 Construct a ledger only after authenticated setup succeeds. One private mutex
 must serialize a budget and all its ledgers, including entry inspection. Retain
@@ -45,23 +46,26 @@ storage before acceptance and separately bound connection setup, fixed pool
 allocations and rejection/control responses. Both response credits remain charged
 until retirement, even after ACK delivery. Copies, allocations, IPC and resource
 cleanup run outside the private mutex; the runtime must enforce local quiescence
-before invoking retirement helpers. Shared-payload ordering and the full
-failure/retained-reference matrix remain future work.
+before invoking retirement helpers. The full failure/retained-reference matrix
+still needs qualification; the implemented cases are listed below.
 
-## Copied runtime
+## Service runtime
 
-`run_copied_service` takes ownership of a nonblocking scoped seqpacket listener
+`run_service` (`run_copied_service` is a compatibility wrapper) takes ownership of a nonblocking scoped seqpacket listener
 and borrows a pollable shutdown descriptor. Readability or closure of that
 descriptor requests shutdown. The launcher supplies an instance generation and
 allowed client UID. The dispatcher checks SO_PEERCRED and owns every accepted
 endpoint until close; workers never access those FDs. `connect_copied` checks the
 service's creation PID and the client's effective UID, then performs bounded
 HELLO/OFFER/READY setup. This helper establishes a session; it does not implement
-request tokens. The `CopiedClient` wrapper below owns the subsequent lifecycle.
+request tokens. `connect_shared` adds mapped pools before READY; `ServiceClient`
+owns either subsequent lifecycle (`CopiedClient` remains a source-compatible alias).
 
 The runtime allocates one fixed server object containing four connection slots,
 eight input/output pairs of at most 1024 bytes per connection, the ledgers and
-one pending rejection per connection. It creates two workers by default (one is
+one pending rejection per connection. Shared connections additionally reserve
+two objects and one private input snapshot allocation during setup; see below.
+It creates two workers by default (one is
 also supported). There are no per-request allocations. Request-budget charges
 are additional logical admission limits; the fixed server allocation, pthread
 stacks and kernel descriptor/transport storage exist independently of those
@@ -96,7 +100,8 @@ Transform XORs each opaque input byte with 0x5a and requires sufficient output
 capacity. Counter takes no input, needs eight output bytes, increments a serialized
 service-local unsigned 64-bit counter (modulo 2^64), and returns it little-endian.
 It has no durability/replay guarantee. Worker publication through the private
-mutex and copied transport suffices here; shared-memory ordering is separate work.
+mutex and copied control transport is combined with explicit release/acquire
+fences around shared input/output publication and consumption.
 
 Shutdown closes admission/endpoints, retires nonexecuting entries, wakes and joins
 workers, then releases all remaining local storage. Executing operations retain
@@ -112,7 +117,7 @@ four independent clients with 512 pipelined requests, exact credit restoration,
 gated cancellation versus claim, expiry, full rejection and byte queues,
 in-flight shutdown, and completion enrollment races. Test gates exist
 only with SELF_TESTS. The full userspace target also requires the service marker.
-These are functional checks; benchmark and shared-buffer profiles remain pending.
+These are functional checks; benchmarks remain pending.
 
 For ongoing architecture work, require an explicit hardware-wait profile as well:
 
@@ -135,23 +140,24 @@ wait classes; AUTO's WAITPKG mutex/RW PAUSE policy remains unchanged. Mode selec
 is restored to AUTO afterward, and these counters are absent with SELF_TESTS=0.
 Counts describe helper attempts, not retired-instruction counts or performance.
 
-## Copied client ownership
+## Client ownership
 
-`CopiedClient` owns one authenticated connection and eight fixed pending entries
-with private output storage. It does not allocate per request. One event-loop
+`ServiceClient` owns one authenticated connection and eight fixed pending entries
+with private copied output or read-only shared output. It does not allocate per request. One event-loop
 owner serializes every call, including destruction; it may move ownership between
 threads only while quiescent. Do not call from signal handlers or leave live users
 of inherited/duplicated endpoints. `descriptor()` is borrowed for poll only.
 A client object connects once; a new connection uses a fresh object and tokens.
 
-- `submit` copies input into one bounded seqpacket and returns a token containing
+- `submit` copies input into a bounded seqpacket or the selected shared input
+  slot, then publishes its control record and returns a token containing
   instance, connection, request ID, slot and generation. Zero means a token exists,
   not that the service accepted it. EAGAIN/invalid input leaves the output token
   and slot ownership unchanged. Any other ambiguous send closes the connection
   and creates an UNKNOWN token; it is never retried automatically.
 - `dispatch` drains a bounded reply batch for all pending requests. It requires
-  matching identities, exactly one ACCEPTED before TERMINAL, and copied output
-  within the submitted capacity. Invalid replies close the connection. EOF is
+  matching identities, exactly one ACCEPTED before TERMINAL, and output
+  within the submitted capacity and negotiated transport mode. Invalid replies close the connection. EOF is
   interpreted only after queued records are consumed. Known terminal/rejected
   results survive connection loss; unresolved requests become UNKNOWN.
 - `wait` takes an absolute monotonic nanosecond deadline (zero means infinite).
@@ -177,6 +183,64 @@ service after counter commit but before its terminal publication, drain a differ
 queued terminal through EOF, and restart under the same scope/name with a fresh
 generation. Killing before the ACCEPTED record arrives also produces UNKNOWN.
 A synthetic peer checks terminal-before-ACK, foreign instance, stale generation,
-oversized output and duplicate ACK rejection. Shared pools, client death in every
-phase, inherited endpoint retention and exact whole-system resource accounting
-still require separate qualification.
+oversized output and duplicate ACK rejection. Client death in every phase,
+inherited endpoint retention and exact whole-system resource accounting still
+require separate qualification.
+
+
+## Shared pools and leases
+
+`ServiceClient::connect_shared` selects shared mode (up to 65536 bytes per slot).
+`connect` retains copied mode (up to 1024 bytes). Both use the same bounded
+request table, control protocol, cancellation, release and unknown-outcome rules.
+No mutex or request metadata lives in peer-writable shared memory.
+
+Shared setup creates two fresh anonymous fixed-size objects per connection.
+Slot stride is `round_up(payload_bytes, 4096)` and object size is `slots * stride`,
+with one to eight slots. Input and output objects are distinct. The service maps
+input read-only and output writable before attenuating its transferable handles.
+It adds SEAL_SEAL (not SEAL_WRITE) to prevent further sealing. OFFER carries
+exactly two descriptors in input/output order: input has MAP_READ, MAP_WRITE,
+STAT and TRANSFER; output has MAP_READ, STAT and TRANSFER. There is no delegated
+SEAL, ordinary WRITE/resize, or execute authority. TRANSFER permits onward
+delegation of those same rights; neither exit nor local cleanup revokes aliases.
+The authenticated service is responsible for creating the fixed anonymous backing.
+
+The receiver uses MSG_CMSG_CLOEXEC, validates mode/identity/geometry, exact descriptor
+count and rights, shared-object seals and exact size, distinct object identities,
+and both mappings before READY. Truncation and every installed unexpected handle
+are cleaned up. HELLO, READY and post-READY records accept no handles. The client
+maps input writable and output read-only; mmap/mprotect cannot regain output write
+rights. The existing object/mapping quotas remain authoritative.
+
+At setup the server also allocates `slots * payload_bytes` of private input scratch.
+Before accepting SUBMIT, it snapshots the validated input range there. Subsequent
+client mutation cannot alter that accepted snapshot; mutation during the copy can
+produce mixed opaque bytes and is not an immutability guarantee. Workers write
+only their output slot. Release/acquire fences surround control publication and
+consumption; the private worker mutex also orders worker/dispatcher handoff.
+Shared SUBMIT/TERMINAL contain only the 80-byte header, with inline flag/length
+zero. No peer-supplied byte offset is used.
+
+The four setup/connection slots bound pool storage even before request admission:
+at maximum geometry each connection owns 1 MiB of shared objects and 512 KiB of
+private snapshots, plus the existing fixed server storage. The default aggregate
+request budget is 32 requests, 8 MiB of logical byte reservations and 64 response
+credits. These are admission limits, not exact physical allocation measurements.
+There are no per-request pool allocations. Disconnected ledgers retain executing
+entries until their last access; mappings/snapshots are reclaimed outside the
+private mutex after the ledger retires, and all workers join before final teardown.
+Client mappings remain owned by the client object until destruction, including
+known results after EOF. Explicit raw `SharedPool` users must quiesce local accesses
+before reset. Remote mappings and descriptors remain separately charged owners.
+
+Guest coverage repeats client timeout/EINTR/cancel/expiry and kill/restart tests
+in shared mode. Four independent clients pipeline 64-KiB transforms through all
+eight slots. Tests check real output write faults, post-accept input mutation,
+partial object-creation rollback, incomplete READY expiry, malformed handle count/
+rights/size/identity and truncated offers. Client death is gated while two workers
+execute and a third request is queued: queued work is retired, workers retain
+both objects until quiescence, and exact object quota returns afterward. Retained
+old mappings remain charged after service exit and cannot affect fresh connection
+objects; dropping the final references restores the original object quota. This
+is object-accounting evidence, not a whole-kernel physical-page leak proof.

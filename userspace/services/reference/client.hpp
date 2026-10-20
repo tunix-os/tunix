@@ -16,22 +16,25 @@ struct RequestResult {
     bool accepted{};
     Outcome outcome{};
     uint32_t size{};
-    // Private copied output, valid until release or destruction of this client.
+    // Copied private output or read-only shared output, valid until release/destruction.
     const uint8_t* data{};
 };
 
 // One event-loop owner, no concurrent calls (including close/destruction), no
 // signal-handler calls. Fixed storage, no per-request allocation. Never replay.
 // A client object connects once; reconnect uses a fresh object and fresh tokens.
-class CopiedClient {
+class ServiceClient {
 public:
-    CopiedClient() = default;
-    ~CopiedClient();
-    CopiedClient(const CopiedClient&) = delete;
-    CopiedClient& operator=(const CopiedClient&) = delete;
+    ServiceClient() = default;
+    ~ServiceClient();
+    ServiceClient(const ServiceClient&) = delete;
+    ServiceClient& operator=(const ServiceClient&) = delete;
 
     int connect(int scope, const char* name, uint64_t instance, pid_t server,
                 unsigned timeout_ms = 2000);
+
+    int connect_shared(int scope, const char* name, uint64_t instance, pid_t server,
+                       uint32_t payload_bytes = max_slot_bytes, unsigned timeout_ms = 2000);
 
     // Borrow for poll only. No external receive/send/close or inherited users.
     int descriptor() const {
@@ -75,8 +78,12 @@ private:
     bool consume(const uint8_t* bytes, size_t count);
     int fd_{-1};
     Session session_{};
+    SharedPool pool_;
     uint64_t next_request_{1};
     Pending pending_[max_slots]{};
 };
+
+// Source compatibility for the original copied-only API.
+using CopiedClient = ServiceClient;
 
 }

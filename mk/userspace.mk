@@ -33,7 +33,7 @@ $(BUILD_DIR)/userspace/libc/upstream/musl/%.o: userspace/libc/upstream/musl/%.c 
 	  -Iuserspace/include -Iinclude -include userspace/libc/upstream/musl/compat.h \
 	  -MMD -MP -c "$<" -o "$@"
 .PHONY: userspace force-user-flags
-USER_SERVICE_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/reference/,protocol.o state.o runtime.o client.o)
+USER_SERVICE_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/reference/,protocol.o state.o runtime.o client.o pool.o)
 SERVICE_TEST_WAIT ?= auto
 SERVICE_TEST_WAIT_MODES := auto park pause mwaitx waitpkg
 ifeq ($(filter $(SERVICE_TEST_WAIT),$(SERVICE_TEST_WAIT_MODES)),)

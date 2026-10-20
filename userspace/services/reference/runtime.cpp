@@ -77,6 +77,9 @@ struct Connection {
     alignas(Ledger) uint8_t storage[sizeof(Ledger)];
     Ledger* ledger{};
     Payload payload[max_slots];
+    Transport transport{Transport::copied};
+    SharedPool pool;
+    uint8_t* snapshot{};
 };
 
 struct Server {
@@ -131,11 +134,12 @@ struct Server {
         if (fd >= 0) {
             shutdown(fd, SHUT_RDWR);
             close(fd);
+            fire(config, Gate::disconnected, c.identity);
         }
     }
 
-    // Called under mutex. Fixed payload storage has no independent references;
-    // an executing phase is its worker pin. Never reuse that connection early.
+    // Called under mutex. Executing entries pin payloads, shared mappings and
+    // private snapshots. Remove the ledger only after their final access.
     void reap() {
         for (auto& c : connections) {
             if (c.fd >= 0 || !c.ledger) {
@@ -153,6 +157,18 @@ struct Server {
             if (!executing) {
                 c.ledger->~Ledger();
                 c.ledger = nullptr;
+            }
+        }
+    }
+
+    // Dispatcher only, outside the private lock. A null ledger proves that no
+    // worker can still access these mappings or snapshots.
+    void reclaim() {
+        for (auto& c : connections) {
+            if (c.fd < 0 && !c.ledger) {
+                c.pool.reset();
+                free(c.snapshot);
+                c.snapshot = nullptr;
             }
         }
     }
@@ -233,11 +249,15 @@ void* worker(void* pointer) {
         server.unlock();
         fire(server.config, Gate::claimed, request.identity, request.key);
 
-        auto& payload = selected->payload[request.key.slot];
+        const bool shared = selected->transport == Transport::shared;
+        const auto* input = shared ? selected->snapshot + size_t(request.key.slot) * selected->bytes
+                                   : selected->payload[request.key.slot].input;
+        auto* output = shared ? selected->pool.writable_output(request.key.slot)
+                              : selected->payload[request.key.slot].output;
         uint32_t output_size = request.input_size;
         if (request.code == uint32_t(Operation::transform)) {
             for (uint32_t i = 0; i < request.input_size; ++i) {
-                payload.output[i] = payload.input[i] ^ 0x5a;
+                output[i] = input[i] ^ 0x5a;
             }
         } else {
             // Serialized service-local commit; no durability or replay guarantee.
@@ -245,10 +265,11 @@ void* worker(void* pointer) {
             const uint64_t value = ++server.statistics.counter;
             server.unlock();
             for (unsigned i = 0; i < 8; ++i) {
-                payload.output[i] = uint8_t(value >> (8 * i));
+                output[i] = uint8_t(value >> (8 * i));
             }
             output_size = 8;
         }
+        __atomic_thread_fence(__ATOMIC_RELEASE);
         fire(server.config, Gate::committed, request.identity, request.key);
         server.lock();
         require(selected->ledger->finish(request.key, Outcome::done, output_size) == Result::ok);
@@ -272,6 +293,16 @@ bool handle_record(Server& s, Connection& c, const uint8_t* bytes, size_t size) 
         if (c.setup == SetupPhase::hello && setup.kind == SetupKind::hello) {
             c.slots = setup.slots < s.config.slots ? setup.slots : s.config.slots;
             c.bytes = setup.payload_bytes;
+            c.transport = setup.transport;
+            if (c.transport == Transport::shared) {
+                if (c.pool.create(c.slots, c.bytes)) {
+                    return false;
+                }
+                c.snapshot = static_cast<uint8_t*>(malloc(size_t(c.slots) * c.bytes));
+                if (!c.snapshot) {
+                    return false;
+                }
+            }
             // Construct in private storage before publication. Workers skip this
             // connection while ledger is null; initialization may fault pages in.
             auto* prepared = new (c.storage) Ledger(s.budget, c.identity, c.slots, c.bytes);
@@ -283,7 +314,7 @@ bool handle_record(Server& s, Connection& c, const uint8_t* bytes, size_t size) 
         }
         if (c.setup == SetupPhase::ready && setup.kind == SetupKind::ready &&
             setup.identity.connection == c.identity.connection && setup.slots == c.slots &&
-            setup.payload_bytes == c.bytes) {
+            setup.payload_bytes == c.bytes && setup.transport == c.transport) {
             c.setup = SetupPhase::active;
             return true;
         }
@@ -294,7 +325,8 @@ bool handle_record(Server& s, Connection& c, const uint8_t* bytes, size_t size) 
         return false;
     }
     if (request.kind == Kind::submit) {
-        if (!(request.flags & inline_flag) ||
+        const bool shared = c.transport == Transport::shared;
+        if (bool(request.flags & inline_flag) == shared ||
             (request.code == uint32_t(Operation::transform) &&
              request.output_size < request.input_size) ||
             (request.code == uint32_t(Operation::counter) &&
@@ -318,7 +350,11 @@ bool handle_record(Server& s, Connection& c, const uint8_t* bytes, size_t size) 
         if (result != Result::ok) {
             return false;
         }
-        memcpy(c.payload[request.key.slot].input, bytes + wire_size, request.input_size);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        auto* snapshot = shared ? c.snapshot + size_t(request.key.slot) * c.bytes
+                                : c.payload[request.key.slot].input;
+        const auto* input = shared ? c.pool.input(request.key.slot) : bytes + wire_size;
+        memcpy(snapshot, input, request.input_size);
         s.lock();
         require(c.ledger->accept(request.key) == Result::ok);
         ++s.statistics.accepted;
@@ -367,8 +403,8 @@ void send_batch(Server& s, Connection& c, bool writable) {
         Record response{};
         bool rejection = c.rejecting;
         if (c.setup == SetupPhase::offer) {
-            require(encode_setup({SetupKind::offer, c.identity, c.slots, c.bytes}, bytes,
-                                 sizeof(bytes)));
+            require(encode_setup({SetupKind::offer, c.identity, c.slots, c.bytes, c.transport},
+                                 bytes, sizeof(bytes)));
             size = setup_size;
         } else if (rejection) {
             response = c.rejection;
@@ -389,8 +425,11 @@ void send_batch(Server& s, Connection& c, bool writable) {
                     response.kind = e.acknowledged ? Kind::terminal : Kind::accepted;
                     if (e.acknowledged) {
                         response.code = uint32_t(e.outcome);
-                        response.output_size = response.inline_size = e.output_size;
-                        response.flags = inline_flag;
+                        response.output_size = e.output_size;
+                        if (c.transport == Transport::copied) {
+                            response.inline_size = e.output_size;
+                            response.flags = inline_flag;
+                        }
                     }
                     c.next_response = (slot + 1) % c.slots;
                     found = true;
@@ -410,7 +449,12 @@ void send_batch(Server& s, Connection& c, bool writable) {
             }
             size += response.inline_size;
         }
-        const ssize_t result = send(c.fd, bytes, size, MSG_DONTWAIT | MSG_NOSIGNAL);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        const ssize_t result =
+            c.setup == SetupPhase::offer && c.transport == Transport::shared
+                ? send_pool_offer(
+                      c.fd, {SetupKind::offer, c.identity, c.slots, c.bytes, c.transport}, c.pool)
+                : send(c.fd, bytes, size, MSG_DONTWAIT | MSG_NOSIGNAL);
         if (result < 0 && (errno == EAGAIN || errno == EINTR)) {
             if (errno == EAGAIN) {
                 ++s.statistics.send_blocked;
@@ -457,7 +501,7 @@ int accept_batch(Server& s, int listener) {
                                 size == sizeof(peer) && peer.uid == s.config.allowed_uid;
         Connection* available = nullptr;
         for (auto& c : s.connections) {
-            if (c.fd < 0 && !c.ledger) {
+            if (c.fd < 0 && !c.ledger && !c.pool.size() && !c.snapshot) {
                 available = &c;
                 break;
             }
@@ -472,6 +516,7 @@ int accept_batch(Server& s, int listener) {
         c.identity = {s.config.instance, s.next_identity++};
         c.setup_deadline = monotonic_ns() + uint64_t(s.config.setup_timeout_ms) * 1000000;
         c.rejecting = false;
+        c.transport = Transport::copied;
         c.next_job = c.next_response = 0;
     }
     return 0;
@@ -488,6 +533,7 @@ int dispatch(Server& s, int listener, int stop_fd) {
         s.lock();
         s.reap();
         s.unlock();
+        s.reclaim();
 
         pollfd events[3 + connection_limit]{
             {listener, POLLIN, 0}, {stop_fd, POLLIN, 0}, {s.notification[0], POLLIN, 0}};
@@ -498,6 +544,10 @@ int dispatch(Server& s, int listener, int stop_fd) {
                 const int left = milliseconds_left(c.setup_deadline);
                 if (!left) {
                     s.disconnect(c);
+                    s.lock();
+                    s.reap();
+                    s.unlock();
+                    s.reclaim();
                 } else if (timeout < 0 || left < timeout) {
                     timeout = left;
                 }
@@ -573,7 +623,7 @@ ssize_t receive_copied(int fd, void* bytes, size_t capacity) {
     return result;
 }
 
-int run_copied_service(int listener, int stop_fd, const Config& config, Statistics& statistics) {
+int run_service(int listener, int stop_fd, const Config& config, Statistics& statistics) {
     statistics = {};
     if (listener < 0 || stop_fd < 0 || listener == stop_fd || !config.instance || !config.workers ||
         config.workers > worker_limit || !config.slots || config.slots > max_slots ||
@@ -636,6 +686,7 @@ int run_copied_service(int listener, int stop_fd, const Config& config, Statisti
     s.statistics.workers_started = started;
     statistics = s.statistics;
     s.unlock();
+    s.reclaim();
     require(!statistics.remaining.requests && !statistics.remaining.bytes &&
             !statistics.remaining.responses);
     for (int fd : s.notification) {
@@ -650,9 +701,15 @@ int run_copied_service(int listener, int stop_fd, const Config& config, Statisti
     return error;
 }
 
-int connect_copied(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
-                   unsigned timeout_ms) {
-    if (!instance || server <= 0 || !timeout_ms || timeout_ms > 60000) {
+static int connect_session(int scope, const char* name, uint64_t instance, pid_t server,
+                           Session& session, SharedPool* pool, uint32_t payload_bytes,
+                           unsigned timeout_ms) {
+    if (pool && pool->size()) {
+        errno = EBUSY;
+        return -1;
+    }
+    if (!instance || server <= 0 || !timeout_ms || timeout_ms > 60000 || !payload_bytes ||
+        payload_bytes > (pool ? max_slot_bytes : max_inline)) {
         errno = EINVAL;
         return -1;
     }
@@ -662,6 +719,8 @@ int connect_copied(int scope, const char* name, uint64_t instance, pid_t server,
         return -1;
     }
     auto fail = [&](int error) {
+        if (pool)
+            pool->reset();
         close(fd);
         errno = error;
         return -1;
@@ -673,7 +732,11 @@ int connect_copied(int scope, const char* name, uint64_t instance, pid_t server,
         return fail(EPERM);
     }
     uint8_t bytes[setup_size];
-    Setup setup{SetupKind::hello, {instance, 0}, max_slots, max_inline};
+    Setup setup{SetupKind::hello,
+                {instance, 0},
+                max_slots,
+                payload_bytes,
+                pool ? Transport::shared : Transport::copied};
     for (unsigned phase = 0; phase < 3; ++phase) {
         if (phase != 1) {
             require(encode_setup(setup, bytes, sizeof(bytes)));
@@ -682,9 +745,14 @@ int connect_copied(int scope, const char* name, uint64_t instance, pid_t server,
             if (!milliseconds_left(deadline)) {
                 return fail(ETIMEDOUT);
             }
-            const ssize_t result =
-                phase == 1 ? receive_copied(fd, bytes, sizeof(bytes))
-                           : send(fd, bytes, sizeof(bytes), MSG_DONTWAIT | MSG_NOSIGNAL);
+            ssize_t result;
+            if (phase == 1 && pool) {
+                result =
+                    receive_pool_offer(fd, setup, setup, *pool) == 0 ? ssize_t(sizeof(bytes)) : -1;
+            } else {
+                result = phase == 1 ? receive_copied(fd, bytes, sizeof(bytes))
+                                    : send(fd, bytes, sizeof(bytes), MSG_DONTWAIT | MSG_NOSIGNAL);
+            }
             if (result == sizeof(bytes)) {
                 break;
             }
@@ -699,15 +767,28 @@ int connect_copied(int scope, const char* name, uint64_t instance, pid_t server,
             }
         }
         if (phase == 1) {
-            if (!decode_setup(bytes, sizeof(bytes), setup) || setup.kind != SetupKind::offer ||
-                setup.identity.instance != instance) {
+            if ((!pool && !decode_setup(bytes, sizeof(bytes), setup)) ||
+                setup.kind != SetupKind::offer || setup.identity.instance != instance ||
+                setup.transport != (pool ? Transport::shared : Transport::copied) ||
+                setup.slots > max_slots || setup.payload_bytes > payload_bytes) {
                 return fail(EINVAL);
             }
             setup.kind = SetupKind::ready;
         }
     }
-    session = {setup.identity, setup.slots, setup.payload_bytes};
+    session = {setup.identity, setup.slots, setup.payload_bytes, setup.transport};
     return fd;
+}
+
+int connect_copied(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
+                   unsigned timeout_ms) {
+    return connect_session(scope, name, instance, server, session, nullptr, max_inline, timeout_ms);
+}
+
+int connect_shared(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
+                   SharedPool& pool, uint32_t payload_bytes, unsigned timeout_ms) {
+    return connect_session(scope, name, instance, server, session, &pool, payload_bytes,
+                           timeout_ms);
 }
 
 }

@@ -118,6 +118,26 @@ void setup_validation() {
             bytes[1 + offset] = saved;
         }
     }
+    for (SetupKind kind : {SetupKind::hello, SetupKind::offer, SetupKind::ready}) {
+        Setup shared{kind,
+                     {7, kind == SetupKind::hello ? 0u : 11u},
+                     max_slots,
+                     max_slot_bytes,
+                     Transport::shared};
+        assert(encode_setup(shared, bytes, sizeof(bytes)));
+        assert(bytes[36] == 2 && !bytes[40]);
+        assert(decode_setup(bytes, setup_size, decoded));
+        assert(decoded.transport == Transport::shared && decoded.payload_bytes == max_slot_bytes);
+        shared.payload_bytes = max_slot_bytes + 1;
+        assert(!encode_setup(shared, bytes, sizeof(bytes)));
+        shared.payload_bytes = 4097; // stride is derived, not controlled by a wire offset.
+        assert(encode_setup(shared, bytes, sizeof(bytes)));
+        assert(decode_setup(bytes, setup_size, decoded) && decoded.payload_bytes == 4097);
+        shared.transport = Transport::copied;
+        assert(!encode_setup(shared, bytes, sizeof(bytes)));
+        shared.transport = Transport(3);
+        assert(!encode_setup(shared, bytes, sizeof(bytes)));
+    }
     assert(!encode_setup({SetupKind::hello, {7, 1}, 8, 1024}, bytes, sizeof(bytes)));
     assert(!encode_setup({SetupKind::offer, {7, 0}, 8, 1024}, bytes, sizeof(bytes)));
     assert(!encode_setup({SetupKind::ready, {7, 1}, 0, 1024}, bytes, sizeof(bytes)));

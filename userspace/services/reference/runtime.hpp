@@ -1,6 +1,7 @@
 #pragma once
 
 #include "state.hpp"
+#include "pool.hpp"
 #include <tunix.h>
 #if TUNIX_SELF_TESTS
 #include <tunix/sync.h>
@@ -20,7 +21,8 @@ enum class Gate {
     delivered,
     drained,
     before_poll,
-    stopping
+    stopping,
+    disconnected
 };
 #if TUNIX_SELF_TESTS
 using TestGate = void (*)(void*, Gate, Identity, Key);
@@ -32,7 +34,7 @@ struct Config {
     unsigned workers{worker_limit};
     unsigned slots{max_slots};
     unsigned setup_timeout_ms{2000};
-    Usage budget{connection_limit * max_slots, 128 * 1024, 2 * connection_limit* max_slots};
+    Usage budget{connection_limit * max_slots, 8 * 1024 * 1024, 2 * connection_limit* max_slots};
 #if TUNIX_SELF_TESTS
     TestGate gate{};
     void* gate_context{};
@@ -54,18 +56,31 @@ struct Statistics {
 // shutdown. Only this dispatcher may close/reuse its endpoints. Joins workers and
 // retires every ledger before returning 0 or an errno value. Private-state
 // corruption/pthread invariant failure terminates the service process.
-int run_copied_service(int listener, int stop_fd, const Config& config, Statistics& statistics);
+int run_service(int listener, int stop_fd, const Config& config, Statistics& statistics);
+
+// Source-compatible entry point; the dispatcher negotiates copied/shared mode.
+inline int run_copied_service(int listener, int stop_fd, const Config& config,
+                              Statistics& statistics) {
+    return run_service(listener, stop_fd, config, statistics);
+}
 
 struct Session {
     Identity identity{};
     uint32_t slots{};
     uint32_t payload_bytes{};
+    Transport transport{Transport::copied};
 };
 
-// Bounded setup primitive used by CopiedClient (client.hpp). Returns a new
+// Bounded setup primitive used by ServiceClient (client.hpp). Returns a new
 // nonblocking CLOEXEC endpoint or -1/errno. Both peers authenticate creation
 // credentials; this client requires the launcher's exact service PID and own UID.
 int connect_copied(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
+                   unsigned timeout_ms = 2000);
+
+// Shared setup uses the same authentication/deadline and maps the two offered
+// objects before READY. Requires an empty pool. Failure rolls back new mappings.
+int connect_shared(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
+                   SharedPool& pool, uint32_t payload_bytes = max_slot_bytes,
                    unsigned timeout_ms = 2000);
 
 // DONTWAIT receive with no ancillary room: kernel drops offered references;

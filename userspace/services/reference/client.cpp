@@ -18,12 +18,12 @@ bool final(RequestState state) {
 
 }
 
-CopiedClient::~CopiedClient() {
+ServiceClient::~ServiceClient() {
     abandon();
 }
 
-int CopiedClient::connect(int scope, const char* name, uint64_t instance, pid_t server,
-                          unsigned timeout_ms) {
+int ServiceClient::connect(int scope, const char* name, uint64_t instance, pid_t server,
+                           unsigned timeout_ms) {
     if (session_.identity.instance) {
         return fail(EBUSY);
     }
@@ -31,7 +31,17 @@ int CopiedClient::connect(int scope, const char* name, uint64_t instance, pid_t 
     return fd_ < 0 ? -1 : 0;
 }
 
-const CopiedClient::Pending* CopiedClient::find(RequestToken token) const {
+int ServiceClient::connect_shared(int scope, const char* name, uint64_t instance, pid_t server,
+                                  uint32_t payload_bytes, unsigned timeout_ms) {
+    if (session_.identity.instance) {
+        return fail(EBUSY);
+    }
+    fd_ = service_reference::connect_shared(scope, name, instance, server, session_, pool_,
+                                            payload_bytes, timeout_ms);
+    return fd_ < 0 ? -1 : 0;
+}
+
+const ServiceClient::Pending* ServiceClient::find(RequestToken token) const {
     if (token.identity.instance != session_.identity.instance ||
         token.identity.connection != session_.identity.connection ||
         token.key.slot >= session_.slots) {
@@ -43,7 +53,7 @@ const CopiedClient::Pending* CopiedClient::find(RequestToken token) const {
                : nullptr;
 }
 
-void CopiedClient::abandon() {
+void ServiceClient::abandon() {
     if (fd_ >= 0) {
         close(fd_);
         fd_ = -1;
@@ -55,8 +65,8 @@ void CopiedClient::abandon() {
     }
 }
 
-int CopiedClient::submit(Operation operation, const void* input, uint32_t input_size,
-                         uint32_t output_capacity, RequestToken& token, uint64_t start_deadline) {
+int ServiceClient::submit(Operation operation, const void* input, uint32_t input_size,
+                          uint32_t output_capacity, RequestToken& token, uint64_t start_deadline) {
     if (fd_ < 0) {
         return fail(EPIPE);
     }
@@ -83,18 +93,22 @@ int CopiedClient::submit(Operation operation, const void* input, uint32_t input_
     record.identity = session_.identity;
     record.key = {next_request_, p.generation, slot};
     record.code = uint32_t(operation);
-    record.input_size = record.inline_size = input_size;
+    const bool shared = session_.transport == Transport::shared;
+    record.input_size = input_size;
+    record.inline_size = shared ? 0 : input_size;
     record.output_size = output_capacity;
-    record.flags = inline_flag | (start_deadline ? deadline_flag : 0);
+    record.flags = (shared ? 0 : inline_flag) | (start_deadline ? deadline_flag : 0);
     record.start_deadline = start_deadline;
     uint8_t bytes[wire_size + max_inline];
     if (!encode_header(record, bytes, sizeof(bytes))) {
         return fail(EINVAL);
     }
     if (input_size) {
-        memcpy(bytes + wire_size, input, input_size);
+        memcpy(shared ? pool_.writable_input(slot) : bytes + wire_size, input, input_size);
     }
-    const ssize_t count = send(fd_, bytes, wire_size + input_size, MSG_DONTWAIT | MSG_NOSIGNAL);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    const size_t size = wire_size + record.inline_size;
+    const ssize_t count = send(fd_, bytes, size, MSG_DONTWAIT | MSG_NOSIGNAL);
     if (count < 0 && errno == EAGAIN) {
         return -1;
     }
@@ -106,22 +120,24 @@ int CopiedClient::submit(Operation operation, const void* input, uint32_t input_
     p.capacity = output_capacity;
     token = {session_.identity, p.key};
     ++next_request_; // zero marks exhausted identity space; never wrap to a live ID.
-    if (count != ssize_t(wire_size + input_size)) {
+    if (count != ssize_t(size)) {
         abandon();
     }
     return 0;
 }
 
-int CopiedClient::inspect(RequestToken token, RequestResult& result) const {
+int ServiceClient::inspect(RequestToken token, RequestResult& result) const {
     const auto* p = find(token);
     if (!p) {
         return fail(EINVAL);
     }
-    result = {p->state, p->accepted, p->outcome, p->size, p->output};
+    const uint8_t* output =
+        session_.transport == Transport::shared ? pool_.output(token.key.slot) : p->output;
+    result = {p->state, p->accepted, p->outcome, p->size, output};
     return 0;
 }
 
-bool CopiedClient::consume(const uint8_t* bytes, size_t count) {
+bool ServiceClient::consume(const uint8_t* bytes, size_t count) {
     Record record{};
     if (!decode_record(bytes, count, session_.identity, record) ||
         !find({record.identity, record.key})) {
@@ -138,17 +154,21 @@ bool CopiedClient::consume(const uint8_t* bytes, size_t count) {
         return true;
     }
     if (record.kind != Kind::terminal || p.state != RequestState::accepted ||
-        !(record.flags & inline_flag) || record.output_size > p.capacity) {
+        bool(record.flags & inline_flag) != (session_.transport == Transport::copied) ||
+        record.output_size > p.capacity) {
         return false;
     }
-    memcpy(p.output, bytes + wire_size, record.output_size);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (session_.transport == Transport::copied) {
+        memcpy(p.output, bytes + wire_size, record.output_size);
+    }
     p.size = record.output_size;
     p.outcome = Outcome(record.code);
     p.state = RequestState::terminal;
     return true;
 }
 
-int CopiedClient::dispatch() {
+int ServiceClient::dispatch() {
     // Each live slot permits at most ACCEPTED + TERMINAL (or REJECTED). A
     // bounded pass yields to the owner even if the peer keeps the socket ready.
     for (unsigned i = 0; fd_ >= 0 && i < 2 * max_slots; ++i) {
@@ -173,7 +193,7 @@ int CopiedClient::dispatch() {
     return 0;
 }
 
-int CopiedClient::wait(RequestToken token, RequestResult& result, uint64_t deadline) {
+int ServiceClient::wait(RequestToken token, RequestResult& result, uint64_t deadline) {
     for (;;) {
         const auto* p = find(token);
         if (!p) {
@@ -206,7 +226,7 @@ int CopiedClient::wait(RequestToken token, RequestResult& result, uint64_t deadl
     }
 }
 
-int CopiedClient::control(Kind kind, Key key) {
+int ServiceClient::control(Kind kind, Key key) {
     Record record{};
     record.kind = kind;
     record.identity = session_.identity;
@@ -227,7 +247,7 @@ int CopiedClient::control(Kind kind, Key key) {
     return fail(error);
 }
 
-int CopiedClient::cancel(RequestToken token) {
+int ServiceClient::cancel(RequestToken token) {
     const auto* p = find(token);
     if (!p) {
         return fail(EINVAL);
@@ -242,7 +262,7 @@ int CopiedClient::cancel(RequestToken token) {
     return 0;
 }
 
-int CopiedClient::release(RequestToken token) {
+int ServiceClient::release(RequestToken token) {
     const auto* p = find(token);
     if (!p) {
         return fail(EINVAL);

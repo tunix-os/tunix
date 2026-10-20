@@ -51,15 +51,18 @@ bool next_generation(uint64_t current, uint64_t& next);
 
 constexpr size_t setup_size = 48;
 enum class SetupKind : uint16_t { hello = 7, offer, ready };
+enum class Transport : uint32_t { copied = 1, shared = 2 };
 
 struct Setup {
     SetupKind kind{};
     Identity identity{};
     uint32_t slots{};
     uint32_t payload_bytes{};
+    Transport transport{Transport::copied};
 };
 
-// Copied-only setup: operation mask 3, transport mode 1, no ancillary handles.
+// Operation mask 3. Copied mode 1 has no handles; shared mode 2 OFFER
+// carries input then output. Shared slot stride is payload_bytes rounded to 4096.
 // HELLO names the expected instance with connection=0; OFFER/READY name both.
 bool encode_setup(const Setup& setup, void* bytes, size_t capacity);
 bool decode_setup(const void* bytes, size_t size, Setup& setup);

@@ -7,6 +7,7 @@
 #include <tunix/sync.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <stdlib.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -98,10 +99,19 @@ void gate(void* context, Gate stage, Identity identity, Key key) {
         const uint8_t byte = 'D';
         check(write(gates.events, &byte, 1) == 1, "terminal queued without client consumption");
     }
-    if (!gates.race && stage == Gate::claimed && identity.connection == 1 && key.request <= 2) {
+    if ((!gates.race || gates.race == 6) && stage == Gate::claimed && identity.connection == 1 &&
+        key.request <= 2) {
         const uint8_t byte = uint8_t(key.request);
         check(write(gates.events, &byte, 1) == 1, "publish worker gate");
         check(read_byte(gates.unblock) == 1, "release worker gate");
+    }
+    if (gates.race == 6 && stage == Gate::accepted && key.request == 3) {
+        const uint8_t byte = 'A';
+        check(write(gates.events, &byte, 1) == 1, "third request queued before client death");
+    }
+    if (gates.race == 6 && stage == Gate::disconnected) {
+        const uint8_t byte = 'X';
+        check(write(gates.events, &byte, 1) == 1, "client EOF observed before worker release");
     }
     if (stage == Gate::stopping) {
         const uint8_t byte = 'S';
@@ -151,7 +161,7 @@ Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0
         const uint8_t byte = 'R';
         check(write(events[1], &byte, 1) == 1, "listener ready");
         Statistics statistics{};
-        check(!run_copied_service(listener, stop[0], config, statistics), "dispatcher return");
+        check(!run_service(listener, stop[0], config, statistics), "dispatcher return");
         check(write(report[1], &statistics, sizeof(statistics)) == sizeof(statistics),
               "final accounting");
         close(stop[0]);
@@ -588,8 +598,10 @@ uint64_t wait_deadline() {
     return monotonic_ns() + 5000000000;
 }
 
-void open_client(CopiedClient& client, const Harness& h) {
-    check(!client.connect(h.scope, "reference", h.instance, h.pid), "open token client");
+void open_client(CopiedClient& client, const Harness& h, bool shared = false) {
+    check(!(shared ? client.connect_shared(h.scope, "reference", h.instance, h.pid)
+                   : client.connect(h.scope, "reference", h.instance, h.pid)),
+          "open token client");
 }
 
 struct InterruptWait {
@@ -613,10 +625,10 @@ void* interrupt_wait(void* pointer) {
     return nullptr;
 }
 
-void client_tokens() {
+void client_tokens(bool shared = false) {
     auto h = start(true);
     CopiedClient client;
-    open_client(client, h);
+    open_client(client, h, shared);
     RequestToken tokens[max_slots];
     const uint8_t input[]{7, 19, 251};
     for (unsigned i = 0; i < max_slots; ++i) {
@@ -702,7 +714,7 @@ void client_tokens() {
 
     auto limited = start(true, 1);
     CopiedClient retry;
-    open_client(retry, limited);
+    open_client(retry, limited, shared);
     RequestToken held, rejected;
     check(!retry.submit(Operation::counter, nullptr, 0, 8, held) && read_byte(limited.events) == 1,
           "hold service admission budget");
@@ -739,10 +751,10 @@ void kill_service(Harness& h) {
     close(h.resume);
 }
 
-void client_unknown_and_restart() {
+void client_unknown_and_restart(bool shared = false) {
     auto h = start(true, 32, 4);
     CopiedClient client;
-    open_client(client, h);
+    open_client(client, h, shared);
     RequestToken committed, delivered;
     check(!client.submit(Operation::counter, nullptr, 0, 8, committed) &&
               !client.submit(Operation::counter, nullptr, 0, 8, delivered),
@@ -770,7 +782,7 @@ void client_unknown_and_restart() {
     auto restarted = start(false, 32, 0, scope);
     close(scope);
     CopiedClient fresh;
-    open_client(fresh, restarted);
+    open_client(fresh, restarted, shared);
     RequestToken new_request;
     check(!fresh.submit(Operation::counter, nullptr, 0, 8, new_request) &&
               new_request.identity.instance != committed.identity.instance &&
@@ -788,7 +800,7 @@ void client_unknown_and_restart() {
 
     auto unacknowledged = start(true, 32, 5);
     CopiedClient unacked;
-    open_client(unacked, unacknowledged);
+    open_client(unacked, unacknowledged, shared);
     RequestToken token;
     check(!unacked.submit(Operation::counter, nullptr, 0, 8, token) &&
               read_byte(unacknowledged.events) == 'A',
@@ -886,6 +898,301 @@ void client_invalid_replies() {
     write(1, done, sizeof(done) - 1);
 }
 
+unsigned available_shared_objects() {
+    int descriptors[17];
+    unsigned count = 0;
+    while (count < 17) {
+        const int fd = tunix_shm_create(4096, O_CLOEXEC);
+        if (fd < 0) {
+            check(errno == ENFILE, "shared object quota boundary");
+            break;
+        }
+        descriptors[count++] = fd;
+    }
+    check(count < 17, "bounded native per-UID object quota");
+    for (unsigned i = 0; i < count; ++i) {
+        close(descriptors[i]);
+    }
+    return count;
+}
+
+void shared_setup_rejection() {
+    const unsigned baseline = available_shared_objects();
+    for (unsigned scenario = 0; scenario < 8; ++scenario) {
+        SharedPool server, client;
+        check(!server.create(2, 8192), "invalid shared offer objects");
+        int sockets[2];
+        check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets),
+              "invalid shared offer transport");
+        Setup setup{SetupKind::offer, {701, 1}, 2, 8192, Transport::shared};
+        uint8_t bytes[setup_size + 1]{};
+        check(encode_setup(setup, bytes, sizeof(bytes)), "encode shared offer");
+        int extra = -1;
+        int descriptors[3]{server.descriptor(0), server.descriptor(1), server.descriptor(0)};
+        unsigned number = scenario < 3 ? scenario : 2;
+        if (scenario == 2) {
+            number = 3; // CTRUNC must close the two installed descriptors.
+        }
+        if (scenario == 3 || scenario == 4) {
+            extra = tunix_shm_create(scenario == 3 ? 16384 : 4096, O_CLOEXEC);
+            check(extra >= 0 && !tunix_shm_add_seals(extra, TU_SHM_SEAL_SEAL),
+                  "invalid rights/size object");
+            if (scenario == 4) {
+                check(!tunix_fd_rights_limit(extra, TU_RIGHT_MAP_READ | TU_RIGHT_MAP_WRITE |
+                                                        TU_RIGHT_STAT | TU_RIGHT_TRANSFER),
+                      "attenuate wrong-size object");
+            }
+            descriptors[0] = extra;
+        }
+        if (scenario == 5) {
+            extra = fcntl(server.descriptor(0), F_DUPFD_CLOEXEC, 0);
+            check(extra >= 0 && !tunix_fd_rights_limit(extra, TU_RIGHT_MAP_READ | TU_RIGHT_STAT |
+                                                                  TU_RIGHT_TRANSFER),
+                  "same object with different delegated rights");
+            descriptors[1] = extra;
+        }
+        if (scenario == 6) {
+            bytes[40] = 1; // Reserved geometry byte.
+        }
+        alignas(cmsghdr) uint8_t ancillary[CMSG_SPACE(3 * sizeof(int))]{};
+        const size_t length = scenario == 7 ? sizeof(bytes) : setup_size;
+        iovec vector{bytes, length};
+        msghdr message{};
+        message.msg_iov = &vector;
+        message.msg_iovlen = 1;
+        if (number) {
+            message.msg_control = ancillary;
+            message.msg_controllen = CMSG_SPACE(number * sizeof(int));
+            auto* header = CMSG_FIRSTHDR(&message);
+            header->cmsg_len = CMSG_LEN(number * sizeof(int));
+            header->cmsg_level = SOL_SOCKET;
+            header->cmsg_type = SCM_RIGHTS;
+            memcpy(CMSG_DATA(header), descriptors, number * sizeof(int));
+        }
+        check(sendmsg(sockets[0], &message, MSG_NOSIGNAL) == ssize_t(length),
+              "send bad pool offer");
+        if (extra >= 0) {
+            close(extra);
+        }
+        server.reset(); // Only transport/received references can now keep these objects alive.
+        Setup requested{SetupKind::hello, {701, 0}, 2, 8192, Transport::shared}, ignored{};
+        check(receive_pool_offer(sockets[1], requested, ignored, client) == -1 && errno == EINVAL &&
+                  !client.size(),
+              "reject malformed or overprivileged pool offer");
+        close(sockets[0]);
+        close(sockets[1]);
+        check(available_shared_objects() == baseline, "bad setup releases all object references");
+    }
+    // Force partial creation: first object succeeds, second hits the UID quota.
+    int held[16];
+    for (unsigned i = 0; i + 1 < baseline; ++i) {
+        held[i] = tunix_shm_create(4096, O_CLOEXEC);
+        check(held[i] >= 0, "reserve setup failure quota");
+    }
+    SharedPool failed;
+    check(failed.create(2, 8192) == -1 && errno == ENFILE && !failed.size(),
+          "partial pool creation rolls back");
+    check(available_shared_objects() == 1, "failed second object leaves no first object charge");
+    for (unsigned i = 0; i + 1 < baseline; ++i) {
+        close(held[i]);
+    }
+    check(available_shared_objects() == baseline, "setup rollback restores quota");
+}
+
+void shared_setup_expiry() {
+    const unsigned baseline = available_shared_objects();
+    auto h = start(false);
+    const int fd = tunix_service_connect(h.scope, "reference", SOCK_NONBLOCK | SOCK_CLOEXEC);
+    check(fd >= 0, "shared incomplete setup connection");
+    Setup requested{SetupKind::hello, {h.instance, 0}, 8, 4097, Transport::shared}, offer{};
+    uint8_t bytes[setup_size];
+    check(encode_setup(requested, bytes, sizeof(bytes)), "partial shared HELLO");
+    send_bytes(fd, bytes, sizeof(bytes));
+    ready(fd, POLLIN);
+    SharedPool pool;
+    check(!receive_pool_offer(fd, requested, offer, pool) && pool.size() == 8 * 8192,
+          "shared offer rounds geometry to private page stride");
+    // Do not send READY. Peer must close on the absolute setup deadline.
+    ready(fd, POLLIN);
+    check(recv(fd, bytes, sizeof(bytes), MSG_DONTWAIT) == 0, "shared setup deadline before READY");
+    close(fd);
+    pool.reset();
+    // Finish ensures both peer and service references have quiesced; it must not
+    // report any accepted request for an incomplete handshake.
+    check(!finish(h).accepted && available_shared_objects() == baseline,
+          "incomplete shared setup retires objects and snapshot storage");
+}
+
+void shared_snapshot_and_retention() {
+    const unsigned baseline = available_shared_objects();
+    auto h = start(true);
+    SharedPool pool;
+    Client raw{};
+    raw.fd = connect_shared(h.scope, "reference", h.instance, h.pid, raw.session, pool);
+    check(raw.fd >= 0 && pool.size() == max_slots * max_slot_bytes, "shared authenticated setup");
+    check(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, pool.descriptor(1), 0) ==
+                  MAP_FAILED &&
+              errno == EACCES &&
+              mprotect(const_cast<uint8_t*>(pool.output(0)), 4096, PROT_READ | PROT_WRITE) == -1 &&
+              errno == EACCES,
+          "shared output cannot regain write authority");
+    check(tunix_shm_add_seals(pool.descriptor(0), TU_SHM_SEAL_WRITE) == -1 && errno == EPERM,
+          "client has no seal authority");
+    const pid_t writer = fork();
+    check(writer >= 0, "output protection child");
+    if (!writer) {
+        *const_cast<volatile uint8_t*>(pool.output(0)) = 1;
+        _exit(95);
+    }
+    int status;
+    check(waitpid(writer, &status, 0) == writer && WIFSIGNALED(status) &&
+              WTERMSIG(status) == SIGSEGV,
+          "actual shared output store faults");
+    memset(pool.writable_input(0), 0x37, max_slot_bytes);
+    Record request{};
+    request.kind = Kind::submit;
+    request.identity = raw.session.identity;
+    request.key = {1, 1, 0};
+    request.code = uint32_t(Operation::transform);
+    request.input_size = request.output_size = max_slot_bytes;
+    uint8_t bytes[wire_size];
+    check(encode_header(request, bytes, sizeof(bytes)), "shared header-only request");
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    send_bytes(raw.fd, bytes, sizeof(bytes));
+    check(read_byte(h.events) == 1, "shared worker holds private snapshot");
+    memset(pool.writable_input(0), 0xa5, max_slot_bytes);
+    const uint8_t byte = 1;
+    check(write(h.unblock, &byte, 1) == 1, "release snapshot worker");
+    check(receive(raw).record.kind == Kind::accepted, "shared ACK");
+    const auto terminal = receive(raw).record;
+    check(terminal.kind == Kind::terminal && terminal.code == uint32_t(Outcome::done) &&
+              terminal.output_size == max_slot_bytes && !terminal.inline_size && !terminal.flags,
+          "shared terminal references bounded output without inline data");
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    for (unsigned i = 0; i < max_slot_bytes; ++i) {
+        check(pool.output(0)[i] == (0x37 ^ 0x5a),
+              "post-accept mutation cannot change private snapshot");
+    }
+    control(raw, Kind::release, request.key);
+    close(raw.fd);
+    check(finish(h).completed == 1, "shared service retires own references");
+    check(available_shared_objects() + 2 == baseline, "retained client pools remain charged");
+    auto replacement = start(false);
+    SharedPool fresh;
+    Session session{};
+    const int fd = connect_shared(replacement.scope, "reference", replacement.instance,
+                                  replacement.pid, session, fresh);
+    check(fd >= 0 && !fresh.input(0)[0] && !fresh.output(0)[0],
+          "fresh connection gets zeroed objects");
+    pool.writable_input(0)[0] = 0xff;
+    check(!fresh.input(0)[0] && pool.output(0)[0] == (0x37 ^ 0x5a),
+          "old mappings never retarget new connection storage");
+    close(fd);
+    finish(replacement);
+    check(available_shared_objects() + 4 == baseline, "both retained pool pairs remain charged");
+    pool.reset();
+    fresh.reset();
+    check(available_shared_objects() == baseline,
+          "last local references restore exact object quota");
+}
+
+void shared_client_death() {
+    const unsigned baseline = available_shared_objects();
+    auto h = start(true, 32, 6);
+    const pid_t child = fork();
+    check(child >= 0, "independent shared client death fork");
+    if (!child) {
+        close(h.stop);
+        close(h.report);
+        close(h.events);
+        close(h.unblock);
+        close(h.resume);
+        ServiceClient client;
+        open_client(client, h, true);
+        close(h.scope);
+        RequestToken tokens[3];
+        for (auto& token : tokens) {
+            check(!client.submit(Operation::counter, nullptr, 0, 8, token),
+                  "death-case submission");
+        }
+        RequestResult result{};
+        client.wait(tokens[0], result, wait_deadline());
+        _exit(96);
+    }
+    unsigned observed = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint8_t event = read_byte(h.events);
+        check(event == 1 || event == 2 || event == 'A', "death-case gates");
+        observed |= event == 'A' ? 4 : 1u << (event - 1);
+    }
+    check(observed == 7, "both workers and queued third request held");
+    check(!kill(child, SIGKILL), "kill client with executing and queued work");
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+          "client mapping/descriptor retirement");
+    check(read_byte(h.events) == 'X', "service saw EOF before workers resume");
+    check(available_shared_objects() + 2 == baseline, "executing workers retain both pool objects");
+    release_workers(h);
+    const auto statistics = finish(h);
+    check(statistics.accepted == 3 && statistics.counter == 2 && statistics.completed == 2 &&
+              available_shared_objects() == baseline,
+          "client death retires queued work and releases pools after worker quiescence");
+}
+
+void shared_bulk_clients() {
+    auto h = start(false);
+    pid_t children[connection_limit];
+    for (auto& child : children) {
+        child = fork();
+        check(child >= 0, "shared bulk client fork");
+        if (!child) {
+            close(h.stop);
+            close(h.report);
+            close(h.events);
+            close(h.unblock);
+            close(h.resume);
+            {
+                ServiceClient client;
+                open_client(client, h, true);
+                close(h.scope);
+                auto* input = static_cast<uint8_t*>(malloc(max_slot_bytes));
+                check(input != nullptr, "bounded bulk input scratch");
+                for (unsigned round = 0; round < 2; ++round) {
+                    RequestToken tokens[max_slots];
+                    for (unsigned slot = 0; slot < max_slots; ++slot) {
+                        memset(input, round * max_slots + slot, max_slot_bytes);
+                        check(!client.submit(Operation::transform, input, max_slot_bytes,
+                                             max_slot_bytes, tokens[slot]),
+                              "shared bulk submission");
+                    }
+                    for (unsigned slot = 0; slot < max_slots; ++slot) {
+                        RequestResult result{};
+                        check(!client.wait(tokens[slot], result, wait_deadline()) &&
+                                  result.state == RequestState::terminal &&
+                                  result.outcome == Outcome::done && result.size == max_slot_bytes,
+                              "shared bulk completion");
+                        for (unsigned i = 0; i < max_slot_bytes; ++i) {
+                            check(result.data[i] == ((round * max_slots + slot) ^ 0x5a),
+                                  "shared bulk correlated output");
+                        }
+                        check(!client.release(tokens[slot]), "shared bulk release");
+                    }
+                }
+                free(input);
+            }
+            _exit(0);
+        }
+    }
+    for (pid_t child : children) {
+        int status;
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+              "shared client quiescence");
+    }
+    const auto statistics = finish(h);
+    check(statistics.accepted == 64 && statistics.completed == 64 && statistics.peak_requests <= 32,
+          "bounded shared bulk accounting");
+}
+
 }
 
 extern "C" void service_execution_tests() {
@@ -916,6 +1223,14 @@ extern "C" void service_execution_tests() {
     client_tokens();
     client_unknown_and_restart();
     client_invalid_replies();
+    client_tokens(true);
+    client_unknown_and_restart(true);
+    shared_setup_rejection();
+    shared_setup_expiry();
+    shared_snapshot_and_retention();
+    shared_client_death();
+    shared_bulk_clients();
+    printf("userspace: service shared pools/lifecycle/retention passed\n");
     const uint64_t hardware = worker_waits.hardware_attempts + dispatcher_waits.hardware_attempts;
     const uint64_t pauses = worker_waits.pauses + dispatcher_waits.pauses;
     printf("service-execution: wait mode=%s worker-hardware=%llu dispatcher-hardware=%llu "
