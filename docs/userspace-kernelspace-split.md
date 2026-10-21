@@ -76,6 +76,12 @@ rules, and corruption handling remain necessary despite avoiding IPC crossings.
 
 ## Device authority and DMA lifetime
 
+The [device-protection proposal](device-protection.md) expands this boundary into
+PCI discovery, Intel/AMD IOMMU backends, grant and DMA lifetime rules, and staged
+validation gates. Its concrete interfaces remain proposed, not implemented.
+The [D0 contract](device-contract.md) adds executable lifecycle policy and defines
+the required VFS/VM/process integration; D3 includes both VT-d and AMD-Vi.
+
 A device grant is an owning kernel object associated with an authorized driver
 process and a hardware isolation boundary. An untrusted PID, device identifier,
 or signed manifest is not sufficient authority. Init or a trusted device manager

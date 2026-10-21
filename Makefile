@@ -32,6 +32,7 @@ help:
 	  'make test             Run host memory, ACPI, deferred-work tests with ASan/UBSan' \
 	  'make test-queued-spinlock  Opt-in 16-thread host contention stress (CPU intensive)' \
 	  'make test-service-state  Validate private service protocol, lifecycle and credits' \
+	  'make test-device-contract  Validate device lifecycle, retirement and checked ranges' \
 	  'make test-service-execution  Validate copied/shared services in KVM (2 vCPUs)' \
 	  'make test-service-demo  Run production service demo (also test-service-demo-uefi)' \
 	  'make benchmark-service  Pinned copied/shared service baseline (2 vCPUs)' \

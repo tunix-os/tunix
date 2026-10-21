@@ -204,6 +204,20 @@ docs/service-benchmark.md before interpreting latency, guest scheduled time,
 transport counts or configured pool sizes. `test-service-benchmark-runner`
 rejects incomplete/unqualified evidence and is part of `make test`.
 
+## Device protection development
+
+Read `docs/device-protection.md` and `docs/device-contract.md` before extending
+device authority. D0 supplies pure checked-byte/range and lifecycle helpers in
+`kernel/device/contract.cpp`; `make test-device-contract` runs ASan/UBSan host
+coverage and compiles the same implementation with kernel flags. It is included
+in `make test`. No PCI discovery, DMA assignment or new device ABI is enabled yet.
+D3 requires both Intel VT-d and AMD-Vi backends, with both interrupt-remapping
+paths in D4; D7 is physical qualification. Lifecycle evidence comes only from
+kernel adapters, not userspace claims. Every asynchronous publication retains
+an enrollment until completion/cancellation is established. Revocation does not
+release pending work or DMA backing; reclaimability and safe device reuse are
+separate gates. UINTR/FRED remain outside D0-D8.
+
 ## UEFI workflow
 
 Install `grub-efi-amd64-bin ovmf dosfstools mtools` in addition to the BIOS tools.

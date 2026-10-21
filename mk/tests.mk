@@ -515,6 +515,17 @@ SERVICE_STATE_OBJECTS := $(patsubst userspace/%.cpp,$(BUILD_DIR)/userspace/%.o,$
 test-service-state: $(BUILD_DIR)/tests/service_state_test $(SERVICE_STATE_OBJECTS)
 	$(BUILD_DIR)/tests/service_state_test
 
+.PHONY: test-device-contract
+test: test-device-contract
+test-device-contract: $(BUILD_DIR)/tests/device_contract_test $(BUILD_DIR)/kernel/device/contract.o
+	$(BUILD_DIR)/tests/device_contract_test
+
+$(BUILD_DIR)/tests/device_contract_test: tests/device_contract_test.cpp kernel/device/contract.cpp kernel/include/kernel/device_contract.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/device_contract_test.cpp kernel/device/contract.cpp -o "$@"
+
 .PHONY: test-service-execution
 SERVICE_TEST_CPUS ?= 2
 test-service-execution: check-qemu
