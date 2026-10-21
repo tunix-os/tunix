@@ -319,8 +319,28 @@ struct Parser {
                 if (out.has_fadt)
                     return Error::duplicate;
                 result = fadt(address, child_length);
-            } else if (signature(header, "HPET", 4))
+            } else if (signature(header, "HPET", 4)) {
                 result = hpet(address, child_length);
+            } else if (signature(header, "MCFG", 4)) {
+                if (out.io.mcfg.length) {
+                    return Error::duplicate;
+                }
+                result = read_io_table(reader, address, IoKind::mcfg, out.io.mcfg);
+                if (result == Error::none) {
+                    result = decode_ecam(out.io.mcfg, out.io.ecam, IoFirmware::max_ecam,
+                                         out.io.ecam_count);
+                }
+            } else if (signature(header, "DMAR", 4)) {
+                if (out.io.dmar.length) {
+                    return Error::duplicate;
+                }
+                result = read_io_table(reader, address, IoKind::dmar, out.io.dmar);
+            } else if (signature(header, "IVRS", 4)) {
+                if (out.io.ivrs.length) {
+                    return Error::duplicate;
+                }
+                result = read_io_table(reader, address, IoKind::ivrs, out.io.ivrs);
+            }
             if (result != Error::none)
                 return result;
         }

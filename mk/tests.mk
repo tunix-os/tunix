@@ -169,11 +169,11 @@ test-platform: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --machine pc,hpet=off --cpus 4 --cpu "$(KVM_TEST_CPU)" --memory 5G
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --topology 6,sockets=2,cores=3,threads=1
 
-$(BUILD_DIR)/tests/acpi_test: tests/acpi_test.cpp kernel/firmware/acpi.cpp kernel/include/kernel/acpi.hpp kernel/include/kernel/memory.hpp
+$(BUILD_DIR)/tests/acpi_test: tests/acpi_test.cpp kernel/firmware/acpi.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp kernel/include/kernel/acpi.hpp kernel/include/kernel/memory.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/device_contract.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/acpi_test.cpp kernel/firmware/acpi.cpp -o "$@"
+	  tests/acpi_test.cpp kernel/firmware/acpi.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp -o "$@"
 
 $(BUILD_DIR)/tests/deferred_test: tests/deferred_test.cpp kernel/irq/deferred.cpp kernel/include/kernel/deferred.hpp
 	@mkdir -p "$(@D)"
@@ -648,3 +648,24 @@ benchmark-service: check-qemu
 test: test-service-benchmark-runner
 test-service-benchmark-runner:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/service_benchmark_test.py
+
+.PHONY: test-pci
+test: test-pci
+test-pci: $(BUILD_DIR)/tests/pci_test
+	$(BUILD_DIR)/tests/pci_test
+$(BUILD_DIR)/tests/pci_test: tests/pci_test.cpp kernel/pci/discovery.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/acpi.hpp kernel/include/kernel/device_contract.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/pci_test.cpp kernel/pci/discovery.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp -o "$@"
+
+.PHONY: test-pci-discovery test-pci-discovery-uefi test-pci-legacy
+test-pci-discovery: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-test" PCI_DISCOVERY=ecam BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/pci_test.py --disk "$(BUILD_DIR)/pci-test/images/tunix.img" --output "$(BUILD_DIR)/pci-test/results"
+test-pci-discovery-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-test" PCI_DISCOVERY=ecam BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/pci_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/pci-test/images/tunix-uefi.img" --output "$(BUILD_DIR)/pci-test/results"
+test-pci-legacy: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-legacy-test" PCI_DISCOVERY=legacy BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/pci_test.py --transport CF8 --iommu none --disk "$(BUILD_DIR)/pci-legacy-test/images/tunix.img" --output "$(BUILD_DIR)/pci-legacy-test/results"

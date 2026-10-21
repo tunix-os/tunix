@@ -294,3 +294,10 @@ RAM (`SCHED_COMPARE_MEMORY` overrides it); `SCHED_COMPARE_SMT=1` with
 sequential KVM functional matrix through 32 CPUs; use a fresh
 `SCHED_QUALIFICATION_OUTPUT=build/scheduler-qualification-new` each time.
 See [scheduler measurements and limits](docs/scheduler-comparison.md).
+
+Read-only PCI discovery is available through an explicit Q35 laboratory profile;
+normal boot leaves it disabled. `make -j2 test-pci-discovery` and
+`make -j2 test-pci-discovery-uefi` compare inventory with QMP under no-IOMMU,
+Intel VT-d and AMD-Vi configurations. This discovers firmware and devices; DMA
+isolation and userspace device grants are still planned. See
+[the device-protection stages and D1 limits](docs/device-protection.md#d1-implementation-and-limits).

@@ -15,10 +15,11 @@ NUMA placement and SMT capacity weighting remain deferred. Performance-only sche
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
-The [device-protection proposal](device-protection.md) describes planned PCI
-discovery, IOMMU isolation, device grants and retirement; these are not implemented.
-The [D0 device contract](device-contract.md) records concrete ownership/protocol
-rules and has tested pure lifecycle/bounds helpers; no hardware path is enabled.
+The [device-protection plan](device-protection.md) includes implemented D1 copied
+MCFG/DMAR/IVRS parsing and opt-in, read-only Q35 PCI inventory. Physical resource
+claims, IOMMU isolation and device grants remain planned. The [D0 device
+contract](device-contract.md) records ownership/protocol rules with tested pure
+lifecycle/bounds helpers; no userspace hardware authority is enabled.
 [The service execution contract](service-execution.md) defines the first software
 milestone and its code-backed gap analysis. Its copied-control reference dispatcher
 and fixed worker pool have guest regression coverage. The bounded copied client

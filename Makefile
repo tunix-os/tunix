@@ -33,6 +33,10 @@ help:
 	  'make test-queued-spinlock  Opt-in 16-thread host contention stress (CPU intensive)' \
 	  'make test-service-state  Validate private service protocol, lifecycle and credits' \
 	  'make test-device-contract  Validate device lifecycle, retirement and checked ranges' \
+	  'make test-pci            Validate copied PCI/IOMMU firmware and bounded discovery' \
+	  'make test-pci-discovery  Compare BIOS Q35 inventory with QMP (none/VT-d/AMD-Vi)' \
+	  'make test-pci-discovery-uefi  Same discovery matrix with OVMF' \
+	  'make test-pci-legacy     Check the read-only CF8/CFC diagnostic transport' \
 	  'make test-service-execution  Validate copied/shared services in KVM (2 vCPUs)' \
 	  'make test-service-demo  Run production service demo (also test-service-demo-uefi)' \
 	  'make benchmark-service  Pinned copied/shared service baseline (2 vCPUs)' \

@@ -42,6 +42,8 @@ struct Fixture {
     static constexpr uint64_t hpet_address = 0x100009000ull;
     Bytes rsdp = Bytes(36), root = table("XSDT", 60), madt = table("APIC", 44);
     Bytes fadt = table("FACP", 244), hpet = table("HPET", 56);
+    static constexpr uint64_t io_address = 0x10000b000ull;
+    Bytes io;
     bool deny = false;
     size_t reads = 0;
 
@@ -85,6 +87,9 @@ struct Fixture {
     void seal() {
         put(madt, 4, madt.size());
         checksum(root);
+        if (!io.empty()) {
+            checksum(io);
+        }
         checksum(madt);
         checksum(fadt);
         checksum(hpet);
@@ -98,9 +103,9 @@ struct Fixture {
         ++self.reads;
         if (self.deny)
             return false;
-        const uint64_t addresses[] = {root_address, madt_address, fadt_address, hpet_address};
-        const Bytes* tables[] = {&self.root, &self.madt, &self.fadt, &self.hpet};
-        for (unsigned i = 0; i < 4; ++i) {
+        const uint64_t addresses[] = {root_address, madt_address, fadt_address, hpet_address, io_address};
+        const Bytes* tables[] = {&self.root, &self.madt, &self.fadt, &self.hpet, &self.io};
+        for (unsigned i = 0; i < 5; ++i) {
             if (address < addresses[i])
                 continue;
             const auto offset = address - addresses[i];
@@ -139,6 +144,44 @@ void good_tables() {
     put(f.fadt, 112, 1u << 20);
     f.seal();
     assert(f.parse(p) == Error::none && !p.pm_timer.address);
+}
+
+// Exercise the actual RSDP/root dispatch, not only individual table decoders.
+void io_tables() {
+    Platform p;
+    Fixture f;
+    f.io = table("MCFG", 60);
+    f.io[8] = 1;
+    put(f.io, 44, 0xb0000000, 8);
+    f.io[55] = 255;
+    put(f.root, 52, Fixture::io_address, 8);
+    f.seal();
+    assert(f.parse(p) == Error::none && p.io.ecam_count == 1);
+    assert(p.io.ecam[0].base == 0xb0000000 && !p.io.dmar.length && !p.io.ivrs.length);
+    put(f.root, 44, Fixture::io_address, 8);
+    f.seal();
+    assert(f.parse(p) == Error::duplicate && !p.io.ecam_count && !p.io.mcfg.length);
+    put(f.root, 44, Fixture::fadt_address, 8);
+    f.io[55] = 0;
+    f.io[54] = 1;
+    f.seal();
+    assert(f.parse(p) == Error::malformed && !p.io.ecam_count && !p.processor_count);
+    f.io = table("DMAR", 64);
+    f.io[8] = 1;
+    f.io[36] = 47;
+    put(f.io, 50, 16, 2);
+    put(f.io, 56, 0xfed90000, 8);
+    f.seal();
+    assert(f.parse(p) == Error::none && p.io.dmar.count == 1 && !p.io.mcfg.length);
+    f.io = table("IVRS", 72);
+    f.io[8] = 1;
+    f.io[48] = 0x10;
+    put(f.io, 50, 24, 2);
+    put(f.io, 56, 0xfed80000, 8);
+    f.seal();
+    assert(f.parse(p) == Error::none && p.io.ivrs.count == 1 && !p.io.dmar.length);
+    f.io[9]++;
+    assert(f.parse(p) == Error::checksum && !p.io.ivrs.length && !p.processor_count);
 }
 
 // Mutate one firmware contract at a time, recomputing checksums where
@@ -296,6 +339,7 @@ void rsdt() {
 
 int main() {
     good_tables();
+    io_tables();
     bad_tables();
     rsdt();
     std::puts("PASS: ACPI discovery, sparse topology, timer metadata and malformed firmware");

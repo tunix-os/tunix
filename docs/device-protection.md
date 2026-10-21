@@ -1,9 +1,9 @@
 # Device protection and PCI/IOMMU implementation proposal
 
-Status: proposal for the next architecture milestone, 2026-10-20. The software
-service baseline is implemented; this document proposes new kernel interfaces and
-hardware support. Names below are conceptual, not assigned syscall numbers or a
-stable ABI. No hardware configuration changes are part of preparing this proposal.
+Status: D0 contracts and D1 read-only discovery implemented, 2026-10-20. The
+remaining stages propose new kernel interfaces and hardware support. Names below
+are conceptual, not assigned syscall numbers or a stable ABI. D1 adds no device
+configuration writes, DMA mappings or userspace hardware authority.
 
 Build kernel-enforced device ownership around a group-scoped grant. Keep PCI
 configuration, address translation, interrupt routing and revocation in the kernel;
@@ -36,7 +36,7 @@ unprotected assignment fallback. Kernel-owned devices remain a separate policy.
 
 | Existing implementation | Reuse | Missing contract |
 | --- | --- | --- |
-| [ACPI parser](../kernel/firmware/acpi.cpp), [platform interface](../kernel/include/kernel/acpi.hpp) | Checked copied reads, checksums, bounded records, explicit errors | MCFG/DMAR/IVRS, root namespace/resources, ownership negotiation |
+| [ACPI parser](../kernel/firmware/acpi.cpp), [platform interface](../kernel/include/kernel/acpi.hpp) | Checked copied reads, MCFG/DMAR/IVRS records, checksums, bounded records, explicit errors | Root namespace/resources, requester-scope resolution, ownership negotiation |
 | [Kernel device mappings](../kernel/include/kernel/virtual_memory.hpp) | Supervisor NX/UC mappings and acknowledged shootdowns | Physical resource claims and revocable user MMIO |
 | [User memory](../kernel/include/kernel/user_memory.hpp), [shared objects](../kernel/ipc/shared_memory.cpp) | Frame references, region topology, checked copies, backing ownership | Dedicated DMA backing, device pins and non-inheritable/revocable region types |
 | [IRQ routes](../kernel/include/kernel/irq.hpp), [PIT binding](../kernel/irq/user_irq.cpp) | Short hard handlers, sequence notifications, retirement | MSI sources, interrupt-remapping entries, grant-owned pollable events |
@@ -562,6 +562,93 @@ reservations and translation tables at defined quiescent boundaries. Track
 permanently retained kernel infrastructure separately and exactly. Do not tolerate
 an unexplained page delta or pretend quarantined memory is reclaimed.
 
-The next discovery slice after D0 is D1: checked MCFG/DMAR/IVRS parsing,
-read-only PCI inventory, a bounded config transport and host/Q35 tests. Keep DMA
-and userspace grant activation gated until their later acceptance checks pass.
+## D1 implementation and limits
+
+The production [firmware decoder](../kernel/firmware/io_tables.cpp) is called by
+normal ACPI discovery on both boot paths. Each optional table retains at most
+16 KiB of copied bytes and 128 indexed top-level records; MCFG allows 32
+allocations. Missing tables are normal. Malformed tables, duplicate tables/engine
+records, invalid known fields and exhausted limits fail discovery transactionally,
+following the existing ACPI error policy. The complete copied table is checksummed;
+physical reads remain bounded to 256 bytes and allocate no frames.
+
+MCFG decodes bus-zero-relative bases with checked aperture arithmetic and rejects
+physical or same-segment bus overlap. DMAR walks DRHD/RMRR/ATSR/RHSA/ANDD/SATC/SIDP
+layouts and bounded device paths. IVRS accepts revisions 1/2, IVHD 10h/11h/40h,
+fixed device/alias/range entries, F0h HID entries and IVMD extents. Alternative IVHD
+formats for one engine are retained separately. The layouts follow Intel VT-d revision 4.0 and AMD IOMMU revision 3.10
+([AMD-authored specification mirror](https://kib.kiev.ua/x86docs/AMD/IOMMU/48882-3.10.pdf)).
+IVMD byte extents remain exact;
+D3 must check outward page rounding before creating mappings. Unknown delimited
+records are retained with `understood=false`. Unknown variable IVHD entry types
+have no generic stride: retain the enclosing record, mark it incomplete and stop
+walking that record. The flag describes structural decoder coverage, **not**
+assignment eligibility. Cross-record requester ownership, scope resolution,
+reserved-memory policy, engine selection and register capability checks belong
+to D3. No IOMMU registers are mapped or programmed by D1.
+
+The [PCI scanner](../kernel/pci/discovery.cpp) takes explicit roots and a read-only
+transport. Its inventory limit is 512 functions and 32 roots, with at most 256
+queued buses per root. Only reachable, firmware-configured buses are scanned;
+unconfigured bridges remain diagnostic. Bus ranges must descend within their
+parent window without sibling overlap or cycles. Width/alignment/range checks
+precede every read. Conventional/extended capability walkers track visited
+aligned offsets, check known minimum sizes and retain selected capability offsets.
+Unknown capabilities and ARI/SR-IOV remain diagnostic; this is not a full capability
+payload decoder. Duplicate known IDs clear their usable offset and set an
+ambiguity mask. QEMU 11.1.2's AMD IOMMU exposes this case with two MSI
+entries; later programming must resolve it explicitly. Raw assigned BAR values
+are copied without size probing; their extents remain unknown.
+
+`PCI_DISCOVERY=off` is the default. The `ecam` and `legacy` opt-ins enable the
+[Q35 laboratory adapter](../kernel/pci/q35.cpp) in ordinary kernel thread context
+after SMP startup. It checks Q35 host-bridge identity and requires one segment-zero,
+bus-0..255, 256-MiB MCFG window in the supported Q35 range. It rejects overlap with
+RAM, reclaim/NVS memory, modules and the framebuffer; the existing mapper also
+rejects RAM/cache aliases. This is an emulator profile, not physical root/resource
+discovery. There is no physical-device assignment or general resource registry.
+
+ECAM holds one supervisor NX/UC function page at a time and releases it before
+publishing inventory. Mapping operations hold no spinlock. The synchronous scanner
+has one owner; future concurrent callers need explicit transport ownership.
+`legacy` uses segment-zero CF8/CFC and the first 256 bytes only. Selector writes
+are serialized and restored; there are no writes to device configuration data.
+The laboratory profile still requires the checked Q35 MCFG window, even when
+selecting this diagnostic transport. Neither path sizes BARs, changes BME,
+renumbers buses, resets devices or changes interrupt routing. Inventory is kernel
+metadata and serial diagnostics, with no new syscall or userspace grant API.
+
+Run the profiles sequentially:
+
+```sh
+make -j2 test-pci
+make -j2 test-pci-discovery
+make -j2 test-pci-discovery-uefi
+make -j2 test-pci-legacy
+```
+
+The BIOS/OVMF runner uses two KVM vCPUs, production configuration
+(`SELF_TESTS=0 SCHED_DEBUG=0`), a nested bridge and multifunction root ports. It
+compares every BDF/vendor/device against QMP, checks expected MCFG/DMAR/IVRS
+presence and requires userspace/keytest startup. It runs no-IOMMU, Intel VT-d and
+AMD-Vi profiles, with private temporary OVMF variables and bounded process cleanup.
+Results live under `build/pci-test/results`; CF8 results use
+`build/pci-legacy-test/results`. These establish discovery, not functioning DMA
+or interrupt isolation. ASan/UBSan host tests cover parser truncation/checksums,
+address overflow, nonzero MCFG buses/segments, alternate AMD records, duplicate
+scopes/engines, capability cycles, bridge conflicts and inventory limits. Root
+ACPI tests cover optional-table dispatch and rollback.
+
+Validation on the N100 (2026-10-20): the six BIOS/OVMF ECAM profiles matched
+QMP (10 functions without/with Intel IOMMU, 11 with AMD), and BIOS CF8 matched all
+10 functions. The full host suite and production GPR audit passed. The service
+suite passed AUTO, required WAITPKG and AUTO with `waitpkg=off`, on two vCPUs.
+Required WAITPKG reported 1,941 worker and 226 dispatcher hardware attempts with
+zero PAUSE fallback; the masked run reported zero hardware attempts. These are
+functional coverage counters, not performance comparisons. A production OVMF
+boot with 5 GiB RAM and the UEFI PS/2/framebuffer regression also passed with
+discovery disabled. Logs are under
+`build/device-d1` and the inventory result directories above.
+
+Next is D2: resource claims, exclusive BAR probing/save/restore and root-provider
+integration. DMA and userspace activation remain gated until their later stages.

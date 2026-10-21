@@ -27,6 +27,12 @@ CPPFLAGS += -Iinclude -Ikernel/include
 # Forced backends exercise fallback code; they do not lower the required ISA.
 LOG_LEVEL ?= 2
 BASH ?= 1
+# Explicit emulator-only root provider; general physical roots require D2.
+PCI_DISCOVERY ?= off
+ifeq ($(filter $(PCI_DISCOVERY),off ecam legacy),)
+$(error PCI_DISCOVERY must be off, ecam or legacy)
+endif
+CPPFLAGS += -DTUNIX_PCI_DISCOVERY=$(if $(filter ecam,$(PCI_DISCOVERY)),1,$(if $(filter legacy,$(PCI_DISCOVERY)),2,0))
 SERVICE_DEMO ?= 0
 SERVICE_BENCHMARK ?= 0
 CPPFLAGS += -DTUNIX_BASH=$(BASH)

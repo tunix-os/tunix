@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Compare tunix's read-only Q35 inventory with QMP, under BIOS or OVMF."""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+from qemu_affinity import Qmp
+from smoke import LOCAL_QEMU, SGR
+import uefi
+
+
+def qmp_inventory(buses):
+    result = {}
+
+    def visit(bus, devices):
+        for device in devices:
+            address = (0, bus, device['slot'], device['function'])
+            identity = (device['id']['vendor'], device['id']['device'])
+            if address in result:
+                raise RuntimeError(f'duplicate QMP address {address}')
+            result[address] = identity
+            bridge = device.get('pci_bridge')
+            if bridge and 'devices' in bridge:
+                visit(bridge['bus']['secondary'], bridge['devices'])
+
+    for bus in buses:
+        visit(bus['bus'], bus['devices'])
+    return result
+
+
+def run(args, iommu):
+    label = f'{"uefi" if args.uefi else "bios"}-{iommu}-{args.transport}'
+    args.output.mkdir(parents=True, exist_ok=True)
+    serial = (args.output / f'{label}.serial').resolve()
+    log_path = args.output / f'{label}.qemu.log'
+    with tempfile.TemporaryDirectory(prefix='tunix-pci-') as work, log_path.open('w+b') as log:
+        work = Path(work)
+        command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
+                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', '512M',
+                   '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
+                   '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
+                   '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
+                   '-qmp', f'unix:{work}/qmp.sock,server=on,wait=off',
+                   '-device', 'pcie-root-port,id=rp1,bus=pcie.0,addr=2.0,multifunction=on',
+                   '-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=2.1,chassis=2',
+                   '-device', 'pcie-pci-bridge,id=bridge,bus=rp1',
+                   '-device', 'e1000,bus=bridge,addr=3',
+                   '-device', 'e1000e,bus=rp2,addr=0', *uefi.flags(args, work)]
+        if iommu != 'none':
+            command += ['-device', 'intel-iommu,intremap=on' if iommu == 'intel' else 'amd-iommu']
+        # These are sequential functional checks, not timing comparisons.
+        process = subprocess.Popen(command, stdout=log, stderr=log)
+        qmp = None
+        try:
+            qmp = Qmp(work / 'qmp.sock', process)
+            deadline = time.monotonic() + args.timeout
+            while time.monotonic() < deadline:
+                output = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                if 'keytest: ready>' in output:
+                    break
+                if process.poll() is not None or '[panic]' in output:
+                    raise RuntimeError(f'{label}: QEMU exited or kernel panicked; see {serial}')
+                time.sleep(.1)
+            else:
+                raise RuntimeError(f'{label}: boot timed out; see {serial}')
+            raw = qmp.command('query-pci')
+            (args.output / f'{label}.qmp.json').write_text(json.dumps(raw, indent=2) + '\n')
+            rows = re.findall(r'pci: function (0x[0-9a-f]+):(0x[0-9a-f]+):(0x[0-9a-f]+)\.(0x[0-9a-f]+) '
+                              r'id=(0x[0-9a-f]+):(0x[0-9a-f]+)', output)
+            guest = {}
+            for row in rows:
+                values = tuple(int(v, 16) for v in row)
+                if values[:4] in guest:
+                    raise RuntimeError(f'{label}: duplicate guest address')
+                guest[values[:4]] = values[4:]
+            expected = qmp_inventory(raw)
+            if guest != expected:
+                raise RuntimeError(f'{label}: inventory mismatch\nguest={guest}\nQMP={expected}')
+            if not any(a[1] for a in guest) or not any(a[3] for a in guest):
+                raise RuntimeError(f'{label}: missing nonzero bus/multifunction coverage')
+            match = re.search(r'pci: firmware MCFG=(\d+) DMAR=(\d+) IVRS=(\d+)', output)
+            if not match:
+                raise RuntimeError(f'{label}: missing firmware summary')
+            mcfg, dmar, ivrs = map(int, match.groups())
+            if mcfg != 1 or bool(dmar) != (iommu == 'intel') or bool(ivrs) != (iommu == 'amd'):
+                raise RuntimeError(f'{label}: unexpected firmware tables {match.groups()}')
+            marker = f'pci: read-only Q35 inventory complete functions={len(guest)} transport={args.transport}'
+            if marker not in output:
+                raise RuntimeError(f'{label}: missing completion marker')
+            print(f'PASS {label}: {len(guest)} functions match QMP; firmware records {match.groups()}')
+        finally:
+            if qmp is not None:
+                qmp.close()
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--disk', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--timeout', type=float, default=90)
+    parser.add_argument('--iommu', choices=('all', 'none', 'intel', 'amd'), default='all')
+    parser.add_argument('--transport', choices=('ECAM', 'CF8'), default='ECAM')
+    uefi.arguments(parser)
+    args = parser.parse_args()
+    for iommu in ('none', 'intel', 'amd') if args.iommu == 'all' else (args.iommu,):
+        run(args, iommu)
+
+
+if __name__ == '__main__':
+    main()

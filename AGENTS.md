@@ -210,7 +210,18 @@ Read `docs/device-protection.md` and `docs/device-contract.md` before extending
 device authority. D0 supplies pure checked-byte/range and lifecycle helpers in
 `kernel/device/contract.cpp`; `make test-device-contract` runs ASan/UBSan host
 coverage and compiles the same implementation with kernel flags. It is included
-in `make test`. No PCI discovery, DMA assignment or new device ABI is enabled yet.
+in `make test`. D1 adds checked copied MCFG/DMAR/IVRS parsing and read-only
+PCI inventory. `PCI_DISCOVERY=off` is default; `ecam` and `legacy` select an explicit
+Q35 laboratory root profile, never a physical-platform fallback. No DMA assignment
+or new device ABI exists. `make test-pci` covers production parsers/scanner under
+ASan/UBSan. Run `make -j2 test-pci-discovery`, `test-pci-discovery-uefi`, and
+`test-pci-legacy` sequentially: two KVM vCPUs, QMP inventory comparison, userspace
+startup, no/Intel/AMD IOMMU firmware profiles. The QEMU adapter maps one ECAM
+function page at a time; CF8 selector writes are serialized/restored, and neither
+transport writes configuration data. Firmware tables are bounded to 16 KiB and
+128 indexed records each; unknown records remain diagnostic. MCFG does not
+establish root ownership; D2 adds resource claims and namespace integration.
+Duplicate capabilities have no usable offset until explicitly resolved.
 D3 requires both Intel VT-d and AMD-Vi backends, with both interrupt-remapping
 paths in D4; D7 is physical qualification. Lifecycle evidence comes only from
 kernel adapters, not userspace claims. Every asynchronous publication retains

@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/memory.hpp>
+#include <kernel/io_firmware.hpp>
 
 namespace kernel::acpi {
 struct Gsi {
@@ -50,6 +51,7 @@ struct Hpet {
 struct Platform {
     static constexpr size_t max_processors = 256, max_io_apics = 32;
     static constexpr size_t max_nmis = 64, max_hpets = 8;
+    IoFirmware io;
     Processor processors[max_processors];
     IoApic io_apics[max_io_apics];
     Override overrides[16];
