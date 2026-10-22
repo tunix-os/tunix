@@ -1,0 +1,364 @@
+#include <kernel/iommu.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/console.hpp>
+
+namespace kernel::iommu {
+namespace {
+constexpr uint64_t amd_rw = 3ull << 61;
+
+uint64_t* words(uint64_t physical) {
+    return static_cast<uint64_t*>(memory::physical_pointer({physical}));
+}
+
+void publish(void* pointer, size_t bytes) {
+    // Mandatory CLFLUSH is sufficient for non-coherent remapping table walkers.
+    // Eight-byte steps also work independently of CPUID cache-line geometry.
+    for (size_t i = 0; i < bytes; i += 8) {
+        asm volatile("clflush (%0)" : : "r"(static_cast<char*>(pointer) + i) : "memory");
+    }
+    asm volatile("mfence" : : : "memory");
+}
+
+uint64_t allocate(size_t count = 1) {
+    const auto physical = memory::pages.allocate(count, 1, 0, 1ull << 39);
+    if (!physical) {
+        return 0;
+    }
+    auto* p = words(physical);
+    for (size_t i = 0; i < count * 512; ++i) {
+        p[i] = 0;
+    }
+    publish(p, count * 4096);
+    return physical;
+}
+
+void pause_poll() {
+    if (thread::current()) {
+        thread::sleep_until(clock::now() + 1000000);
+    } else {
+        asm volatile("pause");
+    }
+}
+}
+
+uint32_t Engine::read32(unsigned offset) const {
+    return *reinterpret_cast<volatile uint32_t*>(reinterpret_cast<uintptr_t>(registers_.base) +
+                                                 offset);
+}
+
+uint64_t Engine::read64(unsigned offset) const {
+    return *reinterpret_cast<volatile uint64_t*>(reinterpret_cast<uintptr_t>(registers_.base) +
+                                                 offset);
+}
+
+void Engine::write32(unsigned offset, uint32_t value) {
+    *reinterpret_cast<volatile uint32_t*>(reinterpret_cast<uintptr_t>(registers_.base) + offset) =
+        value;
+}
+
+void Engine::write64(unsigned offset, uint64_t value) {
+    *reinterpret_cast<volatile uint64_t*>(reinterpret_cast<uintptr_t>(registers_.base) + offset) =
+        value;
+}
+
+bool Engine::fail() {
+    console::write("iommu: engine uncertain; all backing retained\n");
+    uncertain_ = true;
+    return false;
+}
+
+bool Engine::wait32(unsigned offset, uint32_t mask, uint32_t value) {
+    const auto deadline = clock::now() + 1000000000;
+    do {
+        if ((read32(offset) & mask) == value) {
+            return true;
+        }
+        pause_poll();
+    } while (clock::now() < deadline);
+    return fail();
+}
+
+bool Engine::command(uint64_t low, uint64_t high) {
+    const bool intel = scope_.vendor == Vendor::intel;
+    const uint32_t next = (tail_ + 16) & 4095;
+    const auto head = read64(intel ? 0x80 : 0x2000);
+    if (head >= 4096 || (head & 15) || next == head || uncertain_) {
+        return fail();
+    }
+    auto* entry = words(queue_) + tail_ / 8;
+    entry[0] = low;
+    entry[1] = high;
+    publish(entry, 16);
+    tail_ = next;
+    write64(intel ? 0x88 : 0x2008, tail_);
+    return true;
+}
+
+bool Engine::complete() {
+    if (sequence_ == UINT32_MAX) {
+        return fail();
+    }
+    const uint64_t sequence = ++sequence_;
+    auto* status = words(completion_);
+    __atomic_store_n(status, uint64_t(0), __ATOMIC_RELEASE);
+    publish(status, 8);
+    const bool intel = scope_.vendor == Vendor::intel;
+    if (!command(intel ? 5 | (1 << 5) | (1 << 6) | (sequence << 32)
+                       : (1ull << 60) | completion_ | 5,
+                 intel ? completion_ : sequence)) {
+        return false;
+    }
+    const auto deadline = clock::now() + 1000000000;
+    do {
+        if (__atomic_load_n(status, __ATOMIC_ACQUIRE) == sequence) {
+            return true;
+        }
+        if ((intel && (read32(0x34) & (1 << 4))) || (!intel && !(read64(0x2020) & (1 << 4)))) {
+            return fail();
+        }
+        pause_poll();
+    } while (clock::now() < deadline);
+    return fail();
+}
+
+bool Engine::initialize(const Scope& scope) {
+    if (registers_.base || scope.segment || !scope.registers ||
+        (scope.vendor == Vendor::intel && !scope.register_pages) ||
+        (scope.vendor == Vendor::amd && scope.register_pages != 4)) {
+        return false;
+    }
+    scope_ = scope;
+    registers_ = memory::map_device({scope.registers}, scope.register_pages);
+    if (!registers_.base) {
+        return false;
+    }
+    const bool intel = scope.vendor == Vendor::intel;
+    // Never replace an enabled firmware engine or silently enable a bypass.
+    if ((intel && (read32(0x1c) & 0xff800000u)) || (!intel && read64(0x18))) {
+        return fail();
+    }
+    if (intel) {
+        capability_ = read64(8);
+        const auto extended = read64(0x10);
+        const unsigned fault_end =
+            ((capability_ >> 24) & 1023) * 16 + (((capability_ >> 40) & 255) + 1) * 16;
+        // Legacy 39-bit second-stage tables and queued invalidation with both
+        // read/write drains. Reject unsupported hardware before publication.
+        if (!(capability_ & (1 << 9)) || !(extended & 2) ||
+            (capability_ & (3ull << 54)) != (3ull << 54) ||
+            fault_end > scope.register_pages * 4096u) {
+            return fail();
+        }
+    }
+    directory_ = allocate(intel ? 1 : 512);
+    queue_ = allocate();
+    completion_ = allocate();
+    events_ = intel ? 0 : allocate();
+    blocked_ = intel ? 0 : allocate();
+    if (!directory_ || !queue_ || !completion_ || (!intel && (!events_ || !blocked_))) {
+        return fail(); // All allocations stay charged to this failed engine.
+    }
+    if (intel) {
+        write32(0x38, 1u << 31); // Fault interrupt masked; D3 polls bounded records.
+        write64(0x20, directory_);
+        write32(0x18, 1u << 30);
+        if (!wait32(0x1c, 1u << 30, 1u << 30)) {
+            return false;
+        }
+        write64(0x90, queue_); // 128-bit descriptors, 256 entries.
+        write64(0x88, 0);
+        write32(0x18, 1u << 26);
+        if (!wait32(0x1c, 1u << 26, 1u << 26) || !command(0x11, 0) || !command(0xd2, 0) ||
+            !complete()) {
+            return false;
+        }
+        write32(0x18, (1u << 31) | (1u << 26));
+        if (!wait32(0x1c, 1u << 31, 1u << 31)) {
+            return false;
+        }
+    } else {
+        auto* dt = words(directory_);
+        for (size_t i = 0; i < 65536; ++i) {
+            dt[i * 4] = blocked_ | amd_rw | (3 << 9) | 3; // Empty paging root: reject all DMA.
+        }
+        publish(dt, 512 * 4096);
+        write64(0x00, directory_ | 511);
+        write64(0x08, queue_ | (8ull << 56));
+        write64(0x10, events_ | (8ull << 56));
+        write64(0x20, 0); // No exclusion/bypass range.
+        write64(0x28, 0);
+        write64(0x2000, 0);
+        write64(0x2008, 0);
+        write64(0x2010, 0);
+        write64(0x2018, 0);
+        write64(0x18, 1 | (1 << 2) | (1 << 12));
+        if (!wait32(0x2020, (1 << 3) | (1 << 4), (1 << 3) | (1 << 4))) {
+            return false;
+        }
+        // Populate no bypass entries. Invalidate the complete finite requester
+        // space before any bus master is enabled, in bounded queue batches.
+        for (uint32_t requester = 0; requester < 65536; ++requester) {
+            if (!command((2ull << 60) | requester, 0) ||
+                ((requester & 127) == 127 && !complete())) {
+                return false;
+            }
+        }
+    }
+    ready_ = true;
+    console::printf("iommu: %s blocked default; queued completion verified\n",
+                    intel ? "VT-d" : "AMD-Vi");
+    return true;
+}
+
+bool Engine::invalidate(const Domain& domain) {
+    if (scope_.vendor == Vendor::intel) {
+        // Initial bounded backend uses global invalidation; no per-I/O calls.
+        return command(0x11, 0) && command(0xd2, 0) && complete();
+    }
+    return command((2ull << 60) | domain.requester, 0) &&
+           command((3ull << 60) | (uint64_t(domain.id) << 32), 0x7ffffffffffff003ull) && complete();
+}
+
+bool Engine::attach(Domain& domain, uint16_t requester) {
+    if (!healthy() || domain.id || domain_count_ == 8) {
+        return false;
+    }
+    for (size_t i = 0; i < domain_count_; ++i) {
+        if (requesters_[i] == requester) {
+            return false; // Aliased functions cannot acquire separate domains.
+        }
+    }
+    const auto tables = allocate(3);
+    if (!tables) {
+        return false;
+    }
+    domain = {tables, next_domain_++, requester, false};
+    requesters_[domain_count_++] = requester;
+    const bool intel = scope_.vendor == Vendor::intel;
+    auto* root = words(tables);
+    root[0] = (tables + 4096) | (intel ? 3 : amd_rw | (2 << 9) | 1);
+    root[512] = (tables + 8192) | (intel ? 3 : amd_rw | (1 << 9) | 1);
+    publish(root, 3 * 4096);
+    if (intel) {
+        const auto bus = requester >> 8;
+        if (!contexts_[bus]) {
+            contexts_[bus] = allocate();
+            if (!contexts_[bus]) {
+                return fail();
+            }
+            auto* entry = words(directory_) + bus * 2;
+            entry[0] = contexts_[bus] | 1;
+            publish(entry, 16);
+        }
+        auto* context = words(contexts_[bus]) + (requester & 255) * 2;
+        context[1] = (uint64_t(domain.id) << 8) | 1;
+        context[0] = tables | 1;
+        publish(context, 16);
+    } else {
+        auto* entry = words(directory_) + requester * 4;
+        entry[1] = domain.id;
+        entry[0] = tables | amd_rw | (3 << 9) | 3;
+        publish(entry, 32);
+    }
+    domain.attached = true; // Publication precedes invalidation acknowledgement.
+    return invalidate(domain);
+}
+
+bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bool write) {
+    if (!healthy() || !domain.attached || !domain.id || !physical || physical >= (1ull << 39) ||
+        !iova || iova >= (1ull << 21) || ((iova | physical) & 4095) || (!read && !write)) {
+        return false;
+    }
+    auto* entry = words(domain.tables + 8192) + iova / 4096;
+    if (*entry) {
+        return false;
+    }
+    const auto permissions = uint64_t(read) | (uint64_t(write) << 1);
+    *entry = physical | (scope_.vendor == Vendor::intel ? permissions : (permissions << 61) | 1);
+    publish(entry, 8);
+    return invalidate(domain);
+}
+
+bool Engine::unmap(Domain& domain, uint64_t iova) {
+    if (!healthy() || !domain.attached || !iova || iova >= (1ull << 21) || (iova & 4095)) {
+        return false;
+    }
+    auto* entry = words(domain.tables + 8192) + iova / 4096;
+    if (!*entry) {
+        return false;
+    }
+    *entry = 0;
+    publish(entry, 8);
+    return invalidate(domain);
+}
+
+bool Engine::block(Domain& domain) {
+    if (!healthy() || !domain.attached) {
+        return false;
+    }
+    if (scope_.vendor == Vendor::intel) {
+        auto* entry = words(contexts_[domain.requester >> 8]) + (domain.requester & 255) * 2;
+        entry[0] = 0;
+        publish(entry, 16);
+    } else {
+        auto* entry = words(directory_) + domain.requester * 4;
+        entry[0] = blocked_ | amd_rw | (3 << 9) | 3;
+        publish(entry, 32);
+    }
+    domain.attached = false;
+    return invalidate(domain);
+}
+
+bool Engine::faults(Fault* output, size_t capacity, size_t& count) {
+    count = 0;
+    if (!healthy() || !output || !capacity) {
+        return false;
+    }
+    if (scope_.vendor == Vendor::intel) {
+        const auto status = read32(0x34);
+        console::printf("iommu: VT-d fault-status=%x\n", uint64_t(status));
+        if (status & 0x7d) { // Overflow, queue/completion/page-request errors.
+            return fail();
+        }
+        const unsigned records = ((capability_ >> 40) & 255) + 1;
+        const unsigned base = ((capability_ >> 24) & 1023) * 16;
+        for (unsigned i = 0; i < records; ++i) {
+            const auto high = read64(base + i * 16 + 8);
+            if (!(high & (1ull << 63))) {
+                continue;
+            }
+            if (count == capacity) {
+                return fail();
+            }
+            output[count++] = {read64(base + i * 16) & ~4095ull, static_cast<uint16_t>(high),
+                               static_cast<uint16_t>((high >> 32) & 255), !(high & (1ull << 62))};
+            write64(base + i * 16 + 8, 1ull << 63);
+        }
+    } else {
+        if (read64(0x2020) & 1) {
+            return fail(); // Overflow destroys complete fault attribution.
+        }
+        const auto tail = read64(0x2018);
+        if (tail >= 4096 || (tail & 15)) {
+            return fail();
+        }
+        while (event_head_ != tail) {
+            if (count == capacity) {
+                return fail();
+            }
+            auto* entry = reinterpret_cast<volatile uint64_t*>(words(events_) + event_head_ / 8);
+            const auto low = entry[0], high = entry[1];
+            console::printf("iommu: AMD-Vi event low=%x high=%x\n", low, high);
+            if ((low >> 60) != 2) {
+                return fail();
+            }
+            output[count++] = {high, static_cast<uint16_t>(low), 2, bool(low & (1ull << 53))};
+            event_head_ = (event_head_ + 16) & 4095;
+        }
+        write64(0x2010, event_head_);
+        write64(0x2020, 2);
+    }
+    return true;
+}
+}

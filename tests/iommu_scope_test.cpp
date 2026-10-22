@@ -1,0 +1,142 @@
+#include <kernel/iommu_scope.hpp>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+using namespace kernel;
+
+namespace {
+acpi::IoFirmware firmware;
+pci::Inventory inventory;
+uint32_t bridge_type = 7 << 4;
+
+bool read(void*, pci::Address, uint16_t, unsigned, uint32_t& value) {
+    value = bridge_type;
+    return true;
+}
+
+pci::Config config{nullptr, read, 4096};
+
+void put(uint8_t* p, uint64_t v, unsigned size) {
+    for (unsigned i = 0; i < size; ++i) {
+        p[i] = v >> (i * 8);
+    }
+}
+
+void reset() {
+    firmware = {};
+    inventory = {};
+    inventory.count = 2;
+    inventory.functions[0].address = {0, 1, 0, 0};
+    inventory.functions[0].header = 1;
+    inventory.functions[0].parent = UINT16_MAX;
+    inventory.functions[0].secondary = 2;
+    inventory.functions[0].subordinate = 2;
+    inventory.functions[0].capabilities[pci::pcie] = 0x40;
+    inventory.functions[1].address = {0, 2, 1, 0};
+    inventory.functions[1].parent = 0;
+    bridge_type = 7 << 4;
+}
+
+void dmar() {
+    auto& table = firmware.dmar;
+    table.length = 64;
+    table.count = 1;
+    table.understood = true;
+    table.records[0] = {48, 16, 0};
+    auto* p = table.bytes + 48;
+    p[4] = 1;
+    put(p + 8, 0xfed90000, 8);
+}
+
+void ivrs() {
+    auto& table = firmware.ivrs;
+    table.length = 96;
+    table.count = 1;
+    table.understood = true;
+    table.records[0] = {48, 48, 0x11};
+    auto* p = table.bytes + 48;
+    put(p + 4, 0x10, 2);
+    put(p + 8, 0xfed80000, 8);
+    p[40] = 0x42;
+    put(p + 41, 0x208, 2);
+    put(p + 45, 0x200, 2);
+}
+}
+
+int main() {
+    iommu::Scope result;
+    reset();
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::absent);
+    dmar();
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::none);
+    assert(result.vendor == iommu::Vendor::intel && result.requester == 0x200 &&
+           result.registers == 0xfed90000);
+    // A conventional bridge aliases to its own BDF, not its secondary bus.
+    inventory.functions[0].capabilities[pci::pcie] = 0;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::none);
+    assert(result.requester == 0x100);
+    inventory.functions[0].parent = 0;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::topology);
+    reset();
+    dmar();
+    auto& table = firmware.dmar;
+    table.records[1] = {64, 16, 0};
+    std::memcpy(table.bytes + 64, table.bytes + 48, 16);
+    table.count = 2;
+    table.length = 80;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::ambiguous);
+    table.records[1].type = 1;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::reserved);
+    reset();
+    dmar();
+    auto* p = firmware.dmar.bytes + 48;
+    p[4] = 0;
+    p[16] = 2;
+    p[17] = 8;
+    p[21] = 1;
+    p[22] = 0;
+    p[23] = 0;
+    firmware.dmar.records[0].length = 24;
+    firmware.dmar.length = 72;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::none);
+    p[16] = 1; // An endpoint scope cannot name a bridge.
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::topology);
+    reset();
+    ivrs();
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::none);
+    assert(result.vendor == iommu::Vendor::amd && result.requester == 0x200);
+    firmware.ivrs.bytes[48 + 45] = 1;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) ==
+           iommu::ScopeError::unsupported);
+    reset();
+    ivrs();
+    auto& amd = firmware.ivrs;
+    // Alias range uses its explicit endpoint; preserve sharing across functions.
+    amd.bytes[88] = 0x43;
+    put(amd.bytes + 89, 0x200, 2);
+    amd.bytes[96] = 4;
+    put(amd.bytes + 97, 0x2ff, 2);
+    amd.length = 100;
+    amd.records[0].length = 52;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::none);
+    inventory.functions[1].address.function = 7;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::none);
+    assert(result.requester == 0x200);
+    // Consistent IVHD alternatives select the richer format; inconsistent scope
+    // bytes and overlapping unit ownership refuse authority transactionally.
+    amd.records[1] = {100, 36, 0x10};
+    std::memcpy(amd.bytes + 100, amd.bytes + 48, 24);
+    std::memcpy(amd.bytes + 124, amd.bytes + 88, 12);
+    amd.count = 2;
+    amd.length = 136;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::none);
+    amd.bytes[129] ^= 1;
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::ambiguous);
+    assert(!result.registers);
+    reset();
+    ivrs();
+    dmar();
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::ambiguous);
+    std::puts("PASS IOMMU scope paths, aliases, alternatives and refusal gates");
+}

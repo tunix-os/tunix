@@ -304,6 +304,17 @@ bool quiesce_fixture(ConfigWriter io, const Function& f, uint64_t owner, Acquisi
 
 }
 
+bool claim_q35_controller(const Inventory& inventory, size_t index, uint64_t base, uint64_t bytes) {
+    if (index >= inventory.count || !bytes || bytes > UINT64_MAX - base) {
+        return false;
+    }
+    ResourceToken parent;
+    const Space space{SpaceKind::memory, 0};
+    const Range range{base, base + bytes};
+    return enclosing(space, range, inventory.functions[index].parent, parent) &&
+           claim(space, range, ClaimKind::exclusive, index + 2, root_parent, parent);
+}
+
 bool prepare_q35_resources(const acpi::Ecam& ecam) {
     return prepare(ecam);
 }

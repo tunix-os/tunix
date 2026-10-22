@@ -240,8 +240,14 @@ no/Intel/AMD IOMMU firmware, with BIOS and OVMF. Namespace injection, full host,
 AUTO, required WAITPKG and masked-fallback service tests passed for D2.
 Real physical ACPI takeover/ownership remains a gate before physical assignment;
 AHCI/storage remains later work.
-D3 requires both Intel VT-d and AMD-Vi backends, with both interrupt-remapping
-paths in D4; D7 is physical qualification. Lifecycle evidence comes only from
+The user approved proceeding through D6 with VT-d tested on 2026-10-22.
+AMD-Vi completion/qualification and its D4 remapper are deferred to another
+system. Preserve the partial AMD backend and QEMU fault-field reproducer; its
+emulation bugs are independent of host CPU vendor. `IOMMU_LAB=1` requires the
+D2 profile. `test-iommu`/`test-iommu-uefi` default to Intel;
+`IOMMU_TEST_VENDOR=amd` explicitly runs the currently failing AMD qualification.
+`test-iommu-scope` is included in `make test`. Read the current checkpoint in
+`docs/device-protection.md`. D7 remains physical qualification. Lifecycle evidence comes only from
 kernel adapters, not userspace claims. Every asynchronous publication retains
 an enrollment until completion/cancellation is established. Revocation does not
 release pending work or DMA backing; reclaimability and safe device reuse are

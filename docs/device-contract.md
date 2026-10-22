@@ -319,8 +319,12 @@ queue descriptor or drain bit leaks into the user protocol or common lifecycle.
 
 Both backends must prove the common postconditions using their own specification;
 one may not emulate an unsupported guarantee with a successful no-op. D3 includes
-both emulated engines, independent of host CPU vendor. D4 extends both to IRQs;
-D7 qualifies real machines separately. The abstract completion state machine in
+both emulated engines, independent of host CPU vendor. The 2026-10-22 user-approved
+sequencing amendment defers AMD-Vi completion/qualification to a later system and
+allows D3-D6 to proceed with VT-d tested. Keep AMD code and failing emulator
+evidence explicitly unqualified; never substitute an Intel result for AMD coverage.
+D4's AMD interrupt-remapping path is likewise deferred. D7 qualifies real machines
+separately. The abstract completion state machine in
 D0 is not an implemented or validated Intel/AMD register sequence. Pin vendor
 manual revisions when implementing the corresponding backend.
 

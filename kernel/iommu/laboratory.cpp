@@ -1,0 +1,294 @@
+#include <kernel/iommu_laboratory.hpp>
+#include <kernel/iommu.hpp>
+#include <kernel/acpi.hpp>
+#include <kernel/pci_laboratory.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/console.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/irq_state.hpp>
+#include <kernel/x86_io.hpp>
+
+namespace kernel::iommu {
+namespace {
+Engine engine;
+Domain domains[2];
+memory::DeviceMapping devices[2];
+uint64_t backing[3];
+
+struct Work {
+    pci::Config config;
+    const pci::Inventory* inventory;
+    const acpi::Ecam* ecam;
+    bool success;
+};
+
+bool edu(const pci::Function& f) {
+    return f.vendor == 0x1234 && f.device_id == 0x11e8;
+}
+
+bool command(const acpi::Ecam& ecam, const pci::Function& f, bool master) {
+    uint64_t physical;
+    if (!pci::ecam_address(ecam, f.address, 4, 2, physical) || (master && !edu(f))) {
+        return false;
+    }
+    auto mapping = memory::map_device({physical & ~4095ull}, 1);
+    if (!mapping.base) {
+        return false;
+    }
+    auto* value =
+        reinterpret_cast<volatile uint16_t*>(reinterpret_cast<uintptr_t>(mapping.base) + 4);
+    const uint16_t desired = (*value & ~4u) | (master ? 4 : 0);
+    *value = desired;
+    const bool okay = *value == desired;
+    return memory::unmap_device(mapping) && okay;
+}
+
+bool handoff(Work& work) {
+    const auto& inventory = *work.inventory;
+    for (size_t i = 0; i < inventory.count; ++i) {
+        const auto& f = inventory.functions[i];
+        const bool chipset = f.vendor == 0x8086 && (f.device_id == 0x29c0 ||
+                                                    f.device_id == 0x2918 || f.device_id == 0x2930);
+        const bool bridge = (f.header & 0x7f) == 1;
+        const bool display = f.vendor == 0x1234 && f.device_id == 0x1111;
+        const bool unit = f.vendor == 0x1022 && f.device_id == 0x1419;
+        const bool sata = f.vendor == 0x8086 && f.device_id == 0x2922;
+        if (sata) {
+            // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
+            // is a bounded handoff check, not a storage driver or reset claim.
+            const uint64_t base = f.bars[5] & ~15u;
+            if (!base || (base & 4095) || !pci::claim_q35_controller(inventory, i, base, 4096)) {
+                return false;
+            }
+            auto mapping = memory::map_device({base}, 1);
+            if (!mapping.base) {
+                return false;
+            }
+            auto* reg = static_cast<volatile uint32_t*>(mapping.base);
+            const auto ports = reg[0xc / 4];
+            bool idle = !(reg[4 / 4] & 1); // HBA reset not in progress.
+            for (unsigned p = 0; p < 6; ++p) {
+                if (ports & (1u << p)) {
+                    const unsigned offset = (0x100 + p * 0x80) / 4;
+                    idle &= reg[offset + 0x34 / 4] == 0 && reg[offset + 0x38 / 4] == 0;
+                }
+            }
+            idle &= !(ports & ~63u);
+            if (!memory::unmap_device(mapping) || !idle) {
+                return false;
+            }
+        } else if (!chipset && !bridge && !display && !unit && !edu(f)) {
+            console::printf("iommu: unsupported handoff device=%x:%x\n", uint64_t(f.vendor),
+                            uint64_t(f.device_id));
+            return false;
+        }
+        if (!unit && !command(*work.ecam, f, false)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool transfer(unsigned device, uint64_t iova, bool to_memory, uint64_t bytes = 256) {
+    auto* reg = static_cast<volatile uint64_t*>(devices[device].base);
+    if (reg[0x98 / 8] & 1) {
+        return false;
+    }
+    reg[0x80 / 8] = to_memory ? 0x40000 : iova;
+    reg[0x88 / 8] = to_memory ? iova : 0x40000;
+    reg[0x90 / 8] = bytes;
+    reg[0x98 / 8] = to_memory ? 3 : 1; // No interrupt request in D3.
+    const auto deadline = clock::now() + 2000000000;
+    do {
+        if (!(reg[0x98 / 8] & 1)) {
+            return true;
+        }
+        thread::sleep_until(clock::now() + 1000000);
+    } while (clock::now() < deadline);
+    return false;
+}
+
+bool fault(unsigned device, uint64_t address) {
+    Fault records[16];
+    size_t count;
+    if (!engine.faults(records, 16, count) || !count) {
+        console::write("iommu: expected fault absent or engine unhealthy\n");
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        console::printf("iommu: fault source=%x expected=%x address=%x reason=%u\n",
+                        uint64_t(records[i].requester), uint64_t(domains[device].requester),
+                        records[i].address, uint64_t(records[i].reason));
+        if (records[i].requester != domains[device].requester ||
+            (records[i].address & ~4095ull) != address) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool run(Work& work) {
+    size_t targets[2], count = 0;
+    Scope scopes[2];
+    const auto& inventory = *work.inventory;
+    for (size_t i = 0; i < inventory.count; ++i) {
+        const auto& f = inventory.functions[i];
+        if (!edu(f)) {
+            continue;
+        }
+        if (count == 2 || f.capabilities[pci::ats] || f.capabilities[pci::pasid] ||
+            f.capabilities[pci::pri] || f.ambiguous_capabilities) {
+            return false;
+        }
+        const auto error = resolve(acpi::platform().io, inventory, work.config, i, scopes[count]);
+        if (error != ScopeError::none) {
+            console::printf("iommu: scope rejected code=%u\n", uint64_t(error));
+            return false;
+        }
+        targets[count++] = i;
+    }
+    if (count != 2 || scopes[0].vendor != scopes[1].vendor ||
+        scopes[0].registers != scopes[1].registers || scopes[0].requester == scopes[1].requester ||
+        scopes[0].registers !=
+            (scopes[0].vendor == Vendor::intel ? 0xfed90000ull : 0xfed80000ull)) {
+        return false;
+    }
+    console::printf("iommu: resolved sources=%x,%x unit=%x\n", uint64_t(scopes[0].requester),
+                    uint64_t(scopes[1].requester), scopes[0].registers);
+    if (!handoff(work) || !engine.initialize(scopes[0])) {
+        console::write("iommu: handoff or engine initialization failed\n");
+        return false;
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        backing[i] =
+            memory::pages.allocate(1, 1, memory::pages.limit() > (1ull << 32) ? (1ull << 32) : 0);
+        if (!backing[i]) {
+            return false;
+        }
+        auto* p = static_cast<uint8_t*>(memory::physical_pointer({backing[i]}));
+        for (unsigned b = 0; b < 4096; ++b) {
+            p[b] = i ? 0xa5 : uint8_t(b ^ 0x5a);
+        }
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto& f = inventory.functions[targets[i]];
+        devices[i] = memory::map_device({f.bars[0] & ~15ull}, 1);
+        domains[i].requester = scopes[i].requester;
+        if (!devices[i].base) {
+            return false;
+        }
+        // Default denial is exercised with a real bus master before attachment.
+        if (engine.vendor() == Vendor::intel &&
+            (!command(*work.ecam, f, true) || !transfer(i, 0x1000, true, 1) || !fault(i, 0x1000) ||
+             !command(*work.ecam, f, false))) {
+            return false;
+        }
+        if (!engine.attach(domains[i], scopes[i].requester)) {
+            console::write("iommu: attach failed\n");
+            return false;
+        }
+    }
+    if (!engine.map(domains[0], 0x1000, backing[0], true, true) ||
+        !engine.map(domains[0], 0x2000, backing[1], false, true) ||
+        !engine.map(domains[1], 0x3000, backing[2], true, true)) {
+        console::write("iommu: initial mappings failed\n");
+        return false;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!command(*work.ecam, inventory.functions[targets[i]], true)) {
+            return false;
+        }
+    }
+    console::write("iommu: attached/mapped; starting actual DMA\n");
+    if (!transfer(0, 0x1000, false) || !transfer(0, 0x2000, true)) {
+        return false;
+    }
+    auto* source = static_cast<uint8_t*>(memory::physical_pointer({backing[0]}));
+    auto* destination = static_cast<uint8_t*>(memory::physical_pointer({backing[1]}));
+    auto* foreign = static_cast<uint8_t*>(memory::physical_pointer({backing[2]}));
+    for (unsigned b = 0; b < 4096; ++b) {
+        if (source[b] != uint8_t(b ^ 0x5a) || destination[b] != (b < 256 ? source[b] : 0xa5) ||
+            foreign[b] != 0xa5) {
+            console::printf("iommu: data mismatch offset=%u source=%x dest=%x foreign=%x\n",
+                            uint64_t(b), uint64_t(source[b]), uint64_t(destination[b]),
+                            uint64_t(foreign[b]));
+            fault(0, 0x1000);
+            return false;
+        }
+    }
+    Fault records[16];
+    size_t faults;
+    if (!engine.faults(records, 16, faults) || faults) {
+        return false;
+    }
+    console::write("iommu: allowed bidirectional DMA and surrounding canaries verified\n");
+    // Restrict the source mapping to read-only after the successful transfer. This
+    // explicitly qualifies permission changes plus their completed invalidation.
+    if (!engine.unmap(domains[0], 0x1000) ||
+        !engine.map(domains[0], 0x1000, backing[0], true, false)) {
+        return false;
+    }
+    for (unsigned b = 0; b < 4096; ++b) {
+        source[b] = uint8_t(b ^ 0xc3);
+    }
+    const uint64_t rejected[] = {0x4000, 0x3000, 0x1000};
+    for (uint64_t address : rejected) {
+        if (!transfer(0, address, true, 1) || !fault(0, address)) {
+            return false;
+        }
+    }
+    if (!transfer(1, 0x2000, true, 1) || !fault(1, 0x2000) || !engine.unmap(domains[0], 0x2000) ||
+        !transfer(0, 0x2000, true, 1) || !fault(0, 0x2000)) {
+        return false;
+    }
+    for (unsigned b = 0; b < 4096; ++b) {
+        if (source[b] != uint8_t(b ^ 0xc3) ||
+            destination[b] != (b < 256 ? uint8_t(b ^ 0x5a) : 0xa5) || foreign[b] != 0xa5) {
+            return false;
+        }
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        // Quiescent EDU has completed its last request. Keep BME set briefly
+        // after blocking to prove the withdrawn context denies actual DMA.
+        if (!engine.block(domains[i]) ||
+            (engine.vendor() == Vendor::intel &&
+             (!transfer(i, 0x1000, true, 1) || !fault(i, 0x1000))) ||
+            !command(*work.ecam, inventory.functions[targets[i]], false)) {
+            return false;
+        }
+    }
+    if (backing[0] >= (1ull << 32) && backing[1] >= (1ull << 32) && backing[2] >= (1ull << 32)) {
+        console::write("iommu: DMA backing above 4 GiB verified\n");
+    }
+    // Published engine/domain structures remain boot-owned, including in every
+    // failure path. General release/reuse belongs to the retirement stage.
+    console::write(
+        "iommu: DMA permissions/unmapped/foreign/retired faults verified; canaries intact\n");
+    return true;
+}
+
+void worker(void* context) {
+    auto& work = *static_cast<Work*>(context);
+    work.success = run(work);
+}
+}
+
+bool test_q35(pci::Config config, const pci::Inventory& inventory, const acpi::Ecam& ecam) {
+    Work work{config, &inventory, &ecam, false};
+    auto* task = thread::create(worker, &work, x86::current_cpu().id);
+    if (!task) {
+        return false;
+    }
+    {
+        x86::IrqGuard restore_interrupts;
+        x86::enable_interrupts();
+        while (!thread::finished(*task)) {
+            if (!thread::run_one()) {
+                x86::pause();
+            }
+        }
+    }
+    return thread::reap(*task) && work.success;
+}
+}

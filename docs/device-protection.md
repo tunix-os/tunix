@@ -655,7 +655,7 @@ integration. DMA and userspace activation remain gated until their later stages.
 
 ## D2 AML discovery foundation (2026-10-21)
 
-The initial foundation, subsequently integrated below, The new `ACPI_NAMESPACE=1` option uses a pinned, vendored
+The initial `ACPI_NAMESPACE=1` discovery foundation uses a pinned, vendored
 [uACPI 7.0.0](../third_party/uacpi/README.tunix.md) interpreter and resource decoder;
 its default is zero. There is no hand-written AML parser. Upstream files are
 unchanged, and ordinary builds need no network access. C objects use freestanding,
@@ -795,3 +795,129 @@ interrupts and restores the caller's IF afterward. Every injected `_BBN` method
 now executes `Sleep(1)` before returning, exercising a real timer park/wake.
 All 26 BIOS/OVMF inventory and injected-AML cases passed again with this fix;
 see `build/device-d2/aml-sleep-{bios,uefi}.log`.
+
+## Historical D3 checkpoint: emulator fault reporting (2026-10-22)
+
+At this checkpoint D3 was **not complete**. The worktree contained an opt-in `IOMMU_LAB=1` prototype
+requiring the D2 ECAM/resource/namespace profile. D4-D6 have not begun. This
+checkpoint does not authorize user or physical device assignment. Default builds
+leave the IOMMU experiment disabled, and the vanilla QEMU checkout remains at
+`4fc49f46dc` without local changes.
+
+The prototype resolves Intel DRHD endpoint/subhierarchy paths and include-all
+fallbacks, and AMD IVHD select/range/alias entries with matching legacy/extended
+alternatives. It derives conventional-bridge requester aliases from the actual
+inventory and PCIe bridge type. Ambiguous coverage, unsupported firmware,
+reserved-memory requirements and inconsistent topology reject authority.
+`test-iommu-scope` runs the production resolver under ASan/UBSan. This is not yet
+a complete physical isolation-group/ACS policy.
+
+The initial control plane has one boot-owned remapping unit, at most eight
+non-reused domains and a 2-MiB IOVA aperture per domain, using 4-KiB pages and
+39-bit walks. Intel uses legacy root/context tables and queued invalidation;
+AMD uses a full device table, command ring and event ring. AMD blocked entries
+point to an empty paging root, not a mode-zero bypass. Before BME is admitted,
+the laboratory handoff verifies EDU idle state and that QEMU's ICH9 AHCI has no
+active/queued commands, rejects unknown devices and disables other bus masters.
+All tables, test backing and mappings remain boot-owned even on failure; this is
+not the general D6 reclamation implementation. Commands use bounded completion
+waits, and a failed completion/overflow refuses further authority.
+
+`tools/iommu_test.py` uses two separate PCIe-to-PCI bridges, each with one EDU,
+so source IDs are `0x0200` and `0x0400`. Both firmware profiles use two KVM vCPUs
+and preserve serial/QEMU logs and exact launch commands. AMD requires QEMU's
+explicit `dma-remap=on`; its default does not exercise DMA translation despite
+advertising the firmware/capability interface. No instruction or hardware
+capability is faked.
+
+Intel BIOS and OVMF runs passed: allowed bidirectional DMA, a read/write-to-read-only
+permission change followed by invalidation, unmapped and foreign-domain writes,
+withdrawn-mapping writes, source/address fault attribution and unchanged canaries.
+Both then reached userspace/keyboard startup. Host scope tests and production
+C/C++ GPR audits passed. This is functional emulator evidence, not physical VT-d
+qualification or performance data.
+
+AMD BIOS and OVMF runs passed queued completion and allowed bidirectional DMA,
+then rejected the deliberately invalid event evidence. A **one-byte write from
+requester `0x0200` to unmapped IOVA `0x4000`** returned:
+
+```text
+iommu: AMD-Vi event low=0x200a000000000000 high=0x0
+iommu: fault source=0x0 expected=0x200 address=0x0 reason=2
+```
+
+The retained QEMU source explains both corrupt fields:
+
+- `amdvi_page_walk()` calls `amdvi_page_fault()` with `as->devfn`, omitting the
+  bus byte used for the actual device-table lookup.
+- `amdvi_setevent_bits()` calculates its mask from the absolute bit offset.
+  Encoding the address uses offset 64, causing `MAKE_64BIT_MASK(64, 64)` to shift
+  a 64-bit value by 64 instead of using the offset within the selected word.
+- The same fault path also unconditionally marks the event as an interrupt;
+  event flag encoding, cached-permission fault reporting and overflow handling
+  require review before D4's fault/storm gates can be trusted.
+
+AMD's published IOMMU specification, revision 3.10, section 2.5.2/Table 57,
+requires the device ID that caused the lookup and the faulting address. Copies
+of that primary specification remain in `build/device-d1/amd-iommu-3.10.{pdf,txt}`.
+The emulator's source is `qemu/hw/i386/amd_iommu.c` (event encoding near lines
+322-357, page-walk fault near line 1933). Tunix must not substitute the expected
+requester or address for corrupt event fields, nor treat a bus-zero-only test as
+qualification of downstream requester attribution.
+
+Raw evidence is under `build/device-d3/results`, with image/source hashes in
+`build/device-d3/evidence.json`. Reproduction after building the opt-in image:
+
+```sh
+make -j2 disk disk-uefi check-gpr BUILD_DIR=build/device-d3 \
+  ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 \
+  SELF_TESTS=0 SCHED_DEBUG=0 BASH=0
+python3 tools/iommu_test.py --vendor amd --disk build/device-d3/images/tunix.img \
+  --output build/device-d3/results
+python3 tools/iommu_test.py --vendor amd --uefi \
+  --disk build/device-d3/images/tunix-uefi.img --output build/device-d3/results
+```
+
+The original both-vendor `test-iommu` and `test-iommu-uefi` profiles failed on this QEMU revision;
+they are not part of default `make test`. The latter includes only the pure
+resolver test. Next work requires an emulator fault-reporting fix in a separately
+reviewed qualification build, or a suitable alternate validation platform, while
+preserving the requested vanilla checkout. Then finish D3 scope/lifetime review,
+negative publication/completion tests and both-vendor qualification before
+committing D3 and proceeding to interrupt remapping, userspace grants and retirement.
+
+At the stopping checkpoint, full `make -j2 test` also passed. With
+`ACPI_NAMESPACE=1` and the IOMMU experiment disabled, service execution passed
+AUTO, required WAITPKG and masked AUTO fallback on two vCPUs. Required WAITPKG
+qualified usable mask `0x2` and recorded 1917 worker/328 dispatcher hardware
+attempts with zero PAUSE attempts; masked fallback recorded zero hardware
+attempts. See `build/device-d3/{host-tests,service-auto,service-waitpkg,service-fallback}.log`.
+These regressions protect the existing architecture; they do not substitute for
+the failed AMD DMA qualification. The D3 sources remained uncommitted at that checkpoint. The subsequent authorized
+VT-d-only completion is recorded below.
+
+## D3 VT-d laboratory completion; AMD deferred (2026-10-22)
+
+The user explicitly approved continuing D3-D6 with only VT-d tested and finishing
+AMD-Vi on a different system. Both vendors remain the architectural objective;
+AMD completion and D4 interrupt remapping are deferred, not accepted by proxy.
+The N100 provides no physical AMD-Vi qualification. The QEMU fault encoder issues
+above are independent of the host CPU and must still be addressed for future
+emulator qualification. The vanilla checkout is unchanged.
+
+`test-iommu` and `test-iommu-uefi` now select Intel by default;
+`IOMMU_TEST_VENDOR=amd` retains the failing AMD reproducer explicitly. The final
+VT-d BIOS and OVMF profiles passed real DMA attempts before attachment and after
+requester blocking as well as the mapping, permissions, foreign-domain and
+withdrawal tests. A separate two-vCPU BIOS guest with 5 GiB RAM passed with all
+three test backing pages above 4 GiB. Logs are under `build/device-d3/vtd-results`
+and `build/device-d3/vtd-high-results`; the build/GPR/sanitizer summary is
+`build/device-d3/vtd-build.log`. These tests are sequential functional coverage.
+
+D3 completes the bounded kernel-owned VT-d laboratory milestone; user grants,
+interrupt remapping and general reclamation remain D4-D6. No general physical
+assignment, firmware bypass mappings, ATS/PRI/PASID, dynamic IOVA reuse or domain
+reuse is authorized. The fixed Q35 register apertures are checked before mapping.
+Published allocations remain held on failure. Queue completion waits are bounded,
+and any uncertain engine closes further admission. D0's failure/lifecycle tests
+remain applicable; hardware timeout/quarantine injection belongs to D6.

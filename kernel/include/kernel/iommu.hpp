@@ -1,0 +1,61 @@
+#pragma once
+#include <kernel/iommu_scope.hpp>
+#include <kernel/virtual_memory.hpp>
+
+namespace kernel::iommu {
+// Initial laboratory control plane: one externally serialized owner. Published
+// allocations survive failure; an uncertain engine cannot authorize reclamation.
+struct Domain {
+    uint64_t tables = 0;
+    uint16_t id = 0, requester = 0;
+    bool attached = false;
+};
+
+struct Fault {
+    uint64_t address;
+    uint16_t requester, reason;
+    bool write;
+};
+
+class Engine {
+public:
+    Engine() = default;
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+    bool initialize(const Scope&);
+    bool attach(Domain&, uint16_t requester);
+    bool map(Domain&, uint64_t iova, uint64_t physical, bool read, bool write);
+    bool unmap(Domain&, uint64_t iova);
+    bool block(Domain&);
+    bool faults(Fault*, size_t capacity, size_t& count);
+
+    bool healthy() const {
+        return ready_ && !uncertain_;
+    }
+
+    Vendor vendor() const {
+        return scope_.vendor;
+    }
+
+private:
+    Scope scope_{};
+    memory::DeviceMapping registers_{};
+    uint64_t directory_ = 0, queue_ = 0, completion_ = 0, events_ = 0, blocked_ = 0;
+    uint64_t contexts_[256]{};
+    uint32_t tail_ = 0, sequence_ = 0, event_head_ = 0;
+    uint16_t next_domain_ = 1;
+    uint16_t requesters_[8]{};
+    size_t domain_count_ = 0;
+    uint64_t capability_ = 0;
+    bool ready_ = false, uncertain_ = false;
+    uint32_t read32(unsigned) const;
+    uint64_t read64(unsigned) const;
+    void write32(unsigned, uint32_t);
+    void write64(unsigned, uint64_t);
+    bool wait32(unsigned, uint32_t mask, uint32_t value);
+    bool command(uint64_t, uint64_t);
+    bool complete();
+    bool invalidate(const Domain&);
+    bool fail();
+};
+}

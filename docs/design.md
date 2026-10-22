@@ -19,7 +19,8 @@ The [device-protection plan](device-protection.md) includes implemented D1 copie
 MCFG/DMAR/IVRS parsing and opt-in, read-only Q35 PCI inventory. D2 adds
 uACPI AML root discovery, hierarchical resource claims and controlled BAR
 save/size/restore for explicitly quiescent Q35 fixtures. Physical ACPI takeover,
-IOMMU isolation and device grants remain gated. The discovery profile rejects
+and device grants remain gated; D3 now tests kernel-owned VT-d DMA isolation
+under QEMU, with AMD-Vi completion deferred by explicit sequencing approval. The discovery profile rejects
 operation-region access; the resource adapter is laboratory-only. See the D2
 validation and limits in the same plan. The [D0 device
 contract](device-contract.md) records ownership/protocol rules with tested pure

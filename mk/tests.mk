@@ -717,3 +717,20 @@ test-pci-acquisition: check-qemu
 test-pci-acquisition-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --resources --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/pci-acquisition/images/tunix-uefi.img" --output "$(BUILD_DIR)/pci-acquisition/results"
+
+IOMMU_TEST_VENDOR ?= intel
+.PHONY: test-iommu-scope test-iommu test-iommu-uefi
+test: test-iommu-scope
+test-iommu-scope: $(BUILD_DIR)/tests/iommu_scope_test
+	$(BUILD_DIR)/tests/iommu_scope_test
+$(BUILD_DIR)/tests/iommu_scope_test: tests/iommu_scope_test.cpp kernel/iommu/scope.cpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/iommu_scope_test.cpp kernel/iommu/scope.cpp -o "$@"
+test-iommu: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/iommu" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --disk "$(BUILD_DIR)/iommu/images/tunix.img" --output "$(BUILD_DIR)/iommu/results"
+test-iommu-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/iommu" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/iommu/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu/results"

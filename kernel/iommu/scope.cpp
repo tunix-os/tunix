@@ -1,0 +1,263 @@
+#include <kernel/iommu_scope.hpp>
+
+namespace kernel::iommu {
+namespace {
+uint64_t get(const uint8_t* p, unsigned n) {
+    uint64_t v = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        v |= uint64_t(p[i]) << (i * 8);
+    }
+    return v;
+}
+
+uint16_t rid(pci::Address a) {
+    return (uint16_t(a.bus) << 8) | (a.device << 3) | a.function;
+}
+
+bool ancestor(const pci::Inventory& inv, size_t child, size_t parent) {
+    for (size_t steps = 0; child < inv.count && steps < inv.count; ++steps) {
+        if (child == parent) {
+            return true;
+        }
+        child = inv.functions[child].parent;
+    }
+    return false;
+}
+
+// Walk each hop rather than treating the last path component as an absolute BDF.
+bool path(const pci::Inventory& inv, uint16_t segment, const uint8_t* s, size_t& index) {
+    uint8_t bus = s[5];
+    uint16_t parent = UINT16_MAX;
+    for (unsigned p = 6; p < s[1]; p += 2) {
+        index = inv.count;
+        for (size_t i = 0; i < inv.count; ++i) {
+            if (inv.functions[i].address == pci::Address{segment, bus, s[p], s[p + 1]}) {
+                index = i;
+                break;
+            }
+        }
+        if (index == inv.count || (p != 6 && inv.functions[index].parent != parent)) {
+            return false;
+        }
+        if (p + 2 < s[1]) {
+            const auto& f = inv.functions[index];
+            if ((f.header & 0x7f) != 1 || !f.secondary || f.secondary > f.subordinate) {
+                return false;
+            }
+            bus = f.secondary;
+            parent = index;
+        }
+    }
+    return true;
+}
+
+ScopeError intel(const acpi::IoTable& table, const pci::Inventory& inv, size_t target, Scope& out) {
+    const auto segment = inv.functions[target].address.segment;
+    bool specific = false, fallback = false;
+    Scope exact{}, all{};
+    for (size_t r = 0; r < table.count; ++r) {
+        const auto& record = table.records[r];
+        const auto* p = table.bytes + record.offset;
+        // Reserved mappings and firmware-managed transactions need a reviewed
+        // ownership/handoff policy. No identity mappings are invented here.
+        if (record.type == 1) {
+            return ScopeError::reserved;
+        }
+        if (record.type != 0) {
+            return ScopeError::unsupported;
+        }
+        if (get(p + 6, 2) != segment) {
+            continue;
+        }
+        if (p[5] > 2) {
+            return ScopeError::unsupported;
+        }
+        Scope candidate{
+            Vendor::intel, get(p + 8, 8), segment, 0, 0, static_cast<uint8_t>(1u << p[5])};
+        if (p[4] & 1) {
+            if (fallback) {
+                return ScopeError::ambiguous;
+            }
+            all = candidate;
+            fallback = true;
+        }
+        for (size_t s = 16; s < record.length; s += p[s + 1]) {
+            const auto* entry = p + s;
+            if (entry[0] == 3 || entry[0] == 4) {
+                continue; // Interrupt source scopes are resolved separately.
+            }
+            if (entry[0] != 1 && entry[0] != 2) {
+                return ScopeError::unsupported;
+            }
+            size_t index = inv.count;
+            if (!path(inv, segment, entry, index)) {
+                return ScopeError::topology;
+            }
+            if ((entry[0] == 1 && (inv.functions[index].header & 0x7f) != 0) ||
+                (entry[0] == 2 && (inv.functions[index].header & 0x7f) != 1)) {
+                return ScopeError::topology;
+            }
+            if (index == target || (entry[0] == 2 && ancestor(inv, target, index))) {
+                if (specific) {
+                    return ScopeError::ambiguous;
+                }
+                specific = true;
+                exact = candidate;
+            }
+        }
+    }
+    if (!specific && !fallback) {
+        return ScopeError::absent;
+    }
+    out = specific ? exact : all;
+    return ScopeError::none;
+}
+
+ScopeError amd(const acpi::IoTable& table, const pci::Inventory& inv, size_t target,
+               uint16_t source, Scope& out) {
+    const auto address = inv.functions[target].address;
+    const auto device = rid(address);
+    bool matched = false;
+    for (size_t r = 0; r < table.count; ++r) {
+        const auto& record = table.records[r];
+        const auto* p = table.bytes + record.offset;
+        if (record.type >= 0x20 && record.type <= 0x22) {
+            return ScopeError::reserved;
+        }
+        if (record.type != 0x10 && record.type != 0x11) {
+            return ScopeError::unsupported;
+        }
+        if (get(p + 16, 2) != address.segment) {
+            continue;
+        }
+        // Prefer the extended descriptor, but require identical scope bytes in
+        // a legacy alternative. Conflicting descriptions never select by order.
+        if (record.type == 0x10) {
+            bool alternative = false;
+            for (size_t j = 0; j < table.count; ++j) {
+                const auto& other = table.records[j];
+                const auto* q = table.bytes + other.offset;
+                if (other.type == 0x11 && get(q + 4, 2) == get(p + 4, 2) &&
+                    get(q + 16, 2) == address.segment) {
+                    if (alternative || get(q + 8, 8) != get(p + 8, 8) ||
+                        record.length - 24 != other.length - 40) {
+                        return ScopeError::ambiguous;
+                    }
+                    for (unsigned b = 24; b < record.length; ++b) {
+                        if (p[b] != q[b + 16]) {
+                            return ScopeError::ambiguous;
+                        }
+                    }
+                    alternative = true;
+                }
+            }
+            if (alternative) {
+                continue;
+            }
+        } else if (get(p + 20, 4) & 1) {
+            return ScopeError::unsupported; // HATDis: no DMA translation.
+        }
+        for (size_t s = record.type == 0x10 ? 24 : 40; s < record.length;) {
+            const auto* e = p + s;
+            const unsigned type = e[0];
+            const size_t size = type < 64 ? 4 : 8;
+            if (type == 0 || type == 0x48) {
+                s += size;
+                continue;
+            }
+            if (type != 1 && type != 2 && type != 3 && type != 0x42 && type != 0x43) {
+                return ScopeError::unsupported;
+            }
+            uint16_t first = get(e + 1, 2), last = first;
+            if (type == 1) {
+                first = 0;
+                last = UINT16_MAX;
+            }
+            s += size;
+            if (type == 3 || type == 0x43) {
+                if (s + 4 > record.length || p[s] != 4) {
+                    return ScopeError::unsupported;
+                }
+                last = get(p + s + 1, 2);
+                s += 4;
+            }
+            if (device < first || device > last) {
+                continue;
+            }
+            if (matched) {
+                return ScopeError::ambiguous;
+            }
+            const uint16_t alias = type == 0x42 || type == 0x43 ? get(e + 5, 2) : device;
+            // Firmware alias and actual topology must agree. Flags requesting
+            // pass-through of special transactions need a separate policy.
+            if (alias != source || e[3]) {
+                return ScopeError::unsupported;
+            }
+            out = {Vendor::amd,
+                   get(p + 8, 8),
+                   address.segment,
+                   alias,
+                   static_cast<uint16_t>(get(p + 4, 2)),
+                   4};
+            matched = true;
+        }
+    }
+    return matched ? ScopeError::none : ScopeError::absent;
+}
+}
+
+ScopeError resolve(const acpi::IoFirmware& fw, const pci::Inventory& inv, pci::Config config,
+                   size_t index, Scope& output) {
+    output = {};
+    if (index >= inv.count || !config.read) {
+        return ScopeError::topology;
+    }
+    const auto& f = inv.functions[index];
+    uint16_t source = rid(f.address);
+    size_t parent = f.parent;
+    // Conventional downstream buses share the source of the nearest upstream
+    // PCIe-to-PCI bridge (secondary bus:0), or of a conventional bridge itself.
+    for (size_t n = 0; parent < inv.count; ++n) {
+        if (n >= inv.count) {
+            return ScopeError::topology;
+        }
+        const auto& bridge = inv.functions[parent];
+        if ((bridge.header & 0x7f) != 1 || bridge.address.segment != f.address.segment ||
+            f.address.bus < bridge.secondary || f.address.bus > bridge.subordinate) {
+            return ScopeError::topology;
+        }
+        const auto cap = bridge.capabilities[pci::pcie];
+        if (bridge.ambiguous_capabilities) {
+            return ScopeError::unsupported;
+        }
+        if (cap) {
+            uint32_t flags;
+            if (!config.read(config.context, bridge.address, cap + 2, 2, flags)) {
+                return ScopeError::topology;
+            }
+            if (((flags >> 4) & 15) == 7) {
+                source = uint16_t(bridge.secondary) << 8;
+            }
+        } else {
+            source = rid(bridge.address);
+        }
+        parent = bridge.parent;
+    }
+    if (fw.dmar.length && fw.ivrs.length) {
+        return ScopeError::ambiguous;
+    }
+    Scope result{};
+    ScopeError error = ScopeError::absent;
+    if (fw.dmar.length) {
+        error = fw.dmar.understood ? intel(fw.dmar, inv, index, result) : ScopeError::unsupported;
+        result.requester = source;
+    } else if (fw.ivrs.length) {
+        error =
+            fw.ivrs.understood ? amd(fw.ivrs, inv, index, source, result) : ScopeError::unsupported;
+    }
+    if (error == ScopeError::none) {
+        output = result;
+    }
+    return error;
+}
+}

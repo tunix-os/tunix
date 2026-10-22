@@ -1,5 +1,6 @@
 #include <kernel/pci.hpp>
 #include <kernel/pci_laboratory.hpp>
+#include <kernel/iommu_laboratory.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/device_contract.hpp>
@@ -198,6 +199,9 @@ bool discover_q35() {
     if (TUNIX_PCI_RESOURCES &&
         !acquire_q35_resources({config, Transport::write}, inventory, io.ecam[0])) {
         debug::panic("pci-resource", "laboratory acquisition failed; resources retained");
+    }
+    if (TUNIX_IOMMU_LAB && !iommu::test_q35(config, inventory, io.ecam[0])) {
+        debug::panic("iommu", "laboratory isolation failed; hardware/backing retained");
     }
     if (!transport.release()) {
         debug::panic("pci", "ECAM mapping retirement failed");
