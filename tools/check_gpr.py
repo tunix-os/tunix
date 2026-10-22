@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject implicit or inline FP/SIMD state use in production C++ objects."""
+"""Reject implicit or inline FP/SIMD state use in production C/C++ objects."""
 import argparse
 import re
 import subprocess
@@ -24,4 +24,4 @@ for obj in args.objects:
             raise SystemExit(f"FP/SIMD instruction in GPR-only object {obj}: {line.strip()}")
         if obj.endswith('/cpu_policy.o') and early.search(line):
             raise SystemExit(f"Optional instruction before CPU admission in {obj}: {line.strip()}")
-print(f"PASS: {len(args.objects)} production C++ objects obey the GPR-only contract")
+print(f"PASS: {len(args.objects)} production C/C++ objects obey the GPR-only contract")

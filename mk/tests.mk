@@ -669,3 +669,51 @@ test-pci-discovery-uefi: check-qemu
 test-pci-legacy: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-legacy-test" PCI_DISCOVERY=legacy BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/pci_test.py --transport CF8 --iommu none --disk "$(BUILD_DIR)/pci-legacy-test/images/tunix.img" --output "$(BUILD_DIR)/pci-legacy-test/results"
+
+.PHONY: test-acpi-resources
+test: test-acpi-resources
+test-acpi-resources: $(BUILD_DIR)/tests/acpi_resources_test
+	$(BUILD_DIR)/tests/acpi_resources_test
+$(BUILD_DIR)/tests/acpi_resources_test: tests/acpi_resources_test.cpp kernel/firmware/root_resources.cpp kernel/device/contract.cpp kernel/include/kernel/acpi_namespace.hpp kernel/include/kernel/acpi_resources.hpp kernel/include/kernel/device_contract.hpp third_party/uacpi/include/uacpi/resources.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Ithird_party/uacpi/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/acpi_resources_test.cpp kernel/firmware/root_resources.cpp kernel/device/contract.cpp -o "$@"
+
+.PHONY: test-acpi-namespace test-acpi-namespace-uefi
+test-acpi-namespace: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --disk "$(BUILD_DIR)/acpi-namespace/images/tunix.img" --output "$(BUILD_DIR)/acpi-namespace/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_namespace_test.py --disk "$(BUILD_DIR)/acpi-namespace/images/tunix.img" --output "$(BUILD_DIR)/acpi-namespace/results"
+test-acpi-namespace-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-namespace/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-namespace/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_namespace_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-namespace/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-namespace/results"
+
+.PHONY: test-device-resources
+test: test-device-resources
+test-device-resources: $(BUILD_DIR)/tests/device_resources_test
+	$(BUILD_DIR)/tests/device_resources_test
+$(BUILD_DIR)/tests/device_resources_test: tests/device_resources_test.cpp kernel/device/resources.cpp kernel/device/contract.cpp kernel/include/kernel/device_resources.hpp kernel/include/kernel/device_contract.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/device_resources_test.cpp kernel/device/resources.cpp kernel/device/contract.cpp -o "$@"
+
+.PHONY: test-pci-resources
+test: test-pci-resources
+test-pci-resources: $(BUILD_DIR)/tests/pci_resources_test
+	$(BUILD_DIR)/tests/pci_resources_test
+$(BUILD_DIR)/tests/pci_resources_test: tests/pci_resources_test.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp kernel/include/kernel/pci_resources.hpp kernel/include/kernel/pci.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/pci_resources_test.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp -o "$@"
+
+.PHONY: test-pci-acquisition test-pci-acquisition-uefi
+test-pci-acquisition: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --resources --disk "$(BUILD_DIR)/pci-acquisition/images/tunix.img" --output "$(BUILD_DIR)/pci-acquisition/results"
+test-pci-acquisition-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --resources --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/pci-acquisition/images/tunix-uefi.img" --output "$(BUILD_DIR)/pci-acquisition/results"

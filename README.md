@@ -29,6 +29,13 @@ The bundled `/bin/service-demo [copied|shared|both]` exercises the reference ser
 `make -j2 benchmark-service` records pinned copied/shared baselines and mixed-client
 progress/latency; see [service measurements](docs/service-benchmark.md).
 
+Device-protection work is in progress. `ACPI_NAMESPACE=1` enables preliminary
+AML PCI root/resource discovery through vendored uACPI. With
+`PCI_DISCOVERY=ecam PCI_RESOURCES=1`, the Q35 laboratory profile claims resources
+and verifies BAR save/size/restore on selected, quiescent test devices. Operation-region
+access and device assignment remain disabled. See [D2 validation](docs/device-protection.md)
+for its limits and tests.
+
 ## Build and run
 
 On Debian/Ubuntu:

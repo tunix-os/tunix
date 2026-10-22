@@ -84,7 +84,9 @@ struct DeviceMapping {
 // Any CPU, process/boot context. Owns VA/tables, borrows device frames. Page aligned.
 DeviceMapping map_device(PhysicalAddress pa, size_t count);
 bool unmap_device(DeviceMapping mapping);
-// Bootstrap discovery only, IF clear. Copies at most 4096 bytes; never exposes
+// Boot or ordinary thread context, no external locks. Serialized scratch
+// mappings retire through the normal VM domain/shootdown path. Copies at most
+// 4096 bytes per call; never exposes
 // a writable firmware pointer. Accepts mapped reserved/reclaim/NVS ranges above
 // legacy device memory; addresses must come from firmware, never probing.
 // Allocator-owned usable RAM and holes in the firmware map are rejected.

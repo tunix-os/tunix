@@ -1,0 +1,65 @@
+#include <kernel/device_resources.hpp>
+#include <cassert>
+#include <cstdio>
+using namespace kernel::device;
+
+int main() {
+    ResourceRegistry registry;
+    ResourceNode root, bridge, bar, other, reused;
+    ResourceToken r, b, leaf, temporary;
+    Resource memory{{SpaceKind::memory, 0}, {0x80000000, 0xf0000000}, 1, ClaimKind::window};
+    assert(registry.claim(root, memory, {}, r) == ClaimError::none);
+    auto request = memory;
+    request.range = {0x90000000, 0xa0000000};
+    assert(registry.claim(bridge, request, r, b) == ClaimError::none);
+    request.range = {0x90000000, 0x90100000};
+    request.kind = ClaimKind::exclusive;
+    request.owner = 2;
+    assert(registry.claim(bar, request, b, leaf) == ClaimError::none);
+    assert(registry.release(r) == ClaimError::busy && registry.release(b) == ClaimError::busy);
+    assert(registry.claim(other, request, b, temporary) == ClaimError::conflict);
+    assert(!temporary.node && !temporary.generation);
+    assert(registry.claim(other, request, r, temporary) == ClaimError::conflict);
+    assert(registry.claim(other, request, {}, temporary) == ClaimError::conflict);
+    assert(registry.claim(other, request, leaf, temporary) == ClaimError::conflict);
+    Resource snapshot;
+    assert(registry.inspect(leaf, snapshot) && snapshot.owner == 2);
+    assert(registry.release(leaf) == ClaimError::none);
+    assert(!registry.inspect(leaf, snapshot));
+    assert(registry.claim(bar, request, b, temporary) == ClaimError::none);
+    assert(temporary.generation != leaf.generation);
+    assert(registry.release(leaf) == ClaimError::stale);
+    assert(registry.release(temporary) == ClaimError::none);
+    request.range = {0x8fffffff, 0x90000001};
+    assert(registry.claim(other, request, b, temporary) == ClaimError::conflict);
+    request.range = {0x90100000, 0x90200000};
+    assert(registry.claim(other, request, b, temporary) == ClaimError::none);
+    assert(registry.release(temporary) == ClaimError::none);
+    assert(registry.release(b) == ClaimError::none);
+    assert(registry.release(r) == ClaimError::none);
+    assert(registry.count() == 0);
+    assert(registry.claim(reused, request, r, temporary) == ClaimError::stale);
+    request.space = {SpaceKind::bus, 7};
+    request.range = {0, 256};
+    assert(registry.claim(root, request, {}, r) == ClaimError::none);
+    request.space.segment = 8;
+    assert(registry.claim(other, request, {}, b) == ClaimError::none);
+    request.space.segment = 7;
+    assert(registry.claim(bridge, request, {}, temporary) == ClaimError::conflict);
+    assert(registry.release(b) == ClaimError::none && registry.release(r) == ClaimError::none);
+    request.space = {SpaceKind::io, 0};
+    request.range = {65535, 65537};
+    assert(registry.claim(root, request, {}, r) == ClaimError::invalid);
+    request.range = {65535, 65536};
+    assert(registry.claim(root, request, {}, r) == ClaimError::none);
+    ResourceRegistry alien;
+    assert(alien.release(r) == ClaimError::stale);
+    assert(registry.release(r) == ClaimError::none);
+    request.space.segment = 1;
+    assert(registry.claim(root, request, {}, r) == ClaimError::invalid);
+    request.space.segment = 0;
+    request.range.end = request.range.begin;
+    assert(registry.claim(root, request, {}, r) == ClaimError::invalid);
+    assert(registry.count() == 0);
+    std::puts("PASS: hierarchical resource claims, conflicts, namespaces and stale generations");
+}

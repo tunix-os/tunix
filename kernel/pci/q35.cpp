@@ -1,5 +1,7 @@
 #include <kernel/pci.hpp>
+#include <kernel/pci_laboratory.hpp>
 #include <kernel/acpi.hpp>
+#include <kernel/acpi_namespace.hpp>
 #include <kernel/device_contract.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/x86_io.hpp>
@@ -51,6 +53,27 @@ struct Transport {
         }
         mapping = {};
         page = UINT64_MAX;
+        return true;
+    }
+
+    static bool write(void* context, Address a, uint16_t offset, unsigned width, uint32_t value) {
+        // Admission is intentionally narrower than a generic config write API.
+        if (!((offset == 4 && width == 2 && !(value & 4)) ||
+              (offset >= 0x10 && offset <= 0x24 && width == 4))) {
+            return false;
+        }
+        uint32_t ignored;
+        if (!read(context, a, offset, width, ignored)) {
+            return false;
+        }
+        auto& self = *static_cast<Transport*>(context);
+        const auto address = reinterpret_cast<uintptr_t>(self.mapping.base) + offset;
+        if (width == 2) {
+            *reinterpret_cast<volatile uint16_t*>(address) = value;
+        } else {
+            *reinterpret_cast<volatile uint32_t*>(address) = value;
+        }
+        asm volatile("" : : : "memory");
         return true;
     }
 
@@ -120,15 +143,40 @@ bool discover_q35() {
         KLOG(error, "pci", "Q35 ECAM aperture missing, conflicting or outside laboratory profile");
         return false;
     }
+    if (TUNIX_PCI_RESOURCES && !prepare_q35_resources(io.ecam[0])) {
+        KLOG(error, "pci-resource", "root/boot/ECAM resource claims failed");
+        return false;
+    }
     Transport transport{io.ecam[0]};
     const Config config = TUNIX_PCI_DISCOVERY == 2 ? Config{nullptr, legacy_read, 256}
                                                    : Config{&transport, Transport::read, 4096};
-    const Root root{0, 0, 255};
-    const auto error = discover(config, &root, 1, inventory);
-    if (!transport.release()) {
-        debug::panic("pci", "ECAM mapping retirement failed");
+    Root root{0, 0, 255};
+    if (TUNIX_ACPI_NAMESPACE) {
+        // The lab transport still owns only Q35 segment zero. Use its AML
+        // root when present; other diagnostic roots are not silently scanned
+        // through this single-aperture transport.
+        bool found = false;
+        const auto& roots = acpi::namespace_roots();
+        for (size_t i = 0; i < roots.count; ++i) {
+            const auto& candidate = roots.roots[i];
+            if (candidate.segment == 0 && candidate.first_bus == 0) {
+                if (found || candidate.last_bus != 255) {
+                    return false;
+                }
+                root = {candidate.segment, candidate.first_bus, candidate.last_bus};
+                found = true;
+            }
+        }
+        if (!found) {
+            KLOG(error, "pci", "Q35 laboratory root absent from AML inventory");
+            return false;
+        }
     }
+    const auto error = discover(config, &root, 1, inventory);
     if (error != Error::none) {
+        if (!transport.release()) {
+            debug::panic("pci", "ECAM mapping retirement failed");
+        }
         KLOG(error, "pci", "read-only discovery failed: %s at %x:%x:%x.%x offset=%x",
              error_string(error), uint64_t(inventory.stopped_at.segment),
              uint64_t(inventory.stopped_at.bus), uint64_t(inventory.stopped_at.device),
@@ -147,6 +195,13 @@ bool discover_q35() {
     }
     console::printf("pci: read-only Q35 inventory complete functions=%u transport=%s\n",
                     uint64_t(inventory.count), TUNIX_PCI_DISCOVERY == 2 ? "CF8" : "ECAM");
+    if (TUNIX_PCI_RESOURCES &&
+        !acquire_q35_resources({config, Transport::write}, inventory, io.ecam[0])) {
+        debug::panic("pci-resource", "laboratory acquisition failed; resources retained");
+    }
+    if (!transport.release()) {
+        debug::panic("pci", "ECAM mapping retirement failed");
+    }
     return true;
 }
 }

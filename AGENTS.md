@@ -222,6 +222,24 @@ transport writes configuration data. Firmware tables are bounded to 16 KiB and
 128 indexed records each; unknown records remain diagnostic. MCFG does not
 establish root ownership; D2 adds resource claims and namespace integration.
 Duplicate capabilities have no usable offset until explicitly resolved.
+D2's laboratory path is implemented: `ACPI_NAMESPACE=1` (default zero) enables
+pinned uACPI 7.0.0 discovery. Read `third_party/uacpi/README.tunix.md` and the D2
+validation in `docs/device-protection.md`. It evaluates AML PCI roots/resources
+but rejects operation-region access and does not run `_INI`, SCI/events or `_OSC`.
+No physical assignment is authorized by the copied snapshot.
+`PCI_RESOURCES=1` requires namespace discovery and ECAM; it imports root/bridge
+windows, boot/controller exclusions and ECAM into the resource registry, then
+exclusively probes known Q35 EDU/pci-testdev fixtures. EDU quiescence is verified
+before clearing BME; ordinary inventory remains read-only. Claims survive any
+uncertain hardware result. All other devices remain firmware/kernel owned.
+Use `test-acpi-resources`, `test-device-resources`, `test-pci-resources`,
+`test-acpi-namespace`, `test-acpi-namespace-uefi`, `test-pci-acquisition` and
+`test-pci-acquisition-uefi`; run VM targets sequentially. Acquisition compares
+I/O, 32-bit and paired 64-bit BARs (including 8 GiB above 4 GiB) against QMP under
+no/Intel/AMD IOMMU firmware, with BIOS and OVMF. Namespace injection, full host,
+AUTO, required WAITPKG and masked-fallback service tests passed for D2.
+Real physical ACPI takeover/ownership remains a gate before physical assignment;
+AHCI/storage remains later work.
 D3 requires both Intel VT-d and AMD-Vi backends, with both interrupt-remapping
 paths in D4; D7 is physical qualification. Lifecycle evidence comes only from
 kernel adapters, not userspace claims. Every asynchronous publication retains

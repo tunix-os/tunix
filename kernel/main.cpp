@@ -3,6 +3,7 @@
 #include <kernel/interrupts.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/acpi.hpp>
+#include <kernel/acpi_namespace.hpp>
 #include <kernel/pci.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/debug.hpp>
@@ -75,6 +76,9 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
         kernel::debug::panic("perf", "measurement failed");
     if (TUNIX_SCHED_BENCHMARK && !kernel::scheduler_benchmark())
         kernel::debug::panic("sched-bench", "measurement failed");
+    if (TUNIX_ACPI_NAMESPACE && !kernel::acpi::discover_namespace()) {
+        kernel::debug::panic("acpi", "namespace discovery failed");
+    }
     if (TUNIX_PCI_DISCOVERY && !kernel::pci::discover_q35()) {
         kernel::debug::panic("pci", "Q35 inventory failed");
     }

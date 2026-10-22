@@ -650,5 +650,140 @@ boot with 5 GiB RAM and the UEFI PS/2/framebuffer regression also passed with
 discovery disabled. Logs are under
 `build/device-d1` and the inventory result directories above.
 
-Next is D2: resource claims, exclusive BAR probing/save/restore and root-provider
+The following sections record D2 resource claims, BAR save/restore and root-provider
 integration. DMA and userspace activation remain gated until their later stages.
+
+## D2 AML discovery foundation (2026-10-21)
+
+The initial foundation, subsequently integrated below, The new `ACPI_NAMESPACE=1` option uses a pinned, vendored
+[uACPI 7.0.0](../third_party/uacpi/README.tunix.md) interpreter and resource decoder;
+its default is zero. There is no hand-written AML parser. Upstream files are
+unchanged, and ordinary builds need no network access. C objects use freestanding,
+GPR-only production flags and participate in the instruction audit.
+
+One ordinary kernel thread loads DSDT/SSDT, walks device identities through
+`_HID`/`_CID`, checks root `_STA`, evaluates `_SEG`/`_BBN` and decodes `_CRS`.
+Missing `_SEG`/`_BBN` default to zero. Evaluation errors, malformed resources,
+unsupported descriptor semantics, conflicting root bus ranges and exhausted
+limits reject the entire snapshot. Errors are not silently treated as an absent
+root. The snapshot holds at most 32 roots, 64 windows per root and 127-character
+paths. It preserves memory write/cache/range attributes and distinguishes producer
+windows from consumer extents. Fixed, positive-decode, untranslated address
+resources are accepted; unsupported translations, dynamic allocation constraints
+and other descriptor types fail explicitly. Root `_STA` is diagnostic evidence,
+not initialization or ownership proof.
+
+The Q35 laboratory scanner uses the matching AML root when namespace discovery
+is enabled. Its existing single-aperture restrictions remain; this does not yet
+make it a general physical PCI transport. Extra roots in the AML snapshot are
+not implicitly scanned through that laboratory transport.
+
+This first profile deliberately has **no operation-region access**. The build
+omits upstream `default_handlers.c` and supplies one pinned internal hook that
+installs rejecting handlers. Attempts to read or write SystemMemory, SystemIO,
+PCIConfig or TableData fail before accessing hardware. Other unsupported spaces
+have no handler. Table maps are bounded private copies, never live writable
+firmware aliases. A 20-byte legacy Multiboot RSDP receives a zero-padded 36-byte
+view for uACPI without reading outside the boot tag. Runtime firmware copying
+uses the existing serialized VM scratch/shootdown path in ordinary thread context.
+
+The reduced-hardware compile option excludes ACPI event/power/global-lock code;
+it does not describe the actual platform. No `_INI` pass, ACPI-mode transition,
+`_OSC` negotiation, SCI/Notify installation, or hardware initialization occurs.
+Methods depending on hardware access or prior initialization are not yet supported.
+Interpreter state is reset after copying results, and zero retained interpreter
+bytes/maps are required before publication. This is a discovery experiment and
+foundation for physical ACPI support, not completed physical qualification or a
+firmware sandbox. The dependency README records allocation and execution bounds.
+
+The new [resource registry](../kernel/device/resources.cpp) is a separate pure
+control-plane helper. Caller-owned nodes represent disjoint siblings under explicit
+containing windows. Physical memory and I/O namespaces are global; bus namespaces
+are segmented. Claims reject overlaps, invalid bounds and stale generations.
+A parent cannot be released while it has children. Callers must serialize access
+and retain node storage while tokens exist. No allocations or hardware operations
+occur under its index operations; its linear sibling scans are outside runtime
+I/O paths. The Q35 adapter below now connects it to boot resources and BARs;
+device grants remain a later stage.
+
+Targeted checks:
+
+```sh
+make -j2 test-acpi-resources test-device-resources
+make -j2 test-acpi-namespace
+make -j2 test-acpi-namespace-uefi
+```
+
+The namespace targets run sequential two-vCPU KVM guests. They require AML root
+and interpreter-cleanup evidence, compare PCI inventory with QMP under no/Intel/AMD
+IOMMU firmware, and inject SSDTs exercising executable methods, a nonzero segment
+and bus range, a memory window above 4 GiB, absent roots, malformed/truncated
+resources, translations, overlapping roots, invalid identity/status types, and
+operation-region reads/writes during both loading and method evaluation. Negative
+cases must reject discovery without publishing roots and release interpreter state.
+The fixture emitter constructs test inputs; uACPI performs production decoding.
+
+At the safe stopping checkpoint, targeted ASan/UBSan resource tests, BIOS/EFI
+production image builds and the C/C++ GPR audit passed. All 26 final BIOS/OVMF
+firmware and injected-AML cases passed. Their results are retained under `build/device-d2/results`, with the build
+and validation summaries in `build/device-d2/checkpoint-*.log`. These are functional
+checks, not performance evidence.
+
+## D2 laboratory acquisition validated (2026-10-22)
+
+`PCI_RESOURCES=1` requires `ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam`. The default
+remains off. The Q35 adapter imports root producer/consumer resources, bridge bus,
+I/O, memory and prefetch windows, RAM, low firmware/kernel memory, framebuffer,
+APIC/HPET and ECAM exclusions into the registry before probing selected devices.
+It merges overlapping kernel exclusions and partitions them under root windows.
+The catalog is bounded to 2048 nodes, 512 merged exclusions and eight acquisitions;
+exhaustion refuses acquisition. Claims remain held if a hardware result is uncertain.
+
+Only the explicit EDU and pci-testdev fixtures receive configuration writes.
+EDU's known 1-MiB BAR is claimed first, then its identity, DMA/factorial/IRQ state
+and disabled MSI are checked through a temporary UC mapping. The no-DMA pci-testdev
+needs no engine drain. This explicit QEMU handoff allows BME to be cleared even
+when OVMF left it enabled; clearing BME alone is never the quiescence proof.
+The private writer permits only 16-bit command writes with BME off and 32-bit BAR
+writes. Status W1C bits are untouched. Ordinary inventory and CF8 remain read-only.
+
+The production BAR helper saves command and all six BAR words before publication,
+disables decoding with readback, sizes 32-bit memory, I/O and paired 64-bit BARs,
+then restores and verifies all saved words. Decoding stays disabled until all
+resource claims succeed. Malformed masks, unassigned/unaligned ranges, unsupported
+BAR types and inaccessible registers reject the acquisition. Failure paths restore
+what they can and retain ownership on uncertainty; no failed operation implies a
+safe release. ROM sizing and arbitrary PCI configuration access are not provided.
+The handling was checked against the PCI discovery practices in
+[Linux probe.c](https://github.com/torvalds/linux/blob/master/drivers/pci/probe.c)
+and the [QEMU EDU register contract](https://www.qemu.org/docs/master/specs/edu.html).
+
+```sh
+make -j2 test-pci-resources
+make -j2 test-pci-acquisition
+make -j2 test-pci-acquisition-uefi
+```
+
+Both acquisition targets passed their no/Intel/AMD firmware matrices on sequential
+two-vCPU KVM guests. QMP agrees with all four fixture BAR extents, including an
+8-GiB 64-bit BAR above 4 GiB. Guest checks reject RAM, ECAM, display and duplicate
+BAR conflicts. Sanitizer tests inject every read/write failure of a successful
+probe, including errors reported after a write took effect. Full host tests,
+production BIOS/EFI builds, GPR audit and default-off CF8 regression passed.
+The earlier 26 namespace cases remain valid; the interpreter was unchanged.
+Service execution with namespace discovery passed AUTO, WAITPKG and masked AUTO
+fallback. Required WAITPKG recorded 2125 worker and 215 dispatcher hardware
+attempts with zero PAUSE attempts after common-TSC/CPL3 qualification. These are
+functional checks, not measurements of comparative performance. Logs are under
+`build/device-d2`, including `resource-bios.log`, `resource-uefi.log`,
+`full-host.log`, `legacy-regression.log` and `service-{auto,waitpkg,fallback}.log`.
+Raw acquisition evidence is under `build/device-d2/resource-results`.
+
+This completes the Q35 laboratory D2 path permitted by the stage sequencing
+exception above. It does **not** authorize physical assignment: general AML
+initialization/operation regions, platform handoff and full physical resource
+ownership still require implementation and machine qualification. In particular,
+unprobed firmware/kernel-owned BARs are not inferred safe from their base address;
+Q35's fixed exclusion policy is not a physical-platform policy. Other devices
+remain owned by firmware/kernel. No DMA translation, IRQ activation or userspace
+device authority was added here. Real ACPI is intended; AHCI/storage comes later.

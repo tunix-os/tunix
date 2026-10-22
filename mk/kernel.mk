@@ -15,6 +15,21 @@ KERNEL_ASM := $(sort $(wildcard kernel/arch/$(ARCH)/*.S))
 KERNEL_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(KERNEL_CPP)) \
   $(patsubst %.S,$(BUILD_DIR)/%.o,$(KERNEL_ASM))
 GPR_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(filter-out kernel/tests/xstate.cpp kernel/tests/scheduler.cpp,$(KERNEL_CPP)))
+# The first AML integration is a read-only discovery profile. Compile out ACPI
+# event/power/global-lock hardware; it never establishes assignment authority.
+UACPI_FLAGS := -Ithird_party/uacpi/include -DUACPI_REDUCED_HARDWARE \
+  -DUACPI_NATIVE_MMIO -DUACPI_USE_BUILTIN_STRING \
+  -DUACPI_DEFAULT_LOOP_TIMEOUT_SECONDS=1 -DUACPI_DEFAULT_MAX_CALL_STACK_DEPTH=64
+ifeq ($(ACPI_NAMESPACE),1)
+UACPI_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(filter-out third_party/uacpi/source/default_handlers.c,$(wildcard third_party/uacpi/source/*.c)))
+KERNEL_OBJS += $(UACPI_OBJS)
+GPR_OBJS += $(UACPI_OBJS)
+endif
+$(BUILD_DIR)/kernel/firmware/namespace.o $(BUILD_DIR)/kernel/firmware/root_resources.o: CPPFLAGS += $(UACPI_FLAGS)
+$(BUILD_DIR)/third_party/uacpi/%.o: third_party/uacpi/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags
+	@mkdir -p "$(@D)"
+	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(UACPI_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
+
 .PHONY: check-gpr
 check-gpr: $(GPR_OBJS)
 	$(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" $(GPR_OBJS)

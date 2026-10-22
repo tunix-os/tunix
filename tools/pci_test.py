@@ -50,6 +50,11 @@ def run(args, iommu):
                    '-device', 'pcie-pci-bridge,id=bridge,bus=rp1',
                    '-device', 'e1000,bus=bridge,addr=3',
                    '-device', 'e1000e,bus=rp2,addr=0', *uefi.flags(args, work)]
+        if args.resources:
+            command += ['-device', 'pcie-root-port,id=rp3,bus=pcie.0,addr=3,chassis=3',
+                        '-device', 'pcie-pci-bridge,id=testbridge,bus=rp3',
+                        '-device', 'edu,bus=testbridge,addr=1',
+                        '-device', 'pci-testdev,bus=testbridge,addr=2,membar=8G']
         if iommu != 'none':
             command += ['-device', 'intel-iommu,intremap=on' if iommu == 'intel' else 'amd-iommu']
         # These are sequential functional checks, not timing comparisons.
@@ -91,6 +96,40 @@ def run(args, iommu):
             marker = f'pci: read-only Q35 inventory complete functions={len(guest)} transport={args.transport}'
             if marker not in output:
                 raise RuntimeError(f'{label}: missing completion marker')
+            if args.resources:
+                actual = {}
+                for row in re.findall(r'pci: BAR (0x[0-9a-f]+):(0x[0-9a-f]+):(0x[0-9a-f]+)\.(0x[0-9a-f]+) '
+                                      r'index=(\d+) begin=(0x[0-9a-f]+) end=(0x[0-9a-f]+) io=(\d+) wide=(\d+)', output):
+                    address = tuple(int(v, 16) for v in row[:4])
+                    key = (*address, int(row[4]))
+                    if key in actual:
+                        raise RuntimeError(f'{label}: duplicate BAR output')
+                    actual[key] = (int(row[5], 16), int(row[6], 16) - int(row[5], 16), int(row[7]), int(row[8]))
+                expected_bars = {}
+                def collect(bus, devices):
+                    for device in devices:
+                        if (device['id']['vendor'], device['id']['device']) in ((0x1234, 0x11e8), (0x1b36, 5)):
+                            for region in device['regions']:
+                                key = (0, bus, device['slot'], device['function'], region['bar'])
+                                expected_bars[key] = (region['address'], region['size'], int(region['type'] == 'io'), int(region.get('mem_type_64', False)))
+                        bridge = device.get('pci_bridge')
+                        if bridge and 'devices' in bridge:
+                            collect(bridge['bus']['secondary'], bridge['devices'])
+                for bus in raw:
+                    collect(bus['bus'], bus['devices'])
+                if actual != expected_bars or len(actual) != 4:
+                    raise RuntimeError(f'{label}: BAR mismatch guest={actual} QMP={expected_bars}')
+                if not any(v[3] and v[0] >= 1 << 32 and v[1] == 8 << 30 for v in actual.values()):
+                    raise RuntimeError(f'{label}: missing actual 64-bit BAR extent above 4 GiB')
+                if 'pci: resource conflicts RAM/ECAM/display/BAR rejected' not in output:
+                    raise RuntimeError(f'{label}: missing conflict rejection evidence')
+                if not re.search(r'pci: Q35 resources claimed=\d+ devices=2 BAR save/restore verified BME=off', output):
+                    raise RuntimeError(f'{label}: missing resource/restore evidence')
+            if args.namespace:
+                if ('acpi: root \\_SB_.PCI0 segment=0 buses=0..255' not in output or
+                    'acpi: namespace roots copied; interpreter released; hardware ownership unchanged' not in output or
+                    'interpreter cleanup bytes=0 mappings=0' not in output):
+                    raise RuntimeError(f'{label}: missing AML root/cleanup evidence')
             print(f'PASS {label}: {len(guest)} functions match QMP; firmware records {match.groups()}')
         finally:
             if qmp is not None:
@@ -110,6 +149,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--timeout', type=float, default=90)
     parser.add_argument('--iommu', choices=('all', 'none', 'intel', 'amd'), default='all')
+    parser.add_argument('--resources', action='store_true', help='add owned test devices and compare BAR extents')
+    parser.add_argument('--namespace', action='store_true', help='require AML root/cleanup evidence')
     parser.add_argument('--transport', choices=('ECAM', 'CF8'), default='ECAM')
     uefi.arguments(parser)
     args = parser.parse_args()
