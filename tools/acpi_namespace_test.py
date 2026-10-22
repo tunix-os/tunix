@@ -56,8 +56,8 @@ def fixture(case):
         resources = bus + memory[:-1]
     hid = buffer(b'bad') if case == 'invalid-hid' else b'\x0dPNP0A08\0'
     body = name('_HID', hid) + name('_SEG', integer(0 if case == 'overlapping-root' else 7))
-    # Method (_BBN, 0) { Add (bus_start, Zero, Local0); Return (Local0); }
-    body += method('_BBN', b'\x72' + integer(bus_start) + b'\0\x60\xa4\x60')
+    # Method (_BBN, 0) { Sleep (1); Add (bus_start, Zero, Local0); Return (Local0); }
+    body += method('_BBN', b'\x5b\x22\x01\x72' + integer(bus_start) + b'\0\x60\xa4\x60')
     if case == 'invalid-sta':
         body += name('_STA', b'\x0dbad\0')
     if case == 'absent-root':

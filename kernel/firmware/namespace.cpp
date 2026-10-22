@@ -7,6 +7,8 @@
 #include <kernel/wait.hpp>
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/irq_state.hpp>
+#include <kernel/x86_io.hpp>
 #include <uacpi/uacpi.h>
 #include <uacpi/resources.h>
 #include <uacpi/utilities.h>
@@ -535,9 +537,16 @@ bool discover_namespace() {
     if (!worker) {
         return false;
     }
-    while (!thread::finished(*worker)) {
-        thread::run_one();
-        asm volatile("pause");
+    {
+        // AML Sleep/Wait may park the worker. The boot continuation otherwise
+        // has IF clear, so timer completion needs an explicit interrupt window.
+        x86::IrqGuard restore_interrupts;
+        x86::enable_interrupts();
+        while (!thread::finished(*worker)) {
+            if (!thread::run_one()) {
+                x86::pause();
+            }
+        }
     }
     if (!thread::reap(*worker) || !completed) {
         return false;

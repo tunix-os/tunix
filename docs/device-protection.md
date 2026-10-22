@@ -787,3 +787,11 @@ unprobed firmware/kernel-owned BARs are not inferred safe from their base addres
 Q35's fixed exclusion policy is not a physical-platform policy. Other devices
 remain owned by firmware/kernel. No DMA translation, IRQ activation or userspace
 device authority was added here. Real ACPI is intended; AHCI/storage comes later.
+
+A subsequent D3 bring-up check exposed a boot-continuation interrupt issue shared
+with namespace discovery: a sleeping worker could not receive its timer wakeup
+while the boot loop kept IF clear. The discovery wait now explicitly enables
+interrupts and restores the caller's IF afterward. Every injected `_BBN` method
+now executes `Sleep(1)` before returning, exercising a real timer park/wake.
+All 26 BIOS/OVMF inventory and injected-AML cases passed again with this fix;
+see `build/device-d2/aml-sleep-{bios,uefi}.log`.
