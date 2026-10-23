@@ -34,7 +34,9 @@ AML PCI root/resource discovery through vendored uACPI. With
 `PCI_DISCOVERY=ecam PCI_RESOURCES=1`, the Q35 laboratory profile claims resources
 and verifies BAR save/size/restore on selected, quiescent test devices. Operation-region
 access and userspace device assignment remain disabled. `IOMMU_LAB=1` adds
-kernel-owned VT-d DMA isolation tests; AMD-Vi completion is deferred. See the
+kernel-owned VT-d DMA isolation tests; `IOMMU_INTERRUPT_LAB=1` adds strict MSI,
+IOAPIC and compatibility-interrupt isolation tests with the maintained QEMU fork.
+AMD-Vi completion is deferred. See the
 [device-protection stages](docs/device-protection.md) for limits and tests.
 
 ## Build and run
@@ -70,12 +72,13 @@ Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
 Building local **QEMU v11.1.2 is a prerequisite** for running or testing the OS.
 `make qemu-build` builds the `qemu/` submodule with x86-64
 KVM/TCG and GTK support, preserving initialized checkouts and local patches.
-The N100 uses vanilla tag `v11.1.2` (`4fc49f46dc`). The superproject's older
-gitlink names the AMD MWAITX patch (`4dbb133bcd`), which was never pushed and is
-unavailable on this host. Keep the intentional checkout difference. Automatic
-submodule initialization needs that recorded commit; a fresh setup must instead
-provide vanilla v11.1.2 at `qemu/` until the historical fork is recovered. The
-first build needs network access for QEMU's build dependencies.
+The maintained `tunix_dev_patches` branch is based on v11.1.2 and includes the
+VT-d compatibility-interrupt correction required by D4. The superproject pins a
+tested, published fork commit; `git submodule update --init -- qemu` retrieves it.
+Update the fork deliberately, validate it, push its commit, and then record the
+new superproject gitlink. Do not use an untested moving branch as a test dependency.
+The historical unpublished MWAITX passthrough patch will be reimplemented later.
+The first build needs network access for QEMU's build dependencies.
 Set `QEMU_BUILD_JOBS=4 make qemu-build` to limit parallelism (default: 8).
 Repeated invocations reuse compiled objects. When migrating from the old tarball
 source, the script preserves the old build as `build/tools/qemu-build.previous.*`
@@ -133,7 +136,7 @@ hobby VMs do not need migration between hosts; expose that feature with
 KVM tests set these options and verify the selected paths through serial markers.
 The historical AMD QEMU patch exposed actual host MWAITX support under this opt-in;
 `make test-mwaitx` requires that patch and a supporting host. It is unavailable
-on this N100 with vanilla QEMU.
+on this N100 with the maintained QEMU fork.
 See [synchronization experiments](docs/synchronization.md#mwaitx-vm-experiment-2026-10-15).
 `test-kvm-monitor` requires at least two CPUs and native monitor support;
 `KVM_TEST_CPUS` defaults to 4, and `KVM_TEST_CPU` to `host,migratable=off`.

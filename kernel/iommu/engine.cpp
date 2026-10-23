@@ -2,6 +2,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/console.hpp>
+#include <kernel/smp.hpp>
 
 namespace kernel::iommu {
 namespace {
@@ -360,5 +361,109 @@ bool Engine::faults(Fault* output, size_t capacity, size_t& count) {
         write64(0x2020, 2);
     }
     return true;
+}
+}
+
+namespace kernel::iommu {
+namespace {
+constexpr unsigned vectors_per_cpu = 2 * (0xe0 - 0x30);
+
+uint64_t interrupt_low(uint32_t destination, uint8_t vector, bool level) {
+    // Compatibility destination encoding in IRTE (IRTA.EIME=0).
+    return (uint64_t(destination) << 40) | (uint64_t(vector) << 16) | (level ? 1 << 4 : 0) | 1;
+}
+}
+
+bool Engine::enable_interrupts(uint16_t ioapic_requester) {
+    if (!healthy() || scope_.vendor != Vendor::intel || interrupts_ || !(read64(0x10) & 8)) {
+        return false;
+    }
+    const auto cpus = smp::online_count();
+    message_base_ = cpus * vectors_per_cpu;
+    unsigned entries = 256, size = 7;
+    while (entries < message_base_ + 64) {
+        entries *= 2;
+        ++size;
+    }
+    interrupts_ = allocate(entries / 256);
+    if (!interrupts_) {
+        return false;
+    }
+    auto* table = words(interrupts_);
+    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
+        const auto destination = x86::cpu_at({cpu}).apic_id.value;
+        if (destination > 255) {
+            return false;
+        }
+        for (unsigned level = 0; level < 2; ++level) {
+            for (unsigned vector = 0x30; vector < 0xe0; ++vector) {
+                const auto index = cpu * vectors_per_cpu + level * 176 + vector - 0x30;
+                table[index * 2 + 1] = ioapic_requester | (1 << 18); // SVT=SID, SQ=all bits.
+                table[index * 2] = interrupt_low(destination, vector, level);
+            }
+        }
+    }
+    publish(table, entries * 16);
+    write64(0xb8, interrupts_ | size);
+    constexpr uint32_t active = (1u << 31) | (1u << 26);
+    write32(0x18, active | (1u << 24));
+    if (!wait32(0x1c, 1u << 24, 1u << 24) || !command(4, 0) || !complete()) {
+        return false;
+    }
+    // CFIS must remain clear: compatibility-format device interrupts are blocked.
+    write32(0x18, active | (1u << 25));
+    if (!wait32(0x1c, (1u << 25) | (1u << 23), 1u << 25)) {
+        return false;
+    }
+    console::printf("iommu: interrupt status GSTS=%x IRTA=%x\n", uint64_t(read32(0x1c)),
+                    read64(0xb8));
+    interrupt_ready_ = true;
+    return true;
+}
+
+bool Engine::ioapic_entry(uint32_t destination, uint8_t vector, bool level, uint64_t& entry) const {
+    if (!healthy() || !interrupt_ready_ || vector < 0x30 || vector >= 0xe0) {
+        return false;
+    }
+    for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
+        if (x86::cpu_at({cpu}).apic_id.value == destination) {
+            const auto index = cpu * vectors_per_cpu + unsigned(level) * 176 + vector - 0x30;
+            // Remappable IOAPIC RTE: format bit 48, index[14:0] at 63:49.
+            entry = (uint64_t(index) << 49) | (1ull << 48);
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t Engine::message_address(unsigned slot) const {
+    if (!healthy() || !interrupt_ready_ || slot >= 64) {
+        return 0;
+    }
+    return 0xfee00018u | ((message_base_ + slot) << 5);
+}
+
+bool Engine::interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector) {
+    if (!message_address(slot) || destination > 255 || vector < 0x30 || vector >= 0xe0) {
+        return false;
+    }
+    auto* entry = words(interrupts_) + (message_base_ + slot) * 2;
+    if (entry[0] & 1) {
+        return false;
+    }
+    entry[1] = requester | (1 << 18);
+    entry[0] = interrupt_low(destination, vector, false);
+    publish(entry, 16);
+    return command(4, 0) && complete();
+}
+
+bool Engine::remove_interrupt(unsigned slot) {
+    if (!message_address(slot)) {
+        return false;
+    }
+    auto* entry = words(interrupts_) + (message_base_ + slot) * 2;
+    entry[0] = 0;
+    publish(entry, 16);
+    return command(4, 0) && complete();
 }
 }

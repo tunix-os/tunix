@@ -19,6 +19,22 @@ struct Route {
 };
 
 bool initialize();
+// Boot transition only, one IOAPIC, no active routes or global NMI sources.
+// Formatter is immutable/nonblocking; the trusted IOAPIC bank needs no invalidation.
+using Remap = bool (*)(void*, uint32_t, uint8_t, bool, uint64_t&);
+bool remapping_quiescent();
+bool install_remapper(Remap, void*);
+
+struct Message {
+    Handler handler = nullptr;
+    void* context = nullptr;
+    uint8_t vector = 0;
+};
+
+// Stable boot-owned storage; source must be masked before retirement. BSP only.
+bool create_message(Message&, Handler, void*);
+bool retire_message(Message&);
+
 // Control plane, BSP process/boot context, no locks or preemption exclusions.
 // Calls preserve IF and exclude local scheduling across the whole transaction.
 // Source must be stopped before mask/migrate/retire.

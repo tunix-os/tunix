@@ -1,5 +1,6 @@
 #include <kernel/iommu_laboratory.hpp>
 #include <kernel/iommu.hpp>
+#include <kernel/iommu_interrupt_test.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/thread.hpp>
@@ -265,6 +266,13 @@ bool run(Work& work) {
     // failure path. General release/reuse belongs to the retirement stage.
     console::write(
         "iommu: DMA permissions/unmapped/foreign/retired faults verified; canaries intact\n");
+    if (TUNIX_IOMMU_INTERRUPT_LAB && engine.vendor() == Vendor::intel) {
+        const pci::Function* functions[] = {&inventory.functions[targets[0]],
+                                            &inventory.functions[targets[1]]};
+        if (!test_interrupts(engine, scopes, *work.ecam, functions, devices)) {
+            return false;
+        }
+    }
     return true;
 }
 

@@ -723,7 +723,7 @@ IOMMU_TEST_VENDOR ?= intel
 test: test-iommu-scope
 test-iommu-scope: $(BUILD_DIR)/tests/iommu_scope_test
 	$(BUILD_DIR)/tests/iommu_scope_test
-$(BUILD_DIR)/tests/iommu_scope_test: tests/iommu_scope_test.cpp kernel/iommu/scope.cpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp
+$(BUILD_DIR)/tests/iommu_scope_test: tests/iommu_scope_test.cpp kernel/iommu/scope.cpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/device_event.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -734,3 +734,20 @@ test-iommu: check-qemu
 test-iommu-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/iommu" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/iommu/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu/results"
+
+# D4 requires the maintained fork's CFI/CFIS correction.
+.PHONY: test-iommu-interrupts test-iommu-interrupts-uefi
+test-iommu-interrupts: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-interrupts" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --interrupts --trace --disk "$(BUILD_DIR)/iommu-interrupts/images/tunix.img" --output "$(BUILD_DIR)/iommu-interrupts/results"
+test-iommu-interrupts-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-interrupts" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --interrupts --trace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/iommu-interrupts/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu-interrupts/results"
+
+.PHONY: test-iommu-overflow test-iommu-overflow-uefi
+test-iommu-overflow: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-overflow" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_FAULT_OVERFLOW=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --interrupts --fault-overflow --disk "$(BUILD_DIR)/iommu-overflow/images/tunix.img" --output "$(BUILD_DIR)/iommu-overflow/results"
+test-iommu-overflow-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-overflow" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_FAULT_OVERFLOW=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --interrupts --fault-overflow --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/iommu-overflow/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu-overflow/results"

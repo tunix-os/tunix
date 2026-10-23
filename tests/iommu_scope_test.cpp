@@ -1,4 +1,5 @@
 #include <kernel/iommu_scope.hpp>
+#include <kernel/device_event.hpp>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -138,5 +139,45 @@ int main() {
     ivrs();
     dmar();
     assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::ambiguous);
+    reset();
+    dmar();
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::none);
+    uint16_t source = 0xdead;
+    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::unsupported);
+    table.bytes[37] = 1;
+    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::absent);
+    auto* e = table.bytes + 64;
+    e[0] = 3;
+    e[1] = 8;
+    e[4] = 0;
+    e[5] = 0xff;
+    e[6] = 31;
+    e[7] = 0;
+    table.records[0].length = 24;
+    table.length = 72;
+    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::none);
+    assert(source == 0xfff8);
+    result.registers += 4096;
+    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::topology);
+    assert(source == 0xfff8); // Transactional failure.
+    result.registers -= 4096;
+    std::memcpy(e + 8, e, 8);
+    table.records[0].length = 32;
+    table.length = 80;
+    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::ambiguous);
+
+    device::Event event;
+    assert(!event.readable() && !event.acknowledge(0));
+    assert(event.publish() && event.sequence == 1 && event.readable());
+    for (unsigned i = 0; i < 100000; ++i) {
+        assert(!event.publish());
+    }
+    assert(event.sequence == 1 && !event.acknowledge(0));
+    assert(event.acknowledge(1) && !event.readable());
+    assert(event.publish() && !event.acknowledge(1));
+    event.revoke();
+    assert(event.readable() && !event.acknowledge(2) && !event.publish());
+    event = {UINT64_MAX, false, false};
+    assert(!event.publish() && event.terminal && event.readable());
     std::puts("PASS IOMMU scope paths, aliases, alternatives and refusal gates");
 }

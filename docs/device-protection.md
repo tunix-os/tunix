@@ -513,7 +513,7 @@ booting the kernel. Preserve the GPR-only audit on production kernel paths.
 ## Validation profiles and limitations
 
 Use the existing bounded VM runner with new additive device/machine options.
-Keep the vanilla QEMU checkout and sequential two-vCPU KVM runs. Initial proposed
+Use the pinned maintained QEMU fork and sequential two-vCPU KVM runs. Initial proposed
 Intel options, confirmed against the installed emulator's option list, are:
 
 ```text
@@ -900,7 +900,7 @@ VT-d-only completion is recorded below.
 
 The user explicitly approved continuing D3-D6 with only VT-d tested and finishing
 AMD-Vi on a different system. Both vendors remain the architectural objective;
-AMD completion and D4 interrupt remapping are deferred, not accepted by proxy.
+AMD completion and the AMD D4 interrupt-remapping path are deferred, not accepted by proxy.
 The N100 provides no physical AMD-Vi qualification. The QEMU fault encoder issues
 above are independent of the host CPU and must still be addressed for future
 emulator qualification. The vanilla checkout is unchanged.
@@ -921,3 +921,124 @@ reuse is authorized. The fixed Q35 register apertures are checked before mapping
 Published allocations remain held on failure. Queue completion waits are bounded,
 and any uncertain engine closes further admission. D0's failure/lifecycle tests
 remain applicable; hardware timeout/quarantine injection belongs to D6.
+
+
+## Historical D4 checkpoint: VT-d compatibility interrupt bypass (2026-10-22)
+
+D3 is committed as `63d56bc`. AMD-Vi remains explicitly deferred by user direction.
+D4 is **not complete**. The uncommitted prototype is isolated behind
+`IOMMU_INTERRUPT_LAB=1`, which requires the existing `IOMMU_LAB=1` D2/D3 profile.
+The normal DMA targets retain D3 coverage; `test-iommu-interrupts` and
+`test-iommu-interrupts-uefi` are strict D4 gates and currently **fail** on the
+unchanged vanilla QEMU v11.1.2 checkout. D5/D6 have not begun.
+
+The prototype installs a VT-d interrupt table with exact requester-ID validation
+and queued interrupt-entry-cache invalidation/completion. The single Q35 IOAPIC
+source is resolved independently from its DMAR enumeration ID. Before enabling
+remapping, every IOAPIC pin must be masked, with no outstanding level delivery,
+live route, or global NMI source. PCI MSI configuration stays kernel-owned; INTx
+is independently disabled. MSI delivery masks its source and publishes a bounded,
+coalesced sequence. Sequence exhaustion is terminal; stale acknowledgements cannot
+consume newer publications. This is still laboratory infrastructure, not a public
+IRQ-event descriptor or fault worker.
+
+The trusted IOAPIC uses an immutable bank for each online CPU, external kernel
+vector and trigger mode. This avoids sleeping or invalidation inside existing
+IRQ route creation/migration transactions. On two CPUs the whole interrupt table
+is 16 KiB, including 64 separately managed PCI entries. Only the IOAPIC's exact
+source ID can use its bank. More than one IOAPIC, non-direct firmware scope paths,
+CPU hotplug and destinations above 255 are unsupported in this initial adapter.
+Published tables/configuration mappings and retired vector reservations remain
+boot-owned. General recycling and runtime control concurrency are not implemented.
+
+BIOS and OVMF two-vCPU runs both verified actual MSI delivery, rejection of A's
+attempt to use B's IRTE (fault reason `0x26`), bounded coalescing of 1024 masked
+notifications, sticky-status recheck on rearm, and HPET level delivery/EOI/rearm
+with IOAPIC migration between CPUs. They then failed the compatibility-format
+test with this retained evidence:
+
+```
+iommu: interrupt status GSTS=0xc7000000 IRTA=...
+iommu: MSI requester rejection/coalescing and remapped IOAPIC migration passed
+iommu: UNSAFE compatibility MSI bypass delivered=3 expected=2; bus masters disabled
+[panic] iommu: laboratory isolation failed; hardware/backing retained
+```
+
+GSTS.IRES is set and GSTS.CFIS is clear. The test supplies a compatibility-format
+MSI targeting only its own harmless test vector, with a valid vector in MSI data.
+An extra handler delivery proves bypass; this is not merely missing fault
+reporting. Both EDU sources have MSI and bus mastering disabled before the test
+returns failure, and their DMA contexts were already blocked. No backing is freed.
+Logs, QEMU traces and exact commands are retained in `build/device-d4/results`.
+
+Intel VT-d revision 4.0 section 5.1.4 requires compatibility-format requests to be
+blocked when CFIS is clear (and also when IRTA.EIME is set). Section 11's GCMD/GSTS
+register definitions confirm CFI/CFIS bit 23. The local primary reference is
+`build/device-proposal/vtd.pdf` from
+<https://cdrdv2-public.intel.com/671081/vt-directed-io-spec.pdf>.
+In this QEMU checkout, `hw/i386/intel_iommu.c:vtd_interrupt_remap_msi()` instead
+copies every compatibility-format message directly to its output when
+`int_mode != VTD_IR_INT_FORMAT_REMAP`, without consulting CFIS or EIME. Its GCMD
+handler also does not implement CFI state transitions. Changing guest destination
+mode, interrupt-table entries, DMA PTEs or KVM IRQ-chip mode cannot close that
+unconditional bypass. The QEMU source remains unchanged as requested.
+
+The next step requires a corrected emulator implementation or physical VT-d
+qualification before claiming hostile-driver interrupt isolation. Keep this test
+failing rather than treating ordinary remapped MSI delivery as full qualification.
+On a corrected platform, finish compatibility rejection, post-remapping keyboard
+injection and fault-overflow containment, then review D4 lifetime/control paths and
+commit D4. Only then continue to D5 userspace grants and D6 retirement/quarantine.
+The keyboard check is implemented in the runner but has not been reached here.
+
+Checkpoint regression results: full `make -j2 test`, production GPR audit and
+format/diff checks passed. With `IOMMU_INTERRUPT_LAB=0`, the D3 BIOS and OVMF DMA
+profiles both passed again (`build/device-d4/d3-regression`). Service execution
+with ACPI discovery enabled passed AUTO, required WAITPKG and WAITPKG-masked AUTO
+in sequential two-vCPU VMs. The required WAITPKG sample recorded usable mask
+`0x2`, 2007 worker hardware attempts, 177 dispatcher hardware attempts and zero
+PAUSE fallbacks. These are functional checks without a performance claim. Logs
+are `build/device-d4/{host-tests,service-auto,service-waitpkg,service-fallback}.log`.
+D4 BIOS/OVMF security gates remain failures; ordinary regression success does not
+qualify the compatibility-interrupt bypass.
+
+
+## Maintained QEMU fork and D4 continuation (2026-10-22)
+
+The user superseded the vanilla-only requirement and prepared the
+`tunix_dev_patches` branch from v11.1.2. Fork commit `479c008406` implements
+GCMD.CFI/GSTS.CFIS state and rejects compatibility MSI with reason `0x25` when
+CFIS is clear or EIME is set. The existing CSR migration state contains CFIS;
+no new migration fields were added. The accompanying independent QTest sends
+real PCI EDU MSI writes and checks IR-disabled passthrough, CFI toggling, EIME's
+override, valid remapped messages, requester mismatch, fault attribution and reset.
+QTest and tunix's BIOS/OVMF real MSI and post-remapping keyboard checks passed.
+The historical bypass reproducer remains a strict regression gate. No kernel
+expectation was relaxed to accept the emulator's former behavior.
+
+Fresh clones use the published fork commit recorded by the superproject. Preserve
+patches and tests in the fork; publish fork commits before pinning them here.
+MWAITX passthrough will be reimplemented separately, with AMD execution coverage.
+
+
+## D4 VT-d laboratory completion (2026-10-22)
+
+With published QEMU fork commit `479c008406`, the strict BIOS and OVMF interrupt
+profiles now pass real MSI delivery, wrong-requester rejection, compatibility
+blocking (fault `0x25`), coalescing/rearm, HPET level IRQ/EOI, CPU migration and
+QMP-injected keyboard input after userspace startup. `test-iommu-overflow` and its
+OVMF counterpart inject faults from two distinct requesters without consuming the
+first record, observe FSTS `0x3`, disable both EDU bus masters, poison further
+engine admission and retain all published backing before the intentional panic.
+This is bounded fail-stop handling; recoverable production fault service and
+per-grant quarantine belong to the next lifecycle adapters. No unknown overflow
+is treated as complete attribution or permission to reclaim.
+
+QEMU QTest, scope/event ASan/UBSan host tests, and the production GPR audit pass.
+Evidence is retained under `build/device-d4` (QEMU build/QTest and final BIOS/OVMF
+logs), `build/iommu-interrupts/results` and `build/iommu-overflow/results`.
+All guest runs used two vCPUs sequentially. The D4 implementation retains the
+single externally serialized control owner, immutable trusted IOAPIC bank and
+boot-owned table/vector storage described above. AMD's remapper and physical
+qualification remain deferred. D5 adds userspace lifetime and runtime ownership;
+this stage alone grants no userspace MMIO, config or DMA authority.

@@ -261,3 +261,44 @@ ScopeError resolve(const acpi::IoFirmware& fw, const pci::Inventory& inv, pci::C
     return error;
 }
 }
+
+namespace kernel::iommu {
+ScopeError resolve_ioapic(const acpi::IoFirmware& firmware, const Scope& unit, uint8_t id,
+                          uint16_t& requester) {
+    const auto& table = firmware.dmar;
+    if (unit.vendor != Vendor::intel || !table.understood || table.length < 48 ||
+        !(table.bytes[37] & 1)) {
+        return ScopeError::unsupported;
+    }
+    bool found = false;
+    uint16_t source = 0;
+    for (size_t r = 0; r < table.count; ++r) {
+        const auto& record = table.records[r];
+        const auto* p = table.bytes + record.offset;
+        if (record.type != 0) {
+            continue;
+        }
+        for (size_t s = 16; s < record.length; s += p[s + 1]) {
+            const auto* e = p + s;
+            if (e[0] != 3 || e[4] != id) {
+                continue;
+            }
+            if (found) {
+                return ScopeError::ambiguous;
+            }
+            // Initial platform scope accepts a direct pseudo-BDF only. More
+            // complex paths need explicit bridge traversal, never last-hop guessing.
+            if (e[1] != 8 || get(p + 6, 2) != unit.segment || get(p + 8, 8) != unit.registers) {
+                return ScopeError::topology;
+            }
+            source = (uint16_t(e[5]) << 8) | (e[6] << 3) | e[7];
+            found = true;
+        }
+    }
+    if (!found) {
+        return ScopeError::absent;
+    }
+    requester = source;
+    return ScopeError::none;
+}
+}

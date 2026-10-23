@@ -56,10 +56,13 @@ execution or interrupts on those cores. Reject WAITPKG performance comparisons
 when common-TSC/CPL3 qualification fails. Split-LLC and SMT benchmark profiles
 require a different host.
 
-Keep the initialized vanilla QEMU v11.1.2 checkout (`4fc49f46dc`). The historical
-superproject gitlink (`4dbb133bcd`) records an unpublished MWAITX passthrough patch
-that is unavailable here. Do not reset the checkout or try to recover that patch
-as part of routine N100 work. The N100 has no MWAITX. Active PCID passed the KVM
+Maintain the `qemu/` submodule on the fork's `tunix_dev_patches` branch, based on
+v11.1.2. The user explicitly superseded the earlier vanilla-only requirement.
+Commit and validate patches in the fork, publish the referenced commit, then
+update the superproject gitlink so fresh clones can retrieve it. Preserve unrelated
+fork changes; do not reset initialized checkouts or track an untested moving tip.
+The historical unpublished MWAITX passthrough patch will be reimplemented later.
+The N100 has no MWAITX. Active PCID passed the KVM
 TLB/shootdown and userspace/Bash suites; WAITPKG passed CPL3 qualification and is
 selected by libc AUTO on this Intel host;
 see docs/synchronization.md for selection and validation evidence.
@@ -71,7 +74,7 @@ common-TSC/CPL3 qualification and record service-worker hardware attempts with n
 PAUSE fallback; merely exposing host CPUID is insufficient. On a supporting AMD
 host use `SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` with a compatible QEMU.
 Keep two guest CPUs for hardware-wait profiles: one-CPU guests intentionally park.
-The vanilla N100 QEMU checkout stays unchanged. These are functional checks, not
+Use the maintained N100 QEMU fork and its pinned commit. These are functional checks, not
 performance comparisons; retain the affinity rules above for benchmarks.
 
 ## Collaboration and execution
@@ -137,9 +140,8 @@ make run
 
 `make qemu-build` is a required setup step. `tools/build-qemu.sh` builds the
 `qemu/` checkout with GTK/KVM/TCG support and no system install. Preserve the
-initialized vanilla v11.1.2 checkout on the N100. Automatic submodule initialization
-uses the historical unpublished gitlink and cannot recover it here; fresh setups
-need vanilla v11.1.2 supplied at `qemu/`. Preserve existing local patches elsewhere.
+maintained `tunix_dev_patches` checkout on the N100. Fresh setups initialize the
+published commit pinned by the superproject; preserve existing local patches.
 It defaults to eight build jobs (`QEMU_BUILD_JOBS` overrides this).
 `make clean` with the default BUILD_DIR also deletes this tool; rebuild it afterward.
 
@@ -246,7 +248,13 @@ system. Preserve the partial AMD backend and QEMU fault-field reproducer; its
 emulation bugs are independent of host CPU vendor. `IOMMU_LAB=1` requires the
 D2 profile. `test-iommu`/`test-iommu-uefi` default to Intel;
 `IOMMU_TEST_VENDOR=amd` explicitly runs the currently failing AMD qualification.
-`test-iommu-scope` is included in `make test`. Read the current checkpoint in
+`IOMMU_INTERRUPT_LAB=1` enables VT-d MSI/IOAPIC remapping qualification.
+`test-iommu-interrupts`/`test-iommu-interrupts-uefi` require the fork's CFI/CFIS fix;
+vanilla v11.1.2 incorrectly passes compatibility MSI through with CFIS=0.
+`test-iommu-overflow`/`test-iommu-overflow-uefi` require bounded fail-stop containment
+with both EDU bus masters disabled and backing retained. D3 DMA targets remain
+independent. Read the latest stage checkpoint before beginning D5/D6. `test-iommu-scope` includes IOAPIC scope/event-state host checks
+and is included in `make test`. Read the current checkpoint in
 `docs/device-protection.md`. D7 remains physical qualification. Lifecycle evidence comes only from
 kernel adapters, not userspace claims. Every asynchronous publication retains
 an enrollment until completion/cancellation is established. Revocation does not

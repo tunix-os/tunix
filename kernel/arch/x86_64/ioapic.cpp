@@ -22,6 +22,8 @@ size_t controller_count;
 SpinLock window_lock;
 Route routes[64];
 size_t route_count;
+Remap remap;
+void* remap_context;
 
 // Routing changes belong to the BSP control plane and may perform RPCs.
 // Hard IRQs, deferred callbacks, and caller-held atomic exclusions are rejected.
@@ -61,14 +63,18 @@ void entry(x86::InterruptFrame& frame) {
 bool program(Route& route, uint32_t destination, bool enabled) {
     auto* c = controller(route.gsi);
     if (!c || destination > 255)
-        return false; // No interrupt remapping yet.
+        return false; // Current destination bank uses eight-bit APIC IDs.
+    uint64_t remapped = 0;
+    if (remap && !remap(remap_context, destination, route.vector, route.level, remapped)) {
+        return false;
+    }
     LockedIrq guard(window_lock);
     const auto reg = 0x10 + 2 * (route.gsi.value - c->base);
     const auto old = read(*c, reg);
     write(*c, reg, old | (1u << 16));
     if (old & (1u << 14))
         return false; // Level delivery still outstanding.
-    write(*c, reg + 1, destination << 24);
+    write(*c, reg + 1, remap ? remapped >> 32 : destination << 24);
     const uint32_t value = route.vector | (route.level ? 1u << 15 : 0) |
                            (route.low ? 1u << 13 : 0) | (enabled ? 0 : 1u << 16);
     write(*c, reg, value);
@@ -76,6 +82,81 @@ bool program(Route& route, uint32_t destination, bool enabled) {
     route.enabled = enabled;
     return true;
 }
+}
+
+bool remapping_quiescent() {
+    x86::IrqGuard guard;
+    if (!control_context() || remap || controller_count != 1) {
+        return false;
+    }
+    for (size_t i = 0; i < route_count; ++i) {
+        if (routes[i].handler || routes[i].enabled) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < acpi::platform().nmi_count; ++i) {
+        if (!acpi::platform().nmis[i].local) {
+            return false;
+        }
+    }
+    LockedIrq lock(window_lock);
+    auto& c = controllers[0];
+    for (unsigned pin = 0; pin < c.count; ++pin) {
+        if ((read(c, 0x10 + pin * 2) & ((1 << 16) | (1 << 14))) != (1 << 16)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool install_remapper(Remap formatter, void* context) {
+    x86::IrqGuard guard;
+    if (!formatter || !remapping_quiescent()) {
+        return false;
+    }
+    remap_context = context;
+    remap = formatter;
+    return true;
+}
+
+namespace {
+void message_entry(x86::InterruptFrame& frame) {
+    auto* message = static_cast<Message*>(x86::current_cpu().irq_routes[frame.vector]);
+    if (message && message->handler) {
+        message->handler(message->context);
+    }
+}
+}
+
+bool create_message(Message& message, Handler handler, void* context) {
+    x86::IrqGuard guard;
+    if (!control_context() || message.vector || !handler) {
+        return false;
+    }
+    auto& cpu = x86::current_cpu();
+    for (unsigned vector = 0x30; vector < 0xe0; ++vector) {
+        if (!cpu.vector_used[vector] && !cpu.handlers[vector]) {
+            message = {handler, context, static_cast<uint8_t>(vector)};
+            cpu.vector_used[vector] = true;
+            cpu.irq_routes[vector] = &message;
+            cpu.handlers[vector] = message_entry;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool retire_message(Message& message) {
+    x86::IrqGuard guard;
+    if (!control_context() || !message.vector ||
+        x86::current_cpu().irq_routes[message.vector] != &message ||
+        apic::pending(message.vector)) {
+        return false;
+    }
+    x86::current_cpu().irq_routes[message.vector] = nullptr;
+    message.handler = nullptr;
+    message.context = nullptr;
+    return true; // Vector remains a reserved EOI-only tombstone.
 }
 
 bool initialize() {
@@ -457,12 +538,18 @@ bool migration_self_test(x86::CpuId target) {
 }
 
 bool finish_self_tests() {
-    if (!test_route || !test_route->handler)
+    if (!test_route || !test_route->handler) {
+        test_route = nullptr;
         return true;
+    }
     if (!using_pit) {
         test_hpet[(0x100 + comparator * 0x20) / 8] = configuration;
         test_hpet[0x20 / 8] = 1ull << comparator;
     }
-    return retire(*test_route);
+    if (!retire(*test_route)) {
+        return false;
+    }
+    test_route = nullptr;
+    return true;
 }
 }

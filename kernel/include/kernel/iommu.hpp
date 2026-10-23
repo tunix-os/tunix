@@ -28,6 +28,13 @@ public:
     bool unmap(Domain&, uint64_t iova);
     bool block(Domain&);
     bool faults(Fault*, size_t capacity, size_t& count);
+    // Q35's single trusted IOAPIC gets immutable destination/vector entries.
+    // PCI messages use separate entries with full requester-ID validation.
+    bool enable_interrupts(uint16_t ioapic_requester);
+    bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector);
+    bool remove_interrupt(unsigned slot);
+    bool ioapic_entry(uint32_t destination, uint8_t vector, bool level, uint64_t&) const;
+    uint32_t message_address(unsigned slot) const;
 
     bool healthy() const {
         return ready_ && !uncertain_;
@@ -39,6 +46,10 @@ public:
 
 private:
     Scope scope_{};
+    uint64_t interrupts_ = 0;
+    unsigned message_base_ = 0;
+    bool interrupt_ready_ = false;
+
     memory::DeviceMapping registers_{};
     uint64_t directory_ = 0, queue_ = 0, completion_ = 0, events_ = 0, blocked_ = 0;
     uint64_t contexts_[256]{};
