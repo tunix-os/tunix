@@ -120,6 +120,7 @@ bool Engine::complete() {
         }
         pause_poll();
     } while (clock::now() < deadline);
+    console::write("iommu: queued completion timed out; publication retained\n");
     return fail();
 }
 

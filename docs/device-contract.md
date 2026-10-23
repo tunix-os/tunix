@@ -1,11 +1,12 @@
 # Device protection: D0 contract
 
-Status: D0 design and executable policy foundation, 2026-10-20. The
-[implementation plan](device-protection.md) supplies scope, hardware references
-and D0-D8 gates. Intel VT-d **and** AMD-Vi are required in D3; interrupt remapping
-for both is D4. No device syscall, firmware-table extension, config-space access,
-DMA mapping or hardware grant is enabled by D0. Public structures and syscall
-numbers will be assigned when their D5 adapters are implemented.
+Status: D0 design and executable policy foundation, with a D5/D6 Intel/Q35 adapter
+qualified on 2026-10-22. The [implementation plan](device-protection.md) records
+hardware references, current limits and D0-D8 gates. AMD-Vi completion and physical
+qualification remain deferred. D0's pure helpers themselves provide no hardware
+authority. `include/tunix/device.h` now defines the native descriptor ABI; the
+opt-in adapter's fixed manifest, control serialization and admission accounting
+are documented in the D5/D6 sections of the plan.
 
 ## Architecture and performance boundary
 

@@ -2,6 +2,8 @@
 #include <kernel/device_contract.hpp>
 #include <kernel/device_event.hpp>
 #include <kernel/irq.hpp>
+#include <kernel/apic.hpp>
+#include <kernel/x86_io.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/console.hpp>
 #include <kernel/heap.hpp>
@@ -34,6 +36,7 @@ struct Grant {
         : lifecycle({generation, 1}), device(index) {}
 
     unsigned references = 1;
+    unsigned reason = TUNIX_DEVICE_REASON_NONE;
     thread::Mutex control;
     Lifecycle lifecycle;
     Pending publication;
@@ -63,7 +66,9 @@ SpinLock catalog_lock;
 user::Process* manager;
 uint64_t manager_image, generation;
 unsigned retained;
+uint64_t arena_bytes, fault_records;
 bool manager_consumed, manager_dead, initialized;
+bool unit_failed;
 bool work_pending, faults_pending;
 thread::WaitQueue work_queue, cpu_retired;
 irq::Message fault_message;
@@ -128,7 +133,10 @@ void put(Grant* g) {
     memory::deallocate(g);
 }
 
-void revoke(Grant& g) {
+void revoke(Grant& g, unsigned reason = TUNIX_DEVICE_REASON_REVOKED) {
+    unsigned unset = TUNIX_DEVICE_REASON_NONE;
+    __atomic_compare_exchange_n(&g.reason, &unset, reason, false, __ATOMIC_RELEASE,
+                                __ATOMIC_RELAXED);
     __atomic_store_n(&g.revoked, true, __ATOMIC_RELEASE);
     g.events.notify();
     wake_worker();
@@ -139,15 +147,18 @@ bool dying(const user::Process& p) {
 }
 
 bool manager_is(const user::Process& p) { // catalog_lock held
-    return manager == &p && !manager_dead && !dying(p) && manager_image == p.image_epoch;
+    return !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) && manager == &p && !manager_dead &&
+           !dying(p) && manager_image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
 }
 
 bool owner_is(const Grant& g, const user::Process& p) { // catalog_lock held
-    return g.owner == &p && g.incarnation == p.incarnation && g.image == p.image_epoch && !dying(p);
+    return g.owner == &p && g.incarnation == p.incarnation &&
+           g.image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE) && !dying(p);
 }
 
 bool admission(const Grant& g) {
-    return !__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE) && !manager_dead;
+    return !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE) && !manager_dead;
 }
 
 volatile uint32_t* regs(Device& d) {
@@ -172,12 +183,22 @@ void master(Device& d, bool enable) {
 
 [[noreturn]] void uncertain() {
     // No backing is released after an unacknowledged translation transaction.
+    __atomic_store_n(&unit_failed, true, __ATOMIC_RELEASE);
     for (auto& d : devices) {
         mask(d);
         master(d, false);
     }
     engine->mask_fault_interrupt();
-    debug::panic("device", "IOMMU containment uncertain; all backing retained");
+    console::printf("device: containment stop DMA bytes=%u; bus masters disabled\n",
+                    __atomic_load_n(&arena_bytes, __ATOMIC_ACQUIRE));
+    console::write("[panic] device: IOMMU containment uncertain; all backing retained\n");
+    // NMI is unconditionally fatal in Tunix. Stop peers even if they mask normal
+    // interrupts; no RPC acknowledgement, locks, or cleanup can precede this halt.
+    x86::disable_interrupts();
+    (void)apic::send({0}, (3u << 18) | (4u << 8)); // All excluding self, NMI delivery.
+    for (;;) {
+        asm volatile("hlt");
+    }
 }
 
 bool idle(Device& d) {
@@ -261,6 +282,7 @@ void drain_faults() { // unit_control held; membership still identifies the old 
     if (!engine->faults(records, 16, count)) {
         uncertain();
     }
+    __atomic_add_fetch(&fault_records, uint64_t(count), __ATOMIC_RELEASE);
     LockedIrq guard(catalog_lock);
     for (size_t n = 0; n < count; ++n) {
         bool found = false;
@@ -268,7 +290,7 @@ void drain_faults() { // unit_control held; membership still identifies the old 
             if (d.domain->requester == records[n].requester) {
                 found = true;
                 if (d.grant) {
-                    revoke(*d.grant);
+                    revoke(*d.grant, TUNIX_DEVICE_REASON_FAULT);
                 }
             }
         }
@@ -345,6 +367,9 @@ void cleanup(Grant& g) {
         if (g.physical && !memory::pages.release(g.physical, arena_pages)) {
             debug::panic("device", "DMA arena release failed");
         }
+        if (g.physical) {
+            __atomic_sub_fetch(&arena_bytes, uint64_t(arena_pages * 4096), __ATOMIC_RELEASE);
+        }
         g.physical = 0;
         g.retired = true;
         {
@@ -354,6 +379,7 @@ void cleanup(Grant& g) {
         g.events.notify();
         put(&g); // Membership pin; caller retains its own pin.
     } else {
+        __atomic_store_n(&g.reason, unsigned(TUNIX_DEVICE_REASON_BUSY), __ATOMIC_RELEASE);
         console::write("device: quarantined busy EDU; arena and lease retained\n");
         g.events.notify();
     }
@@ -403,7 +429,7 @@ void close_last(vfs::File& file) {
     auto& h = *static_cast<Handle*>(file.context);
     LockedIrq guard(catalog_lock);
     if (h.grant && (h.kind == Kind::operating || (h.kind == Kind::ticket && !h.grant->consumed))) {
-        revoke(*h.grant);
+        revoke(*h.grant, TUNIX_DEVICE_REASON_LAST_SLOT);
     }
 }
 
@@ -422,9 +448,11 @@ unsigned ready(vfs::File& file) {
     auto* task = user::current_task();
     {
         LockedIrq guard(catalog_lock);
-        if (!task || (h.kind == Kind::supervisor ? !manager_is(*task->process)
-                                                 : !(g.incarnation == task->process->incarnation &&
-                                                     g.image == task->process->image_epoch))) {
+        if (!task ||
+            (h.kind == Kind::supervisor
+                 ? !manager_is(*task->process)
+                 : !(g.incarnation == task->process->incarnation &&
+                     g.image == __atomic_load_n(&task->process->image_epoch, __ATOMIC_ACQUIRE)))) {
             return TU_POLLERR;
         }
     }
@@ -522,7 +550,8 @@ long establish(user::Process& p, tunix_device_request& request, vfs::Transfer& t
         return error;
     }
     LockedIrq guard(catalog_lock);
-    if (manager_consumed || dying(p) || input.closing()) {
+    if (manager_consumed || __atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) || dying(p) ||
+        input.closing()) {
         return -TU_EPERM;
     }
     if (!pub.commit(input)) {
@@ -546,10 +575,16 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
         return -TU_ENOMEM;
     }
     Grant* g = nullptr;
+    long rejected = 0;
     {
         LockedIrq guard(catalog_lock);
-        if (manager_is(p) && !devices[index].grant && retained < retained_limit &&
-            generation != UINT64_MAX && !input.closing()) {
+        if (!manager_is(p) || input.closing()) {
+            rejected = -TU_EPERM;
+        } else if (devices[index].grant) {
+            rejected = -TU_EBUSY;
+        } else if (retained == retained_limit || generation == UINT64_MAX) {
+            rejected = -TU_ENOSPC;
+        } else {
             g = new (storage) Grant(++generation, index);
             ++retained;
             devices[index].grant = g;
@@ -558,7 +593,7 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
     }
     if (!g) {
         memory::deallocate(storage);
-        return -TU_EBUSY;
+        return rejected;
     }
     long result = -TU_ENOMEM;
     {
@@ -639,6 +674,7 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     if (!g.physical) {
         return -TU_ENOMEM;
     }
+    __atomic_add_fetch(&arena_bytes, uint64_t(arena_pages * 4096), __ATOMIC_RELEASE);
     auto* bytes = static_cast<uint8_t*>(memory::physical_pointer({g.physical}));
     for (unsigned i = 0; i < arena_pages * 4096; ++i) {
         bytes[i] = 0;
@@ -682,7 +718,10 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
             debug::panic("device", "unpublished mapping rollback failed");
         }
         g.mmio = g.arena = 0;
-        memory::pages.release(g.physical, arena_pages);
+        if (!memory::pages.release(g.physical, arena_pages)) {
+            debug::panic("device", "unpublished arena release failed");
+        }
+        __atomic_sub_fetch(&arena_bytes, uint64_t(arena_pages * 4096), __ATOMIC_RELEASE);
         g.physical = 0;
     }
     return result;
@@ -791,7 +830,9 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     }
     if (h.kind == Kind::bootstrap && request.operation == TUNIX_DEVICE_STATUS) {
         LockedIrq guard(catalog_lock);
-        request.bytes = retained;
+        request.argument = retained;
+        request.bytes = __atomic_load_n(&arena_bytes, __ATOMIC_ACQUIRE);
+        request.sequence = __atomic_load_n(&fault_records, __ATOMIC_ACQUIRE);
         // Copy after leaving the state lock below.
     } else if (h.kind == Kind::manager && request.operation == TUNIX_DEVICE_LEASE) {
         return lease(p, request, transfer, file);
@@ -805,7 +846,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         {
             LockedIrq guard(catalog_lock);
             // Detached owner identity remains usable for inert terminal status.
-            const bool owner = g.incarnation == p.incarnation && g.image == p.image_epoch;
+            const bool owner = g.incarnation == p.incarnation &&
+                               g.image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
             if (h.kind == Kind::ticket || (h.kind == Kind::supervisor ? !manager_is(p) : !owner)) {
                 return -TU_EPERM;
             }
@@ -817,6 +859,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 request.state = TUNIX_DEVICE_REVOKING;
             }
             request.generation = g.lifecycle.stamp().generation;
+            request.argument = __atomic_load_n(&g.reason, __ATOMIC_ACQUIRE);
             request.bytes = g.physical ? arena_pages * 4096 : 0;
             LockedIrq guard(g.event_lock);
             request.sequence = g.event.sequence;
@@ -930,7 +973,7 @@ void owner_lost(user::Process& p) {
     }
     for (auto& d : devices) {
         if (d.grant && (loss || d.grant->owner == &p)) {
-            revoke(*d.grant);
+            revoke(*d.grant, TUNIX_DEVICE_REASON_OWNER_LOST);
         }
     }
     if (loss) {

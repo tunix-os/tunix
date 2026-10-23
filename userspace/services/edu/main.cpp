@@ -4,9 +4,23 @@
 #include <tunix/ipc.h>
 #include <sys/socket.h>
 #include <stdlib.h>
+#include <string.h>
 
 extern "C" int main(int argc, char** argv, char**) {
     using edu::check;
+    if (argc == 3 && !strcmp(argv[1], "--retired-exec")) {
+        check(fcntl(atoi(argv[2]), F_GETFD) == -1 && errno == EBADF,
+              "exec closes operating handle");
+        const auto child = fork();
+        check(child >= 0, "exec detached CPU authority");
+        if (!child) {
+            _exit(0);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && status == 0, "post-exec fork completion");
+        printf("device-user: successful exec detached device authority\n");
+        return 0;
+    }
     check(argc == 5, "driver arguments");
     const int ticket = atoi(argv[1]), scope = atoi(argv[2]), stop = atoi(argv[3]),
               ready = atoi(argv[4]);

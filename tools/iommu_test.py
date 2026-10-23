@@ -12,8 +12,33 @@ from smoke import LOCAL_QEMU, SGR
 import uefi
 
 
+def qmp_commands(path, commands):
+    results = []
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(3)
+        connection.connect(str(path))
+        with connection.makefile('rwb') as stream:
+            if 'QMP' not in json.loads(stream.readline()):
+                raise RuntimeError('invalid QMP greeting')
+            for name, arguments in [('qmp_capabilities', {}), *commands]:
+                stream.write(json.dumps({'execute': name, 'arguments': arguments}).encode() + b'\n')
+                stream.flush()
+                while True:
+                    response = json.loads(stream.readline())
+                    if 'error' in response:
+                        raise RuntimeError(str(response['error']))
+                    if 'return' in response:
+                        results.append(response['return'])
+                        break
+                if name == 'human-monitor-command':
+                    time.sleep(.15)
+    return results[1:]
+
+
 def run(args, vendor):
     label = f'{"uefi" if args.uefi else "bios"}-{vendor}'
+    if args.retirement:
+        label += '-' + args.retirement
     args.output.mkdir(parents=True, exist_ok=True)
     serial = (args.output / f'{label}.serial').resolve()
     serial.unlink(missing_ok=True)
@@ -27,11 +52,11 @@ def run(args, vendor):
                    '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
                    '-device', 'pcie-root-port,id=rp1,bus=pcie.0,addr=2,chassis=1',
                    '-device', 'pcie-pci-bridge,id=bridge1,bus=rp1',
-                   '-device', 'edu,bus=bridge1,addr=1',
+                   '-device', 'edu,id=edu0,bus=bridge1,addr=1',
                    '-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2',
                    '-device', 'pcie-pci-bridge,id=bridge2,bus=rp2',
-                   '-device', 'edu,bus=bridge2,addr=1',
-                   '-device', 'intel-iommu,intremap=on' if vendor == 'intel' else 'amd-iommu,dma-remap=on',
+                   '-device', 'edu,id=edu1,bus=bridge2,addr=1',
+                   '-device', 'intel-iommu,id=vi,intremap=on' if vendor == 'intel' else 'amd-iommu,dma-remap=on',
                    *uefi.flags(args, work)]
         if args.trace:
             command += ['-trace', f'enable={"amdvi" if vendor == "amd" else "vtd"}_*,file={(args.output / (label + ".trace")).resolve()}']
@@ -39,9 +64,43 @@ def run(args, vendor):
         with (args.output / f'{label}.qemu.log').open('w') as log:
             process = subprocess.Popen(command, stdout=log, stderr=log)
             try:
+                injected = False
+                dma_before = None
                 deadline = time.monotonic() + args.timeout
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if args.retirement and not injected and 'device-user: QEMU retirement injection ready' in text:
+                        path = '/machine/peripheral/' + ('edu1' if args.retirement == 'quarantine' else 'vi')
+                        prop = 'tunix-dma-delay-ms' if args.retirement == 'quarantine' else 'tunix-qi-stall'
+                        value = 5000 if args.retirement == 'quarantine' else True
+                        if args.retirement == 'quarantine':
+                            dma_before = qmp_commands(qmp, [('qom-get', {'path': path, 'property': prop})
+                                for prop in ['tunix-dma-completions', 'tunix-dma-failures']])
+                        results = qmp_commands(qmp, [
+                            ('qom-set', {'path': path, 'property': prop, 'value': value}),
+                            ('qom-get', {'path': path, 'property': prop}),
+                        ])
+                        if results[1] != value:
+                            raise RuntimeError('fault injection readback mismatch')
+                        (args.output / f'{label}.injection.json').write_text(json.dumps({
+                            'path': path, 'property': prop, 'value': value, 'readback': results[1],
+                            'dma_before': dma_before,
+                        }, indent=2) + '\n')
+                        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key})
+                                          for key in [('q' if args.retirement == 'quarantine' else 't'), 'ret']])
+                        injected = True
+                    if (args.retirement == 'timeout' and
+                            'IOMMU containment uncertain; all backing retained' in text and
+                            'vector=0x0000000000000002' in text):
+                        required = ['device-user: retained quota/generation/reclamation passed',
+                                    'iommu: queued completion timed out; publication retained',
+                                    'device: containment stop DMA bytes=8192; bus masters disabled']
+                        if not injected or not all(marker in text for marker in required) or 'keytest: ready>' in text:
+                            raise RuntimeError(f'{label}: incomplete invalidation timeout evidence')
+                        print(f'PASS {label}: stalled real invalidation queue, peer fatal NMI, 8192 DMA bytes retained')
+                        return
+                    if 'device-user: FAILED' in text:
+                        raise RuntimeError(f'{label}: guest device test failed, see {serial}')
                     if args.fault_overflow and 'laboratory isolation failed; hardware/backing retained' in text:
                         required = ['iommu: MSI source validation, compatibility rejection, coalescing and IOAPIC migration verified',
                                     'iommu: VT-d fault-status=0x3',
@@ -57,6 +116,24 @@ def run(args, vendor):
                     time.sleep(.1)
                 else:
                     raise RuntimeError(f'{label}: timed out, see {serial}')
+                if args.retirement == 'timeout':
+                    raise RuntimeError(f'{label}: invalidation timeout profile reached userspace')
+                if args.retirement == 'quarantine':
+                    required = ['device-user: revoke/close/death/fault/stale-mapping/exec passed',
+                                'device-user: retained quota/generation/reclamation passed',
+                                'device-user: late DMA blocked; quarantined arena retained',
+                                'device-user: manager death revoked living driver',
+                                'device-user: retirement and retained quarantine tests passed']
+                    if not injected or not all(marker in text for marker in required):
+                        raise RuntimeError(f'{label}: incomplete retirement evidence')
+                    dma_after = qmp_commands(qmp, [('qom-get', {'path': '/machine/peripheral/edu1', 'property': prop})
+                        for prop in ['tunix-dma-completions', 'tunix-dma-failures']])
+                    if dma_before is None or dma_after != [value + 1 for value in dma_before]:
+                        raise RuntimeError(f'{label}: late DMA callback/rejection missing: {dma_before} -> {dma_after}')
+                    (args.output / f'{label}.late-dma.json').write_text(json.dumps({
+                        'before': dma_before, 'after': dma_after,
+                        'meaning': ['completed callbacks', 'failed PCI DMA transactions'],
+                    }, indent=2) + '\n')
                 if args.fault_overflow:
                     raise RuntimeError(f'{label}: overflow profile reached userspace')
                 for marker in ['iommu: allowed bidirectional DMA and surrounding canaries verified',
@@ -74,28 +151,8 @@ def run(args, vendor):
                     marker = 'iommu: MSI source validation, compatibility rejection, coalescing and IOAPIC migration verified'
                     if marker not in text:
                         raise RuntimeError(f'{label}: missing interrupt evidence')
-                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-                        connection.settimeout(3)
-                        connection.connect(str(qmp))
-                        with connection.makefile('rwb') as stream:
-                            if 'QMP' not in json.loads(stream.readline()):
-                                raise RuntimeError('invalid QMP greeting')
-                            def execute(name, arguments=None):
-                                request = {'execute': name}
-                                if arguments is not None:
-                                    request['arguments'] = arguments
-                                stream.write(json.dumps(request).encode() + b'\n')
-                                stream.flush()
-                                while True:
-                                    response = json.loads(stream.readline())
-                                    if 'error' in response:
-                                        raise RuntimeError(str(response['error']))
-                                    if 'return' in response:
-                                        return
-                            execute('qmp_capabilities')
-                            for key in ['h', 'i', 'ret']:
-                                execute('human-monitor-command', {'command-line': f'sendkey {key}'})
-                                time.sleep(.15)
+                    qmp_commands(qmp, [('human-monitor-command', {'command-line': f'sendkey {key}'})
+                                       for key in ['h', 'i', 'ret']])
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
                         text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace')
@@ -123,6 +180,7 @@ def main():
     parser.add_argument('--vendor', choices=['intel', 'amd', 'both'], default='intel')
     parser.add_argument('--memory', default='512M')
     parser.add_argument('--require-high', action='store_true')
+    parser.add_argument('--retirement', choices=['quarantine', 'timeout'])
     parser.add_argument('--userspace', action='store_true')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--interrupts', action='store_true')
@@ -130,6 +188,8 @@ def main():
     parser.add_argument('--timeout', type=float, default=90)
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.retirement and (not args.interrupts or not args.userspace or args.fault_overflow):
+        parser.error('--retirement requires --interrupts --userspace and excludes --fault-overflow')
     if args.fault_overflow and not args.interrupts:
         parser.error('--fault-overflow requires --interrupts')
     if args.interrupts and args.vendor != 'intel':

@@ -253,7 +253,7 @@ D2 profile. `test-iommu`/`test-iommu-uefi` default to Intel;
 vanilla v11.1.2 incorrectly passes compatibility MSI through with CFIS=0.
 `test-iommu-overflow`/`test-iommu-overflow-uefi` require bounded fail-stop containment
 with both EDU bus masters disabled and backing retained. D3 DMA targets remain
-independent. Read the latest stage checkpoint before beginning D5/D6. `test-iommu-scope` includes IOAPIC scope/event-state host checks
+independent. D5/D6 laboratory adapters are qualified; read their current scope before extending them. `test-iommu-scope` includes IOAPIC scope/event-state host checks
 and is included in `make test`. Read the current checkpoint in
 `docs/device-protection.md`. D7 remains physical qualification. Lifecycle evidence comes only from
 kernel adapters, not userspace claims. Every asynchronous publication retains
@@ -871,7 +871,7 @@ Current time/gettimeofday, realtime clocks, timezone databases and alarms remain
 separate future work. Bash launch neither adds job control/terminal signals nor
 changes the kernel's clock contracts.
 
-## D5 userspace device laboratory
+## D5/D6 userspace device laboratory
 
 `IOMMU_USER_LAB=1` requires D4's Intel/Q35 profile. Read the D5 section in
 `docs/device-protection.md` and `include/tunix/device.h`. Run
@@ -879,5 +879,16 @@ changes the kernel's clock contracts.
 (two KVM vCPUs), plus explicit WAITPKG service regression. The descriptor-3
 bootstrap ticket creates one scoped manager for two EDU devices. Native
 `/bin/edu-driver` uses the authenticated service runtime, direct dedicated DMA
-and one reviewed MMIO page. Default boots expose no such authority. D6 adds
-retirement fault injection; AMD-Vi and physical qualification stay deferred.
+and one reviewed MMIO page. Default boots expose no such authority.
+`IOMMU_RETIRE_TEST=1` adds D6 qualification. Run `test-device-retirement`,
+`test-device-retirement-uefi`, `test-device-invalidation-timeout` and
+`test-device-invalidation-timeout-uefi` sequentially. The runner uses QMP to
+configure the maintained fork's host-only EDU-delay/VT-d-queue-stall fixtures
+after activation. Require injection readback and actual late DMA callback/failure
+counter evidence. Quarantine keeps exactly 8192 arena bytes and one grant record
+after owner collection; a real queued-invalidation timeout disables both bus
+masters, retains backing/enrollment, sends fatal peer NMIs and halts. Do not turn
+these negative profiles into fallback success. EDU has no qualified FLR; busy
+reuse failure remains quarantined until reboot. AMD-Vi and physical qualification
+stay deferred. The fixed two-device scope has a global 64-record budget; general
+multi-manager per-UID quotas and recovery/reset policies are future extensions.

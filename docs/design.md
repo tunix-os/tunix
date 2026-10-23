@@ -27,8 +27,9 @@ operation-region access; the resource adapter is laboratory-only. See the D2
 validation and limits in the same plan. The [D0 device
 contract](device-contract.md) records ownership/protocol rules with tested pure
 lifecycle/bounds helpers. D5 adds opt-in laboratory EDU grants, revocable CPU
-regions, dedicated DMA arenas and a confined userspace service; default boots
-provide no new device authority.
+regions, dedicated DMA arenas and a confined userspace service. D6 qualifies
+owner loss, late DMA, stale CPU access, quarantine, retained charges and fatal
+invalidation timeout. Default boots provide no new device authority.
 [The service execution contract](service-execution.md) defines the first software
 milestone and its code-backed gap analysis. Its copied-control reference dispatcher
 and fixed worker pool have guest regression coverage. The bounded copied client

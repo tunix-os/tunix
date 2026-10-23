@@ -37,7 +37,7 @@ access remains disabled; physical-platform assignment remains gated. `IOMMU_LAB=
 kernel-owned VT-d DMA isolation tests; `IOMMU_INTERRUPT_LAB=1` adds strict MSI,
 IOAPIC and compatibility-interrupt isolation tests with the maintained QEMU fork.
 `IOMMU_USER_LAB=1` adds scoped userspace EDU grants and a confined DMA/IRQ service
-with copied/shared requests. AMD-Vi completion is deferred. See the
+with copied/shared requests, revocation, quarantine and retained-resource accounting. AMD-Vi completion is deferred. See the
 [device-protection stages](docs/device-protection.md) for limits and tests.
 
 ## Build and run

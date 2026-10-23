@@ -759,3 +759,15 @@ test-device-userspace: check-qemu
 test-device-userspace-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/device-user" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --interrupts --userspace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
+
+.PHONY: device-retirement-images test-device-retirement test-device-retirement-uefi test-device-invalidation-timeout test-device-invalidation-timeout-uefi
+device-retirement-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/device-retirement" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 IOMMU_RETIRE_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-device-retirement: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --interrupts --userspace --retirement quarantine --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
+test-device-retirement-uefi: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --interrupts --userspace --retirement quarantine --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
+test-device-invalidation-timeout: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --interrupts --userspace --retirement timeout --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
+test-device-invalidation-timeout-uefi: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --interrupts --userspace --retirement timeout --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"

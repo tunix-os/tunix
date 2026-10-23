@@ -123,7 +123,12 @@ struct Device {
         }
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
         if (!d.transfer(false, size) || !d.transfer(true, size)) {
-            return false;
+            // A timeout/terminal IRQ is not proof that DMA stopped. Do not return
+            // the worker's slot for another command or publish a clean failure.
+            // Kernel cleanup owns the arena; clients classify service loss UNKNOWN.
+            auto revoke = request(TUNIX_DEVICE_REVOKE);
+            (void)call(d.operating, revoke);
+            _exit(1);
         }
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         for (unsigned i = 0; i < size; ++i) {

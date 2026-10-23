@@ -1,3 +1,4 @@
+extern "C" int device_retirement_tests(int);
 #include "../services/edu/device.hpp"
 #include "../services/reference/client.hpp"
 #include <tunix/ipc.h>
@@ -15,7 +16,7 @@ void collect(pid_t pid) {
           "child exit");
 }
 
-void manager() {
+int manager() {
     auto r = request(TUNIX_DEVICE_MANAGER);
     check(call(3, r), "manager bootstrap");
     const int manager = r.descriptors[0];
@@ -93,20 +94,39 @@ void manager() {
     } while (service_reference::monotonic_ns() < deadline);
     check(r.state == TUNIX_DEVICE_RETIRED && !r.bytes, "owner-loss retirement");
     close(supervisor);
+    const int orphan = device_retirement_tests(manager);
     close(manager);
+    return orphan;
 }
 }
 
 extern "C" void device_tests() {
+    int report[2];
+    check(!pipe(report), "manager report pipe");
     const auto child = fork();
     check(child >= 0, "manager fork");
     if (!child) {
-        manager();
+        close(report[0]);
+        const int orphan = manager();
+        check(write(report[1], &orphan, sizeof(orphan)) == sizeof(orphan), "manager result");
         _exit(0);
     }
+    close(report[1]);
+    int orphan;
+    check(read(report[0], &orphan, sizeof(orphan)) == sizeof(orphan), "manager result read");
+    close(report[0]);
     collect(child);
+    if (orphan) {
+        collect(orphan);
+    }
     auto r = request(TUNIX_DEVICE_STATUS);
-    check(call(3, r) && !r.bytes, "all grant records reclaimed");
+    check(call(3, r), "final device accounting");
+#if TUNIX_IOMMU_RETIRE_TEST
+    check(r.bytes == 8192 && r.argument == 1, "quarantine survives manager and driver collection");
+    printf("device-user: retirement and retained quarantine tests passed\n");
+#else
+    check(!r.bytes && !r.argument, "all grant records reclaimed");
+#endif
     close(3);
     printf("device-user: grant/copyout/ownership/retirement tests passed\n");
 }

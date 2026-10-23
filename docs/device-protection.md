@@ -1,18 +1,20 @@
 # Device protection and PCI/IOMMU implementation proposal
 
-Status: D0 contracts and D1 read-only discovery implemented, 2026-10-20. The
-remaining stages propose new kernel interfaces and hardware support. Names below
-are conceptual, not assigned syscall numbers or a stable ABI. D1 adds no device
-configuration writes, DMA mappings or userspace hardware authority.
+Status: D0-D6 are implemented and qualified for the opt-in Intel VT-d/Q35
+laboratory profile (2026-10-22). AMD-Vi completion and physical-platform
+qualification remain deferred by explicit sequencing approval. The staged proposal
+below records the broader design; the D5/D6 sections describe the narrower
+implemented ABI, limits, tests and remaining gates. `include/tunix/device.h` is the
+native version-1 descriptor protocol. Default boots grant no new device authority.
 
 Build kernel-enforced device ownership around a group-scoped grant. Keep PCI
 configuration, address translation, interrupt routing and revocation in the kernel;
 let the userspace driver manage approved registers and queues within that boundary.
 Start with read-only PCI discovery, then Intel VT-d and AMD-Vi implementations and
-a QEMU DMA test service. Both backends are required for D3; shared ownership
+a QEMU DMA test service. Both backends remain an eventual requirement; shared ownership
 contracts do not imply shared register or invalidation protocols. The detailed
 [D0 contract](device-contract.md) defines lifecycle, operations and integration
-rules; its executable helpers do not yet enable device assignment. Network
+rules; its pure helpers are used by the opt-in runtime adapter. Network
 protocols and scheduler/wait
 optimizations remain outside this milestone.
 
@@ -478,11 +480,13 @@ A reset affecting another owner's function is forbidden. Report operational
 failure and unknown request outcomes through the existing service protocol;
 never reconnect/replay a device operation automatically.
 
-Provisional laboratory limits: two concurrent grants, eight DMA objects and
-64 MiB pinned backing per grant, four IRQ vectors per grant, plus separately
-bounded IOMMU tables/commands and fault records. These are configurable admission
-limits, not wire-layout constants. Count preparing, active, retiring and quarantined
-objects, and reserve capacity for kernel containment work.
+The implemented D5/D6 laboratory policy is deliberately smaller than the original
+provisional 64-MiB/eight-arena proposal: two concurrent grants, one 8-KiB arena and
+one IRQ each, plus at most 64 retained grant records. IOMMU tables/commands and
+fault records have separate fixed bounds. These limits cover the sole manager
+scope across every driver UID, including preparing, retiring and quarantined
+resources. General configurable per-UID/group budgets belong to expanding the
+manager/policy model, not to this fixed two-device fixture.
 
 ## Implementation sequence and acceptance gates
 
@@ -1060,7 +1064,9 @@ handles and inaccessible MMIO/arena VAs, plus an 8-KiB arena at IOVA 0x1000.
 ACTIVATE returns only syscall status. STATUS snapshots phase, generation, event
 sequence and retained arena bytes. REVOKE closes admission and queues cleanup;
 ARM accepts the observed IRQ sequence after the driver clears device status.
-The bootstrap ticket's STATUS reports retained grant-record count in `bytes`.
+The bootstrap ticket's STATUS reports retained grant-record count in `argument`,
+charged arena bytes in `bytes`, and consumed runtime fault-record count in
+`sequence`. Grant STATUS uses `argument` for a stable reason enum.
 The prototype deliberately has no general catalog pagination or dynamic manifest.
 
 Every device has one 4-KiB reviewed MMIO page, two dedicated zeroed coherent RAM
@@ -1101,14 +1107,17 @@ platform with backing retained. The basic cleanup waits for EDU idle, wipes its
 entire internal 4-KiB DMA buffer, blocks/drains the domain, removes the IRTE and
 retires pending APIC delivery. EDU has no qualified FLR; idle/sanitize is its
 reviewed normal-reuse procedure. A busy device remains quarantined with its arena
-and exclusive lease retained. D6 supplies adversarial retirement qualification.
+and exclusive lease retained. D6 qualifies adversarial retirement below.
 
 `/bin/edu-driver` is a native userspace qualification service. Its single hardware
 queue runs behind one ordinary worker in the existing authenticated copied/shared
 service runtime. The runtime's optional transform callback executes outside its
 locks and must settle any asynchronous operation before returning. The driver
 uses direct register/arena access for submission, IRQ descriptor polling for
-completion, and returns FAILED rather than replaying an uncertain operation.
+completion. Invalid unsubmitted requests can return FAILED; uncertain hardware
+completion revokes and terminates the service so clients retain UNKNOWN outcomes
+without replay. A worker never reuses its command arena while completion is
+uncertain.
 The launcher tests both copied and shared request/reply paths under capability
 confinement. Bootstrap authority is discarded before normal keytest startup.
 
@@ -1133,4 +1142,85 @@ service execution with required WAITPKG, AUTO, and masked WAITPKG/MONITOR fallba
 The required WAITPKG run recorded 2,012 worker hardware attempts and zero PAUSE
 fallback. Evidence is under `build/device-user/results` and
 `build/device-d4/d5-{bios,uefi,host,waitpkg,auto,fallback}.log`. Broader retirement
-injection and exact retained-resource accounting remain the next D6 gate.
+injection and exact retained-resource accounting were subsequently qualified in D6 below.
+
+## D6 retirement qualification (2026-10-22)
+
+D6 is complete for the Intel/Q35 laboratory scope. It does **not** qualify a
+physical reset sequence, AMD-Vi, arbitrary devices, or recovery from quarantine.
+EDU has no qualified FLR: its normal reuse certificate requires idle state and
+sanitizing its whole internal DMA buffer. If the device remains busy beyond the
+bounded drain deadline, reset/reuse is unproven and the lease stays QUARANTINED
+until reboot. No unsafe reset or early page recycling is substituted.
+
+The runtime now records the first revoke cause (explicit, final operating/ticket
+slot, owner loss or attributed fault), with BUSY identifying failed device reuse.
+Bootstrap STATUS independently accounts for arena bytes, retained grant metadata,
+and runtime fault records. Arena charge follows actual contiguous-page allocation
+and successful release; it survives FD close, driver exit, manager exit and zombie
+collection. Retired FD-held grants keep metadata charge but no DMA charge. The
+64-record ceiling returns ENOSPC; an occupied/quarantined requester returns EBUSY.
+No process/space pin is retained solely to keep quarantined DMA pages alive.
+
+The maintained QEMU branch adds documented, host-only diagnostic properties
+([fork notes](../qemu/README.tunix.md)). Defaults preserve normal behavior. QTest
+checks stalled/resumed invalidation completion, delayed EDU DMA contents, and a
+late callback denied after bus-master removal. Guest tests set these properties
+through QMP only after the target grant is active; every run retains readback.
+The guest cannot enable the fixtures through its MMIO or descriptor ABI.
+
+`IOMMU_RETIRE_TEST=1` requires the D5 profile and adds these gates:
+
+| Case | Required evidence |
+| --- | --- |
+| Explicit revoke and repeated revoke | Terminal state, zero arena bytes, fork permitted after CPU detachment |
+| Final operating slot via dup2 replacement | Earlier dup/arena-handle close preserves ACTIVE; final slot triggers retirement |
+| Device descriptor transfer | SCM_RIGHTS rejects the operating handle |
+| Owner death during DMA | RUN is observed before exit; cleanup drains and retires the generation |
+| Unmapped IOVA | Real VT-d fault revokes the correctly attributed owner |
+| Stale MMIO and arena addresses | Separate children receive SIGSEGV after retirement |
+| Exec | Failed lookup preserves usable DMA; successful exec closes operating FD and removes CPU authority |
+| Retained metadata | 64 distinct retired generations exhaust admission; closing their status handles restores exact zero charge |
+| Delayed DMA / failed reuse | Five-second EDU DMA exceeds the two-second drain bound; requester stays quarantined and new lease is refused |
+| Late callback after quarantine | QEMU reports exactly one additional completed callback and one rejected PCI DMA transaction; 8192 bytes stay retained |
+| Manager death | A still-living independent driver loses its grant and retires; the other quarantined device stays charged |
+| Queued-invalidation timeout | Accepted real descriptors do not complete; the kernel closes admission, disables both bus masters, keeps 8192 bytes and pending enrollment, sends fatal NMIs to peers and halts the BSP |
+
+A late EDU callback is normally blocked by disabled PCI bus mastering **before**
+it reaches VT-d. Therefore that test checks actual callback/PCI failure counters,
+not an invented IOMMU fault. D3 independently proves blocked contexts reject DMA
+with BME still enabled. The quarantine run also proves the unrelated device can
+activate and retire without clearing or resetting the quarantined function.
+
+The timeout is an intentional failed boot. The runner requires the programmed
+stall/readback, exact retained-byte diagnostic, containment marker and peer fatal
+NMI entry, and rejects
+normal keytest startup. The guest never treats a timed-out hardware write as
+cancelled. Fault overflow remains covered by D4's separate fail-stop profiles.
+
+Run these sequentially, with the runner's fixed two KVM vCPUs:
+
+```
+make -j2 test-device-retirement
+make -j2 test-device-retirement-uefi
+make -j2 test-device-invalidation-timeout
+make -j2 test-device-invalidation-timeout-uefi
+```
+
+BIOS and OVMF passed both the quarantine and timeout profiles on the N100.
+Artifacts are in `build/device-retirement/results`, including command JSON,
+serial, QEMU diagnostics, injection readback, and late-DMA counters. QTest evidence
+is in `build/device-d6/qemu-final-qtest.log`. These are functional emulator results;
+physical Intel/AMD qualification remains D7, followed by a reviewed real NIC in D8.
+
+D6's final regression set also passed full host `make -j2 test`, production GPR
+audit, required WAITPKG service execution (1,953 worker hardware attempts, zero
+PAUSE fallback), AUTO, and masked WAITPKG/MONITOR fallback. The ordinary D5 BIOS
+service profile passed again after the uncertain-completion driver fix. Logs are
+in `build/device-d6/{host,waitpkg,auto,fallback,device-user-final}.log`. The
+maintained QEMU commits are `479c008406` (CFI/CFIS correction) and `aaa2cae1bc`
+(retirement fixtures), both pushed to `tunix_dev_patches`. Device-specific
+uncertain-request handling terminates the service; reference-client UNKNOWN
+semantics have separate service-execution coverage. The D6 injected DMA cases
+exercise raw driver ownership/retirement rather than claiming end-to-end network
+or application recovery.

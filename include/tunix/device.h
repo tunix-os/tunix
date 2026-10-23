@@ -27,6 +27,17 @@ enum {
     TUNIX_DEVICE_FAILED,
 };
 
+/* STATUS.argument on grant handles; the first revoke cause is retained unless
+ * a failed reuse procedure establishes the more specific BUSY quarantine. */
+enum {
+    TUNIX_DEVICE_REASON_NONE,
+    TUNIX_DEVICE_REASON_REVOKED,
+    TUNIX_DEVICE_REASON_OWNER_LOST,
+    TUNIX_DEVICE_REASON_FAULT,
+    TUNIX_DEVICE_REASON_BUSY,
+    TUNIX_DEVICE_REASON_LAST_SLOT,
+};
+
 /* Zero all output/reserved fields on input. A failed copy may leave tentative
  * FD numbers or VAs; they confer no authority unless the operation succeeds. */
 struct tunix_device_request {
