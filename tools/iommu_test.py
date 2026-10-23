@@ -63,6 +63,11 @@ def run(args, vendor):
                                'iommu: DMA permissions/unmapped/foreign/retired faults verified; canaries intact']:
                     if marker not in text:
                         raise RuntimeError(f'{label}: missing evidence {marker}')
+                if args.userspace:
+                    for marker in ['device-user: confined EDU service DMA/IRQ copied/shared requests passed',
+                                   'device-user: grant/copyout/ownership/retirement tests passed']:
+                        if marker not in text:
+                            raise RuntimeError(f'{label}: missing userspace evidence {marker}')
                 if args.require_high and 'iommu: DMA backing above 4 GiB verified' not in text:
                     raise RuntimeError(f'{label}: high backing not exercised')
                 if args.interrupts:
@@ -118,6 +123,7 @@ def main():
     parser.add_argument('--vendor', choices=['intel', 'amd', 'both'], default='intel')
     parser.add_argument('--memory', default='512M')
     parser.add_argument('--require-high', action='store_true')
+    parser.add_argument('--userspace', action='store_true')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--interrupts', action='store_true')
     parser.add_argument('--fault-overflow', action='store_true')

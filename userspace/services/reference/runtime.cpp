@@ -285,9 +285,18 @@ void* worker(void* pointer) {
         auto* output = shared ? selected->pool.writable_output(request.key.slot)
                               : selected->payload[request.key.slot].output;
         uint32_t output_size = request.input_size;
+        Outcome outcome = Outcome::done;
         if (request.code == uint32_t(Operation::transform)) {
-            for (uint32_t i = 0; i < request.input_size; ++i) {
-                output[i] = input[i] ^ 0x5a;
+            if (server.config.transform) {
+                if (!server.config.transform(server.config.transform_context, input,
+                                             request.input_size, output)) {
+                    outcome = Outcome::failed;
+                    output_size = 0;
+                }
+            } else {
+                for (uint32_t i = 0; i < request.input_size; ++i) {
+                    output[i] = input[i] ^ 0x5a;
+                }
             }
         } else {
             // Serialized service-local commit; no durability or replay guarantee.
@@ -302,7 +311,7 @@ void* worker(void* pointer) {
         __atomic_thread_fence(__ATOMIC_RELEASE);
         fire(server.config, Gate::committed, request.identity, request.key);
         server.lock();
-        require(selected->ledger->finish(request.key, Outcome::done, output_size) == Result::ok);
+        require(selected->ledger->finish(request.key, outcome, output_size) == Result::ok);
         ++server.statistics.completed;
         server.unlock();
         // No connection/payload access after publishing terminal state.

@@ -39,11 +39,15 @@ struct Backing {
     size_t page_offset = 0;
     SharedObject* shared = nullptr;
     unsigned shared_allowed = 0;
+    void* device_owner = nullptr;
+    uint64_t device_physical = 0;
+    memory::Cache device_cache = memory::Cache::write_back;
 };
 
 namespace {
 constexpr uint64_t present = 1, writable = 2, user = 4, cow = 1ull << 9;
 constexpr uint64_t inactive = 1ull << 10; // PROT_NONE retains ownership without a present leaf.
+constexpr uint64_t borrowed = 1ull << 11; // Device adapter owns backing, independently of PTEs.
 constexpr uint64_t nx = 1ull << 63, address_mask = 0x000ffffffffff000ull;
 
 struct Frame {
@@ -249,6 +253,9 @@ void coalesce(Space& space, uintptr_t begin, uintptr_t end) {
 bool clone_regions(Space& child, const Space& parent) {
     for (auto* region = parent.regions.lower_bound(bottom); region;
          region = parent.regions.lower_bound(region->end)) {
+        if (region->kind == RegionKind::device) {
+            return false;
+        }
         auto* storage = metadata(sizeof(Region));
         if (!storage) {
             return false;
@@ -516,6 +523,9 @@ bool populate_locked(Space& space, uintptr_t address, bool output, bool instruct
     if (!region || !region->permissions || (output && !(region->permissions & write)) ||
         (instruction && !(region->permissions & execute)))
         return false;
+    if (region->kind == RegionKind::device) {
+        return false; // Only explicit activation installs device PTEs.
+    }
     if (region->kind == RegionKind::shadow_stack) {
         const auto* entry = leaf(space, address);
         return !output && !instruction && entry && (*entry & present);
@@ -567,9 +577,11 @@ void destroy_table(uint64_t physical, unsigned shift) {
         const auto entry = entries[i];
         if (!(entry & (present | (shift == 12 ? inactive : 0))))
             continue;
-        if (shift == 12)
-            release_frame(entry & address_mask);
-        else
+        if (shift == 12) {
+            if (!(entry & borrowed)) {
+                release_frame(entry & address_mask);
+            }
+        } else
             destroy_table(entry & address_mask, shift - 9);
     }
     memory::pages.release(physical);
@@ -626,7 +638,8 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
     // permissions or ownership while the kernel writes a direct alias.
     for (size_t offset = 0; offset < bytes;) {
         const auto* region = space.regions.find(address + offset);
-        if (!region || !region->permissions || (output && !(region->permissions & write)))
+        if (!region || region->kind == RegionKind::device || !region->permissions ||
+            (output && !(region->permissions & write)))
             return false;
         const auto chunk = region->end - (address + offset);
         offset += chunk < bytes - offset ? chunk : bytes - offset;
@@ -838,6 +851,95 @@ void release_space(Space& space) {
             attachment.release(attachment.context);
     space.~Space();
     memory::deallocate(&space);
+}
+
+uintptr_t reserve_device(Space& space, uint64_t physical, size_t bytes, memory::Cache cache,
+                         void* owner) {
+    if (!owner || !physical || (physical & 4095) || !bytes || (bytes & 4095) ||
+        bytes > 2 * 1024 * 1024 || physical > address_mask - bytes ||
+        (cache != memory::Cache::write_back && cache != memory::Cache::uncached)) {
+        return 0;
+    }
+    Guard guard(space);
+    const auto address = space.regions.find_gap(bottom, top, bytes);
+    if (!address) {
+        return 0;
+    }
+    auto* region = new_region(address, address + bytes, 0);
+    if (!region) {
+        return 0;
+    }
+    for (size_t offset = 0; offset < bytes; offset += 4096) {
+        auto* entry = leaf(space, address + offset, true);
+        if (!entry || *entry) {
+            release_region(region);
+            return 0; // Prepared empty ancestors stay owned by the address space.
+        }
+    }
+    region->kind = RegionKind::device;
+    region->backing->device_owner = owner;
+    region->backing->device_physical = physical;
+    region->backing->device_cache = cache;
+    insert_region(space, *region);
+    ++space.generation;
+    return address;
+}
+
+bool activate_device(Space& space, uintptr_t address, void* owner) {
+    Guard guard(space);
+    auto* region = space.regions.find(address);
+    if (!region || region->begin != address || region->kind != RegionKind::device ||
+        region->backing->device_owner != owner || region->permissions) {
+        return false;
+    }
+    const auto cache = region->backing->device_cache == memory::Cache::uncached ? 0x18u : 0;
+    for (auto cursor = address; cursor < region->end; cursor += 4096) {
+        auto* entry = leaf(space, cursor);
+        if (!entry || *entry) {
+            debug::panic("device-vm", "reserved leaf changed");
+        }
+        const auto physical = region->backing->device_physical + cursor - address;
+        __atomic_store_n(entry, physical | present | writable | user | borrowed | nx | cache,
+                         __ATOMIC_RELEASE);
+        ++space.page_count;
+    }
+    region->permissions = read | write;
+    ++space.generation;
+    return true;
+}
+
+bool revoke_device(Space& space, uintptr_t address, void* owner) {
+    Guard guard(space);
+    auto* region = space.regions.find(address);
+    if (!region || region->begin != address || region->kind != RegionKind::device ||
+        region->backing->device_owner != owner) {
+        return false;
+    }
+    // Close fault admission before invalidating; no fault can repopulate this region.
+    region->permissions = 0;
+    for (auto cursor = address; cursor < region->end;) {
+        uintptr_t addresses[32];
+        unsigned count = 0;
+        for (; cursor < region->end && count < 32; cursor += 4096) {
+            auto* entry = leaf(space, cursor);
+            const auto old = __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL);
+            if (old) {
+                if (!(old & borrowed)) {
+                    debug::panic("device-vm", "unowned leaf in device reservation");
+                }
+                addresses[count++] = cursor;
+                --space.page_count;
+            }
+        }
+        if (count) {
+            smp::shootdown(addresses, count, false,
+                           __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+        }
+    }
+    space.regions.remove(address);
+    release_region(region);
+    ++space.generation;
+    return true;
 }
 
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
@@ -1157,7 +1259,8 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
     for (auto* region = space.regions.first_overlap(address, address + bytes);
          region && region->begin < address + bytes;
          region = space.regions.lower_bound(region->end)) {
-        if ((region->kind == RegionKind::shadow_stack) != shadow)
+        if (region->kind == RegionKind::device ||
+            (region->kind == RegionKind::shadow_stack) != shadow)
             return false;
         if (shadow && (region->begin != address || region->end != address + bytes))
             return false;
@@ -1402,7 +1505,7 @@ bool load_word(Space& space, uintptr_t address, uint32_t& value) {
     if (!entry)
         return false;
     const auto mapping = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
-    if (!(mapping & present))
+    if (!(mapping & present) || (mapping & borrowed))
         return false;
     auto* pointer = reinterpret_cast<uint32_t*>(
         reinterpret_cast<uint8_t*>(table(mapping & address_mask)) + (address & 4095));

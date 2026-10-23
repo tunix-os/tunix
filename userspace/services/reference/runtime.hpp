@@ -30,6 +30,11 @@ using TestNotifyGate = void (*)(void*, int);
 #endif
 
 struct Config {
+    // Optional bounded operation adapter. Called after claim, outside runtime
+    // locks, with private input and worker-owned output. It must finish its own
+    // asynchronous work before returning; false publishes FAILED without replay.
+    bool (*transform)(void*, const uint8_t*, uint32_t, uint8_t*){};
+    void* transform_context{};
     uint64_t instance{1};
     uid_t allowed_uid{};
     unsigned workers{worker_limit};

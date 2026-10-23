@@ -1,3 +1,4 @@
+#include <kernel/device_runtime.hpp>
 #include "user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/ipc.hpp>
@@ -89,7 +90,15 @@ void release_actions(Actions* actions) {
 }
 
 void release_files(Files* files) {
+    if (files) {
+        __atomic_sub_fetch(&files->process_owners, 1u, __ATOMIC_ACQ_REL);
+    }
     vfs::release(files);
+}
+
+void release_owned_space(Space& space) {
+    __atomic_sub_fetch(&space.process_owners, 1u, __ATOMIC_ACQ_REL);
+    release_space(space);
 }
 
 bool lock_image(Process& p) {
@@ -194,6 +203,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             release_files(p->files);
             p->files = parent->files;
             vfs::retain(*p->files);
+            __atomic_add_fetch(&p->files->process_owners, 1u, __ATOMIC_ACQ_REL);
         } else {
             release_files(p->files);
             p->files = vfs::copy_files(*parent->files);
@@ -826,11 +836,12 @@ void reap_task(Task& task) {
     if (p.pid == 1)
         debug::panic("init", "PID 1 exited");
     p.charge.retire();
+    device::owner_lost(p);
     ipc::semaphore_exit(p);
     auto* files = p.files;
     p.files = nullptr;
     release_files(files);
-    release_space(*p.space);
+    release_owned_space(*p.space);
     p.space = nullptr;
     reparent_children(p);
     // Transfer the final task's process pin through the BSP controller phase.
@@ -1014,7 +1025,7 @@ void put(Process& process) {
         if (old != 1)
             return;
         if (p->space)
-            release_space(*p->space);
+            release_owned_space(*p->space);
         release_actions(p->actions);
         release_files(p->files);
         if (!process::destroy(*p->kernel_owner))
@@ -1048,6 +1059,10 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         return -TU_EINVAL;
     if (!lock_image(parent))
         return -TU_EAGAIN;
+    if (!same_process && !device::may_fork(parent)) {
+        parent.image_lock.unlock();
+        return -TU_EBUSY;
+    }
     task_resource::Error creation_error = task_resource::Error::none;
     Process* child = same_process ? &parent : prepare_process(&parent, flags, &creation_error);
     if (!child) {
@@ -1058,6 +1073,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         if (flags & TU_CLONE_VM) {
             child->space = parent.space;
             retain_space(*child->space);
+            __atomic_add_fetch(&child->space->process_owners, 1u, __ATOMIC_ACQ_REL);
         } else
             child->space = fork_space(*parent.space);
         if (!child->space) {
@@ -1116,6 +1132,7 @@ void terminate(Process& p, int status) {
             __atomic_store_n(&t->thread->interrupt_requested, true, __ATOMIC_RELEASE);
         }
     }
+    device::owner_lost(p);
     wake_interruptible(p);
 }
 
@@ -1135,6 +1152,9 @@ void terminate(Process& p, int status) {
             }
             __atomic_store_n(&p.state, State::exiting, __ATOMIC_RELEASE);
         }
+    }
+    if (__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE)) {
+        device::owner_lost(p);
     }
     thread::exit_current();
 }
@@ -1323,6 +1343,11 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         release_space(*space);
         return -TU_EAGAIN;
     }
+    device::exec_detach(p);
+    if (p.image_epoch == UINT64_MAX) {
+        debug::panic("device", "image epoch exhausted");
+    }
+    __atomic_add_fetch(&p.image_epoch, uint64_t(1), __ATOMIC_RELEASE);
     if (replacement_files) {
         auto* old_files = p.files;
         p.files = replacement_files;
@@ -1348,7 +1373,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     x86::xstate::initialize_image(task.thread->machine.image);
     x86_xstate_restore(task.thread->machine.image); // Exec starts with the default FP environment.
     x86::enable_interrupts();
-    release_space(*old);
+    release_owned_space(*old);
     task.clear_tid = 0;
     task.signal_depth = 0;
     rekey_task(task); // Atomically retire the old directed-signal identity.
@@ -1416,6 +1441,8 @@ bool start() {
                        debug::panic("user", "init ELF invalid");
                    p->descriptor.root = p->space->root;
                    process::set_address_space(*p->kernel_owner, p->descriptor);
+                   if (!device::bootstrap(*p))
+                       debug::panic("device", "bootstrap ticket failed");
                    auto* task = prepare_task(*p, frame);
                    if (!task)
                        debug::panic("user", "init thread preparation failed");

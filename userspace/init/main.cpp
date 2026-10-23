@@ -1,3 +1,4 @@
+extern "C" void device_tests();
 #include <tunix.h>
 #include <tunix/futex_hash.hpp>
 extern "C" void pthread_tests();
@@ -961,6 +962,9 @@ extern "C" int main(int argc, char** argv, char**) {
     check(argc == 1 && argv && getpid() == 1 && getppid() == 0 && gettid() == 1,
           "init identity/stack");
     print("Hello world from userspace (ring 3)!\n");
+#if TUNIX_IOMMU_USER_LAB
+    device_tests();
+#endif
 #if TUNIX_TASK_SCALE_COUNT
     task_scale();
 #endif

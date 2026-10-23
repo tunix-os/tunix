@@ -266,6 +266,53 @@ bool Engine::attach(Domain& domain, uint16_t requester) {
     return invalidate(domain);
 }
 
+bool Engine::prepare(Domain& domain) {
+    if (!healthy() || scope_.vendor != Vendor::intel || domain.attached || !domain.id ||
+        !domain.tables || !contexts_[domain.requester >> 8]) {
+        return false;
+    }
+    auto* leaves = words(domain.tables + 8192);
+    for (unsigned i = 0; i < 512; ++i) {
+        leaves[i] = 0;
+    }
+    publish(leaves, 4096);
+    if (!invalidate(domain)) {
+        return false;
+    }
+    auto* entry = words(contexts_[domain.requester >> 8]) + (domain.requester & 255) * 2;
+    entry[1] = (uint64_t(domain.id) << 8) | 1;
+    entry[0] = domain.tables | 1;
+    publish(entry, 16);
+    domain.attached = true;
+    return invalidate(domain);
+}
+
+bool Engine::configure_fault_interrupt(uint8_t vector, uint32_t destination) {
+    if (!healthy() || scope_.vendor != Vendor::intel || vector < 0x30 || vector >= 0xe0 ||
+        destination > 255) {
+        return false;
+    }
+    mask_fault_interrupt();
+    write32(0x40, 0xfee00000u | (destination << 12));
+    write32(0x44, 0);
+    write32(0x3c, vector);
+    return unmask_fault_interrupt();
+}
+
+void Engine::mask_fault_interrupt() {
+    write32(0x38, 1u << 31);
+    (void)read32(0x38);
+}
+
+bool Engine::unmask_fault_interrupt() {
+    if (!healthy() || scope_.vendor != Vendor::intel) {
+        return false;
+    }
+    write32(0x38, 0);
+    (void)read32(0x38);
+    return true;
+}
+
 bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bool write) {
     if (!healthy() || !domain.attached || !domain.id || !physical || physical >= (1ull << 39) ||
         !iova || iova >= (1ull << 21) || ((iova | physical) & 4095) || (!read && !write)) {

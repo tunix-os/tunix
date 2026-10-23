@@ -36,6 +36,7 @@ struct Space {
     uint64_t root = 0;
     uint64_t user_root = 0; // Shared lower tables, private restricted supervisor tables.
     unsigned references = 1;
+    unsigned process_owners = 1; // Includes unpublished process creation reservations.
     uintptr_t hint = 0x10000000;
     size_t page_count = 0;
     uint32_t active_cpus = 0;
@@ -44,6 +45,12 @@ struct Space {
     uintptr_t initial_shadow = 0;
     uintptr_t tls_layout = 0;
 };
+
+// Trusted device adapter only: caller owns the physical claim/backing and its
+// cache-compatible kernel alias. One fixed region; no COW, generic copies or futex.
+uintptr_t reserve_device(Space&, uint64_t physical, size_t bytes, memory::Cache, void* owner);
+bool activate_device(Space&, uintptr_t address, void* owner);
+bool revoke_device(Space&, uintptr_t address, void* owner);
 
 bool valid_range(uintptr_t address, size_t bytes);
 Space* create_space();

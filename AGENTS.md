@@ -870,3 +870,14 @@ ENOTSUP. Preserve the native calendar marker and make test-libc-time comparisons
 Current time/gettimeofday, realtime clocks, timezone databases and alarms remain
 separate future work. Bash launch neither adds job control/terminal signals nor
 changes the kernel's clock contracts.
+
+## D5 userspace device laboratory
+
+`IOMMU_USER_LAB=1` requires D4's Intel/Q35 profile. Read the D5 section in
+`docs/device-protection.md` and `include/tunix/device.h`. Run
+`make -j2 test-device-userspace` and `test-device-userspace-uefi` sequentially
+(two KVM vCPUs), plus explicit WAITPKG service regression. The descriptor-3
+bootstrap ticket creates one scoped manager for two EDU devices. Native
+`/bin/edu-driver` uses the authenticated service runtime, direct dedicated DMA
+and one reviewed MMIO page. Default boots expose no such authority. D6 adds
+retirement fault injection; AMD-Vi and physical qualification stay deferred.

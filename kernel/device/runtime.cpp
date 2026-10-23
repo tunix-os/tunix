@@ -1,0 +1,950 @@
+#include <kernel/device_runtime.hpp>
+#include <kernel/device_contract.hpp>
+#include <kernel/device_event.hpp>
+#include <kernel/irq.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/console.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/poll.hpp>
+#include <tunix/device.h>
+#include "../proc/user_internal.hpp"
+#include <new>
+
+namespace kernel::device {
+namespace {
+static_assert(sizeof(tunix_device_request) == 104);
+constexpr unsigned arena_pages = 2, retained_limit = 64;
+struct Grant;
+
+struct Device {
+    iommu::Domain* domain = nullptr;
+    memory::DeviceMapping config{}, mmio{};
+    uint64_t physical = 0;
+    volatile uint16_t* command = nullptr;
+    volatile uint16_t* msi = nullptr;
+    volatile uint32_t* address = nullptr;
+    volatile uint16_t* data = nullptr;
+    irq::Message message;
+    Grant* grant = nullptr;  // Membership owns a reference under catalog_lock.
+    Grant* routed = nullptr; // BSP IRQ exclusion; lives until message retirement.
+};
+
+struct Grant {
+    explicit Grant(uint64_t generation, unsigned index)
+        : lifecycle({generation, 1}), device(index) {}
+
+    unsigned references = 1;
+    thread::Mutex control;
+    Lifecycle lifecycle;
+    Pending publication;
+    unsigned device;
+    bool revoked = false, consumed = false, prepared = false, routed = false;
+    bool retired = false;
+    user::Process* owner = nullptr; // Owning pin, detached after CPU retirement.
+    uint64_t incarnation = 0, image = 0;
+    user::Space* space = nullptr;
+    uint64_t physical = 0;
+    uintptr_t mmio = 0, arena = 0;
+    SpinLock event_lock;
+    Event event;
+    ipc::PollSource events;
+};
+enum class Kind { bootstrap, manager, supervisor, ticket, operating, dma, interrupt };
+
+struct Handle {
+    Kind kind;
+    Grant* grant;
+};
+
+Device devices[2];
+iommu::Engine* engine;
+thread::Mutex unit_control;
+SpinLock catalog_lock;
+user::Process* manager;
+uint64_t manager_image, generation;
+unsigned retained;
+bool manager_consumed, manager_dead, initialized;
+bool work_pending, faults_pending;
+thread::WaitQueue work_queue, cpu_retired;
+irq::Message fault_message;
+
+class Lock {
+public:
+    explicit Lock(thread::Mutex& mutex) : mutex_(mutex) {
+        if (!mutex_.lock()) {
+            debug::panic("device", "control lock outside thread context");
+        }
+    }
+
+    ~Lock() {
+        mutex_.unlock();
+    }
+
+private:
+    thread::Mutex& mutex_;
+};
+
+class Bsp {
+public:
+    Bsp() : thread_(*thread::current()), affinity_(thread::affinity(thread_)) {
+        if (!thread::set_affinity(thread_, 1)) {
+            debug::panic("device", "BSP affinity failed");
+        }
+        while (x86::current_cpu().id.value) {
+            thread::yield();
+        }
+    }
+
+    ~Bsp() {
+        thread::set_affinity(thread_, affinity_);
+    }
+
+private:
+    thread::Thread& thread_;
+    uint64_t affinity_;
+};
+
+void wake_worker() {
+    __atomic_store_n(&work_pending, true, __ATOMIC_RELEASE);
+    work_queue.wake_one();
+}
+
+void retain(Grant& g) {
+    __atomic_add_fetch(&g.references, 1u, __ATOMIC_RELAXED);
+}
+
+void put(Grant* g) {
+    if (!g || __atomic_sub_fetch(&g->references, 1u, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    if (g->physical || g->space || g->owner || g->publication.enrolled()) {
+        debug::panic("device", "premature grant reclamation");
+    }
+    {
+        LockedIrq guard(catalog_lock);
+        --retained;
+    }
+    g->~Grant();
+    memory::deallocate(g);
+}
+
+void revoke(Grant& g) {
+    __atomic_store_n(&g.revoked, true, __ATOMIC_RELEASE);
+    g.events.notify();
+    wake_worker();
+}
+
+bool dying(const user::Process& p) {
+    return __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE);
+}
+
+bool manager_is(const user::Process& p) { // catalog_lock held
+    return manager == &p && !manager_dead && !dying(p) && manager_image == p.image_epoch;
+}
+
+bool owner_is(const Grant& g, const user::Process& p) { // catalog_lock held
+    return g.owner == &p && g.incarnation == p.incarnation && g.image == p.image_epoch && !dying(p);
+}
+
+bool admission(const Grant& g) {
+    return !__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE) && !manager_dead;
+}
+
+volatile uint32_t* regs(Device& d) {
+    return static_cast<volatile uint32_t*>(d.mmio.base);
+}
+
+volatile uint64_t* dma_regs(Device& d) {
+    return static_cast<volatile uint64_t*>(d.mmio.base);
+}
+
+void mask(Device& d) {
+    *d.msi &= ~1u;
+    (void)*d.msi;
+}
+
+void master(Device& d, bool enable) {
+    *d.command = (*d.command & ~4u) | (1u << 10) | (enable ? 4 : 0);
+    if (bool(*d.command & 4u) != enable) {
+        debug::panic("device", "bus master control failed");
+    }
+}
+
+[[noreturn]] void uncertain() {
+    // No backing is released after an unacknowledged translation transaction.
+    for (auto& d : devices) {
+        mask(d);
+        master(d, false);
+    }
+    engine->mask_fault_interrupt();
+    debug::panic("device", "IOMMU containment uncertain; all backing retained");
+}
+
+bool idle(Device& d) {
+    const auto deadline = clock::now() + 2000000000;
+    do {
+        if (!(dma_regs(d)[0x98 / 8] & 1) && !(regs(d)[0x20 / 4] & 1)) {
+            return true;
+        }
+        thread::sleep_until(clock::now() + 1000000);
+    } while (clock::now() < deadline);
+    return false;
+}
+
+bool sanitize(Device& d, Grant& g) {
+    // EDU has no FLR. Its reviewed reuse procedure is idle + clear status +
+    // overwrite the entire internal buffer before exposing a new owner.
+    if (!idle(d)) {
+        return false;
+    }
+    auto* bytes = static_cast<volatile uint8_t*>(memory::physical_pointer({g.physical}));
+    for (unsigned i = 0; i < 4096; ++i) {
+        bytes[i] = 0;
+    }
+    regs(d)[0x20 / 4] = 0;
+    regs(d)[0x64 / 4] = ~0u;
+    auto* r = dma_regs(d);
+    r[0x80 / 8] = 0x1000;
+    r[0x88 / 8] = 0x40000;
+    r[0x90 / 8] = 4096;
+    r[0x98 / 8] = 1;
+    return idle(d);
+}
+
+void interrupt(void* context) {
+    auto& d = *static_cast<Device*>(context);
+    mask(d);
+    if (auto* g = d.routed) {
+        {
+            LockedIrq guard(g->event_lock);
+            g->event.publish();
+        }
+        g->events.notify();
+    }
+}
+
+void fault_interrupt(void*) {
+    engine->mask_fault_interrupt();
+    __atomic_store_n(&faults_pending, true, __ATOMIC_RELEASE);
+    wake_worker();
+}
+
+void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
+    if (g.space) {
+        if ((g.mmio && !user::revoke_device(*g.space, g.mmio, &g)) ||
+            (g.arena && !user::revoke_device(*g.space, g.arena, &g))) {
+            debug::panic("device", "CPU mapping retirement failed");
+        }
+        g.mmio = g.arena = 0;
+        auto* space = g.space;
+        g.space = nullptr;
+        user::release_space(*space);
+    }
+    user::Process* owner;
+    {
+        LockedIrq guard(catalog_lock);
+        owner = g.owner;
+        g.owner = nullptr;
+        if (owner) {
+            __atomic_sub_fetch(&owner->device_claims, 1u, __ATOMIC_RELEASE);
+        }
+    }
+    cpu_retired.wake_all();
+    if (owner) {
+        user::put(*owner);
+    }
+}
+
+void drain_faults() { // unit_control held; membership still identifies the old generation.
+    iommu::Fault records[16];
+    size_t count = 0;
+    if (!engine->faults(records, 16, count)) {
+        uncertain();
+    }
+    LockedIrq guard(catalog_lock);
+    for (size_t n = 0; n < count; ++n) {
+        bool found = false;
+        for (auto& d : devices) {
+            if (d.domain->requester == records[n].requester) {
+                found = true;
+                if (d.grant) {
+                    revoke(*d.grant);
+                }
+            }
+        }
+        if (!found) {
+            debug::panic("device", "unattributed IOMMU fault");
+        }
+    }
+}
+
+void cleanup(Grant& g) {
+    Lock control(g.control);
+    if (g.retired || g.lifecycle.phase() == Phase::quarantined) {
+        return;
+    }
+    Stamp stamp;
+    if (!g.lifecycle.revoke(stamp)) {
+        debug::panic("device", "invalid revoke transition");
+    }
+    detach_cpu(g);
+    auto& d = devices[g.device];
+    bool reusable = true;
+    {
+        Lock unit(unit_control);
+        if (g.lifecycle.hardware_published()) {
+            mask(d);
+            if (!g.lifecycle.enroll(g.publication, Work::retirement)) {
+                uncertain();
+            }
+            reusable = idle(d);
+            if (reusable && d.domain->attached) {
+                reusable = sanitize(d, g);
+            }
+            master(d, false);
+            if (d.domain->attached && !engine->block(*d.domain)) {
+                uncertain();
+            }
+            if (!engine->remove_interrupt(g.device)) {
+                uncertain();
+            }
+            if (!g.lifecycle.finish(g.publication)) {
+                uncertain();
+            }
+        }
+        if (g.routed) {
+            const auto deadline = clock::now() + 1000000000;
+            while (!irq::retire_message(d.message)) {
+                if (clock::now() >= deadline) {
+                    uncertain();
+                }
+                thread::sleep_until(clock::now() + 1000000);
+            }
+            d.routed = nullptr;
+            g.routed = false;
+        }
+        if (g.lifecycle.hardware_published()) {
+            regs(d)[0x64 / 4] = ~0u;
+        }
+        // Do not let a queued fault from the retiring requester blame its next
+        // generation. Idle + context/IEC completion precedes this final drain.
+        drain_faults();
+    }
+    {
+        LockedIrq guard(g.event_lock);
+        g.event.revoke();
+    }
+    // Block + completed read/write-draining invalidation proves memory isolation.
+    // A still-busy device is quarantined, and its arena/lease stays charged.
+    const uint32_t evidence = hardware_retirement | (reusable ? uint32_t(device_reusable) : 0u);
+    if (!g.lifecycle.record_retirement(stamp, evidence) ||
+        !(reusable ? g.lifecycle.retire(stamp) : g.lifecycle.quarantine(stamp))) {
+        debug::panic("device", "retirement evidence rejected");
+    }
+    if (reusable) {
+        if (g.physical && !memory::pages.release(g.physical, arena_pages)) {
+            debug::panic("device", "DMA arena release failed");
+        }
+        g.physical = 0;
+        g.retired = true;
+        {
+            LockedIrq guard(catalog_lock);
+            d.grant = nullptr;
+        }
+        g.events.notify();
+        put(&g); // Membership pin; caller retains its own pin.
+    } else {
+        console::write("device: quarantined busy EDU; arena and lease retained\n");
+        g.events.notify();
+    }
+}
+
+void worker(void*) {
+    for (;;) {
+        work_queue.wait([](void*) { return __atomic_load_n(&work_pending, __ATOMIC_ACQUIRE); },
+                        nullptr);
+        __atomic_store_n(&work_pending, false, __ATOMIC_RELEASE);
+        if (__atomic_exchange_n(&faults_pending, false, __ATOMIC_ACQ_REL)) {
+            Lock unit(unit_control);
+            drain_faults();
+            if (!engine->unmask_fault_interrupt()) {
+                uncertain();
+            }
+        }
+        for (auto& d : devices) {
+            Grant* g;
+            {
+                LockedIrq guard(catalog_lock);
+                g = d.grant;
+                if (g) {
+                    retain(*g);
+                }
+            }
+            if (g && __atomic_load_n(&g->revoked, __ATOMIC_ACQUIRE)) {
+                cleanup(*g);
+            }
+            put(g);
+        }
+        user::Process* dead = nullptr;
+        {
+            LockedIrq guard(catalog_lock);
+            if (manager_dead) {
+                dead = manager;
+                manager = nullptr;
+            }
+        }
+        if (dead) {
+            user::put(*dead);
+        }
+    }
+}
+
+void close_last(vfs::File& file) {
+    auto& h = *static_cast<Handle*>(file.context);
+    LockedIrq guard(catalog_lock);
+    if (h.grant && (h.kind == Kind::operating || (h.kind == Kind::ticket && !h.grant->consumed))) {
+        revoke(*h.grant);
+    }
+}
+
+void release(vfs::File& file) {
+    auto* h = static_cast<Handle*>(file.context);
+    put(h->grant);
+    memory::deallocate(h);
+}
+
+unsigned ready(vfs::File& file) {
+    auto& h = *static_cast<Handle*>(file.context);
+    if (!h.grant) {
+        return 0;
+    }
+    auto& g = *h.grant;
+    auto* task = user::current_task();
+    {
+        LockedIrq guard(catalog_lock);
+        if (!task || (h.kind == Kind::supervisor ? !manager_is(*task->process)
+                                                 : !(g.incarnation == task->process->incarnation &&
+                                                     g.image == task->process->image_epoch))) {
+            return TU_POLLERR;
+        }
+    }
+    if (__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE)) {
+        return TU_POLLHUP | TU_POLLIN;
+    }
+    LockedIrq guard(g.event_lock);
+    return g.event.readable() ? TU_POLLIN : 0;
+}
+
+ipc::PollSource* source(vfs::File& file) {
+    auto* g = static_cast<Handle*>(file.context)->grant;
+    return g ? &g->events : nullptr;
+}
+
+long ioctl(vfs::File&, uint64_t, vfs::Transfer&, uint64_t);
+const vfs::Operations inheritable{nullptr, nullptr, ioctl, release,    ready, source,
+                                  nullptr, false,   false, close_last, false};
+const vfs::Operations bound{nullptr, nullptr, ioctl, release,    ready, source,
+                            nullptr, false,   false, close_last, true};
+
+vfs::File* make_file(Kind kind, Grant* g) {
+    auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
+    if (!storage) {
+        return nullptr;
+    }
+    auto* file = new (storage) vfs::File;
+    auto* h = static_cast<Handle*>(memory::allocate(sizeof(Handle), alignof(Handle)));
+    if (!h) {
+        file->~File();
+        memory::deallocate(file);
+        return nullptr;
+    }
+    *h = {kind, g};
+    if (g) {
+        retain(*g);
+    }
+    file->context = h;
+    file->operations = (kind == Kind::operating || kind == Kind::dma || kind == Kind::interrupt)
+                           ? &bound
+                           : &inheritable;
+    return file;
+}
+
+// Copy results outside catalog/table locks, then commit under catalog -> table.
+// All prepared Files have private initial references until the reservation commits.
+struct Publication {
+    user::Process& owner;
+    vfs::Reservation reservation;
+    vfs::Descriptor entries[3]{};
+    unsigned count = 0;
+
+    explicit Publication(user::Process& p) : owner(p) {}
+
+    ~Publication() {
+        vfs::cancel_descriptors(*owner.files, reservation);
+        for (unsigned i = 0; i < count; ++i) {
+            vfs::put(entries[i].file);
+        }
+    }
+
+    bool add(Kind kind, Grant* g) {
+        auto* f = make_file(kind, g);
+        if (!f) {
+            return false;
+        }
+        entries[count++] = {f, TU_RIGHT_IOCTL | TU_RIGHT_POLL | TU_RIGHT_STAT};
+        return true;
+    }
+
+    long copy(tunix_device_request& request, vfs::Transfer& transfer) {
+        const auto error = vfs::reserve_descriptors(*owner.files, count, reservation);
+        if (error) {
+            return error;
+        }
+        for (unsigned i = 0; i < count; ++i) {
+            request.descriptors[i] = reservation.slots[i];
+        }
+        return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+    }
+
+    bool commit(vfs::File& input) {
+        return vfs::commit_descriptors(*owner.files, reservation, entries, &input);
+    }
+};
+
+long establish(user::Process& p, tunix_device_request& request, vfs::Transfer& transfer,
+               vfs::File& input) {
+    Publication pub(p);
+    if (!pub.add(Kind::manager, nullptr)) {
+        return -TU_ENOMEM;
+    }
+    const auto error = pub.copy(request, transfer);
+    if (error) {
+        return error;
+    }
+    LockedIrq guard(catalog_lock);
+    if (manager_consumed || dying(p) || input.closing()) {
+        return -TU_EPERM;
+    }
+    if (!pub.commit(input)) {
+        return -TU_EBADF;
+    }
+    manager_consumed = true;
+    manager = &p;
+    manager_image = p.image_epoch;
+    user::retain(p);
+    return 0;
+}
+
+long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& transfer,
+           vfs::File& input) {
+    const unsigned index = request.id;
+    if (request.id >= 2) {
+        return -TU_ENODEV;
+    }
+    auto* storage = memory::allocate(sizeof(Grant), alignof(Grant));
+    if (!storage) {
+        return -TU_ENOMEM;
+    }
+    Grant* g = nullptr;
+    {
+        LockedIrq guard(catalog_lock);
+        if (manager_is(p) && !devices[index].grant && retained < retained_limit &&
+            generation != UINT64_MAX && !input.closing()) {
+            g = new (storage) Grant(++generation, index);
+            ++retained;
+            devices[index].grant = g;
+            retain(*g); // Local pin, independent of catalog membership.
+        }
+    }
+    if (!g) {
+        memory::deallocate(storage);
+        return -TU_EBUSY;
+    }
+    long result = -TU_ENOMEM;
+    {
+        Lock control(g->control);
+        Publication pub(p);
+        if (pub.add(Kind::supervisor, g) && pub.add(Kind::ticket, g)) {
+            request.generation = g->lifecycle.stamp().generation;
+            result = pub.copy(request, transfer);
+            if (!result) {
+                LockedIrq guard(catalog_lock);
+                result = manager_is(p) && admission(*g) && !input.closing() && pub.commit(input)
+                             ? 0
+                             : -TU_EPERM;
+            }
+        }
+        if (result) {
+            revoke(*g);
+        }
+    }
+    put(g);
+    return result;
+}
+
+long claim(Grant& g, user::Process& p, tunix_device_request& request, vfs::Transfer& transfer,
+           vfs::File& input) {
+    if (__atomic_load_n(&p.space->process_owners, __ATOMIC_ACQUIRE) != 1 ||
+        __atomic_load_n(&p.files->process_owners, __ATOMIC_ACQUIRE) != 1) {
+        return -TU_EBUSY;
+    }
+    Publication pub(p);
+    if (!pub.add(Kind::operating, &g)) {
+        return -TU_ENOMEM;
+    }
+    request.generation = g.lifecycle.stamp().generation;
+    const auto error = pub.copy(request, transfer);
+    if (error) {
+        return error;
+    }
+    LockedIrq guard(catalog_lock);
+    if (!admission(g) || !manager || dying(*manager) || g.consumed || dying(p) || input.closing()) {
+        return -TU_EPERM;
+    }
+    if (!pub.commit(input)) {
+        return -TU_EBADF;
+    }
+    g.consumed = true;
+    g.owner = &p;
+    g.incarnation = p.incarnation;
+    g.image = p.image_epoch;
+    user::retain(p);
+    __atomic_add_fetch(&p.device_claims, 1u, __ATOMIC_RELEASE);
+    g.space = p.space;
+    user::retain_space(*g.space);
+    return 0;
+}
+
+long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Transfer& transfer,
+             vfs::File& input) {
+    if (g.prepared || g.lifecycle.phase() != Phase::preparing) {
+        return -TU_EBUSY;
+    }
+    if (!g.lifecycle.enroll(g.publication, Work::setup)) {
+        return -TU_EBUSY;
+    }
+
+    struct SetupFinish {
+        Grant& grant;
+
+        ~SetupFinish() {
+            if (!grant.lifecycle.finish(grant.publication)) {
+                debug::panic("device", "setup enrollment lost");
+            }
+        }
+    } setup{g};
+
+    auto& d = devices[g.device];
+    g.physical = memory::pages.allocate(arena_pages);
+    if (!g.physical) {
+        return -TU_ENOMEM;
+    }
+    auto* bytes = static_cast<uint8_t*>(memory::physical_pointer({g.physical}));
+    for (unsigned i = 0; i < arena_pages * 4096; ++i) {
+        bytes[i] = 0;
+    }
+    g.mmio = user::reserve_device(*g.space, d.physical, 4096, memory::Cache::uncached, &g);
+    g.arena = user::reserve_device(*g.space, g.physical, arena_pages * 4096,
+                                   memory::Cache::write_back, &g);
+    // Reserve stable handler/vector storage before any device-visible setup.
+    if (g.mmio && g.arena && irq::create_message(d.message, interrupt, &d)) {
+        d.routed = &g;
+        g.routed = true;
+    }
+    Publication pub(p);
+    long result = -TU_ENOMEM;
+    if (g.mmio && g.arena && g.routed && pub.add(Kind::dma, &g) && pub.add(Kind::interrupt, &g)) {
+        request.mapping[0] = g.mmio;
+        request.mapping[1] = g.arena;
+        request.bytes = arena_pages * 4096;
+        request.argument = 0x1000; // Fixed contiguous IOVA arena in this policy.
+        result = pub.copy(request, transfer);
+        if (!result) {
+            LockedIrq guard(catalog_lock);
+            result = admission(g) && owner_is(g, p) && !input.closing() && pub.commit(input)
+                         ? 0
+                         : -TU_EPERM;
+            if (!result) {
+                g.prepared = true;
+            }
+        }
+    }
+    if (result) {
+        if (g.routed) {
+            if (!irq::retire_message(d.message)) {
+                debug::panic("device", "inactive route rollback failed");
+            }
+            d.routed = nullptr;
+            g.routed = false;
+        }
+        if ((g.mmio && !user::revoke_device(*g.space, g.mmio, &g)) ||
+            (g.arena && !user::revoke_device(*g.space, g.arena, &g))) {
+            debug::panic("device", "unpublished mapping rollback failed");
+        }
+        g.mmio = g.arena = 0;
+        memory::pages.release(g.physical, arena_pages);
+        g.physical = 0;
+    }
+    return result;
+}
+
+long activate(Grant& g, user::Process& p, vfs::File& input) {
+    Stamp stamp;
+    {
+        LockedIrq guard(catalog_lock);
+        if (!g.prepared || !admission(g) || !owner_is(g, p) || input.closing() ||
+            !g.lifecycle.begin_activation(stamp) ||
+            !g.lifecycle.enroll(g.publication, Work::activation)) {
+            return -TU_EBUSY;
+        }
+    }
+    auto& d = devices[g.device];
+    Lock unit(unit_control);
+    if (!g.lifecycle.publish_hardware(g.publication) || !engine->prepare(*d.domain) ||
+        !engine->map(*d.domain, 0x1000, g.physical, true, true) ||
+        !engine->map(*d.domain, 0x2000, g.physical + 4096, true, true)) {
+        uncertain();
+    }
+    master(d, true);
+    if (!sanitize(d, g)) {
+        uncertain(); // The issued DMA may still complete; retain its enrollment.
+    }
+    if (!engine->interrupt(g.device, d.domain->requester, x86::current_cpu().apic_id.value,
+                           d.message.vector)) {
+        uncertain();
+    }
+    d.address[0] = engine->message_address(g.device);
+    d.address[1] = 0;
+    *d.data = 0;
+    *d.msi &= ~0x71u;
+    // No fallible user copy after any hardware publication. A cancellation
+    // transfers the admitted transaction to the preallocated cleanup record.
+    if (!g.lifecycle.finish(g.publication)) {
+        uncertain();
+    }
+    {
+        LockedIrq guard(catalog_lock);
+        if (!admission(g) || !owner_is(g, p) || input.closing()) {
+            revoke(g);
+            return -TU_EIO;
+        }
+        if (!g.lifecycle.activate(stamp, activation_required) ||
+            !g.lifecycle.enroll(g.publication, Work::active)) {
+            uncertain();
+        }
+    }
+    // ACTIVE precedes CPU access. The admitted publication remains enrolled
+    // through both aliases; cleanup serializes after it and includes either one.
+    const bool mapped =
+        user::activate_device(*g.space, g.mmio, &g) && user::activate_device(*g.space, g.arena, &g);
+    if (!g.lifecycle.finish(g.publication)) {
+        uncertain();
+    }
+    {
+        LockedIrq guard(catalog_lock);
+        if (!mapped || !admission(g) || !owner_is(g, p) || input.closing()) {
+            revoke(g);
+            return -TU_EIO;
+        }
+    }
+    *d.msi |= 1;
+    (void)*d.msi;
+    return 0;
+}
+
+long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
+    if (command != TUNIX_DEVICE_IOCTL) {
+        return -TU_ENOTTY;
+    }
+    tunix_device_request request;
+    if (!transfer.in(transfer.context, 0, &request, sizeof(request))) {
+        return -TU_EFAULT;
+    }
+    if (request.version != TUNIX_DEVICE_VERSION || request.size != sizeof(request) ||
+        request.flags || request.mapping[0] || request.mapping[1] || request.descriptors[0] ||
+        request.descriptors[1] || request.descriptors[2] || request.state || request.generation ||
+        request.sequence || request.bytes || request.reserved[0] || request.reserved[1] ||
+        (request.id && request.operation != TUNIX_DEVICE_LEASE) ||
+        (request.argument && request.operation != TUNIX_DEVICE_ARM)) {
+        return -TU_EINVAL;
+    }
+    auto& h = *static_cast<Handle*>(file.context);
+    auto& p = *user::current_task()->process;
+    // Matches clone/exec's image boundary. No task/descriptor spinlock is held.
+    if (!vfs::lock(p.image_lock)) {
+        return -TU_EINTR;
+    }
+
+    struct ImageUnlock {
+        thread::Mutex& lock;
+
+        ~ImageUnlock() {
+            lock.unlock();
+        }
+    } image{p.image_lock};
+
+    if (dying(p) || file.closing()) {
+        return -TU_EPERM;
+    }
+    if (h.kind == Kind::bootstrap && request.operation == TUNIX_DEVICE_MANAGER) {
+        return establish(p, request, transfer, file);
+    }
+    if (h.kind == Kind::bootstrap && request.operation == TUNIX_DEVICE_STATUS) {
+        LockedIrq guard(catalog_lock);
+        request.bytes = retained;
+        // Copy after leaving the state lock below.
+    } else if (h.kind == Kind::manager && request.operation == TUNIX_DEVICE_LEASE) {
+        return lease(p, request, transfer, file);
+    } else if (h.grant) {
+        auto& g = *h.grant;
+        Bsp bsp;
+        Lock control(g.control);
+        if (h.kind == Kind::ticket && request.operation == TUNIX_DEVICE_CLAIM) {
+            return claim(g, p, request, transfer, file);
+        }
+        {
+            LockedIrq guard(catalog_lock);
+            // Detached owner identity remains usable for inert terminal status.
+            const bool owner = g.incarnation == p.incarnation && g.image == p.image_epoch;
+            if (h.kind == Kind::ticket || (h.kind == Kind::supervisor ? !manager_is(p) : !owner)) {
+                return -TU_EPERM;
+            }
+        }
+        if (request.operation == TUNIX_DEVICE_STATUS) {
+            request.state = unsigned(g.lifecycle.phase());
+            if (__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE) &&
+                request.state < TUNIX_DEVICE_REVOKING) {
+                request.state = TUNIX_DEVICE_REVOKING;
+            }
+            request.generation = g.lifecycle.stamp().generation;
+            request.bytes = g.physical ? arena_pages * 4096 : 0;
+            LockedIrq guard(g.event_lock);
+            request.sequence = g.event.sequence;
+        } else if (request.operation == TUNIX_DEVICE_REVOKE &&
+                   (h.kind == Kind::operating || h.kind == Kind::supervisor)) {
+            revoke(g);
+            return 0;
+        } else {
+            {
+                LockedIrq guard(catalog_lock);
+                if (!admission(g) || !owner_is(g, p)) {
+                    return -TU_EPERM;
+                }
+            }
+            if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_PREPARE) {
+                return prepare(g, p, request, transfer, file);
+            }
+            if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_ACTIVATE) {
+                return activate(g, p, file);
+            }
+            if (h.kind == Kind::interrupt && request.operation == TUNIX_DEVICE_ARM &&
+                g.lifecycle.phase() == Phase::active) {
+                auto& d = devices[g.device];
+                LockedIrq guard(g.event_lock);
+                if (!g.event.acknowledge(request.argument)) {
+                    return -TU_EINVAL;
+                }
+                *d.msi |= 1;
+                (void)*d.msi;
+                if (regs(d)[0x24 / 4]) {
+                    mask(d);
+                    g.event.publish();
+                    g.events.notify();
+                }
+                return 0;
+            }
+            return -TU_EPERM;
+        }
+    } else {
+        return -TU_EPERM;
+    }
+    return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+}
+} // namespace
+
+bool initialize_lab(iommu::Engine& unit, iommu::Domain* domains, const acpi::Ecam& ecam,
+                    const pci::Function* const functions[2], const memory::DeviceMapping* mmio) {
+    if (!TUNIX_IOMMU_USER_LAB || initialized || unit.vendor() != iommu::Vendor::intel) {
+        return false;
+    }
+    engine = &unit;
+    for (unsigned i = 0; i < 2; ++i) {
+        auto& d = devices[i];
+        const auto& f = *functions[i];
+        uint64_t address;
+        if (!pci::ecam_address(ecam, f.address, 0, 4, address) || domains[i].attached) {
+            return false;
+        }
+        d.domain = &domains[i];
+        d.config = memory::map_device({address}, 1);
+        d.mmio = mmio[i];
+        d.physical = f.bars[0] & ~15ull;
+        if (!d.config.base) {
+            return false;
+        }
+        auto* config = static_cast<uint8_t*>(d.config.base);
+        const auto cap = f.capabilities[pci::msi];
+        d.command = reinterpret_cast<volatile uint16_t*>(config + 4);
+        d.msi = reinterpret_cast<volatile uint16_t*>(config + cap + 2);
+        d.address = reinterpret_cast<volatile uint32_t*>(config + cap + 4);
+        d.data = reinterpret_cast<volatile uint16_t*>(config + cap + 12);
+        if (!cap || !(*d.msi & 128) || (*d.msi & 1) || (*d.command & 4)) {
+            return false;
+        }
+    }
+    if (!irq::create_message(fault_message, fault_interrupt, nullptr) ||
+        !engine->configure_fault_interrupt(fault_message.vector,
+                                           x86::current_cpu().apic_id.value) ||
+        !thread::create(worker, nullptr, {0})) {
+        return false;
+    }
+    initialized = true;
+    console::write("device: scoped EDU manager bootstrap ready; runtime fault IRQ active\n");
+    return true;
+}
+
+bool bootstrap(user::Process& p) {
+    if (!TUNIX_IOMMU_USER_LAB) {
+        return true;
+    }
+    if (!initialized) {
+        return false;
+    }
+    auto* file = make_file(Kind::bootstrap, nullptr);
+    if (!file) {
+        return false;
+    }
+    const auto fd = vfs::install_reference(*p.files, *file, false);
+    vfs::put(file);
+    return fd == 3;
+}
+
+void owner_lost(user::Process& p) {
+    if (!initialized) {
+        return;
+    }
+    LockedIrq guard(catalog_lock);
+    const bool loss = manager == &p;
+    if (loss) {
+        manager_dead = true;
+    }
+    for (auto& d : devices) {
+        if (d.grant && (loss || d.grant->owner == &p)) {
+            revoke(*d.grant);
+        }
+    }
+    if (loss) {
+        wake_worker();
+    }
+}
+
+void exec_detach(user::Process& p) {
+    owner_lost(p);
+    cpu_retired.wait([](void* pointer) { return may_fork(*static_cast<user::Process*>(pointer)); },
+                     &p);
+}
+
+bool may_fork(const user::Process& p) {
+    return !__atomic_load_n(&p.device_claims, __ATOMIC_ACQUIRE);
+}
+} // namespace kernel::device

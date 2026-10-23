@@ -2,7 +2,7 @@ USER_ELFS := $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/child.elf $(
 ifeq ($(BASH),1)
 USER_ELFS += $(BUILD_DIR)/userspace/bash.elf
 endif
-USER_ELFS += $(BUILD_DIR)/userspace/service-demo.elf
+USER_ELFS += $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-driver.elf
 USER_FLAGS := -m64 -march=x86-64-v3 -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE \
   -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -fcf-protection=return -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
@@ -56,15 +56,15 @@ $(BUILD_DIR)/userspace/init.elf: $(USER_SERVICE_OBJECTS) $(BUILD_DIR)/userspace/
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '$(USER_FLAGS) BASH=$(BASH) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
+	@printf '%s\n' '$(USER_FLAGS) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
-	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_BASH=$(BASH) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
+	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_IOMMU_USER_LAB=$(IOMMU_USER_LAB) -DTUNIX_BASH=$(BASH) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
-$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/main.o \
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/device.o $(BUILD_DIR)/userspace/init/main.o \
   $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
   $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/tests/capability.o $(BUILD_DIR)/userspace/tests/credentials.o $(BUILD_DIR)/userspace/tests/ipc.o $(BUILD_DIR)/userspace/tests/ipc_rights.o $(BUILD_DIR)/userspace/tests/services.o $(BUILD_DIR)/userspace/tests/shared_memory.o $(BUILD_DIR)/userspace/tests/pshared.o $(BUILD_DIR)/userspace/tests/ring.o $(BUILD_DIR)/userspace/tests/resources.o $(BUILD_DIR)/userspace/tests/identity.o $(BUILD_DIR)/userspace/tests/sysv_sem.o $(BUILD_DIR)/userspace/tests/sysv_msg.o $(BUILD_DIR)/userspace/tests/mqueue.o $(BUILD_DIR)/userspace/tests/named_memory.o $(BUILD_DIR)/userspace/tests/sysv_memory.o $(BUILD_DIR)/userspace/bench/tasks.o $(BUILD_DIR)/userspace/bench/sync.o $(BUILD_DIR)/userspace/bench/service.o $(BUILD_DIR)/userspace/bench/ipc.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
@@ -79,12 +79,15 @@ $(BUILD_DIR)/userspace/child.elf: $(BUILD_DIR)/userspace/tests/child.o $(USER_CO
 	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /lib/ld-tunix.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
 $(BUILD_DIR)/userspace/keytest.elf: $(BUILD_DIR)/userspace/keytest/main.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+$(BUILD_DIR)/userspace/edu-driver.elf: $(BUILD_DIR)/userspace/services/edu/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
+	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+-include $(BUILD_DIR)/userspace/services/edu/main.d $(BUILD_DIR)/userspace/tests/device.d
 $(BUILD_DIR)/userspace/service-demo.elf: $(BUILD_DIR)/userspace/services/demo/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/demo/main.d
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS)
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
+	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-driver.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
 	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' \
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
 	  -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \

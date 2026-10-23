@@ -1,3 +1,4 @@
+#include <kernel/device_runtime.hpp>
 #include <kernel/iommu_laboratory.hpp>
 #include <kernel/iommu.hpp>
 #include <kernel/iommu_interrupt_test.hpp>
@@ -269,7 +270,9 @@ bool run(Work& work) {
     if (TUNIX_IOMMU_INTERRUPT_LAB && engine.vendor() == Vendor::intel) {
         const pci::Function* functions[] = {&inventory.functions[targets[0]],
                                             &inventory.functions[targets[1]]};
-        if (!test_interrupts(engine, scopes, *work.ecam, functions, devices)) {
+        if (!test_interrupts(engine, scopes, *work.ecam, functions, devices) ||
+            (TUNIX_IOMMU_USER_LAB &&
+             !device::initialize_lab(engine, domains, *work.ecam, functions, devices))) {
             return false;
         }
     }

@@ -8,7 +8,7 @@
 extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start[],
     tunix_child_end[], tunix_keytest_start[], tunix_keytest_end[], tunix_ldso_start[],
     tunix_ldso_end[], tunix_testso_start[], tunix_testso_end[], tunix_service_demo_start[],
-    tunix_service_demo_end[];
+    tunix_service_demo_end[], tunix_edu_driver_start[], tunix_edu_driver_end[];
 
 #if TUNIX_BASH
 extern "C" const uint8_t tunix_bash_start[], tunix_bash_end[];
@@ -43,8 +43,8 @@ struct Dentry {
 namespace {
 // Namespace and mounts are published once, before init starts. Lookup needs no
 // global lock. Future mutable directories must serialize lookup and pin paths.
-Node nodes[15 + TUNIX_BASH];
-Dentry dentries[15 + TUNIX_BASH];
+Node nodes[16 + TUNIX_BASH];
+Dentry dentries[16 + TUNIX_BASH];
 Mount root_mount{}, dev_mount{};
 bool initialized;
 
@@ -66,6 +66,44 @@ size_t length(const char* text) {
 template <class T> T* make() {
     auto* storage = memory::allocate(sizeof(T), alignof(T));
     return storage ? new (storage) T : nullptr;
+}
+
+// Atomic across distinct descriptor tables sharing one open description.
+bool add_slot(File& file) {
+    auto state = __atomic_load_n(&file.slots, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (state >= (1ull << 63) - 1) {
+            return false;
+        }
+        if (__atomic_compare_exchange_n(&file.slots, &state, state + 1, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+            return true;
+        }
+    }
+}
+
+void drop_slot(File* file) {
+    if (!file) {
+        return;
+    }
+    auto state = __atomic_load_n(&file->slots, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (!state || (state >> 63)) {
+            debug::panic("vfs", "invalid descriptor slot ownership");
+        }
+        const auto next = state == 1 && file->operations->close_last ? 1ull << 63 : state - 1;
+        if (__atomic_compare_exchange_n(&file->slots, &state, next, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+            return;
+        }
+    }
+}
+
+void copy_slot(File& file) {
+    // Source descriptor is pinned under its table lock: its count cannot be zero.
+    if (!add_slot(file)) {
+        debug::panic("vfs", "copying a closed descriptor");
+    }
 }
 
 void retain_file(File& file) {
@@ -248,7 +286,11 @@ long install(Files& files, File* file, bool cloexec) {
             for (unsigned i = 0; i < files.capacity; ++i) {
                 if (files.entries[i].file || files.entries[i].reserved)
                     continue;
-                files.entries[i] = {file, TU_RIGHT_ALL, cloexec};
+                if (!add_slot(*file)) {
+                    return -TU_EBADF;
+                }
+                files.entries[i] = {file, TU_RIGHT_ALL,
+                                    cloexec || file->operations->mandatory_cloexec};
                 return i;
             }
             needed = files.capacity + 1;
@@ -329,6 +371,15 @@ bool initialize() {
                    size_t(tunix_service_demo_end - tunix_service_demo_start),
                    &regular_ops};
     dentries[demo] = {"service-demo", &dentries[1], &nodes[demo]};
+    constexpr unsigned driver = 15 + TUNIX_BASH;
+    nodes[driver] = {&root_mount,
+                     25,
+                     TU_S_IFREG | 0555,
+                     0,
+                     tunix_edu_driver_start,
+                     size_t(tunix_edu_driver_end - tunix_edu_driver_start),
+                     &regular_ops};
+    dentries[driver] = {"edu-driver", &dentries[1], &nodes[driver]};
     initialized = true;
     return true;
 }
@@ -469,8 +520,10 @@ Files* copy_files(Files& source) {
                 for (unsigned i = 0; i < needed; ++i) {
                     result->entries[i] =
                         source.entries[i].reserved ? Descriptor{} : source.entries[i];
-                    if (result->entries[i].file)
+                    if (result->entries[i].file) {
+                        copy_slot(*result->entries[i].file);
                         retain_file(*result->entries[i].file);
+                    }
                 }
                 return result;
             }
@@ -488,8 +541,15 @@ void retain(Files& files) {
 }
 
 void put(File* file) {
-    if (!file || __atomic_sub_fetch(&file->references, 1u, __ATOMIC_ACQ_REL))
+    if (!file) {
         return;
+    }
+    if (file->closing() && !__atomic_exchange_n(&file->close_notified, true, __ATOMIC_ACQ_REL)) {
+        file->operations->close_last(*file);
+    }
+    if (__atomic_sub_fetch(&file->references, 1u, __ATOMIC_ACQ_REL)) {
+        return;
+    }
     if (file->operations->release)
         file->operations->release(*file);
     memory::deallocate(file);
@@ -498,8 +558,10 @@ void put(File* file) {
 void release(Files* files) {
     if (!files || __atomic_sub_fetch(&files->references, 1u, __ATOMIC_ACQ_REL))
         return;
-    for (unsigned i = 0; i < files->capacity; ++i)
+    for (unsigned i = 0; i < files->capacity; ++i) {
+        drop_slot(files->entries[i].file);
         put(files->entries[i].file);
+    }
     if (files->entries != files->initial)
         memory::deallocate(files->entries);
     memory::deallocate(files);
@@ -531,14 +593,23 @@ long install_pair(Files& files, File& first, File& second, bool cloexec, Transfe
         if (error)
             return error;
     }
-    const bool copied = transfer.out(transfer.context, 0, slots, sizeof(slots));
+    bool copied = transfer.out(transfer.context, 0, slots, sizeof(slots));
     {
         LockedIrq guard(files.lock);
         if (copied) {
+            const bool first_added = add_slot(first);
+            copied = first_added && add_slot(second);
+            if (first_added && !copied) {
+                drop_slot(&first);
+            }
+        }
+        if (copied) {
             retain_file(first);
             retain_file(second);
-            files.entries[slots[0]] = {&first, TU_RIGHT_ALL, cloexec};
-            files.entries[slots[1]] = {&second, TU_RIGHT_ALL, cloexec};
+            files.entries[slots[0]] = {&first, TU_RIGHT_ALL,
+                                       cloexec || first.operations->mandatory_cloexec};
+            files.entries[slots[1]] = {&second, TU_RIGHT_ALL,
+                                       cloexec || second.operations->mandatory_cloexec};
         } else {
             for (auto slot : slots)
                 files.entries[slot] = {};
@@ -611,19 +682,108 @@ long install_received(Files& files, const Descriptor* descriptions, unsigned cou
         if (error)
             return error;
     }
-    const bool copied = copyout(context, slots, found);
+    bool copied = copyout(context, slots, found);
     {
         LockedIrq guard(files.lock);
+        unsigned added = 0;
+        if (copied) {
+            while (added < found && add_slot(*descriptions[added].file)) {
+                ++added;
+            }
+            if (added != found) {
+                while (added) {
+                    drop_slot(descriptions[--added].file);
+                }
+                copied = false;
+            }
+        }
         for (unsigned i = 0; i < found; ++i) {
             if (copied) {
                 retain_file(*descriptions[i].file);
-                files.entries[slots[i]] = {descriptions[i].file, descriptions[i].rights, cloexec};
+                files.entries[slots[i]] = {descriptions[i].file, descriptions[i].rights,
+                                           cloexec ||
+                                               descriptions[i].file->operations->mandatory_cloexec};
             } else {
                 files.entries[slots[i]] = {};
             }
         }
     }
     return copied ? long(found) : -TU_EFAULT;
+}
+
+long reserve_descriptors(Files& files, unsigned count, Reservation& result) {
+    if (!count || count > max_transfer_descriptors || result.count) {
+        return -TU_EINVAL;
+    }
+    for (;;) {
+        unsigned needed;
+        {
+            LockedIrq guard(files.lock);
+            unsigned found = 0;
+            for (unsigned i = 0; i < files.capacity && found < count; ++i) {
+                if (!files.entries[i].file && !files.entries[i].reserved) {
+                    result.slots[found++] = int(i);
+                }
+            }
+            if (found == count) {
+                for (unsigned i = 0; i < count; ++i) {
+                    files.entries[result.slots[i]].reserved = true;
+                }
+                result.count = count;
+                return 0;
+            }
+            if (files.capacity == max_descriptors) {
+                return -TU_EMFILE;
+            }
+            needed = files.capacity + 1;
+        }
+        const auto error = reserve(files, needed);
+        if (error) {
+            return error;
+        }
+    }
+}
+
+bool commit_descriptors(Files& files, Reservation& reservation, const Descriptor* entries,
+                        const File* admission) {
+    LockedIrq guard(files.lock);
+    if (admission && admission->closing()) {
+        return false;
+    }
+    unsigned added = 0;
+    while (added < reservation.count && add_slot(*entries[added].file)) {
+        ++added;
+    }
+    if (added != reservation.count) {
+        while (added) {
+            drop_slot(entries[--added].file);
+        }
+        return false;
+    }
+    for (unsigned i = 0; i < reservation.count; ++i) {
+        auto& target = files.entries[reservation.slots[i]];
+        if (!target.reserved || target.file) {
+            debug::panic("vfs", "lost descriptor reservation");
+        }
+        target = entries[i];
+        target.reserved = false;
+        target.close_on_exec |= target.file->operations->mandatory_cloexec;
+        retain_file(*target.file);
+    }
+    reservation.count = 0;
+    return true;
+}
+
+void cancel_descriptors(Files& files, Reservation& reservation) {
+    LockedIrq guard(files.lock);
+    for (unsigned i = 0; i < reservation.count; ++i) {
+        auto& target = files.entries[reservation.slots[i]];
+        if (!target.reserved || target.file) {
+            debug::panic("vfs", "lost descriptor reservation");
+        }
+        target = {};
+    }
+    reservation.count = 0;
 }
 
 unsigned ready(File& file) {
@@ -719,6 +879,7 @@ long close(Files& files, int fd) {
         if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
             return -TU_EBADF;
         old = files.entries[fd].file;
+        drop_slot(old);
         files.entries[fd] = {};
     }
     put(old); // Final release may block; the descriptor table is unlocked.
@@ -733,6 +894,7 @@ void close_exec(Files& files) {
         for (unsigned i = 0; i < files.capacity; ++i)
             if (files.entries[i].close_on_exec) {
                 retired[count++] = files.entries[i].file;
+                drop_slot(files.entries[i].file);
                 files.entries[i] = {};
             }
     }
@@ -769,10 +931,13 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
             if (unsigned(selected) >= files.capacity) {
                 needed = unsigned(selected) + 1;
             } else {
+                copy_slot(*files.entries[fd].file);
                 retain_file(*files.entries[fd].file);
                 retired = files.entries[selected].file;
+                drop_slot(retired);
                 files.entries[selected] = files.entries[fd];
-                files.entries[selected].close_on_exec = cloexec;
+                files.entries[selected].close_on_exec =
+                    cloexec || files.entries[selected].file->operations->mandatory_cloexec;
             }
         }
         if (!needed) {
@@ -822,6 +987,9 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
     case TU_F_SETFD:
         if (value & ~1ull)
             return -TU_EINVAL;
+        if (!value && file.operations->mandatory_cloexec) {
+            return -TU_EPERM;
+        }
         entry.close_on_exec = value != 0;
         return 0;
     case TU_F_GETFL:

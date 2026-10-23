@@ -130,10 +130,19 @@ void message_entry(x86::InterruptFrame& frame) {
 
 bool create_message(Message& message, Handler handler, void* context) {
     x86::IrqGuard guard;
-    if (!control_context() || message.vector || !handler) {
+    if (!control_context() || !handler) {
         return false;
     }
     auto& cpu = x86::current_cpu();
+    if (message.vector) {
+        if (message.handler || cpu.irq_routes[message.vector] || apic::pending(message.vector)) {
+            return false;
+        }
+        message.handler = handler;
+        message.context = context;
+        cpu.irq_routes[message.vector] = &message;
+        return true; // Caller established retirement of the previous source generation.
+    }
     for (unsigned vector = 0x30; vector < 0xe0; ++vector) {
         if (!cpu.vector_used[vector] && !cpu.handlers[vector]) {
             message = {handler, context, static_cast<uint8_t>(vector)};

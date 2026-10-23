@@ -1,0 +1,135 @@
+#pragma once
+#include <tunix.h>
+#include <tunix/device.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <poll.h>
+#include <stdio.h>
+
+namespace edu {
+inline tunix_device_request request(unsigned op) {
+    tunix_device_request r{};
+    r.version = TUNIX_DEVICE_VERSION;
+    r.size = sizeof(r);
+    r.operation = op;
+    return r;
+}
+
+inline bool call(int fd, tunix_device_request& r) {
+    return ioctl(fd, TUNIX_DEVICE_IOCTL, &r) == 0;
+}
+
+inline void check(bool ok, const char* reason) {
+    if (!ok) {
+        printf("device-user: FAILED %s errno=%d\n", reason, errno);
+        _exit(1);
+    }
+}
+
+inline void failed_copy(int fd, unsigned operation) {
+    auto* r = static_cast<tunix_device_request*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(r != MAP_FAILED, "copyout scratch");
+    *r = request(operation);
+    check(!mprotect(r, 4096, PROT_READ), "read-only result");
+    check(ioctl(fd, TUNIX_DEVICE_IOCTL, r) == -1 && errno == EFAULT, "failed copyout rollback");
+    check(!munmap(r, 4096), "copyout scratch release");
+}
+
+inline void reject_shared_claim(int ticket, unsigned flags) {
+    void* stack = mmap(nullptr, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(stack != MAP_FAILED, "clone stack");
+    const auto child = clone(
+        [](void* argument) -> int {
+            auto r = request(TUNIX_DEVICE_CLAIM);
+            return !call(int(reinterpret_cast<uintptr_t>(argument)), r) && errno == EBUSY ? 0 : 1;
+        },
+        static_cast<char*>(stack) + 65536, flags | SIGCHLD,
+        reinterpret_cast<void*>(uintptr_t(ticket)), nullptr, nullptr, nullptr);
+    check(child >= 0, "shared ownership clone");
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "claim rejects shared process ownership");
+    check(!munmap(stack, 65536), "clone stack release");
+}
+
+struct Device {
+    int operating{-1}, dma{-1}, irq{-1};
+    volatile uint32_t* mmio{};
+    volatile uint8_t* arena{};
+
+    void claim(int ticket) {
+        reject_shared_claim(ticket, TU_CLONE_VM);
+        reject_shared_claim(ticket, TU_CLONE_FILES);
+        failed_copy(ticket, TUNIX_DEVICE_CLAIM);
+        auto r = request(TUNIX_DEVICE_CLAIM);
+        check(call(ticket, r), "claim");
+        operating = r.descriptors[0];
+        r = request(TUNIX_DEVICE_CLAIM);
+        check(!call(ticket, r) && errno == EPERM, "one-use ticket");
+        close(ticket);
+        check(fork() == -1 && errno == EBUSY, "fork after claim rejected");
+        check(fcntl(operating, F_SETFD, 0) == -1 && errno == EPERM, "mandatory CLOEXEC");
+        const int copy = dup(operating);
+        check(copy >= 0 && fcntl(copy, F_GETFD) == FD_CLOEXEC, "dup retains CLOEXEC");
+        close(copy);
+        failed_copy(operating, TUNIX_DEVICE_PREPARE);
+        r = request(TUNIX_DEVICE_PREPARE);
+        check(call(operating, r) && r.bytes == 8192 && r.argument == 0x1000, "prepare");
+        mmio = reinterpret_cast<volatile uint32_t*>(r.mapping[0]);
+        arena = reinterpret_cast<volatile uint8_t*>(r.mapping[1]);
+        dma = r.descriptors[0];
+        irq = r.descriptors[1];
+        check(mprotect(const_cast<uint32_t*>(mmio), 4096, PROT_READ) == -1,
+              "device protection controlled by grant");
+        r = request(TUNIX_DEVICE_ACTIVATE);
+        check(call(operating, r), "activate");
+        check((mmio[0] & 0xffff) == 0x00ed, "EDU identity");
+        for (unsigned i = 0; i < 8192; ++i) {
+            check(arena[i] == 0, "zeroed dedicated DMA arena");
+        }
+        check(write(1, const_cast<uint8_t*>(arena), 1) == -1 && errno == EFAULT,
+              "generic copy rejects device backing");
+    }
+
+    bool transfer(bool to_memory, unsigned bytes) {
+        auto* r = reinterpret_cast<volatile uint64_t*>(mmio);
+        r[0x80 / 8] = to_memory ? 0x40000 : 0x1000;
+        r[0x88 / 8] = to_memory ? 0x2000 : 0x40000;
+        r[0x90 / 8] = bytes;
+        r[0x98 / 8] = to_memory ? 7 : 5;
+        pollfd event{irq, POLLIN, 0};
+        if (poll(&event, 1, 3000) != 1 || event.revents != POLLIN || (r[0x98 / 8] & 1)) {
+            return false;
+        }
+        auto status = request(TUNIX_DEVICE_STATUS);
+        if (!call(irq, status) || status.state != TUNIX_DEVICE_ACTIVE) {
+            return false;
+        }
+        mmio[0x64 / 4] = ~0u;
+        auto arm = request(TUNIX_DEVICE_ARM);
+        arm.argument = status.sequence;
+        return call(irq, arm);
+    }
+
+    static bool transform(void* context, const uint8_t* input, uint32_t size, uint8_t* output) {
+        auto& d = *static_cast<Device*>(context);
+        if (!size || size > 4096) {
+            return false;
+        }
+        for (unsigned i = 0; i < size; ++i) {
+            d.arena[i] = input[i] ^ 0x5a;
+            d.arena[4096 + i] = 0xa5;
+        }
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (!d.transfer(false, size) || !d.transfer(true, size)) {
+            return false;
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        for (unsigned i = 0; i < size; ++i) {
+            output[i] = d.arena[4096 + i];
+        }
+        return true;
+    }
+};
+}

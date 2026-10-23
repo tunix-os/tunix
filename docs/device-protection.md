@@ -1042,3 +1042,95 @@ single externally serialized control owner, immutable trusted IOAPIC bank and
 boot-owned table/vector storage described above. AMD's remapper and physical
 qualification remain deferred. D5 adds userspace lifetime and runtime ownership;
 this stage alone grants no userspace MMIO, config or DMA authority.
+
+## D5 userspace adapter (2026-10-22)
+
+`IOMMU_USER_LAB=1` requires the D4 Intel laboratory profile and remains disabled
+by default. It hands init descriptor 3, a one-use bootstrap ticket for a manager
+scoped to the two already-qualified EDU requesters. It exposes no pathname, raw
+physical mapping, arbitrary PCI configuration, or physical-platform assignment.
+AMD-Vi and physical qualification remain deferred.
+
+The fixed-width version-1 protocol is in `include/tunix/device.h`. All input fields
+not used by an operation must be zero. Bootstrap MANAGER publishes an
+incarnation/image-bound manager; LEASE selects opaque laboratory ID 0 or 1 and
+returns supervisor and one-use ticket descriptors. CLAIM binds a private process
+space/table and publishes an operating descriptor. PREPARE publishes DMA/IRQ
+handles and inaccessible MMIO/arena VAs, plus an 8-KiB arena at IOVA 0x1000.
+ACTIVATE returns only syscall status. STATUS snapshots phase, generation, event
+sequence and retained arena bytes. REVOKE closes admission and queues cleanup;
+ARM accepts the observed IRQ sequence after the driver clears device status.
+The bootstrap ticket's STATUS reports retained grant-record count in `bytes`.
+The prototype deliberately has no general catalog pagination or dynamic manifest.
+
+Every device has one 4-KiB reviewed MMIO page, two dedicated zeroed coherent RAM
+pages, one MSI event and one exclusive domain generation. Two device leases and
+64 retained grant records bound admission, including inert FD-held generations.
+No new arena enters an active domain. The default no-grant boot remains unchanged.
+The full BAR is not mapped: only its first register page is exposed. Kernel
+checked copies, futex access, protection changes, generic unmap and COW cannot
+operate on these special regions. PTEs borrow backing owned independently by the
+grant; revocation removes every alias and acknowledges shootdowns before release.
+
+The short catalog lock serializes ownership and FD commit. A separate sleeping
+per-grant transaction mutex serializes ordinary control calls and cleanup; IRQ
+publication and the nonblocking revocation latch do not take it. This initial
+bounded adapter intentionally serializes control transactions, not queue I/O.
+It is not the short state lock described in D0: it may span VM work/copyout and
+bounded hardware waits, while catalog, descriptor and IRQ state locks never do.
+A per-unit controller mutex serializes VT-d submissions. No locks are held while
+waiting for exec's CPU-detachment condition. Setup, activation, CPU publication
+and retirement retain D0 Pending enrollment until their operations settle.
+
+Descriptor reservation/copyout precedes atomic publication under catalog -> file
+table ordering. Final-slot removal closes admission before dropping the table
+lock; callbacks queue cleanup afterward. Operation pins cannot resurrect a closed
+handle. Operating/DMA/IRQ descriptors enforce CLOEXEC even through dup/fcntl;
+all device handles reject SCM_RIGHTS. Explicit process-owner counts distinguish
+CLONE_VM/FILES sharing from internal pins. Fork is rejected while CPU ownership
+remains; same-process workers are supported. Failed exec preserves authority;
+successful exec detaches old CPU mappings before publishing the new image.
+Cleanup transfers space/process pins away from dying owners and drops them after
+CPU retirement, independently of hardware drain.
+
+The IRQ handler disables MSI, coalesces a bounded event and wakes pollers. ARM
+rechecks sticky status after enabling MSI. Unit faults mask their interrupt and
+wake the ordinary BSP worker; the worker attributes records before retiring or
+reusing a requester. Overflow or uncertain invalidation stops the laboratory
+platform with backing retained. The basic cleanup waits for EDU idle, wipes its
+entire internal 4-KiB DMA buffer, blocks/drains the domain, removes the IRTE and
+retires pending APIC delivery. EDU has no qualified FLR; idle/sanitize is its
+reviewed normal-reuse procedure. A busy device remains quarantined with its arena
+and exclusive lease retained. D6 supplies adversarial retirement qualification.
+
+`/bin/edu-driver` is a native userspace qualification service. Its single hardware
+queue runs behind one ordinary worker in the existing authenticated copied/shared
+service runtime. The runtime's optional transform callback executes outside its
+locks and must settle any asynchronous operation before returning. The driver
+uses direct register/arena access for submission, IRQ descriptor polling for
+completion, and returns FAILED rather than replaying an uncertain operation.
+The launcher tests both copied and shared request/reply paths under capability
+confinement. Bootstrap authority is discarded before normal keytest startup.
+
+Validation commands (sequential, two KVM vCPUs):
+
+```
+make -j2 test-device-userspace
+make -j2 test-device-userspace-uefi
+make -j2 test-service-execution ACPI_NAMESPACE=1 SERVICE_TEST_WAIT=waitpkg
+```
+
+The device tests require actual DMA/IRQ service replies, one-use tickets,
+failed CLAIM/PREPARE copyout rollback, private CLONE_VM/FILES ownership,
+mandatory CLOEXEC, no post-claim fork, zero arenas, generic-copy rejection,
+owner-loss retirement and zero retained grant records. They also retain D3/D4
+isolation tests and QMP-injected keyboard delivery. They are functional emulator
+checks, not physical hardware or performance evidence.
+
+D5 validation passed on the N100: BIOS and OVMF device/service runs, full host
+`make -j2 test`, GPR audit (99 production units in the device profile), and
+service execution with required WAITPKG, AUTO, and masked WAITPKG/MONITOR fallback.
+The required WAITPKG run recorded 2,012 worker hardware attempts and zero PAUSE
+fallback. Evidence is under `build/device-user/results` and
+`build/device-d4/d5-{bios,uefi,host,waitpkg,auto,fallback}.log`. Broader retirement
+injection and exact retained-resource accounting remain the next D6 gate.

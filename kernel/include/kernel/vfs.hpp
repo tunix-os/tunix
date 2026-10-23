@@ -36,10 +36,21 @@ struct Operations {
     void (*stat)(File&, tunix_stat&) = nullptr;
     bool write_empty = false;  // Message sockets may enqueue an empty record.
     bool transferable = false; // Anonymous leaf objects only; no outgoing file references.
+    // Nonblocking callback after table unlock. Final descriptor removal sets
+    // File::slots' closing bit before unlocking; operation pins cannot reopen it.
+    void (*close_last)(File&) = nullptr;
+    bool mandatory_cloexec = false;
 };
 
 struct File {
     unsigned references = 1;
+    uint64_t slots = 0;
+    bool close_notified = false;
+
+    bool closing() const {
+        return __atomic_load_n(&slots, __ATOMIC_ACQUIRE) >> 63;
+    }
+
     Node* node = nullptr;
     Dentry* entry = nullptr;
     const Operations* operations = nullptr;
@@ -62,7 +73,8 @@ struct Descriptor {
 
 struct Files {
     unsigned references = 1;
-    SpinLock lock; // Lookup/publication only; never held across backend calls.
+    unsigned process_owners = 1; // Includes unpublished process creation reservations.
+    SpinLock lock;               // Lookup/publication only; never held across backend calls.
     Descriptor initial[initial_descriptors]{};
     Descriptor* entries = initial;
     unsigned capacity = initial_descriptors; // Grows under lock, never shrinks.
@@ -103,6 +115,17 @@ long get_transfer(Files& files, int descriptor, Descriptor& result);
 // results before publication; false rolls reservations back without consuming refs.
 long install_received(Files& files, const Descriptor* descriptions, unsigned count, bool cloexec,
                       bool (*copyout)(void*, const int*, unsigned), void* context);
+
+// Exact-count reserved publication for authority transactions. reserve may allocate;
+// commit/cancel only take the table lock and may run under an owner state lock.
+struct Reservation {
+    int slots[max_transfer_descriptors]{};
+    unsigned count = 0;
+};
+
+long reserve_descriptors(Files&, unsigned count, Reservation&);
+bool commit_descriptors(Files&, Reservation&, const Descriptor*, const File* admission = nullptr);
+void cancel_descriptors(Files&, Reservation&);
 unsigned ready(File& file);
 void stat(File& file, tunix_stat& output);
 long rights_get(Files& files, int descriptor, uint64_t& result);

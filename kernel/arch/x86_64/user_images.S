@@ -36,4 +36,9 @@ tunix_bash_end:
 tunix_service_demo_start:
 .incbin TUNIX_SERVICE_DEMO_ELF
 tunix_service_demo_end:
+.balign 16
+.global tunix_edu_driver_start, tunix_edu_driver_end
+tunix_edu_driver_start:
+.incbin TUNIX_EDU_DRIVER_ELF
+tunix_edu_driver_end:
 .section .note.GNU-stack,"",@progbits

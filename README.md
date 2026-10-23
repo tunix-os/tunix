@@ -33,10 +33,11 @@ Device-protection work is in progress. `ACPI_NAMESPACE=1` enables preliminary
 AML PCI root/resource discovery through vendored uACPI. With
 `PCI_DISCOVERY=ecam PCI_RESOURCES=1`, the Q35 laboratory profile claims resources
 and verifies BAR save/size/restore on selected, quiescent test devices. Operation-region
-access and userspace device assignment remain disabled. `IOMMU_LAB=1` adds
+access remains disabled; physical-platform assignment remains gated. `IOMMU_LAB=1` adds
 kernel-owned VT-d DMA isolation tests; `IOMMU_INTERRUPT_LAB=1` adds strict MSI,
 IOAPIC and compatibility-interrupt isolation tests with the maintained QEMU fork.
-AMD-Vi completion is deferred. See the
+`IOMMU_USER_LAB=1` adds scoped userspace EDU grants and a confined DMA/IRQ service
+with copied/shared requests. AMD-Vi completion is deferred. See the
 [device-protection stages](docs/device-protection.md) for limits and tests.
 
 ## Build and run

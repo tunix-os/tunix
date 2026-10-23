@@ -24,6 +24,11 @@ public:
     Engine& operator=(const Engine&) = delete;
     bool initialize(const Scope&);
     bool attach(Domain&, uint16_t requester);
+    // Caller proved the old device generation quiescent and CPU/IRQ/DMA retirement.
+    bool prepare(Domain&);
+    bool configure_fault_interrupt(uint8_t vector, uint32_t destination);
+    void mask_fault_interrupt(); // Constant MMIO only; permitted from its hard IRQ.
+    bool unmask_fault_interrupt();
     bool map(Domain&, uint64_t iova, uint64_t physical, bool read, bool write);
     bool unmap(Domain&, uint64_t iova);
     bool block(Domain&);

@@ -95,6 +95,8 @@ struct Process {
     int32_t pid = 0, parent = 0, group = 0;
     UserIdentity identity;
     uint64_t incarnation = 0;
+    uint64_t image_epoch = 1;
+    unsigned device_claims = 0;
     bool registered = false, waitable = false;
     Process* parent_owner = nullptr; // Owning pin, changed under relationship lock.
     Group* group_owner = nullptr;
