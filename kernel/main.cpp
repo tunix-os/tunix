@@ -5,6 +5,7 @@
 #include <kernel/acpi.hpp>
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/pci.hpp>
+#include <kernel/pci_laboratory.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/clock.hpp>
@@ -79,8 +80,12 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     if (TUNIX_ACPI_NAMESPACE && !kernel::acpi::discover_namespace()) {
         kernel::debug::panic("acpi", "namespace discovery failed");
     }
-    if (TUNIX_PCI_DISCOVERY && !kernel::pci::discover_q35()) {
+    if (TUNIX_PCI_DISCOVERY && !kernel::pci::discover_platform()) {
         kernel::debug::panic("pci", "Q35 inventory failed");
+    }
+    if (TUNIX_PCI_RESOURCES &&
+        !kernel::pci::run_q35_laboratory(kernel::pci::platform_inventory())) {
+        kernel::debug::panic("pci", "laboratory fixture failed");
     }
     kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
     if ((TUNIX_SELF_TESTS && !kernel::irq::finish_self_tests()) || !kernel::user::start())
@@ -101,7 +106,11 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
             kernel::console::write("tunix: memory initialization failed\n",
                                    kernel::console::Color::light_red);
         } else if (TUNIX_SELF_TESTS && !kernel::x86::interrupts_self_test()) {
-            kernel::console::write("tunix: interrupt self-test failed\n",
+            if (TUNIX_PCI_RESOURCES &&
+        !kernel::pci::run_q35_laboratory(kernel::pci::platform_inventory())) {
+        kernel::debug::panic("pci", "laboratory fixture failed");
+    }
+    kernel::console::write("tunix: interrupt self-test failed\n",
                                    kernel::console::Color::light_red);
         } else {
 #ifdef TUNIX_INTERRUPT_FAULT_TEST

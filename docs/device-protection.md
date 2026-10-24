@@ -1224,3 +1224,13 @@ uncertain-request handling terminates the service; reference-client UNKNOWN
 semantics have separate service-execution coverage. The D6 injected DMA cases
 exercise raw driver ownership/retirement rather than claiming end-to-end network
 or application recovery.
+
+## General PCI discovery, stage 1 (2026-10-24)
+
+Read-only configuration transports and the boot inventory now live separately
+from the Q35 activation harness. `run_q35_laboratory()` consumes the completed
+inventory and owns the narrow configuration writer, resource acquisition and
+IOMMU test entry. Ordinary enumeration never enters these operations. Root and
+aperture selection retain their previous laboratory restrictions at this first
+checkpoint; the following stages replace those restrictions with firmware data.
+Host PCI/parser and BAR rollback tests and the production GPR audit passed.

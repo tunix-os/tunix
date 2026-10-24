@@ -50,5 +50,6 @@ bool ecam_address(const acpi::Ecam& allocation, Address address, uint16_t offset
 Error discover(Config config, const Root* roots, size_t count, Inventory& output);
 const char* error_string(Error error);
 // Opt-in Q35 laboratory adapter. No physical-platform fallback or assignment.
-bool discover_q35();
+bool discover_platform();
+const Inventory& platform_inventory();
 }
