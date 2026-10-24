@@ -1234,3 +1234,16 @@ IOMMU test entry. Ordinary enumeration never enters these operations. Root and
 aperture selection retain their previous laboratory restrictions at this first
 checkpoint; the following stages replace those restrictions with firmware data.
 Host PCI/parser and BAR rollback tests and the production GPR audit passed.
+
+## General PCI discovery, stage 2 (2026-10-24)
+
+The boot adapter now obtains roots from the copied uACPI namespace and routes
+configuration reads through MCFG by segment and bus. General discovery has no
+Q35 identity, aperture placement or single-allocation requirement. Pure routing
+checks reject ambiguous bus coverage, physical aliases, misalignment and overflow;
+the host adapter also excludes boot memory, modules, kernel, framebuffer and known
+APIC/HPET/IOMMU registers. Explicit discovery enables the existing restricted AML
+profile by default. Q35 identity and fixed resource policy remain in the activation
+harness only. Firmware-driven BIOS inventories matched QMP under no/Intel/AMD
+IOMMU firmware. Routing/parser and ACPI resource ASan/UBSan checks and the GPR
+audit passed. Per-root failure publication and AUTO selection follow in stage 3.

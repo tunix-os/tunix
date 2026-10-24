@@ -34,7 +34,8 @@ bool run_q35_laboratory(const Inventory& inventory) {
     uint32_t host;
     if (!legacy_read(nullptr, {0, 0, 0, 0}, 0, 4, host) || host != 0x29c08086 ||
         io.ecam_count != 1 || io.ecam[0].segment != 0 || io.ecam[0].first_bus != 0 ||
-        io.ecam[0].last_bus != 255 || !inventory.count) {
+        io.ecam[0].last_bus != 255 || io.ecam[0].base < 0x80000000 ||
+        (io.ecam[0].base & 0xfffffff) || io.ecam[0].base > 0xe0000000 || !inventory.count) {
         return false;
     }
     if (!prepare_q35_resources(io.ecam[0])) {

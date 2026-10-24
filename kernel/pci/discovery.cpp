@@ -21,6 +21,57 @@ bool ecam_address(const acpi::Ecam& e, Address a, uint16_t offset, unsigned widt
     return true;
 }
 
+bool ecam_bounds(const acpi::Ecam& e, uint64_t& begin, uint64_t& end) {
+    if (!e.base || e.first_bus > e.last_bus || (e.base & ((1ull << 20) - 1))) {
+        return false;
+    }
+    const uint64_t length = (uint64_t(e.last_bus) + 1) << 20;
+    if (e.base > UINT64_MAX - length) {
+        return false;
+    }
+    begin = e.base + (uint64_t(e.first_bus) << 20);
+    end = e.base + length;
+    return true;
+}
+
+const acpi::Ecam* ecam_for_bus(const acpi::Ecam* entries, size_t count, uint16_t segment,
+                               uint8_t bus) {
+    const acpi::Ecam* found = nullptr;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& e = entries[i];
+        if (e.segment == segment && e.first_bus <= bus && bus <= e.last_bus) {
+            if (found) {
+                return nullptr;
+            }
+            found = &e;
+        }
+    }
+    return found;
+}
+
+bool valid_ecam_layout(const acpi::Ecam* entries, size_t count) {
+    if (count > acpi::IoFirmware::max_ecam || (count && !entries)) {
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t begin, end;
+        if (!ecam_bounds(entries[i], begin, end)) {
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            uint64_t other_begin, other_end;
+            if (!ecam_bounds(entries[j], other_begin, other_end) ||
+                (begin < other_end && other_begin < end) ||
+                (entries[i].segment == entries[j].segment &&
+                 entries[i].first_bus <= entries[j].last_bus &&
+                 entries[j].first_bus <= entries[i].last_bus)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 namespace {
 struct Scan {
     Config config;

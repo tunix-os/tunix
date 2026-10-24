@@ -41,7 +41,7 @@ CPPFLAGS += -Iinclude -Ikernel/include
 # Forced backends exercise fallback code; they do not lower the required ISA.
 LOG_LEVEL ?= 2
 BASH ?= 1
-# Explicit emulator-only root provider; general physical roots require D2.
+# Laboratory activation is independent of read-only firmware discovery.
 IOMMU_FAULT_OVERFLOW ?= 0
 CPPFLAGS += -DTUNIX_IOMMU_FAULT_OVERFLOW=$(IOMMU_FAULT_OVERFLOW)
 ifeq ($(IOMMU_FAULT_OVERFLOW),1)
@@ -73,7 +73,7 @@ ifneq ($(PCI_DISCOVERY),ecam)
 $(error PCI_RESOURCES=1 requires PCI_DISCOVERY=ecam)
 endif
 endif
-ACPI_NAMESPACE ?= 0
+ACPI_NAMESPACE ?= $(if $(filter off,$(PCI_DISCOVERY)),0,1)
 CPPFLAGS += -DTUNIX_ACPI_NAMESPACE=$(ACPI_NAMESPACE)
 PCI_DISCOVERY ?= off
 ifeq ($(filter $(PCI_DISCOVERY),off ecam legacy),)

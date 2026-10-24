@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare tunix's read-only Q35 inventory with QMP, under BIOS or OVMF."""
+"""Compare tunix's read-only inventory with QMP, under BIOS or OVMF."""
 import argparse
 import json
 from pathlib import Path
@@ -93,7 +93,7 @@ def run(args, iommu):
             mcfg, dmar, ivrs = map(int, match.groups())
             if mcfg != 1 or bool(dmar) != (iommu == 'intel') or bool(ivrs) != (iommu == 'amd'):
                 raise RuntimeError(f'{label}: unexpected firmware tables {match.groups()}')
-            marker = f'pci: read-only Q35 inventory complete functions={len(guest)} transport={args.transport}'
+            marker = f'pci: read-only inventory complete functions={len(guest)} transport={args.transport}'
             if marker not in output:
                 raise RuntimeError(f'{label}: missing completion marker')
             if args.resources:

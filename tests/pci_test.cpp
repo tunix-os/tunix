@@ -359,7 +359,40 @@ static void pci_tests() {
     assert(scan(full) == Error::limit);
 }
 
+static void routing_tests() {
+    using namespace pci;
+    acpi::Ecam windows[] = {
+        {0x100000000ull, 7, 32, 63},
+        {0x200000000ull, 7, 64, 95},
+        {0x300000000ull, 9, 32, 63},
+    };
+    assert(valid_ecam_layout(windows, 3));
+    assert(ecam_for_bus(windows, 3, 7, 32) == windows);
+    assert(ecam_for_bus(windows, 3, 7, 63) == windows);
+    assert(ecam_for_bus(windows, 3, 7, 64) == windows + 1);
+    assert(ecam_for_bus(windows, 3, 9, 32) == windows + 2);
+    assert(!ecam_for_bus(windows, 3, 0, 32));
+    assert(!ecam_for_bus(windows, 3, 7, 96));
+    uint64_t begin, end, address;
+    assert(ecam_bounds(windows[0], begin, end));
+    assert(begin == 0x102000000ull && end == 0x104000000ull);
+    assert(ecam_address(windows[0], {7, 32, 0, 0}, 0, 4, address) && address == begin);
+    windows[1].first_bus = 63;
+    assert(!valid_ecam_layout(windows, 3));
+    assert(!ecam_for_bus(windows, 3, 7, 63));
+    windows[1].first_bus = 64;
+    windows[2].base = windows[0].base;
+    assert(!valid_ecam_layout(windows, 3)); // Physical alias across segments.
+    windows[2].base = 0xfffffffffff00000ull;
+    assert(!valid_ecam_layout(windows, 3));
+    windows[2].base = 0x300000001ull;
+    assert(!valid_ecam_layout(windows, 3));
+    assert(valid_ecam_layout(nullptr, 0));
+    assert(!valid_ecam_layout(nullptr, 1));
+}
+
 int main() {
+    routing_tests();
     firmware_tests();
     pci_tests();
     std::puts("PCI firmware, read-only configuration and bounded topology tests passed");

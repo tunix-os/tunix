@@ -7,7 +7,13 @@ namespace kernel::pci {
 bool legacy_read(void*, Address, uint16_t, unsigned, uint32_t&);
 
 struct EcamTransport {
-    const acpi::Ecam& ecam;
+    const acpi::Ecam* allocations;
+    size_t count;
+
+    explicit EcamTransport(const acpi::Ecam& allocation) : allocations(&allocation), count(1) {}
+
+    EcamTransport(const acpi::Ecam* entries, size_t length) : allocations(entries), count(length) {}
+
     memory::DeviceMapping mapping{};
     uint64_t page = UINT64_MAX;
 
@@ -23,7 +29,8 @@ struct EcamTransport {
     static bool read(void* context, Address a, uint16_t offset, unsigned width, uint32_t& value) {
         auto& self = *static_cast<EcamTransport*>(context);
         uint64_t physical;
-        if (!ecam_address(self.ecam, a, offset, width, physical)) {
+        const auto* allocation = ecam_for_bus(self.allocations, self.count, a.segment, a.bus);
+        if (!allocation || !ecam_address(*allocation, a, offset, width, physical)) {
             return false;
         }
         const uint64_t page = physical & ~4095ull;

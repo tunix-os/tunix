@@ -45,11 +45,15 @@ struct Inventory {
 bool valid_access(Address address, uint16_t offset, unsigned width, unsigned limit);
 bool ecam_address(const acpi::Ecam& allocation, Address address, uint16_t offset, unsigned width,
                   uint64_t& physical);
+// Pure routing over copied MCFG allocations. Ambiguous matches are never usable.
+bool ecam_bounds(const acpi::Ecam&, uint64_t& begin, uint64_t& end);
+const acpi::Ecam* ecam_for_bus(const acpi::Ecam*, size_t, uint16_t segment, uint8_t bus);
+bool valid_ecam_layout(const acpi::Ecam*, size_t);
 // Explicit root providers only; MCFG is not a root provider. One caller owns
 // output throughout discovery. On failure count=0; no partial inventory publishes.
 Error discover(Config config, const Root* roots, size_t count, Inventory& output);
 const char* error_string(Error error);
-// Opt-in Q35 laboratory adapter. No physical-platform fallback or assignment.
+// Firmware-driven read-only boot discovery. No assignment authority.
 bool discover_platform();
 const Inventory& platform_inventory();
 }

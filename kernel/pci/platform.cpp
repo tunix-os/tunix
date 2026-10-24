@@ -5,13 +5,18 @@
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
 
+extern "C" char kernel_phys_start[], kernel_phys_end[];
+
 namespace kernel::pci {
 namespace {
 Inventory inventory;
 
 bool aperture_safe(const acpi::Ecam& e) {
-    const device::Range window{e.base + (uint64_t(e.first_bus) << 20),
-                               e.base + ((uint64_t(e.last_bus) + 1) << 20)};
+    uint64_t begin, end;
+    if (!ecam_bounds(e, begin, end)) {
+        return false;
+    }
+    const device::Range window{begin, end};
     const auto& boot = memory::boot_information();
     if (boot.overlaps_module({window.begin, window.end}) ||
         boot.overlaps_framebuffer({window.begin, window.end})) {
@@ -24,50 +29,84 @@ bool aperture_safe(const acpi::Ecam& e) {
             return false;
         }
     }
-    // Q35 has a single 256-MiB, 32-bit ECAM window, below fixed APIC/HPET
-    // registers. This restriction is intentional: general claims belong to D2.
-    return e.segment == 0 && e.first_bus == 0 && e.last_bus == 255 && e.base >= 0x80000000 &&
-           !(e.base & 0xfffffff) && window.end <= 0xf0000000;
+    const auto& platform = acpi::platform();
+    auto overlaps = [&](uint64_t address, uint64_t bytes) {
+        device::Range range;
+        return !device::Range::from_size(address, bytes, range) || window.overlaps(range);
+    };
+    if (overlaps(reinterpret_cast<uintptr_t>(::kernel_phys_start),
+                 reinterpret_cast<uintptr_t>(::kernel_phys_end) -
+                     reinterpret_cast<uintptr_t>(::kernel_phys_start)) ||
+        overlaps(platform.local_apic_address, 4096)) {
+        return false;
+    }
+    for (size_t i = 0; i < platform.io_apic_count; ++i) {
+        if (overlaps(platform.io_apics[i].address, 4096)) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < platform.hpet_count; ++i) {
+        if (platform.hpets[i].registers.space == 0 &&
+            overlaps(platform.hpets[i].registers.address, 4096)) {
+            return false;
+        }
+    }
+    // Copied DMAR/IVRS records have already passed structural validation.
+    auto value = [](const uint8_t* p) {
+        uint64_t v = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            v |= uint64_t(p[i]) << (8 * i);
+        }
+        return v;
+    };
+    const auto& io = platform.io;
+    for (size_t i = 0; i < io.dmar.count; ++i) {
+        const auto& r = io.dmar.records[i];
+        const auto* p = io.dmar.bytes + r.offset;
+        if (r.type == 0 && overlaps(value(p + 8), 4096ull << p[5])) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < io.ivrs.count; ++i) {
+        const auto& r = io.ivrs.records[i];
+        if ((r.type == 0x10 || r.type == 0x11 || r.type == 0x40) &&
+            overlaps(value(io.ivrs.bytes + r.offset + 8), 16384)) {
+            return false;
+        }
+    }
+    return true;
 }
 }
 
 bool discover_platform() {
-    uint32_t host;
-    if (!legacy_read(nullptr, {0, 0, 0, 0}, 0, 4, host) || host != 0x29c08086) {
-        KLOG(error, "pci", "explicit Q35 profile requires the Q35 host bridge");
-        return false;
-    }
     const auto& io = acpi::platform().io;
-    if (io.ecam_count != 1 || !aperture_safe(io.ecam[0])) {
-        KLOG(error, "pci", "Q35 ECAM aperture missing, conflicting or outside laboratory profile");
+    const auto& namespace_roots = acpi::namespace_roots();
+    if (!namespace_roots.count || !valid_ecam_layout(io.ecam, io.ecam_count)) {
+        KLOG(warning, "pci", "firmware roots unavailable or ECAM layout invalid");
         return false;
     }
-    EcamTransport transport{io.ecam[0]};
-    const Config config = TUNIX_PCI_DISCOVERY == 2 ? Config{nullptr, legacy_read, 256}
-                                                   : Config{&transport, EcamTransport::read, 4096};
-    Root root{0, 0, 255};
-    if (TUNIX_ACPI_NAMESPACE) {
-        // The lab transport still owns only Q35 segment zero. Use its AML
-        // root when present; other diagnostic roots are not silently scanned
-        // through this single-aperture transport.
-        bool found = false;
-        const auto& roots = acpi::namespace_roots();
-        for (size_t i = 0; i < roots.count; ++i) {
-            const auto& candidate = roots.roots[i];
-            if (candidate.segment == 0 && candidate.first_bus == 0) {
-                if (found || candidate.last_bus != 255) {
-                    return false;
-                }
-                root = {candidate.segment, candidate.first_bus, candidate.last_bus};
-                found = true;
-            }
-        }
-        if (!found) {
-            KLOG(error, "pci", "Q35 laboratory root absent from AML inventory");
+    for (size_t i = 0; i < io.ecam_count; ++i) {
+        if (!aperture_safe(io.ecam[i])) {
+            KLOG(warning, "pci", "ECAM conflicts with platform memory");
             return false;
         }
     }
-    const auto error = discover(config, &root, 1, inventory);
+    Root roots[acpi::NamespaceRoots::capacity];
+    for (size_t i = 0; i < namespace_roots.count; ++i) {
+        const auto& r = namespace_roots.roots[i];
+        roots[i] = {r.segment, r.first_bus, r.last_bus};
+        for (unsigned bus = r.first_bus; bus <= r.last_bus; ++bus) {
+            if (TUNIX_PCI_DISCOVERY == 2 ? r.segment != 0
+                                         : !ecam_for_bus(io.ecam, io.ecam_count, r.segment, bus)) {
+                KLOG(warning, "pci", "root configuration access unavailable: %s", r.path);
+                return false;
+            }
+        }
+    }
+    EcamTransport transport{io.ecam, io.ecam_count};
+    const Config config = TUNIX_PCI_DISCOVERY == 2 ? Config{nullptr, legacy_read, 256}
+                                                   : Config{&transport, EcamTransport::read, 4096};
+    const auto error = discover(config, roots, namespace_roots.count, inventory);
     if (error != Error::none) {
         if (!transport.release()) {
             debug::panic("pci", "ECAM mapping retirement failed");
@@ -88,7 +127,7 @@ bool discover_platform() {
                         uint64_t(f.vendor), uint64_t(f.device_id), uint64_t(f.command),
                         uint64_t(f.parent));
     }
-    console::printf("pci: read-only Q35 inventory complete functions=%u transport=%s\n",
+    console::printf("pci: read-only inventory complete functions=%u transport=%s\n",
                     uint64_t(inventory.count), TUNIX_PCI_DISCOVERY == 2 ? "CF8" : "ECAM");
     if (!transport.release()) {
         debug::panic("pci", "ECAM mapping retirement failed");
