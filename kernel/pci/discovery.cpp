@@ -403,6 +403,7 @@ void discover_roots(Config config, const Root* roots, size_t count, Discovery& o
             const Address a{roots[i].segment, uint8_t(bus), 0, 0};
             const auto limit = config.size ? config.size(config.context, a) : config.bytes;
             supported &= limit == 256 || limit == 4096;
+            result.access |= limit == 256 ? 1 : limit == 4096 ? 2 : 0;
         }
         if (!supported) {
             continue;

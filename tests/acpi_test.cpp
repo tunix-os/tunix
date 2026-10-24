@@ -125,7 +125,12 @@ struct Fixture {
 void good_tables() {
     Platform p;
     Fixture f;
+    std::memcpy(f.root.data() + 10, "TUNIX ", 6);
+    std::memcpy(f.root.data() + 16, "TEST\x1b ID", 8);
+    f.seal();
     assert(f.parse(p) == Error::none);
+    assert(p.rsdp_revision == 2 && std::strcmp(p.oem_id, "TUNIX ") == 0);
+    assert(std::strcmp(p.oem_table_id, "TEST? ID") == 0);
     assert(p.used_xsdt && p.legacy_pic && p.local_apic_address == 0x1fee00000ull);
     assert(p.processor_count == 2 && p.processors[0].enabled && !p.processors[1].enabled);
     assert(p.processors[1].apic_id == 256 && p.processors[1].uid == 9 &&

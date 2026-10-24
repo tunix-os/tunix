@@ -52,6 +52,10 @@ bool aperture_safe(const acpi::Ecam& e) {
             return false;
         }
     }
+    if (platform.pm_timer.address && platform.pm_timer.space == 0 &&
+        overlaps(platform.pm_timer.address, 4)) {
+        return false;
+    }
     // Copied DMAR/IVRS records have already passed structural validation.
     auto value = [](const uint8_t* p) {
         uint64_t v = 0;
@@ -143,32 +147,6 @@ bool discover_platform() {
     if (!transport.ecam.release()) {
         debug::panic("pci", "ECAM mapping retirement failed");
     }
-    const auto& inventory = discovery.inventory;
-    for (size_t i = 0; i < discovery.count; ++i) {
-        const auto& r = discovery.roots[i];
-        if (r.state != DiscoveryState::complete) {
-            KLOG(warning, "pci", "root %s discovery=%s reason=%s at %x:%x:%x.%x offset=%x",
-                 namespace_roots.roots[i].path, discovery_state_string(r.state),
-                 r.state == DiscoveryState::unsupported ? "configuration access unavailable"
-                                                        : error_string(r.error),
-                 uint64_t(r.stopped_at.segment), uint64_t(r.stopped_at.bus),
-                 uint64_t(r.stopped_at.device), uint64_t(r.stopped_at.function),
-                 uint64_t(r.last_offset));
-        }
-    }
-    console::printf("pci: firmware MCFG=%u DMAR=%u IVRS=%u\n", uint64_t(io.ecam_count),
-                    uint64_t(io.dmar.count), uint64_t(io.ivrs.count));
-    for (size_t i = 0; i < inventory.count; ++i) {
-        const auto& f = inventory.functions[i];
-        console::printf("pci: function %x:%x:%x.%x id=%x:%x command=%x parent=%u\n",
-                        uint64_t(f.address.segment), uint64_t(f.address.bus),
-                        uint64_t(f.address.device), uint64_t(f.address.function),
-                        uint64_t(f.vendor), uint64_t(f.device_id), uint64_t(f.command),
-                        uint64_t(f.parent));
-    }
-    console::printf("pci: read-only inventory %s functions=%u transport=%s\n",
-                    discovery_state_string(discovery.state), uint64_t(inventory.count),
-                    transport.legacy ? "CF8" : "ECAM");
     return discovery.state == DiscoveryState::complete;
 }
 

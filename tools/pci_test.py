@@ -58,6 +58,8 @@ def run(args, iommu):
         if iommu != 'none':
             command += ['-device', 'intel-iommu,intremap=on' if iommu == 'intel' else 'amd-iommu']
         # These are sequential functional checks, not timing comparisons.
+        # QEMU opens the serial file asynchronously. Never accept a previous run.
+        serial.unlink(missing_ok=True)
         process = subprocess.Popen(command, stdout=log, stderr=log)
         qmp = None
         try:
@@ -74,8 +76,8 @@ def run(args, iommu):
                 raise RuntimeError(f'{label}: boot timed out; see {serial}')
             raw = qmp.command('query-pci')
             (args.output / f'{label}.qmp.json').write_text(json.dumps(raw, indent=2) + '\n')
-            rows = re.findall(r'pci: function (0x[0-9a-f]+):(0x[0-9a-f]+):(0x[0-9a-f]+)\.(0x[0-9a-f]+) '
-                              r'id=(0x[0-9a-f]+):(0x[0-9a-f]+)', output)
+            rows = re.findall(r'pci: ([0-9a-f]{4}):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7]) '
+                              r'[^\n]*?\[([0-9a-f]{4}):([0-9a-f]{4})\]', output)
             guest = {}
             for row in rows:
                 values = tuple(int(v, 16) for v in row)

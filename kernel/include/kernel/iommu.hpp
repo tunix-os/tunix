@@ -45,6 +45,10 @@ public:
         return ready_ && !uncertain_;
     }
 
+    bool interrupt_remapping_active() const {
+        return healthy() && interrupt_ready_;
+    }
+
     Vendor vendor() const {
         return scope_.vendor;
     }

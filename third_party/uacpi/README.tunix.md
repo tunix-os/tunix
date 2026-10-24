@@ -6,7 +6,10 @@ are unmodified upstream files. The license is MIT. No network access is needed
 for a tunix build. Review upstream changes and rerun the ACPI tests when updating
 this pin; do not silently follow a branch.
 
-`ACPI_NAMESPACE=1` selects the initial, optional **discovery-only** integration.
+`ACPI_NAMESPACE=1` selects the restricted **discovery-only** integration. It is
+enabled by default when PCI discovery is enabled; `PCI_DISCOVERY=off` disables
+it by default. AUTO boot reports namespace failure and continues without roots;
+explicit discovery profiles treat that failure as fatal.
 The build uses C11, freestanding kernel flags and `-mgeneral-regs-only`; the
 instruction audit includes the C objects. The host adapters and policy live in
 `kernel/firmware/namespace.cpp`, with resource normalization in

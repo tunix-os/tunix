@@ -29,7 +29,7 @@ The bundled `/bin/service-demo [copied|shared|both]` exercises the reference ser
 `make -j2 benchmark-service` records pinned copied/shared baselines and mixed-client
 progress/latency; see [service measurements](docs/service-benchmark.md).
 
-Device-protection work is in progress. `ACPI_NAMESPACE=1` enables preliminary
+Device-protection work is in progress. Normal boot uses `PCI_DISCOVERY=auto` and
 AML PCI root/resource discovery through vendored uACPI. With
 `PCI_DISCOVERY=ecam PCI_RESOURCES=1`, the Q35 laboratory profile claims resources
 and verifies BAR save/size/restore on selected, quiescent test devices. Operation-region
@@ -307,9 +307,17 @@ sequential KVM functional matrix through 32 CPUs; use a fresh
 `SCHED_QUALIFICATION_OUTPUT=build/scheduler-qualification-new` each time.
 See [scheduler measurements and limits](docs/scheduler-comparison.md).
 
-Read-only PCI discovery is available through an explicit Q35 laboratory profile;
-normal boot leaves it disabled. `make -j2 test-pci-discovery` and
-`make -j2 test-pci-discovery-uefi` compare inventory with QMP under no-IOMMU,
-Intel VT-d and AMD-Vi configurations. This discovers firmware and devices; DMA
-isolation and userspace device grants are still planned. See
-[the device-protection stages and D1 limits](docs/device-protection.md#d1-implementation-and-limits).
+Normal boot performs read-only PCI discovery from ACPI roots and MCFG allocations,
+then prints a compact ACPI/PCI summary before userspace. `PCI_DISCOVERY=auto`
+prefers ECAM and uses checked x86 CF8 access only when MCFG is absent; `off`,
+`ecam` and `legacy` are diagnostic overrides. `ACPI_NAMESPACE` follows discovery
+unless explicitly overridden. No Q35 identity/layout is assumed by enumeration.
+AUTO reports unsupported/incomplete discovery and continues boot; explicit profiles
+require complete discovery. The restricted AML profile still rejects operation
+regions and does not initialize firmware devices, so some physical roots remain
+unsupported. Inventory never authorizes assignment or sizes BARs.
+
+`make -j2 test-pci-discovery` and `test-pci-discovery-uefi` compare inventory with
+QMP under no/Intel/AMD IOMMU firmware. Q35-specific resource acquisition, VT-d
+isolation and EDU grants remain separate opt-in laboratory tests. See
+[the current device-protection scope](docs/device-protection.md).

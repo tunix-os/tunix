@@ -220,7 +220,7 @@ void discover(void*) {
                                            UACPI_OBJECT_DEVICE_BIT, UACPI_MAX_DEPTH_ANY, nullptr);
     }
     const bool ok = status == UACPI_STATUS_OK && !failed && result.count;
-    KLOG(info, "aml", "namespace query status=%s accepted=%u roots=%u peak-bytes=%u",
+    KLOG(debug, "aml", "namespace query status=%s accepted=%u roots=%u peak-bytes=%u",
          uacpi_status_to_string(status), uint64_t(ok), uint64_t(result.count), uint64_t(peak));
     // No namespace pointers escape. Reset also proves that table/temporary map
     // ownership is independent of the copied result.
@@ -232,7 +232,7 @@ void discover(void*) {
             failed = true;
         }
     }
-    KLOG(info, "aml", "interpreter cleanup bytes=%u mappings=%u", uint64_t(charged),
+    KLOG(debug, "aml", "interpreter cleanup bytes=%u mappings=%u", uint64_t(charged),
          uint64_t(retained_maps));
     if (charged) {
         failed = true;
@@ -359,7 +359,9 @@ void uacpi_kernel_log(uacpi_log_level level, const char* message) {
     if (level == UACPI_LOG_ERROR) {
         failed = true; // Table-load failures must not publish a partial namespace.
     }
-    kernel::console::printf("acpi-aml: %s", message);
+    if (level == UACPI_LOG_ERROR || level == UACPI_LOG_WARN || TUNIX_LOG_LEVEL >= 3) {
+        kernel::console::printf("acpi-aml: %s", message);
+    }
 }
 
 uacpi_u64 uacpi_kernel_get_nanoseconds_since_boot() {
@@ -553,18 +555,18 @@ bool discover_namespace() {
     }
     for (size_t i = 0; i < result.count; ++i) {
         const auto& root = result.roots[i];
-        console::printf("acpi: root %s segment=%u buses=%u..%u windows=%u\n", root.path,
-                        uint64_t(root.segment), uint64_t(root.first_bus), uint64_t(root.last_bus),
-                        uint64_t(root.window_count));
+        KLOG(debug, "acpi", "root %s segment=%u buses=%u..%u windows=%u", root.path,
+             uint64_t(root.segment), uint64_t(root.first_bus), uint64_t(root.last_bus),
+             uint64_t(root.window_count));
         for (size_t w = 0; w < root.window_count; ++w) {
             const auto& window = root.windows[w];
-            console::printf("acpi: window space=%u begin=%x end=%x producer=%u\n",
-                            uint64_t(window.space), window.range.begin, window.range.end,
-                            uint64_t(window.producer));
+            KLOG(debug, "acpi", "window space=%u begin=%x end=%x producer=%u",
+                 uint64_t(window.space), window.range.begin, window.range.end,
+                 uint64_t(window.producer));
         }
     }
-    console::write(
-        "acpi: namespace roots copied; interpreter released; hardware ownership unchanged\n");
+    KLOG(debug, "acpi",
+         "namespace roots copied; interpreter released; hardware ownership unchanged");
     return true;
 }
 }

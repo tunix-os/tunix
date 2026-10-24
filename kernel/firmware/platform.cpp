@@ -46,7 +46,7 @@ bool initialize() {
         KLOG(error, "acpi", "bootstrap APIC missing or absent from enabled processors");
         return false;
     }
-    KLOG(info, "acpi", "%s CPUs=%u IOAPICs=%u overrides=%u NMIs=%u HPETs=%u PM-timer=%s",
+    KLOG(debug, "acpi", "%s CPUs=%u IOAPICs=%u overrides=%u NMIs=%u HPETs=%u PM-timer=%s",
          discovered.used_xsdt ? "XSDT" : "RSDT", uint64_t(discovered.processor_count),
          uint64_t(discovered.io_apic_count), uint64_t(discovered.override_count),
          uint64_t(discovered.nmi_count), uint64_t(discovered.hpet_count),

@@ -52,6 +52,8 @@ struct Platform {
     static constexpr size_t max_processors = 256, max_io_apics = 32;
     static constexpr size_t max_nmis = 64, max_hpets = 8;
     IoFirmware io;
+    uint8_t rsdp_revision;
+    char oem_id[7], oem_table_id[9]; // Printable, terminated IDs from validated root table.
     Processor processors[max_processors];
     IoApic io_apics[max_io_apics];
     Override overrides[16];

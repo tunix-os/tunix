@@ -1,5 +1,12 @@
 # Device protection and PCI/IOMMU implementation proposal
 
+Current discovery behavior (2026-10-24): `PCI_DISCOVERY=auto` enables general
+firmware-driven read-only inventory and the compact pre-userspace summary.
+The Q35 resource/activation harness is separate. Historical D1-D6 checkpoints
+below describe the defaults at those checkpoints; see the general-discovery
+stages at the end for current contracts.
+
+
 Status: D0-D6 are implemented and qualified for the opt-in Intel VT-d/Q35
 laboratory profile (2026-10-22). AMD-Vi completion and physical-platform
 qualification remain deferred by explicit sequencing approval. The staged proposal
@@ -1263,3 +1270,28 @@ Host tests cover mixed access limits, multiple segments, independent root rollba
 parent rebasing and pre-access topology rejection. BIOS and OVMF inventories match
 QMP under no/Intel/AMD IOMMU firmware; production GPR audit passed. AUTO remains
 opt-in until stage 4 installs normal-boot error handling and the summary.
+
+## General PCI discovery, stage 4 (2026-10-24)
+
+`PCI_DISCOVERY=auto` is now the normal boot default. Namespace discovery follows
+it unless explicitly overridden. AUTO logs unsupported/failed namespace discovery
+and continues without a root snapshot; failed/partial PCI enumeration is likewise
+nonfatal. Explicit ECAM/legacy profiles still require complete enumeration, and
+activation remains separately gated. Malformed foundational ACPI tables retain
+the existing early boot failure contract; AUTO does not weaken MADT/FADT parsing.
+
+The pre-userspace info summary reports validated, printable root-table OEM IDs and
+RSDP revision, enabled versus online CPUs, interrupt topology, selected/available
+timers, firmware record counts, root access/outcomes, standard BDF/class/IDs and
+capabilities, inventory completeness, and actual laboratory IOMMU engine state.
+Firmware-table presence never implies enabled isolation. Detailed AML allocation,
+resource window and cleanup evidence is debug-level; namespace/acquisition tests
+request LOG_LEVEL=3. PCIe link speed/width decoding remains deferred.
+
+BIOS/OVMF AUTO inventories match QMP under no/Intel/AMD IOMMU firmware. An i440FX
+(non-Q35) BIOS boot selected CF8 automatically and reached userspace. All ten BIOS
+AML injection cases passed, including a valid unsupported extra root yielding a
+partial inventory, rejected operation-region access and cleanup with continued
+boot. The namespace runner now removes stale serial files before starting QEMU,
+preventing results from earlier runs being accepted during startup. ACPI/PCI host
+checks and the production GPR audit passed.

@@ -16,7 +16,10 @@ controlled benchmarks are described in [the comparison report](scheduler-compari
 
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
 The [device-protection plan](device-protection.md) includes implemented D1 copied
-MCFG/DMAR/IVRS parsing and opt-in, read-only Q35 PCI inventory. D2 adds
+MCFG/DMAR/IVRS parsing and default-on, firmware-driven read-only PCI inventory.
+Discovery publishes per-root outcomes and never assumes a Q35 host. AUTO boot
+continues with diagnostics if the restricted AML/transport profile cannot discover
+the platform; partial inventories cannot enter laboratory activation. D2 adds
 uACPI AML root discovery, hierarchical resource claims and controlled BAR
 save/size/restore for explicitly quiescent Q35 fixtures. Physical ACPI takeover,
 and physical device grants remain gated; D3 now tests kernel-owned VT-d DMA isolation

@@ -292,6 +292,15 @@ struct Parser {
             return error;
         if (!signature(header, out.used_xsdt ? "XSDT" : "RSDT", 4))
             return Error::malformed;
+        out.rsdp_revision = rsdp.data[15];
+        for (size_t i = 0; i < 6; ++i) {
+            const auto c = header[10 + i];
+            out.oem_id[i] = c >= 32 && c <= 126 ? c : '?';
+        }
+        for (size_t i = 0; i < 8; ++i) {
+            const auto c = header[16 + i];
+            out.oem_table_id[i] = c >= 32 && c <= 126 ? c : '?';
+        }
         const size_t stride = out.used_xsdt ? 8 : 4;
         if ((length - 36) % stride)
             return Error::malformed;

@@ -661,10 +661,10 @@ $(BUILD_DIR)/tests/pci_test: tests/pci_test.cpp kernel/pci/discovery.cpp kernel/
 
 .PHONY: test-pci-discovery test-pci-discovery-uefi test-pci-legacy
 test-pci-discovery: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-test" PCI_DISCOVERY=ecam BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-test" PCI_DISCOVERY=auto BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/pci_test.py --disk "$(BUILD_DIR)/pci-test/images/tunix.img" --output "$(BUILD_DIR)/pci-test/results"
 test-pci-discovery-uefi: check-qemu
-	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-test" PCI_DISCOVERY=ecam BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-test" PCI_DISCOVERY=auto BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/pci_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/pci-test/images/tunix-uefi.img" --output "$(BUILD_DIR)/pci-test/results"
 test-pci-legacy: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-legacy-test" PCI_DISCOVERY=legacy BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
@@ -682,11 +682,11 @@ $(BUILD_DIR)/tests/acpi_resources_test: tests/acpi_resources_test.cpp kernel/fir
 
 .PHONY: test-acpi-namespace test-acpi-namespace-uefi
 test-acpi-namespace: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_NAMESPACE=1 PCI_DISCOVERY=auto LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --disk "$(BUILD_DIR)/acpi-namespace/images/tunix.img" --output "$(BUILD_DIR)/acpi-namespace/results"
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_namespace_test.py --disk "$(BUILD_DIR)/acpi-namespace/images/tunix.img" --output "$(BUILD_DIR)/acpi-namespace/results"
 test-acpi-namespace-uefi: check-qemu
-	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_NAMESPACE=1 PCI_DISCOVERY=auto LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-namespace/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-namespace/results"
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_namespace_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-namespace/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-namespace/results"
 
@@ -712,10 +712,10 @@ $(BUILD_DIR)/tests/pci_resources_test: tests/pci_resources_test.cpp kernel/pci/r
 
 .PHONY: test-pci-acquisition test-pci-acquisition-uefi
 test-pci-acquisition: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --resources --disk "$(BUILD_DIR)/pci-acquisition/images/tunix.img" --output "$(BUILD_DIR)/pci-acquisition/results"
 test-pci-acquisition-uefi: check-qemu
-	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --resources --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/pci-acquisition/images/tunix-uefi.img" --output "$(BUILD_DIR)/pci-acquisition/results"
 
 IOMMU_TEST_VENDOR ?= intel

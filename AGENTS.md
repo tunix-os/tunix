@@ -213,18 +213,21 @@ device authority. D0 supplies pure checked-byte/range and lifecycle helpers in
 `kernel/device/contract.cpp`; `make test-device-contract` runs ASan/UBSan host
 coverage and compiles the same implementation with kernel flags. It is included
 in `make test`. D1 adds checked copied MCFG/DMAR/IVRS parsing and read-only
-PCI inventory. `PCI_DISCOVERY=off` is default; `ecam` and `legacy` select an explicit
-Q35 laboratory root profile, never a physical-platform fallback. No DMA assignment
-or new device ABI exists. `make test-pci` covers production parsers/scanner under
+PCI inventory. `PCI_DISCOVERY=auto` is default: use firmware roots and MCFG,
+with checked x86 CF8 access only when MCFG is absent. `off`, `ecam` and `legacy`
+are diagnostic overrides; general discovery never assumes Q35. AUTO reports
+unavailable/partial discovery and continues boot; explicit profiles require a
+complete snapshot. Per-root results never publish a truncated root or confer
+device authority. The separate Q35 activation harness requires complete discovery. `make test-pci` covers production parsers/scanner under
 ASan/UBSan. Run `make -j2 test-pci-discovery`, `test-pci-discovery-uefi`, and
 `test-pci-legacy` sequentially: two KVM vCPUs, QMP inventory comparison, userspace
-startup, no/Intel/AMD IOMMU firmware profiles. The QEMU adapter maps one ECAM
+startup, no/Intel/AMD IOMMU firmware profiles. The platform adapter maps one ECAM
 function page at a time; CF8 selector writes are serialized/restored, and neither
 transport writes configuration data. Firmware tables are bounded to 16 KiB and
 128 indexed records each; unknown records remain diagnostic. MCFG does not
 establish root ownership; D2 adds resource claims and namespace integration.
 Duplicate capabilities have no usable offset until explicitly resolved.
-D2's laboratory path is implemented: `ACPI_NAMESPACE=1` (default zero) enables
+D2's laboratory path is implemented: `ACPI_NAMESPACE=1` (default when discovery is enabled) enables
 pinned uACPI 7.0.0 discovery. Read `third_party/uacpi/README.tunix.md` and the D2
 validation in `docs/device-protection.md`. It evaluates AML PCI roots/resources
 but rejects operation-region access and does not run `_INI`, SCI/events or `_OSC`.

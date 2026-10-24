@@ -63,6 +63,8 @@ ifneq ($(PCI_RESOURCES),1)
 $(error IOMMU_LAB=1 requires PCI_RESOURCES=1)
 endif
 endif
+PCI_DISCOVERY ?= auto
+ACPI_NAMESPACE ?= $(if $(filter off,$(PCI_DISCOVERY)),0,1)
 PCI_RESOURCES ?= 0
 CPPFLAGS += -DTUNIX_PCI_RESOURCES=$(PCI_RESOURCES)
 ifeq ($(PCI_RESOURCES),1)
@@ -73,9 +75,7 @@ ifneq ($(PCI_DISCOVERY),ecam)
 $(error PCI_RESOURCES=1 requires PCI_DISCOVERY=ecam)
 endif
 endif
-ACPI_NAMESPACE ?= $(if $(filter off,$(PCI_DISCOVERY)),0,1)
 CPPFLAGS += -DTUNIX_ACPI_NAMESPACE=$(ACPI_NAMESPACE)
-PCI_DISCOVERY ?= off
 ifeq ($(filter $(PCI_DISCOVERY),off auto ecam legacy),)
 $(error PCI_DISCOVERY must be off, auto, ecam or legacy)
 endif

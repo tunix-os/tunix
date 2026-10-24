@@ -97,6 +97,8 @@ def run(args, case):
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
                    '-acpitable', f'file={table}', *uefi.flags(args, work)]
+        # QEMU opens the serial file asynchronously. Never accept a previous run.
+        serial.unlink(missing_ok=True)
         process = subprocess.Popen(command, stdout=log, stderr=log)
         try:
             deadline = time.monotonic() + args.timeout
@@ -114,12 +116,15 @@ def run(args, case):
                 if 'keytest: ready>' not in output or marker not in output or '[panic]' in output:
                     raise RuntimeError(f'{label}: missing successful discovery/userspace; see {serial}')
                 expected = 'acpi: root \\_SB_.TST0 segment=7 buses=32..63 windows=2'
+                if case == 'valid' and 'pci: read-only inventory partial' not in output:
+                    raise RuntimeError(f'{label}: missing partial-inventory status')
                 if (expected in output) != (case == 'valid'):
                     raise RuntimeError(f'{label}: root presence mismatch; see {serial}')
                 if case == 'valid' and 'begin=0x1000000000 end=0x1000010000' not in output:
                     raise RuntimeError(f'{label}: missing 64-bit window; see {serial}')
             else:
-                if '[panic] acpi: namespace discovery failed' not in output or marker in output:
+                if ('namespace discovery unavailable; PCI roots not published' not in output or
+                        'keytest: ready>' not in output or '[panic]' in output or marker in output):
                     raise RuntimeError(f'{label}: invalid firmware was not rejected; see {serial}')
                 if 'interpreter cleanup bytes=0 mappings=0' not in output:
                     raise RuntimeError(f'{label}: failure did not release interpreter state; see {serial}')

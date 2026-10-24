@@ -53,6 +53,7 @@ struct RootResult {
     Address stopped_at;
     uint16_t last_offset;
     size_t first, count;
+    uint8_t access; // Bit 0: CF8, bit 1: ECAM, computed from supported routes.
 };
 
 struct Discovery {
@@ -68,6 +69,7 @@ struct Discovery {
 void discover_roots(Config, const Root*, size_t, Discovery&, Inventory& scratch);
 const char* discovery_state_string(DiscoveryState);
 const Discovery& platform_discovery();
+void print_platform_summary();
 
 bool valid_access(Address address, uint16_t offset, unsigned width, unsigned limit);
 bool ecam_address(const acpi::Ecam& allocation, Address address, uint16_t offset, unsigned width,

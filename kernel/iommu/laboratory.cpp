@@ -285,6 +285,14 @@ void worker(void* context) {
 }
 }
 
+bool laboratory_dma_active() {
+    return engine.healthy();
+}
+
+bool laboratory_interrupts_active() {
+    return engine.interrupt_remapping_active();
+}
+
 bool test_q35(pci::Config config, const pci::Inventory& inventory, const acpi::Ecam& ecam) {
     Work work{config, &inventory, &ecam, false};
     auto* task = thread::create(worker, &work, x86::current_cpu().id);
