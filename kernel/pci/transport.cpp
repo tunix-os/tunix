@@ -11,6 +11,18 @@ void out32(uint16_t port, uint32_t value) {
     asm volatile("outl %0,%1" : : "a"(value), "Nd"(port) : "memory");
 }
 
+bool legacy_available() {
+    // x86 configuration mechanism #1 selector probe; never write config data.
+    LockedIrq guard(selector_lock);
+    const uint32_t saved = x86::in32(0xcf8);
+    out32(0xcf8, 0x80000000);
+    const bool enabled = x86::in32(0xcf8) == 0x80000000;
+    out32(0xcf8, 0);
+    const bool disabled = x86::in32(0xcf8) == 0;
+    out32(0xcf8, saved);
+    return enabled && disabled;
+}
+
 bool legacy_read(void*, Address a, uint16_t offset, unsigned width, uint32_t& value) {
     if (a.segment || !valid_access(a, offset, width, 256)) {
         return false;

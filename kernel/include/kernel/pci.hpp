@@ -14,6 +14,8 @@ struct Config {
     void* context;
     bool (*read)(void*, Address, uint16_t offset, unsigned width, uint32_t&);
     uint16_t bytes; // 256 for CF8/CFC, 4096 for ECAM.
+    // Optional per-function access limit: 0 means unavailable. Never grants writes.
+    uint16_t (*size)(void*, Address) = nullptr;
 };
 
 struct Root {
@@ -41,6 +43,31 @@ struct Inventory {
     Address stopped_at; // Last attempted read, retained on failure for diagnostics.
     uint16_t last_offset;
 };
+
+enum class DiscoveryState { disabled, unavailable, unsupported, failed, complete, partial };
+
+struct RootResult {
+    Root root;
+    DiscoveryState state;
+    Error error;
+    Address stopped_at;
+    uint16_t last_offset;
+    size_t first, count;
+};
+
+struct Discovery {
+    static constexpr size_t max_roots = 32;
+    Inventory inventory;
+    RootResult roots[max_roots];
+    size_t count;
+    DiscoveryState state;
+};
+
+// Publish only complete individual roots. Scratch is caller-owned, never aliased
+// with output. A partial snapshot is diagnostic and cannot authorize activation.
+void discover_roots(Config, const Root*, size_t, Discovery&, Inventory& scratch);
+const char* discovery_state_string(DiscoveryState);
+const Discovery& platform_discovery();
 
 bool valid_access(Address address, uint16_t offset, unsigned width, unsigned limit);
 bool ecam_address(const acpi::Ecam& allocation, Address address, uint16_t offset, unsigned width,

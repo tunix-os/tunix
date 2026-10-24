@@ -76,10 +76,10 @@ endif
 ACPI_NAMESPACE ?= $(if $(filter off,$(PCI_DISCOVERY)),0,1)
 CPPFLAGS += -DTUNIX_ACPI_NAMESPACE=$(ACPI_NAMESPACE)
 PCI_DISCOVERY ?= off
-ifeq ($(filter $(PCI_DISCOVERY),off ecam legacy),)
-$(error PCI_DISCOVERY must be off, ecam or legacy)
+ifeq ($(filter $(PCI_DISCOVERY),off auto ecam legacy),)
+$(error PCI_DISCOVERY must be off, auto, ecam or legacy)
 endif
-CPPFLAGS += -DTUNIX_PCI_DISCOVERY=$(if $(filter ecam,$(PCI_DISCOVERY)),1,$(if $(filter legacy,$(PCI_DISCOVERY)),2,0))
+CPPFLAGS += -DTUNIX_PCI_DISCOVERY=$(if $(filter ecam,$(PCI_DISCOVERY)),1,$(if $(filter legacy,$(PCI_DISCOVERY)),2,$(if $(filter auto,$(PCI_DISCOVERY)),3,0)))
 SERVICE_DEMO ?= 0
 SERVICE_BENCHMARK ?= 0
 CPPFLAGS += -DTUNIX_BASH=$(BASH)

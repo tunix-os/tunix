@@ -30,6 +30,9 @@ bool write(void* context, Address a, uint16_t offset, unsigned width, uint32_t v
 }
 
 bool run_q35_laboratory(const Inventory& inventory) {
+    if (platform_discovery().state != DiscoveryState::complete) {
+        return false;
+    }
     const auto& io = acpi::platform().io;
     uint32_t host;
     if (!legacy_read(nullptr, {0, 0, 0, 0}, 0, 4, host) || host != 0x29c08086 ||

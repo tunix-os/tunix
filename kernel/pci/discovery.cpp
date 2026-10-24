@@ -80,8 +80,9 @@ struct Scan {
     bool read(Address a, uint16_t offset, unsigned width, uint32_t& value) {
         out.stopped_at = a;
         out.last_offset = offset;
-        return valid_access(a, offset, width, config.bytes) && config.read &&
-               config.read(config.context, a, offset, width, value);
+        const auto limit = config.size ? config.size(config.context, a) : config.bytes;
+        return (limit == 256 || limit == 4096) && valid_access(a, offset, width, limit) &&
+               config.read && config.read(config.context, a, offset, width, value);
     }
 
     Error capabilities(Function& f, uint16_t status) {
@@ -140,7 +141,8 @@ struct Scan {
             }
             next = (header >> 8) & 255;
         }
-        if (config.bytes != 4096 || !f.capabilities[pcie]) {
+        if ((config.size ? config.size(config.context, f.address) : config.bytes) != 4096 ||
+            !f.capabilities[pcie]) {
             f.diagnostic_only = true;
             return Error::none;
         }
@@ -342,6 +344,96 @@ Error discover(Config config, const Root* roots, size_t count, Inventory& output
         }
     }
     return Error::none;
+}
+
+const char* discovery_state_string(DiscoveryState state) {
+    switch (state) {
+    case DiscoveryState::disabled:
+        return "disabled";
+    case DiscoveryState::unavailable:
+        return "unavailable";
+    case DiscoveryState::unsupported:
+        return "unsupported";
+    case DiscoveryState::failed:
+        return "failed";
+    case DiscoveryState::complete:
+        return "complete";
+    case DiscoveryState::partial:
+        return "partial";
+    }
+    return "invalid";
+}
+
+void discover_roots(Config config, const Root* roots, size_t count, Discovery& out,
+                    Inventory& scratch) {
+    out.inventory.count = 0;
+    out.count = 0;
+    out.state = DiscoveryState::unavailable;
+    if (!count) {
+        return;
+    }
+    out.state = DiscoveryState::failed;
+    if (!roots || count > Discovery::max_roots || !config.read ||
+        (config.bytes != 256 && config.bytes != 4096) || &scratch == &out.inventory) {
+        return;
+    }
+    // Validate global root topology before issuing any configuration transaction.
+    for (size_t i = 0; i < count; ++i) {
+        if (roots[i].bus > roots[i].last_bus) {
+            return;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (roots[i].segment == roots[j].segment && roots[i].bus <= roots[j].last_bus &&
+                roots[j].bus <= roots[i].last_bus) {
+                return;
+            }
+        }
+    }
+    out.count = count;
+    size_t complete = 0;
+    bool failed = false;
+    for (size_t i = 0; i < count; ++i) {
+        auto& result = out.roots[i];
+        result = {};
+        result.root = roots[i];
+        result.state = DiscoveryState::unsupported;
+        result.first = out.inventory.count;
+        bool supported = true;
+        for (unsigned bus = roots[i].bus; bus <= roots[i].last_bus; ++bus) {
+            const Address a{roots[i].segment, uint8_t(bus), 0, 0};
+            const auto limit = config.size ? config.size(config.context, a) : config.bytes;
+            supported &= limit == 256 || limit == 4096;
+        }
+        if (!supported) {
+            continue;
+        }
+        result.error = discover(config, roots + i, 1, scratch);
+        result.stopped_at = scratch.stopped_at;
+        result.last_offset = scratch.last_offset;
+        if (result.error == Error::none &&
+            scratch.count > Inventory::capacity - out.inventory.count) {
+            result.error = Error::limit;
+        }
+        if (result.error != Error::none) {
+            result.state = DiscoveryState::failed;
+            failed = true;
+            continue;
+        }
+        for (size_t j = 0; j < scratch.count; ++j) {
+            auto function = scratch.functions[j];
+            if (function.parent != UINT16_MAX) {
+                function.parent += result.first;
+            }
+            out.inventory.functions[out.inventory.count++] = function;
+        }
+        result.count = scratch.count;
+        result.state = DiscoveryState::complete;
+        ++complete;
+    }
+    out.state = complete == count ? DiscoveryState::complete
+                : complete        ? DiscoveryState::partial
+                : failed          ? DiscoveryState::failed
+                                  : DiscoveryState::unsupported;
 }
 
 const char* error_string(Error error) {

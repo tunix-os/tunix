@@ -4,6 +4,7 @@
 
 namespace kernel::pci {
 // Boot-thread-owned mapping cache; release before publishing discovery completion.
+bool legacy_available();
 bool legacy_read(void*, Address, uint16_t, unsigned, uint32_t&);
 
 struct EcamTransport {

@@ -236,21 +236,23 @@ struct Fabric {
     std::map<uint32_t, Bytes> functions;
     bool fail = false;
     size_t reads = 0;
+    int fail_segment = -1;
 
     static uint32_t key(pci::Address a) {
         return uint32_t(a.segment) << 16 | uint32_t(a.bus) << 8 | a.device << 3 | a.function;
     }
 
-    Bytes& add(uint8_t bus, uint8_t device, uint8_t fn, uint8_t header = 0) {
-        auto& c = functions[key({0, bus, device, fn})];
+    Bytes& add(uint8_t bus, uint8_t device, uint8_t fn, uint8_t header = 0, uint16_t segment = 0) {
+        auto& c = functions[key({segment, bus, device, fn})];
         c.resize(4096);
         put(c, 0, 0x12348086, 4);
         c[0xe] = header;
         return c;
     }
 
-    void bridge(uint8_t bus, uint8_t device, uint8_t secondary, uint8_t last) {
-        auto& c = add(bus, device, 0, 1);
+    void bridge(uint8_t bus, uint8_t device, uint8_t secondary, uint8_t last,
+                uint16_t segment = 0) {
+        auto& c = add(bus, device, 0, 1, segment);
         put(c, 8, 0x06040000, 4);
         put(c, 0x18, bus | secondary << 8 | last << 16, 4);
     }
@@ -259,7 +261,7 @@ struct Fabric {
         auto& self = *static_cast<Fabric*>(ctx);
         assert(pci::valid_access(a, offset, width, 4096));
         assert(++self.reads < 1000000); // No parser walk can spin indefinitely.
-        if (self.fail) {
+        if (self.fail || a.segment == self.fail_segment) {
             return false;
         }
         const auto it = self.functions.find(key(a));
@@ -391,7 +393,56 @@ static void routing_tests() {
     assert(!valid_ecam_layout(nullptr, 1));
 }
 
+static pci::Discovery snapshot;
+
+static void publication_tests() {
+    using namespace pci;
+    Fabric f;
+    f.bridge(32, 0, 33, 63, 7);
+    auto& pcie = f.add(33, 0, 0, 0, 7);
+    pcie[6] = 0x10;
+    pcie[0x34] = 0x40;
+    pcie[0x40] = 0x10;
+    // This malformed extended chain must never be read on a 256-byte route.
+    put(pcie, 0x100, 0x1001000d, 4);
+    f.bridge(96, 0, 97, 127, 9);
+    f.add(97, 0, 0, 0, 9);
+    const Root roots[]{{7, 32, 63}, {9, 96, 127}, {11, 0, 15}};
+    Config config{&f, Fabric::read, 4096, [](void*, Address a) -> uint16_t {
+                      return a.segment == 11 ? 0 : a.bus == 33 ? 256 : 4096;
+                  }};
+    const auto before = f.functions;
+    discover_roots(config, roots, 3, snapshot, inventory);
+    assert(snapshot.state == DiscoveryState::partial && snapshot.inventory.count == 4);
+    assert(snapshot.roots[0].state == DiscoveryState::complete);
+    assert(snapshot.roots[1].first == 2 && snapshot.roots[1].count == 2);
+    assert(snapshot.inventory.functions[3].parent == 2); // Rebased parent index.
+    assert(snapshot.roots[2].state == DiscoveryState::unsupported);
+    discover_roots(config, roots, 2, snapshot, inventory);
+    assert(snapshot.state == DiscoveryState::complete);
+    f.fail_segment = 9;
+    discover_roots(config, roots, 2, snapshot, inventory);
+    assert(snapshot.state == DiscoveryState::partial && snapshot.inventory.count == 2);
+    assert(snapshot.roots[1].state == DiscoveryState::failed);
+    assert(snapshot.roots[1].error == Error::inaccessible && snapshot.roots[1].count == 0);
+    f.fail_segment = -1;
+    config.size = [](void*, Address) -> uint16_t { return 4096; };
+    discover_roots(config, roots, 2, snapshot, inventory);
+    assert(snapshot.state == DiscoveryState::partial && snapshot.inventory.count == 2);
+    assert(snapshot.roots[0].error == Error::malformed); // Root rollback, next root survives.
+    assert(snapshot.inventory.functions[1].parent == 0);
+    const size_t reads = f.reads;
+    const Root overlap[]{{9, 32, 63}, {9, 63, 127}};
+    discover_roots(config, overlap, 2, snapshot, inventory);
+    assert(snapshot.state == DiscoveryState::failed && !snapshot.inventory.count);
+    assert(f.reads == reads); // Reject ambiguous roots before touching configuration.
+    discover_roots(config, nullptr, 0, snapshot, inventory);
+    assert(snapshot.state == DiscoveryState::unavailable);
+    assert(before == f.functions);
+}
+
 int main() {
+    publication_tests();
     routing_tests();
     firmware_tests();
     pci_tests();

@@ -9,7 +9,8 @@ extern "C" char kernel_phys_start[], kernel_phys_end[];
 
 namespace kernel::pci {
 namespace {
-Inventory inventory;
+Discovery discovery;
+Inventory scratch;
 
 bool aperture_safe(const acpi::Ecam& e) {
     uint64_t begin, end;
@@ -76,18 +77,52 @@ bool aperture_safe(const acpi::Ecam& e) {
     }
     return true;
 }
+
+struct PlatformTransport {
+    EcamTransport ecam;
+    bool legacy, force_legacy;
+
+    static uint16_t size(void* context, Address a) {
+        auto& self = *static_cast<PlatformTransport*>(context);
+        if (!self.force_legacy &&
+            ecam_for_bus(self.ecam.allocations, self.ecam.count, a.segment, a.bus)) {
+            return 4096;
+        }
+        return self.legacy && !a.segment ? 256 : 0;
+    }
+
+    static bool read(void* context, Address a, uint16_t offset, unsigned width, uint32_t& value) {
+        auto& self = *static_cast<PlatformTransport*>(context);
+        switch (size(context, a)) {
+        case 4096:
+            return EcamTransport::read(&self.ecam, a, offset, width, value);
+        case 256:
+            return legacy_read(nullptr, a, offset, width, value);
+        default:
+            return false;
+        }
+    }
+};
+
 }
 
 bool discover_platform() {
     const auto& io = acpi::platform().io;
     const auto& namespace_roots = acpi::namespace_roots();
-    if (!namespace_roots.count || !valid_ecam_layout(io.ecam, io.ecam_count)) {
-        KLOG(warning, "pci", "firmware roots unavailable or ECAM layout invalid");
+    discovery.inventory.count = 0;
+    discovery.count = 0;
+    discovery.state = DiscoveryState::unavailable;
+    if (!namespace_roots.count) {
+        return false;
+    }
+    discovery.state = DiscoveryState::failed;
+    if ((io.mcfg.length && !io.mcfg.understood) || !valid_ecam_layout(io.ecam, io.ecam_count)) {
+        KLOG(warning, "pci", "unsupported or invalid ECAM layout; no legacy fallback");
         return false;
     }
     for (size_t i = 0; i < io.ecam_count; ++i) {
         if (!aperture_safe(io.ecam[i])) {
-            KLOG(warning, "pci", "ECAM conflicts with platform memory");
+            KLOG(warning, "pci", "ECAM conflicts with platform memory; no legacy fallback");
             return false;
         }
     }
@@ -95,27 +130,31 @@ bool discover_platform() {
     for (size_t i = 0; i < namespace_roots.count; ++i) {
         const auto& r = namespace_roots.roots[i];
         roots[i] = {r.segment, r.first_bus, r.last_bus};
-        for (unsigned bus = r.first_bus; bus <= r.last_bus; ++bus) {
-            if (TUNIX_PCI_DISCOVERY == 2 ? r.segment != 0
-                                         : !ecam_for_bus(io.ecam, io.ecam_count, r.segment, bus)) {
-                KLOG(warning, "pci", "root configuration access unavailable: %s", r.path);
-                return false;
-            }
-        }
     }
-    EcamTransport transport{io.ecam, io.ecam_count};
-    const Config config = TUNIX_PCI_DISCOVERY == 2 ? Config{nullptr, legacy_read, 256}
-                                                   : Config{&transport, EcamTransport::read, 4096};
-    const auto error = discover(config, roots, namespace_roots.count, inventory);
-    if (error != Error::none) {
-        if (!transport.release()) {
-            debug::panic("pci", "ECAM mapping retirement failed");
+    // AUTO uses mechanism #1 only when MCFG is absent, never to hide broken
+    // firmware or fill holes in an advertised ECAM aperture. Explicit legacy is
+    // a diagnostic override and still requires firmware-provided roots.
+    const bool want_legacy =
+        TUNIX_PCI_DISCOVERY == 2 || (TUNIX_PCI_DISCOVERY == 3 && !io.mcfg.length);
+    PlatformTransport transport{
+        {io.ecam, io.ecam_count}, want_legacy && legacy_available(), TUNIX_PCI_DISCOVERY == 2};
+    const Config config{&transport, PlatformTransport::read, 4096, PlatformTransport::size};
+    discover_roots(config, roots, namespace_roots.count, discovery, scratch);
+    if (!transport.ecam.release()) {
+        debug::panic("pci", "ECAM mapping retirement failed");
+    }
+    const auto& inventory = discovery.inventory;
+    for (size_t i = 0; i < discovery.count; ++i) {
+        const auto& r = discovery.roots[i];
+        if (r.state != DiscoveryState::complete) {
+            KLOG(warning, "pci", "root %s discovery=%s reason=%s at %x:%x:%x.%x offset=%x",
+                 namespace_roots.roots[i].path, discovery_state_string(r.state),
+                 r.state == DiscoveryState::unsupported ? "configuration access unavailable"
+                                                        : error_string(r.error),
+                 uint64_t(r.stopped_at.segment), uint64_t(r.stopped_at.bus),
+                 uint64_t(r.stopped_at.device), uint64_t(r.stopped_at.function),
+                 uint64_t(r.last_offset));
         }
-        KLOG(error, "pci", "read-only discovery failed: %s at %x:%x:%x.%x offset=%x",
-             error_string(error), uint64_t(inventory.stopped_at.segment),
-             uint64_t(inventory.stopped_at.bus), uint64_t(inventory.stopped_at.device),
-             uint64_t(inventory.stopped_at.function), uint64_t(inventory.last_offset));
-        return false;
     }
     console::printf("pci: firmware MCFG=%u DMAR=%u IVRS=%u\n", uint64_t(io.ecam_count),
                     uint64_t(io.dmar.count), uint64_t(io.ivrs.count));
@@ -127,15 +166,17 @@ bool discover_platform() {
                         uint64_t(f.vendor), uint64_t(f.device_id), uint64_t(f.command),
                         uint64_t(f.parent));
     }
-    console::printf("pci: read-only inventory complete functions=%u transport=%s\n",
-                    uint64_t(inventory.count), TUNIX_PCI_DISCOVERY == 2 ? "CF8" : "ECAM");
-    if (!transport.release()) {
-        debug::panic("pci", "ECAM mapping retirement failed");
-    }
-    return true;
+    console::printf("pci: read-only inventory %s functions=%u transport=%s\n",
+                    discovery_state_string(discovery.state), uint64_t(inventory.count),
+                    transport.legacy ? "CF8" : "ECAM");
+    return discovery.state == DiscoveryState::complete;
 }
 
 const Inventory& platform_inventory() {
-    return inventory;
+    return discovery.inventory;
+}
+
+const Discovery& platform_discovery() {
+    return discovery;
 }
 }

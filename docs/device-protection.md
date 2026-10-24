@@ -1247,3 +1247,19 @@ profile by default. Q35 identity and fixed resource policy remain in the activat
 harness only. Firmware-driven BIOS inventories matched QMP under no/Intel/AMD
 IOMMU firmware. Routing/parser and ACPI resource ASan/UBSan checks and the GPR
 audit passed. Per-root failure publication and AUTO selection follow in stage 3.
+
+## General PCI discovery, stage 3 (2026-10-24)
+
+Configuration access limits can now vary by function. The boot snapshot records
+complete/unsupported/failed outcomes per root and a complete/partial/unavailable
+aggregate. Each root is transactional; parent indexes are rebased when appending
+completed roots. Overlapping roots are rejected before any configuration reads.
+Capacity exhaustion is explicit and never publishes a truncated root. The Q35
+activation harness requires a complete snapshot. AUTO transport selection prefers
+MCFG and considers x86 mechanism #1 only when MCFG is absent and the CF8 selector
+probe succeeds; it never fills ECAM holes or hides invalid firmware. Explicit
+legacy still requires firmware roots. No mechanism writes configuration data.
+Host tests cover mixed access limits, multiple segments, independent root rollback,
+parent rebasing and pre-access topology rejection. BIOS and OVMF inventories match
+QMP under no/Intel/AMD IOMMU firmware; production GPR audit passed. AUTO remains
+opt-in until stage 4 installs normal-boot error handling and the summary.
