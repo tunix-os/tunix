@@ -42,7 +42,16 @@ and there are at most 256 simultaneous maps. AML call depth is 64 and each loop
 has a one-second timeout. Sleep requests above one second and waits that cannot
 complete within the restricted profile fail discovery. These are boot safeguards,
 not a sandbox or a complete total-execution-time guarantee. Firmware remains
-trusted platform code. No callbacks may enter from another thread/IRQ: one boot
-worker owns all interpreter state, and reset completes before copied root results
-are published. See `docs/device-protection.md` for the remaining physical ACPI
+trusted platform code. Discovery-only uses one boot worker and resets the
+interpreter before publishing copied roots. The staged `ACPI_RUNTIME=1` mode
+retains it until reboot, uses atomic allocation accounting and a sleeping mapping
+lock, and supports concurrent ordinary-thread evaluation through uACPI's locks.
+Two preallocated-work queues execute GPE and notification callbacks in separate
+BSP-pinned ordinary threads. Submission is IRQ-safe and allocates nothing; workers
+copy callback/context and clear queue ownership before invocation, permitting
+self-requeue/free. Draining includes transitive submissions. No SCI is installed
+at this first runtime checkpoint, so interrupt synchronization is added with SCI
+registration. Failed unpublished initialization resets uACPI, drains/reaps workers
+and verifies zero retained interpreter bytes/maps. There is no live-runtime
+unload or userspace AML interface. See `docs/device-protection.md` for the remaining physical ACPI
 and resource-ownership work.

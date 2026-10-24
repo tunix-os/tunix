@@ -1,0 +1,18 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+namespace kernel::acpi {
+// Kernel callers only, ordinary thread context. The copied namespace inventory
+// remains separate from this boot-owned interpreter. No userspace AML API.
+bool evaluate_integer(const char* path, uint64_t& value);
+bool runtime_ready();
+bool runtime_self_test();
+
+// Internal lifecycle. Start before uACPI initialization; stop only after its
+// interrupts/callbacks have drained and state_reset has released every work item.
+bool start_runtime_work();
+void stop_runtime_work();
+uint64_t runtime_work_pending();
+bool runtime_work_self_test();
+}

@@ -1363,3 +1363,56 @@ All 28 final validation jobs passed. Commands/results and logs are retained in
 individual target result directories. The maintained QEMU submodule was unchanged.
 These results qualify the implemented discovery profile, not physical hardware
 ownership, firmware takeover or performance. AMD-Vi completion remains deferred.
+
+
+## Physical ACPI runtime implementation sequence (2026-10-24)
+
+The next stages use the same platform process on every machine; QEMU BIOS/OVMF
+and injected firmware provide fixtures, never production identity checks:
+
+1. Persistent interpreter lifetime, concurrency-safe allocation/mapping adapters,
+   preallocated IRQ-safe work submission and blocking callback workers.
+2. Live firmware/FACS mappings and controlled SystemMemory/SystemIO/PCIConfig
+   operation regions, with resource/cache-alias exclusions and host tests.
+3. Full uACPI initialization, ACPI-mode transition and `_INI`, with the SCI
+   registration plumbing needed by upstream initialization.
+4. General firmware resource reservations and root ownership/capability reporting,
+   including supported `_CRS` semantics and conservative `_OSC` negotiation.
+5. SCI/GPE/fixed-event/Notify execution and lifecycle tests, followed by the
+   complete BIOS/OVMF and service regression matrix. INTx routing, EC-dependent
+   firmware and hotplug must remain explicitly unsupported until their respective
+   adapters are implemented and qualified; do not advertise them through `_OSC`.
+6. Physical Intel/AMD qualification is a separate follow-up. VM qualification
+   does not establish a motherboard-specific handoff/reset guarantee.
+
+The runtime option starts disabled while the adapters are being built. The
+existing discovery-only profile remains available for comparisons and rejection
+coverage. Runtime ownership is boot-long; no arbitrary userspace AML evaluation
+or live interpreter reset is introduced.
+
+### A1: persistent interpreter and workers
+
+Implemented behind `ACPI_RUNTIME=1`, with the discovery-only hardware policy
+still enforced. Allocation charging is atomic, copied table mappings use a
+sleeping lock, and ordinary kernel callers can evaluate the retained interpreter.
+GPE and notification work have separate BSP-pinned threads. Submission uses
+preallocated items and IRQ-safe locks; callbacks may requeue or free their own
+item, and completion waits include transitive work. There is no live reset API.
+Failed unpublished initialization resets the interpreter and retires its workers.
+
+`test-acpi-runtime` and `test-acpi-runtime-uefi` passed all ten injected-firmware
+cases, including concurrent evaluation, self-requeue/free, transitive drain and
+zero retained allocation/mapping counts after rejection. The discovery-only BIOS
+suite also passed. Service AUTO and required WAITPKG passed; masked AUTO passed
+with a forced reference clock. The fallback run exposed a socket-close ordering
+race: write-error readiness could become visible before peer EOF. Teardown now
+publishes EOF first, including full shutdown, before descriptor disposal/wakeups.
+
+The final required WAITPKG run passed common-TSC/CPL3 qualification with zero
+PAUSE fallback. Its two vCPUs were pinned to 1/2 and helpers to 0/3, including
+repinning late KVM helpers before service execution; the final affinity audit
+passed. One earlier run correctly rejected an unqualified common TSC; another
+completed guest checks but failed the late-helper affinity audit. These are
+functional results, not performance evidence. Logs/reports are retained under
+`build/acpi-runtime/validation/`. Live regions, SCI synchronization and firmware
+takeover remain subsequent stages; the QEMU fork is unchanged.

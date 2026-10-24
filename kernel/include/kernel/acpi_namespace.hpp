@@ -31,7 +31,8 @@ struct NamespaceRoots {
 };
 
 // Boot continuation only, after SMP/clock/workers. Runs AML in an ordinary
-// schedulable thread, publishes all-or-nothing, then releases interpreter state.
+// schedulable thread and publishes all-or-nothing. Discovery-only releases the
+// interpreter; ACPI_RUNTIME retains it until reboot after successful discovery.
 bool discover_namespace();
 const NamespaceRoots& namespace_roots();
 }

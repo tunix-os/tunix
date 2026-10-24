@@ -25,7 +25,7 @@ UACPI_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(filter-out third_party/uacpi/sou
 KERNEL_OBJS += $(UACPI_OBJS)
 GPR_OBJS += $(UACPI_OBJS)
 endif
-$(BUILD_DIR)/kernel/firmware/namespace.o $(BUILD_DIR)/kernel/firmware/root_resources.o: CPPFLAGS += $(UACPI_FLAGS)
+$(BUILD_DIR)/kernel/firmware/namespace.o $(BUILD_DIR)/kernel/firmware/acpi_work.o $(BUILD_DIR)/kernel/firmware/root_resources.o: CPPFLAGS += $(UACPI_FLAGS)
 $(BUILD_DIR)/third_party/uacpi/%.o: third_party/uacpi/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(UACPI_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"

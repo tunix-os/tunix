@@ -85,7 +85,7 @@ def fixture(case):
 
 def run(args, case):
     args.output.mkdir(parents=True, exist_ok=True)
-    label = f'{"uefi" if args.uefi else "bios"}-aml-{case}'
+    label = f'{"uefi" if args.uefi else "bios"}-{"runtime" if args.runtime else "aml"}-{case}'
     table = (args.output / f'{label}.aml').resolve()
     table.write_bytes(fixture(case))
     serial = (args.output / f'{label}.serial').resolve()
@@ -111,10 +111,15 @@ def run(args, case):
                 time.sleep(.05)
             else:
                 raise RuntimeError(f'{label}: timed out; see {serial}')
-            marker = 'acpi: namespace roots copied; interpreter released; hardware ownership unchanged'
+            marker = 'acpi: namespace roots copied; interpreter ' + ('retained' if args.runtime else 'released') + '; hardware ownership unchanged'
             if positive:
                 if 'keytest: ready>' not in output or marker not in output or '[panic]' in output:
                     raise RuntimeError(f'{label}: missing successful discovery/userspace; see {serial}')
+                if args.runtime:
+                    for evidence in ('runtime retained profile=discovery', 'persistent concurrent evaluation passed',
+                                     'work self-requeue/free and transitive drain passed'):
+                        if evidence not in output:
+                            raise RuntimeError(f'{label}: missing runtime evidence {evidence}')
                 expected = 'acpi: root \\_SB_.TST0 segment=7 buses=32..63 windows=2'
                 if case == 'valid' and 'pci: read-only inventory partial' not in output:
                     raise RuntimeError(f'{label}: missing partial-inventory status')
@@ -148,6 +153,7 @@ def main():
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--timeout', type=float, default=45)
+    parser.add_argument('--runtime', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
     for case in ('valid', 'absent-root', 'truncated-resource', 'translated', 'overlapping-root',

@@ -249,6 +249,14 @@ no/Intel/AMD IOMMU firmware, with BIOS and OVMF. Namespace injection, full host,
 AUTO, required WAITPKG and masked-fallback service tests passed for D2.
 Real physical ACPI takeover/ownership remains a gate before physical assignment;
 AHCI/storage remains later work.
+`ACPI_RUNTIME=1` is the staged persistent interpreter profile. It currently retains
+discovery-only hardware restrictions, but supports concurrent kernel evaluations
+and preallocated work submitted to ordinary GPE/notification workers. Runtime
+ownership lasts until reboot; failed unpublished initialization resets and reaps
+workers. `test-acpi-runtime` and `test-acpi-runtime-uefi` exercise lifetime,
+concurrent evaluation, self-requeue/free, transitive drain and rejection cleanup.
+Keep the option disabled by default until live mappings, full initialization and
+SCI/ownership adapters pass the physical ACPI stages in docs/device-protection.md.
 The user approved proceeding through D6 with VT-d tested on 2026-10-22.
 AMD-Vi completion/qualification and its D4 remapper are deferred to another
 system. Preserve the partial AMD backend and QEMU fault-field reproducer; its

@@ -151,6 +151,12 @@ void discard_closed(Queue& queue) {
 
 void release_endpoint(Endpoint& endpoint) {
     auto& transport = *endpoint.transport;
+    // Publish peer EOF before its write error. A poller can observe each queue
+    // independently, including while discarded descriptor references retire.
+    if (endpoint.output) {
+        LockedIrq guard(endpoint.output->lock);
+        endpoint.output->writer_closed = true;
+    }
     if (endpoint.input) {
         {
             LockedIrq guard(endpoint.input->lock);
@@ -160,10 +166,6 @@ void release_endpoint(Endpoint& endpoint) {
         changed(transport, *endpoint.input);
     }
     if (endpoint.output) {
-        {
-            LockedIrq guard(endpoint.output->lock);
-            endpoint.output->writer_closed = true;
-        }
         changed(transport, *endpoint.output);
     }
     if (!__atomic_sub_fetch(&transport.references, 1u, __ATOMIC_ACQ_REL)) {
@@ -631,6 +633,10 @@ long socket_shutdown(int descriptor, int how) {
     if (file->operations == &operations) {
         auto& endpoint = *static_cast<Endpoint*>(file->context);
         if (socket(*endpoint.transport)) {
+            if (how != 0) {
+                LockedIrq guard(endpoint.output->lock);
+                endpoint.output->writer_closed = true;
+            }
             if (how != 1) {
                 {
                     LockedIrq guard(endpoint.input->lock);
@@ -640,10 +646,6 @@ long socket_shutdown(int descriptor, int how) {
                 changed(*endpoint.transport, *endpoint.input);
             }
             if (how != 0) {
-                {
-                    LockedIrq guard(endpoint.output->lock);
-                    endpoint.output->writer_closed = true;
-                }
                 changed(*endpoint.transport, *endpoint.output);
             }
             result = 0;

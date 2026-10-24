@@ -1,4 +1,5 @@
 #include <kernel/acpi_namespace.hpp>
+#include <kernel/acpi_runtime.hpp>
 #if TUNIX_ACPI_NAMESPACE
 #include <kernel/virtual_memory.hpp>
 #include <kernel/acpi_resources.hpp>
@@ -18,8 +19,9 @@
 
 namespace {
 using namespace kernel;
-// One boot worker exclusively owns the interpreter, allocation budget and maps.
-// There are no installed IRQ/Notify handlers and no external interpreter entry.
+// Boot initializes the interpreter before publishing runtime entry. Allocation
+// accounting is atomic; table mappings have a separate sleeping lock. A live
+// runtime is boot-owned until reboot and is never reset beneath an evaluator.
 constexpr size_t heap_limit = 16 * 1024 * 1024;
 constexpr size_t mapping_limit = 1024 * 1024;
 
@@ -36,10 +38,33 @@ struct Map {
 Map maps[256];
 size_t charged, peak;
 bool failed, completed;
+bool live;
+thread::Mutex map_mutex;
+
+bool failure() {
+    return __atomic_load_n(&failed, __ATOMIC_ACQUIRE);
+}
+
+void fail() {
+    __atomic_store_n(&failed, true, __ATOMIC_RELEASE);
+}
+
+struct MapGuard {
+    MapGuard() {
+        if (!map_mutex.lock()) {
+            debug::panic("aml", "mapping lock failed");
+        }
+    }
+
+    ~MapGuard() {
+        map_mutex.unlock();
+    }
+};
+
 acpi::NamespaceRoots result;
 
 uacpi_status deny() {
-    failed = true;
+    fail();
     return UACPI_STATUS_DENIED;
 }
 
@@ -103,7 +128,7 @@ uacpi_iteration_decision resource(void* context, uacpi_resource* descriptor) {
     if (!acpi::append_root_resource(root, *descriptor)) {
         KLOG(error, "aml", "unsupported or invalid root resource type=%u",
              uint64_t(descriptor->type));
-        failed = true;
+        fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
     return UACPI_ITERATION_DECISION_CONTINUE;
@@ -117,7 +142,7 @@ bool integer(uacpi_namespace_node* node, const char* name, uint64_t& value) {
 
 uacpi_iteration_decision root(void* context, uacpi_namespace_node* node, uacpi_u32) {
     if (result.count == acpi::NamespaceRoots::capacity) {
-        failed = true;
+        fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
     auto& entry = result.roots[result.count];
@@ -125,12 +150,12 @@ uacpi_iteration_decision root(void* context, uacpi_namespace_node* node, uacpi_u
     uint64_t segment, base;
     if (!integer(node, "_SEG", segment) || !integer(node, "_BBN", base) || segment > UINT16_MAX ||
         base > UINT8_MAX) {
-        failed = true;
+        fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
     const char* path = uacpi_namespace_node_generate_absolute_path(node);
     if (!path) {
-        failed = true;
+        fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
     size_t i = 0;
@@ -142,12 +167,12 @@ uacpi_iteration_decision root(void* context, uacpi_namespace_node* node, uacpi_u
     uacpi_free_absolute_path(path);
     if (!fits ||
         uacpi_for_each_device_resource(node, "_CRS", resource, &entry) != UACPI_STATUS_OK ||
-        failed) {
-        failed = true;
+        failure()) {
+        fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
     if (!acpi::finish_root(entry, segment, base, result)) {
-        failed = true;
+        fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
     ++result.count;
@@ -187,16 +212,16 @@ uacpi_iteration_decision visit(void*, uacpi_namespace_node* node, uacpi_u32 dept
         }
         uacpi_free_pnp_id_list(cid);
     }
-    if (!valid || failed) {
-        failed = true;
+    if (!valid || failure()) {
+        fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
     if (!matches) {
         return UACPI_ITERATION_DECISION_CONTINUE;
     }
     uint32_t flags;
-    if (uacpi_eval_sta(node, &flags) != UACPI_STATUS_OK || failed) {
-        failed = true;
+    if (uacpi_eval_sta(node, &flags) != UACPI_STATUS_OK || failure()) {
+        fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
     // Discovery records functioning/present roots only. Enabled/ownership bits
@@ -208,36 +233,52 @@ uacpi_iteration_decision visit(void*, uacpi_namespace_node* node, uacpi_u32 dept
 }
 
 void discover(void*) {
+    if (TUNIX_ACPI_RUNTIME && !acpi::start_runtime_work()) {
+        fail();
+        return;
+    }
     auto status =
         uacpi_initialize(UACPI_FLAG_NO_ACPI_MODE | UACPI_FLAG_BAD_CSUM_FATAL |
                          UACPI_FLAG_BAD_TBL_SIGNATURE_FATAL | UACPI_FLAG_PROACTIVE_TBL_CSUM);
-    if (status == UACPI_STATUS_OK && !failed) {
+    if (status == UACPI_STATUS_OK && !failure()) {
         status = uacpi_namespace_load();
     }
-    if (status == UACPI_STATUS_OK && !failed) {
+    if (status == UACPI_STATUS_OK && !failure()) {
         status =
             uacpi_namespace_for_each_child(uacpi_namespace_root(), visit, nullptr,
                                            UACPI_OBJECT_DEVICE_BIT, UACPI_MAX_DEPTH_ANY, nullptr);
     }
-    const bool ok = status == UACPI_STATUS_OK && !failed && result.count;
+    const bool ok = status == UACPI_STATUS_OK && !failure() && result.count;
     KLOG(debug, "aml", "namespace query status=%s accepted=%u roots=%u peak-bytes=%u",
-         uacpi_status_to_string(status), uint64_t(ok), uint64_t(result.count), uint64_t(peak));
-    // No namespace pointers escape. Reset also proves that table/temporary map
-    // ownership is independent of the copied result.
+         uacpi_status_to_string(status), uint64_t(ok), uint64_t(result.count),
+         uint64_t(__atomic_load_n(&peak, __ATOMIC_ACQUIRE)));
+    if (ok && TUNIX_ACPI_RUNTIME) {
+        __atomic_store_n(&live, true, __ATOMIC_RELEASE);
+        completed = true;
+        if (TUNIX_ACPI_RUNTIME_TEST && !acpi::runtime_self_test()) {
+            debug::panic("acpi", "runtime lifecycle self-test failed");
+        }
+        KLOG(info, "acpi", "runtime retained profile=discovery bytes=%u pending=%u",
+             uint64_t(__atomic_load_n(&charged, __ATOMIC_ACQUIRE)), acpi::runtime_work_pending());
+        return;
+    }
     uacpi_state_reset();
+    if (TUNIX_ACPI_RUNTIME) {
+        acpi::stop_runtime_work();
+    }
     size_t retained_maps = 0;
     for (const auto& map : maps) {
         if (map.pointer) {
             ++retained_maps;
-            failed = true;
+            fail();
         }
     }
     KLOG(debug, "aml", "interpreter cleanup bytes=%u mappings=%u", uint64_t(charged),
          uint64_t(retained_maps));
     if (charged) {
-        failed = true;
+        fail();
     }
-    completed = ok && !failed;
+    completed = ok && !failure();
     if (!completed) {
         result = {};
     }
@@ -270,27 +311,36 @@ void uacpi_install_default_address_space_handlers() {
     for (const auto space : spaces) {
         if (uacpi_install_address_space_handler(uacpi_namespace_root(), space, query_region,
                                                 nullptr) != UACPI_STATUS_OK) {
-            failed = true;
+            fail();
         }
     }
 }
 
 void* uacpi_kernel_alloc(uacpi_size bytes) {
-    if (!bytes || bytes > heap_limit - charged ||
-        sizeof(Allocation) > heap_limit - charged - bytes) {
-        failed = true;
+    if (!bytes || bytes > heap_limit - sizeof(Allocation)) {
+        fail();
         return nullptr;
     }
-    auto* allocation =
-        static_cast<Allocation*>(kernel::memory::allocate(bytes + sizeof(Allocation)));
+    const size_t amount = bytes + sizeof(Allocation);
+    auto used = __atomic_load_n(&charged, __ATOMIC_RELAXED);
+    do {
+        if (amount > heap_limit - used) {
+            fail();
+            return nullptr;
+        }
+    } while (!__atomic_compare_exchange_n(&charged, &used, used + amount, false, __ATOMIC_ACQ_REL,
+                                          __ATOMIC_RELAXED));
+    auto* allocation = static_cast<Allocation*>(kernel::memory::allocate(amount));
     if (!allocation) {
-        failed = true;
+        __atomic_sub_fetch(&charged, amount, __ATOMIC_RELEASE);
+        fail();
         return nullptr;
     }
-    allocation->bytes = bytes + sizeof(Allocation);
-    charged += allocation->bytes;
-    if (charged > peak) {
-        peak = charged;
+    allocation->bytes = amount;
+    auto high = __atomic_load_n(&peak, __ATOMIC_RELAXED);
+    while (high < used + amount &&
+           !__atomic_compare_exchange_n(&peak, &high, used + amount, false, __ATOMIC_RELAXED,
+                                        __ATOMIC_RELAXED)) {
     }
     return allocation + 1;
 }
@@ -298,7 +348,7 @@ void* uacpi_kernel_alloc(uacpi_size bytes) {
 void uacpi_kernel_free(void* pointer) {
     if (pointer) {
         auto* allocation = static_cast<Allocation*>(pointer) - 1;
-        charged -= allocation->bytes;
+        __atomic_sub_fetch(&charged, allocation->bytes, __ATOMIC_RELEASE);
         if (!kernel::memory::deallocate(allocation)) {
             kernel::debug::panic("aml", "invalid interpreter allocation");
         }
@@ -315,8 +365,9 @@ uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr* out) {
 }
 
 void* uacpi_kernel_map(uacpi_phys_addr address, uacpi_size bytes) {
+    MapGuard guard;
     if (!bytes || bytes > mapping_limit || bytes > UINT64_MAX - address) {
-        failed = true;
+        fail();
         return UACPI_MAP_FAILED;
     }
     for (auto& map : maps) {
@@ -334,17 +385,18 @@ void* uacpi_kernel_map(uacpi_phys_addr address, uacpi_size bytes) {
             KLOG(error, "aml", "firmware map rejected address=%x bytes=%u", address,
                  uint64_t(bytes));
             uacpi_kernel_free(allocation);
-            failed = true;
+            fail();
             return UACPI_MAP_FAILED;
         }
         map = {allocation, pointer, bytes};
         return pointer;
     }
-    failed = true;
+    fail();
     return UACPI_MAP_FAILED;
 }
 
 void uacpi_kernel_unmap(void* pointer, uacpi_size bytes) {
+    MapGuard guard;
     for (auto& map : maps) {
         if (map.pointer == pointer && map.bytes == bytes) {
             uacpi_kernel_free(map.allocation);
@@ -356,8 +408,8 @@ void uacpi_kernel_unmap(void* pointer, uacpi_size bytes) {
 }
 
 void uacpi_kernel_log(uacpi_log_level level, const char* message) {
-    if (level == UACPI_LOG_ERROR) {
-        failed = true; // Table-load failures must not publish a partial namespace.
+    if (level == UACPI_LOG_ERROR && !__atomic_load_n(&live, __ATOMIC_ACQUIRE)) {
+        fail(); // Table-load failures must not publish a partial namespace.
     }
     if (level == UACPI_LOG_ERROR || level == UACPI_LOG_WARN || TUNIX_LOG_LEVEL >= 3) {
         kernel::console::printf("acpi-aml: %s", message);
@@ -374,12 +426,12 @@ void uacpi_kernel_stall(uacpi_u8 microseconds) {
 
 void uacpi_kernel_sleep(uacpi_u64 milliseconds) {
     // A discovery query must not stall boot indefinitely outside AML While loops.
-    if (milliseconds > 1000) {
-        failed = true;
+    if (!TUNIX_ACPI_RUNTIME && milliseconds > 1000) {
+        fail();
         return;
     }
     if (milliseconds && !kernel::thread::sleep_until(deadline(milliseconds))) {
-        failed = true;
+        fail();
     }
 }
 
@@ -410,15 +462,20 @@ uacpi_status uacpi_kernel_wait_for_semaphore(uacpi_handle handle, uacpi_u16 time
     if (!timeout) {
         return Semaphore::take(handle) ? UACPI_STATUS_OK : UACPI_STATUS_TIMEOUT;
     }
-    // There is one interpreter worker: an unbounded firmware Event wait cannot
-    // gain a signal from an ACPI interrupt in this profile. Bound it explicitly.
-    const auto limit = deadline(timeout == 0xffff ? 1000 : timeout);
+    // Discovery-only has no event producers; bound its otherwise infinite
+    // waits. The persistent runtime honors uACPI semaphore timeout semantics.
+    const auto limit = timeout == 0xffff && TUNIX_ACPI_RUNTIME
+                           ? UINT64_MAX
+                           : deadline(timeout == 0xffff ? 1000 : timeout);
     const auto result = semaphore.waiters.wait(Semaphore::take, handle, limit);
     if (result == kernel::thread::WaitResult::ready) {
         return UACPI_STATUS_OK;
     }
-    failed = true;
-    return UACPI_STATUS_TIMEOUT;
+    if (!TUNIX_ACPI_RUNTIME) {
+        fail();
+    }
+    return result == kernel::thread::WaitResult::timed_out ? UACPI_STATUS_TIMEOUT
+                                                           : UACPI_STATUS_INTERNAL_ERROR;
 }
 
 void uacpi_kernel_signal_semaphore(uacpi_handle handle) {
@@ -481,11 +538,11 @@ DENIED_IO(32)
 #undef DENIED_IO
 #define DENIED_MMIO(bits)                                                                          \
     uacpi_u##bits uacpi_kernel_mmio_read##bits(void*) {                                            \
-        failed = true;                                                                             \
+        fail();                                                                                    \
         return 0;                                                                                  \
     }                                                                                              \
     void uacpi_kernel_mmio_write##bits(void*, uacpi_u##bits) {                                     \
-        failed = true;                                                                             \
+        fail();                                                                                    \
     }
 DENIED_MMIO(8)
 DENIED_MMIO(16)
@@ -505,28 +562,66 @@ uacpi_status uacpi_kernel_install_interrupt_handler(uacpi_u32, uacpi_interrupt_h
 uacpi_status uacpi_kernel_uninstall_interrupt_handler(uacpi_interrupt_handler, uacpi_handle) {
     return deny();
 }
-
-// No Notify handlers are installed; work creation must fail rather than lose a
-// scheduled callback or leak its enrollment. SCI/GPE is compiled out.
-uacpi_handle uacpi_kernel_create_work_item() {
-    failed = true;
-    return nullptr;
-}
-
-void uacpi_kernel_free_work_item(uacpi_handle) {
-    kernel::debug::panic("aml", "unexpected work item");
-}
-
-void uacpi_kernel_schedule_work(uacpi_work_type, uacpi_handle, uacpi_work_handler, uacpi_handle) {
-    kernel::debug::panic("aml", "unexpected asynchronous work");
-}
-
-uacpi_status uacpi_kernel_wait_for_work_completion() {
-    return UACPI_STATUS_OK;
-}
 }
 
 namespace kernel::acpi {
+bool runtime_ready() {
+    return __atomic_load_n(&live, __ATOMIC_ACQUIRE);
+}
+
+bool evaluate_integer(const char* path, uint64_t& value) {
+    if (!runtime_ready() || !thread::current() || !path) {
+        return false;
+    }
+    return uacpi_eval_simple_integer(nullptr, path, &value) == UACPI_STATUS_OK;
+}
+
+namespace {
+struct EvalTest {
+    bool ok = true;
+};
+
+void eval_test(void* pointer) {
+    auto& test = *static_cast<EvalTest*>(pointer);
+    for (unsigned i = 0; i < 64; ++i) {
+        uint64_t value;
+        if (!evaluate_integer("\\_REV", value) || value != 2) {
+            test.ok = false;
+            break;
+        }
+        thread::yield();
+    }
+}
+}
+
+bool runtime_self_test() {
+    if (!runtime_work_self_test()) {
+        return false;
+    }
+    EvalTest tests[2];
+    thread::Thread* threads[2]{};
+    bool ok = true;
+    for (unsigned i = 0; i < 2; ++i) {
+        threads[i] = thread::create(eval_test, &tests[i]);
+        if (!threads[i]) {
+            ok = false;
+        }
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        if (threads[i]) {
+            if (thread::join(*threads[i]) != thread::WaitResult::ready ||
+                !thread::reap(*threads[i])) {
+                debug::panic("acpi-test", "evaluator retirement failed");
+            }
+        }
+        ok &= tests[i].ok;
+    }
+    if (ok) {
+        KLOG(info, "acpi", "persistent concurrent evaluation passed");
+    }
+    return ok;
+}
+
 const NamespaceRoots& namespace_roots() {
     return result;
 }
@@ -565,13 +660,21 @@ bool discover_namespace() {
                  uint64_t(window.producer));
         }
     }
-    KLOG(debug, "acpi",
-         "namespace roots copied; interpreter released; hardware ownership unchanged");
+    KLOG(debug, "acpi", "namespace roots copied; interpreter %s; hardware ownership unchanged",
+         TUNIX_ACPI_RUNTIME ? "retained" : "released");
     return true;
 }
 }
 #else
 namespace kernel::acpi {
+bool runtime_ready() {
+    return false;
+}
+
+bool evaluate_integer(const char*, uint64_t&) {
+    return false;
+}
+
 bool discover_namespace() {
     return false;
 }
