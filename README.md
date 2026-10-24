@@ -318,6 +318,7 @@ regions and does not initialize firmware devices, so some physical roots remain
 unsupported. Inventory never authorizes assignment or sizes BARs.
 
 `make -j2 test-pci-discovery` and `test-pci-discovery-uefi` compare inventory with
-QMP under no/Intel/AMD IOMMU firmware. Q35-specific resource acquisition, VT-d
+QMP under no/Intel/AMD IOMMU firmware. `test-pci-pc` and `test-pci-pc-uefi` cover
+non-Q35 i440FX AUTO/CF8 discovery. Run VM targets sequentially. Q35-specific resource acquisition, VT-d
 isolation and EDU grants remain separate opt-in laboratory tests. See
 [the current device-protection scope](docs/device-protection.md).

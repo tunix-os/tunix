@@ -6,7 +6,6 @@ The Q35 resource/activation harness is separate. Historical D1-D6 checkpoints
 below describe the defaults at those checkpoints; see the general-discovery
 stages at the end for current contracts.
 
-
 Status: D0-D6 are implemented and qualified for the opt-in Intel VT-d/Q35
 laboratory profile (2026-10-22). AMD-Vi completion and physical-platform
 qualification remain deferred by explicit sequencing approval. The staged proposal
@@ -611,7 +610,8 @@ ambiguity mask. QEMU 11.1.2's AMD IOMMU exposes this case with two MSI
 entries; later programming must resolve it explicitly. Raw assigned BAR values
 are copied without size probing; their extents remain unknown.
 
-`PCI_DISCOVERY=off` is the default. The `ecam` and `legacy` opt-ins enable the
+At the D1 checkpoint, `PCI_DISCOVERY=off` was the default. The `ecam` and
+`legacy` opt-ins enabled the
 [Q35 laboratory adapter](../kernel/pci/q35.cpp) in ordinary kernel thread context
 after SMP startup. It checks Q35 host-bridge identity and requires one segment-zero,
 bus-0..255, 256-MiB MCFG window in the supported Q35 range. It rejects overlap with
@@ -668,7 +668,8 @@ integration. DMA and userspace activation remain gated until their later stages.
 
 The initial `ACPI_NAMESPACE=1` discovery foundation uses a pinned, vendored
 [uACPI 7.0.0](../third_party/uacpi/README.tunix.md) interpreter and resource decoder;
-its default is zero. There is no hand-written AML parser. Upstream files are
+its default was zero at this checkpoint (general discovery now enables it).
+There is no hand-written AML parser. Upstream files are
 unchanged, and ordinary builds need no network access. C objects use freestanding,
 GPR-only production flags and participate in the instruction audit.
 
@@ -1295,3 +1296,70 @@ partial inventory, rejected operation-region access and cleanup with continued
 boot. The namespace runner now removes stale serial files before starting QEMU,
 preventing results from earlier runs being accepted during startup. ACPI/PCI host
 checks and the production GPR audit passed.
+
+## General discovery contracts and stage 5 qualification (2026-10-24)
+
+The generic scanner, firmware root adapter, transports and summary contain no
+Q35 identity/layout requirement. `kernel/pci/q35.cpp` is solely the explicit
+activation harness; it validates its fixture after general discovery and owns
+its restricted writer. The inventory's configuration interface has no write
+operation. Legacy CF8 writes select a read transaction and restore the previous
+selector; they never write CFC configuration data.
+
+The copied namespace supplies root identity and bus bounds; MCFG supplies access
+routes, not root ownership. AUTO prefers ECAM and only considers x86 mechanism
+#1 after an absent MCFG and a successful serialized selector probe. It does not
+invent roots, renumber bridges, fill ECAM holes or enable bus masters. Explicit
+`legacy` is a diagnostic override. Both access paths require firmware roots.
+Every root's entire advertised bus range must have supported configuration access;
+a missing route makes that root unsupported without publishing part of it.
+
+`Discovery` retains up to 32 root outcomes and 512 total functions. Independent
+completed roots survive another root's failure. Per-root counts/parent indexes
+refer to the aggregate immutable boot inventory. Overlapping or inverted root ranges are rejected
+before access, malformed capability chains roll back their root, and exhausting
+the aggregate function budget discards the whole affected root. Partial snapshots
+are diagnostic and cannot enter the activation harness. The existing
+`diagnostic_only` function flag also records unknown/ambiguous capabilities and
+limited legacy configuration visibility; it is not a driver-binding decision.
+
+Firmware-dependent operation regions, ACPI initialization/ownership, unconfigured
+bridge setup, ARI/SR-IOV enumeration and hotplug remain outside this boot profile.
+These limits are reported rather than replaced by Q35 assumptions. Some physical
+firmware therefore still cannot supply a usable root snapshot. No physical-device
+qualification or AMD-Vi completion is claimed by these emulator checks.
+
+Permanent non-Q35 tests are `test-pci-pc` and `test-pci-pc-uefi`: i440FX with two
+multifunction bridge entries and downstream endpoints, MCFG absent, AUTO selecting
+CF8, with every discovered function compared against QMP. The PCI runner also
+requires the platform summary before userspace and verifies that inventory alone
+does not claim enabled isolation. Namespace injection rejects unsupported AML,
+proves zero retained interpreter allocations/maps, and checks that rejection
+publishes no PCI functions while AUTO still reaches userspace. Host coverage
+includes multiple segments/windows, nonzero starting buses, mixed configuration
+limits, ambiguous/overflowing apertures, independent-root rollback, parent-index
+rebasing and aggregate capacity exhaustion. These are functional checks.
+
+Validation completed on the N100 with sequential two-vCPU KVM guests:
+
+- Full `make -j2 test` host suite, including ASan/UBSan and new routing/publication
+  limits; GPR audits in every changed kernel profile.
+- Q35 AUTO BIOS/OVMF inventories under no/Intel/AMD IOMMU firmware; i440FX AUTO
+  BIOS/OVMF inventories; explicit CF8; explicit ECAM rejection without MCFG.
+- All ten AML injection cases on BIOS and OVMF, including partial discovery and
+  rejected-namespace continuation with zero published functions.
+- Q35 resource/BAR acquisition on BIOS/OVMF under all three firmware profiles.
+- Intel VT-d D5 userspace grants and D6 quarantine/invalidation-timeout containment
+  on BIOS/OVMF, including actual DMA, interrupt isolation and remapped keyboard.
+- Service AUTO, required WAITPKG and feature-masked fallback. Required WAITPKG
+  had usable mask 0x2 after qualification, a validated common TSC, 1,637 worker
+  hardware attempts, 298 dispatcher attempts and zero PAUSE fallback. Masked
+  AUTO had zero hardware attempts and passed through fallback.
+- Production SELF_TESTS=0/SCHED_DEBUG=0 Bash BIOS/OVMF boots, 5 GiB UEFI RAM,
+  BIOS VGA and UEFI RGB keyboard/editing/EOF checks; discovery-off boot.
+
+All 28 final validation jobs passed. Commands/results and logs are retained in
+`build/pci-general/validation/`; detailed QMP/serial evidence remains in the
+individual target result directories. The maintained QEMU submodule was unchanged.
+These results qualify the implemented discovery profile, not physical hardware
+ownership, firmware takeover or performance. AMD-Vi completion remains deferred.

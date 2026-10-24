@@ -33,23 +33,30 @@ def qmp_inventory(buses):
 
 
 def run(args, iommu):
-    label = f'{"uefi" if args.uefi else "bios"}-{iommu}-{args.transport}'
+    label = f'{args.machine}-{"uefi" if args.uefi else "bios"}-{iommu}-{args.transport}'
     args.output.mkdir(parents=True, exist_ok=True)
     serial = (args.output / f'{label}.serial').resolve()
     log_path = args.output / f'{label}.qemu.log'
     with tempfile.TemporaryDirectory(prefix='tunix-pci-') as work, log_path.open('w+b') as log:
         work = Path(work)
-        command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
+        command = [str(LOCAL_QEMU), '-machine', f'{args.machine},kernel-irqchip=split',
                    '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', '512M',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
                    '-qmp', f'unix:{work}/qmp.sock,server=on,wait=off',
-                   '-device', 'pcie-root-port,id=rp1,bus=pcie.0,addr=2.0,multifunction=on',
-                   '-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=2.1,chassis=2',
-                   '-device', 'pcie-pci-bridge,id=bridge,bus=rp1',
-                   '-device', 'e1000,bus=bridge,addr=3',
-                   '-device', 'e1000e,bus=rp2,addr=0', *uefi.flags(args, work)]
+                   *uefi.flags(args, work)]
+        if args.machine == 'q35':
+            command += ['-device', 'pcie-root-port,id=rp1,bus=pcie.0,addr=2.0,multifunction=on',
+                        '-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=2.1,chassis=2',
+                        '-device', 'pcie-pci-bridge,id=bridge,bus=rp1',
+                        '-device', 'e1000,bus=bridge,addr=3',
+                        '-device', 'e1000e,bus=rp2,addr=0']
+        else:
+            command += ['-device', 'pci-bridge,id=br1,bus=pci.0,addr=3.0,chassis_nr=1,multifunction=on',
+                        '-device', 'pci-bridge,id=br2,bus=pci.0,addr=3.1,chassis_nr=2',
+                        '-device', 'e1000,bus=br1,addr=3',
+                        '-device', 'e1000,bus=br2,addr=0']
         if args.resources:
             command += ['-device', 'pcie-root-port,id=rp3,bus=pcie.0,addr=3,chassis=3',
                         '-device', 'pcie-pci-bridge,id=testbridge,bus=rp3',
@@ -93,11 +100,19 @@ def run(args, iommu):
             if not match:
                 raise RuntimeError(f'{label}: missing firmware summary')
             mcfg, dmar, ivrs = map(int, match.groups())
-            if mcfg != 1 or bool(dmar) != (iommu == 'intel') or bool(ivrs) != (iommu == 'amd'):
+            if mcfg != (1 if args.machine == 'q35' else 0) or bool(dmar) != (iommu == 'intel') or bool(ivrs) != (iommu == 'amd'):
                 raise RuntimeError(f'{label}: unexpected firmware tables {match.groups()}')
             marker = f'pci: read-only inventory complete functions={len(guest)} transport={args.transport}'
             if marker not in output:
                 raise RuntimeError(f'{label}: missing completion marker')
+            if output.index(marker) >= output.index('userspace: init PID=1 ring 3 ready'):
+                raise RuntimeError(f'{label}: summary was emitted after userspace')
+            for summary in ('acpi: RSDP revision=', 'platform: CPUs enabled=2 online=2',
+                            'clock: selected=', 'iommu: DMAR='):
+                if summary not in output:
+                    raise RuntimeError(f'{label}: missing platform summary {summary}')
+            if not args.resources and 'DMA=not enabled by tunix interrupt-remapping=not enabled by tunix' not in output:
+                raise RuntimeError(f'{label}: inventory implied active isolation')
             if args.resources:
                 actual = {}
                 for row in re.findall(r'pci: BAR (0x[0-9a-f]+):(0x[0-9a-f]+):(0x[0-9a-f]+)\.(0x[0-9a-f]+) '
@@ -153,9 +168,12 @@ def main():
     parser.add_argument('--iommu', choices=('all', 'none', 'intel', 'amd'), default='all')
     parser.add_argument('--resources', action='store_true', help='add owned test devices and compare BAR extents')
     parser.add_argument('--namespace', action='store_true', help='require AML root/cleanup evidence')
+    parser.add_argument('--machine', choices=('q35', 'pc'), default='q35')
     parser.add_argument('--transport', choices=('ECAM', 'CF8'), default='ECAM')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.machine == 'pc' and (args.iommu != 'none' or args.resources or args.transport != 'CF8'):
+        parser.error('pc profile requires --iommu none --transport CF8 and no resource harness')
     for iommu in ('none', 'intel', 'amd') if args.iommu == 'all' else (args.iommu,):
         run(args, iommu)
 

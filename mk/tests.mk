@@ -670,6 +670,15 @@ test-pci-legacy: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-legacy-test" PCI_DISCOVERY=legacy BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/pci_test.py --transport CF8 --iommu none --disk "$(BUILD_DIR)/pci-legacy-test/images/tunix.img" --output "$(BUILD_DIR)/pci-legacy-test/results"
 
+# Non-Q35 AUTO coverage: firmware roots and CF8 without any MCFG allocation.
+.PHONY: test-pci-pc test-pci-pc-uefi
+test-pci-pc: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-test" PCI_DISCOVERY=auto BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/pci_test.py --machine pc --transport CF8 --iommu none --disk "$(BUILD_DIR)/pci-test/images/tunix.img" --output "$(BUILD_DIR)/pci-test/results"
+test-pci-pc-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-test" PCI_DISCOVERY=auto BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/pci_test.py --machine pc --transport CF8 --iommu none --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/pci-test/images/tunix-uefi.img" --output "$(BUILD_DIR)/pci-test/results"
+
 .PHONY: test-acpi-resources
 test: test-acpi-resources
 test-acpi-resources: $(BUILD_DIR)/tests/acpi_resources_test

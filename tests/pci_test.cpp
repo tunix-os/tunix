@@ -441,7 +441,30 @@ static void publication_tests() {
     assert(before == f.functions);
 }
 
+static void publication_limit_tests() {
+    using namespace pci;
+    Fabric f;
+    for (unsigned segment = 1; segment <= 3; ++segment) {
+        for (unsigned dev = 0; dev < 32; ++dev) {
+            for (unsigned fn = 0; fn < 8; ++fn) {
+                f.add(32, dev, fn, 0x80, segment);
+            }
+        }
+    }
+    const Root roots[]{{1, 32, 32}, {2, 32, 32}, {3, 32, 32}};
+    discover_roots({&f, Fabric::read, 4096}, roots, 3, snapshot, inventory);
+    assert(snapshot.state == DiscoveryState::partial && snapshot.inventory.count == 512);
+    assert(snapshot.roots[0].count == 256 && snapshot.roots[1].count == 256);
+    assert(snapshot.roots[2].state == DiscoveryState::failed);
+    assert(snapshot.roots[2].error == Error::limit && snapshot.roots[2].count == 0);
+    const size_t reads = f.reads;
+    discover_roots({&f, Fabric::read, 4096}, roots, 33, snapshot, inventory);
+    assert(snapshot.state == DiscoveryState::failed && !snapshot.inventory.count);
+    assert(f.reads == reads);
+}
+
 int main() {
+    publication_limit_tests();
     publication_tests();
     routing_tests();
     firmware_tests();

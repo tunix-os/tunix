@@ -126,6 +126,8 @@ def run(args, case):
                 if ('namespace discovery unavailable; PCI roots not published' not in output or
                         'keytest: ready>' not in output or '[panic]' in output or marker in output):
                     raise RuntimeError(f'{label}: invalid firmware was not rejected; see {serial}')
+                if 'pci: read-only inventory unavailable functions=0' not in output:
+                    raise RuntimeError(f'{label}: rejected namespace published PCI functions')
                 if 'interpreter cleanup bytes=0 mappings=0' not in output:
                     raise RuntimeError(f'{label}: failure did not release interpreter state; see {serial}')
                 if case in ('io-write', 'memory-read', 'load-write') and 'operation region access denied' not in output:

@@ -221,7 +221,11 @@ complete snapshot. Per-root results never publish a truncated root or confer
 device authority. The separate Q35 activation harness requires complete discovery. `make test-pci` covers production parsers/scanner under
 ASan/UBSan. Run `make -j2 test-pci-discovery`, `test-pci-discovery-uefi`, and
 `test-pci-legacy` sequentially: two KVM vCPUs, QMP inventory comparison, userspace
-startup, no/Intel/AMD IOMMU firmware profiles. The platform adapter maps one ECAM
+startup, no/Intel/AMD IOMMU firmware profiles. `test-pci-pc` and
+`test-pci-pc-uefi` check non-Q35 i440FX AUTO/CF8 discovery against QMP. Namespace
+and acquisition targets request LOG_LEVEL=3 for detailed cleanup/window evidence;
+normal info output is the compact pre-userspace platform summary. The platform
+adapter maps one ECAM
 function page at a time; CF8 selector writes are serialized/restored, and neither
 transport writes configuration data. Firmware tables are bounded to 16 KiB and
 128 indexed records each; unknown records remain diagnostic. MCFG does not
