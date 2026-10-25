@@ -47,8 +47,11 @@ enforce extent bounds and kernel port exclusions; CF8 transactions share the
 inventory selector lock. PCI routing uses validated MCFG, or legacy access only
 when MCFG is absent. The basic PCI header remains outside firmware write access.
 Hardware initialization failures retain state and stop; interpreter reset cannot
-roll back completed hardware writes. Shared assignment ownership remains a
-later stage, so `ACPI_HARDWARE=1` currently excludes `PCI_RESOURCES=1`.
+roll back completed hardware writes. Firmware and device claims now share a boot-long ownership index. System
+reservations and root consumers are retained; live mappings/configuration opens
+cannot overlap an assigned device. The EDU laboratory supports this profile.
+The variable-sized pci-testdev acquisition fixture still requires discovery-only
+operation, because its complete BAR extents are unknown before probing.
 
 Interpreter allocations are charged against 16 MiB, each map is at most 1 MiB,
 and there are at most 256 simultaneous maps. AML call depth is 64 and each loop

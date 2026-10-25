@@ -1506,3 +1506,47 @@ PCI/MMIO/PIO accesses, resource rejection, and three separately triggered/acknow
 SCI power-button events per positive guest. Logs are under
 `build/acpi-hardware/results/`. Shared ownership/remapper coordination remains A4;
 this profile is still opt-in and cannot be combined with device assignment yet.
+
+### A4: firmware reservations and ownership coordination
+
+A generic, allocation-free ownership index now arbitrates firmware and device
+extents in memory, I/O and segment-qualified PCI-function namespaces. Its 1,024
+records are boot-long: same-owner aliases may overlap, conflicting owners cannot,
+and saturation rejects admission without removing earlier claims. The short
+IRQ-safe lock covers metadata only. Root/bridge placement still uses the separate
+hierarchical resource registry; a placement window alone never grants access.
+
+Firmware regions, fixed registers, FACS, PCIConfig opens, root consumer windows
+and PNP0C01/PNP0C02 system resources reserve their extents before device acquisition.
+System IDs are recognized through either `_HID` or `_CID`. System-resource address
+descriptors remain reservations even when labeled Producer; only PCI root windows
+are allocation apertures. Existing checked fixed/untranslated resource semantics
+apply. Unsupported descriptors fail explicitly; IRQ/ISA DMA remain owned without
+an assignment API. This does not implement translated/subtractive resource routing.
+
+Each root receives a PCI `_OSC` revision-1 query with zero optional support and
+zero requested control. Missing `_OSC` is allowed. Malformed results, status errors
+or unsolicited bits reject the hardware profile; no native hotplug, PME, AER,
+SHPC or other unimplemented service is advertised or taken from firmware.
+
+Device claims share the index before hardware access, including known EDU BAR
+extents before quiescence reads. A later AML reservation cannot reopen an assigned
+BAR/function. The variable-sized pci-testdev acquisition fixture remains limited
+to discovery-only operation: live firmware needs known complete extents before
+changing decoding. This is a laboratory admission limit, not a chipset assumption
+in the platform parser. Physical device assignment remains separately gated.
+
+The generic SCI pause/resume protocol closes kernel evaluation admission, drains
+callbacks with SCI live, retires accepted vectors, then permits remapper activation.
+If retirement publishes more work, delivery is restored before draining/retrying.
+The bounded transition retains firmware state and callback storage; resumed routes
+use the new remapper. Delivery suspension is not device/DMA quiescence evidence.
+The EDU VT-d laboratory now exercises this protocol with live ACPI enabled.
+
+Validation passed: sanitizer ownership tests cover both conflict directions,
+segment separation, same-owner aliases, bounds, saturation and unchanged prior
+claims after rejection. BIOS/OVMF fixtures on Q35/i440FX cover `_CID` system
+reservations, real region transactions, SCI delivery, malformed/unsolicited `_OSC`
+rejection, and protected-resource failures. VT-d MSI isolation and remapped
+keyboard/SCI delivery passed with live ACPI on BIOS and OVMF. Logs are under
+`build/acpi-hardware/results/` and `build/acpi-ownership/iommu-interrupts/results/`.

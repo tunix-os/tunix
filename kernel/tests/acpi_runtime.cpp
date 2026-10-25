@@ -1,5 +1,6 @@
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/acpi.hpp>
+#include <kernel/device_ownership.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/debug.hpp>
 #if TUNIX_ACPI_NAMESPACE
@@ -80,6 +81,10 @@ bool runtime_memory_self_test() {
                 return false;
             }
         }
+        if (device::reserve_ownership({device::SpaceKind::io, 0}, {0x520, 0x528}, 999)) {
+            return false;
+        }
+        KLOG(info, "acpi", "firmware _CID/_CRS reservation conflict passed");
         KLOG(info, "acpi", "AML PCIConfig/MMIO/PIO live access passed");
     }
     if (ok) {

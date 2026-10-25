@@ -1,3 +1,4 @@
+#include <kernel/acpi_runtime.hpp>
 #include <kernel/iommu_interrupt_test.hpp>
 #include <kernel/irq.hpp>
 #include <kernel/device_event.hpp>
@@ -85,14 +86,17 @@ bool test_interrupts(Engine& engine, const Scope* scopes, const acpi::Ecam& ecam
     uint16_t source;
     if (platform.io_apic_count != 1 ||
         resolve_ioapic(platform.io, scope, platform.io_apics[0].id, source) != ScopeError::none ||
-        !irq::finish_self_tests() || !irq::remapping_quiescent() ||
-        !engine.enable_interrupts(source) ||
+        !irq::finish_self_tests() || !acpi::pause_runtime_delivery() ||
+        !irq::remapping_quiescent() || !engine.enable_interrupts(source) ||
         !irq::install_remapper(
             [](void* p, uint32_t dest, uint8_t vector, bool level, uint64_t& entry) {
                 return static_cast<Engine*>(p)->ioapic_entry(dest, vector, level, entry);
             },
             &engine)) {
         console::write("iommu: interrupt transition failed\n");
+        return false;
+    }
+    if (!acpi::resume_runtime_delivery()) {
         return false;
     }
     console::write("iommu: interrupt remapping active; CFIS=0 compatibility blocking requested\n");

@@ -1,9 +1,31 @@
 #include <kernel/device_resources.hpp>
+#include <kernel/device_ownership.hpp>
 #include <cassert>
 #include <cstdio>
 using namespace kernel::device;
 
 int main() {
+    OwnershipLedger ownership;
+    const Space mem{SpaceKind::memory, 0}, cfg{SpaceKind::configuration, 3};
+    assert(ownership.reserve(mem, {0x1000, 0x2000}, 0));
+    assert(ownership.reserve(mem, {0x1800, 0x1900}, 0) && ownership.count() == 1);
+    assert(!ownership.reserve(mem, {0x1800, 0x2800}, 7));
+    assert(ownership.reserve(mem, {0x2000, 0x3000}, 7));
+    assert(!ownership.reserve(mem, {0x1800, 0x2800}, 0));
+    assert(ownership.count() == 2);
+    assert(!ownership.reserve(mem, {0x1000, 0x1100}, 8));
+    assert(ownership.reserve(cfg, {256, 257}, 0));
+    assert(!ownership.reserve(cfg, {256, 257}, 7));
+    assert(ownership.reserve({SpaceKind::configuration, 4}, {256, 257}, 7));
+    assert(!ownership.reserve({SpaceKind::io, 0}, {65535, 65537}, 0));
+    assert(!ownership.reserve({SpaceKind::bus, 0}, {0, 1}, 0));
+    assert(!ownership.reserve(mem, {5, 5}, 0));
+    for (size_t i = ownership.count(); i < OwnershipLedger::capacity; ++i) {
+        assert(ownership.reserve(mem, {0x10000 + 2 * i, 0x10001 + 2 * i}, 0));
+    }
+    assert(!ownership.reserve(mem, {0x8000, 0x8001}, 0));
+    assert(ownership.reserve(mem, {0x1800, 0x1900}, 0));
+
     ResourceRegistry registry;
     ResourceNode root, bridge, bar, other, reused;
     ResourceToken r, b, leaf, temporary;

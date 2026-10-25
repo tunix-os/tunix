@@ -95,9 +95,6 @@ ifeq ($(ACPI_HARDWARE),1)
 ifneq ($(ACPI_RUNTIME),1)
 $(error ACPI_HARDWARE=1 requires ACPI_RUNTIME=1)
 endif
-ifeq ($(PCI_RESOURCES),1)
-$(error ACPI_HARDWARE and PCI_RESOURCES require the pending shared ownership transition)
-endif
 endif
 ifeq ($(filter $(ACPI_HARDWARE),0 1),)
 $(error ACPI_HARDWARE must be 0 or 1)

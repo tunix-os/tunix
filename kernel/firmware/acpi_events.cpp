@@ -18,6 +18,7 @@ struct Interrupt {
     irq::Route* route = nullptr;
     uacpi_interrupt_handler handler = nullptr;
     void* context = nullptr;
+    bool retired = false;
 };
 
 // Match the interrupt core's route admission bound. Storage and vector
@@ -44,6 +45,72 @@ bool retire(Interrupt& source) {
 }
 
 namespace kernel::acpi {
+bool resume_runtime_delivery() {
+    if (!TUNIX_ACPI_HARDWARE || !runtime_ready()) {
+        return true;
+    }
+    if (x86::current_cpu().id.value) {
+        return false;
+    }
+    for (auto& source : sources) {
+        if (!source.route) {
+            continue;
+        }
+        if (source.retired) {
+            auto* old = source.route;
+            source.route = irq::create(old->gsi, old->level, old->low, deliver, &source);
+            if (!source.route) {
+                debug::panic("acpi", "SCI resume lost retained route");
+            }
+            source.retired = false;
+        }
+        if (!irq::unmask(*source.route)) {
+            debug::panic("acpi", "SCI resume failed");
+        }
+    }
+    open_evaluation_admission();
+    return true;
+}
+
+bool pause_runtime_delivery() {
+    if (!TUNIX_ACPI_HARDWARE || !runtime_ready()) {
+        return true;
+    }
+    if (x86::current_cpu().id.value || !close_evaluation_admission()) {
+        return false;
+    }
+    x86::IrqGuard restore;
+    x86::enable_interrupts();
+    const auto begin = clock::reference_now();
+    do {
+        // Leave SCI live while callbacks drain: AML may need the global-lock
+        // release interrupt. Never wait for a callback with its source masked.
+        if (runtime_work_pending()) {
+            thread::yield();
+            continue;
+        }
+        bool ok = true;
+        for (auto& source : sources) {
+            if (source.route && !source.retired) {
+                source.retired = retire(source);
+                ok &= source.retired;
+            }
+        }
+        if (ok && !runtime_work_pending()) {
+            KLOG(info, "acpi", "SCI delivery and callbacks paused for remapper transition");
+            return true;
+        }
+        // An accepted vector may have submitted work while retiring. Restore
+        // delivery before permitting that work to run or retrying the drain.
+        resume_runtime_delivery();
+        if (!close_evaluation_admission()) {
+            return false;
+        }
+    } while (clock::reference_now() - begin < 100000000);
+    resume_runtime_delivery();
+    return false;
+}
+
 bool initialize_runtime_events() {
 #if TUNIX_ACPI_HARDWARE
     uacpi_bool reduced;
@@ -146,6 +213,16 @@ uacpi_status uacpi_kernel_handle_firmware_request(uacpi_firmware_request* reques
         return UACPI_STATUS_OK;
     }
     debug::panic("acpi", "firmware AML fatal request");
+}
+}
+#else
+namespace kernel::acpi {
+bool pause_runtime_delivery() {
+    return true;
+}
+
+bool resume_runtime_delivery() {
+    return true;
 }
 }
 #endif

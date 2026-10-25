@@ -2,11 +2,11 @@
 #include <kernel/device_contract.hpp>
 
 namespace kernel::device {
-enum class SpaceKind : uint8_t { memory, io, bus };
+enum class SpaceKind : uint8_t { memory, io, bus, configuration };
 
 struct Space {
     SpaceKind kind;
-    uint16_t segment; // Only bus-number namespaces are segmented.
+    uint16_t segment; // Bus numbers and PCI function identities are segmented.
     bool operator==(const Space&) const = default;
 };
 enum class ClaimKind : uint8_t { window, exclusive };

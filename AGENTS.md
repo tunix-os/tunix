@@ -257,9 +257,11 @@ workers. `test-acpi-runtime` and `test-acpi-runtime-uefi` exercise lifetime,
 concurrent evaluation, self-requeue/free, transitive drain and rejection cleanup.
 Keep the option disabled by default until live mappings, full initialization and
 SCI/ownership adapters pass the physical ACPI stages in docs/device-protection.md.
-`ACPI_HARDWARE=1 ACPI_RUNTIME=1` stages live operation regions. It currently
-excludes `PCI_RESOURCES=1` until shared firmware/device ownership and interrupt
-remapping transitions are integrated. `test-acpi-hardware` and its `-uefi` variant
+`ACPI_HARDWARE=1 ACPI_RUNTIME=1` stages live operation regions. It can run with the EDU device laboratory: firmware regions, system
+reservations and PCI functions arbitrate through a shared boot-long ownership
+index, and SCI delivery pauses/resumes around interrupt-remapper activation.
+The variable-sized pci-testdev acquisition fixture remains discovery-only; live
+firmware requires known complete extents before changing its decoding. `test-acpi-hardware` and its `-uefi` variant
 use injected AML plus pci-testdev on Q35 and i440FX, deriving BAR addresses through
 the production PCIConfig adapter. The firmware table callback still copies tables,
 except the FADT-selected FACS; register mappings are separate live extents.

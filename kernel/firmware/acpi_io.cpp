@@ -2,6 +2,7 @@
 #if TUNIX_ACPI_NAMESPACE
 #include <kernel/acpi.hpp>
 #include <kernel/device_contract.hpp>
+#include <kernel/device_ownership.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/x86_io.hpp>
@@ -172,6 +173,11 @@ bool pci_access(PciHandle* handle, size_t offset, unsigned width, bool write) {
 
 namespace kernel::acpi {
 bool track_firmware_view(void* pointer, uint64_t physical, size_t bytes) {
+    device::Range range;
+    if (!device::Range::from_size(physical, bytes, range) ||
+        !device::reserve_ownership({device::SpaceKind::memory, 0}, range, 0)) {
+        return false;
+    }
     LockedIrq guard(access_lock);
     for (auto& entry : maps) {
         if (!entry.pointer) {
@@ -198,7 +204,8 @@ extern "C" {
 void* tunix_acpi_map_registers(uacpi_phys_addr address, uacpi_size bytes) {
     device::Range range;
     if (!TUNIX_ACPI_HARDWARE || !bytes || bytes > 1024 * 1024 ||
-        !device::Range::from_size(address, bytes, range) || !memory_allowed(range)) {
+        !device::Range::from_size(address, bytes, range) || !memory_allowed(range) ||
+        !device::reserve_ownership({device::SpaceKind::memory, 0}, range, 0)) {
         denied();
         return UACPI_MAP_FAILED;
     }
@@ -237,7 +244,7 @@ void tunix_acpi_unmap_registers(void* pointer, uacpi_size bytes) {
 uacpi_status uacpi_kernel_io_map(uacpi_io_addr address, uacpi_size bytes, uacpi_handle* out) {
     device::Range range;
     if (!TUNIX_ACPI_HARDWARE || !out || !device::Range::from_size(address, bytes, range) ||
-        range.end > 65536) {
+        range.end > 65536 || !device::reserve_ownership({device::SpaceKind::io, 0}, range, 0)) {
         return denied();
     }
     // Fixed-register mappings can occur under uACPI's register spinlock.
@@ -252,6 +259,11 @@ uacpi_status uacpi_kernel_pci_device_open(uacpi_pci_address a, uacpi_handle* out
     const pci::Address address{a.segment, a.bus, a.device, a.function};
     if (!TUNIX_ACPI_HARDWARE || !out || !pci::valid_access(address, 0, 4, 4096) ||
         !pci::configuration_routes_valid()) {
+        return denied();
+    }
+    const uint64_t requester = (uint64_t(a.bus) << 8) | (a.device << 3) | a.function;
+    if (!device::reserve_ownership({device::SpaceKind::configuration, a.segment},
+                                   {requester, requester + 1}, 0)) {
         return denied();
     }
     const auto& io = acpi::platform().io;

@@ -75,6 +75,9 @@ def fixture(case):
             body += prefix
             prefix = b''
     body += method('_CRS', prefix + b'\xa4' + buffer(resources))
+    if case in ('osc-type', 'osc-control'):
+        result = integer(1) if case == 'osc-type' else buffer(bytes([1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]))
+        body += package(b'\x14', b'_OSC\x04\xa4' + result)
     body = package(b'\x10', b'\\_SB_' + package(b'\x5b\x82', b'TST0' + body))
     header = struct.pack('<4sIBB6s8sI4sI', b'SSDT', 36 + len(body), 2, 0,
                          b'TUNIX ', b'AMLTEST ', 1, b'TEST', 1)

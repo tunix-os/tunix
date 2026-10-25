@@ -37,7 +37,9 @@ bool retire_message(Message&);
 
 // Control plane, BSP process/boot context, no locks or preemption exclusions.
 // Calls preserve IF and exclude local scheduling across the whole transaction.
-// Source must be stopped before mask/migrate/retire.
+// Owners must establish source quiescence before device teardown. A boot-owned
+// level source may instead suspend delivery while retaining all hardware state
+// and callback context; that is not evidence of device/DMA quiescence.
 // IRQ core owns EOI. Handler must clear level sources before returning.
 Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* context);
 bool mask(Route& route);

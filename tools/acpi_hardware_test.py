@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 
-from acpi_namespace_test import package, integer, name, method, fixture
+from acpi_namespace_test import package, integer, name, method, fixture, buffer
 from smoke import LOCAL_QEMU, SGR
 import uefi
 from iommu_test import qmp_commands
@@ -45,6 +45,9 @@ def hardware_fixture():
         code += b'\x70' + data + value + b'\xa4' + count
         body += package(b'\x14', entry.encode() + b'\x08' + code)  # Serialized method.
     body = package(b'\x10', b'\\._SB_PCI0' + package(b'\x5b\x82', b'TDEV' + body))
+    reserved = name('_HID', b'\x0dTUNX0001\0') + name('_CID', b'\x0dPNP0C02\0')
+    reserved += name('_CRS', buffer(b'\x4b\x20\x05\x08\x79\0'))
+    body += package(b'\x10', b'\\_SB_' + package(b'\x5b\x82', b'RSRV' + reserved))
     header = struct.pack('<4sIBB6s8sI4sI', b'SSDT', 36 + len(body), 2, 0,
                          b'TUNIX ', b'REGTEST ', 1, b'TEST', 1)
     table = bytearray(header + body)
@@ -58,6 +61,8 @@ def run(args, machine, case):
     table = (args.output / (label + '.aml')).resolve()
     if case == 'regions':
         data = hardware_fixture()
+    elif case.startswith('osc-'):
+        data = fixture(case)
     else:
         data = bytearray(fixture('memory-read'))
         old = b'\x5b\x80REG0\x00' + integer(0xfee00000)
@@ -94,6 +99,7 @@ def run(args, machine, case):
                                'live firmware mapping/cache/retirement passed',
                                'persistent concurrent evaluation passed',
                                'ACPI mode and namespace initialization complete',
+                               'firmware _CID/_CRS reservation conflict passed',
                                'runtime retained profile=hardware', 'keytest: ready>'):
                     if marker not in output:
                         raise RuntimeError(f'{label}: missing {marker}; see {serial}')
@@ -115,6 +121,8 @@ def run(args, machine, case):
                 space = 'SystemIO' if case == 'denied-keyboard' else 'SystemMemory'
                 operation = 'perform IO' if case == 'denied-keyboard' else 'attach'
                 denial = f'unable to {operation} ({space}) operation region \\_SB_.TST0.REG0'
+                if case.startswith('osc-'):
+                    denial = '_OSC=rejected native-control=0'
                 if (denial not in output or
                         '[panic] acpi: initialization failed; firmware state retained' not in output):
                     raise RuntimeError(f'{label}: missing region rejection/fail-stop evidence; see {serial}')
@@ -138,7 +146,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     for machine in ('q35', 'pc'):
-        for case in ('regions', 'denied-controller', 'denied-keyboard', 'denied-ram'):
+        for case in ('regions', 'denied-controller', 'denied-keyboard', 'denied-ram', 'osc-type', 'osc-control'):
             run(args, machine, case)
 
 

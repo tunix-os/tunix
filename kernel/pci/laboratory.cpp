@@ -1,4 +1,5 @@
 #include <kernel/pci_laboratory.hpp>
+#include <kernel/device_ownership.hpp>
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -44,6 +45,12 @@ size_t probe_count;
 bool claim(Space space, Range range, ClaimKind kind, uint64_t owner, uint16_t bridge,
            ResourceToken parent = {}) {
     if (used == capacity) {
+        return false;
+    }
+    // Root/bridge windows authorize placement, not hardware access. Device
+    // leaves additionally arbitrate against boot-long firmware reservations.
+    if (kind == ClaimKind::exclusive && owner != 1 && space.kind != SpaceKind::bus &&
+        !reserve_ownership(space, range, owner)) {
         return false;
     }
     auto& entry = entries[used];
@@ -254,6 +261,19 @@ bool bridge_windows(ConfigWriter io, const Function& f, uint16_t index) {
 }
 
 bool quiesce_fixture(ConfigWriter io, const Function& f, uint64_t owner, Acquisition& acquisition) {
+    const uint64_t requester =
+        (uint64_t(f.address.bus) << 8) | (f.address.device << 3) | f.address.function;
+    if (!reserve_ownership({SpaceKind::configuration, f.address.segment},
+                           {requester, requester + 1}, owner)) {
+        return false;
+    }
+    if (TUNIX_ACPI_HARDWARE && f.vendor != 0x1234) {
+        // pci-testdev's optional BAR has a runner-configurable size. The old
+        // discovery-only fixture can probe it; live firmware needs complete
+        // known extents before changing decoding. Do not infer those extents.
+        KLOG(error, "pci-resource", "live-firmware acquisition needs known fixture extents");
+        return false;
+    }
     uint32_t command;
     if (!read(io, f, 4, 2, command)) {
         return false;
@@ -392,6 +412,9 @@ bool acquire_q35_resources(ConfigWriter io, const Inventory& inventory, const ac
             if (!claimed) {
                 KLOG(error, "pci-resource", "BAR extent rejected; device remains disabled");
                 return false;
+            }
+            if (reserve_ownership(space, bar.range, 0)) {
+                return false; // Late AML must not reopen an assigned device BAR.
             }
             if (!rejects(space, bar.range, f.parent)) {
                 return false;

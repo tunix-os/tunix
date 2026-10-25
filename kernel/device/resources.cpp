@@ -1,4 +1,5 @@
 #include <kernel/device_resources.hpp>
+#include <kernel/device_ownership.hpp>
 
 namespace kernel::device {
 bool ResourceRegistry::live(ResourceToken token) const {
@@ -77,6 +78,39 @@ bool ResourceRegistry::inspect(ResourceToken token, Resource& output) const {
         return false;
     }
     output = token.node->resource_;
+    return true;
+}
+}
+
+namespace kernel::device {
+bool OwnershipLedger::reserve(Space space, Range range, uint64_t owner) {
+    if (range.begin >= range.end ||
+        (space.kind != SpaceKind::memory && space.kind != SpaceKind::io &&
+         space.kind != SpaceKind::configuration) ||
+        (space.kind != SpaceKind::configuration && space.segment) ||
+        (space.kind != SpaceKind::memory && range.end > 65536)) {
+        return false;
+    }
+    // Preflight the complete set before merging anything. Failure cannot erase
+    // an earlier reservation, even when the new range spans multiple entries.
+    for (size_t i = 0; i < count_; ++i) {
+        const auto& entry = entries_[i];
+        if (entry.space == space && entry.range.overlaps(range) && entry.owner != owner) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < count_; ++i) {
+        auto& entry = entries_[i];
+        if (entry.space == space && entry.owner == owner && entry.range.contains(range)) {
+            return true;
+        }
+    }
+    if (count_ == capacity) {
+        return false;
+    }
+    // Keep disjoint and partially overlapping provenance extents separately;
+    // bounded monotonic metadata avoids release or merge races with borrowers.
+    entries_[count_++] = {space, range, owner};
     return true;
 }
 }

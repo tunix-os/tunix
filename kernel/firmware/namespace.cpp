@@ -3,6 +3,7 @@
 #include <kernel/acpi.hpp>
 #if TUNIX_ACPI_NAMESPACE
 #include <kernel/virtual_memory.hpp>
+#include <kernel/device_ownership.hpp>
 #include <kernel/acpi_resources.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/clock.hpp>
@@ -42,6 +43,9 @@ size_t charged, peak;
 bool failed, completed;
 bool live;
 thread::Mutex map_mutex;
+SpinLock evaluation_lock;
+size_t evaluations;
+bool admission_closed;
 
 bool failure() {
     return __atomic_load_n(&failed, __ATOMIC_ACQUIRE);
@@ -142,6 +146,129 @@ bool integer(uacpi_namespace_node* node, const char* name, uint64_t& value) {
     return status == UACPI_STATUS_OK || status == UACPI_STATUS_NOT_FOUND;
 }
 
+// PCI host bridge UUID, revision 1, three DWORDs. Query only: advertise no
+// optional services and request no native control until those drivers exist.
+bool query_osc(uacpi_namespace_node* node, const char* path) {
+    const uint8_t uuid[]{0x5b, 0x4d, 0xdb, 0x33, 0xf7, 0x1f, 0x1c, 0x40,
+                         0x96, 0x57, 0x74, 0x41, 0xc0, 0x3d, 0xd7, 0x66};
+    uint8_t capabilities[12]{1};
+    uacpi_object* objects[]{
+        uacpi_object_create_buffer({{.const_bytes = uuid}, sizeof(uuid)}),
+        uacpi_object_create_integer(1), uacpi_object_create_integer(3),
+        uacpi_object_create_buffer({{.bytes = capabilities}, sizeof(capabilities)})};
+    bool allocated = true;
+    for (auto* object : objects) {
+        allocated &= object != nullptr;
+    }
+    uacpi_object* output = nullptr;
+    uacpi_object_array args{objects, 4};
+    const auto status =
+        allocated ? uacpi_eval(node, "_OSC", &args, &output) : UACPI_STATUS_OUT_OF_MEMORY;
+    bool valid = status == UACPI_STATUS_NOT_FOUND;
+    if (status == UACPI_STATUS_OK) {
+        uacpi_data_view view{};
+        valid = uacpi_object_get_buffer(output, &view) == UACPI_STATUS_OK && view.length == 12;
+        if (valid) {
+            // Unknown status bits or any unsolicited control are not authority.
+            valid = (view.bytes[0] & ~1u) == 0;
+            for (size_t i = 1; i < 12; ++i) {
+                valid &= view.bytes[i] == 0;
+            }
+        }
+    }
+    uacpi_object_unref(output);
+    for (auto* object : objects) {
+        uacpi_object_unref(object);
+    }
+    KLOG(info, "acpi", "root %s _OSC=%s native-control=0 firmware retains services", path,
+         status == UACPI_STATUS_NOT_FOUND ? "absent"
+         : valid                          ? "query-only"
+                                          : "rejected");
+    return valid;
+}
+
+uacpi_iteration_decision reserve_resource(void*, uacpi_resource* descriptor) {
+    acpi::NamespaceRoot resources{};
+    if (!acpi::append_root_resource(resources, *descriptor)) {
+        // IRQ/DMA remain firmware/kernel owned; no PCI INTx or ISA DMA grants.
+        if (descriptor->type == UACPI_RESOURCE_TYPE_IRQ ||
+            descriptor->type == UACPI_RESOURCE_TYPE_EXTENDED_IRQ ||
+            descriptor->type == UACPI_RESOURCE_TYPE_DMA) {
+            return UACPI_ITERATION_DECISION_CONTINUE;
+        }
+        KLOG(error, "acpi", "unsupported system reservation descriptor=%u",
+             uint64_t(descriptor->type));
+        fail();
+        return UACPI_ITERATION_DECISION_BREAK;
+    }
+    for (size_t i = 0; i < resources.window_count; ++i) {
+        const auto& window = resources.windows[i];
+        // PNP0C01/02 describe system reservations, never allocatable routing
+        // apertures, even when firmware labels an address descriptor Producer.
+        if (window.space == acpi::ResourceSpace::bus ||
+            !device::reserve_ownership({static_cast<device::SpaceKind>(window.space), 0},
+                                       window.range, 0)) {
+            KLOG(error, "acpi", "invalid system reservation space=%u producer=%u begin=%x end=%x",
+                 uint64_t(window.space), uint64_t(window.producer), window.range.begin,
+                 window.range.end);
+            fail();
+            return UACPI_ITERATION_DECISION_BREAK;
+        }
+    }
+    return UACPI_ITERATION_DECISION_CONTINUE;
+}
+
+uacpi_iteration_decision reserve_system_device(void*, uacpi_namespace_node* node, uacpi_u32) {
+    const auto system_id = [](const uacpi_id_string& id) {
+        if (id.size != 8 || (id.value[6] != '1' && id.value[6] != '2')) {
+            return false;
+        }
+        const char* expected = "PNP0C0";
+        for (unsigned i = 0; i < 6; ++i) {
+            if (id.value[i] != expected[i]) {
+                return false;
+            }
+        }
+        return true;
+    };
+    uacpi_id_string* hid = nullptr;
+    auto status = uacpi_eval_hid(node, &hid);
+    bool system = status == UACPI_STATUS_OK && system_id(*hid);
+    bool valid = status == UACPI_STATUS_OK || status == UACPI_STATUS_NOT_FOUND;
+    uacpi_free_id_string(hid);
+    if (valid && !system) {
+        uacpi_pnp_id_list* ids = nullptr;
+        status = uacpi_eval_cid(node, &ids);
+        valid = status == UACPI_STATUS_OK || status == UACPI_STATUS_NOT_FOUND;
+        if (status == UACPI_STATUS_OK) {
+            for (size_t i = 0; i < ids->num_ids; ++i) {
+                system |= system_id(ids->ids[i]);
+            }
+        }
+        uacpi_free_pnp_id_list(ids);
+    }
+    if (!valid) {
+        fail();
+        return UACPI_ITERATION_DECISION_BREAK;
+    }
+    if (!system) {
+        return UACPI_ITERATION_DECISION_CONTINUE;
+    }
+    uint32_t flags;
+    if (uacpi_eval_sta(node, &flags) != UACPI_STATUS_OK) {
+        fail();
+        return UACPI_ITERATION_DECISION_BREAK;
+    }
+    if (!(flags & (1u | 8u))) {
+        return UACPI_ITERATION_DECISION_NEXT_PEER;
+    }
+    status = uacpi_for_each_device_resource(node, "_CRS", reserve_resource, nullptr);
+    if (status != UACPI_STATUS_OK && status != UACPI_STATUS_NOT_FOUND) {
+        fail();
+    }
+    return failure() ? UACPI_ITERATION_DECISION_BREAK : UACPI_ITERATION_DECISION_CONTINUE;
+}
+
 uacpi_iteration_decision root(void* context, uacpi_namespace_node* node, uacpi_u32) {
     if (result.count == acpi::NamespaceRoots::capacity) {
         fail();
@@ -176,6 +303,18 @@ uacpi_iteration_decision root(void* context, uacpi_namespace_node* node, uacpi_u
     if (!acpi::finish_root(entry, segment, base, result)) {
         fail();
         return UACPI_ITERATION_DECISION_BREAK;
+    }
+    if (TUNIX_ACPI_HARDWARE) {
+        for (size_t j = 0; j < entry.window_count; ++j) {
+            const auto& w = entry.windows[j];
+            if (!w.producer && !device::reserve_ownership(
+                                   {static_cast<device::SpaceKind>(w.space), 0}, w.range, 0)) {
+                fail();
+            }
+        }
+        if (!query_osc(node, entry.path)) {
+            fail();
+        }
     }
     ++result.count;
     return UACPI_ITERATION_DECISION_CONTINUE;
@@ -265,6 +404,13 @@ void discover_worker(void*) {
         status =
             uacpi_namespace_for_each_child(uacpi_namespace_root(), visit, nullptr,
                                            UACPI_OBJECT_DEVICE_BIT, UACPI_MAX_DEPTH_ANY, nullptr);
+    }
+    if (TUNIX_ACPI_HARDWARE && status == UACPI_STATUS_OK && !failure()) {
+        status =
+            uacpi_namespace_for_each_child(uacpi_namespace_root(), reserve_system_device, nullptr,
+                                           UACPI_OBJECT_DEVICE_BIT, UACPI_MAX_DEPTH_ANY, nullptr);
+        KLOG(info, "acpi", "firmware resource reservations=%u",
+             uint64_t(device::ownership_reservations()));
     }
     const bool ok = status == UACPI_STATUS_OK && !failure() && result.count;
     KLOG(debug, "aml", "namespace query status=%s accepted=%u roots=%u peak-bytes=%u",
@@ -610,7 +756,33 @@ bool evaluate_integer(const char* path, uint64_t& value) {
     if (!runtime_ready() || !thread::current() || !path) {
         return false;
     }
-    return uacpi_eval_simple_integer(nullptr, path, &value) == UACPI_STATUS_OK;
+    {
+        LockedIrq guard(evaluation_lock);
+        if (admission_closed) {
+            return false;
+        }
+        ++evaluations;
+    }
+    const bool ok = uacpi_eval_simple_integer(nullptr, path, &value) == UACPI_STATUS_OK;
+    {
+        LockedIrq guard(evaluation_lock);
+        --evaluations;
+    }
+    return ok;
+}
+
+bool close_evaluation_admission() {
+    LockedIrq guard(evaluation_lock);
+    if (evaluations || admission_closed) {
+        return false;
+    }
+    admission_closed = true;
+    return true;
+}
+
+void open_evaluation_admission() {
+    LockedIrq guard(evaluation_lock);
+    admission_closed = false;
 }
 
 namespace {

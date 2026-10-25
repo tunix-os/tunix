@@ -161,6 +161,26 @@ def run(args, vendor):
                         time.sleep(.05)
                     else:
                         raise RuntimeError(f'{label}: remapped keyboard delivery failed')
+                if args.require_acpi_runtime:
+                    required = ['runtime retained profile=hardware',
+                                'firmware resource reservations=',
+                                'native-control=0 firmware retains services']
+                    if args.interrupts:
+                        required += ['SCI delivery and callbacks paused for remapper transition']
+                    for marker in required:
+                        if marker not in text:
+                            raise RuntimeError(f'{label}: missing live ACPI evidence {marker}')
+                    qmp_commands(qmp, [('system_powerdown', {})])
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace')
+                        if 'fixed power-button event' in text:
+                            break
+                        time.sleep(.02)
+                    else:
+                        raise RuntimeError(f'{label}: live ACPI SCI delivery failed')
+                    if '[panic]' in text:
+                        raise RuntimeError(f'{label}: panic after ACPI SCI')
                 print(f'PASS {label}: real DMA translation, permissions, isolation and invalidation'
                       + ('; MSI isolation and remapped keyboard' if args.interrupts else ''))
             finally:
@@ -184,6 +204,7 @@ def main():
     parser.add_argument('--userspace', action='store_true')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--interrupts', action='store_true')
+    parser.add_argument('--require-acpi-runtime', action='store_true')
     parser.add_argument('--fault-overflow', action='store_true')
     parser.add_argument('--timeout', type=float, default=90)
     uefi.arguments(parser)
