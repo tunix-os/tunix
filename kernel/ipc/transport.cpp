@@ -526,6 +526,19 @@ long deliver_message(void* pointer, const void* data, size_t bytes, const Attach
 }
 
 const vfs::Operations operations{read, write, nullptr, release, ready, source, stat, true};
+const vfs::Operations service_operations{read, write, nullptr, release, ready, source,
+                                         stat, true,  false,   nullptr, true};
+
+bool transport_file(const vfs::File& file) {
+    return file.operations == &operations || file.operations == &service_operations;
+}
+}
+
+void bind_service_transport(vfs::File& file) {
+    if (file.operations != &operations || file.slots) {
+        debug::panic("ipc", "service transport already published");
+    }
+    file.operations = &service_operations;
 }
 
 long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]) {
@@ -630,7 +643,7 @@ long socket_shutdown(int descriptor, int how) {
     if (error)
         return error;
     long result = -TU_ENOTSOCK;
-    if (file->operations == &operations) {
+    if (transport_file(*file)) {
         auto& endpoint = *static_cast<Endpoint*>(file->context);
         if (socket(*endpoint.transport)) {
             if (how != 0) {
@@ -662,7 +675,7 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
     if (error)
         return error;
     long result = -TU_ENOTSOCK;
-    if (file->operations == &operations) {
+    if (transport_file(*file)) {
         auto& endpoint = *static_cast<Endpoint*>(file->context);
         auto& transport = *endpoint.transport;
         if (socket(transport)) {
@@ -707,8 +720,7 @@ long socket_message(int descriptor, uintptr_t address, size_t bytes, unsigned fl
     if (error)
         return error;
     long result = -TU_ENOTSOCK;
-    if (file->operations == &operations &&
-        socket(*static_cast<Endpoint*>(file->context)->transport)) {
+    if (transport_file(*file) && socket(*static_cast<Endpoint*>(file->context)->transport)) {
         struct Buffer {
             user::Space* space;
             uintptr_t address;
@@ -768,7 +780,7 @@ long socket_message_header(int descriptor, uintptr_t address, unsigned flags, bo
     long result = -TU_ENOTSOCK;
     Attachments attached;
     do {
-        if (file->operations != &operations)
+        if (!transport_file(*file))
             break;
         auto& transport = *static_cast<Endpoint*>(file->context)->transport;
         if (!socket(transport))

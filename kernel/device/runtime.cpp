@@ -71,6 +71,8 @@ struct Grant {
     bool revoked = false, consumed = false, prepared = false, routed = false;
     bool retired = false;
     user::Process* owner = nullptr; // Owning pin, detached after CPU retirement.
+    user::Process* service_owner = nullptr; // Separate pin through final grant reclamation.
+    service_instance::Charge service_charge;
     uint64_t incarnation = 0, image = 0;
     user::Space* space = nullptr;
     uint64_t physical = 0;
@@ -163,8 +165,15 @@ void put(Grant* g) {
         LockedIrq guard(catalog_lock);
         --retained;
     }
+    auto* service_owner = g->service_owner;
+    if (service_owner) {
+        user::service_release_charge(g->service_charge);
+    }
     g->~Grant();
     memory::deallocate(g);
+    if (service_owner) {
+        user::put(*service_owner);
+    }
 }
 
 void revoke(Grant& g, unsigned reason = TUNIX_DEVICE_REASON_REVOKED) {
@@ -200,7 +209,7 @@ bool owner_is(const Grant& g, const user::Process& p) { // catalog_lock held
 
 bool admission(const Grant& g) {
     return !__atomic_load_n(&devices[g.device].controller->failed, __ATOMIC_ACQUIRE) &&
-           !__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE) && !manager_dead;
+           !__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE) && (g.service_owner || !manager_dead);
 }
 
 volatile uint32_t* regs(Device& d) {
@@ -1489,6 +1498,105 @@ bool bootstrap(user::Process& p) {
     return fd == 3;
 }
 
+long service_grant(user::Process& p) {
+    if (!initialized || !TUNIX_IOMMU_USER_LAB) {
+        return -TU_ENODEV; // Physical handoff remains a separate qualification gate.
+    }
+    auto* storage = memory::allocate(sizeof(Grant), alignof(Grant));
+    if (!storage) {
+        return -TU_ENOMEM;
+    }
+    Grant* g = nullptr;
+    {
+        LockedIrq guard(catalog_lock);
+        if (!dying(p) && retained < retained_limit && generation != UINT64_MAX) {
+            for (unsigned i = 0; i < 2; ++i) {
+                if (!devices[i].grant &&
+                    !__atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE)) {
+                    g = new (storage) Grant(++generation, i);
+                    if (!user::service_device_charge(p, edu::policy.id, edu::policy.limits,
+                                                     g->service_charge)) {
+                        g->~Grant();
+                        g = nullptr;
+                        break;
+                    }
+                    const auto& catalog = pci::platform_catalog();
+                    g->authority = {catalog.epoch, p.incarnation,
+                                    catalog.records[devices[i].record - 1].group, &edu::policy,
+                                    edu::policy.limits};
+                    g->service_owner = &p;
+                    user::retain(p);
+                    ++retained;
+                    devices[i].grant = g;
+                    retain(*g);
+                    break;
+                }
+            }
+        }
+    }
+    if (!g) {
+        memory::deallocate(storage);
+        return -TU_EAGAIN;
+    }
+    auto& d = devices[g->device];
+    auto& c = *d.controller;
+    const AdmissionProvider provider{&c, review_member};
+    long result = 0;
+    {
+        Lock control(g->control);
+        {
+            Lock groups(group_control);
+            Lock unit(c.submission);
+            const auto error = group_claims.acquire(g->authority, d.record, edu::policy.limits,
+                                                    provider, g->lifecycle, g->group);
+            if (error != AdmissionError::none) {
+                result = error == AdmissionError::busy ? -TU_EBUSY : -TU_ENOTSUP;
+            }
+        }
+        auto* file = result ? nullptr : make_file(Kind::operating, g);
+        vfs::Reservation reservation;
+        if (!result) {
+            result = file ? vfs::reserve_descriptors(*p.files, 1, reservation) : -TU_ENOMEM;
+        }
+        if (!result && reservation.slots[0] != 0) {
+            result = -TU_EINVAL; // Fixed controlled-start operating slot.
+        }
+        if (!result) {
+            Lock groups(group_control);
+            Lock unit(c.submission);
+            if (group_claims.revalidate(g->authority, provider, g->group) != AdmissionError::none) {
+                result = -TU_EIO;
+            } else {
+                LockedIrq guard(catalog_lock);
+                const vfs::Descriptor descriptor{file,
+                                                 TU_RIGHT_IOCTL | TU_RIGHT_POLL | TU_RIGHT_STAT};
+                if (dying(p) || !admission(*g) ||
+                    !vfs::commit_descriptors(*p.files, reservation, &descriptor)) {
+                    result = -TU_EPERM;
+                } else {
+                    // The whole immutable role bundle was reserved before this
+                    // publication. CPU and resource-lifetime pins are distinct.
+                    g->consumed = true;
+                    g->owner = &p;
+                    g->incarnation = p.incarnation;
+                    g->image = p.image_epoch;
+                    user::retain(p);
+                    __atomic_add_fetch(&p.device_claims, 1u, __ATOMIC_RELEASE);
+                    g->space = p.space;
+                    user::retain_space(*g->space);
+                }
+            }
+        }
+        vfs::cancel_descriptors(*p.files, reservation);
+        vfs::put(file);
+        if (result) {
+            revoke(*g);
+        }
+    }
+    put(g);
+    return result;
+}
+
 void owner_lost(user::Process& p) {
     if (!initialized) {
         return;
@@ -1499,7 +1607,8 @@ void owner_lost(user::Process& p) {
         manager_dead = true;
     }
     for (auto& d : devices) {
-        if (d.grant && (loss || d.grant->owner == &p)) {
+        if (d.grant && ((loss && !d.grant->service_owner) || d.grant->owner == &p ||
+                        d.grant->service_owner == &p)) {
             revoke(*d.grant, TUNIX_DEVICE_REASON_OWNER_LOST);
         }
     }

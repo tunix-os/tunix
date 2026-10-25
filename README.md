@@ -53,7 +53,9 @@ Build-approved service identity uses Ed25519 signatures and SHA-512 ELF digests.
 The kernel verifies embedded init and EDU driver images before userspace starts;
 this establishes identity without adding permissions. Compiled role ceilings are
 validated at boot. Controlled init/EDU launches bind roles to process/image lifetimes
-and enforce instance limits; live hardware/IPC grant integration is next in the kernel-first
+and enforce instance and resource limits. The controlled EDU hardware entry uses
+restricted DMA/IRQ grants and a private instance-bound endpoint in the qualified
+VT-d fixture; quarantine retains role charges. See the kernel-first
 [service authority plan](docs/service-identity.md). Build keys remain host-only
 under BUILD_DIR and survive incremental builds. OpenSSL 3.x is required for host
 signing; the freestanding kernel uses vendored Monocypher verification.

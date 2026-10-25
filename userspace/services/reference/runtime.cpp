@@ -768,7 +768,7 @@ int run_service(int listener, int stop_fd, const Config& config, Statistics& sta
 
 static int connect_session(int scope, const char* name, uint64_t instance, pid_t server,
                            Session& session, SharedPool* pool, uint32_t payload_bytes,
-                           unsigned timeout_ms) {
+                           unsigned timeout_ms, uid_t expected_uid) {
     if (pool && pool->size()) {
         errno = EBUSY;
         return -1;
@@ -793,7 +793,7 @@ static int connect_session(int scope, const char* name, uint64_t instance, pid_t
     ucred peer{};
     socklen_t peer_size = sizeof(peer);
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_size) || peer_size != sizeof(peer) ||
-        peer.pid != server || peer.uid != geteuid()) {
+        peer.pid != server || peer.uid != (expected_uid == UINT32_MAX ? geteuid() : expected_uid)) {
         return fail(EPERM);
     }
     uint8_t bytes[setup_size];
@@ -846,14 +846,15 @@ static int connect_session(int scope, const char* name, uint64_t instance, pid_t
 }
 
 int connect_copied(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
-                   unsigned timeout_ms) {
-    return connect_session(scope, name, instance, server, session, nullptr, max_inline, timeout_ms);
+                   unsigned timeout_ms, uid_t expected_uid) {
+    return connect_session(scope, name, instance, server, session, nullptr, max_inline, timeout_ms,
+                           expected_uid);
 }
 
 int connect_shared(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
-                   SharedPool& pool, uint32_t payload_bytes, unsigned timeout_ms) {
-    return connect_session(scope, name, instance, server, session, &pool, payload_bytes,
-                           timeout_ms);
+                   SharedPool& pool, uint32_t payload_bytes, unsigned timeout_ms,
+                   uid_t expected_uid) {
+    return connect_session(scope, name, instance, server, session, &pool, payload_bytes, timeout_ms,
+                           expected_uid);
 }
-
 }

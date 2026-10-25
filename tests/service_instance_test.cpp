@@ -45,6 +45,36 @@ int main() {
         assert(!ledger.activate(third, 12, round));
         assert(ledger.reclaim(third));
     }
+    Charge a, b, extra;
+    const kernel::service_policy::Budget bundle{1, 8192, 1, 1, 0};
+    assert(!ledger.charge(init, 1, 1, bundle, extra));
+    assert(ledger.reserve(first, Role::edu_driver, 10, 1));
+    assert(ledger.reserve(second, Role::edu_driver, 11, 1));
+    assert(!ledger.charge(first, 10, 1, bundle, a));
+    assert(ledger.activate(first, 10, 1) && ledger.activate(second, 11, 1));
+    assert(!ledger.charge(first, 10, 2, bundle, a));
+    assert(!ledger.charge(first, 10, 1, {}, a));
+    assert(ledger.charge(first, 10, 1, bundle, a));
+    assert(!ledger.charge(first, 10, 1, bundle, extra));
+    assert(ledger.charge(second, 11, 1, bundle, b));
+    assert(!ledger.charge(second, 11, 1, bundle, a));
+    ledger.revoke(first);
+    assert(!ledger.reclaim(first)); // CPU/role loss does not release quarantined backing.
+    assert(!ledger.reserve(third, Role::edu_driver, 12, 1));
+    assert(!foreign.release(a));
+    assert(ledger.release(a) && ledger.release(a));
+    assert(ledger.reclaim(first));
+    assert(ledger.reserve(third, Role::edu_driver, 12, 1));
+    assert(ledger.activate(third, 12, 1));
+    auto oversized = bundle;
+    oversized.dma_bytes = UINT64_MAX;
+    assert(!ledger.charge(third, 12, 1, oversized, extra));
+    assert(ledger.charge(third, 12, 1, bundle, extra));
+    ledger.revoke(second);
+    ledger.revoke(third);
+    assert(!ledger.reclaim(second) && !ledger.reclaim(third));
+    assert(ledger.release(b) && ledger.release(extra));
+    assert(ledger.reclaim(second) && ledger.reclaim(third));
     ledger.revoke(init);
     assert(ledger.role(init, 1, 1) == Role::none);
     assert(!ledger.reserve(first, Role::init, 2, 1));

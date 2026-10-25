@@ -73,6 +73,8 @@ def run(args, vendor):
         label += '-multi-unit'
     if args.multifunction:
         label += '-multifunction'
+    if args.service_quarantine:
+        label += '-service-quarantine'
     args.output.mkdir(parents=True, exist_ok=True)
     serial = (args.output / f'{label}.serial').resolve()
     serial.unlink(missing_ok=True)
@@ -129,12 +131,31 @@ def run(args, vendor):
                 injected = False
                 posted_injected = posted_verified = False
                 profile_selected = False
+                role_profile = role_injected = False
                 dma_before = None
                 deadline = time.monotonic() + args.timeout
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
                     if queue:
                         queue.poll(text)
+                    if not role_profile and 'service-device: QEMU role retirement profile ready' in text:
+                        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key})
+                                          for key in [('q' if args.service_quarantine else 'n'), 'ret']])
+                        role_profile = True
+                    if args.service_quarantine and not role_injected and 'service-device: QEMU role readback injection ready' in text:
+                        path = '/machine/peripheral/edu0'
+                        values = qmp_commands(qmp, [
+                            ('qom-set', {'path': path, 'property': 'tunix-readback-failure', 'value': 1}),
+                            ('qom-get', {'path': path, 'property': 'tunix-readback-failure'}),
+                        ])
+                        if values[1] != 1:
+                            raise RuntimeError('role readback injection mismatch')
+                        (args.output / f'{label}.injection.json').write_text(json.dumps({
+                            'path': path, 'property': 'tunix-readback-failure', 'readback': values[1],
+                        }, indent=2) + '\n')
+                        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key})
+                                          for key in ['q', 'ret']])
+                        role_injected = True
                     if args.retirement and not profile_selected and 'device-user: QEMU retirement profile ready' in text:
                         key = {'quarantine': 'q', 'readback': 'r', 'timeout': 't', 'overflow': 'm' if args.multi_unit else 'o'}[args.retirement]
                         qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key}),
@@ -228,6 +249,15 @@ def run(args, vendor):
                     raise RuntimeError(f'{label}: timed out, see {serial}')
                 if args.retirement == 'timeout':
                     raise RuntimeError(f'{label}: invalidation timeout profile reached userspace')
+                if args.service_quarantine:
+                    required = ['service-device: collected quarantine retains role and 8192 bytes; peer restart passed',
+                                'service-device: two live grants and role-wide ceiling passed',
+                                'service-device: role budgets, protected startup, copied/shared DMA and restart passed']
+                    if not role_injected or not all(marker in text for marker in required) or '[panic]' in text:
+                        raise RuntimeError(f'{label}: incomplete role quarantine evidence')
+                    require_runtime_evidence(args, text, label)
+                    print(f'PASS {label}: reaped role retains hardware budget; independent role restarts')
+                    return
                 if queue:
                     queue.verify(text)
                 if args.retirement == 'overflow':
@@ -243,6 +273,7 @@ def run(args, vendor):
                         raise RuntimeError(f'{label}: incomplete unit-containment evidence')
                 if args.group_denial:
                     required = ['isolation-groups=1 grants=0',
+                                'service-device: platform group admission refused',
                                 'device-user: catalog identity and manager scope attenuation passed',
                                 'device: group admission refused',
                                 'device-user: group isolation refusal and empty accounting passed']
@@ -280,6 +311,12 @@ def run(args, vendor):
                 if vendor == 'intel' and 'iommu: ordered completion tokens and engine binding verified' not in text:
                     raise RuntimeError(f'{label}: missing completion ownership evidence')
                 if args.userspace:
+                    role_marker = ('service-device: sibling group excludes concurrent role grant' if args.multifunction
+                                   else 'service-device: two live grants and role-wide ceiling passed')
+                    if role_marker not in text:
+                        raise RuntimeError(f'{label}: missing role ceiling/group evidence')
+                    if not args.retirement and 'service-device: controlled grant independent of legacy manager lifetime passed' not in text:
+                        raise RuntimeError(f'{label}: missing manager-independent role evidence')
                     if args.multifunction:
                         for marker in ['device-user: multifunction sibling lease denied without authority',
                                        'device-user: multifunction group exclusion and alternate-function DMA/IRQ reuse passed']:
@@ -292,6 +329,7 @@ def run(args, vendor):
                             'device-user: independent activation/DMA/IRQ/fault retirement during busy drain passed' not in text):
                         raise RuntimeError(f'{label}: independent device/fault progress not demonstrated')
                     for marker in ['device: catalog group gate ready',
+                                   'service-device: role budgets, protected startup, copied/shared DMA and restart passed',
                                    'device-user: catalog identity and manager scope attenuation passed',
                                    f'isolation-groups={2 if args.multifunction else 3} grants=0',
                                    'device-user: confined EDU service DMA/IRQ copied/shared requests passed',
@@ -349,6 +387,7 @@ def main():
     parser.add_argument('--require-high', action='store_true')
     parser.add_argument('--retirement', choices=['quarantine', 'timeout', 'readback', 'overflow'])
     parser.add_argument('--userspace', action='store_true')
+    parser.add_argument('--service-quarantine', action='store_true')
     parser.add_argument('--queue-pressure', action='store_true')
     parser.add_argument('--multi-unit', action='store_true')
     parser.add_argument('--multifunction', action='store_true')
@@ -360,6 +399,9 @@ def main():
     parser.add_argument('--timeout', type=float, default=90)
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.service_quarantine and (not args.userspace or not args.interrupts or args.retirement or
+                                    args.group_denial or args.multifunction or args.queue_pressure or args.fault_overflow):
+        parser.error('--service-quarantine requires --userspace --interrupts and excludes other injections')
     if args.multi_unit and (args.vendor != 'intel' or args.multifunction or args.fault_overflow):
         parser.error('--multi-unit requires Intel and separate ports, excludes fatal overflow')
     if args.multifunction and (not args.userspace or not args.interrupts or args.queue_pressure or args.retirement or args.group_denial or args.fault_overflow):

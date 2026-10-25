@@ -48,26 +48,59 @@ int bootstrap(char** env) {
     check(execve(missing, args, empty) == -1 && errno == ENOENT &&
               tunix_service_role() == TU_ROLE_EDU,
           "failed exec retains role");
-    const auto child = fork();
-    check(child >= 0, "controlled service fork");
-    if (!child) {
-        check(tunix_service_role() == TU_ROLE_NONE, "service child has no role");
-        execve(name, args, empty);
-        _exit(94);
-    }
-    int status;
-    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 42,
-          "ordinary signed exec has no role");
+    check(fork() == -1 && errno == EPERM, "hardware role cannot fork provider state");
     check(!raise(SIGSTOP), "service lifecycle checkpoint");
     execve(name, args, empty);
     check(false, "controlled service exec");
 #else
-    printf("service-launch: EDU role ready; hardware grants pending\n");
+    printf("service-launch: EDU bootstrap ready; no hardware requested\n");
     for (;;) {
         pause();
     }
 #endif
     return 1;
+}
+
+int controlled_device(char** env, uint64_t instance) {
+    using edu::check;
+    check(tunix_service_role() == TU_ROLE_EDU && env && !*env && geteuid() == 1 && instance,
+          "controlled hardware launch identity");
+    edu::Device device;
+    device.operating = 0;
+    check(fcntl(0, F_GETFD) == FD_CLOEXEC && fcntl(0, F_SETFD, 0) == -1 && errno == EPERM,
+          "role operating descriptor is image-bound");
+    auto r = edu::request(TUNIX_DEVICE_PREPARE);
+    check(edu::call(0, r) && r.bytes == 8192 && r.argument == 0x1000, "role grant preparation");
+    device.mmio = reinterpret_cast<volatile uint32_t*>(r.mapping[0]);
+    device.arena = reinterpret_cast<volatile uint8_t*>(r.mapping[1]);
+    device.irq = r.descriptors[0];
+    device.activate();
+    check(fork() == -1 && errno == EBUSY, "role grant prevents fork");
+    check(tunix_service_listen(3, "unapproved", SOCK_SEQPACKET | SOCK_NONBLOCK, 4) == -1 &&
+              errno == EPERM,
+          "kernel publication scope fixes the endpoint name");
+    const int listener = tunix_service_listen(3, "edu", SOCK_SEQPACKET | SOCK_NONBLOCK, 4);
+    check(listener >= 0 && fcntl(listener, F_SETFD, 0) == -1 && errno == EPERM,
+          "controlled listener is image-bound");
+    close(3);
+    check(!tunix_cap_enter(), "controlled device confinement");
+    service_reference::Config config{};
+    config.instance = instance;
+    config.workers = 1;
+    config.allowed_uid = 0; // Initial compiled client policy: init and its UID-0 applications.
+    config.transform = edu::Device::transform;
+    config.transform_context = &device;
+    const char ready = 1;
+    check(write(5, &ready, 1) == 1, "controlled driver readiness");
+    close(5);
+    service_reference::Statistics statistics{};
+    check(!service_reference::run_service(listener, 4, config, statistics) &&
+              !statistics.remaining.requests && !statistics.remaining.bytes &&
+              !statistics.remaining.responses,
+          "controlled driver shutdown");
+    printf("service-device: controlled EDU DMA/IRQ service completed=%llu\n",
+           static_cast<unsigned long long>(statistics.completed));
+    return 0;
 }
 }
 
@@ -75,6 +108,9 @@ extern "C" int main(int argc, char** argv, char** env) {
     using edu::check;
     if (argc == 2 && !strcmp(argv[1], "--service-bootstrap")) {
         return bootstrap(env);
+    }
+    if (argc == 3 && !strcmp(argv[1], "--service-device")) {
+        return controlled_device(env, strtoull(argv[2], nullptr, 10));
     }
 #if TUNIX_SELF_TESTS
     if (argc == 2 && !strcmp(argv[1], "--service-after-exec")) {

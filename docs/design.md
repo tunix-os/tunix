@@ -23,8 +23,10 @@ and manager hierarchy are deferred. The first implemented stage verifies
 Ed25519/SHA-512 identity records for immutable embedded init and EDU images before
 userspace starts; compiled role ceilings are also validated before startup.
 Controlled launch binds init/EDU instances to process/image lifetimes and enforces
-retained-instance limits. Ordinary exec/fork acquires no role. New hardware/IPC
-grant integration remains next. See [service identity](service-identity.md).
+retained-instance and device-resource limits. Ordinary exec/fork acquires no role.
+The controlled EDU hardware entry receives an operating handle and private
+publication scope, bound to its process/image. Resource charges survive quarantine;
+physical handoff providers remain gated. See [service identity](service-identity.md).
 The [device-protection plan](device-protection.md) includes implemented D1 copied
 MCFG/DMAR/IVRS parsing and default-on, firmware-driven read-only PCI inventory.
 Discovery publishes per-root outcomes and never assumes a Q35 host. The normal

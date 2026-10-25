@@ -54,7 +54,9 @@ $(BUILD_DIR)/userspace/tests/service_execution.o: SERVICE_TEST_CPPFLAGS := -DTUN
 -include $(USER_SERVICE_OBJECTS:.o=.d) $(BUILD_DIR)/userspace/tests/service_execution.d
 $(BUILD_DIR)/userspace/init.elf: $(USER_SERVICE_OBJECTS) $(BUILD_DIR)/userspace/tests/service_execution.o
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_launch.o
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_device.o
 -include $(BUILD_DIR)/userspace/tests/service_launch.d
+-include $(BUILD_DIR)/userspace/tests/service_device.d
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"

@@ -91,15 +91,16 @@ struct Session {
 
 // Bounded setup primitive used by ServiceClient (client.hpp). Returns a new
 // nonblocking CLOEXEC endpoint or -1/errno. Both peers authenticate creation
-// credentials; this client requires the launcher's exact service PID and own UID.
+// credentials; the client requires the launcher's exact service PID and explicit
+// expected UID (UINT32_MAX preserves the same-UID default).
 int connect_copied(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
-                   unsigned timeout_ms = 2000);
+                   unsigned timeout_ms = 2000, uid_t expected_uid = UINT32_MAX);
 
 // Shared setup uses the same authentication/deadline and maps the two offered
 // objects before READY. Requires an empty pool. Failure rolls back new mappings.
 int connect_shared(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
                    SharedPool& pool, uint32_t payload_bytes = max_slot_bytes,
-                   unsigned timeout_ms = 2000);
+                   unsigned timeout_ms = 2000, uid_t expected_uid = UINT32_MAX);
 
 // DONTWAIT receive with no ancillary room: kernel drops offered references;
 // any payload/control truncation fails with EINVAL. No received FDs can leak.

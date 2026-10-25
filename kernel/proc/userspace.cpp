@@ -1120,10 +1120,14 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         parent.image_lock.unlock();
         return -TU_EBUSY;
     }
-    if (!same_process && (flags & (TU_CLONE_VM | TU_CLONE_FILES)) &&
-        service_role(parent) != service_image::Role::none) {
-        parent.image_lock.unlock();
-        return -TU_EPERM; // An unendorsed process must not mutate a role's image/FD table.
+    if (!same_process) {
+        const auto* profile = service_policy::lookup(service_role(parent));
+        if (profile && (profile->device_count || (flags & (TU_CLONE_VM | TU_CLONE_FILES)))) {
+            parent.image_lock.unlock();
+            // Hardware roles use threads or separately authorized launches. A
+            // fork must not inherit their provider endpoints/shared-ring backing.
+            return -TU_EPERM;
+        }
     }
     task_resource::Error creation_error = task_resource::Error::none;
     Process* child = same_process ? &parent : prepare_process(&parent, flags, &creation_error);
@@ -1459,13 +1463,106 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     return 0;
 }
 
-long service_control(uint64_t operation, uint64_t target) {
+bool service_device_charge(Process& p, uint64_t policy, const device::DeviceLimits& limits,
+                           service_instance::Charge& charge) {
+    if (!p.service.held()) {
+        return false;
+    }
+    LockedIrq guard(service_lock);
+    const auto image = __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
+    const auto role = service_ledger.role(p.service, p.incarnation, image);
+    const auto* profile = service_policy::lookup(role);
+    return !__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) && profile &&
+           service_policy::eligible_device(*profile, policy, limits) &&
+           service_ledger.charge(p.service, p.incarnation, image,
+                                 {1, limits.dma_bytes, limits.dma_objects, limits.irq_routes, 0},
+                                 charge);
+}
+
+service_image::Role active_service_role(Process& p) {
+    return service_role(p);
+}
+
+void service_release_charge(service_instance::Charge& charge) {
+    LockedIrq guard(service_lock);
+    if (!service_ledger.release(charge)) {
+        debug::panic("service", "resource charge ownership lost");
+    }
+}
+
+// All outputs remain unpublished until the caller's final descriptor commit.
+long service_startup_files(Process& parent, Process& child, uintptr_t output) {
+    struct Files {
+        vfs::File *publication = nullptr, *connection = nullptr;
+        vfs::File* stop[2]{};
+        vfs::File* ready[2]{};
+
+        ~Files() {
+            vfs::put(publication);
+            vfs::put(connection);
+            for (auto* file : stop)
+                vfs::put(file);
+            for (auto* file : ready)
+                vfs::put(file);
+        }
+    } files;
+
+    long error = ipc::create_service_scope(child, files.publication, files.connection);
+    if (!error)
+        error = ipc::create_transport(0, ipc::TransportKind::pipe, files.stop);
+    if (!error)
+        error = ipc::create_transport(0, ipc::TransportKind::pipe, files.ready);
+    if (error)
+        return error;
+    vfs::Reservation child_slots, parent_slots;
+    error = vfs::reserve_descriptors(*child.files, 3, child_slots);
+    if (!error)
+        error = vfs::reserve_descriptors(*parent.files, 3, parent_slots);
+    if (error) {
+        vfs::cancel_descriptors(*child.files, child_slots);
+        return error;
+    }
+    const vfs::Descriptor child_files[]{
+        {files.publication, TU_RIGHT_WRITE | TU_RIGHT_STAT, true},
+        {files.stop[0], TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT, true},
+        {files.ready[1], TU_RIGHT_WRITE | TU_RIGHT_STAT, true}};
+    const vfs::Descriptor parent_files[]{
+        {files.connection, TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true},
+        {files.stop[1], TU_RIGHT_WRITE | TU_RIGHT_POLL | TU_RIGHT_STAT, true},
+        {files.ready[0], TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT, true}};
+    const tunix_service_launch result{child.pid,
+                                      parent_slots.slots[0],
+                                      parent_slots.slots[1],
+                                      parent_slots.slots[2],
+                                      child.credentials.user.effective,
+                                      0,
+                                      child.incarnation};
+    if (child_slots.slots[0] != 3 || child_slots.slots[1] != 4 || child_slots.slots[2] != 5) {
+        error = -TU_EINVAL;
+    } else if (!copy_to(*parent.space, output, &result, sizeof(result))) {
+        error = -TU_EFAULT;
+    } else if (__atomic_load_n(&parent.dying, __ATOMIC_ACQUIRE) ||
+               !vfs::commit_descriptors(*child.files, child_slots, child_files) ||
+               !vfs::commit_descriptors(*parent.files, parent_slots, parent_files)) {
+        error = -TU_EAGAIN;
+    }
+    vfs::cancel_descriptors(*child.files, child_slots);
+    vfs::cancel_descriptors(*parent.files, parent_slots);
+    return error;
+}
+
+long service_control(uint64_t operation, uint64_t target, uintptr_t output) {
     using service_image::Role;
     auto& parent = *current_task()->process;
+    const bool hardware = operation == TU_SERVICE_START_DEVICE;
+    if (!hardware && output) {
+        return -TU_EINVAL;
+    }
     if (operation == TU_SERVICE_SELF) {
         return target ? -TU_EINVAL : long(service_role(parent));
     }
-    if (operation != TU_SERVICE_START || target > UINT32_MAX) {
+    if ((operation != TU_SERVICE_START && !hardware) || target > UINT32_MAX ||
+        (hardware && !valid_range(output, sizeof(tunix_service_launch)))) {
         return -TU_EINVAL;
     }
     ImageGuard image_guard(parent);
@@ -1477,9 +1574,8 @@ long service_control(uint64_t operation, uint64_t target) {
     if (!profile || !service_policy::may_launch(*profile, role) || capability_mode(parent)) {
         return -TU_EPERM;
     }
-    // Stage 3 has one configured start entry. The driver waits for the later
-    // grant integration; no laboratory tickets, private scopes or caller FDs
-    // are smuggled through the authenticated launch path.
+    // Both start entries use a compiled image, fresh credentials and fixed
+    // startup arguments. Hardware selection remains inside the kernel.
     if (role != Role::edu_driver) {
         return -TU_EPERM;
     }
@@ -1508,12 +1604,26 @@ long service_control(uint64_t operation, uint64_t target) {
         remove_process(*child);
         return -TU_ENOMEM;
     }
-    const char* words[]{"/bin/edu-driver", "--service-bootstrap"};
+    const char* words[]{"/bin/edu-driver", hardware ? "--service-device" : "--service-bootstrap"};
     for (auto* word : words) {
         args->offsets[args->argc++] = args->used;
         do {
             args->data[args->used++] = *word;
         } while (*word++);
+    }
+    if (hardware) {
+        char digits[20];
+        unsigned count = 0;
+        auto value = child->incarnation;
+        do {
+            digits[count++] = char('0' + value % 10);
+            value /= 10;
+        } while (value);
+        args->offsets[args->argc++] = args->used;
+        while (count) {
+            args->data[args->used++] = digits[--count];
+        }
+        args->data[args->used++] = 0;
     }
     x86::InterruptFrame frame;
     uintptr_t tls;
@@ -1543,12 +1653,34 @@ long service_control(uint64_t operation, uint64_t target) {
         remove_process(*child);
         return -TU_EAGAIN;
     }
+    if (hardware) {
+        auto error = device::service_grant(*child);
+        if (!error) {
+            error = service_startup_files(parent, *child, output);
+        }
+        if (error) {
+            revoke_service(*child);
+            device::owner_lost(*child);
+            discard_task(*task);
+            // Grant pins can outlive an unpublished process. Break the file /
+            // grant cycle explicitly; cleanup retains its independent RAM and
+            // process pins until hardware reclamation is proven.
+            auto* files = child->files;
+            child->files = nullptr;
+            release_files(files);
+            auto* space = child->space;
+            child->space = nullptr;
+            release_owned_space(*space);
+            remove_process(*child);
+            return error;
+        }
+    }
     task->thread->machine.fs_base = tls;
     const auto pid = child->pid;
     __atomic_store_n(&child->state, State::live, __ATOMIC_RELEASE);
     __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
     thread::start(*task->thread);
-    return pid;
+    return hardware ? 0 : pid;
 }
 
 bool start() {

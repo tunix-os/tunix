@@ -59,7 +59,31 @@ struct Scope {
     uint32_t uid;
     SpinLock lock;
     Listener* entries[names]{}; // Weak references, protected through removal.
+    // Only the controlled-launch factory sets this immutable publication owner.
+    // No raw process pointer survives here; PID lookup must also match incarnation.
+    int32_t publisher = 0;
+    uint64_t incarnation = 0, image = 0;
+    service_image::Role role = service_image::Role::none;
 };
+
+bool publisher_is(const Scope& scope, user::Process& p) {
+    return !scope.publisher || (scope.publisher == p.pid && scope.incarnation == p.incarnation &&
+                                scope.image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE) &&
+                                user::active_service_role(p) == scope.role);
+}
+
+bool publisher_live(const Scope& scope) {
+    if (!scope.publisher) {
+        return true;
+    }
+    auto* p = user::lookup(scope.publisher);
+    if (!p) {
+        return false;
+    }
+    const bool valid = publisher_is(scope, *p);
+    user::put(*p);
+    return valid;
+}
 
 struct Listener {
     unsigned references = 1;
@@ -159,8 +183,14 @@ PollSource* listener_source(vfs::File& file) {
 }
 
 const vfs::Operations scope_operations{nullptr, nullptr, nullptr, release_scope};
+const vfs::Operations publication_operations{nullptr, nullptr, nullptr, release_scope,
+                                             nullptr, nullptr, nullptr, false,
+                                             false,   nullptr, true};
 const vfs::Operations listener_operations{nullptr,          nullptr,        nullptr,
                                           release_listener, listener_ready, listener_source};
+const vfs::Operations service_listener_operations{
+    nullptr, nullptr, nullptr, release_listener, listener_ready, listener_source, nullptr, false,
+    false,   nullptr, true};
 
 vfs::File* make_file(const vfs::Operations& operations, void* context, unsigned flags) {
     auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
@@ -177,13 +207,56 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file) {
     auto error = vfs::get(*user::current_task()->process->files, descriptor, rights, file);
     if (error)
         return error;
-    if (file->operations != &scope_operations) {
+    if (file->operations != &scope_operations && file->operations != &publication_operations) {
         vfs::put(file);
         file = nullptr;
         return -TU_EINVAL;
     }
+    if ((rights & TU_RIGHT_WRITE) &&
+        !publisher_is(*static_cast<Scope*>(file->context), *user::current_task()->process)) {
+        vfs::put(file);
+        file = nullptr;
+        return -TU_EPERM;
+    }
     return 0;
 }
+}
+
+long create_service_scope(user::Process& p, vfs::File*& publication, vfs::File*& connection) {
+    publication = connection = nullptr;
+    const auto role = user::active_service_role(p);
+    if (role == service_image::Role::none) {
+        return -TU_EPERM;
+    }
+    const auto uid = user::credentials(p).user.real;
+    if (!charge(uid, true)) {
+        return -TU_ENFILE;
+    }
+    auto* storage = memory::allocate(sizeof(Scope), alignof(Scope));
+    if (!storage) {
+        uncharge(uid, true);
+        return -TU_ENOMEM;
+    }
+    auto& scope = *new (storage) Scope{};
+    scope.uid = uid;
+    scope.publisher = p.pid;
+    scope.incarnation = p.incarnation;
+    scope.image = p.image_epoch;
+    scope.role = role;
+    publication = make_file(publication_operations, &scope, 0);
+    if (!publication) {
+        put(scope);
+        return -TU_ENOMEM;
+    }
+    ++scope.references;
+    connection = make_file(scope_operations, &scope, 0);
+    if (!connection) {
+        put(scope);
+        vfs::put(publication);
+        publication = nullptr;
+        return -TU_ENOMEM;
+    }
+    return 0;
 }
 
 long service_scope(unsigned flags) {
@@ -225,6 +298,10 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
     if (error)
         return error;
     auto& scope = *static_cast<Scope*>(scope_file->context);
+    if (scope.publisher && !equal(name, "edu")) {
+        vfs::put(scope_file);
+        return -TU_EPERM; // The compiled private launch endpoint, not a global name grant.
+    }
     auto& process = *user::current_task()->process;
     const auto credentials = user::credentials(process);
     const auto uid = credentials.user.real;
@@ -248,7 +325,8 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
     listener.backlog = backlog;
     for (unsigned i = 0; (listener.name[i] = name[i]); ++i) {
     }
-    auto* file = make_file(listener_operations, &listener, flags);
+    auto* file = make_file(scope.publisher ? service_listener_operations : listener_operations,
+                           &listener, flags);
     if (!file) {
         put(listener);
         vfs::put(scope_file);
@@ -304,6 +382,10 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
     if (error)
         return error;
     auto& scope = *static_cast<Scope*>(scope_file->context);
+    if (!publisher_live(scope)) {
+        vfs::put(scope_file);
+        return -TU_ECONNREFUSED;
+    }
     Listener* listener = nullptr;
     {
         LockedIrq guard(scope.lock);
@@ -339,6 +421,9 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
         if (result)
             break;
         set_peer(*endpoints[0], listener->identity);
+        if (listener->scope->publisher) {
+            bind_service_transport(*endpoints[1]);
+        }
 
         // Endpoint 1 already authenticates the connecting process snapshot.
         struct Enqueue {
@@ -391,11 +476,16 @@ long service_accept(int descriptor, unsigned flags) {
     const auto error = vfs::get(*process.files, descriptor, TU_RIGHT_READ, file);
     if (error)
         return error;
-    if (file->operations != &listener_operations) {
+    if (file->operations != &listener_operations &&
+        file->operations != &service_listener_operations) {
         vfs::put(file);
         return -TU_EINVAL;
     }
     auto& listener = *static_cast<Listener*>(file->context);
+    if (!publisher_is(*listener.scope, process)) {
+        vfs::put(file);
+        return -TU_EPERM;
+    }
     const bool nonblocking = __atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK;
     thread::WaitResult waited;
     {

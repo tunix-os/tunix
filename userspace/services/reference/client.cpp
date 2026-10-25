@@ -23,21 +23,21 @@ ServiceClient::~ServiceClient() {
 }
 
 int ServiceClient::connect(int scope, const char* name, uint64_t instance, pid_t server,
-                           unsigned timeout_ms) {
+                           unsigned timeout_ms, uid_t expected_uid) {
     if (session_.identity.instance) {
         return fail(EBUSY);
     }
-    fd_ = connect_copied(scope, name, instance, server, session_, timeout_ms);
+    fd_ = connect_copied(scope, name, instance, server, session_, timeout_ms, expected_uid);
     return fd_ < 0 ? -1 : 0;
 }
 
 int ServiceClient::connect_shared(int scope, const char* name, uint64_t instance, pid_t server,
-                                  uint32_t payload_bytes, unsigned timeout_ms) {
+                                  uint32_t payload_bytes, unsigned timeout_ms, uid_t expected_uid) {
     if (session_.identity.instance) {
         return fail(EBUSY);
     }
     fd_ = service_reference::connect_shared(scope, name, instance, server, session_, pool_,
-                                            payload_bytes, timeout_ms);
+                                            payload_bytes, timeout_ms, expected_uid);
     return fd_ < 0 ? -1 : 0;
 }
 

@@ -1,5 +1,7 @@
 extern "C" int device_retirement_tests(int);
 extern "C" void device_queue_tests(int);
+extern "C" bool service_device_tests();
+extern "C" void service_device_after_manager();
 #include "../services/edu/device.hpp"
 #include "../services/reference/client.hpp"
 #include <tunix/ipc.h>
@@ -208,6 +210,9 @@ int manager() {
 }
 
 extern "C" void device_tests() {
+    if (service_device_tests()) {
+        return;
+    }
     int report[2];
     check(!pipe(report), "manager report pipe");
     const auto child = fork();
@@ -253,6 +258,7 @@ extern "C" void device_tests() {
                         : "device-user: unit fault contained with two quarantined grants\n");
 #else
     check(!r.bytes && !r.argument, "all grant records reclaimed");
+    service_device_after_manager();
 #endif
     close(3);
     printf("device-user: grant/copyout/ownership/retirement tests passed\n");

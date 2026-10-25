@@ -31,10 +31,11 @@ public:
     ServiceClient& operator=(const ServiceClient&) = delete;
 
     int connect(int scope, const char* name, uint64_t instance, pid_t server,
-                unsigned timeout_ms = 2000);
+                unsigned timeout_ms = 2000, uid_t expected_uid = UINT32_MAX);
 
     int connect_shared(int scope, const char* name, uint64_t instance, pid_t server,
-                       uint32_t payload_bytes = max_slot_bytes, unsigned timeout_ms = 2000);
+                       uint32_t payload_bytes = max_slot_bytes, unsigned timeout_ms = 2000,
+                       uid_t expected_uid = UINT32_MAX);
 
     // Borrow for poll only. No external receive/send/close or inherited users.
     int descriptor() const {

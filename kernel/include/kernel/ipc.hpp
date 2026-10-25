@@ -27,6 +27,11 @@ void semaphore_exit(user::Process& process);
 // Returns two owning endpoint references. The caller publishes or drops both.
 long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]);
 void set_peer(vfs::File& unpublished, const tunix_ucred& peer);
+// Before publication only. Server endpoints of a controlled service cannot
+// survive exec; anonymous transports already prohibit descriptor transfer.
+void bind_service_transport(vfs::File& unpublished);
+long create_service_scope(user::Process& publisher, vfs::File*& publication,
+                          vfs::File*& connection);
 vfs::File* shared_file(user::SharedObject& object, uint32_t uid, uint32_t gid, unsigned flags,
                        bool resizable, unsigned mode = 0600);
 long shared_resize(int descriptor, size_t bytes);

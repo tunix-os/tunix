@@ -917,3 +917,7 @@ extern "C" int tunix_service_role() {
 extern "C" int tunix_service_start(uint32_t role) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START, role));
 }
+
+extern "C" int tunix_service_start_device(uint32_t role, struct tunix_service_launch* result) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DEVICE, role, pointer(result)));
+}

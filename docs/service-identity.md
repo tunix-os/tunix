@@ -26,21 +26,21 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
    define hardware-policy eligibility, budgets,
    protected publication/connect permissions, permitted privileged operations and
    instance limits. Boot validates the complete table before publishing image
-   identities. Instance accounting is implemented in stage 3; device/publication
-   issuance and their resource charges remain stage 4. Existing laboratory
-   manager/ticket grants remain unchanged.
+   identities. Instance accounting is implemented in stage 3; stage 4 applies device-resource
+   charges. Existing laboratory manager/ticket grants remain a separate test path.
 3. **Controlled service launch:** implemented kernel-approved boot/start entries,
    controlled arguments/environment/descriptors, and instance ownership bound to
    process incarnation and image epoch. An ordinary invocation of a signed file
    must not claim an OS service role. Initially use static executables without
    unapproved interpreters, shared libraries or plugins. Successful exec drops
    role authority; failed pre-commit exec preserves the old instance. Init starts
-   with its boot role. Its controlled EDU start entry currently bootstraps a role
-   without hardware grants; real driver grant/publication integration is stage 4.
-4. **Grant and publication integration:** issue existing restricted hardware and
-   IPC handles from the role profile, reserve protected service identities, and
-   connect role loss to existing revoke/retirement/quarantine accounting. Runtime
-   device queues and IPC do not perform cryptographic verification.
+   with its boot role. Its EDU entries support a grant-free bootstrap and a controlled hardware service.
+4. **Grant and publication integration:** implemented for the reviewed EDU/VT-d
+   fixture. The kernel issues restricted operating and private publication handles,
+   reserves instance/role resource budgets, and retains charges through revocation
+   and quarantine. The private endpoint is bound to the process/image; no global
+   name is granted. Runtime device queues and IPC do not perform cryptographic
+   verification. Physical providers and global endpoint issuance remain gated.
 
 The signature verifies build endorsement, not physical isolation or runtime
 correctness. A compromised first-party service remains confined by its granted
@@ -94,7 +94,7 @@ pathname caching is not a supported replacement for this binding.
 `kernel/security/service_policy.cpp` supplies immutable kernel-owned profiles and
 allocation-free checks shared with host tests. This is a control-plane contract,
 not a new wire manifest. A role number is an index into trusted policy, never a
-credential. The later launch owner must bind that profile to an authenticated,
+credential. The launch owner binds that profile to an authenticated,
 kernel-authorized process incarnation/image before using these checks. Looking
 up a signed executable or a profile does not create such an instance.
 
@@ -131,15 +131,24 @@ DMA backing; they do not mean IOVA span or general heap bytes. MMIO effects/exte
 come from the reviewed device policy. Publication counts mean live or reserved
 protected listeners, not connected clients or private-scope listeners.
 
-Stage 4 must keep prepared, active, revoking and quarantined grants charged.
-A service exit must not reset its per-instance budget or release role-wide
-charges. Reclaiming backing and making a device reusable are separate proofs.
-The pure `fits`/`instance_fits` checks reject overflow and over-ceiling usage; zero
-ceilings deny new allocations. They do not themselves reserve anything. Stage 3
-serializes retained-instance accounting; stage 4 must additionally serialize
-resource charging across both instance and role totals, retain rollback obligations,
-and release only after actual reclamation. This prevents restart from bypassing a
-quarantined allocation. Device/publication budget enforcement remains pending.
+Prepared, active, revoking and quarantined grants remain charged. Service exit
+cannot reset per-instance or role-wide charges. The serialized instance ledger
+reserves the complete reviewed device bundle before grant publication: one grant,
+8 KiB DMA capacity, one DMA object and one IRQ route. These are reserved ceilings,
+so even a not-yet-prepared grant consumes its whole bundle. Reclamation releases
+the bundle only after the final grant object loses every reference and its DMA,
+IOMMU publications and group obligations are retired. Reclaiming backing and making
+a device reusable remain separate proofs. This conservative bundle avoids a second
+partial-allocation accounting protocol for the fixed EDU arena.
+
+The ledger checks overflow and both instance/role ceilings under one short lock.
+A separate owning process pin follows the resource charge, independently of the
+CPU mapping/operating-owner pin. CPU detachment can release the latter without
+losing the role charge. Quarantine keeps the former indefinitely; collecting the
+process with waitpid cannot bypass it. Failed unpublished starts revoke grants,
+close their files and detach their address spaces explicitly so retained grant
+pins cannot create a process/file ownership cycle. Actual hardware cleanup still
+runs through the existing asynchronous retirement worker.
 
 Protected endpoint rules use exact canonical names (1–63 lowercase ASCII letters,
 digits, dots or hyphens), a nonzero protocol version and publish/connect rights.
@@ -163,10 +172,12 @@ untrusted manifests and per-call signature checks remain out of scope.
 
 ## Controlled launch and instance lifetime
 
-`TU_SERVICE_CONTROL` (542) has two operations exposed through
-`<tunix/service.h>`: `tunix_service_role()` queries the caller's active role, and
-`tunix_service_start(role)` requests a compiled start entry and returns a child
-PID. Nonzero reserved arguments and unknown operations are rejected. The role ID
+`TU_SERVICE_CONTROL` (542) exposes three operations through
+`<tunix/service.h>`: `tunix_service_role()` queries the active role,
+`tunix_service_start(role)` starts the grant-free bootstrap and returns its child
+PID, and `tunix_service_start_device(role, &result)` starts the hardware entry
+and returns zero with checked output containing its PID, connect-only scope,
+stop/ready pipes, UID and nonzero kernel process incarnation as protocol instance. Nonzero reserved arguments and unknown operations are rejected. The role ID
 is descriptive, not a capability; UID 0, parentage, a copied ID or an ordinary
 exec of a signed image cannot authorize START. Only init's active role may start
 EDU. Init itself is kernel-boot-only. Capability-mode callers cannot start roles.
@@ -179,7 +190,7 @@ interpreter, and the static relocation path, which rejects external dependencies
 Normal unsigned/dynamic applications keep their existing loader behavior. Init's
 startup image now follows this same controlled static-image requirement.
 
-EDU starts with fixed argv `[/bin/edu-driver, --service-bootstrap]`, empty env,
+The grant-free EDU bootstrap starts with fixed argv `[/bin/edu-driver, --service-bootstrap]`, empty env,
 fresh VM/TLS/xstate/shadow stacks, default signal dispositions/mask, cwd `/`, umask
 0077 and UID/GID 1 for real/effective/saved IDs, with no supplementary groups.
 Its descriptor table is new: fd 0 is absent, fds 1/2 are fresh console descriptions
@@ -203,8 +214,11 @@ again before publication. There is no periodic scan or data-path role lookup.
 Lease membership is immutable between process publication and final destruction;
 pinned ordinary processes skip this lock entirely during fork/exit and role queries.
 
-Same-process threads use their process role. Ordinary fork gets an independent
-process with no role; the lease is never copied. Active role holders cannot create
+Same-process threads use their process role. Init may fork an independent
+ordinary process with no role; the lease is never copied. Hardware-role processes
+cannot fork, even before a grant exists or after its CPU mappings retire. This
+prevents copying provider endpoints or shared request buffers into an unendorsed
+child. Use same-process workers or a separately authorized launch instead. Active role holders cannot create
 a separate process using `CLONE_VM` or `CLONE_FILES`: such a process could mutate
 the authorized instance's code/data or descriptor authority. Ordinary applications
 retain these clone modes, and same-process pthreads remain supported. Fork does
@@ -222,16 +236,65 @@ new incarnation, not reuse of an old lease. No auto-restart loop is introduced.
 `waitpid` may return before the reaper drops its final process pin, so a supervisor
 must tolerate a transient `EAGAIN` after wait completion; it is not proof of a leak.
 
-This stage enforces live **instance slots**. It issues no new hardware/IPC grants,
-so DMA, IRQ, grant-count and publication charging are still stage 4. That integration
-must keep each lease alive through all grant/publication retirement, especially
-quarantine; process exit alone is not proof that hardware resources are reclaimable.
-The existing laboratory manager path and inherited bootstrap PIT capability remain
-separate authority paths pending explicit migration; neither is inherited by a
-controlled EDU start. The production EDU bootstrap
-reports its role and parks awaiting the later grant integration; it is not yet a
-working hardware service through this new entry. With SELF_TESTS=1, that entry instead
-exercises startup context, thread/fork behavior, a supervised stop, and exec loss.
+## Controlled hardware entry and private publication
+
+START_DEVICE uses the same static authenticated image and fresh process state.
+The kernel chooses a free reviewed EDU binding, then runs the existing whole-group
+admission and revalidation before installing an operating handle. No caller BDF,
+manifest, policy, ticket, arguments or inherited descriptors enter this path.
+The trusted provider must still establish acquisition, complete requester coverage,
+IOMMU protection and reuse. Currently that provider is the qualified laboratory
+adapter (`IOMMU_USER_LAB=1`); normal images without it return ENODEV. This does not
+claim arbitrary physical device assignment. The old laboratory manager/ticket and
+bootstrap PIT paths remain separate; neither is inherited by controlled services.
+
+Fixed argv is `[/bin/edu-driver, --service-device, <incarnation>]`, with the decimal
+incarnation generated by the kernel. The new descriptor table has:
+
+| Descriptor | Authority |
+| --- | --- |
+| 0 | Image-bound operating handle: ioctl/poll/stat |
+| 1, 2 | Fresh write/stat console diagnostics |
+| 3 | Private publication scope: write/stat, exact endpoint `edu` |
+| 4 | Read/poll/stat stop pipe; EOF requests shutdown |
+| 5 | Write/stat ready pipe; one byte follows device activation/listen |
+
+The caller receives separate connect-only scope and supervision pipe handles.
+No operating/supervisor handle is returned to init. The scope, pipes and device
+bundle are created before child execution; output copy failure publishes no child
+or caller descriptors and retires all prepared authority. Output descriptor values
+are tentative until successful syscall return. As with ordinary Unix creation,
+a concurrently terminating caller may leave an orphan; ordinary process reparenting
+and endpoint closure handle supervision. No automatic restart policy is added.
+
+The scope stores the exact publisher PID, process incarnation, image epoch and
+role. Publication and accept check that owner, and connection refuses a retired
+publisher. The publication file, listener and accepted server transports have
+mandatory CLOEXEC; descriptor duplication cannot clear it. These anonymous IPC
+objects are not transferable through SCM_RIGHTS under the existing VFS leaf-object
+policy. Hardware roles cannot fork, preventing endpoint or shared-ring inheritance.
+Successful exec retires hardware, closes provider endpoints and replaces the old
+address space; old scopes cannot be republished. Ordinary private scopes retain
+their existing semantics. No globally reserved name or global publication charge
+is introduced: the compiled global endpoint lists remain empty.
+
+The existing copied/shared reference protocol authenticates peer PID and expected
+UID, then matches the kernel-selected instance in setup. The client API has an
+optional expected-service UID, defaulting to its own UID for existing callers.
+Controlled EDU uses UID 1 and initially admits UID-0 clients possessing its private
+connect scope. Init can pass that connection authority through ordinary fork and
+explicit exec inheritance; possession does not grant hardware or publication
+rights. A future application launcher can distribute these scopes more narrowly.
+
+The driver enters capability mode after device preparation and listener setup,
+then serves real DMA/IRQ requests using the existing bounded workers and transport.
+Only control-plane launch/connect checks consult role state; neither per-request
+execution nor DMA/IRQ handling verifies signatures. Shutdown, failure and kill
+feed the same revoke/retirement machinery as existing device grants.
+
+The grant-free production bootstrap still reports its role and parks. With
+SELF_TESTS=1 it exercises fixed startup state, thread support, fork refusal,
+failed-exec preservation, a supervised stop and successful-exec role loss.
 
 ## Build key lifetime
 
@@ -272,7 +335,7 @@ production service-demo image, followed by altered signature, executable and
 public-key images and a damaged compiled policy ABI. The real guest must stop
 before userspace on every altered image. Serial/command/image-hash evidence remains
 under BUILD_DIR. These checks authenticate images and validate profiles; they do
-not qualify the unimplemented role grants.
+not by themselves qualify hardware grants.
 
 `test-service-policy` runs ASan/UBSan over the production policy implementation,
 compiled positive/negative permissions, narrowing, every budget dimension at
@@ -284,6 +347,8 @@ execution remain required regression coverage while building live authority.
 `test-service-instance` checks the production ledger with ASan/UBSan: preparing,
 active and revoked limits; wrong-ledger/incarnation/image denial; rollback,
 retained charges, repeated reuse and terminal identity values. It is in `make test`.
+Resource tests additionally exercise complete bundle charges, both ceilings,
+wrong-owner release, overflow, and refusal to reclaim a charged revoked lease.
 `test-service-launch` includes the pinned-capable BIOS service suite;
 `test-service-launch-uefi` exercises the same launch and service wait contracts
 under OVMF. Use `SERVICE_TEST_WAIT=waitpkg` explicitly on the N100, alongside AUTO
@@ -293,9 +358,30 @@ exec, two-instance exhaustion, termination and repeated restart. The existing
 production image/tampering suites also require init's active role. These are VM
 functional checks, not performance or physical-hardware qualification.
 
-The N100 qualification passed the full host suite, BIOS/OVMF launch checks,
-production image/policy tampering suites, and the existing EDU DMA/IRQ suites.
-Pinned two-vCPU WAITPKG runs recorded 2,042 worker hardware attempts on BIOS and
-2,021 on OVMF, both with zero PAUSE fallback and common-TSC/CPL3 qualification.
-AUTO and explicitly masked fallback also passed. Local serial, result and affinity
-evidence is retained under `build/service-launch-evidence/`.
+`test-device-userspace` and `test-device-userspace-uefi` run the new controlled
+hardware entry in tunix, not a host simulation: rejected unendorsed callers,
+failed output copy cleanup, fixed startup handles, protected publication, copied
+and shared DMA/IRQ requests, two live role bundles, ceiling refusal, restart,
+stale-scope refusal and independence from legacy-manager death. The group and
+multifunction targets additionally check merged-group refusal and concurrent
+sibling exclusion. The two-unit fixture exercises the same entry on independent
+live VT-d engines.
+
+`test-service-device-quarantine` and its `-uefi` variant use the retirement image.
+The host sets only the explicit EDU missing-readback fixture; tunix launches,
+kills and collects the driver, quarantines its backing, refuses a third role
+(including the grant-free entry), and repeatedly starts/stops the independent
+peer. Both the role slot and exact 8 KiB allocation remain charged after waitpid.
+The ordinary retirement suite still checks delayed DMA, missing reuse proof,
+manager loss and cleanup through the legacy test adapter.
+
+The N100 stage-4 qualification passed the full host suite and GPR audit, BIOS/OVMF
+controlled hardware and quarantine tests, group refusal, multifunction exclusion,
+two-unit VT-d and the ordinary BIOS retirement suite. Pinned two-vCPU WAITPKG
+service runs recorded 2,032 worker hardware attempts on BIOS and 1,787 on OVMF,
+both with zero PAUSE fallback and common-TSC/CPL3 qualification. AUTO and explicitly
+masked fallback passed; the latter recorded zero hardware attempts. Local logs,
+serial/fixture evidence, hashes and affinity reports are indexed under
+`build/service-grant-evidence/`. These are functional VM results; physical handoff,
+AMD-Vi, global protected endpoint issuance and manager delegation remain outside
+this qualification.

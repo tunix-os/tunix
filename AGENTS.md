@@ -216,13 +216,24 @@ record and SHA-512 of the entire ELF. It grants no new capabilities and leaves t
 laboratory manager path intact. Ordinary unsigned applications remain supported.
 Stage 2 validates compiled init/EDU role ceilings before identity publication.
 Read `service_policy.hpp` for exact launch/device/endpoint eligibility and budgets;
-stage 3 enforces instance slots, while device/publication budgets remain metadata.
+stage 3 enforces instance slots and stage 4 charges live device bundles.
 Controlled launch uses exact verified static backing and fresh configured process
 state. Init may start EDU; ordinary exec/fork never claims a role. Same-process
 threads share it; cross-process CLONE_VM/CLONE_FILES from active roles is refused.
+Hardware roles cannot fork, including before grants and after their CPU retirement.
 Successful exec/exit revokes roles. Slots stay charged through actual process
-destruction, including retained ancestry/zombies. Stage 4 must retain leases and
-charges through all grant/publication cleanup and quarantine.
+destruction, including retained ancestry/zombies. Stage 4 keeps a separate process
+pin and resource charge until the final grant object is reclaimed, even after CPU
+detachment or throughout quarantine. START_DEVICE selects a reviewed free EDU
+binding in the qualified VT-d fixture; physical providers remain gated. It installs
+fresh operating/publication/stop/ready handles and returns only a connect scope,
+supervision pipes and kernel-derived instance identity. Publication scopes,
+listeners and accepted provider transports are image-bound and mandatory CLOEXEC.
+Global protected names remain ungranted; ordinary private IPC is unchanged.
+`test-device-userspace` and its UEFI variant exercise controlled copied/shared
+DMA/IRQ services, rollback, two live instances and restart. The service quarantine
+targets (`test-service-device-quarantine` and `-uefi`) inject missing hardware
+readback, collect the driver, and prove retained role/budget charges with peer reuse.
 `test-service-instance` checks the production ledger under sanitizers;
 `test-service-launch` and `test-service-launch-uefi` qualify live role lifetimes.
 `test-service-policy` runs sanitizer checks against the production implementation

@@ -4,6 +4,7 @@
 namespace kernel::service_instance {
 using service_image::Role;
 class Ledger;
+class Charge;
 
 // Embedded in a pinned process; never copied into fork children. The ledger
 // owns the charge until explicit reclamation, including failed preparation,
@@ -27,6 +28,22 @@ private:
     const service_policy::Profile* profile_ = nullptr;
     uint64_t incarnation_ = 0, image_ = 0;
     bool active_ = false, closed_ = false;
+    service_policy::Budget used_{};
+};
+
+// A reserved authority bundle. Its adapter pins the lease owner until release,
+// including after CPU detachment and throughout hardware quarantine.
+class Charge {
+public:
+    Charge() = default;
+    Charge(const Charge&) = delete;
+    Charge& operator=(const Charge&) = delete;
+
+private:
+    friend class Ledger;
+    Ledger* owner_ = nullptr;
+    Lease* lease_ = nullptr;
+    service_policy::Budget amount_{};
 };
 
 // Caller serializes every method, including reads. Pure bounded control-plane
@@ -40,12 +57,15 @@ public:
     bool activate(Lease&, uint64_t incarnation, uint64_t image);
     Role role(const Lease&, uint64_t incarnation, uint64_t image) const;
     void revoke(Lease&);
-    // Only after ALL resources owned by this instance are reclaimed. Stage 3
-    // issues no device/endpoint authority; stage 4 must retain the lease while
-    // grant or publication cleanup remains pending, including quarantine.
+    // Only after ALL resources owned by this instance are reclaimed. The
+    // grant adapter pins the owner through final reclamation, including quarantine.
     bool reclaim(Lease&);
+    bool charge(Lease&, uint64_t incarnation, uint64_t image, const service_policy::Budget&,
+                Charge&);
+    bool release(Charge&);
 
 private:
     uint32_t retained_[2]{};
+    service_policy::Budget used_[2]{};
 };
 }

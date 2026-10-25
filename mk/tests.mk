@@ -833,6 +833,11 @@ test-device-retirement: device-retirement-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement quarantine --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
 test-device-retirement-uefi: device-retirement-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement quarantine --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
+.PHONY: test-service-device-quarantine test-service-device-quarantine-uefi
+test-service-device-quarantine: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --service-quarantine --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/service-device-quarantine/results"
+test-service-device-quarantine-uefi: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --service-quarantine --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/service-device-quarantine/results"
 test-device-invalidation-timeout: device-retirement-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement timeout --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
 test-device-invalidation-timeout-uefi: device-retirement-images

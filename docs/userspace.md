@@ -33,13 +33,16 @@ backing/seals, SPSC rings and the implemented POSIX/SysV compatibility subsets.
 
 Init receives a kernel-authorized service role tied to its authenticated static
 image and process incarnation. `<tunix/service.h>` exposes self-role lookup and
-controlled start of compiled entries; the current EDU entry bootstraps without
-hardware grants. Ordinary exec and fork never acquire a role. Active role holders
+controlled start of compiled entries, including restricted EDU hardware grants
+and a private instance-bound endpoint in the qualified VT-d fixture.
+Ordinary exec and fork never acquire a role. Active role holders
 cannot use CLONE_VM/CLONE_FILES to share state with a separate process; pthreads
-within the same process remain supported. Successful exec/exit revokes the role,
-with instance slots retained until process reclamation. See
+within the same process remain supported. Hardware roles cannot fork at all,
+preventing provider endpoints and shared request buffers from escaping to an
+unendorsed child. Successful exec/exit revokes the role,
+with instance slots and resource charges retained through reclamation/quarantine. See
 [service identity and controlled launch](service-identity.md) for fixed startup
-context, accounting, tests and the remaining hardware/IPC grant integration.
+context, accounting, tests and remaining physical-provider/global-namespace limits.
 
 `SELF_TESTS=1` includes the userspace regression program. `SELF_TESTS=0` builds
 a small init that prints on VGA/serial, launches `/bin/bash` (or `/bin/keytest`

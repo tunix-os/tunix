@@ -1550,5 +1550,8 @@ These results qualify the bounded single-segment Intel fixture. Multi-segment
 runtime, cross-unit refusal propagation under real advanced-capability topologies,
 physical handoff and AMD-Vi remain unqualified. Broader manager delegation,
 physical providers and less-conservative capability admission remain future
-work. The next authority milestone is the kernel-first service-role plan; none
-of these permissions is implicitly authorized by this fixture.
+work. The kernel-first [service-role implementation](service-identity.md) now
+launches an authenticated EDU instance with a restricted operating handle and
+private publication scope. Its role/resource charges survive quarantine. This
+uses the same reviewed fixture provider; it does not authorize physical handoff
+or broader permissions implicitly.
