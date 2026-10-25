@@ -189,6 +189,8 @@ def run(args, vendor):
                                'iommu: DMA permissions/unmapped/foreign/retired faults verified; canaries intact']:
                     if marker not in text:
                         raise RuntimeError(f'{label}: missing evidence {marker}')
+                if vendor == 'intel' and 'iommu: ordered completion tokens and engine binding verified' not in text:
+                    raise RuntimeError(f'{label}: missing completion ownership evidence')
                 if args.userspace:
                     if (args.retirement == 'quarantine' and
                             'device-user: status/revoke progressed during busy retirement' not in text):

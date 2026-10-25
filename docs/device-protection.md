@@ -581,10 +581,11 @@ kernel/firmware users, with their ownership accounted for; disabling a shared un
 must never expose untranslated DMA. Mask/coalesce storms, bound work per dispatch
 and rate-limit diagnostics. No per-fault allocation or unbounded IRQ logging.
 
-The laboratory currently poisons the engine on queue-full and stops the platform
-on overflow/uncertain invalidation. Those results qualify conservative memory
-containment, not the availability policy above. Availability and independent-device
-progress are explicit general-grant acceptance gates.
+The laboratory now applies normal queue backpressure and reserves containment
+capacity. It still stops the platform on fault-log overflow, uncertain invalidation
+or violated containment-reserve invariants. Those results qualify conservative
+memory containment, not scoped unit recovery. Independent device/fault progress
+during a busy-device drain is qualified; narrower unit containment remains a gate.
 
 The implemented D5/D6 laboratory policy permits two concurrent grants, one 8-KiB arena and
 one IRQ each, plus at most 64 retained grant records. IOMMU tables/commands and
@@ -1191,9 +1192,29 @@ publication and the nonblocking revocation latch do not take it. This initial
 bounded adapter intentionally serializes control transactions, not queue I/O.
 It is not the short state lock described in D0: it may span VM work/copyout and
 bounded hardware waits, while catalog, descriptor and IRQ state locks never do.
-A per-unit controller mutex serializes table/command transactions, including
-their bounded invalidation-completion waits. Device idle/sanitization and IRQ
-retirement waits hold only the affected grant's transition mutex. Each eligible
+A per-unit controller mutex serializes bounded table/command submission. Owned
+completion tokens wait outside it, under the affected grant's transition mutex
+and Pending enrollment. The boot-long coherent status word is monotonic: fenced
+VT-d wait descriptors let a later completion subsume earlier batch markers
+without resetting a word still observed by another waiter. Tokens bind their
+engine, cannot be copied and are consumed by successful wait; sequence exhaustion
+fails rather than recycling an outstanding identity. This ordering follows
+[VT-d 4.0 sections 6.5.2.8 and 6.5.2.11](https://cdrdv2-public.intel.com/671081/vt-directed-io-spec.pdf).
+Deferred AMD completions remain unqualified and are rejected.
+
+Normal setup checks capacity for its whole batch before publication and leaves
+sixteen queue slots reserved for the two grants' five-descriptor containment
+batches. Insufficient capacity returns EAGAIN without poisoning the engine.
+IRQ publication can wait for normal capacity outside the unit lock; exhausting
+that bounded wait revokes only the inactive grant. Invalid queue state or lost
+containment reserve still requires fail-stop. The capacity bound must change
+with the runtime's grant count or command shapes. Sanitizer host coverage checks
+all head/tail wrap positions and normal/containment thresholds; it is not a live
+hardware saturation test. The VM checks simultaneous outstanding markers,
+later-before-earlier waits and wrong-engine/consumed-token rejection.
+
+Device idle/sanitization and IRQ retirement waits also hold only the affected
+grant's transition mutex. Each eligible
 device has a preallocated BSP cleanup worker; a separate BSP worker drains unit
 faults under an independent fault mutex. The engine's irreversible uncertainty
 latch is atomic so fault intake can run during a command wait.
@@ -1202,8 +1223,7 @@ CPU. ARM uses that same lock to serialize MSI masking/rearming with interrupt
 publication, activation and the revoke latch; it cannot enable a revoked source.
 REVOKE closes admission without taking the transition mutex. CLAIM also stays
 on the caller's CPU; hardware setup/activation and cleanup remain BSP-affine.
-Unit command completion still holds the table/queue mutex; separate owned
-completion tickets remain necessary to remove that serialization. No locks are held while
+No unit mutex is held across command completion or per-device waits. No locks are held while
 waiting for exec's CPU-detachment condition. Setup, activation, CPU publication
 and retirement retain D0 Pending enrollment until their operations settle.
 

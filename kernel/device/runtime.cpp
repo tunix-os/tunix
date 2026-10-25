@@ -433,14 +433,21 @@ void cleanup(Grant& g) {
             reusable = sanitize(d, g);
         }
         master(d, false);
+        iommu::Engine::Completion completion;
         {
             Lock unit(unit_control);
-            if (d.domain->attached && !engine->block(*d.domain)) {
+            if (engine->admission(5, true) != iommu::QueueSpace::ready) {
+                uncertain(); // Reserved containment capacity must remain available.
+            }
+            if (d.domain->attached && !engine->block(*d.domain, &completion)) {
                 uncertain();
             }
-            if (!engine->remove_interrupt(g.device)) {
+            if (!engine->remove_interrupt(g.device, &completion)) {
                 uncertain();
             }
+        }
+        if (!engine->wait(completion)) {
+            uncertain();
         }
         if (!g.lifecycle.finish(g.publication)) {
             uncertain();
@@ -997,6 +1004,9 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     if (!g.prepared || g.lifecycle.phase() != Phase::preparing) {
         return -TU_EBUSY;
     }
+    Stamp stamp;
+    auto& d = devices[g.device];
+    iommu::Engine::Completion completion;
     {
         Lock unit(unit_control);
         if (group_claims.revalidate(g.authority, admission_provider, g.group) !=
@@ -1004,39 +1014,73 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             revoke(g);
             return -TU_EIO;
         }
-    }
-    Stamp stamp;
-    {
-        LockedIrq guard(catalog_lock);
-        if (!g.prepared || !admission(g) || !owner_is(g, p) || input.closing() ||
-            !g.lifecycle.begin_activation(stamp) ||
-            !g.lifecycle.enroll(g.publication, Work::activation)) {
-            return -TU_EBUSY;
+        const auto space = engine->admission(12);
+        if (space == iommu::QueueSpace::busy) {
+            return -TU_EAGAIN; // No lifecycle/table/hardware publication yet.
         }
-    }
-    auto& d = devices[g.device];
-    {
-        LockedIrq guard(g.event_lock);
-        g.status_phase = TUNIX_DEVICE_ACTIVATING;
-    }
-    {
-        Lock unit(unit_control);
-        if (!g.lifecycle.publish_hardware(g.publication) || !engine->prepare(*d.domain) ||
-            !engine->map(*d.domain, 0x1000, g.physical, true, true) ||
-            !engine->map(*d.domain, 0x2000, g.physical + 4096, true, true)) {
+        if (space != iommu::QueueSpace::ready) {
             uncertain();
         }
+        {
+            LockedIrq guard(catalog_lock);
+            if (!g.prepared || !admission(g) || !owner_is(g, p) || input.closing() ||
+                !g.lifecycle.begin_activation(stamp) ||
+                !g.lifecycle.enroll(g.publication, Work::activation)) {
+                return -TU_EBUSY;
+            }
+        }
+        {
+            LockedIrq guard(g.event_lock);
+            g.status_phase = TUNIX_DEVICE_ACTIVATING;
+        }
+        if (!g.lifecycle.publish_hardware(g.publication) ||
+            !engine->prepare(*d.domain, &completion) ||
+            !engine->map(*d.domain, 0x1000, g.physical, true, true, &completion) ||
+            !engine->map(*d.domain, 0x2000, g.physical + 4096, true, true, &completion)) {
+            uncertain();
+        }
+    }
+    if (!engine->wait(completion)) {
+        uncertain();
     }
     master(d, true);
     if (!sanitize(d, g)) {
         uncertain(); // The issued DMA may still complete; retain its enrollment.
     }
-    {
-        Lock unit(unit_control);
-        if (!engine->interrupt(g.device, d.domain->requester, x86::current_cpu().apic_id.value,
-                               d.message.vector)) {
-            uncertain();
+    const auto irq_deadline = clock::now() + 1000000000;
+    for (;;) {
+        bool submitted = false;
+        {
+            Lock unit(unit_control);
+            const auto space = engine->admission(2);
+            if (space == iommu::QueueSpace::invalid) {
+                uncertain();
+            }
+            if (space == iommu::QueueSpace::ready) {
+                if (!engine->interrupt(g.device, d.domain->requester,
+                                       x86::current_cpu().apic_id.value, d.message.vector,
+                                       &completion)) {
+                    uncertain();
+                }
+                submitted = true;
+            }
         }
+        if (submitted) {
+            break;
+        }
+        if (clock::now() >= irq_deadline) {
+            // Earlier DMA setup completed; ordinary queue pressure is not an
+            // uncertain engine. Cleanup owns the inactive grant and its backing.
+            if (!g.lifecycle.finish(g.publication)) {
+                uncertain();
+            }
+            revoke(g);
+            return -TU_EAGAIN;
+        }
+        thread::sleep_until(clock::now() + 1000000);
+    }
+    if (!engine->wait(completion)) {
+        uncertain();
     }
     d.address[0] = engine->message_address(g.device);
     d.address[1] = 0;

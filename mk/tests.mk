@@ -746,7 +746,7 @@ IOMMU_TEST_VENDOR ?= intel
 test: test-iommu-scope
 test-iommu-scope: $(BUILD_DIR)/tests/iommu_scope_test
 	$(BUILD_DIR)/tests/iommu_scope_test
-$(BUILD_DIR)/tests/iommu_scope_test: tests/iommu_scope_test.cpp kernel/iommu/scope.cpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/device_event.hpp
+$(BUILD_DIR)/tests/iommu_scope_test: tests/iommu_scope_test.cpp kernel/iommu/scope.cpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/device_event.hpp kernel/include/kernel/iommu_queue.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \

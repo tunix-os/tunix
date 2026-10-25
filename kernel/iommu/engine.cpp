@@ -97,23 +97,55 @@ bool Engine::command(uint64_t low, uint64_t high) {
     return true;
 }
 
-bool Engine::complete() {
+QueueSpace Engine::admission(unsigned descriptors, bool retirement) {
+    if (!healthy()) {
+        return QueueSpace::invalid;
+    }
+    const auto space = queue_space(read64(scope_.vendor == Vendor::intel ? 0x80 : 0x2000), tail_,
+                                   descriptors, retirement ? 0 : 16);
+    if (space == QueueSpace::invalid) {
+        fail();
+    }
+    return space;
+}
+
+bool Engine::complete(Completion* deferred) {
     if (sequence_ == UINT32_MAX) {
         return fail();
     }
     const uint64_t sequence = ++sequence_;
-    auto* status = words(completion_);
-    __atomic_store_n(status, uint64_t(0), __ATOMIC_RELEASE);
-    publish(status, 8);
     const bool intel = scope_.vendor == Vendor::intel;
+    if (deferred && (!intel || (deferred->owner_ && deferred->owner_ != this))) {
+        return fail(); // Deferred AMD completion needs independent qualification.
+    }
     if (!command(intel ? 5 | (1 << 5) | (1 << 6) | (sequence << 32)
                        : (1ull << 60) | completion_ | 5,
                  intel ? completion_ : sequence)) {
         return false;
     }
+    Completion local;
+    auto& token = deferred ? *deferred : local;
+    token.owner_ = this;
+    token.sequence_ = sequence;
+    return deferred || wait(token);
+}
+
+bool Engine::wait(Completion& token) {
+    if (token.owner_ != this || !token.sequence_) {
+        return false;
+    }
+    const auto* status = words(completion_);
+    const bool intel = scope_.vendor == Vendor::intel;
     const auto deadline = clock::now() + 1000000000;
     do {
-        if (__atomic_load_n(status, __ATOMIC_ACQUIRE) == sequence) {
+        if (__atomic_load_n(&uncertain_, __ATOMIC_ACQUIRE)) {
+            return false;
+        }
+        // SW is coherent and FN fences later descriptors (VT-d 4.0 6.5.2.8/11).
+        // Never reset this shared word: another caller can still own an older
+        // marker. Sequence exhaustion fails rather than wrapping/aliasing it.
+        if (__atomic_load_n(status, __ATOMIC_ACQUIRE) >= token.sequence_) {
+            token.owner_ = nullptr;
             return true;
         }
         if ((intel && (read32(0x34) & (1 << 4))) || (!intel && !(read64(0x2020) & (1 << 4)))) {
@@ -217,13 +249,14 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
     return true;
 }
 
-bool Engine::invalidate(const Domain& domain) {
+bool Engine::invalidate(const Domain& domain, Completion* completion) {
     if (scope_.vendor == Vendor::intel) {
         // Initial bounded backend uses global invalidation; no per-I/O calls.
-        return command(0x11, 0) && command(0xd2, 0) && complete();
+        return command(0x11, 0) && command(0xd2, 0) && complete(completion);
     }
     return command((2ull << 60) | domain.requester, 0) &&
-           command((3ull << 60) | (uint64_t(domain.id) << 32), 0x7ffffffffffff003ull) && complete();
+           command((3ull << 60) | (uint64_t(domain.id) << 32), 0x7ffffffffffff003ull) &&
+           complete(completion);
 }
 
 bool Engine::attach(Domain& domain, uint16_t requester) {
@@ -272,7 +305,7 @@ bool Engine::attach(Domain& domain, uint16_t requester) {
     return invalidate(domain);
 }
 
-bool Engine::prepare(Domain& domain) {
+bool Engine::prepare(Domain& domain, Completion* completion) {
     if (!healthy() || scope_.vendor != Vendor::intel || domain.attached || !domain.id ||
         !domain.tables || !contexts_[domain.requester >> 8]) {
         return false;
@@ -282,7 +315,7 @@ bool Engine::prepare(Domain& domain) {
         leaves[i] = 0;
     }
     publish(leaves, 4096);
-    if (!invalidate(domain)) {
+    if (!invalidate(domain, completion)) {
         return false;
     }
     auto* entry = words(contexts_[domain.requester >> 8]) + (domain.requester & 255) * 2;
@@ -290,7 +323,7 @@ bool Engine::prepare(Domain& domain) {
     entry[0] = domain.tables | 1;
     publish(entry, 16);
     domain.attached = true;
-    return invalidate(domain);
+    return invalidate(domain, completion);
 }
 
 bool Engine::configure_fault_interrupt(uint8_t vector, uint32_t destination) {
@@ -319,7 +352,8 @@ bool Engine::unmask_fault_interrupt() {
     return true;
 }
 
-bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bool write) {
+bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bool write,
+                 Completion* completion) {
     if (!healthy() || !domain.attached || !domain.id || !physical || physical >= (1ull << 39) ||
         !iova || iova >= (1ull << 21) || ((iova | physical) & 4095) || (!read && !write)) {
         return false;
@@ -331,7 +365,7 @@ bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bo
     const auto permissions = uint64_t(read) | (uint64_t(write) << 1);
     *entry = physical | (scope_.vendor == Vendor::intel ? permissions : (permissions << 61) | 1);
     publish(entry, 8);
-    return invalidate(domain);
+    return invalidate(domain, completion);
 }
 
 bool Engine::unmap(Domain& domain, uint64_t iova) {
@@ -347,7 +381,7 @@ bool Engine::unmap(Domain& domain, uint64_t iova) {
     return invalidate(domain);
 }
 
-bool Engine::block(Domain& domain) {
+bool Engine::block(Domain& domain, Completion* completion) {
     if (!healthy() || !domain.attached) {
         return false;
     }
@@ -361,7 +395,7 @@ bool Engine::block(Domain& domain) {
         publish(entry, 32);
     }
     domain.attached = false;
-    return invalidate(domain);
+    return invalidate(domain, completion);
 }
 
 bool Engine::faults(Fault* output, size_t capacity, size_t& count) {
@@ -496,7 +530,8 @@ uint32_t Engine::message_address(unsigned slot) const {
     return 0xfee00018u | ((message_base_ + slot) << 5);
 }
 
-bool Engine::interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector) {
+bool Engine::interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector,
+                       Completion* completion) {
     if (!message_address(slot) || !takeover_ || !takeover_->covers(unit_, requester) ||
         destination > 255 || vector < 0x30 || vector >= 0xe0) {
         return false;
@@ -508,16 +543,16 @@ bool Engine::interrupt(unsigned slot, uint16_t requester, uint32_t destination, 
     entry[1] = requester | (1 << 18);
     entry[0] = interrupt_low(destination, vector, false);
     publish(entry, 16);
-    return command(4, 0) && complete();
+    return command(4, 0) && complete(completion);
 }
 
-bool Engine::remove_interrupt(unsigned slot) {
+bool Engine::remove_interrupt(unsigned slot, Completion* completion) {
     if (!message_address(slot)) {
         return false;
     }
     auto* entry = words(interrupts_) + (message_base_ + slot) * 2;
     entry[0] = 0;
     publish(entry, 16);
-    return command(4, 0) && complete();
+    return command(4, 0) && complete(completion);
 }
 }

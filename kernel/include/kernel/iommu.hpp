@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/iommu_scope.hpp>
 #include <kernel/iommu_takeover.hpp>
+#include <kernel/iommu_queue.hpp>
 #include <kernel/virtual_memory.hpp>
 
 namespace kernel::iommu {
@@ -22,25 +23,49 @@ struct Fault {
 
 class Engine {
 public:
+    // Kernel-owned marker in the boot-long, monotonically fenced completion
+    // stream. A later marker subsumes earlier commands in the same batch.
+    // Keep the grant's Pending enrollment through wait(); timeout is not reuse.
+    class Completion {
+    public:
+        Completion() = default;
+        Completion(const Completion&) = delete;
+        Completion& operator=(const Completion&) = delete;
+
+    private:
+        friend class Engine;
+        const Engine* owner_ = nullptr;
+        uint32_t sequence_ = 0;
+    };
+
     Engine() = default;
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
     bool initialize(TakeoverPlan&, size_t unit);
     bool attach(Domain&, uint16_t requester);
     // Caller proved the old device generation quiescent and CPU/IRQ/DMA retirement.
-    bool prepare(Domain&);
+    bool prepare(Domain&, Completion* = nullptr);
     bool configure_fault_interrupt(uint8_t vector, uint32_t destination);
     void mask_fault_interrupt(); // Constant MMIO only; permitted from its hard IRQ.
     bool unmask_fault_interrupt();
-    bool map(Domain&, uint64_t iova, uint64_t physical, bool read, bool write);
+    bool map(Domain&, uint64_t iova, uint64_t physical, bool read, bool write,
+             Completion* = nullptr);
     bool unmap(Domain&, uint64_t iova);
-    bool block(Domain&);
+    bool block(Domain&, Completion* = nullptr);
+    // Submission/table mutation remains externally serialized. Wait owns no
+    // submission lock and can overlap unrelated domains and fault intake.
+    bool wait(Completion&);
+    // Under submission serialization, reserve capacity for a whole batch before
+    // table mutation. Normal work leaves 16 slots for the two runtime grants'
+    // containment batches (at most five descriptors each). Busy is retryable.
+    QueueSpace admission(unsigned descriptors, bool retirement = false);
     bool faults(Fault*, size_t capacity, size_t& count);
     // One trusted IOAPIC gets immutable destination/vector entries.
     // PCI messages use separate entries with full requester-ID validation.
     bool enable_interrupts(uint16_t ioapic_requester);
-    bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector);
-    bool remove_interrupt(unsigned slot);
+    bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector,
+                   Completion* = nullptr);
+    bool remove_interrupt(unsigned slot, Completion* = nullptr);
     bool ioapic_entry(uint32_t destination, uint8_t vector, bool level, uint64_t&) const;
     uint32_t message_address(unsigned slot) const;
 
@@ -86,8 +111,8 @@ private:
     void write64(unsigned, uint64_t);
     bool wait32(unsigned, uint32_t mask, uint32_t value);
     bool command(uint64_t, uint64_t);
-    bool complete();
-    bool invalidate(const Domain&);
+    bool complete(Completion* = nullptr);
+    bool invalidate(const Domain&, Completion* = nullptr);
     bool fail();
 };
 }

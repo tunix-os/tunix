@@ -1,5 +1,6 @@
 #include <kernel/iommu_scope.hpp>
 #include <kernel/device_event.hpp>
+#include <kernel/iommu_queue.hpp>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -167,6 +168,25 @@ int main() {
     assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::ambiguous);
 
     device::Event event;
+    using iommu::QueueSpace;
+    for (unsigned head = 0; head < 4096; head += 16) {
+        for (unsigned used = 0; used < 256; ++used) {
+            const unsigned tail = (head + used * 16) & 4095;
+            // Normal setup needs twelve entries and preserves sixteen slots;
+            // two independent five-entry cleanup batches fit in that reserve.
+            assert(iommu::queue_space(head, tail, 12, 16) ==
+                   (used <= 227 ? QueueSpace::ready : QueueSpace::busy));
+            assert(iommu::queue_space(head, tail, 5, 0) ==
+                   (used <= 250 ? QueueSpace::ready : QueueSpace::busy));
+        }
+    }
+    assert(iommu::queue_space(0, 239 * 16, 1, 16) == QueueSpace::busy);
+    assert(iommu::queue_space(0, 239 * 16, 10, 0) == QueueSpace::ready);
+    assert(iommu::queue_space(4096, 0, 1, 0) == QueueSpace::invalid);
+    assert(iommu::queue_space(1, 0, 1, 0) == QueueSpace::invalid);
+    assert(iommu::queue_space(0, 1, 1, 0) == QueueSpace::invalid);
+    assert(iommu::queue_space(0, 0, 240, 16) == QueueSpace::invalid);
+    assert(iommu::queue_space(0, 0, 0, 0) == QueueSpace::invalid);
     assert(!event.readable() && !event.acknowledge(0));
     assert(event.publish() && event.sequence == 1 && event.readable());
     for (unsigned i = 0; i < 100000; ++i) {

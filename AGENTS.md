@@ -235,7 +235,10 @@ none of these operations waits for the per-grant cleanup mutex. Device retiremen
 tests require status/revoke progress during an injected busy-device drain.
 Each laboratory device has a boot-owned cleanup worker, separate from unit fault
 intake. Idle/sanitize and IRQ-retirement waits hold only the affected grant mutex;
-table/queue transactions still serialize through completion. BIOS/OVMF retirement
+table/queue submission is serialized, but owned completion tokens wait outside
+the unit mutex. Normal batches preserve sixteen command slots for the two
+grants' containment work; update this bound with grant counts/command shapes.
+BIOS/OVMF retirement
 tests require independent activation, DMA/IRQ and attributed-fault retirement
 while another device is stuck draining.
 

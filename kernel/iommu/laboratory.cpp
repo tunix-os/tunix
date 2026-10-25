@@ -275,10 +275,20 @@ bool run(Work& work) {
             return false;
         }
     }
+    if (engine.vendor() == Vendor::intel) {
+        Engine::Completion first, later;
+        Engine foreign;
+        if (!engine.block(domains[0], &first) || !engine.block(domains[1], &later) ||
+            foreign.wait(first) || !engine.wait(later) || !engine.wait(first) ||
+            engine.wait(first) || !engine.healthy()) {
+            return false;
+        }
+        console::write("iommu: ordered completion tokens and engine binding verified\n");
+    }
     for (unsigned i = 0; i < 2; ++i) {
         // Quiescent EDU has completed its last request. Keep BME set briefly
         // after blocking to prove the withdrawn context denies actual DMA.
-        if (!engine.block(domains[i]) ||
+        if ((engine.vendor() != Vendor::intel && !engine.block(domains[i])) ||
             (engine.vendor() == Vendor::intel &&
              (!transfer(i, 0x1000, true, 1) || !fault(i, 0x1000))) ||
             !command(*work.ecam, inventory.functions[targets[i]], false)) {

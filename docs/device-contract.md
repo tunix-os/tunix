@@ -413,8 +413,10 @@ DMA. Use a qualified upstream containment path when needed and stop the platform
 only if reliable containment cannot be established. Retain backing and command
 ownership throughout uncertainty. Bound storage, work and logging independently
 of driver behavior; service fault intake while slow grant cleanup waits.
-The laboratory's queue-full poisoning and fatal overflow policy remain explicitly
-more restrictive than this general availability contract.
+The laboratory checks normal batch capacity before mutation and reserves cleanup
+slots. Its fatal overflow/uncertain-completion policy remains more restrictive
+than this general availability contract; independent device/fault workers are
+qualified during slow per-device cleanup.
 
 ## Event protocol and scaling
 
