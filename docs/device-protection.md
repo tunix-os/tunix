@@ -1064,6 +1064,74 @@ bank covers online CPUs/vectors/trigger modes with exact source validation;
 multiple IOAPICs, non-direct scope paths and destinations above 255 are not
 supported by the laboratory adapter. Completion failures poison admission.
 
+## Implemented general-admission foundation
+
+`kernel/device/admission.cpp` adds the kernel-only policy and group ownership
+gate. A lease exposes one selected function and retains exclusive ownership of
+its blocked siblings. Fixed policies match device/class/revision and name whole register pages
+and reviewed effects. DMA bytes/object counts, IOVA bounds, device access and IRQ
+limits can only narrow through manager scope and request. Register permissions
+are a complete reviewed profile; this interface accepts no byte-level allowlist
+or arbitrary command filter. The current profile supports page-aligned DMA
+devices with IRQs; zero-DMA/IRQ profiles and mediated registers are not implemented.
+
+`GroupClaims` binds one immutable complete discovery/catalog epoch and exclusively
+reserves every member of the selected group, including blocked siblings. Its
+trusted read-only provider must verify every member's firmware/resource ownership,
+requester coverage, healthy remapper and reviewed device policy. All members must
+resolve to the same pinned engine/epoch. Missing evidence, ambiguous capabilities,
+unsupported-extension obligations and unknown obligation bits refuse admission.
+The provider is a kernel integration contract, not a userspace assertion path.
+
+One externally serialized index owns each catalog. Caller-owned noncopyable lease
+records pin their lifecycle and referenced evidence. Revalidation before final
+publication repeats the member checks and rejects engine replacement, stale epochs
+or lost delegation. Failure closes the lease but retains group ownership. Release
+requires that exact lifecycle to prove both reclamation and safe reuse; backing
+reclamation alone does not release a group. The index neither mutates hardware nor
+grants reset permission, and it adds no public descriptor ABI.
+
+`make test-device-admission` exercises production policy/group code with the real
+catalog builder under ASan/UBSan and compiles it with kernel flags. Coverage
+includes multifunction groups, an independently leasable sibling under a larger
+reset scope, blocked-member refusal, delegation bounds, stale identity, pending
+publication and reclamation without reuse. A topology without enabled ACS merges
+the candidates with a kernel-owned bridge and is correctly refused. Provider
+evidence in these host tests is synthetic; it does not qualify hardware handoff.
+
+The EDU runtime consumes this gate with the exact revision/class policy in
+`kernel/include/kernel/edu_policy.hpp`. Its trusted provider checks successful
+acquisition records, live resource tokens and complete BAR extents, immutable
+policy limits, consumed whole-unit requester coverage, active interrupt remapping,
+and stopped device state. `verify_catalog_path()` rereads function/ancestor
+identity, bridge bus routing and PCIe/ACS controls. Candidate and path configuration
+claims prevent later AML access; chipset functions retain firmware ownership.
+The group is acquired before lease publication, revalidated after copyout and
+again before activation, and released only after the bound lifecycle proves reuse.
+Quarantine retains group ownership even after process collection.
+
+`tools/pci_group_fixture.py` creates the explicit Q35 test conditions before any
+vCPU runs: EDU endpoints sit directly behind separate root ports, whose supported
+ACS controls are enabled and read back via QEMU qtest. The temporary PCIEXBAR and
+CF8 selector are restored before BIOS/OVMF runs. Firmware then enumerates normally;
+the guest receives no invented groups, roots or ownership evidence. No QEMU source
+patch is needed for this fixture. The standalone D3/D4 profiles retain their
+conventional-bridge alias coverage.
+
+`make -j2 test-device-groups` and `test-device-groups-uefi` each run positive and
+ACS-disabled profiles sequentially on two KVM vCPUs. The positive catalog has
+three groups and exercises actual userspace DMA/IRQ service operation. The
+negative catalog merges the devices with firmware/kernel members and must refuse
+both leases without publishing handles or allocating arenas; all refused records
+must retire. Normal positive tests never accept that refusal as success. Retained
+command, serial, qtest and ACS-readback evidence is under `build/device-user/results`.
+The capability-walk refusal test is included in `make test`.
+
+The public manager ABI still selects only two fixed EDU profiles with its existing
+64-record/arena bounds. General manager policy selection/delegation, configurable
+quotas and physical providers remain gated. Host limit-attenuation tests do not
+imply those controls are already exposed through the laboratory ABI.
+
 ## D5: implemented userspace laboratory adapter
 
 `IOMMU_USER_LAB=1` requires the D4 Intel laboratory profile and remains disabled
@@ -1072,12 +1140,10 @@ scoped to the two already-qualified EDU requesters. It exposes no pathname, raw
 physical mapping, arbitrary PCI configuration, or physical-platform assignment.
 AMD-Vi and physical qualification remain deferred.
 
-Laboratory leases select individual fixture devices; they do not consume the
-generic catalog's conservative isolation-group lease. These tests therefore do
-not qualify general group-scoped authority. The two EDU leases can coexist even
-when the catalog reports one conservative group. This is an explicit fixture
-exception to remove when migrating tests to common admission, not a permitted
-production policy or evidence that the catalog group may be split.
+Laboratory IDs select candidate EDU devices, but every lease consumes the generic
+catalog group gate described above. Independent leases require genuinely separate
+observed groups. There is no per-device group bypass; unresolved ownership of any
+member refuses the lease. Emulator results still do not qualify physical isolation.
 
 The fixed-width version-1 protocol is in `include/tunix/device.h`. All input fields
 not used by an operation must be zero. Bootstrap MANAGER publishes an
@@ -1261,12 +1327,13 @@ Historical passes and local evidence paths are consolidated in
 
 ## Next boundary: reviewed userspace hardware authority
 
-The next implementation is policy and group admission in the
-[general v1 sequence](#implementation-sequence-and-acceptance-gates). P1–P4 provide
-mechanisms; the revised contracts above define how they must constrain authority.
-No general grant may bypass unresolved catalog obligations. Device-specific
-policy values and manager scopes must be reviewed when adding each provider.
-The confined EDU ABI remains laboratory-only until it consumes that admission.
+The common group gate and its EDU provider now connect the P1–P4 mechanisms to
+userspace grants. Next in the [general v1 sequence](#implementation-sequence-and-acceptance-gates)
+are broader manager policy selection/delegation, simpler grant resources and unit
+lifetime, followed by posted-write retirement, availability and control-path
+concurrency. No grant may bypass unresolved catalog obligations. Device-specific
+policies and manager scopes require review when adding providers; the fixed EDU
+ABI remains laboratory-only even though it now uses the common admission path.
 
 UINTR/FRED, physical qualification, AMD backend completion, hotplug, arbitrary BAR
 relocation and advanced PCIe translation facilities retain their separate gates.

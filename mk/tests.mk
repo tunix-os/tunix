@@ -527,6 +527,17 @@ $(BUILD_DIR)/tests/device_contract_test: tests/device_contract_test.cpp kernel/d
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/device_contract_test.cpp kernel/device/contract.cpp -o "$@"
 
+.PHONY: test-device-admission
+test: test-device-admission
+DEVICE_ADMISSION_SOURCES := tests/device_admission_test.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
+test-device-admission: $(BUILD_DIR)/tests/device_admission_test $(BUILD_DIR)/kernel/device/admission.o
+	$(BUILD_DIR)/tests/device_admission_test
+
+$(BUILD_DIR)/tests/device_admission_test: $(DEVICE_ADMISSION_SOURCES) kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all $(DEVICE_ADMISSION_SOURCES) -o "$@"
+
 .PHONY: test-service-execution
 SERVICE_TEST_CPUS ?= 2
 SERVICE_TEST_AFFINITY_REPORT ?= $(BUILD_DIR)/service-test/results/$(SERVICE_TEST_WAIT)-affinity.json
@@ -771,6 +782,17 @@ test-device-userspace: check-qemu
 test-device-userspace-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/device-user" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
+
+.PHONY: test-device-groups test-device-groups-uefi
+test-device-groups: test-device-userspace
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --group-denial --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
+test-device-groups-uefi: test-device-userspace-uefi
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --group-denial --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
+
+.PHONY: test-pci-group-fixture
+test: test-pci-group-fixture
+test-pci-group-fixture:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/pci_group_fixture_test.py
 
 .PHONY: device-retirement-images test-device-retirement test-device-retirement-uefi test-device-invalidation-timeout test-device-invalidation-timeout-uefi
 device-retirement-images: check-qemu

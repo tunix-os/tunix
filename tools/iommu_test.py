@@ -10,6 +10,7 @@ import time
 
 from smoke import LOCAL_QEMU, SGR
 import uefi
+import pci_group_fixture
 
 
 def qmp_commands(path, commands):
@@ -56,11 +57,14 @@ def run(args, vendor):
     label = f'{"uefi" if args.uefi else "bios"}-{vendor}'
     if args.retirement:
         label += '-' + args.retirement
+    if args.group_denial:
+        label += '-group-denial'
     args.output.mkdir(parents=True, exist_ok=True)
     serial = (args.output / f'{label}.serial').resolve()
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-iommu-') as work:
         qmp = Path(work) / 'qmp.sock'
+        qtest = Path(work) / 'qtest.sock'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
                    '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', args.memory,
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
@@ -75,12 +79,27 @@ def run(args, vendor):
                    '-device', 'edu,id=edu1,bus=bridge2,addr=1',
                    '-device', 'intel-iommu,id=vi,intremap=on' if vendor == 'intel' else 'amd-iommu,dma-remap=on',
                    *uefi.flags(args, work)]
+        if args.userspace:
+            # Direct endpoints behind ACS-capable ports avoid conventional-bridge
+            # alias groups. Configure only this explicit preboot emulator fixture.
+            for bridge in ('pcie-pci-bridge,id=bridge1,bus=rp1',
+                           'pcie-pci-bridge,id=bridge2,bus=rp2'):
+                index = command.index(bridge)
+                del command[index - 1:index + 1]
+            command = [part.replace('bus=bridge1,addr=1', 'bus=rp1,addr=0')
+                       .replace('bus=bridge2,addr=1', 'bus=rp2,addr=0') for part in command]
+            command += ['-S', '-qtest', f'unix:{qtest},server=on,wait=off',
+                        '-qtest-log', str((args.output / f'{label}.qtest.log').resolve())]
         if args.trace:
             command += ['-trace', f'enable={"amdvi" if vendor == "amd" else "vtd"}_*,file={(args.output / (label + ".trace")).resolve()}']
         (args.output / f'{label}.command.json').write_text(json.dumps(command, indent=2) + '\n')
         with (args.output / f'{label}.qemu.log').open('w') as log:
             process = subprocess.Popen(command, stdout=log, stderr=log)
             try:
+                if args.userspace:
+                    evidence = pci_group_fixture.configure(qtest, not args.group_denial)
+                    (args.output / f'{label}.groups.json').write_text(json.dumps(evidence, indent=2) + '\n')
+                    qmp_commands(qmp, [('cont', {})])
                 injected = False
                 dma_before = None
                 deadline = time.monotonic() + args.timeout
@@ -137,6 +156,16 @@ def run(args, vendor):
                     raise RuntimeError(f'{label}: timed out, see {serial}')
                 if args.retirement == 'timeout':
                     raise RuntimeError(f'{label}: invalidation timeout profile reached userspace')
+                if args.group_denial:
+                    required = ['isolation-groups=1 grants=0',
+                                'device: group admission refused',
+                                'device-user: group isolation refusal and empty accounting passed']
+                    if (not all(marker in text for marker in required) or '[panic]' in text or
+                            'confined EDU service DMA/IRQ' in text):
+                        raise RuntimeError(f'{label}: group refusal evidence missing')
+                    require_runtime_evidence(args, text, label)
+                    print(f'PASS {label}: merged catalog group refused; no user grant/backing retained')
+                    return
                 if args.retirement == 'quarantine':
                     required = ['device-user: revoke/close/death/fault/stale-mapping/exec passed',
                                 'device-user: retained quota/generation/reclamation passed',
@@ -160,7 +189,9 @@ def run(args, vendor):
                     if marker not in text:
                         raise RuntimeError(f'{label}: missing evidence {marker}')
                 if args.userspace:
-                    for marker in ['device-user: confined EDU service DMA/IRQ copied/shared requests passed',
+                    for marker in ['device: catalog group gate ready',
+                                   'isolation-groups=3 grants=0',
+                                   'device-user: confined EDU service DMA/IRQ copied/shared requests passed',
                                    'device-user: grant/copyout/ownership/retirement tests passed']:
                         if marker not in text:
                             raise RuntimeError(f'{label}: missing userspace evidence {marker}')
@@ -214,6 +245,7 @@ def main():
     parser.add_argument('--require-high', action='store_true')
     parser.add_argument('--retirement', choices=['quarantine', 'timeout'])
     parser.add_argument('--userspace', action='store_true')
+    parser.add_argument('--group-denial', action='store_true')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--interrupts', action='store_true')
     parser.add_argument('--require-acpi-runtime', action='store_true')
@@ -221,6 +253,8 @@ def main():
     parser.add_argument('--timeout', type=float, default=90)
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.group_denial and (not args.userspace or not args.interrupts or args.retirement or args.fault_overflow):
+        parser.error('--group-denial requires --userspace --interrupts and excludes fault injection')
     if args.retirement and (not args.interrupts or not args.userspace or args.fault_overflow):
         parser.error('--retirement requires --interrupts --userspace and excludes --fault-overflow')
     if args.fault_overflow and not args.interrupts:

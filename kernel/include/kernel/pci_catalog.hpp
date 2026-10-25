@@ -33,6 +33,10 @@ struct Catalog {
 // Pure except checked configuration reads. Caller serializes snapshot creation;
 // failure publishes epoch/count zero. Does not enable ACS or perform resets.
 bool build_catalog(const Discovery&, Config, uint64_t epoch, Catalog&);
+// Read-only revalidation of identity, bridge routing and observed PCIe/ACS state
+// on the selected function's path. Caller pins the epoch and owns configuration
+// against mutation until publication. This check does not establish ownership.
+bool verify_catalog_path(const Catalog&, const Inventory&, Config, uint64_t epoch, uint64_t record);
 bool reset_affects(const Inventory&, size_t bridge, size_t function);
 const Catalog& platform_catalog();
 }

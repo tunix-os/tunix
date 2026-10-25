@@ -1,6 +1,10 @@
 #include <kernel/device_runtime.hpp>
 #include <kernel/device_contract.hpp>
 #include <kernel/device_event.hpp>
+#include <kernel/edu_policy.hpp>
+#include <kernel/pci_laboratory.hpp>
+#include <kernel/pci_resource_plan.hpp>
+#include <kernel/pci_transport.hpp>
 #include <kernel/irq.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/x86_io.hpp>
@@ -16,9 +20,12 @@ namespace kernel::device {
 namespace {
 static_assert(sizeof(tunix_device_request) == 104);
 constexpr unsigned arena_pages = 2, retained_limit = 64;
+static_assert(arena_pages * 4096 == edu::policy.limits.dma_bytes);
 struct Grant;
 
 struct Device {
+    uint64_t record = 0;
+    bool denial_reported = false; // Bounded boot-long diagnostic, unit_control held.
     iommu::Domain* domain = nullptr;
     memory::DeviceMapping config{}, mmio{};
     uint64_t physical = 0;
@@ -39,6 +46,8 @@ struct Grant {
     unsigned reason = TUNIX_DEVICE_REASON_NONE;
     thread::Mutex control;
     Lifecycle lifecycle;
+    GroupLease group;
+    GroupAuthority authority;
     Pending publication;
     unsigned device;
     bool revoked = false, consumed = false, prepared = false, routed = false;
@@ -60,6 +69,8 @@ struct Handle {
 };
 
 Device devices[2];
+GroupClaims group_claims;
+acpi::Ecam runtime_ecam;
 iommu::Engine* engine;
 thread::Mutex unit_control;
 SpinLock catalog_lock;
@@ -122,7 +133,7 @@ void put(Grant* g) {
     if (!g || __atomic_sub_fetch(&g->references, 1u, __ATOMIC_ACQ_REL)) {
         return;
     }
-    if (g->physical || g->space || g->owner || g->publication.enrolled()) {
+    if (g->physical || g->space || g->owner || g->publication.enrolled() || g->group.held()) {
         debug::panic("device", "premature grant reclamation");
     }
     {
@@ -168,6 +179,73 @@ volatile uint32_t* regs(Device& d) {
 volatile uint64_t* dma_regs(Device& d) {
     return static_cast<volatile uint64_t*>(d.mmio.base);
 }
+
+// Fixed EDU adapter for the common group gate. It consumes real boot-owned
+// acquisition tokens and whole-unit coverage; no user-supplied proof is accepted.
+// unit_control serializes this evidence with all engine/device transitions.
+bool review_member(void*, uint64_t record, const pci::Function& f, const pci::CatalogRecord& entry,
+                   const GroupAuthority& authority, const DeviceLimits& requested, bool,
+                   UnitIdentity& output) {
+    if (authority.policy != &edu::policy || !matches(edu::policy, f) ||
+        !within(requested, edu::policy.limits) || !within(edu::policy.limits, requested) ||
+        !engine->covers(authority.epoch, f.address.segment, entry.requester)) {
+        return false;
+    }
+    Device* device = nullptr;
+    for (auto& d : devices) {
+        if (d.record == record) {
+            device = &d;
+        }
+    }
+    const auto* acquired = pci::fixture_acquisition(authority.epoch, record);
+    if (!device || !acquired || acquired->count != 1 || acquired->owner != record + 1 ||
+        device->domain->requester != entry.requester || device->domain->attached ||
+        (*device->command & 4) || (*device->msi & 1) || (dma_regs(*device)[0x98 / 8] & 1) ||
+        (regs(*device)[0x20 / 4] & 1)) {
+        return false;
+    }
+    const auto& extent = acquired->extents[0];
+    Resource resource;
+    if (extent.index || extent.io || extent.wide || extent.prefetch ||
+        extent.range.begin != device->physical ||
+        extent.range.end - extent.range.begin != (1u << 20) ||
+        !pci::platform_resources().inspect(acquired->claims[0], resource) ||
+        resource.owner != acquired->owner || resource.kind != ClaimKind::exclusive ||
+        !(resource.space == Space{SpaceKind::memory, 0}) ||
+        resource.range.begin != extent.range.begin || resource.range.end != extent.range.end) {
+        return false;
+    }
+    const auto* config = static_cast<volatile uint32_t*>(device->config.base);
+    if (config[0] != (uint32_t(f.device_id) << 16 | f.vendor) || config[2] != f.class_revision) {
+        return false;
+    }
+    for (unsigned i = 0; i < 6; ++i) {
+        if (config[4 + i] != f.bars[i]) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < edu::policy.region_count; ++i) {
+        const auto& region = edu::policy.regions[i];
+        if (region.bar != extent.index || region.offset > extent.range.end - extent.range.begin ||
+            region.bytes > extent.range.end - extent.range.begin - region.offset) {
+            return false;
+        }
+    }
+    pci::EcamTransport transport{&runtime_ecam, 1};
+    const bool path = pci::verify_catalog_path(pci::platform_catalog(), pci::platform_inventory(),
+                                               {&transport, pci::EcamTransport::read, 4096},
+                                               authority.epoch, record);
+    if (!transport.release()) {
+        debug::panic("device", "admission configuration mapping retirement failed");
+    }
+    if (!path) {
+        return false;
+    }
+    output = {engine, authority.epoch};
+    return true;
+}
+
+AdmissionProvider admission_provider{nullptr, review_member};
 
 void mask(Device& d) {
     *d.msi &= ~1u;
@@ -314,6 +392,9 @@ void cleanup(Grant& g) {
     bool reusable = true;
     {
         Lock unit(unit_control);
+        if (g.group.held() && !group_claims.close(g.group)) {
+            debug::panic("device", "group revocation ownership lost");
+        }
         if (g.lifecycle.hardware_published()) {
             mask(d);
             if (!g.lifecycle.enroll(g.publication, Work::retirement)) {
@@ -364,6 +445,12 @@ void cleanup(Grant& g) {
         debug::panic("device", "retirement evidence rejected");
     }
     if (reusable) {
+        {
+            Lock unit(unit_control);
+            if (g.group.held() && !group_claims.release(g.group)) {
+                debug::panic("device", "group released without reuse proof");
+            }
+        }
         if (g.physical && !memory::pages.release(g.physical, arena_pages)) {
             debug::panic("device", "DMA arena release failed");
         }
@@ -586,6 +673,10 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
             rejected = -TU_ENOSPC;
         } else {
             g = new (storage) Grant(++generation, index);
+            const auto& catalog = pci::platform_catalog();
+            g->authority = {catalog.epoch, p.incarnation,
+                            catalog.records[devices[index].record - 1].group, &edu::policy,
+                            edu::policy.limits};
             ++retained;
             devices[index].grant = g;
             retain(*g); // Local pin, independent of catalog membership.
@@ -598,15 +689,43 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
     long result = -TU_ENOMEM;
     {
         Lock control(g->control);
+        {
+            Lock unit(unit_control);
+            const auto error =
+                group_claims.acquire(g->authority, devices[index].record, edu::policy.limits,
+                                     admission_provider, g->lifecycle, g->group);
+            if (error != AdmissionError::none) {
+                if (!devices[index].denial_reported) {
+                    devices[index].denial_reported = true;
+                    console::printf(
+                        "device: group admission refused epoch=%u group=%u record=%u reason=%u\n",
+                        g->authority.epoch, uint64_t(g->authority.group), devices[index].record,
+                        uint64_t(error));
+                }
+                result = error == AdmissionError::busy ? -TU_EBUSY : -TU_ENOTSUP;
+            } else {
+                result = 0;
+            }
+        }
         Publication pub(p);
-        if (pub.add(Kind::supervisor, g) && pub.add(Kind::ticket, g)) {
+        if (!result && (!pub.add(Kind::supervisor, g) || !pub.add(Kind::ticket, g))) {
+            result = -TU_ENOMEM;
+        }
+        if (!result) {
             request.generation = g->lifecycle.stamp().generation;
             result = pub.copy(request, transfer);
             if (!result) {
+                Lock unit(unit_control);
+                if (group_claims.revalidate(g->authority, admission_provider, g->group) !=
+                    AdmissionError::none) {
+                    result = -TU_EIO;
+                }
                 LockedIrq guard(catalog_lock);
-                result = manager_is(p) && admission(*g) && !input.closing() && pub.commit(input)
-                             ? 0
-                             : -TU_EPERM;
+                if (!result) {
+                    result = manager_is(p) && admission(*g) && !input.closing() && pub.commit(input)
+                                 ? 0
+                                 : -TU_EPERM;
+                }
             }
         }
         if (result) {
@@ -728,6 +847,14 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
 }
 
 long activate(Grant& g, user::Process& p, vfs::File& input) {
+    Lock unit(unit_control);
+    if (!g.prepared || g.lifecycle.phase() != Phase::preparing) {
+        return -TU_EBUSY;
+    }
+    if (group_claims.revalidate(g.authority, admission_provider, g.group) != AdmissionError::none) {
+        revoke(g);
+        return -TU_EIO;
+    }
     Stamp stamp;
     {
         LockedIrq guard(catalog_lock);
@@ -738,7 +865,6 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         }
     }
     auto& d = devices[g.device];
-    Lock unit(unit_control);
     if (!g.lifecycle.publish_hardware(g.publication) || !engine->prepare(*d.domain) ||
         !engine->map(*d.domain, 0x1000, g.physical, true, true) ||
         !engine->map(*d.domain, 0x2000, g.physical + 4096, true, true)) {
@@ -910,12 +1036,22 @@ bool initialize_lab(iommu::Engine& unit, iommu::Domain* domains, const acpi::Eca
     if (!TUNIX_IOMMU_USER_LAB || initialized || unit.vendor() != iommu::Vendor::intel) {
         return false;
     }
+    if (!group_claims.initialize(pci::platform_discovery(), pci::platform_catalog())) {
+        return false;
+    }
+    runtime_ecam = ecam;
     engine = &unit;
     for (unsigned i = 0; i < 2; ++i) {
         auto& d = devices[i];
         const auto& f = *functions[i];
+        for (size_t n = 0; n < pci::platform_inventory().count; ++n) {
+            if (pci::platform_inventory().functions[n].address == f.address) {
+                d.record = n + 1;
+            }
+        }
         uint64_t address;
-        if (!pci::ecam_address(ecam, f.address, 0, 4, address) || domains[i].attached) {
+        if (!d.record || !matches(edu::policy, f) ||
+            !pci::ecam_address(ecam, f.address, 0, 4, address) || domains[i].attached) {
             return false;
         }
         d.domain = &domains[i];
@@ -942,6 +1078,8 @@ bool initialize_lab(iommu::Engine& unit, iommu::Domain* domains, const acpi::Eca
         return false;
     }
     initialized = true;
+    console::printf("device: catalog group gate ready epoch=%u groups=%u\n",
+                    pci::platform_catalog().epoch, uint64_t(pci::platform_catalog().groups));
     console::write("device: scoped EDU manager bootstrap ready; runtime fault IRQ active\n");
     return true;
 }

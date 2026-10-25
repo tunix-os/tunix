@@ -33,7 +33,11 @@ IOMMU takeover plans. No chipset identity/address is embedded in those mechanism
 Unknown ownership, reserved DMA requirements and incomplete discovery refuse
 activation. Trusted providers supply device-specific quiescence and complete
 extents; only explicit emulator providers currently activate hardware. General
-userspace MMIO/DMA/IRQ delegation policy is the next design boundary.
+userspace MMIO/DMA/IRQ delegation remains an implementation gate. The initial
+fixed-policy/group-admission helper has sanitizer coverage. EDU leases now consume
+that gate with acquisition/resource tokens, whole-unit requester coverage and live
+bridge/ACS checks. BIOS/OVMF fixtures exercise separate groups and refusal of a
+merged group. General manager delegation and physical providers remain outstanding.
 D2's controlled BAR save/size/restore now serves this acquisition protocol for
 known EDU extents, alongside the separate discovery-only destructive probe fixture. A shared
 ownership index prevents firmware/device

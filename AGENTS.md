@@ -208,6 +208,20 @@ rejects incomplete/unqualified evidence and is part of `make test`.
 
 ## Device protection development
 
+The general-admission foundation is in `device_admission.hpp`/`admission.cpp`.
+`make test-device-admission` runs sanitizer coverage and kernel compilation; it
+is included in `make test`. GroupClaims requires one externally serialized index
+per pinned complete catalog and caller-owned lease/lifecycle storage. Trusted
+providers must verify every group member; release requires reclamation and reuse.
+The EDU runtime consumes this group gate with real acquisition/resource tokens,
+whole-unit requester coverage and live bridge/ACS checks. There is no per-device
+group bypass. `test-device-groups` and `test-device-groups-uefi` run positive and
+ACS-disabled refusal profiles sequentially. Only the host fixture programs known
+Q35 root-port ACS controls before firmware runs; the guest observes normal catalog
+evidence. Retain qtest/readback logs. General manager delegation and physical
+providers remain gated; host synthetic evidence is not hardware qualification.
+Read the foundation section in `docs/device-protection.md`.
+
 General management P1–P4 adds an immutable epoch/record catalog and a firmware-derived
 resource tree on complete discovery. Read the implemented P1–P4 contracts in
 `docs/device-protection.md`. Root/bridge ownership, exclusions and resource conflict

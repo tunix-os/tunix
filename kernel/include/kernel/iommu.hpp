@@ -50,6 +50,13 @@ public:
         return healthy() && interrupt_ready_;
     }
 
+    // Caller holds engine control serialization. Covers consumed whole-unit
+    // handoff and requester aliases, not merely a firmware-table match.
+    bool covers(uint64_t epoch, uint16_t segment, uint16_t requester) const {
+        return interrupt_remapping_active() && takeover_ && takeover_->epoch() == epoch &&
+               scope_.segment == segment && takeover_->covers(unit_, requester);
+    }
+
     Vendor vendor() const {
         return scope_.vendor;
     }

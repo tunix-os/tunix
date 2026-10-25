@@ -6,7 +6,7 @@ hardware references, current limits and D0-D8 gates. AMD-Vi completion and physi
 qualification remain deferred. D0's pure helpers themselves provide no hardware
 authority. `include/tunix/device.h` defines the laboratory descriptor ABI; it does
 not freeze the general v1 interface specified here. The opt-in adapter's fixed
-manifest, per-device lease exception, serialization and admission accounting are
+manifest, group-admission integration, serialization and admission accounting are
 documented in the D5/D6 sections of the plan. Requirements below are normative for
 general grants, not claims that those gaps are already implemented.
 
@@ -65,7 +65,8 @@ Lease admission consumes the same epoch's catalog group, all members/aliases,
 resource claims, firmware handoff, qualified unit and reviewed device policy.
 Members kept blocked still belong to the exclusive lease; a conflicting kernel or
 firmware owner prevents it. A reset requires ownership of its independently
-defined affected set. The laboratory's per-EDU leases do not satisfy this contract.
+defined affected set. The EDU laboratory now consumes the common group gate;
+its manager still exposes only the fixed reviewed EDU profile.
 Refusal can be narrowed to an independent unit/group only with complete dependency
 closure; missing topology/resources remain unresolved, not permission to proceed.
 Capability presence is not enabled use, but dormant advanced capabilities remain
@@ -457,6 +458,12 @@ implementation; no test claims DMA or vendor-backend execution.
 
 The production parsers, resource/acquisition protocols, VT-d engine and D5/D6
 adapter have separate host/VM coverage described in [device protection](device-protection.md).
+`device_admission.hpp` adds fixed policy bounds and externally serialized
+whole-group ownership. `make test-device-admission` tests admission/revalidation
+against the production catalog builder with synthetic trusted evidence. The EDU
+adapter connects its lease path to the general group index using real acquisition,
+resource, requester and live configuration evidence. General manager delegation
+and additional physical providers remain gates.
 Passing this pure model cannot substitute for VFS/VM/IRQ integration or hardware
 retirement evidence. General grant policy, physical qualification and AMD-Vi
 completion remain explicit gates. Selected past validation is consolidated in

@@ -8,11 +8,16 @@ Discovery discovery;
 Catalog catalog;
 uint16_t controls = 0x1f;
 bool reads = true;
+uint32_t bus_routes = 0x020100;
 
 bool read(void*, Address a, uint16_t offset, unsigned, uint32_t& value) {
     if (!reads)
         return false;
     value = 0;
+    if (offset == 0x0e)
+        value = a.bus == 0 ? 1 : 0;
+    if (offset == 0x18)
+        value = bus_routes;
     if (offset == 0x42)
         value = (a.bus == 0 ? 4 : 0) << 4;
     if (offset == 0x44)
@@ -56,7 +61,17 @@ int main() {
     assert(!reset_affects(discovery.inventory, 0, 0));
     assert(catalog.lookup(7, 5) && !catalog.lookup(8, 5) && !catalog.lookup(7, 0));
     assert(catalog.records[1].obligations & service_policy);
+    assert(verify_catalog_path(catalog, discovery.inventory, config, 7, 2));
+    assert(!verify_catalog_path(catalog, discovery.inventory, config, 8, 2));
+    bus_routes = 0x030100;
+    assert(!verify_catalog_path(catalog, discovery.inventory, config, 7, 2));
+    bus_routes = 0x020100;
+    discovery.inventory.functions[1].vendor = 0xabcd;
+    assert(!verify_catalog_path(catalog, discovery.inventory, config, 7, 2));
+    discovery.inventory.functions[1].vendor = 0;
+    assert(verify_catalog_path(catalog, discovery.inventory, config, 7, 2));
     controls = 0;
+    assert(!verify_catalog_path(catalog, discovery.inventory, config, 7, 2));
     assert(build_catalog(discovery, config, 8, catalog) && catalog.groups == 1);
     controls = 0x5f; // Direct-translated forwarding disqualifies this boundary.
     assert(build_catalog(discovery, config, 9, catalog) && catalog.groups == 1);

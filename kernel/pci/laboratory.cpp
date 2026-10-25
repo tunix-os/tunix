@@ -113,6 +113,17 @@ bool claim_fixture_controller(const Inventory& inventory, size_t index, uint64_t
                                      token);
 }
 
+const DeviceAcquisition* fixture_acquisition(uint64_t epoch, uint64_t record) {
+    for (size_t i = 0; i < probe_count; ++i) {
+        const auto& acquired = acquisitions[i].device;
+        if (acquired.state == AcquisitionState::acquired && acquired.epoch == epoch &&
+            acquired.record == record) {
+            return &acquired;
+        }
+    }
+    return nullptr;
+}
+
 bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory,
                                const acpi::Ecam& ecam) {
     if (!platform_resources().ready() || probe_count) {

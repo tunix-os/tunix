@@ -27,6 +27,53 @@ const CatalogRecord* Catalog::lookup(uint64_t expected_epoch, uint64_t id) const
     return epoch && epoch == expected_epoch && id && id <= count ? &records[id - 1] : nullptr;
 }
 
+bool verify_catalog_path(const Catalog& catalog, const Inventory& inventory, Config config,
+                         uint64_t epoch, uint64_t record) {
+    if (!config.read || inventory.count > Inventory::capacity || catalog.count != inventory.count ||
+        !catalog.lookup(epoch, record)) {
+        return false;
+    }
+    size_t index = record - 1;
+    for (size_t depth = 0; depth < inventory.count; ++depth) {
+        if (index >= inventory.count) {
+            return false;
+        }
+        const auto& f = inventory.functions[index];
+        const auto& observed = catalog.records[index];
+        uint32_t value;
+        if (!(observed.address == f.address) ||
+            !config.read(config.context, f.address, 0, 4, value) ||
+            value != (uint32_t(f.device_id) << 16 | f.vendor) ||
+            !config.read(config.context, f.address, 0x0e, 1, value) || value != f.header) {
+            return false;
+        }
+        if ((f.header & 0x7f) == 1 &&
+            (!config.read(config.context, f.address, 0x18, 4, value) ||
+             (value & 0xffffff) !=
+                 (uint32_t(f.subordinate) << 16 | uint32_t(f.secondary) << 8 | f.address.bus))) {
+            return false;
+        }
+        if (f.capabilities[pcie] &&
+            (!config.read(config.context, f.address, f.capabilities[pcie] + 2, 2, value) ||
+             ((value >> 4) & 15) != observed.pcie_type)) {
+            return false;
+        }
+        if (f.capabilities[acs] &&
+            (!config.read(config.context, f.address, f.capabilities[acs] + 4, 4, value) ||
+             value != (uint32_t(observed.acs_enabled) << 16 | observed.acs_supported))) {
+            return false;
+        }
+        if (f.parent == UINT16_MAX) {
+            return true;
+        }
+        if (f.parent >= index) {
+            return false;
+        }
+        index = f.parent;
+    }
+    return false;
+}
+
 bool reset_affects(const Inventory& inventory, size_t bridge, size_t function) {
     if (bridge >= inventory.count || function >= inventory.count ||
         (inventory.functions[bridge].header & 0x7f) != 1)

@@ -10,6 +10,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/irq_state.hpp>
 #include <kernel/x86_io.hpp>
+#include <kernel/device_ownership.hpp>
 
 namespace kernel::iommu {
 namespace {
@@ -95,6 +96,16 @@ bool handoff_function(void* context, size_t i, const pci::Function& f, const Sco
     }
     // The laboratory's known chipset retains firmware configuration leases;
     // this procedure is a fixture-specific handoff, not general physical policy.
+    // Reserve candidate/path configuration, including ACS/bridge routing, against
+    // later AML access. Chipset functions keep their firmware claims and are not
+    // grantable. Reusing the acquisition owner preserves prior EDU claims.
+    const uint64_t requester =
+        (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
+    if ((bridge || edu(f)) &&
+        !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
+                                   {requester, requester + 1}, i + 2)) {
+        return false;
+    }
     if (!unit && !command(*work.ecam, f, false))
         return false;
     return true;

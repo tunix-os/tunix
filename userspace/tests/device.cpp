@@ -21,7 +21,16 @@ int manager() {
     check(call(3, r), "manager bootstrap");
     const int manager = r.descriptors[0];
     r = request(TUNIX_DEVICE_LEASE);
-    check(call(manager, r), "exclusive lease");
+    if (!call(manager, r)) {
+        check(errno == ENOTSUP && !r.generation && !r.descriptors[0] && !r.descriptors[1],
+              "group refusal publishes no authority");
+        r = request(TUNIX_DEVICE_LEASE);
+        r.id = 1;
+        check(!call(manager, r) && errno == ENOTSUP && !r.generation && !r.descriptors[0],
+              "merged sibling also refused");
+        close(manager);
+        return -1; // Only the host's explicit negative profile accepts this result.
+    }
     const int supervisor = r.descriptors[0], ticket = r.descriptors[1];
     auto invalid = request(TUNIX_DEVICE_LEASE);
     check(!call(manager, invalid) && errno == EBUSY, "exclusive group busy");
@@ -116,10 +125,26 @@ extern "C" void device_tests() {
     check(read(report[0], &orphan, sizeof(orphan)) == sizeof(orphan), "manager result read");
     close(report[0]);
     collect(child);
-    if (orphan) {
+    if (orphan > 0) {
         collect(orphan);
     }
     auto r = request(TUNIX_DEVICE_STATUS);
+    if (orphan == -1) {
+        const auto deadline = service_reference::monotonic_ns() + 5000000000;
+        do {
+            r = request(TUNIX_DEVICE_STATUS);
+            check(call(3, r) && !r.bytes, "refused lease has no DMA arena");
+            if (!r.argument) {
+                break;
+            }
+            timespec delay{0, 1000000};
+            nanosleep(&delay, nullptr);
+        } while (service_reference::monotonic_ns() < deadline);
+        check(!r.argument, "refused lease records reclaimed");
+        close(3);
+        printf("device-user: group isolation refusal and empty accounting passed\n");
+        return;
+    }
     check(call(3, r), "final device accounting");
 #if TUNIX_IOMMU_RETIRE_TEST
     check(r.bytes == 8192 && r.argument == 1, "quarantine survives manager and driver collection");
