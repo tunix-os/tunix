@@ -1474,3 +1474,35 @@ coordination remain A4 gates, so this staging option currently excludes
 `PCI_RESOURCES=1`. DataTableRegion, EC-dependent firmware, INTx links and hotplug
 remain explicitly unsupported; no native ownership is advertised for them.
 The QEMU fork is unchanged and no physical-device qualification is claimed.
+
+### A3: full initialization and SCI plumbing
+
+`ACPI_HARDWARE=1` now builds full uACPI, enters ACPI mode, loads the namespace,
+installs SCI/global-lock delivery, and executes namespace initialization. This
+runs `_INI`/`_STA`/`_REG`; upstream's successful traversal does not prove that every
+optional firmware method succeeded. Tunix still rejects recorded initialization
+errors before publishing usable roots. Discovery-only builds remain available.
+
+SCI defaults to level/low and honors explicit MADT interrupt overrides. Routes
+are BSP-affine and retain stable callback storage; removal masks and drains
+accepted vectors before context release, with fail-stop on uncertain retirement.
+Work completion first synchronizes in-flight BSP interrupts. IRQ logging uses a
+bounded preallocated ring and ordinary notification worker. The fixed power-button
+handler reports events without initiating shutdown. GPE enabling and Notify policy
+remain A5 work.
+
+FACS reads for the real firmware global lock are tracked live accesses. HPET
+observation for AML `_STA` is allowed, with writes still excluded. SystemIO handles
+are allocation-free checked extents; actual transactions enforce protected ports.
+Fixed GAS mappings are prepared before SCI publication, avoiding allocation under
+uACPI's register spinlock. Two documented vendor changes preserve SystemMemory
+when splitting PM1 event blocks and eagerly map fixed registers; invalid advertised
+register mappings fail initialization. See `third_party/uacpi/README.tunix.md`.
+
+Validation: the sanitizer host register harness passed, as did GPR auditing,
+discovery-runtime rejection/cleanup regression, and all eight hardware cases each
+under BIOS and OVMF. Both Q35 and i440FX prove injected `_INI` execution, live
+PCI/MMIO/PIO accesses, resource rejection, and three separately triggered/acknowledged
+SCI power-button events per positive guest. Logs are under
+`build/acpi-hardware/results/`. Shared ownership/remapper coordination remains A4;
+this profile is still opt-in and cannot be combined with device assignment yet.

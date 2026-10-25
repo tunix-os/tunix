@@ -69,7 +69,8 @@ bool runtime_memory_self_test() {
         const struct {
             const char* path;
             uint64_t expected;
-        } cases[]{{"\\_SB_.PCI0.TDEV.RDID", 0x00051b36u},
+        } cases[]{{"\\_SB_.PCI0.TDEV.RINI", 0x1234},
+                  {"\\_SB_.PCI0.TDEV.RDID", 0x00051b36u},
                   {"\\_SB_.PCI0.TDEV.MTST", 1},
                   {"\\_SB_.PCI0.TDEV.ITST", 1}};
 

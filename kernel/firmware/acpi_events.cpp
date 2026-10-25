@@ -1,0 +1,151 @@
+#include <kernel/acpi_runtime.hpp>
+#if TUNIX_ACPI_NAMESPACE
+#include <kernel/irq.hpp>
+#include <kernel/irq_state.hpp>
+#include <kernel/smp.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/x86_io.hpp>
+#include <uacpi/kernel_api.h>
+#include <uacpi/event.h>
+#include <uacpi/acpi.h>
+
+namespace {
+using namespace kernel;
+
+struct Interrupt {
+    irq::Route* route = nullptr;
+    uacpi_interrupt_handler handler = nullptr;
+    void* context = nullptr;
+};
+
+// Match the interrupt core's route admission bound. Storage and vector
+// tombstones survive retirement; no callback ever refers to freed adapter data.
+Interrupt sources[64];
+
+void deliver(void* pointer) {
+    auto& source = *static_cast<Interrupt*>(pointer);
+    source.handler(source.context); // uACPI clears the source; IRQ core owns EOI.
+}
+
+bool retire(Interrupt& source) {
+    x86::IrqGuard restore;
+    x86::enable_interrupts();
+    const auto begin = clock::reference_now();
+    do {
+        if (irq::retire(*source.route)) {
+            return true;
+        }
+        thread::yield(); // Let a previously accepted vector complete and EOI.
+    } while (clock::reference_now() - begin < 100000000);
+    return false;
+}
+}
+
+namespace kernel::acpi {
+bool initialize_runtime_events() {
+#if TUNIX_ACPI_HARDWARE
+    uacpi_bool reduced;
+    if (uacpi_is_platform_reduced_hardware(&reduced) != UACPI_STATUS_OK) {
+        return false;
+    }
+    if (!reduced && !(platform().fadt_flags & ACPI_PWR_BUTTON)) {
+        auto handler = [](void*) -> uacpi_interrupt_ret {
+            // Upstream clears fixed status before invoking us. Reporting is
+            // bounded, allocation-free, and runs on the notification worker.
+            defer_runtime_log("fixed power-button event\n");
+            return UACPI_INTERRUPT_HANDLED;
+        };
+        if (uacpi_install_fixed_event_handler(UACPI_FIXED_EVENT_POWER_BUTTON, handler, nullptr) !=
+            UACPI_STATUS_OK) {
+            return false;
+        }
+    }
+#endif
+    return true;
+}
+
+bool synchronize_runtime_interrupts() {
+    // All ACPI routes are BSP-affine. The non-nesting IRQ entry guarantees that
+    // this RPC runs after an in-flight handler, before the caller drains work.
+    return !TUNIX_ACPI_HARDWARE || smp::call(x86::CpuId{0}, [](void*) {}, nullptr);
+}
+}
+
+extern "C" {
+uacpi_status uacpi_kernel_install_interrupt_handler(uacpi_u32 interrupt,
+                                                    uacpi_interrupt_handler handler,
+                                                    uacpi_handle context, uacpi_handle* out) {
+    if (!TUNIX_ACPI_HARDWARE || !handler || !out || x86::current_cpu().id.value) {
+        acpi::reject_hardware_access();
+        return UACPI_STATUS_DENIED;
+    }
+    acpi::Gsi gsi{interrupt};
+    bool low = true, level = true; // SCI defaults; explicit MADT overrides win.
+    for (size_t i = 0; i < acpi::platform().override_count; ++i) {
+        const auto& override = acpi::platform().overrides[i];
+        if (override.source != interrupt) {
+            continue;
+        }
+        gsi = override.gsi;
+        const auto polarity = override.flags & 3, trigger = (override.flags >> 2) & 3;
+        low = polarity == 0 || polarity == 3;
+        level = trigger == 0 || trigger == 3;
+        break;
+    }
+    for (auto& source : sources) {
+        if (source.route) {
+            continue;
+        }
+        source.handler = handler;
+        source.context = context;
+        source.route = irq::create(gsi, level, low, deliver, &source);
+        if (!source.route) {
+            source = {};
+            return UACPI_STATUS_OUT_OF_MEMORY;
+        }
+        if (!irq::unmask(*source.route)) {
+            if (!retire(source)) {
+                debug::panic("acpi", "interrupt installation rollback could not drain");
+            }
+            source = {};
+            return UACPI_STATUS_INTERNAL_ERROR;
+        }
+        *out = &source;
+        KLOG(info, "acpi", "interrupt GSI=%u polarity=%s trigger=%s BSP route ready",
+             uint64_t(gsi.value), low ? "low" : "high", level ? "level" : "edge");
+        return UACPI_STATUS_OK;
+    }
+    return UACPI_STATUS_OUT_OF_MEMORY;
+}
+
+uacpi_status uacpi_kernel_uninstall_interrupt_handler(uacpi_interrupt_handler handler,
+                                                      uacpi_handle handle) {
+    if (x86::current_cpu().id.value) {
+        debug::panic("acpi", "interrupt removal outside BSP control plane");
+    }
+    for (auto& source : sources) {
+        if (&source != handle || !source.route || source.handler != handler) {
+            continue;
+        }
+        if (!retire(source)) {
+            // uACPI ignores the callback's status during reset. Never let it
+            // release handler contexts when delivery retirement is uncertain.
+            debug::panic("acpi", "interrupt removal could not establish callback retirement");
+        }
+        source = {};
+        return UACPI_STATUS_OK;
+    }
+    debug::panic("acpi", "unmatched interrupt removal");
+}
+
+uacpi_status uacpi_kernel_handle_firmware_request(uacpi_firmware_request* request) {
+    if (request && request->type == UACPI_FIRMWARE_REQUEST_TYPE_BREAKPOINT) {
+        KLOG(warning, "acpi", "firmware AML breakpoint");
+        return UACPI_STATUS_OK;
+    }
+    debug::panic("acpi", "firmware AML fatal request");
+}
+}
+#endif

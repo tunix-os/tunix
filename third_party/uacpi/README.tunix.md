@@ -2,7 +2,7 @@
 
 Vendored from [uACPI 7.0.0](https://github.com/uACPI/uACPI/tree/7.0.0), commit
 `686a9a52d9ad72690406d7cada82801377d5e2fa`. `include/`, `source/` and `LICENSE`
-are unmodified upstream files. The license is MIT. No network access is needed
+retain upstream licensing. Two local integration patches are described below. The license is MIT. No network access is needed
 for a tunix build. Review upstream changes and rerun the ACPI tests when updating
 this pin; do not silently follow a branch.
 
@@ -27,7 +27,7 @@ is implemented; stores must never silently modify private discovery copies.
 Review these pinned integration points against `source/uacpi.c`, `source/io.c`,
 `source/default_handlers.c` and `include/uacpi/internal/opregion.h` on updates.
 
-`UACPI_REDUCED_HARDWARE` compiles out events, power management and the firmware
+For discovery-only builds, `UACPI_REDUCED_HARDWARE` compiles out events, power management and the firmware
 global-lock machinery. This is a build restriction, **not** a claim that the
 physical platform has ACPI hardware-reduced firmware. Discovery does not call
 `uacpi_namespace_initialize`, enter ACPI mode, negotiate `_OSC`, initialize
@@ -47,8 +47,8 @@ enforce extent bounds and kernel port exclusions; CF8 transactions share the
 inventory selector lock. PCI routing uses validated MCFG, or legacy access only
 when MCFG is absent. The basic PCI header remains outside firmware write access.
 Hardware initialization failures retain state and stop; interpreter reset cannot
-roll back completed hardware writes. Shared assignment ownership and SCI remain
-later stages, so `ACPI_HARDWARE=1` currently excludes `PCI_RESOURCES=1`.
+roll back completed hardware writes. Shared assignment ownership remains a
+later stage, so `ACPI_HARDWARE=1` currently excludes `PCI_RESOURCES=1`.
 
 Interpreter allocations are charged against 16 MiB, each map is at most 1 MiB,
 and there are at most 256 simultaneous maps. AML call depth is 64 and each loop
@@ -62,9 +62,32 @@ lock, and supports concurrent ordinary-thread evaluation through uACPI's locks.
 Two preallocated-work queues execute GPE and notification callbacks in separate
 BSP-pinned ordinary threads. Submission is IRQ-safe and allocates nothing; workers
 copy callback/context and clear queue ownership before invocation, permitting
-self-requeue/free. Draining includes transitive submissions. No SCI is installed
-at this first runtime checkpoint, so interrupt synchronization is added with SCI
-registration. Failed unpublished initialization resets uACPI, drains/reaps workers
+self-requeue/free. Draining includes transitive submissions. The hardware profile installs a BSP-affine SCI, synchronizes in-flight handlers
+through a BSP RPC before draining work, and retires delivery before releasing
+handler context. IRQ logs use bounded preallocated worker records. Failed unpublished initialization resets uACPI, drains/reaps workers
 and verifies zero retained interpreter bytes/maps. There is no live-runtime
 unload or userspace AML interface. See `docs/device-protection.md` for the remaining physical ACPI
 and resource-ownership work.
+
+
+With `ACPI_HARDWARE=1`, full uACPI enters ACPI mode, loads the namespace,
+installs SCI/global-lock machinery, and runs namespace initialization (`_INI`,
+`_STA`, `_REG`). HPET identity/status observation is permitted for AML `_STA`,
+but HPET writes remain kernel-owned. FACS native reads use the same bounded
+live-view checker as register accesses. The fixed power-button handler reports
+an event through the worker without initiating shutdown. Runtime GPE enablement
+and Notify policy remain the event-qualification stage.
+
+Local patches, to review explicitly when updating upstream:
+
+- `source/tables.c::split_one_block` preserves the extended PM1 block's address
+  space. Upstream forced SystemIO even for a SystemMemory GAS.
+- `source/registers.c::uacpi_initialize_registers` maps present fixed registers
+  before SCI publication in ordinary thread context. Subsequent lookups do not
+  allocate under the register spinlock. A zero SMI-command port is absent.
+  Invalid/unmappable advertised registers fail initialization; there is no silent
+  lazy retry in interrupt context. Discovery-only builds retain upstream behavior.
+
+`make test-uacpi-registers` compiles those production implementations into an
+ASan/UBSan host harness, checking memory/I/O PM1 splitting, mapping outside locks,
+allocation-free runtime lookup, absent registers, error propagation and cleanup.

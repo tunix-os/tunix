@@ -10,6 +10,11 @@ bool runtime_ready();
 bool runtime_self_test();
 bool runtime_memory_self_test();
 void reject_hardware_access();
+bool track_firmware_view(void* pointer, uint64_t physical, size_t bytes);
+void untrack_firmware_view(void* pointer, size_t bytes);
+bool synchronize_runtime_interrupts();
+bool initialize_runtime_events();
+void defer_runtime_log(const char* message);
 
 // Internal lifecycle. Start before uACPI initialization; stop only after its
 // interrupts/callbacks have drained and state_reset has released every work item.

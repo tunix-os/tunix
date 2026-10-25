@@ -18,17 +18,20 @@ KERNEL_ASM := $(sort $(wildcard kernel/arch/$(ARCH)/*.S))
 KERNEL_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(KERNEL_CPP)) \
   $(patsubst %.S,$(BUILD_DIR)/%.o,$(KERNEL_ASM))
 GPR_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(filter-out kernel/tests/xstate.cpp kernel/tests/scheduler.cpp,$(KERNEL_CPP)))
-# Runtime staging retains the reduced build until SCI/event integration lands.
-# Live region access is separately gated and grants no assignment authority.
-UACPI_FLAGS := -Ithird_party/uacpi/include -DUACPI_REDUCED_HARDWARE \
+# Discovery has no hardware event ownership. Full runtime remains an explicit
+# opt-in while firmware/device ownership integration is being qualified.
+UACPI_FLAGS := -Ithird_party/uacpi/include \
   -DUACPI_NATIVE_MMIO -DUACPI_USE_BUILTIN_STRING \
   -DUACPI_DEFAULT_LOOP_TIMEOUT_SECONDS=1 -DUACPI_DEFAULT_MAX_CALL_STACK_DEPTH=64
+ifeq ($(ACPI_HARDWARE),0)
+UACPI_FLAGS += -DUACPI_REDUCED_HARDWARE
+endif
 ifeq ($(ACPI_NAMESPACE),1)
 UACPI_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(wildcard third_party/uacpi/source/*.c))
 KERNEL_OBJS += $(UACPI_OBJS)
 GPR_OBJS += $(UACPI_OBJS)
 endif
-$(BUILD_DIR)/kernel/firmware/namespace.o $(BUILD_DIR)/kernel/firmware/acpi_work.o $(BUILD_DIR)/kernel/firmware/acpi_io.o $(BUILD_DIR)/kernel/tests/acpi_runtime.o $(BUILD_DIR)/kernel/firmware/root_resources.o: CPPFLAGS += $(UACPI_FLAGS)
+$(BUILD_DIR)/kernel/firmware/namespace.o $(BUILD_DIR)/kernel/firmware/acpi_work.o $(BUILD_DIR)/kernel/firmware/acpi_io.o $(BUILD_DIR)/kernel/firmware/acpi_events.o $(BUILD_DIR)/kernel/tests/acpi_runtime.o $(BUILD_DIR)/kernel/firmware/root_resources.o: CPPFLAGS += $(UACPI_FLAGS)
 $(BUILD_DIR)/third_party/uacpi/source/default_handlers.o: CPPFLAGS += -Duacpi_install_default_address_space_handlers=tunix_acpi_install_builtin_handlers -Duacpi_install_address_space_handler_with_flags=tunix_acpi_install_builtin_handler -Duacpi_kernel_map=tunix_acpi_map_registers -Duacpi_kernel_unmap=tunix_acpi_unmap_registers
 $(BUILD_DIR)/third_party/uacpi/source/io.o: CPPFLAGS += -Duacpi_kernel_map=tunix_acpi_map_registers -Duacpi_kernel_unmap=tunix_acpi_unmap_registers
 $(BUILD_DIR)/third_party/uacpi/%.o: third_party/uacpi/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags

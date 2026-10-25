@@ -242,9 +242,25 @@ void discover_worker(void*) {
     auto status =
         uacpi_initialize(UACPI_FLAG_NO_ACPI_MODE | UACPI_FLAG_BAD_CSUM_FATAL |
                          UACPI_FLAG_BAD_TBL_SIGNATURE_FATAL | UACPI_FLAG_PROACTIVE_TBL_CSUM);
+#if TUNIX_ACPI_HARDWARE
+    if (status == UACPI_STATUS_OK && !failure()) {
+        status = uacpi_enter_acpi_mode();
+    }
+#endif
     if (status == UACPI_STATUS_OK && !failure()) {
         status = uacpi_namespace_load();
     }
+#if TUNIX_ACPI_HARDWARE
+    if (status == UACPI_STATUS_OK && !failure()) {
+        status = uacpi_namespace_initialize();
+    }
+    if (status == UACPI_STATUS_OK && !failure()) {
+        if (!acpi::initialize_runtime_events()) {
+            fail();
+        }
+        KLOG(info, "acpi", "ACPI mode and namespace initialization complete");
+    }
+#endif
     if (status == UACPI_STATUS_OK && !failure()) {
         status =
             uacpi_namespace_for_each_child(uacpi_namespace_root(), visit, nullptr,
@@ -261,7 +277,7 @@ void discover_worker(void*) {
             debug::panic("acpi", "runtime lifecycle self-test failed");
         }
         KLOG(info, "acpi", "runtime retained profile=%s bytes=%u pending=%u",
-             TUNIX_ACPI_HARDWARE ? "regions" : "discovery",
+             TUNIX_ACPI_HARDWARE ? "hardware" : "discovery",
              uint64_t(__atomic_load_n(&charged, __ATOMIC_ACQUIRE)), acpi::runtime_work_pending());
         return;
     }
@@ -426,6 +442,13 @@ void* uacpi_kernel_map(uacpi_phys_addr address, uacpi_size bytes) {
                 return UACPI_MAP_FAILED;
             }
             void* pointer = static_cast<uint8_t*>(live_map.base) + offset;
+            if (!acpi::track_firmware_view(pointer, address, bytes)) {
+                if (!memory::unmap_device(live_map)) {
+                    debug::panic("acpi", "FACS view rollback failed");
+                }
+                fail();
+                return UACPI_MAP_FAILED;
+            }
             map = {nullptr, pointer, bytes, live_map};
             return pointer;
         }
@@ -455,6 +478,7 @@ void uacpi_kernel_unmap(void* pointer, uacpi_size bytes) {
     for (auto& map : maps) {
         if (map.pointer == pointer && map.bytes == bytes) {
             if (map.live.base) {
+                acpi::untrack_firmware_view(pointer, bytes);
                 if (!memory::unmap_device(map.live)) {
                     debug::panic("aml", "live firmware mapping retirement failed");
                 }
@@ -473,7 +497,11 @@ void uacpi_kernel_log(uacpi_log_level level, const char* message) {
         fail(); // Table-load failures must not publish a partial namespace.
     }
     if (level == UACPI_LOG_ERROR || level == UACPI_LOG_WARN || TUNIX_LOG_LEVEL >= 3) {
-        kernel::console::printf("acpi-aml: %s", message);
+        if (kernel::x86::current_cpu().interrupt_depth) {
+            kernel::acpi::defer_runtime_log(message);
+        } else {
+            kernel::console::printf("acpi-aml: %s", message);
+        }
     }
 }
 
@@ -566,19 +594,6 @@ uacpi_cpu_flags uacpi_kernel_lock_spinlock(uacpi_handle handle) {
 void uacpi_kernel_unlock_spinlock(uacpi_handle handle, uacpi_cpu_flags flags) {
     static_cast<kernel::SpinLock*>(handle)->unlock();
     kernel::x86::irq_restore({flags});
-}
-
-uacpi_status uacpi_kernel_handle_firmware_request(uacpi_firmware_request*) {
-    return deny();
-}
-
-uacpi_status uacpi_kernel_install_interrupt_handler(uacpi_u32, uacpi_interrupt_handler,
-                                                    uacpi_handle, uacpi_handle*) {
-    return deny();
-}
-
-uacpi_status uacpi_kernel_uninstall_interrupt_handler(uacpi_interrupt_handler, uacpi_handle) {
-    return deny();
 }
 }
 

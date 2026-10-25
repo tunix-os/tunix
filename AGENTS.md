@@ -249,8 +249,8 @@ no/Intel/AMD IOMMU firmware, with BIOS and OVMF. Namespace injection, full host,
 AUTO, required WAITPKG and masked-fallback service tests passed for D2.
 Real physical ACPI takeover/ownership remains a gate before physical assignment;
 AHCI/storage remains later work.
-`ACPI_RUNTIME=1` is the staged persistent interpreter profile. It currently retains
-discovery-only hardware restrictions, but supports concurrent kernel evaluations
+`ACPI_RUNTIME=1` is the staged persistent interpreter profile. Without `ACPI_HARDWARE`, it retains
+discovery-only hardware restrictions and supports concurrent kernel evaluations
 and preallocated work submitted to ordinary GPE/notification workers. Runtime
 ownership lasts until reboot; failed unpublished initialization resets and reaps
 workers. `test-acpi-runtime` and `test-acpi-runtime-uefi` exercise lifetime,
@@ -263,6 +263,11 @@ remapping transitions are integrated. `test-acpi-hardware` and its `-uefi` varia
 use injected AML plus pci-testdev on Q35 and i440FX, deriving BAR addresses through
 the production PCIConfig adapter. The firmware table callback still copies tables,
 except the FADT-selected FACS; register mappings are separate live extents.
+The hardware profile now enters ACPI mode, runs namespace initialization and
+installs BSP SCI/global-lock delivery; repeated QMP power-button events exercise
+fixed-event acknowledgment and deferred reporting. Fixed registers map before
+interrupt publication. `test-uacpi-registers` checks the two documented vendor
+patches; review `third_party/uacpi/README.tunix.md` when updating uACPI.
 DataTableRegion remains denied. The EFI memory-map tag is parsed for cache and
 protection policy; do not create UC aliases of firmware pages selected as WB.
 Optional service-test pinning uses `SERVICE_TEST_VCPU_CPUS=1,2

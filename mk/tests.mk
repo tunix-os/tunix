@@ -1,4 +1,5 @@
 HOST_CXX ?= g++
+HOST_CC ?= cc
 USER_TEST_ACCEL ?= kvm
 USER_TEST_CPU ?= host,migratable=off
 USER_TEST_CPUS ?= 4
@@ -798,3 +799,13 @@ test-acpi-hardware: check-qemu
 test-acpi-hardware-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-hardware" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 ACPI_HARDWARE=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_hardware_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-hardware/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-hardware/results"
+
+.PHONY: test-uacpi-registers
+test: test-uacpi-registers
+test-uacpi-registers: $(BUILD_DIR)/tests/uacpi_register_test
+	$<
+$(BUILD_DIR)/tests/uacpi_register_test: tests/uacpi_register_test.c tests/uacpi_table_test.c $(wildcard third_party/uacpi/source/*.c third_party/uacpi/include/uacpi/*.h third_party/uacpi/include/uacpi/internal/*.h)
+	@mkdir -p "$(@D)"
+	$(HOST_CC) -std=c11 -g -O1 -ffunction-sections -fdata-sections \
+	  -fsanitize=address,undefined -fno-pie -no-pie -Ithird_party/uacpi/include \
+	  tests/uacpi_register_test.c tests/uacpi_table_test.c -Wl,--gc-sections -o "$@"

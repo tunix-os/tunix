@@ -35,8 +35,8 @@ AML PCI root/resource discovery through vendored uACPI. With
 and verifies BAR save/size/restore on selected, quiescent test devices. Operation-region
 access remains disabled by default; physical-platform assignment remains gated.
 The staged `ACPI_RUNTIME=1 ACPI_HARDWARE=1` profile retains uACPI and enables
-controlled live operation regions; SCI, initialization and ownership integration
-remain in progress. `make -j2 test-acpi-hardware` (also `-uefi`) exercises the same
+controlled live operation regions, ACPI-mode/namespace initialization and SCI
+fixed-event delivery. Shared ownership and broader event qualification remain in progress. `make -j2 test-acpi-hardware` (also `-uefi`) exercises the same
 adapters on Q35 and i440FX firmware fixtures. `IOMMU_LAB=1` adds
 kernel-owned VT-d DMA isolation tests; `IOMMU_INTERRUPT_LAB=1` adds strict MSI,
 IOAPIC and compatibility-interrupt isolation tests with the maintained QEMU fork.

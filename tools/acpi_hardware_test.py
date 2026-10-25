@@ -10,6 +10,7 @@ import time
 from acpi_namespace_test import package, integer, name, method, fixture
 from smoke import LOCAL_QEMU, SGR
 import uefi
+from iommu_test import qmp_commands
 
 
 def region(key, space, base, size):
@@ -22,6 +23,9 @@ def field(key, flags, fields):
 
 def hardware_fixture():
     body = name('_ADR', integer(4 << 16))
+    body += name('INIT', integer(0))
+    body += method('_INI', b'\x70' + integer(0x1234) + b'INIT')
+    body += method('RINI', b'\xa4INIT')
     body += region('PCFG', 2, integer(0), 256)
     # DWord field: identity, skip to BAR0, BAR0 and BAR1. ReservedField
     # bit lengths use AML PkgLength encoding without including encoding bytes.
@@ -64,10 +68,12 @@ def run(args, machine, case):
     table.write_bytes(data)
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-acpi-hw-') as work, (args.output / (label + '.qemu.log')).open('wb') as log:
+        qmp = Path(work) / 'qmp.sock'
         command = [str(LOCAL_QEMU), '-machine', machine, '-accel', 'kvm',
                    '-cpu', 'host,migratable=off', '-smp', '2', '-m', '512M',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
+                   '-qmp', f'unix:{qmp},server=on,wait=off',
                    '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
                    '-device', 'pci-testdev,addr=4', '-acpitable', f'file={table}',
                    *uefi.flags(args, work)]
@@ -87,14 +93,28 @@ def run(args, machine, case):
                 for marker in ('AML PCIConfig/MMIO/PIO live access passed',
                                'live firmware mapping/cache/retirement passed',
                                'persistent concurrent evaluation passed',
-                               'runtime retained profile=regions', 'keytest: ready>'):
+                               'ACPI mode and namespace initialization complete',
+                               'runtime retained profile=hardware', 'keytest: ready>'):
                     if marker not in output:
                         raise RuntimeError(f'{label}: missing {marker}; see {serial}')
                 if '[panic]' in output:
                     raise RuntimeError(f'{label}: unexpected panic; see {serial}')
+                for count in range(1, 4):
+                    qmp_commands(qmp, [('system_powerdown', {})])
+                    end = time.monotonic() + 5
+                    while time.monotonic() < end:
+                        output = SGR.sub(b'', serial.read_bytes()).decode(errors='replace')
+                        if output.count('fixed power-button event') >= count:
+                            break
+                        time.sleep(.02)
+                    else:
+                        raise RuntimeError(f'{label}: fixed SCI event {count} missing; see {serial}')
+                    if '[panic]' in output:
+                        raise RuntimeError(f'{label}: panic during SCI; see {serial}')
             else:
                 space = 'SystemIO' if case == 'denied-keyboard' else 'SystemMemory'
-                denial = f'unable to attach ({space}) operation region \\_SB_.TST0.REG0'
+                operation = 'perform IO' if case == 'denied-keyboard' else 'attach'
+                denial = f'unable to {operation} ({space}) operation region \\_SB_.TST0.REG0'
                 if (denial not in output or
                         '[panic] acpi: initialization failed; firmware state retained' not in output):
                     raise RuntimeError(f'{label}: missing region rejection/fail-stop evidence; see {serial}')

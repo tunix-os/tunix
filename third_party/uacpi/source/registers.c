@@ -137,6 +137,10 @@ static uacpi_status map_one(
 
         temp_gas.address_space_id = UACPI_ADDRESS_SPACE_SYSTEM_IO;
         temp_gas.address = *(uacpi_u32*)spec->accessors[0];
+        if (temp_gas.address == 0) {
+            mapping->states[idx] = REGISTER_MAPPING_STATE_NOT_NEEDED;
+            return ret;
+        }
         temp_gas.register_bit_width = spec->access_width * 8;
 
         ret = uacpi_map_gas_noalloc(&temp_gas, &mapping->mappings[idx]);
@@ -459,6 +463,19 @@ uacpi_status uacpi_initialize_registers(void)
     if (uacpi_unlikely(g_reg_lock == UACPI_NULL))
         return UACPI_STATUS_OUT_OF_MEMORY;
 
+#ifndef UACPI_REDUCED_HARDWARE
+    /* Tunix: map in ordinary initialization context, before SCI publication.
+     * Runtime fixed-register access must never allocate under g_reg_lock.
+     * map_one records absent registers too, so every runtime lookup is ready.
+     */
+    for (uacpi_u8 i = 0; i <= UACPI_REGISTER_MAX; ++i) {
+        for (uacpi_u8 j = 0; j < 2; ++j) {
+            uacpi_status ret = map_one(&g_registers[i], &g_register_mappings[i], j);
+            if (uacpi_unlikely_error(ret))
+                return ret;
+        }
+    }
+#endif
     return UACPI_STATUS_OK;
 }
 

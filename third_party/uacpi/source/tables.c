@@ -1503,6 +1503,9 @@ static void split_one_block(
 
     gas_init_system_io(dst0, src->address, byte_length);
     gas_init_system_io(dst1, src->address + byte_length, byte_length);
+    /* Tunix: extended PM1 blocks may reside in SystemMemory. */
+    dst0->address_space_id = src->address_space_id;
+    dst1->address_space_id = src->address_space_id;
 }
 
 static void split_event_blocks(void)

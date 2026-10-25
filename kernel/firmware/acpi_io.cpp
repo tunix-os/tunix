@@ -32,11 +32,6 @@ bool memory_allowed(device::Range range) {
             return false;
         }
     }
-    for (size_t i = 0; i < p.hpet_count; ++i) {
-        if (overlaps(range, p.hpets[i].registers.address, 4096)) {
-            return false;
-        }
-    }
     for (size_t i = 0; i < p.io.ecam_count; ++i) {
         uint64_t begin, end;
         if (!pci::ecam_bounds(p.io.ecam[i], begin, end) || range.overlaps({begin, end})) {
@@ -103,6 +98,16 @@ void check_mmio(void* pointer, unsigned width, bool write) {
         }
         const auto& timer = acpi::platform().pm_timer;
         const auto physical = map.physical + (address - base);
+        // AML _STA commonly reads the HPET identity. Permit observation, but
+        // the kernel clock driver retains exclusive ownership of writes.
+        if (write && map.registers) {
+            const auto& p = acpi::platform();
+            for (size_t i = 0; i < p.hpet_count; ++i) {
+                if (overlaps({physical, physical + width}, p.hpets[i].registers.address, 4096)) {
+                    debug::panic("acpi", "firmware write to kernel HPET register");
+                }
+            }
+        }
         if (write && map.registers && timer.address && timer.space == 0 &&
             overlaps({physical, physical + width}, timer.address, 4)) {
             debug::panic("acpi", "firmware write to kernel clock register");
@@ -116,6 +121,14 @@ struct IoHandle {
     uint16_t base;
     uint32_t bytes;
 };
+
+IoHandle decode_io(uacpi_handle handle) {
+    const auto value = reinterpret_cast<uintptr_t>(handle);
+    if (!(value & (1ull << 32)) || value >> 33) {
+        return {};
+    }
+    return {uint16_t(value), uint32_t((value >> 16) & 0xffff) + 1};
+}
 
 bool io_allowed(device::Range range) {
     if (range.end > 65536) {
@@ -133,8 +146,11 @@ bool io_allowed(device::Range range) {
     return true;
 }
 
-bool io_access(IoHandle* handle, size_t offset, unsigned width, bool write) {
+bool io_access(const IoHandle* handle, size_t offset, unsigned width, bool write) {
     if (!handle || offset >= handle->bytes || width > handle->bytes - offset) {
+        return false;
+    }
+    if (!io_allowed({handle->base + offset, handle->base + offset + width})) {
         return false;
     }
     const auto& timer = acpi::platform().pm_timer;
@@ -151,6 +167,30 @@ struct PciHandle {
 bool pci_access(PciHandle* handle, size_t offset, unsigned width, bool write) {
     return handle && offset <= UINT16_MAX && (!write || offset >= 0x40) &&
            pci::valid_access(handle->address, uint16_t(offset), width, handle->bytes);
+}
+}
+
+namespace kernel::acpi {
+bool track_firmware_view(void* pointer, uint64_t physical, size_t bytes) {
+    LockedIrq guard(access_lock);
+    for (auto& entry : maps) {
+        if (!entry.pointer) {
+            entry = {{}, pointer, bytes, physical, false};
+            return true;
+        }
+    }
+    return false;
+}
+
+void untrack_firmware_view(void* pointer, size_t bytes) {
+    LockedIrq guard(access_lock);
+    for (auto& entry : maps) {
+        if (entry.pointer == pointer && entry.bytes == bytes && !entry.mapping.base) {
+            entry = {};
+            return;
+        }
+    }
+    debug::panic("acpi", "unmatched live firmware view release");
 }
 }
 
@@ -197,21 +237,16 @@ void tunix_acpi_unmap_registers(void* pointer, uacpi_size bytes) {
 uacpi_status uacpi_kernel_io_map(uacpi_io_addr address, uacpi_size bytes, uacpi_handle* out) {
     device::Range range;
     if (!TUNIX_ACPI_HARDWARE || !out || !device::Range::from_size(address, bytes, range) ||
-        !io_allowed(range)) {
+        range.end > 65536) {
         return denied();
     }
-    auto* handle = static_cast<IoHandle*>(uacpi_kernel_alloc(sizeof(IoHandle)));
-    if (!handle) {
-        return UACPI_STATUS_OUT_OF_MEMORY;
-    }
-    *handle = {uint16_t(address), uint32_t(bytes)};
-    *out = handle;
+    // Fixed-register mappings can occur under uACPI's register spinlock.
+    // x86 ports need no VA or allocation: encode the checked extent directly.
+    *out = reinterpret_cast<void*>((1ull << 32) | ((bytes - 1) << 16) | address);
     return UACPI_STATUS_OK;
 }
 
-void uacpi_kernel_io_unmap(uacpi_handle handle) {
-    uacpi_kernel_free(handle);
-}
+void uacpi_kernel_io_unmap(uacpi_handle) {}
 
 uacpi_status uacpi_kernel_pci_device_open(uacpi_pci_address a, uacpi_handle* out) {
     const pci::Address address{a.segment, a.bus, a.device, a.function};
@@ -288,7 +323,8 @@ MMIO(64, "q", "q")
 #define IO(bits, suffix)                                                                           \
     uacpi_status uacpi_kernel_io_read##bits(uacpi_handle pointer, uacpi_size offset,               \
                                             uacpi_u##bits* value) {                                \
-        auto* handle = static_cast<IoHandle*>(pointer);                                            \
+        const auto extent = decode_io(pointer);                                                    \
+        const auto* handle = &extent;                                                              \
         if (!value || !io_access(handle, offset, bits / 8, false)) {                               \
             return denied();                                                                       \
         }                                                                                          \
@@ -298,7 +334,8 @@ MMIO(64, "q", "q")
     }                                                                                              \
     uacpi_status uacpi_kernel_io_write##bits(uacpi_handle pointer, uacpi_size offset,              \
                                              uacpi_u##bits value) {                                \
-        auto* handle = static_cast<IoHandle*>(pointer);                                            \
+        const auto extent = decode_io(pointer);                                                    \
+        const auto* handle = &extent;                                                              \
         if (!io_access(handle, offset, bits / 8, true)) {                                          \
             return denied();                                                                       \
         }                                                                                          \
