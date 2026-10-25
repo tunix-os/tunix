@@ -11,20 +11,22 @@ catalog/resource/acquisition/takeover mechanisms (P1–P4) are implemented, but
 general userspace authority, physical handoff providers and physical qualification
 remain gates. AMD-Vi is partial and unqualified, with completion deferred to
 another system. `include/tunix/device.h` defines the laboratory version-1 ABI.
-The design below includes requirements beyond that ABI; implementation sections
-state its actual limits. [Historical notes](historical_notes.md#device-protection-and-emulator-qualification)
+The design below specifies the intended general v1 design, including requirements
+beyond that laboratory ABI; implementation sections state its actual limits.
+This plan owns architecture, implementation status and acceptance gates; the
+[D0 contract](device-contract.md) owns detailed protocol, lifetime and locking rules.
+Neither document makes an unimplemented requirement a qualified guarantee.
+[Historical notes](historical_notes.md#device-protection-and-emulator-qualification)
 retain the emulator failures and past qualification evidence.
 
 Build kernel-enforced device ownership around a group-scoped grant. Keep PCI
 configuration, address translation, interrupt routing and revocation in the kernel;
 let the userspace driver manage approved registers and queues within that boundary.
-Read-only discovery precedes protected acquisition and DMA activation. Both backends remain an
-eventual requirement; shared ownership
-contracts do not imply shared register or invalidation protocols. The detailed
-[D0 contract](device-contract.md) defines lifecycle, operations and integration
-rules; its pure helpers are used by the opt-in runtime adapter. Network
-protocols and scheduler/wait
-optimizations remain outside this milestone.
+Read-only discovery precedes protected acquisition and DMA activation. Both
+backends remain an eventual requirement; shared ownership contracts do not imply
+shared register or invalidation protocols. The opt-in runtime adapter uses D0's
+pure helpers. Network protocols and scheduler/wait optimizations remain outside
+this milestone.
 
 ## Scope
 
@@ -76,12 +78,61 @@ The following are admission and lifetime rules:
 5. A DMA mapping holds backing and quota independently of CPU mappings and FDs.
 6. Closing, unmapping, timing out or reporting completion cannot release hardware
    ownership. Reclamation requires the backend's successful containment/drain result.
-7. Revocation prevents new operations and new mapping faults before retiring aliases.
+7. Revocation closes admission, retires CPU aliases and accounts for posted device
+   writes before certifying drain or reuse. CPU shootdown alone is insufficient.
 8. Unknown topology, unsupported isolation or incomplete enumeration prevents grants
    for the affected hardware; no silently truncated inventory establishes safety.
 9. Hardware faults and interrupt storms consume bounded kernel work/storage.
 10. A new grant generation cannot reuse hardware resources until old activity is
     retired. A generation number does not stop an old DMA transaction.
+
+Memory isolation does not constrain every device effect. A driver that can submit
+storage commands may destroy data; a network device may transmit arbitrary frames;
+a command queue may expose firmware updates or indirect privileged registers.
+Admission must authorize these effects explicitly or prevent them with hardware
+restrictions or a reviewed mediated interface. An IOMMU does not supply command
+filtering, bus bandwidth isolation or a hard latency guarantee for other devices.
+
+## Reviewed device policy and general admission
+
+Use fixed kernel-reviewed policy structures with device-specific callbacks. A
+policy describes supported device/revision matching, complete resources, exposed
+pages and reachable command effects, DMA permissions/limits, IRQ behavior and
+quiescence, posted-write retirement, drain and reuse procedures. Keep hardware
+sequences in ordinary reviewed code; v1 needs no policy language, register-script
+interpreter or trusted userspace manifest. These are device policies, independent
+of chipset-specific test fixtures and firmware-driven discovery.
+
+Effective authority is the intersection of the kernel-reviewed policy, the
+manager's delegated scope, the requested rights and enforceable hardware
+protections. A manager selects a policy and narrows its limits; it cannot supply
+trusted stop/reset evidence or grant powers absent from that policy. Reject a
+requested restriction that the exposed hardware cannot enforce. A whole writable
+page cannot offer byte-level attenuation, and direct queue access cannot promise
+to filter commands that the device accepts from that queue.
+
+General admission consumes one coherent catalog epoch, opaque record/group IDs,
+the full requester/alias closure, firmware handoff, resource claims, qualified
+IOMMU/interrupt protection and the selected policy. Acquire an exclusive lease on
+every member of the isolation group, including members left blocked and never
+mapped into the driver. A kernel/firmware-owned member prevents assignment unless
+its ownership is explicitly handed over. Lease commit revalidates this evidence;
+an address, successful probe or policy match alone cannot authorize it. Reset
+scope remains a separate affected set with independent ownership checks.
+
+Keep refusal conservative but attach it to the proven dependency set. A wholly
+independent, completely discovered unit/group need not be disabled by unrelated
+unsupported hardware. This requires proof of complete requester, alias, peer-path,
+resource and firmware dependencies; partial inventory is diagnostic, not authority.
+If that closure is unresolved, refuse the entire affected unit or larger region.
+Whole-unit firmware/SMM/non-PCI handoff remains mandatory. Unknown BAR extents are
+not free resources. Cross-engine groups remain deferred.
+
+Capability presence and enabled behavior are different facts. Current code rejects
+ARI/SR-IOV/ATS/PRI/PASID capability presence; retain that safe behavior until a
+reviewed policy can positively establish a supported disabled state, its complete
+topology and kernel control over re-enablement. Merely reading an enable bit as
+zero is not a general exemption. Active advanced features need their own contracts.
 
 ## Kernel objects and authority
 
@@ -124,6 +175,21 @@ General grant launch contract:
 5. The driver allocates DMA arenas, binds interrupts and establishes approved
    mapping reservations. `activate` freezes the resource set, installs protection
    and admits bus mastering; MMIO becomes accessible only after that succeeds.
+
+Use synchronous setup calls and eager fixed mappings. One sleeping transition
+mutex serializes setup/activation/cleanup for a grant; a separate atomic revoke
+latch closes admission immediately. Retain owned completion records for hardware
+that can outlive the call, without making ordinary setup an asynchronous public
+protocol. No device demand paging or fault-time mapping admission is needed in v1.
+
+Keep objects separate only where authority or lifetime requires it. Manager,
+one-use ticket, operating and supervisor roles remain distinct. Fixed DMA buffers
+can be grant-owned subobjects addressed by IDs; a separate buffer FD is justified
+only by an independent mapping/reference requirement, never by a need to extend
+DMA authority after grant revoke. Pollable IRQ descriptors are useful per queue,
+with route lifetime bound to the grant. The laboratory's FD layout does not settle
+the general ABI. Group, reset scope, hardware domain and backing/IRQ lifetimes
+remain distinct even if some resources share an allocation.
 
 A consumed ticket cannot claim again, including from an inherited copy. Operating
 handles may be duplicated inside their owner process, but no SCM_RIGHTS transfer
@@ -228,6 +294,13 @@ bus renumbering, firmware-device reset or PCI power-management takeover in v1.
 
 ## IOMMU architecture
 
+Unit initialization and trusted whole-unit handoff have platform lifetime, separate
+from a driver grant. A unit may protect kernel-owned devices before any userspace
+manager exists. Grants attach eligible requesters/domains to an already-qualified
+unit; driver exit does not tear down shared unit infrastructure. Kernel and user
+devices use the same protection/retirement primitives. Introducing this lifecycle
+is separate from choosing when normal boot should activate available IOMMUs.
+
 Keep policy in a common layer and hardware sequencing in backend implementations.
 A `DmaDomain` has an allowed IOVA space, mapping ledger, charge owner and references
 to every translation engine involved. Begin by granting groups covered by one
@@ -320,8 +393,9 @@ payload pools separate from the driver's DMA arenas; copying between them is an
 acceptable initial boundary.
 
 Prepare and populate all DMA backing before activation. Freeze IOVA mappings and
-permissions for the active grant. A CPU `munmap` can remove the caller's view but
-must not unpin the arena. Closing a buffer FD drops its CPU-side reference only.
+permissions for the active grant. Any supported CPU unmap only removes that view;
+it never unpins the arena. If a separate buffer FD is needed, closing it drops
+only its CPU-side reference. The current laboratory rejects generic unmap.
 Object resize, transfer, COW and active unregister/reuse are rejected. Process
 exit transfers retained device pins and charges to cleanup/quarantine ownership.
 
@@ -345,16 +419,22 @@ Initial mappings are UC, NX and owner-bound; add WC only for a reviewed device
 requirement. Register mappings must not become futex words, COW pages, executable
 ELF backing or ordinary checked-copy RAM aliases.
 
-Page granularity is an authority boundary. Never expose a writable page containing
-MSI-X tables or other privileged controls just because the requested byte range
+Page granularity and reachable command effects are authority boundaries. Review
+indirect address/data windows and every command reachable through exposed queues,
+including privileged effects on other functions or persistent device state.
+Never expose a writable page containing MSI-X tables or other privileged controls
+just because the requested byte range
 excludes those registers. Either reserve the whole page or use a narrow mediated
 register operation with validated offsets, widths and semantics. Config space,
 ROM, routing, reset and IOMMU registers are never mapped to the driver.
 
-Add explicit device region/backing kinds to the user VM. Their fault path checks
-grant generation and state; revoke marks them dead before removing PTEs and waits
-for acknowledged shootdowns. Track every alias. Destruction and revoke use owning
-references so a concurrent last-unmap cannot free the region object being revoked.
+Use explicit device region/backing kinds in the user VM. Reserve inaccessible VA
+during preparation and eagerly publish fixed PTEs only at activation. Faults never
+populate device regions. Revoke marks them dead before removing PTEs and waits for
+acknowledged shootdowns. Track every alias with owning references. The subsequent
+device-specific posted-write retirement sequence must prevent an old doorbell
+from invalidating the idle/drain/reset proof; removing a PTE retires CPU access,
+not necessarily writes already posted toward the device.
 
 ## Interrupts and concurrency
 
@@ -375,21 +455,28 @@ or user copies. MSI lacks the level-line behavior of the current PIT binding:
 coalescing/arming must preserve pending work without assuming identical masking
 semantics. Retire handlers and late vectors before reusing routing entries.
 
-Initially keep control operations on the existing BSP controller path. Prepare
-sleeping work before entering it; no long spinlock, global device lock or user
-mutex may span controller RPCs, TLB shootdowns or IOMMU completion waits. Use
-per-group sleeping transition locks, short per-unit queue locks, preallocated
-completion/fault records and ordinary kernel cleanup workers. Disjoint groups
-must not serialize through one global runtime lock.
+Recurring STATUS and IRQ ARM/ack operations use short grant/route-local
+synchronization, retaining owner/image, state and lifetime checks. They must not
+migrate to the BSP or queue behind device drain merely to inspect/acknowledge an
+event. Use controller-affine execution only for operations whose controller
+requires it. Arm/revoke serialization must prevent a late ARM from unmasking a
+retired source; status can report cleanup in progress without waiting for it.
 
-Avoid nesting group transition locks with VM topology locks. Revoke publishes its
-state under the group lock, pins/snapshots mappings, drops that lock, invalidates
-VM aliases, then resumes the hardware transaction after checking its generation.
-Map admission enrolls an owned pending mapping before publication. Revocation must
-either include that mapping in its retirement set or prevent its PTE publication;
-a generation check followed by an unprotected PTE store is insufficient.
-Document the final lock graph in code before adding these paths. Hard-fault paths
-publish bounded work to cleanup workers and cannot synchronously call into VM.
+One sleeping per-grant transition mutex may span VM work and bounded device waits.
+The immediate revoke latch, hard IRQ publication and fault intake do not acquire
+it. Short catalog/state/FD/IRQ locks never span copies, VM work, controller RPCs or
+waits. Per-unit queue locks cover bounded submission/completion bookkeeping only;
+device idle, reset, IRQ retirement and command-completion waits occur outside them.
+Do not hold a unit-wide sleeping mutex across a per-device wait either.
+
+Cleanup owns its resources, allowing another grant and fault servicing to progress
+while a device stalls. Use bounded worker scheduling or resumable cleanup steps;
+do not make a single sleeping cleanup worker the unit's only fault consumer.
+Mapping publication serializes with removal and rechecks the revoke latch; an
+operation that raced with revoke remains owned until linked or undone. The
+[D0 locking contract](device-contract.md#vm-admission-locking-and-memory-ordering)
+defines these boundaries. No spinlock or VM lock is held while waiting for enrolled
+work to drain. Hard-fault paths publish bounded work and never call into VM.
 
 ### Deferred expansion: direct userspace interrupts
 
@@ -423,18 +510,27 @@ stateDiagram-v2
 Activation requires group ownership, known reset dependencies, a supported
 containment path, firmware/resource claims, DMA mappings, register policy,
 validated interrupt routes and all quota reservations.
-Bus mastering is enabled last. Rollback after a hardware-visible publication uses
-the same retirement machinery as revocation; it is not ordinary object destruction.
+Publish user access only after protection is established and the device is ready;
+enable bus mastering as the final hardware activation step. A trusted preparation
+procedure that itself uses DMA needs its own protected mappings and retirement
+ownership, without exposing registers to userspace. Rollback after hardware
+publication uses the same retirement machinery as revocation; it is not ordinary
+object destruction.
 An explicitly selected laboratory policy may admit a device without proven reset
 recovery when containment is supported and its full quarantine budget is reserved.
 Such a grant is one-use until separately verified recovery; EDU starts in this class.
 
 Revocation is one generation-scoped transaction:
 
-1. Publish REVOKING; refuse admission, new faults and register/IRQ operations.
-2. Revoke CPU submission/control mappings and await CPU TLB acknowledgements.
-3. Block interrupt delivery through the kernel-owned mechanism; stop admitting
-   hardware submissions and disable bus mastering as supported by the device policy.
+1. Close the atomic revoke latch; refuse setup, activation and IRQ rearming.
+   Cleanup moves the serialized lifecycle to REVOKING and drains owned operations.
+2. Revoke every CPU submission/control alias and await CPU TLB acknowledgements.
+   Establish device-submission retirement: the provider's ordered flush/readback,
+   stop and drain sequence must account for previously posted writes, including
+   writes from other CPUs. Retain the resource claims and trusted kernel access
+   needed to perform it. No late doorbell may undo the resulting stop/reuse proof.
+3. Block interrupt delivery through the kernel-owned mechanism, coordinated with
+   the provider's stop sequence; disable bus mastering as supported by the policy.
 4. Invoke the backend/device-specific isolation and drain sequence. Remove access,
    complete required translation/interrupt invalidations and account for already
    accepted transactions. Neither BME clear, reset issuance nor a CPU fence is a
@@ -442,6 +538,14 @@ Revocation is one generation-scoped transaction:
 5. Retire IRQ handlers and device references. Reclaim backing only after the
    resulting completion certificate says it is safe. Perform reset only within an
    exclusively held reset scope; a replacement grant receives a fresh generation.
+
+The provider defines the precise order and a safe readback target. A CPU fence or
+an arbitrary config read is not a universal posted-write drain. Removal, an
+unreadable register or a failed flush is missing evidence; retain ownership and
+escalate rather than recording success. These obligations strengthen the adapter's
+DMA-drained/device-reusable evidence without adding a separate public lifecycle
+phase. The pure D0 bitmask cannot establish a physical posted-write guarantee.
+See the [device-I/O ordering rules](https://docs.kernel.org/driver-api/device-io.html#accessing-the-device).
 
 If isolation is established but drain/reset is uncertain, quarantine the device
 and retain the potentially reachable backing and tables. If isolation itself
@@ -455,6 +559,33 @@ A reset affecting another owner's function is forbidden. Report operational
 failure and unknown request outcomes through the existing service protocol;
 never reconnect/replay a device operation automatically.
 
+### Fault containment and availability
+
+Use the narrowest *proven* containment scope. Escalation depends on trustworthy
+coverage and completion evidence, not on a driver's diagnosis:
+
+| Condition | Required response |
+| --- | --- |
+| Ordinary command queue saturation | Backpressure or bounded admission failure; do not mark the engine failed merely because it is full |
+| Attributed grant fault with working isolation | Close that grant, mask its sources and retire or quarantine it; keep independent grants running |
+| Lost attribution, event overflow or uncertain unit state | Close admission for the whole affected unit/set; establish unit-wide requester/interrupt containment before resuming anything |
+| Completion timeout or failed containment | Retain outstanding command ownership and all potentially reachable backing; attempt a qualified broader containment path |
+| No reliable containment path | Stop the platform with resources retained |
+
+Reserve cleanup storage, bounded fault records and command capacity for containment
+before hardware publication. Ordinary work cannot consume that reserve. A stalled
+hardware queue can defeat even reserved capacity; deadlines then escalate rather
+than falsely certifying completion. An overflowed log cannot establish that the
+records still present identify every affected requester. Unit containment includes
+kernel/firmware users, with their ownership accounted for; disabling a shared unit
+must never expose untranslated DMA. Mask/coalesce storms, bound work per dispatch
+and rate-limit diagnostics. No per-fault allocation or unbounded IRQ logging.
+
+The laboratory currently poisons the engine on queue-full and stops the platform
+on overflow/uncertain invalidation. Those results qualify conservative memory
+containment, not the availability policy above. Availability and independent-device
+progress are explicit general-grant acceptance gates.
+
 The implemented D5/D6 laboratory policy permits two concurrent grants, one 8-KiB arena and
 one IRQ each, plus at most 64 retained grant records. IOMMU tables/commands and
 fault records have separate fixed bounds. These limits cover the sole manager
@@ -463,6 +594,10 @@ resources. General configurable per-UID/group budgets belong to expanding the
 manager/policy model, not to this fixed two-device fixture.
 
 ## Implementation sequence and acceptance gates
+
+The D stages record the original milestones and their current qualification.
+D5/D6 laboratory completion does not close the general-admission and availability
+gaps. The ordered work below the table closes those gaps before physical grants.
 
 | Stage | Deliverable | Gate before proceeding |
 | --- | --- | --- |
@@ -475,6 +610,39 @@ manager/policy model, not to this fixed two-device fixture.
 | D6 | Revoke, drain, reset/quarantine and admission accounting | Death during DMA, delayed completion, stale mappings, invalidation timeout, failed reset and exact safe reclamation |
 | D7 | Physical Intel and AMD qualification | Both implemented backends pass machine-specific gates; unavailable features explicitly refuse assignment |
 | D8 | Select one real NIC and implement its userspace driver | Reviewed register/reset policy and device-specific containment tests before network-stack integration |
+
+General v1 implementation order:
+
+1. **Policy and group admission.** Add fixed reviewed policies and manager scope
+   attenuation; connect catalog epochs/groups, requester aliases, resource claims
+   and whole-unit handoff to lease commit. Test a group with multiple functions,
+   blocked members, incompatible owners and a larger reset scope. Migrate EDU
+   fixtures to this path. If the conservative catalog merges both fixtures or
+   kernel devices, refuse independent grants or use a genuinely isolating test
+   topology; never split a group by fixture identity.
+2. **Simple grant setup and unit ownership.** Separate boot-long engines from
+   grants; use synchronous preparation, fixed DMA subobjects and eager mappings.
+   Preserve the launch/supervisor roles, process/image binding, revoke latch and
+   owned hardware completions. Finalize only the ABI required by these operations;
+   test copyout/close/exec races and charged rollback before adding more handles.
+3. **Retirement and fault containment.** Implement provider-specific posted-write
+   retirement and stop/drain/reuse proofs. Add queue backpressure and containment
+   reserves, grant/unit escalation and bounded independent fault servicing. Test
+   late doorbells, delayed commands, missing readback, overflow and unsafe reuse;
+   keep fail-stop behavior where containment genuinely cannot be established.
+4. **Concurrent control and precise refusal.** Remove unconditional BSP migration
+   from STATUS/ARM; keep unit submission locks short and device waits local to the
+   grant. Qualify unrelated-device/fault progress during stalled cleanup. Narrow
+   refusal only where complete dependency closure is proved; add reviewed dormant
+   capability admission separately from supporting active advanced features.
+5. **Integrated qualification.** Exercise the common policy path in BIOS/OVMF,
+   explicit WAITPKG and fallback service profiles, hostile ownership/lifetime
+   cases, accounting and pinned actual-driver measurements. Retain independent
+   AMD-Vi and physical-platform gates; Intel VM passes cannot substitute for them.
+
+Do not build a policy interpreter, demand-paged device mappings, a general async
+setup protocol or one FD per internal resource to complete these steps. Preserve
+the distinct ownership and completion facts that hardware safety actually needs.
 
 ## Validation profiles and limitations
 
@@ -518,6 +686,14 @@ Required coverage includes:
   last close versus mapped aliases and copyout failure at every publication step.
 - Owner death during pending DMA, failed/unsupported reset, shared reset scopes,
   retained quarantine charges and safe regrant only after retirement proof.
+- Catalog-group enforcement (including unexposed members), stale epoch rejection,
+  manager attenuation and rejection of unenforceable page/command restrictions.
+- Posted writes arriving after CPU alias retirement, failed flush/readback and
+  late doorbells that would invalidate an earlier idle/reset observation. Where
+  QEMU cannot model this, record the coverage gap and require physical validation.
+- Queue-full backpressure versus true engine failure, reserved containment
+  capacity, attributed grant faults versus lost-attribution unit faults, and
+  continued unrelated-grant/fault progress while one device cannot retire.
 - Existing BIOS/UEFI console, keyboard, PIT, KPTI/CET/PCID and service regressions.
   Include explicit WAITPKG, masked fallback and single-CPU functional coverage;
   use MWAITX on a supporting AMD host when available.
@@ -526,6 +702,14 @@ For reclamation, count descriptors, grant/domain/IRQ objects, pinned pages, IOVA
 reservations and translation tables at defined quiescent boundaries. Track
 permanently retained kernel infrastructure separately and exactly. Do not tolerate
 an unexplained page delta or pretend quarantined memory is reclaimed.
+
+Measure actual-driver submission/completion CPU time, IRQ and syscall cost,
+migrations, throughput and latency tails, including unrelated work during revoke.
+Keep the direct fixed-queue path free of per-I/O allocation, mapping changes and
+invalidation; batch where the device protocol permits. On the N100 use sequential
+two-vCPU runs, pin vCPUs to host CPUs 1/2 and helpers to 0/3, verify affinity and
+avoid concurrent build/stress work. WAITPKG functional qualification alone is not
+performance evidence. Maintain separate functional and performance conclusions.
 
 ## Implemented discovery and configuration access
 
@@ -771,6 +955,10 @@ IOMMU scope resolution. Incomplete inventory and unsupported extensions remain
 explicit obligations, as do firmware handoff, resources, DMA isolation and the
 future service policy. Catalog membership never authorizes assignment.
 
+Currently capability presence alone sets the unsupported-extension obligation
+for ARI/SR-IOV/ATS/PRI/PASID. Distinguishing a reviewed disabled state is planned,
+not implemented permission to ignore those flags.
+
 ### P2: resource tree
 
 Normal complete discovery now builds a boot-owned resource tree from every AML
@@ -835,6 +1023,9 @@ unsupported translation extensions, conflicting/overlapping unit registers,
 reserved-memory requirements or stale/incomplete discovery. Multiple segments
 and units are represented without assuming a bus-zero root or an IOMMU address.
 Current reserved-memory policy is refusal; no RMRR/IVMD identity map is invented.
+Preparation currently fails as a whole when any member is unsupported or
+unresolved. Independently complete unit/group admission is planned and must first
+prove the dependency closure described above; the current completeness gate stands.
 
 Each unit needs trusted platform evidence covering firmware/SMM/non-PCI sources
 and device-specific handoff for **every** member, including aliases and devices
@@ -883,8 +1074,10 @@ AMD-Vi and physical qualification remain deferred.
 
 Laboratory leases select individual fixture devices; they do not consume the
 generic catalog's conservative isolation-group lease. These tests therefore do
-not qualify general group-scoped authority. Connecting that admission boundary
-is part of the outstanding userspace-policy work.
+not qualify general group-scoped authority. The two EDU leases can coexist even
+when the catalog reports one conservative group. This is an explicit fixture
+exception to remove when migrating tests to common admission, not a permitted
+production policy or evidence that the catalog group may be split.
 
 The fixed-width version-1 protocol is in `include/tunix/device.h`. All input fields
 not used by an operation must be zero. Bootstrap MANAGER publishes an
@@ -915,7 +1108,11 @@ publication and the nonblocking revocation latch do not take it. This initial
 bounded adapter intentionally serializes control transactions, not queue I/O.
 It is not the short state lock described in D0: it may span VM work/copyout and
 bounded hardware waits, while catalog, descriptor and IRQ state locks never do.
-A per-unit controller mutex serializes VT-d submissions. No locks are held while
+A per-unit controller mutex currently also spans device idle/sanitization and
+IRQ retirement waits; a single BSP worker handles cleanup and unit faults.
+Every grant-bound ioctl, including STATUS and ARM, migrates to the BSP and
+takes the transaction mutex. These are scalability/availability gaps relative to
+general v1, not required controller semantics. No locks are held while
 waiting for exec's CPU-detachment condition. Setup, activation, CPU publication
 and retirement retain D0 Pending enrollment until their operations settle.
 
@@ -1064,25 +1261,12 @@ Historical passes and local evidence paths are consolidated in
 
 ## Next boundary: reviewed userspace hardware authority
 
-P1–P4 supply kernel control-plane mechanisms. They intentionally leave catalog
-service-policy obligations unresolved. The next design work should define:
+The next implementation is policy and group admission in the
+[general v1 sequence](#implementation-sequence-and-acceptance-gates). P1–P4 provide
+mechanisms; the revised contracts above define how they must constrain authority.
+No general grant may bypass unresolved catalog obligations. Device-specific
+policy values and manager scopes must be reviewed when adding each provider.
+The confined EDU ABI remains laboratory-only until it consumes that admission.
 
-- Which isolation-group members a manager must jointly own, and how its authority
-  can be delegated to a service and revoked on manager/service death.
-- Which complete MMIO pages/register blocks may be exposed, their memory types,
-  and which control registers must remain mediated. BAR ownership alone is not a
-  safe userspace register allowlist, especially for MSI-X tables and DMA controls.
-- DMA arena sizes, directions, IOVA limits, pinning charges, mutation rights and
-  whether a service may submit addresses outside a fixed prepared arena.
-- IRQ source/vector permissions, CPU placement, notification coalescing and
-  acknowledgment. Device interrupts still enter the kernel on current hardware.
-- Reset scope, recovery/restart authority and the independent gates for reclaiming
-  backing versus safely reusing a device after an uncertain failure.
-
-Granted device data paths should remain direct where isolation permits: mapped
-MMIO, owned DMA buffers and shared rings. The kernel mediates setup, protection,
-interrupt routing and lifetime changes; it need not proxy every device operation.
-The existing confined EDU grant ABI remains a laboratory protocol, not a general
-manifest. UINTR/FRED, physical qualification, AMD backend completion, hotplug,
-arbitrary BAR relocation and advanced PCIe translation facilities remain separate
-work rather than implicit additions to that ABI.
+UINTR/FRED, physical qualification, AMD backend completion, hotplug, arbitrary BAR
+relocation and advanced PCIe translation facilities retain their separate gates.

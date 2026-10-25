@@ -4,9 +4,11 @@ Status: D0 design and executable policy foundation, with a D5/D6 Intel/Q35 adapt
 qualified within its bounded laboratory scope. The [implementation plan](device-protection.md) records
 hardware references, current limits and D0-D8 gates. AMD-Vi completion and physical
 qualification remain deferred. D0's pure helpers themselves provide no hardware
-authority. `include/tunix/device.h` now defines the native descriptor ABI; the
-opt-in adapter's fixed manifest, control serialization and admission accounting
-are documented in the D5/D6 sections of the plan.
+authority. `include/tunix/device.h` defines the laboratory descriptor ABI; it does
+not freeze the general v1 interface specified here. The opt-in adapter's fixed
+manifest, per-device lease exception, serialization and admission accounting are
+documented in the D5/D6 sections of the plan. Requirements below are normative for
+general grants, not claims that those gaps are already implemented.
 
 ## Architecture and performance boundary
 
@@ -28,6 +30,14 @@ the bound process/image permits using it; the grant state permits publication.
 All three checks are necessary. A global UID, PCI address, user-provided generation
 or successful VFS lookup alone authorizes nothing.
 
+A fixed kernel-reviewed device policy defines the maximum enforceable authority.
+Effective rights are its intersection with manager delegation, requested rights
+and hardware protections. Manager input can narrow that policy but cannot define
+trusted quiescence/reset procedures. Review complete pages, indirect windows and
+commands reachable through queues, including external/persistent effects. Deny
+restrictions that cannot be enforced with the exposed interface. The IOMMU proves
+a memory boundary, not command filtering or bandwidth/latency isolation.
+
 ## Identity, ownership and publication
 
 | Object | Identity and owner | Lifetime rule |
@@ -38,6 +48,7 @@ or successful VFS lookup alone authorizes nothing.
 | Reset scope | Explicit affected function/group set | Different from isolation group; all affected owners must be held before reset |
 | Grant | Nonzero, boot-unique 64-bit generation | Never recycle or wrap; new assignment creates a new grant object |
 | Bound owner | Owning process-incarnation pin plus image epoch | PID reuse and exec cannot resurrect authority |
+| Translation unit | Kernel-owned engine epoch and trusted whole-unit handoff | Infrastructure outlives grants; all firmware/kernel requesters remain accounted for |
 | Domain | Grant-owned allowed IOVA ledger and backend context | Single translation engine initially; vendor domain IDs are private reusable resources only after retirement |
 | DMA object | Grant generation plus object ID | Fixed backing and device permissions; hardware and CPU pins have independent lifetimes |
 | MMIO region | Policy region ID, grant generation and mapping enrollment | Revocable VA aliases; never raw physical-memory authority |
@@ -50,6 +61,16 @@ eligibility and a reason, not a guarantee that a later lease will succeed. Lease
 rechecks topology generation under ownership serialization. Hotplug is deferred;
 unexpected removal invalidates affected grants and does not silently recycle BDFs.
 
+Lease admission consumes the same epoch's catalog group, all members/aliases,
+resource claims, firmware handoff, qualified unit and reviewed device policy.
+Members kept blocked still belong to the exclusive lease; a conflicting kernel or
+firmware owner prevents it. A reset requires ownership of its independently
+defined affected set. The laboratory's per-EDU leases do not satisfy this contract.
+Refusal can be narrowed to an independent unit/group only with complete dependency
+closure; missing topology/resources remain unresolved, not permission to proceed.
+Capability presence is not enabled use, but dormant advanced capabilities remain
+rejected until reviewed disabled-state/topology/control evidence permits them.
+
 Domains are exclusive to grants in v1, even for two drivers in one process.
 Kernel-owned storage can use the same domain/backing/retirement mechanisms without
 a userspace ticket. A future domain-sharing API must explicitly expand the trust
@@ -57,10 +78,11 @@ boundary; matching UID is insufficient.
 
 ## Handle and control protocol
 
-Use native typed operations behind descriptors, not a privileged userspace RPC
-server that performs arbitrary config writes. No new public ABI is installed in
-D0. Each future request has a version, exact structure size, operation-specific
-flags and zero reserved fields. Fixed-width fields have explicit padding; no
+Use native typed operations behind descriptors. Setup is synchronous in general
+v1; hardware that outlives a call retains explicit owned completion state. This
+does not require an asynchronous public setup protocol. No new general ABI is
+installed by this design. Each request has a version, exact structure size,
+operation-specific flags and zero reserved fields. Fixed-width fields have explicit padding; no
 kernel pointers or implicit C++ layout crosses the ABI. Unsupported versions,
 flags and operations fail before mutation. Snapshot input exactly once through
 checked copies; validate lengths/offsets with overflow-safe arithmetic.
@@ -71,11 +93,15 @@ checked copies; validate lengths/offsets with overflow-safe arithmetic.
 | Supervisor | Status, poll, request revoke for one lease | Bound to supervising manager; no MMIO or DMA access |
 | Claim ticket | Atomic one-use claim | May be inherited through fork/initial exec; all duplicates share one consumption state |
 | Operating handle | Prepare resources, activate, status, revoke | Bound to driver incarnation/image; same-process dup allowed; mandatory CLOEXEC |
-| DMA handle | Map/query its dedicated arena | Owner-bound, nontransferable and CLOEXEC; close alone does not unpin device backing |
+| DMA subobject | Map/query a dedicated arena by grant-local ID | Grant-owned fixed backing; use a separate owner-bound CLOEXEC FD only if independent CPU references require it |
 | IRQ handle | Read event snapshot, arm/ack, poll | Owner-bound, nontransferable and CLOEXEC |
 
-SCM_RIGHTS remains forbidden for these handles. Closing a supervisor reference
-does not revoke a lease while its manager remains alive; explicit revoke and
+DMA IDs are meaningful only through authorized grant operations; they are not
+transferable capabilities. Pollable IRQ descriptors provide an independent wait
+interface while route ownership stays with the grant. Internal resource records
+do not each need a descriptor. SCM_RIGHTS remains forbidden for device handles.
+Closing a supervisor reference does not revoke a lease while its manager remains
+alive; explicit revoke and
 manager death/exec do. An unclaimed lease is cancelled when its last ticket closes
 or its manager revokes it. Ticket claim and manager death must serialize; claim
 cannot move a lease out of an already-revoking manager's ownership set.
@@ -85,14 +111,14 @@ Concrete operations and commit points:
 | Operation | Conditions | Commit/result |
 | --- | --- | --- |
 | Enumerate/query | Scoped manager authority; bounded snapshot budget | Copy a bounded snapshot/page; no hardware writes |
-| Lease | Complete topology/resource eligibility, exclusive group and compatible reset reservations, quota | Publish supervisor/ticket only after successful copyout; hardware-visible preparation is retained if rollback needs retirement |
+| Lease | Coherent catalog epoch/group and requester closure, reviewed policy within delegated scope, firmware/resource/unit eligibility, compatible reset reservations, quota | Exclusively own all group members; publish supervisor/ticket after successful copyout; hardware-visible preparation is retained if rollback needs retirement |
 | Claim | Unconsumed ticket, manager live, private process ownership of address space and file table | Atomically bind incarnation/image, consume ticket and publish operating FD |
 | Allocate DMA | Preparing, within direction/size/address policy and quota | Publish fixed object/IOVA reservation; zero memory before CPU access; no active-domain reuse |
 | Reserve MMIO | Preparing, reviewed page-level register policy | Publish an inaccessible VA reservation; no device registers accessible yet |
 | Create IRQ | Preparing, supported source/route policy | Publish inactive event/route reservation |
-| Activate | No pending setup, complete protection/ownership evidence | Freeze resource manifest; complete backend setup, then enable DMA and publish ACTIVE |
+| Activate | No pending setup, complete protection/ownership evidence | Freeze resource manifest; complete protection and hardware activation, then eagerly publish CPU mappings and ACTIVE |
 | Status/read event | Appropriate handle and owner; retained object | Non-destructive snapshot, including terminal state and loss indicators |
-| Revoke | Operating or supervisor authority, or kernel lifecycle/fault action | Atomically stop new publication; schedule owning cleanup; repeat is idempotent |
+| Revoke | Operating or supervisor authority, or kernel lifecycle/fault action | Atomically close new admission; retain in-flight publication ownership and schedule cleanup; repeat is idempotent |
 
 Use existing per-FD rights as a necessary filter, plus operation-specific handle
 policy. A generic IOCTL right does not permit arbitrary command numbers. Rights
@@ -115,7 +141,7 @@ already-issued hardware action still needs completion/containment. Revoke itself
 does not wait for DMA retirement. Waiting for terminal status uses poll and can be
 interrupted without cancelling cleanup. No automatic replay across generations.
 
-Error categories map to native errno at D5: EBADF missing handle; EPERM wrong
+General operations retain these error categories: EBADF missing handle; EPERM wrong
 authority; EINVAL malformed arguments; ENOTSUP unsupported hardware/policy;
 EBUSY incompatible ownership/state; ENOMEM allocation; ENOSPC bounded metadata or
 IOVA capacity; quota exhaustion reported distinctly where the native ABI permits;
@@ -145,16 +171,16 @@ the new image runs. Failed pre-commit exec preserves old authority. Successful
 exec does not wait indefinitely for hardware; cleanup owns retained backing.
 
 Publish owner loss at process termination, before generic file/space destruction.
-`retire_task()` currently releases files/space before its BSP PIT cleanup phase;
-new device cleanup must acquire its own pins before that point. Kernel cleanup
+`retire_task()` releases files/space before its BSP PIT cleanup phase;
+device cleanup must acquire its own pins before that point. Kernel cleanup
 must not retain a process's entire dead address space just to preserve DMA frames.
 Break process/grant ownership cycles explicitly on detach; retain an immutable
 charge account and identity for diagnostics rather than indefinitely pinning a
 zombie after CPU mapping retirement. Manager loss likewise detaches its lease set
 to bounded kernel cleanup work before releasing ownership.
 
-VFS currently counts all file references together. Add separate descriptor-slot
-ownership bookkeeping for operating handles, covering install, dup/dup2 target
+Retain the laboratory's separate descriptor-slot ownership bookkeeping for
+operating handles, covering install, dup/dup2 target
 replacement, table copy/destruction, close and CLOEXEC. Taking an operation pin
 does not increment this count. Final slot removal irrevocably closes operating
 admission with an atomic closing latch before releasing table serialization;
@@ -174,6 +200,12 @@ PREPARING, ACTIVATING, ACTIVE, REVOKING, QUARANTINED, RETIRED and FAILED. It is
 caller-serialized, allocation-free and has no hardware side effects. It never
 accepts user-origin evidence. Adapters must establish every evidence bit from real
 operations before calling it. Tests validate the policy, not device behavior.
+
+Use one sleeping transition mutex per grant for setup/activation/cleanup and an
+atomic revoke latch for immediate admission closure. Do not add asynchronous
+transactions to work that finishes under that mutex. Every operation whose
+publication/completion can outlive its caller still needs owned enrollment;
+synchronous API shape does not make hardware synchronous.
 
 Every asynchronous result carries `(grant generation, transition serial)`, owns a
 reference and identifies a specific issued operation. Backend queue tickets also
@@ -204,27 +236,40 @@ Activation requires immutable evidence of complete requester/alias coverage,
 exclusive ownership, reserved resources, preallocated cleanup, known firmware
 takeover state, safe initial device quiescence, fixed DMA mappings with visible
 translations, protected interrupts and enrolled CPU regions. Set ACTIVATING only
-after setup operations drain. No new setup is admitted. MMIO faults are denied
-until ACTIVE, after all protection and bus-master enable complete. Requests cannot
-race ahead via a pre-activation BAR mapping. The grant cannot transfer authority
-to a newly created process while activation is in progress.
+after setup operations drain. No new setup is admitted. Device faults never
+populate mappings. Eager PTE publication occurs only after protection and hardware
+activation are complete, under the publication/revoke interlock. Once any user
+PTE is visible, assume hostile device access even if the activation syscall has
+not returned. Requests cannot race ahead via a pre-activation BAR mapping. The
+grant cannot transfer authority to a new process during activation. Trusted
+preparation that uses DMA itself has separate protection and retirement ownership.
 
 Revoke closes admission synchronously, then cleanup establishes independent facts:
 
 | Evidence | Meaning |
 | --- | --- |
 | Operations drained | Every enrolled control/mapping transaction has completed or rolled back; no future publication remains possible |
-| CPU access retired | All MMIO/DMA aliases are inaccessible, faults cannot repopulate them, required shootdowns acknowledged |
+| CPU access retired | All MMIO/DMA aliases are inaccessible, faults never repopulate them, required shootdowns acknowledged; this alone does not drain posted writes |
 | IRQ references retired | Interrupt delivery blocked, entry-cache retirement complete, late handler references retired |
 | Requesters blocked | All affected requesters/aliases can no longer obtain access to old backing |
 | Translations retired | Context/IOTLB/device caches as applicable no longer reference retired mappings/tables |
-| DMA drained | Previously accepted transactions cannot still touch released backing; backend/device-specific proof |
-| Device reusable | Old device queue/configuration state sanitized within exclusively held reset scope |
+| DMA drained | Previously accepted transactions cannot still touch released backing; proof accounts for submissions caused by previously posted CPU writes |
+| Device reusable | Old queues/configuration sanitized within exclusively held reset scope; late old control writes cannot invalidate that proof |
 
 Backing reclamation requires the first six facts for a hardware-published grant.
 Device regrant additionally requires the seventh. Hardware-invisible rollback
 still drains enrolled operations and CPU/IRQ references. These are kernel
 certificates, not driver-reported completion or a generic queue-empty observation.
+After CPU alias retirement, the trusted provider must establish device-submission
+retirement through its reviewed flush/readback, stop and drain sequence. It must
+cover writes issued by all former CPUs, choose safe readback targets and preserve
+the necessary trusted kernel mappings/claims. CPU fences, shootdowns, BME clear
+and arbitrary register reads do not universally drain posted PCI writes. A failed
+readback or removal leaves evidence missing. Final DMA-drained/reuse certificates
+must not rely on an idle observation that an old doorbell can invalidate.
+This is a provider obligation beneath the existing evidence fields, not a new
+user assertion, public phase or implemented guarantee in the pure helper.
+
 Vendor command completion alone does not certify device quiescence. Retained CPU
 buffer references can outlive device-pin removal; account them until their final
 release. RETIRED permits reclamation, it does not itself free memory or quota.
@@ -242,40 +287,52 @@ never an unpinned numeric-ID lookup that could blame a new owner.
 
 ## VM admission, locking and memory ordering
 
-Two-phase mapping must close the check-then-publish race:
+V1 has no device fault-time admission path. Prepare all backing and inaccessible
+VA reservations synchronously, then eagerly install fixed PTEs during activation.
+Device-region faults fail; generic checked-copy, futex, COW and protection paths
+must not reinterpret device mappings as ordinary RAM.
 
-1. Prepare metadata outside locks; enroll an owning pending operation under the
-   grant lock while admission is open. This pins grant, space and quota.
-2. Drop the grant lock. Under exclusive space topology, insert the region or
-   observe revocation and roll back. Every prepared region has an atomic dead
-   gate; publication checks it under the same VM serialization used by removal.
-3. Finish the enrollment only after the mapping is linked to the grant's complete
-   alias set or fully undone. Do not drop the last operation pin before this point.
-4. Revoke closes enrollment, marks its mappings dead and waits for enrolled work
-   to settle **without holding VM or grant locks**. It then traverses the complete
-   alias set, removes mappings and waits for shootdown acknowledgements.
+Publication and revoke still need a precise interlock:
 
-A publisher that won the race may briefly finish while revoke is pending; cleanup
-must include it before certifying CPU retirement. Once REVOKING is visible no new
-fault admission succeeds. Faults already enrolled follow the same drain rule.
-This protocol avoids requiring a grant lock underneath topology/page locks.
+1. Hold the per-grant transition mutex, pin grant/space/quota and verify owner,
+   image and open admission. Prepare metadata before taking short state locks.
+2. Under exclusive VM topology, recheck the revoke latch and region identity;
+   link reservations into the complete alias set before any PTE can be visible.
+   PTE publication and removal use the same VM serialization.
+3. The revoke latch closes new admission without waiting for the transition
+   mutex. An already-admitted publisher may finish a bounded step; its resources
+   remain owned until linked or undone. It must recheck before committing ACTIVE
+   or returning new authority. Revocation cannot lose track of a visible alias.
+4. Cleanup acquires transition ownership, marks regions dead, removes every alias
+   and waits for acknowledged shootdowns before certifying CPU retirement.
+   Outstanding asynchronous work retains its enrollment until it cannot publish.
 
-A fault first pins the special backing under topology, drops that lease, enrolls
-with the grant, then reacquires topology and verifies that address, region identity,
-backing and permissions still match. Changed topology rolls the operation back;
-no raw region pointer survives the gap without an owning pin. DMA arenas are
-populated during preparation, keeping this admission machinery off normal queue
-accesses. Device MMIO is never accepted by generic checked-copy or futex paths.
+A sleeping transition mutex may span checked copies, VM operations and bounded
+hardware waits. This is distinct from short state/catalog locks. The revoke
+latch, IRQ/fault intake and command-completion publication never need that mutex;
+a callback needed to finish a waited operation must not acquire it. If draining
+work requires another transition owner, drop the mutex with owned enrollment and
+revalidate the transition when reacquiring. Never wait for device work or enrolled
+operations while holding a spinlock, VM topology lock or page-domain lock. VM's
+own acknowledged shootdown sequence retains its existing serialization rules.
 
-Lock boundaries: short catalog locks publish immutable snapshots; group locks
-serialize state only; VM uses existing topology -> page-domain -> frame order;
-per-engine queue locks serialize bounded submissions; IRQ state locks protect
-bounded event counters. No group lock spans VM, BSP calls, backend waits or checked
-copyout. A transition owns an explicit token while locks are dropped; state/serial
-revalidation determines whether its result may publish. Multi-group reset obtains
-reservations in stable ID order, rolls back incomplete acquisition and performs
-hardware operations without retaining a lock chain. A unit failure fans out to
-all its grants through owning work records, not a global scan under an IRQ lock.
+The lock graph is transition mutex -> short state/catalog **or** VM topology ->
+page-domain -> frame, with no short state/catalog lock held across entry into VM.
+FD commit keeps short state/catalog -> file table; lookup drops file table before
+device admission. Completion bookkeeping uses only short unit locks. Multi-group
+ownership/reset reservations use stable ID order, roll back incomplete acquisition
+and do hardware work without retaining a chain of group locks. Slow transitions
+and unit failure fanout hold owning records, not global locks across waits.
+
+STATUS and IRQ ARM/ack use retained owner/image-checked objects and short local
+state locks, outside the sleeping transition mutex. STATUS includes the revoke
+latch, so pending cleanup cannot make a closed grant appear active. ARM serializes its final
+latch/state check, unmask and recheck against revoke's source masking so a late
+operation cannot re-enable delivery. Use BSP/controller affinity only when the
+controller requires it; no unconditional migration for recurring event operations.
+Unit locks protect bounded command submission/completion metadata; waits for
+device idle, reset, command completion or IRQ retirement occur outside them.
+Keep fault intake/containment runnable while any individual cleanup is blocked.
 
 Acquire/release orders metadata publication. Backend cache maintenance and device
 barriers separately order table/MMIO visibility; C++ atomics are not a substitute.
@@ -302,8 +359,9 @@ RAM, framebuffer and device exclusions precede allocator publication. Discovery
 does not write config space. Unknown BAR extents remain unknown until exclusive
 probing; discovery success never implicitly authorizes bus mastering.
 
-Use a small internal backend operations table selected at engine discovery. It
-exposes capability query, blocked-domain preparation, inactive mapping, requester
+Keep a small internal backend interface selected at engine discovery, implemented
+with vendor dispatch or an operations table as needed. It exposes capability
+query, blocked-domain preparation, inactive mapping, requester
 attachment, IRQ installation, invalidation submission, completion observation,
 containment and fault retrieval. It returns opaque command tickets and explicit
 unsupported/error states. Hardware layouts stay vendor-private; no Intel domain,
@@ -329,16 +387,30 @@ separately. The abstract completion state machine in
 D0 is not an implemented or validated Intel/AMD register sequence. Pin vendor
 manual revisions when implementing the corresponding backend.
 
-Command queue space is bounded and admission-controlled. Reserve containment
-capacity that ordinary mapping work cannot consume; wake blocked submitters on
+Command queue space is bounded and admission-controlled. Full means backpressure,
+not engine poisoning. Reserve containment capacity and completion storage before
+hardware publication; ordinary mapping work cannot consume them. Wake submitters on
 completion. Poll briefly where justified, then use ordinary bounded waits.
-Completion timeout poisons the affected transition/unit until containment or
-recovery establishes safety. Timeouts never release DMA memory speculatively.
+Completion timeout closes affected transition/unit admission until containment or
+recovery establishes safety. Reserved slots cannot repair a stalled engine;
+deadline expiry requires escalation. Timeouts never release DMA memory speculatively.
 Do not hide an outstanding hardware command by finishing its enrollment merely
 because a caller stopped waiting. If the engine cannot cancel/drain it, retain
 the ownership and escalate containment; a timeout is not a completion callback.
 Unit takeover includes all firmware/kernel-owned requesters and IOAPIC sources.
 Unresolved active firmware use leaves that unit unavailable for assignment.
+
+Fault handling follows the narrowest proven scope: an attributed fault with
+working containment revokes its grant; lost attribution/overflow or unit
+uncertainty closes all affected grants and requires unit-wide containment. Missing
+records are not evidence that other requesters are innocent. Include kernel and
+firmware users in the affected set; disabling translation must not permit bypass
+DMA. Use a qualified upstream containment path when needed and stop the platform
+only if reliable containment cannot be established. Retain backing and command
+ownership throughout uncertainty. Bound storage, work and logging independently
+of driver behavior; service fault intake while slow grant cleanup waits.
+The laboratory's queue-full poisoning and fatal overflow policy remain explicitly
+more restrictive than this general availability contract.
 
 ## Event protocol and scaling
 
