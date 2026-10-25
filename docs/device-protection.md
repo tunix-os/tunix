@@ -1024,13 +1024,20 @@ The single-unit IOMMU emulator harness remains explicitly limited.
 `TakeoverPlan` resolves every function in a complete discovery epoch through the
 copied DMAR/IVRS scopes. It partitions members by hardware unit, retains requester
 aliases, checks agreement with the PCI catalog, and refuses unresolved scope,
-unsupported translation extensions, conflicting/overlapping unit registers,
+conflicting/overlapping unit registers,
 reserved-memory requirements or stale/incomplete discovery. Multiple segments
 and units are represented without assuming a bus-zero root or an IOMMU address.
 Current reserved-memory policy is refusal; no RMRR/IVMD identity map is invented.
-Preparation currently fails as a whole when any member is unsupported or
-unresolved. Independently complete unit/group admission is planned and must first
-prove the dependency closure described above; the current completeness gate stands.
+Unresolved routing, reserved-memory obligations, invalid catalog groups and an
+actual requester routed to different units reject the complete plan. After every
+function has a checked route and all unit apertures are disjoint, an unsupported
+translation capability refuses all units in its PCI segment. Refusal propagates
+through shared isolation groups to a fixed point. Such units retain a diagnostic
+reason and cannot invoke handoff providers or be consumed. Independently complete
+segments remain eligible. This does not admit dormant advanced capabilities or
+infer that an unsupported facility is disabled. Multi-unit/segment refusal and
+alias closure have sanitizer host coverage; active VM qualification remains
+single-unit VT-d.
 
 Each unit needs trusted platform evidence covering firmware/SMM/non-PCI sources
 and device-specific handoff for **every** member, including aliases and devices
@@ -1405,11 +1412,11 @@ Historical passes and local evidence paths are consolidated in
 ## Next boundary: reviewed userspace hardware authority
 
 The common group gate and its EDU provider now connect the P1–P4 mechanisms to
-userspace grants. Next in the [general v1 sequence](#implementation-sequence-and-acceptance-gates)
-is more precise refusal where dependency closure permits it, followed by the
-remaining integrated qualification. Catalog-scoped manager views, fixed grant-owned arenas, local
+userspace grants. The [general v1 sequence](#implementation-sequence-and-acceptance-gates)
+has reached integrated qualification. Catalog-scoped manager views, fixed grant-owned arenas, local
 status/ARM, independent device/fault workers, queued completion ownership and
-backpressure, EDU posted-write retirement and healthy-unit overflow containment
+backpressure, EDU posted-write retirement, healthy-unit overflow containment and
+segment/group refusal closure
 are implemented. Additional
 provider profiles and independent manager delegation
 remain separate authority extensions. No grant may bypass unresolved catalog obligations. Device-specific

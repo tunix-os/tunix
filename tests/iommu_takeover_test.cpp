@@ -63,6 +63,7 @@ void reset() {
     discovery.state = pci::DiscoveryState::complete;
     discovery.inventory.count = catalog.count = 4;
     catalog.epoch = 8;
+    catalog.groups = 2;
     for (size_t i = 0; i < 4; ++i) {
         auto& f = discovery.inventory.functions[i];
         f.address = {uint16_t(i < 2 ? 7 : 9), uint8_t(i == 1 ? 33 : 32), uint8_t(i), 0};
@@ -70,6 +71,7 @@ void reset() {
         f.device_id = i;
         f.parent = i == 1 ? 0 : UINT16_MAX;
         catalog.records[i].address = f.address;
+        catalog.records[i].group = i < 2 ? 1 : 2;
         catalog.records[i].requester = i == 1 ? 0x2000 : 0x2000 + i * 8;
         commands[i] = 7;
     }
@@ -113,6 +115,74 @@ int main() {
     assert(!partial.quiesce(0, provider) && visited == 3 && !(commands[0] & 4));
     assert(partial.unit(0)->state == iommu::TakeoverState::retained);
     assert(!partial.consume(0, scope) && !partial.quiesce(0, provider));
+    assert(partial.quiesce(1, provider) && partial.consume(1, scope));
+
+    reset();
+    catalog.records[1].obligations |= pci::unsupported_extension;
+    iommu::TakeoverPlan scoped;
+    assert(scoped.prepare(firmware, discovery, catalog, config) && scoped.count() == 2);
+    assert(scoped.unit(0)->state == iommu::TakeoverState::refused &&
+           scoped.unit(0)->refusal == iommu::ScopeError::unsupported);
+    assert(!scoped.quiesce(0, provider) && !scoped.consume(0, scope) && !visited && !platforms);
+    assert(scoped.quiesce(1, provider) && visited == 12 && scoped.consume(1, scope));
+    assert(commands[0] & 4); // Refused segment was not touched by the provider.
+
+    reset();
+    catalog.records[1].obligations |= pci::unsupported_extension;
+    catalog.records[2].group = 1; // Shared isolation dependency crosses units.
+    iommu::TakeoverPlan connected;
+    assert(connected.prepare(firmware, discovery, catalog, config));
+    assert(connected.unit(0)->state == iommu::TakeoverState::refused &&
+           connected.unit(1)->state == iommu::TakeoverState::refused);
+    assert(!connected.quiesce(1, provider) && !platforms);
+
+    reset();
+    catalog.records[1].obligations |= pci::unsupported_extension;
+    put(firmware.dmar.bytes + 64 + 8, 0x90000000, 8); // Refusal cannot hide overlap.
+    iommu::TakeoverPlan refused_overlap;
+    assert(!refused_overlap.prepare(firmware, discovery, catalog, config) &&
+           refused_overlap.scope_error() == iommu::ScopeError::ambiguous);
+
+    reset();
+    catalog.records[0].group = 0;
+    iommu::TakeoverPlan missing_group;
+    assert(!missing_group.prepare(firmware, discovery, catalog, config));
+
+    reset();
+    auto* specific = firmware.dmar.bytes + 64;
+    specific[4] = 0;
+    put(specific + 6, 7, 2);
+    specific[16] = 1;
+    specific[17] = 8;
+    specific[21] = 33;
+    specific[22] = 1; // Child of conventional bridge aliases its parent RID.
+    firmware.dmar.records[1].length = 24;
+    firmware.dmar.length = 88;
+    iommu::TakeoverPlan split_alias;
+    assert(!split_alias.prepare(firmware, discovery, catalog, config) &&
+           split_alias.scope_error() == iommu::ScopeError::ambiguous);
+
+    reset();
+    specific = firmware.dmar.bytes + 64;
+    specific[4] = 0;
+    put(specific + 6, 7, 2);
+    specific[16] = 1;
+    specific[17] = 8;
+    specific[21] = 32;
+    specific[22] = 2;
+    firmware.dmar.records[1].length = 24;
+    firmware.dmar.length = 88;
+    for (unsigned i = 2; i < 4; ++i) {
+        discovery.inventory.functions[i].address.segment = 7;
+        catalog.records[i].address.segment = 7;
+        catalog.records[i].group = i;
+    }
+    catalog.groups = 3;
+    catalog.records[0].obligations |= pci::unsupported_extension;
+    iommu::TakeoverPlan segment;
+    assert(segment.prepare(firmware, discovery, catalog, config) && segment.count() == 2);
+    assert(segment.unit(0)->state == iommu::TakeoverState::refused &&
+           segment.unit(1)->state == iommu::TakeoverState::refused);
 
     reset();
     iommu::TakeoverPlan resumed;

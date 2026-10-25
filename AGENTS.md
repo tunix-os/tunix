@@ -264,7 +264,11 @@ reserved before quiescence/probing; terminal failures retain claims. EDU exercis
 this path; variable-size pci-testdev stays an explicit discovery-only exception.
 `iommu_takeover.hpp` requires a complete epoch and trusted whole-unit handoff before
 engine initialization; requester membership gates DMA/MSI programming.
-`test-iommu-takeover` is part of `make test`. Multi-unit/segment planning has host
+`test-iommu-takeover` is part of `make test`. Successful planning may contain
+refused units: unsupported capabilities close their segment and group-connected
+units after complete routing/aperture checks; providers cannot run on them.
+Ambiguous routing and unresolved firmware obligations still reject the whole plan.
+Multi-unit/segment planning has host
 coverage; active VM qualification remains the single-unit VT-d fixture. General
 physical handoff providers and userspace capability policies are still separate gates.
 

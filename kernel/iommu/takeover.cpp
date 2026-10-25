@@ -9,7 +9,7 @@ bool TakeoverPlan::prepare(const acpi::IoFirmware& firmware, const pci::Discover
     const auto& inventory = discovery.inventory;
     if (discovery.state != pci::DiscoveryState::complete || !catalog.epoch || !config.read ||
         !inventory.count || inventory.count > pci::Inventory::capacity ||
-        inventory.count != catalog.count)
+        inventory.count != catalog.count || !catalog.groups || catalog.groups > catalog.count)
         return false;
     discovery_ = &discovery;
     catalog_ = &catalog;
@@ -20,8 +20,8 @@ bool TakeoverPlan::prepare(const acpi::IoFirmware& firmware, const pci::Discover
         failed_at_ = i;
         const auto& f = inventory.functions[i];
         const auto& record = catalog.records[i];
-        if (!(record.address == f.address) || (f.header & 0x7f) > 1 ||
-            (record.obligations & (pci::incomplete_inventory | pci::unsupported_extension)))
+        if (!(record.address == f.address) || (f.header & 0x7f) > 1 || !record.group ||
+            record.group > catalog.groups || (record.obligations & pci::incomplete_inventory))
             return false;
         error_ = resolve(firmware, inventory, config, i, sources_[i]);
         if (error_ != ScopeError::none)
@@ -63,13 +63,52 @@ bool TakeoverPlan::prepare(const acpi::IoFirmware& firmware, const pci::Discover
         auto& selected = units_[unit];
         ++selected.members;
         bool alias = false;
-        for (size_t j = 0; j < i; ++j)
+        for (size_t j = 0; j < i; ++j) {
+            if (sources_[j].segment == source.segment &&
+                sources_[j].requester == source.requester && membership_[j] != unit) {
+                error_ = ScopeError::ambiguous;
+                return false; // One actual requester cannot belong to two engines.
+            }
             alias |= membership_[j] == unit && sources_[j].requester == source.requester;
+        }
         if (!alias)
             ++selected.requesters;
         if (!inspect(i, false))
             return false;
     }
+    // Complete routing and disjoint engine extents are established before any
+    // policy refusal can be narrowed. Advanced capabilities may hide requester
+    // aliases not modeled here, so refuse their whole segment. Do not infer
+    // disabled behavior from presence alone or invoke providers on these units.
+    for (size_t i = 0; i < functions_; ++i) {
+        if (!(catalog.records[i].obligations & pci::unsupported_extension))
+            continue;
+        for (size_t u = 0; u < count_; ++u) {
+            if (units_[u].scope.segment == inventory.functions[i].address.segment) {
+                units_[u].state = TakeoverState::refused;
+                units_[u].refusal = ScopeError::unsupported;
+            }
+        }
+    }
+    // A group may connect otherwise distinct units. Propagate refusal to its
+    // fixed point before any quiescence/activation becomes available.
+    bool blocked_groups[pci::Inventory::capacity]{};
+    bool changed;
+    do {
+        changed = false;
+        for (size_t i = 0; i < functions_; ++i)
+            if (units_[membership_[i]].state == TakeoverState::refused)
+                blocked_groups[catalog.records[i].group - 1] = true;
+        for (size_t i = 0; i < functions_; ++i) {
+            auto& unit = units_[membership_[i]];
+            if (blocked_groups[catalog.records[i].group - 1] &&
+                unit.state != TakeoverState::refused) {
+                unit.state = TakeoverState::refused;
+                unit.refusal = ScopeError::unsupported;
+                changed = true;
+            }
+        }
+    } while (changed);
     ready_ = true;
     return true;
 }

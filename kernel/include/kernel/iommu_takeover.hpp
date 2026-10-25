@@ -11,12 +11,13 @@ struct TakeoverProvider {
     bool (*platform)(void*, const Scope&);
     bool (*function)(void*, size_t index, const pci::Function&, const Scope&);
 };
-enum class TakeoverState { planned, quiescing, ready, consumed, retained };
+enum class TakeoverState { planned, quiescing, ready, consumed, retained, refused };
 
 struct TakeoverUnit {
     Scope scope{};
     size_t members = 0, requesters = 0;
     TakeoverState state = TakeoverState::planned;
+    ScopeError refusal = ScopeError::none;
 };
 
 // Boot/control-plane owner serializes calls, pins discovery/catalog for this
@@ -29,6 +30,9 @@ public:
     TakeoverPlan(const TakeoverPlan&) = delete;
     TakeoverPlan& operator=(const TakeoverPlan&) = delete;
     static constexpr size_t capacity = 128;
+    // Successful planning may contain refused units. Unsupported capabilities
+    // close their entire segment and group-connected units, never just a member.
+    // Unknown routing/firmware closure still fails the complete plan.
     bool prepare(const acpi::IoFirmware&, const pci::Discovery&, const pci::Catalog&, pci::Config);
     bool quiesce(size_t unit, TakeoverProvider);
     bool consume(size_t unit, Scope&);
