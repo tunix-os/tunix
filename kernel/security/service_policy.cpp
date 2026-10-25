@@ -1,0 +1,252 @@
+#include <kernel/service_policy.hpp>
+#include <kernel/edu_policy.hpp>
+
+namespace kernel::service_policy {
+namespace {
+constexpr Role init_launches[]{Role::edu_driver};
+constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
+constexpr Budget edu_budget{1, 8192, 1, 1, 0};
+constexpr Profile profiles[]{
+    {Role::init, service_image::policy_abi, 1, {}, {}, init_launches, 1, nullptr, 0, nullptr, 0},
+    {Role::edu_driver,
+     service_image::policy_abi,
+     2,
+     edu_budget,
+     {2, 16384, 2, 2, 0},
+     nullptr,
+     0,
+     edu_devices,
+     1,
+     nullptr,
+     0},
+};
+
+bool known(Role role) {
+    return role == Role::init || role == Role::edu_driver;
+}
+
+template <class T> bool span(const T* data, size_t count) {
+    return count <= max_rules && (count ? data != nullptr : data == nullptr);
+}
+
+bool name_valid(const char (&name)[64]) {
+    for (size_t i = 0; i < sizeof(name); ++i) {
+        if (!name[i]) {
+            // Canonical names have zero padding, with no hidden suffix.
+            for (size_t j = i + 1; j < sizeof(name); ++j) {
+                if (name[j]) {
+                    return false;
+                }
+            }
+            return i != 0;
+        }
+        const char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.')) {
+            return false;
+        }
+    }
+    return false;
+}
+
+bool same_name(const EndpointRule& a, const EndpointRule& b) {
+    for (size_t i = 0; i < sizeof(a.name); ++i) {
+        if (a.name[i] != b.name[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool valid_endpoint(const EndpointRule& rule) {
+    return name_valid(rule.name) && rule.protocol_version && rule.rights &&
+           !(rule.rights & ~(publish | connect));
+}
+
+bool valid_profile(const Profile& profile) {
+    if (!known(profile.role) || profile.abi != service_image::policy_abi || !profile.instances ||
+        !span(profile.launches, profile.launch_count) ||
+        !span(profile.devices, profile.device_count) ||
+        !span(profile.endpoints, profile.endpoint_count) ||
+        !fits({}, profile.per_instance, profile.total)) {
+        return false;
+    }
+    for (size_t i = 0; i < profile.launch_count; ++i) {
+        const auto role = profile.launches[i];
+        // Init is kernel-boot-only. Launch is a target-specific request to the
+        // kernel, never authority to supply an arbitrary image or grant bundle.
+        if (!known(role) || role == Role::init || role == profile.role) {
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (profile.launches[j] == role) {
+                return false;
+            }
+        }
+    }
+    if (!profile.device_count && (profile.total.device_grants || profile.total.dma_bytes ||
+                                  profile.total.dma_objects || profile.total.irq_routes)) {
+        return false;
+    }
+    for (size_t i = 0; i < profile.device_count; ++i) {
+        const auto& rule = profile.devices[i];
+        if (!rule.policy || !device::valid_policy(*rule.policy) ||
+            !device::within(rule.limits, rule.policy->limits) ||
+            !fits({},
+                  {1, rule.limits.dma_bytes, rule.limits.dma_objects, rule.limits.irq_routes, 0},
+                  profile.per_instance)) {
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (profile.devices[j].policy->id == rule.policy->id) {
+                return false;
+            }
+        }
+    }
+    size_t publications = 0;
+    for (size_t i = 0; i < profile.endpoint_count; ++i) {
+        const auto& rule = profile.endpoints[i];
+        if (!valid_endpoint(rule)) {
+            return false;
+        }
+        if (rule.rights & publish) {
+            ++publications;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (same_name(profile.endpoints[j], rule)) {
+                return false;
+            }
+        }
+    }
+    // One protected listener per exact name, owned by a single live instance.
+    // Multi-instance roles use private scopes until explicitly designed otherwise.
+    return publications ? profile.instances == 1 && profile.per_instance.publications &&
+                              profile.total.publications <= publications
+                        : profile.total.publications == 0;
+}
+}
+
+bool fits(const Budget& used, const Budget& addition, const Budget& ceiling) {
+    const auto fits_one = [](uint64_t used, uint64_t addition, uint64_t ceiling) {
+        return used <= ceiling && addition <= ceiling - used;
+    };
+    return fits_one(used.device_grants, addition.device_grants, ceiling.device_grants) &&
+           fits_one(used.dma_bytes, addition.dma_bytes, ceiling.dma_bytes) &&
+           fits_one(used.dma_objects, addition.dma_objects, ceiling.dma_objects) &&
+           fits_one(used.irq_routes, addition.irq_routes, ceiling.irq_routes) &&
+           fits_one(used.publications, addition.publications, ceiling.publications);
+}
+
+bool instance_fits(uint32_t retained, const Profile& profile) {
+    return valid_profile(profile) && retained < profile.instances;
+}
+
+bool valid_registry(const Profile* entries, size_t count) {
+    if (!entries || !count || count > max_rules) {
+        return false;
+    }
+    // Complete local validation precedes cross-table pointer traversal.
+    for (size_t i = 0; i < count; ++i) {
+        if (!valid_profile(entries[i])) {
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (entries[i].role == entries[j].role) {
+                return false;
+            }
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto& profile = entries[i];
+        for (size_t launch = 0; launch < profile.launch_count; ++launch) {
+            bool found = false;
+            for (size_t j = 0; j < count; ++j) {
+                found |= entries[j].role == profile.launches[launch];
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        for (size_t d = 0; d < profile.device_count; ++d) {
+            for (size_t j = 0; j < count; ++j) {
+                for (size_t other = 0; other < entries[j].device_count; ++other) {
+                    const auto* a = profile.devices[d].policy;
+                    const auto* b = entries[j].devices[other].policy;
+                    // A policy ID has exactly one canonical reviewed definition.
+                    if (a->id == b->id && a != b) {
+                        return false;
+                    }
+                }
+            }
+        }
+        for (size_t e = 0; e < profile.endpoint_count; ++e) {
+            const auto& rule = profile.endpoints[e];
+            size_t publishers = 0;
+            for (size_t j = 0; j < count; ++j) {
+                for (size_t other = 0; other < entries[j].endpoint_count; ++other) {
+                    const auto& candidate = entries[j].endpoints[other];
+                    if (same_name(candidate, rule) && (candidate.rights & publish)) {
+                        if (candidate.protocol_version != rule.protocol_version) {
+                            return false;
+                        }
+                        ++publishers;
+                    }
+                }
+            }
+            if (publishers != 1) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool validate_compiled() {
+    return valid_registry(profiles, sizeof(profiles) / sizeof(profiles[0]));
+}
+
+const Profile* lookup(Role role) {
+    for (const auto& profile : profiles) {
+        if (profile.role == role) {
+            return &profile;
+        }
+    }
+    return nullptr;
+}
+
+bool may_launch(const Profile& profile, Role target) {
+    if (valid_profile(profile)) {
+        for (size_t i = 0; i < profile.launch_count; ++i) {
+            if (profile.launches[i] == target) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+const DeviceRule* eligible_device(const Profile& profile, uint64_t id,
+                                  const device::DeviceLimits& requested) {
+    if (valid_profile(profile)) {
+        for (size_t i = 0; i < profile.device_count; ++i) {
+            const auto& rule = profile.devices[i];
+            if (rule.policy->id == id && device::within(requested, rule.limits)) {
+                return &rule;
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool may_use_endpoint(const Profile& profile, const EndpointRule& requested) {
+    if (valid_profile(profile) && valid_endpoint(requested)) {
+        for (size_t i = 0; i < profile.endpoint_count; ++i) {
+            const auto& rule = profile.endpoints[i];
+            if (same_name(rule, requested) && rule.protocol_version == requested.protocol_version &&
+                !(requested.rights & ~rule.rights)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+}

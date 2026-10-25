@@ -21,7 +21,9 @@ The initial grant authority will be a compiled kernel service-role policy, using
 build-signed executable identity and controlled launch. A userspace policy daemon
 and manager hierarchy are deferred. The first implemented stage verifies
 Ed25519/SHA-512 identity records for immutable embedded init and EDU images before
-userspace starts; it grants no new authority. See [service identity](service-identity.md).
+userspace starts; compiled role ceilings are also validated before startup. Live
+role launch/accounting and grant integration remain next; image authentication and
+policy metadata grant no new authority. See [service identity](service-identity.md).
 The [device-protection plan](device-protection.md) includes implemented D1 copied
 MCFG/DMAR/IVRS parsing and default-on, firmware-driven read-only PCI inventory.
 Discovery publishes per-root outcomes and never assumes a Q35 host. The normal

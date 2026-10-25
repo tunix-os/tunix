@@ -214,6 +214,12 @@ Read docs/service-identity.md before changing image trust, role launch or granti
 permissions. Stage 1 authenticates embedded init/EDU with Ed25519 over a versioned
 record and SHA-512 of the entire ELF. It grants no new capabilities and leaves the
 laboratory manager path intact. Ordinary unsigned applications remain supported.
+Stage 2 validates compiled init/EDU role ceilings before identity publication.
+Read `service_policy.hpp` for exact launch/device/endpoint eligibility and budgets;
+these are metadata/pure admission helpers, not live instance or grant enforcement.
+Prepared/retained/quarantined authority must remain charged in stages 3–4.
+`test-service-policy` runs sanitizer checks against the production implementation
+and is included in `make test`. The image VM tests also reject a damaged profile.
 Use ChaCha20-Poly1305 when a future protocol needs AEAD; no image encryption is
 needed here. Private signing keys stay under BUILD_DIR/service-signing/keys with
 owner-only access and never enter the kernel or logs. OpenSSL 3.x signs on the host;

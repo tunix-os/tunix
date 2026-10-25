@@ -1,0 +1,182 @@
+#include <kernel/service_policy.hpp>
+#include <kernel/edu_policy.hpp>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+using namespace kernel;
+using namespace kernel::service_policy;
+
+int main() {
+    assert(validate_compiled());
+    assert(!lookup(Role::none) && !lookup(Role(0xffffffff)));
+    const auto& init = *lookup(Role::init);
+    const auto& edu = *lookup(Role::edu_driver);
+    assert(may_launch(init, Role::edu_driver));
+    assert(!may_launch(init, Role::init) && !may_launch(init, Role::none));
+    assert(!may_launch(edu, Role::init) && !may_launch(edu, Role::edu_driver));
+    assert(instance_fits(0, init) && !instance_fits(1, init));
+    assert(instance_fits(1, edu) && !instance_fits(2, edu));
+    assert(!instance_fits(UINT32_MAX, edu));
+
+    auto limits = device::edu::policy.limits;
+    const auto* rule = eligible_device(edu, device::edu::policy.id, limits);
+    assert(rule && rule->policy == &device::edu::policy);
+    assert(!eligible_device(init, device::edu::policy.id, limits));
+    assert(!eligible_device(edu, 0, limits) && !eligible_device(edu, UINT64_MAX, limits));
+    limits.dma_bytes = 4096;
+    limits.iova.end = limits.iova.begin + 4096;
+    limits.dma_access = device::device_write;
+    assert(eligible_device(edu, device::edu::policy.id, limits));
+    const auto denied_limits = [&](auto change) {
+        auto value = device::edu::policy.limits;
+        change(value);
+        assert(!eligible_device(edu, device::edu::policy.id, value));
+    };
+    denied_limits([](auto& v) { v.dma_bytes += 4096; });
+    denied_limits([](auto& v) { ++v.dma_objects; });
+    denied_limits([](auto& v) { ++v.irq_routes; });
+    denied_limits([](auto& v) { v.dma_access |= 4; });
+    denied_limits([](auto& v) { v.iova.begin = 0; });
+    denied_limits([](auto& v) { v.iova.end += 4096; });
+    denied_limits([](auto& v) { v.dma_bytes = 0; });
+
+    // An eligibility match cannot bypass either budget. A quarantined first
+    // grant still exhausts its instance; two retained grants exhaust the role.
+    assert(fits({}, edu.per_instance, edu.per_instance));
+    assert(!fits(edu.per_instance, edu.per_instance, edu.per_instance));
+    assert(fits(edu.per_instance, edu.per_instance, edu.total));
+    assert(!fits(edu.total, edu.per_instance, edu.total));
+    assert(!fits({}, edu.per_instance, init.total));
+    constexpr uint64_t Budget::* fields[]{&Budget::device_grants, &Budget::dma_bytes,
+                                          &Budget::dma_objects, &Budget::irq_routes,
+                                          &Budget::publications};
+    for (auto field : fields) {
+        Budget used{}, extra{}, ceiling{};
+        used.*field = UINT64_MAX;
+        ceiling.*field = UINT64_MAX;
+        assert(fits(used, extra, ceiling));
+        extra.*field = 1;
+        assert(!fits(used, extra, ceiling));
+        used.*field = UINT64_MAX - 1;
+        assert(fits(used, extra, ceiling));
+        ceiling.*field = 0;
+        assert(!fits(used, {}, ceiling));
+        assert(!fits({}, extra, ceiling));
+    }
+
+    Profile entries[]{init, edu};
+    const auto valid = [&] { return valid_registry(entries, 2); };
+    assert(valid());
+    assert(!valid_registry(nullptr, 2) && !valid_registry(entries, 0));
+    assert(!valid_registry(entries, max_rules + 1));
+    assert(!valid_registry(entries, 1)); // Init's target must exist.
+    const auto bad_profile = [&](auto change) {
+        entries[1] = edu;
+        change(entries[1]);
+        assert(!valid());
+        entries[1] = edu;
+    };
+    bad_profile([](auto& p) { p.role = Role::none; });
+    bad_profile([](auto& p) { p.role = Role(3); });
+    bad_profile([](auto& p) { p.role = Role::init; });
+    bad_profile([](auto& p) { ++p.abi; });
+    bad_profile([](auto& p) { p.instances = 0; });
+    bad_profile([](auto& p) { p.devices = nullptr; });
+    bad_profile([](auto& p) { p.device_count = 0; });
+    bad_profile([](auto& p) { p.device_count = max_rules + 1; });
+    bad_profile([](auto& p) {
+        --p.total.dma_bytes;
+        p.total.dma_bytes /= 2;
+    });
+    bad_profile([](auto& p) { p.per_instance.dma_bytes = 4096; });
+    bad_profile([](auto& p) { p.per_instance.publications = p.total.publications = 1; });
+    bad_profile([](auto& p) { p.launch_count = 1; });
+    bad_profile([](auto& p) { p.endpoint_count = 1; });
+    Role targets[]{Role::edu_driver, Role::edu_driver};
+    entries[0].launches = targets;
+    entries[0].launch_count = 2;
+    assert(!valid());
+    entries[0].launch_count = 1;
+    targets[0] = Role::init;
+    assert(!valid());
+    targets[0] = Role::none;
+    assert(!valid());
+    entries[0] = init;
+
+    DeviceRule devices[]{*rule, *rule};
+    entries[1].devices = devices;
+    entries[1].device_count = 2;
+    assert(!valid());
+    entries[1].device_count = 1;
+    devices[0].limits.dma_access = 4;
+    assert(!valid());
+    devices[0] = *rule;
+    devices[0].policy = nullptr;
+    assert(!valid());
+    entries[1] = edu;
+    // An ID cannot alias a different reviewed hardware policy across roles.
+    auto policy_copy = device::edu::policy;
+    DeviceRule alias{&policy_copy, policy_copy.limits};
+    entries[0].devices = &alias;
+    entries[0].device_count = 1;
+    entries[0].per_instance = entries[0].total = edu.per_instance;
+    assert(!valid());
+    alias.policy = &device::edu::policy;
+    assert(valid());
+    entries[0] = init;
+
+    // Synthetic protected endpoint: tests the production checker without
+    // inventing a real OS endpoint for the current private-scope EDU demo.
+    EndpointRule publisher{"test.endpoint", 1, publish};
+    EndpointRule client{"test.endpoint", 1, connect};
+    assert(!may_use_endpoint(init, publisher) && !may_use_endpoint(edu, client));
+    entries[0].endpoints = &client;
+    entries[0].endpoint_count = 1;
+    entries[1].instances = 1;
+    entries[1].endpoints = &publisher;
+    entries[1].endpoint_count = 1;
+    entries[1].per_instance.publications = entries[1].total.publications = 1;
+    assert(valid());
+    assert(may_use_endpoint(entries[0], client));
+    assert(!may_use_endpoint(entries[0], publisher));
+    assert(may_use_endpoint(entries[1], publisher));
+    assert(!may_use_endpoint(entries[1], client));
+    auto request = client;
+    request.rights |= publish;
+    assert(!may_use_endpoint(entries[0], request));
+    request = client;
+    ++request.protocol_version;
+    assert(!may_use_endpoint(entries[0], request));
+    request = client;
+    request.name[0] = 'x';
+    assert(!may_use_endpoint(entries[0], request));
+    const auto bad_endpoint = [&](auto change) {
+        auto original = publisher;
+        change(publisher);
+        assert(!valid());
+        publisher = original;
+    };
+    bad_endpoint([](auto& e) { e.rights = 4; });
+    bad_endpoint([](auto& e) { e.rights = 0; });
+    bad_endpoint([](auto& e) { e.protocol_version = 0; });
+    bad_endpoint([](auto& e) { ++e.protocol_version; });
+    bad_endpoint([](auto& e) { e.name[0] = '/'; });
+    bad_endpoint([](auto& e) { e.name[63] = 'x'; });
+    bad_endpoint([](auto& e) { memset(e.name, 'x', sizeof(e.name)); });
+    bad_endpoint([](auto& e) { memset(e.name, 0, sizeof(e.name)); });
+    bad_endpoint([](auto& e) { e.rights = connect; }); // No publisher.
+    client.rights = publish;
+    entries[0].per_instance.publications = entries[0].total.publications = 1;
+    assert(!valid()); // Conflicting publishers.
+    entries[0] = init;
+    EndpointRule duplicate[]{publisher, publisher};
+    entries[1].endpoints = duplicate;
+    entries[1].endpoint_count = 2;
+    assert(!valid());
+    entries[1].endpoints = &publisher;
+    entries[1].endpoint_count = 1;
+    entries[1].instances = 2;
+    assert(!valid());
+    puts("service-policy: compiled ceilings, narrowing, overflow and registry denial passed");
+}

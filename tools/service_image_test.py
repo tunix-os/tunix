@@ -15,14 +15,19 @@ import uefi
 
 ROOT = Path(__file__).resolve().parents[1]
 VERIFIED = 'service-image: Ed25519/SHA-512 verified init and edu-driver; authority unchanged'
+POLICY = 'service-policy: compiled ceilings validated; live role grants pending'
 REJECTED = 'build authentication failed before userspace'
+# Internal x86-64 C++ fixture layout, not a serialized policy ABI. Check the
+# expected role/ABI prefix before altering it; source/ELF symbols remain required.
+PROFILES = '_ZN6kernel14service_policy12_GLOBAL__N_1L8profilesE'
 
 
 def symbol_offsets(kernel, elf):
     symbols = {}
     for line in subprocess.check_output(['nm', '-P', kernel], text=True).splitlines():
         fields = line.split()
-        if fields[0].startswith('tunix_service_') or fields[0] == 'tunix_init_start':
+        if (fields[0].startswith('tunix_service_') or
+                fields[0] in ('tunix_init_start', PROFILES)):
             symbols[fields[0]] = int(fields[2], 16)
     assert elf[:6] == b'\x7fELF\x02\x01'
     phoff = struct.unpack_from('<Q', elf, 32)[0]
@@ -57,13 +62,16 @@ def boot(args, image, case, directory):
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
                     if case == 'valid' and 'keytest: ready>' in text:
-                        if VERIFIED not in text or 'service-demo: passed' not in text or '[panic]' in text:
+                        if (VERIFIED not in text or POLICY not in text or
+                                'service-demo: passed' not in text or '[panic]' in text):
                             raise RuntimeError('missing authenticated production service execution')
                         return
                     if case != 'valid' and REJECTED in text:
-                        expected = {'signature': 'role=2 reason=6', 'image': 'role=1 reason=7',
-                                    'key': 'role=1 reason=6'}[case]
-                        if ('service-image: rejected ' + expected not in text or
+                        expected = {'signature': 'service-image: rejected role=2 reason=6',
+                                    'image': 'service-image: rejected role=1 reason=7',
+                                    'key': 'service-image: rejected role=1 reason=6',
+                                    'policy': 'service-policy: rejected compiled profiles'}[case]
+                        if (expected not in text or POLICY in text or
                                 'userspace: init PID=' in text or VERIFIED in text):
                             raise RuntimeError('incorrect rejection phase or userspace ran')
                         return
@@ -94,10 +102,12 @@ def main():
     original = args.kernel.read_bytes()
     assert b'-----BEGIN PRIVATE KEY-----' not in original
     offsets = symbol_offsets(args.kernel, original)
+    assert struct.unpack_from('<II', original, offsets[PROFILES]) == (1, 1)
     changes = {'valid': None,
                'signature': offsets['tunix_service_edu_record_start'] + 223,
                'image': offsets['tunix_init_start'] + 4,
-               'key': offsets['tunix_service_trust_start']}
+               'key': offsets['tunix_service_trust_start'],
+               'policy': offsets[PROFILES] + 4}
     results = []
     for case, offset in changes.items():
         elf = bytearray(original)

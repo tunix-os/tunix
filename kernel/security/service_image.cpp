@@ -1,5 +1,6 @@
 #include <kernel/service_image.hpp>
 #include <kernel/console.hpp>
+#include <kernel/service_policy.hpp>
 
 extern "C" {
 extern const uint8_t tunix_init_start[], tunix_init_end[];
@@ -31,7 +32,15 @@ bool initialize() {
     }
     // Single boot owner. Every pointer refers to permanent supervisor read-only
     // backing; later lookups never trust a pathname or mutable verification cache.
+    if (!service_policy::validate_compiled()) {
+        console::write("service-policy: rejected compiled profiles\n");
+        return false;
+    }
     for (const auto& entry : entries) {
+        if (!service_policy::lookup(entry.role)) {
+            console::write("service-policy: missing authenticated image role\n");
+            return false;
+        }
         const auto error = verify(entry.image, entry.end - entry.image, entry.record,
                                   entry.record_end - entry.record, tunix_service_trust_start,
                                   tunix_service_trust_end - tunix_service_trust_start, entry.role);
@@ -41,6 +50,7 @@ bool initialize() {
             return false;
         }
     }
+    console::write("service-policy: compiled ceilings validated; live role grants pending\n");
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     console::write(
         "service-image: Ed25519/SHA-512 verified init and edu-driver; authority unchanged\n");

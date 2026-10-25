@@ -51,8 +51,9 @@ with copied/shared requests, revocation, quarantine and retained-resource accoun
 
 Build-approved service identity uses Ed25519 signatures and SHA-512 ELF digests.
 The kernel verifies embedded init and EDU driver images before userspace starts;
-this establishes identity without adding permissions. Compiled role profiles and
-controlled service launch are the next steps of the accepted kernel-first
+this establishes identity without adding permissions. Compiled role ceilings are
+validated at boot; controlled service launch and live grant enforcement are next
+in the kernel-first
 [service authority plan](docs/service-identity.md). Build keys remain host-only
 under BUILD_DIR and survive incremental builds. OpenSSL 3.x is required for host
 signing; the freestanding kernel uses vendored Monocypher verification.

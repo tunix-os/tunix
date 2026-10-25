@@ -921,6 +921,16 @@ test-service-signing: $(BUILD_DIR)/tests/service_image_test $(BUILD_DIR)/kernel/
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/service_signing_test.py --verifier "$(BUILD_DIR)/tests/service_image_test" --work "$(BUILD_DIR)/tests/service-signing"
 test: test-service-signing
 
+SERVICE_POLICY_SOURCES := tests/service_policy_test.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
+$(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_POLICY_SOURCES) -o "$@"
+.PHONY: test-service-policy
+test-service-policy: $(BUILD_DIR)/tests/service_policy_test $(BUILD_DIR)/kernel/security/service_policy.o
+	$(BUILD_DIR)/tests/service_policy_test
+test: test-service-policy
+
 .PHONY: service-image-build test-service-images test-service-images-uefi
 service-image-build: check-qemu
 	$(MAKE) kernel check-gpr BUILD_DIR="$(BUILD_DIR)/service-identity" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 SERVICE_DEMO=1
