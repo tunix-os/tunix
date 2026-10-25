@@ -834,3 +834,11 @@ test-pci-resource-plan: $(BUILD_DIR)/tests/pci_resource_plan_test
 $(BUILD_DIR)/tests/pci_resource_plan_test: tests/pci_resource_plan_test.cpp kernel/pci/resource_plan.cpp kernel/device/resources.cpp kernel/device/contract.cpp kernel/include/kernel/pci_resource_plan.hpp kernel/include/kernel/device_resources.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/pci_resource_plan_test.cpp kernel/pci/resource_plan.cpp kernel/device/resources.cpp kernel/device/contract.cpp -o "$@"
+
+.PHONY: test-iommu-takeover
+test: test-iommu-takeover
+test-iommu-takeover: $(BUILD_DIR)/tests/iommu_takeover_test
+	$<
+$(BUILD_DIR)/tests/iommu_takeover_test: tests/iommu_takeover_test.cpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp kernel/include/kernel/iommu_takeover.hpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci_catalog.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/iommu_takeover_test.cpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp -o "$@"

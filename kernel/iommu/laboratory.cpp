@@ -14,6 +14,7 @@
 namespace kernel::iommu {
 namespace {
 Engine engine;
+constinit TakeoverPlan takeover;
 Domain domains[2];
 memory::DeviceMapping devices[2];
 uint64_t backing[3];
@@ -46,49 +47,56 @@ bool command(const acpi::Ecam& ecam, const pci::Function& f, bool master) {
     return memory::unmap_device(mapping) && okay;
 }
 
-bool handoff(Work& work) {
+bool handoff_platform(void* context, const Scope&) {
+    const auto& work = *static_cast<Work*>(context);
+    // Explicit emulator proof only: this fixture has no SMM/autonomous platform
+    // DMA. Keep the identity check here, never in the general takeover planner.
+    uint32_t host;
+    return work.config.read(work.config.context, {0, 0, 0, 0}, 0, 4, host) && host == 0x29c08086;
+}
+
+bool handoff_function(void* context, size_t i, const pci::Function& f, const Scope&) {
+    auto& work = *static_cast<Work*>(context);
     const auto& inventory = *work.inventory;
-    for (size_t i = 0; i < inventory.count; ++i) {
-        const auto& f = inventory.functions[i];
-        const bool chipset = f.vendor == 0x8086 && (f.device_id == 0x29c0 ||
-                                                    f.device_id == 0x2918 || f.device_id == 0x2930);
-        const bool bridge = (f.header & 0x7f) == 1;
-        const bool display = f.vendor == 0x1234 && f.device_id == 0x1111;
-        const bool unit = f.vendor == 0x1022 && f.device_id == 0x1419;
-        const bool sata = f.vendor == 0x8086 && f.device_id == 0x2922;
-        if (sata) {
-            // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
-            // is a bounded handoff check, not a storage driver or reset claim.
-            const uint64_t base = f.bars[5] & ~15u;
-            if (!base || (base & 4095) || !pci::claim_fixture_controller(inventory, i, base, 4096)) {
-                return false;
-            }
-            auto mapping = memory::map_device({base}, 1);
-            if (!mapping.base) {
-                return false;
-            }
-            auto* reg = static_cast<volatile uint32_t*>(mapping.base);
-            const auto ports = reg[0xc / 4];
-            bool idle = !(reg[4 / 4] & 1); // HBA reset not in progress.
-            for (unsigned p = 0; p < 6; ++p) {
-                if (ports & (1u << p)) {
-                    const unsigned offset = (0x100 + p * 0x80) / 4;
-                    idle &= reg[offset + 0x34 / 4] == 0 && reg[offset + 0x38 / 4] == 0;
-                }
-            }
-            idle &= !(ports & ~63u);
-            if (!memory::unmap_device(mapping) || !idle) {
-                return false;
-            }
-        } else if (!chipset && !bridge && !display && !unit && !edu(f)) {
-            console::printf("iommu: unsupported handoff device=%x:%x\n", uint64_t(f.vendor),
-                            uint64_t(f.device_id));
+    const bool chipset = f.vendor == 0x8086 &&
+                         (f.device_id == 0x29c0 || f.device_id == 0x2918 || f.device_id == 0x2930);
+    const bool bridge = (f.header & 0x7f) == 1;
+    const bool display = f.vendor == 0x1234 && f.device_id == 0x1111;
+    const bool unit = f.vendor == 0x1022 && f.device_id == 0x1419;
+    const bool sata = f.vendor == 0x8086 && f.device_id == 0x2922;
+    if (sata) {
+        // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
+        // is a bounded handoff check, not a storage driver or reset claim.
+        const uint64_t base = f.bars[5] & ~15u;
+        if (!base || (base & 4095) || !pci::claim_fixture_controller(inventory, i, base, 4096)) {
             return false;
         }
-        if (!unit && !command(*work.ecam, f, false)) {
+        auto mapping = memory::map_device({base}, 1);
+        if (!mapping.base) {
             return false;
         }
+        auto* reg = static_cast<volatile uint32_t*>(mapping.base);
+        const auto ports = reg[0xc / 4];
+        bool idle = !(reg[4 / 4] & 1); // HBA reset not in progress.
+        for (unsigned p = 0; p < 6; ++p) {
+            if (ports & (1u << p)) {
+                const unsigned offset = (0x100 + p * 0x80) / 4;
+                idle &= reg[offset + 0x34 / 4] == 0 && reg[offset + 0x38 / 4] == 0;
+            }
+        }
+        idle &= !(ports & ~63u);
+        if (!memory::unmap_device(mapping) || !idle) {
+            return false;
+        }
+    } else if (!chipset && !bridge && !display && !unit && !edu(f)) {
+        console::printf("iommu: unsupported handoff device=%x:%x\n", uint64_t(f.vendor),
+                        uint64_t(f.device_id));
+        return false;
     }
+    // The laboratory's known chipset retains firmware configuration leases;
+    // this procedure is a fixture-specific handoff, not general physical policy.
+    if (!unit && !command(*work.ecam, f, false))
+        return false;
     return true;
 }
 
@@ -151,17 +159,23 @@ bool run(Work& work) {
         targets[count++] = i;
     }
     if (count != 2 || scopes[0].vendor != scopes[1].vendor ||
-        scopes[0].registers != scopes[1].registers || scopes[0].requester == scopes[1].requester ||
-        scopes[0].registers !=
-            (scopes[0].vendor == Vendor::intel ? 0xfed90000ull : 0xfed80000ull)) {
+        scopes[0].registers != scopes[1].registers || scopes[0].requester == scopes[1].requester) {
         return false;
     }
     console::printf("iommu: resolved sources=%x,%x unit=%x\n", uint64_t(scopes[0].requester),
                     uint64_t(scopes[1].requester), scopes[0].registers);
-    if (!handoff(work) || !engine.initialize(scopes[0])) {
-        console::write("iommu: handoff or engine initialization failed\n");
+    if (!takeover.prepare(acpi::platform().io, pci::platform_discovery(), pci::platform_catalog(),
+                          work.config) ||
+        takeover.count() != 1 ||
+        !takeover.quiesce(0, {&work, handoff_platform, handoff_function}) ||
+        !engine.initialize(takeover, 0)) {
+        console::printf("iommu: handoff or engine initialization failed scope=%u function=%u\n",
+                        uint64_t(takeover.scope_error()), uint64_t(takeover.failed_at()));
         return false;
     }
+    console::printf("iommu: whole-unit handoff epoch=%u functions=%u requesters=%u units=%u\n",
+                    takeover.epoch(), uint64_t(takeover.unit(0)->members),
+                    uint64_t(takeover.unit(0)->requesters), uint64_t(takeover.count()));
     for (unsigned i = 0; i < 3; ++i) {
         backing[i] =
             memory::pages.allocate(1, 1, memory::pages.limit() > (1ull << 32) ? (1ull << 32) : 0);

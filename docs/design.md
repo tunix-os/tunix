@@ -24,8 +24,16 @@ and handles SCI/GPE/Notify events through bounded ordinary-thread workers.
 Hardware initialization failure retains state and stops; it cannot be undone by
 freeing the interpreter. `ACPI_RUNTIME=0` retains discovery-only AUTO diagnostics
 and partial inventory, which cannot enter laboratory activation.
-D2 adds hierarchical resource claims and controlled BAR save/size/restore for
-explicitly quiescent fixtures. A shared ownership index prevents firmware/device
+P1–P4 generalize management with immutable epoch/record catalog entries,
+conservative isolation groups and separate reset scopes, firmware-derived
+root/bridge resource trees, provider-based exclusive acquisition, and whole-unit
+IOMMU takeover plans. No chipset identity/address is embedded in those mechanisms.
+Unknown ownership, reserved DMA requirements and incomplete discovery refuse
+activation. Trusted providers supply device-specific quiescence and complete
+extents; only explicit emulator providers currently activate hardware. General
+userspace MMIO/DMA/IRQ delegation policy is the next design boundary.
+D2's controlled BAR save/size/restore now serves this acquisition protocol for
+known EDU extents, alongside the separate discovery-only destructive probe fixture. A shared ownership index prevents firmware/device
 conflicts; SCI delivery pauses across remapper activation while retaining firmware
 state. Physical device grants remain gated. D3 tests kernel-owned VT-d DMA isolation
 under QEMU. D4 adds MSI/source validation, IOAPIC remapping and bounded fail-stop

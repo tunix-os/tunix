@@ -34,7 +34,10 @@ and a persistent uACPI runtime: ACPI-mode/namespace initialization, controlled
 live regions, firmware reservations, conservative `_OSC` queries and SCI events.
 The PCI scanner itself remains read-only. `ACPI_RUNTIME=0` selects discovery-only
 operation; `ACPI_HARDWARE=0 ACPI_RUNTIME=1` retains the restricted interpreter.
-Physical-platform assignment remains gated. The Q35 laboratory can acquire known
+Complete discovery also publishes an immutable device catalog and builds generic
+firmware-root/bridge resource accounting. Trusted acquisition providers reserve
+known extents before quiescence; IOMMU initialization requires whole-unit handoff.
+Physical-platform assignment remains gated. The explicit laboratory can acquire known
 EDU resources and coordinates live SCI delivery across VT-d remapping. The
 variable-sized pci-testdev acquisition fixture retains its discovery-only profile.
 `make -j2 test-acpi-hardware` (also `-uefi`) validates generic adapters with Q35 and
@@ -325,6 +328,9 @@ unsupported. Inventory never authorizes assignment or sizes BARs.
 
 `make -j2 test-pci-discovery` and `test-pci-discovery-uefi` compare inventory with
 QMP under no/Intel/AMD IOMMU firmware. `test-pci-pc` and `test-pci-pc-uefi` cover
-non-Q35 i440FX AUTO/CF8 discovery. Run VM targets sequentially. Q35-specific resource acquisition, VT-d
-isolation and EDU grants remain separate opt-in laboratory tests. See
+non-Q35 i440FX AUTO/CF8 discovery. Run VM targets sequentially. Acquisition and
+IOMMU takeover mechanisms use firmware-derived resources/scopes; their active
+device/platform providers, VT-d qualification and EDU grants remain explicit
+opt-in emulator tests. `test-pci-catalog`, `test-pci-resource-plan`,
+`test-pci-resources` and `test-iommu-takeover` cover the generic control plane. See
 [the current device-protection scope](docs/device-protection.md).

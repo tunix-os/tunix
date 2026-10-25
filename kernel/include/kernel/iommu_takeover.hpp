@@ -1,0 +1,69 @@
+#pragma once
+#include <kernel/iommu_scope.hpp>
+#include <kernel/pci_catalog.hpp>
+
+namespace kernel::iommu {
+// Trusted procedures must account for firmware/SMM/non-PCI traffic as well as
+// every enumerated function covered by a unit. BME clear is a checked final gate,
+// never a substitute for device-specific DMA drain and interrupt quiescence.
+struct TakeoverProvider {
+    void* context;
+    bool (*platform)(void*, const Scope&);
+    bool (*function)(void*, size_t index, const pci::Function&, const Scope&);
+};
+enum class TakeoverState { planned, quiescing, ready, consumed, retained };
+
+struct TakeoverUnit {
+    Scope scope{};
+    size_t members = 0, requesters = 0;
+    TakeoverState state = TakeoverState::planned;
+};
+
+// Boot/control-plane owner serializes calls, pins discovery/catalog for this
+// object's lifetime and keeps transport alive until every unit is terminal. No userspace facts, implicit identity maps, hardware
+// writes, allocation, or chipset identities in the planner. Activation consumes
+// a successful whole-unit handoff exactly once; failure retains that transition.
+class TakeoverPlan {
+public:
+    constexpr TakeoverPlan() = default;
+    TakeoverPlan(const TakeoverPlan&) = delete;
+    TakeoverPlan& operator=(const TakeoverPlan&) = delete;
+    static constexpr size_t capacity = 128;
+    bool prepare(const acpi::IoFirmware&, const pci::Discovery&, const pci::Catalog&, pci::Config);
+    bool quiesce(size_t unit, TakeoverProvider);
+    bool consume(size_t unit, Scope&);
+    bool covers(size_t unit, uint16_t requester) const;
+    const TakeoverUnit* unit(size_t index) const;
+
+    size_t count() const {
+        return ready_ ? count_ : 0;
+    }
+
+    uint64_t epoch() const {
+        return epoch_;
+    }
+
+    ScopeError scope_error() const {
+        return error_;
+    }
+
+    size_t failed_at() const {
+        return failed_at_;
+    }
+
+private:
+    TakeoverUnit units_[capacity]{};
+    Scope sources_[pci::Inventory::capacity]{};
+    uint16_t membership_[pci::Inventory::capacity]{};
+    size_t count_ = 0, functions_ = 0, failed_at_ = 0;
+    uint64_t epoch_ = 0;
+    const pci::Discovery* discovery_ = nullptr;
+    const pci::Catalog* catalog_ = nullptr;
+    pci::Config config_{};
+    ScopeError error_ = ScopeError::none;
+    bool attempted_ = false, ready_ = false;
+    bool current() const;
+    bool inspect(size_t function, bool require_stopped) const;
+    bool verify(size_t unit);
+};
+}

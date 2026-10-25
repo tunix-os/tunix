@@ -36,6 +36,9 @@ def qmp_commands(path, commands):
 
 
 def require_runtime_evidence(args, text, label):
+    if ('iommu: whole-unit handoff epoch=' not in text or
+            text.count('pci: provider acquired epoch=') != 2):
+        raise RuntimeError(f'{label}: missing generic acquisition/whole-unit handoff evidence')
     if not args.require_acpi_runtime:
         return
     required = ['runtime retained profile=hardware',

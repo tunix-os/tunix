@@ -124,13 +124,16 @@ bool Engine::complete() {
     return fail();
 }
 
-bool Engine::initialize(const Scope& scope) {
-    if (registers_.base || scope.segment || !scope.registers ||
+bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
+    Scope scope;
+    if (registers_.base || !plan.consume(unit, scope) || !scope.registers ||
         (scope.vendor == Vendor::intel && !scope.register_pages) ||
         (scope.vendor == Vendor::amd && scope.register_pages != 4)) {
         return false;
     }
     scope_ = scope;
+    takeover_ = &plan;
+    unit_ = unit;
     registers_ = memory::map_device({scope.registers}, scope.register_pages);
     if (!registers_.base) {
         return false;
@@ -223,7 +226,8 @@ bool Engine::invalidate(const Domain& domain) {
 }
 
 bool Engine::attach(Domain& domain, uint16_t requester) {
-    if (!healthy() || domain.id || domain_count_ == 8) {
+    if (!healthy() || !takeover_ || !takeover_->covers(unit_, requester) || domain.id ||
+        domain_count_ == 8) {
         return false;
     }
     for (size_t i = 0; i < domain_count_; ++i) {
@@ -492,7 +496,8 @@ uint32_t Engine::message_address(unsigned slot) const {
 }
 
 bool Engine::interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector) {
-    if (!message_address(slot) || destination > 255 || vector < 0x30 || vector >= 0xe0) {
+    if (!message_address(slot) || !takeover_ || !takeover_->covers(unit_, requester) ||
+        destination > 255 || vector < 0x30 || vector >= 0xe0) {
         return false;
     }
     auto* entry = words(interrupts_) + (message_base_ + slot) * 2;

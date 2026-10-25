@@ -1734,3 +1734,82 @@ checks stale epochs, changed BARs, partial claims, busy devices, extent mismatch
 terminal retries, and ordering before hardware writes. BIOS/OVMF resource matrices
 pass through the generic EDU path and retain QMP extent comparisons.
 The live-ACPI BIOS VT-d DMA suite also passes after the acquisition refactor.
+
+### P4 whole-unit takeover checkpoint
+
+`TakeoverPlan` resolves every function in a complete discovery epoch through the
+copied DMAR/IVRS scopes. It partitions members by hardware unit, retains requester
+aliases, checks agreement with the PCI catalog, and refuses unresolved scope,
+unsupported translation extensions, conflicting/overlapping unit registers,
+reserved-memory requirements or stale/incomplete discovery. Multiple segments
+and units are represented without assuming a bus-zero root or an IOMMU address.
+Current reserved-memory policy is refusal; no RMRR/IVMD identity map is invented.
+
+Each unit needs trusted platform evidence covering firmware/SMM/non-PCI sources
+and device-specific handoff for **every** member, including aliases and devices
+that will stay blocked. A final whole-set identity/BME check follows the last
+callback and is repeated when consuming the handoff. A failed or partially
+performed handoff is terminal and retained. Clearing BME alone does not prove
+DMA drain or IRQ silence. The protocol is noncopyable and a unit transition can
+be consumed only once. Activation failures cannot retry as fresh transitions.
+
+The engine now requires this plan instead of an arbitrary `Scope`; DMA attachment
+and PCI MSI entries accept only requesters in its consumed unit. The caller pins
+the immutable catalog/discovery, serializes ownership, and retains the transport
+until all planned transitions are terminal. There is no userspace assertion path.
+The planner supports multiple units; the current emulator activation harness
+still deliberately exercises one unit. The engine still has bounded domain/table
+capacity and one trusted IOAPIC remapping bank. These are implementation limits,
+not facts inferred from a host chipset.
+
+The only active platform/device handoff provider remains the explicit emulator
+fixture. Its chipset/AHCI checks are confined to `kernel/iommu/laboratory.cpp`;
+they are not physical-hardware ownership procedures. General physical providers,
+firmware-managed DMA handoff and reserved-region policy still require review and
+qualification. AMD-Vi completion remains deferred to the other system; Intel is
+the exercised DMA/remapping backend here. No new QEMU patch or pin was needed.
+
+Sanitizer tests cover independent units in nonzero segments, conventional requester
+aliases, unknown/reserved firmware records, missing members, stopped-device
+restarts, changed epochs/counts, overlapping register apertures, partial failures,
+and refusal before whole-unit completion. These checks establish protocol behavior,
+not physical platform safety or performance.
+
+### Next boundary: reviewed userspace hardware authority
+
+P1–P4 supply kernel control-plane mechanisms. They intentionally leave catalog
+service-policy obligations unresolved. The next design work should define:
+
+- Which isolation-group members a manager must jointly own, and how its authority
+  can be delegated to a service and revoked on manager/service death.
+- Which complete MMIO pages/register blocks may be exposed, their memory types,
+  and which control registers must remain mediated. BAR ownership alone is not a
+  safe userspace register allowlist, especially for MSI-X tables and DMA controls.
+- DMA arena sizes, directions, IOVA limits, pinning charges, mutation rights and
+  whether a service may submit addresses outside a fixed prepared arena.
+- IRQ source/vector permissions, CPU placement, notification coalescing and
+  acknowledgment. Device interrupts still enter the kernel on current hardware.
+- Reset scope, recovery/restart authority and the independent gates for reclaiming
+  backing versus safely reusing a device after an uncertain failure.
+
+Granted device data paths should remain direct where isolation permits: mapped
+MMIO, owned DMA buffers and shared rings. The kernel mediates setup, protection,
+interrupt routing and lifetime changes; it need not proxy every device operation.
+The existing confined EDU grant ABI remains a laboratory protocol, not a general
+manifest. UINTR/FRED, physical qualification, AMD backend completion, hotplug,
+arbitrary BAR relocation and advanced PCIe translation facilities remain separate
+work rather than implicit additions to that ABI.
+
+P4 validation on the N100: all 19 sequential jobs in
+`build/device-general/validation/results.json` passed: full host suite; BIOS/OVMF
+VT-d DMA, remapping, confined EDU service, late-DMA retirement, invalidation timeout
+and overflow containment; BIOS/OVMF resource matrices; i440FX OVMF discovery; and
+pinned service AUTO, required WAITPKG, and masked AUTO fallback. Two KVM vCPUs were
+used throughout VM validation. Affinity reports verify vCPUs 1/2 and helpers 0/3
+for the service profiles. WAITPKG had common-TSC/CPL3 qualification, 1,923 worker
+hardware attempts, 206 dispatcher attempts and zero PAUSE fallbacks; masking
+produced zero hardware attempts and real PAUSE/parking. These are functional
+results, not performance comparisons. Final focused takeover host tests and
+BIOS/OVMF VT-d runs also passed after the last bounds/constant-initialization checks.
+Raw serial/QMP/fault-injection evidence remains in the individual target build
+folders; orchestration logs and affinity evidence are in `build/device-general/validation/`.

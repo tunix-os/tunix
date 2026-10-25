@@ -208,7 +208,7 @@ rejects incomplete/unqualified evidence and is part of `make test`.
 
 ## Device protection development
 
-General management P1–P3 adds an immutable epoch/record catalog and a firmware-derived
+General management P1–P4 adds an immutable epoch/record catalog and a firmware-derived
 resource tree on complete discovery. Read the P1–P4 checkpoints in
 `docs/device-protection.md`. Root/bridge ownership, exclusions and resource conflict
 checks are generic; only explicit fixture adapters know Q35 identities/extents.
@@ -217,6 +217,11 @@ The tree imports assigned windows; it does not authorize relocation or userspace
 `pci_acquisition.hpp` defines the trusted provider protocol. Complete extents are
 reserved before quiescence/probing; terminal failures retain claims. EDU exercises
 this path; variable-size pci-testdev stays an explicit discovery-only exception.
+`iommu_takeover.hpp` requires a complete epoch and trusted whole-unit handoff before
+engine initialization; requester membership gates DMA/MSI programming.
+`test-iommu-takeover` is part of `make test`. Multi-unit/segment planning has host
+coverage; active VM qualification remains the single-unit VT-d fixture. General
+physical handoff providers and userspace capability policies are still separate gates.
 
 
 Read `docs/device-protection.md` and `docs/device-contract.md` before extending

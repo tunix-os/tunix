@@ -20,7 +20,7 @@ struct Acquisition {
     bool hardware_published;
 };
 
-Acquisition acquisitions[8];
+constinit Acquisition acquisitions[8]{};
 size_t probe_count;
 
 bool read(ConfigWriter io, const Function& f, uint16_t offset, unsigned width, uint32_t& value) {

@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/iommu_scope.hpp>
+#include <kernel/iommu_takeover.hpp>
 #include <kernel/virtual_memory.hpp>
 
 namespace kernel::iommu {
@@ -22,7 +23,7 @@ public:
     Engine() = default;
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
-    bool initialize(const Scope&);
+    bool initialize(TakeoverPlan&, size_t unit);
     bool attach(Domain&, uint16_t requester);
     // Caller proved the old device generation quiescent and CPU/IRQ/DMA retirement.
     bool prepare(Domain&);
@@ -33,7 +34,7 @@ public:
     bool unmap(Domain&, uint64_t iova);
     bool block(Domain&);
     bool faults(Fault*, size_t capacity, size_t& count);
-    // Q35's single trusted IOAPIC gets immutable destination/vector entries.
+    // One trusted IOAPIC gets immutable destination/vector entries.
     // PCI messages use separate entries with full requester-ID validation.
     bool enable_interrupts(uint16_t ioapic_requester);
     bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector);
@@ -55,6 +56,8 @@ public:
 
 private:
     Scope scope_{};
+    TakeoverPlan* takeover_ = nullptr;
+    size_t unit_ = 0;
     uint64_t interrupts_ = 0;
     unsigned message_base_ = 0;
     bool interrupt_ready_ = false;

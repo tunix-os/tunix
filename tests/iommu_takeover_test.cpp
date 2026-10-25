@@ -1,0 +1,166 @@
+#include <kernel/iommu_takeover.hpp>
+#include <cassert>
+#include <cstdio>
+using namespace kernel;
+
+namespace {
+acpi::IoFirmware firmware;
+pci::Discovery discovery;
+pci::Catalog catalog;
+uint16_t commands[4];
+unsigned visited, platforms;
+size_t reject;
+bool restart;
+
+void put(uint8_t* p, uint64_t value, unsigned bytes) {
+    for (unsigned i = 0; i < bytes; ++i)
+        p[i] = value >> (i * 8);
+}
+
+bool read(void*, pci::Address a, uint16_t offset, unsigned, uint32_t& value) {
+    for (size_t i = 0; i < discovery.inventory.count; ++i) {
+        const auto& f = discovery.inventory.functions[i];
+        if (!(f.address == a))
+            continue;
+        if (offset == 0)
+            value = (uint32_t(f.device_id) << 16) | f.vendor;
+        else if (offset == 4)
+            value = commands[i];
+        else
+            return false;
+        return true;
+    }
+    return false;
+}
+
+pci::Config config{nullptr, read, 4096};
+
+bool platform(void*, const iommu::Scope&) {
+    ++platforms;
+    return true;
+}
+
+bool function(void*, size_t i, const pci::Function&, const iommu::Scope&) {
+    assert(platforms);
+    visited |= 1u << i;
+    if (i == reject)
+        return false;
+    commands[i] &= ~4u;
+    if (restart && i == 1)
+        commands[0] |= 4;
+    return true;
+}
+
+iommu::TakeoverProvider provider{nullptr, platform, function};
+
+void reset() {
+    firmware = {};
+    discovery = {};
+    catalog = {};
+    visited = platforms = 0;
+    reject = SIZE_MAX;
+    restart = false;
+    discovery.state = pci::DiscoveryState::complete;
+    discovery.inventory.count = catalog.count = 4;
+    catalog.epoch = 8;
+    for (size_t i = 0; i < 4; ++i) {
+        auto& f = discovery.inventory.functions[i];
+        f.address = {uint16_t(i < 2 ? 7 : 9), uint8_t(i == 1 ? 33 : 32), uint8_t(i), 0};
+        f.vendor = 0xabcd;
+        f.device_id = i;
+        f.parent = i == 1 ? 0 : UINT16_MAX;
+        catalog.records[i].address = f.address;
+        catalog.records[i].requester = i == 1 ? 0x2000 : 0x2000 + i * 8;
+        commands[i] = 7;
+    }
+    auto& bridge = discovery.inventory.functions[0];
+    bridge.header = 1;
+    bridge.secondary = bridge.subordinate = 33;
+    auto& table = firmware.dmar;
+    table.understood = true;
+    table.length = 80;
+    table.count = 2;
+    for (unsigned i = 0; i < 2; ++i) {
+        table.records[i] = {uint16_t(48 + 16 * i), 16, 0};
+        auto* p = table.bytes + 48 + 16 * i;
+        p[4] = 1; // Include-all, independently per segment.
+        put(p + 6, i ? 9 : 7, 2);
+        put(p + 8, i ? 0x91000000 : 0x90000000, 8);
+    }
+}
+}
+
+int main() {
+    reset();
+    iommu::TakeoverPlan plan;
+    assert(plan.prepare(firmware, discovery, catalog, config) && plan.count() == 2);
+    assert(plan.unit(0)->members == 2 && plan.unit(0)->requesters == 1);
+    assert(plan.unit(1)->members == 2 && plan.unit(1)->requesters == 2);
+    iommu::Scope scope;
+    assert(!plan.consume(0, scope) && !plan.covers(0, 0x2000));
+    assert(plan.quiesce(0, provider) && visited == 3 && platforms == 1);
+    assert(commands[2] & 4); // Other unit is neither touched nor authorized.
+    assert(plan.consume(0, scope) && scope.segment == 7 && scope.registers == 0x90000000);
+    assert(plan.covers(0, 0x2000) && !plan.covers(0, 0x2010));
+    assert(!plan.consume(0, scope) && !plan.quiesce(0, provider));
+    assert(plan.quiesce(1, provider) && visited == 15 && plan.consume(1, scope));
+    assert(scope.segment == 9 && scope.registers == 0x91000000);
+
+    reset();
+    iommu::TakeoverPlan partial;
+    assert(partial.prepare(firmware, discovery, catalog, config));
+    reject = 1;
+    assert(!partial.quiesce(0, provider) && visited == 3 && !(commands[0] & 4));
+    assert(partial.unit(0)->state == iommu::TakeoverState::retained);
+    assert(!partial.consume(0, scope) && !partial.quiesce(0, provider));
+
+    reset();
+    iommu::TakeoverPlan resumed;
+    assert(resumed.prepare(firmware, discovery, catalog, config));
+    restart = true;
+    assert(!resumed.quiesce(0, provider) && resumed.failed_at() == 0);
+
+    reset();
+    iommu::TakeoverPlan stale;
+    assert(stale.prepare(firmware, discovery, catalog, config) && stale.quiesce(0, provider));
+    ++catalog.epoch;
+    assert(!stale.consume(0, scope) && stale.unit(0)->state == iommu::TakeoverState::retained);
+
+    reset();
+    iommu::TakeoverPlan alias;
+    ++catalog.records[1].requester;
+    assert(!alias.prepare(firmware, discovery, catalog, config) && !alias.count());
+    assert(alias.scope_error() == iommu::ScopeError::ambiguous);
+
+    reset();
+    iommu::TakeoverPlan reserved;
+    firmware.dmar.records[1].type = 1;
+    assert(!reserved.prepare(firmware, discovery, catalog, config) && !reserved.count());
+    assert(reserved.scope_error() == iommu::ScopeError::reserved && !visited);
+
+    reset();
+    iommu::TakeoverPlan unknown;
+    firmware.dmar.records[1].type = 4;
+    assert(!unknown.prepare(firmware, discovery, catalog, config) && !unknown.count());
+    assert(unknown.scope_error() == iommu::ScopeError::unsupported);
+
+    reset();
+    iommu::TakeoverPlan overlap;
+    firmware.dmar.bytes[48 + 5] = 1; // First unit occupies two register pages.
+    put(firmware.dmar.bytes + 64 + 8, 0x90001000, 8);
+    assert(!overlap.prepare(firmware, discovery, catalog, config));
+    assert(overlap.scope_error() == iommu::ScopeError::ambiguous);
+
+    reset();
+    iommu::TakeoverPlan changed_count;
+    assert(changed_count.prepare(firmware, discovery, catalog, config));
+    discovery.inventory.count = catalog.count = 3;
+    assert(!changed_count.quiesce(0, provider));
+
+    reset();
+    iommu::TakeoverPlan incomplete;
+    discovery.state = pci::DiscoveryState::partial;
+    assert(!incomplete.prepare(firmware, discovery, catalog, config));
+    std::puts(
+        "PASS: whole-unit takeover, multiple segments/units, aliases, epoch, retained failure and no partial activation");
+}
