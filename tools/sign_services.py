@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Sign embedded service identities; only public artifacts enter the kernel."""
+import argparse
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import stat
+import struct
+import subprocess
+import tempfile
+
+DOMAIN = b'TUNIX-SERVICE\0\0\0'
+MAX_IMAGE = 64 * 1024 * 1024
+SPKI_PREFIX = bytes.fromhex('302a300506032b6570032100')
+
+
+def openssl(*args):
+    result = subprocess.run(['openssl', *map(str, args)], capture_output=True)
+    if result.returncode:
+        # Never include key data or tool output in a build log.
+        raise ValueError('OpenSSL operation failed: ' + str(args[0]))
+    return result.stdout
+
+
+def private_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('signing key must be an owner-only regular file')
+
+
+def write_if_changed(path, data, mode=0o644):
+    if path.exists() and path.read_bytes() == data:
+        return
+    fd, temporary = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def key_material(output):
+    keys = output / 'keys'
+    if not keys.exists():
+        temporary = Path(tempfile.mkdtemp(prefix='keys.', dir=output))
+        try:
+            private = openssl('genpkey', '-algorithm', 'ED25519')
+            write_if_changed(temporary / 'private.pem', private, 0o600)
+            write_if_changed(temporary / 'build-id', os.urandom(32), 0o600)
+            temporary.rename(keys)  # Publish a complete key/identity pair under the build lock.
+        finally:
+            if temporary.exists():
+                shutil.rmtree(temporary)
+    info = keys.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('signing keys must reside in an owner-only directory')
+    private_file(keys / 'private.pem')
+    private_file(keys / 'build-id')
+    public = openssl('pkey', '-in', keys / 'private.pem', '-pubout', '-outform', 'DER')
+    build_id = (keys / 'build-id').read_bytes()
+    if len(public) != 44 or public[:12] != SPKI_PREFIX or len(build_id) != 32:
+        raise ValueError('invalid Ed25519 key or build identity; refusing implicit rotation')
+    return keys / 'private.pem', public[12:] + build_id
+
+
+def record(image, role, trust, private, work):
+    with image.open('rb') as stream:
+        data = stream.read(MAX_IMAGE + 1)
+    if not data.startswith(b'\x7fELF') or not 0 < len(data) <= MAX_IMAGE:
+        raise ValueError('service image must be a bounded ELF file')
+    payload = (DOMAIN + struct.pack('<IIIIIIQ', 1, 160, 1, role, 1, 1, len(data)) +
+               trust[32:] + hashlib.sha512(data).digest() + bytes(16))
+    assert len(payload) == 160
+    message = work / 'payload'
+    message.write_bytes(payload)
+    signature = openssl('pkeyutl', '-sign', '-rawin', '-inkey', private, '-in', message)
+    if len(signature) != 64:
+        raise ValueError('unexpected Ed25519 signature length')
+    return payload + signature
+
+
+def sign(output, init, edu):
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / 'lock').open('a+b') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        private, trust = key_material(output)
+        with tempfile.TemporaryDirectory(prefix='sign.', dir=output) as work:
+            signed = [(name, record(image, role, trust, private, Path(work)))
+                      for name, image, role in [('init.record', init, 1), ('edu.record', edu, 2)]]
+        # Interrupted multi-file publication cannot authorize an image: the next
+        # build repairs the public outputs and the kernel checks the entire set.
+        write_if_changed(output / 'trust.bin', trust)
+        for name, data in signed:
+            write_if_changed(output / name, data)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--init', type=Path, required=True)
+    parser.add_argument('--edu', type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        sign(args.output, args.init, args.edu)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f'service signing: {error}\n')
+
+
+if __name__ == '__main__':
+    main()

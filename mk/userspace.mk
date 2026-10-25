@@ -87,9 +87,14 @@ $(BUILD_DIR)/userspace/edu-driver.elf: $(BUILD_DIR)/userspace/services/edu/main.
 $(BUILD_DIR)/userspace/service-demo.elf: $(BUILD_DIR)/userspace/services/demo/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/demo/main.d
-$(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS)
+SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin init.record edu.record)
+.PHONY: force-service-signing
+$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-driver.elf tools/sign_services.py force-service-signing
+	$(PYTHON) tools/sign_services.py --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-driver.elf"
+
+$(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS) $(SERVICE_SIGN_FILES)
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-driver.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
+	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-driver.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
 	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' \
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
 	  -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \

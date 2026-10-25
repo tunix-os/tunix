@@ -129,7 +129,7 @@ Do not add generated objects, images, or logs to Git.
 On Debian/Ubuntu, the baseline dependencies are:
 
 ```sh
-sudo apt install build-essential binutils grub-common grub-pc-bin python3 python3-venv \
+sudo apt install build-essential binutils openssl grub-common grub-pc-bin python3 python3-venv \
   curl xz-utils ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
 make qemu-build
 make check-tools
@@ -205,6 +205,22 @@ serial, JSON, source/image hashes and affinity reports under BUILD_DIR. Read
 docs/service-benchmark.md before interpreting latency, guest scheduled time,
 transport counts or configured pool sizes. `test-service-benchmark-runner`
 rejects incomplete/unqualified evidence and is part of `make test`.
+
+## Service image identity
+
+The accepted initial service authority is kernel-first: build-authenticated roles,
+compiled permission profiles and controlled launch. A manager hierarchy is deferred.
+Read docs/service-identity.md before changing image trust, role launch or granting
+permissions. Stage 1 authenticates embedded init/EDU with Ed25519 over a versioned
+record and SHA-512 of the entire ELF. It grants no new capabilities and leaves the
+laboratory manager path intact. Ordinary unsigned applications remain supported.
+Use ChaCha20-Poly1305 when a future protocol needs AEAD; no image encryption is
+needed here. Private signing keys stay under BUILD_DIR/service-signing/keys with
+owner-only access and never enter the kernel or logs. OpenSSL 3.x signs on the host;
+pinned Monocypher 4.0.3 verifies in GPR-only kernel code. Preserve vendor hashes.
+`make -j2 test-service-signing` is in `make test`; `test-service-images` and its
+`-uefi` variant boot valid/tampered images sequentially on two KVM vCPUs. Include
+explicit WAITPKG/AUTO/masked-fallback service checks for architecture changes.
 
 ## Device protection development
 

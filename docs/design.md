@@ -17,6 +17,11 @@ NUMA placement and SMT capacity weighting remain deferred. Performance-only sche
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
+The initial grant authority will be a compiled kernel service-role policy, using
+build-signed executable identity and controlled launch. A userspace policy daemon
+and manager hierarchy are deferred. The first implemented stage verifies
+Ed25519/SHA-512 identity records for immutable embedded init and EDU images before
+userspace starts; it grants no new authority. See [service identity](service-identity.md).
 The [device-protection plan](device-protection.md) includes implemented D1 copied
 MCFG/DMAR/IVRS parsing and default-on, firmware-driven read-only PCI inventory.
 Discovery publishes per-root outcomes and never assumes a Q35 host. The normal

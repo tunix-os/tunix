@@ -31,6 +31,8 @@ help:
 	  'make smoke            Verify memory and interrupt self-tests in QEMU' \
 	  'make test             Run host memory, ACPI, deferred-work tests with ASan/UBSan' \
 	  'make test-queued-spinlock  Opt-in 16-thread host contention stress (CPU intensive)' \
+	  'make test-service-signing  Check Ed25519/SHA-512 records and build-key lifetime' \
+	  'make test-service-images   Boot signed/tampered images (also -uefi)' \
 	  'make test-service-state  Validate private service protocol, lifecycle and credits' \
 	  'make test-device-contract  Validate device lifecycle, retirement and checked ranges' \
 	  'make test-pci            Validate copied PCI/IOMMU firmware and bounded discovery' \
@@ -73,7 +75,7 @@ help:
 	  'Tuning: KERNEL_TUNE=generic; MONITOR_IDLE=0 disables shallow monitor waits'
 
 check-tools: check-qemu
-	@for tool in "$(CXX)" "$(CC)" "$(LD)" "$(GRUB_FILE)" "$(GRUB_MKIMAGE)" "$(PYTHON)" "$(QEMU)"; do \
+	@for tool in "$(CXX)" "$(CC)" "$(LD)" "$(GRUB_FILE)" "$(GRUB_MKIMAGE)" "$(PYTHON)" "openssl" "$(QEMU)"; do \
 	  command -v "$$tool" >/dev/null || { echo "Missing tool: $$tool" >&2; exit 1; }; \
 	done
 	@test -f "$(GRUB_DIR)/boot.img" || { echo 'Missing GRUB i386-pc BIOS modules' >&2; exit 1; }

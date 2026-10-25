@@ -19,6 +19,14 @@ Neither document makes an unimplemented requirement a qualified guarantee.
 [Historical notes](historical_notes.md#device-protection-and-emulator-qualification)
 retain the emulator failures and past qualification evidence.
 
+The accepted initial authorization path is the kernel-first
+[service-role plan](service-identity.md): build-authenticated executable identity,
+compiled role ceilings and controlled service launch. A userspace manager
+hierarchy is deferred. The existing EDU manager/ticket adapter remains a laboratory
+consumer while that path is implemented; the manager delegation contracts below
+apply to that adapter and future delegated authority, not a prerequisite policy
+daemon for first-party services.
+
 Build kernel-enforced device ownership around a group-scoped grant. Keep PCI
 configuration, address translation, interrupt routing and revocation in the kernel;
 let the userspace driver manage approved registers and queues within that boundary.
@@ -104,7 +112,7 @@ interpreter or trusted userspace manifest. These are device policies, independen
 of chipset-specific test fixtures and firmware-driven discovery.
 
 Effective authority is the intersection of the kernel-reviewed policy, the
-manager's delegated scope, the requested rights and enforceable hardware
+authorized service-role scope (or later manager delegation), requested rights and enforceable hardware
 protections. A manager selects a policy and narrows its limits; it cannot supply
 trusted stop/reset evidence or grant powers absent from that policy. Reject a
 requested restriction that the exposed hardware cannot enforce. A whole writable
@@ -160,11 +168,14 @@ illustrates why topology matters.
 
 `DeviceGrant` owns the group lease, generation, policy, domain, resource charges
 and references to its bound process incarnation. Keep the operating descriptor
-separate from a supervisor's revoke/status handle. Only the kernel bootstrap
-creates manager authority; init can delegate a narrowly scoped ticket. Root UID,
-a scoped service name and a signed binary are not substitutes for that authority.
+separate from a supervisor's revoke/status handle. The kernel will initially issue
+authority from a compiled service-role policy and controlled launch, using
+verified image identity. A signature alone does not
+publish a grant. Later, the bootstrap can create bounded manager authority and
+managers can delegate narrowly scoped tickets. Root UID and service-name strings
+alone are never authorization.
 
-General grant launch contract:
+Laboratory and future delegated grant launch contract:
 
 1. The launcher obtains a catalog entry and requests an inactive group lease.
 2. The kernel returns a supervisor handle and a one-use claim ticket.
@@ -1538,5 +1549,6 @@ completion still requires platform fail-stop, even when another unit is healthy.
 These results qualify the bounded single-segment Intel fixture. Multi-segment
 runtime, cross-unit refusal propagation under real advanced-capability topologies,
 physical handoff and AMD-Vi remain unqualified. Broader manager delegation,
-physical providers and less-conservative capability admission are the next policy
-work; none is implicitly authorized by this fixture.
+physical providers and less-conservative capability admission remain future
+work. The next authority milestone is the kernel-first service-role plan; none
+of these permissions is implicitly authorized by this fixture.

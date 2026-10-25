@@ -32,7 +32,8 @@ The table describes intended ownership as those facilities are implemented:
 | Block drivers | Kernel | Storage queues, device-specific commands, DMA submission/completion, and storage error handling |
 | Platform and device protection | Kernel | PCI discovery, assignment boundaries, IOMMU and interrupt remapping, restricted MMIO mappings, reset/revocation, and privileged platform operations |
 | IPC authority and waiting | Kernel | Authenticated endpoints, rights, shared-memory objects, quotas, readiness, blocking, and peer-lifetime notifications |
-| Service/device management policy | Userspace | Service startup, capability delegation, supervision, restart policy, and coordination of device ownership |
+| Initial service authority | Kernel | Build-authenticated service roles, compiled permission ceilings and controlled launch; role profiles and launch integration are upcoming |
+| Service supervision and future delegation | Userspace within kernel authority | Startup/restart supervision; a later policy service may delegate within an explicit kernel ceiling |
 | Network protocols | Userspace | TCP/IP, UDP, routing, connection state, and packet processing; application socket integration is deferred |
 | NIC drivers | Userspace | Device-specific queue operations and packet-buffer submission within a kernel-enforced grant |
 | GPU driver service | Userspace | Device-specific submission, GPU resource management, and command validation within a kernel-enforced grant |
@@ -85,11 +86,16 @@ and physical qualification remain gates; AMD-Vi completion is deferred. The
 requirements; its pure helpers alone confer no hardware authority.
 
 A device grant is an owning kernel object associated with an authorized driver
-process and a hardware isolation boundary. An untrusted PID, device identifier,
-or signed manifest is not sufficient authority. Init or a trusted device manager
-should delegate a narrowly scoped handle; the kernel validates the caller's
-rights and the requested operation. Signatures may later establish code
-provenance, but do not replace authorization or runtime isolation.
+process and a hardware isolation boundary. Initially the kernel is the chief
+grant authority: an Ed25519-signed executable identity selects a compiled role
+profile, and a controlled launch path authorizes the running instance. SHA-512
+binds the complete executable bytes to that role. Signature verification is
+implemented; profiles and launch-time grants are separate upcoming steps. An
+ordinary exec of a signed binary must not acquire OS service authority.
+The [service identity plan](service-identity.md) defines this sequence. A later
+userspace policy service can receive bounded delegation authority; no manager
+hierarchy is needed for the initial first-party services. PIDs, pathnames and
+service-name strings alone remain insufficient authorization.
 
 Device assignment must distinguish three protections:
 

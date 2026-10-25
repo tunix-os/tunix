@@ -1,0 +1,66 @@
+#include <kernel/service_image.hpp>
+#include <kernel/console.hpp>
+
+extern "C" {
+extern const uint8_t tunix_init_start[], tunix_init_end[];
+extern const uint8_t tunix_edu_driver_start[], tunix_edu_driver_end[];
+extern const uint8_t tunix_service_trust_start[], tunix_service_trust_end[];
+extern const uint8_t tunix_service_init_record_start[], tunix_service_init_record_end[];
+extern const uint8_t tunix_service_edu_record_start[], tunix_service_edu_record_end[];
+}
+
+namespace kernel::service_image {
+namespace {
+struct Entry {
+    const uint8_t *image, *end, *record, *record_end;
+    Role role;
+};
+
+const Entry entries[] = {
+    {tunix_init_start, tunix_init_end, tunix_service_init_record_start,
+     tunix_service_init_record_end, Role::init},
+    {tunix_edu_driver_start, tunix_edu_driver_end, tunix_service_edu_record_start,
+     tunix_service_edu_record_end, Role::edu_driver},
+};
+bool ready = false;
+}
+
+bool initialize() {
+    if (__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
+        return true;
+    }
+    // Single boot owner. Every pointer refers to permanent supervisor read-only
+    // backing; later lookups never trust a pathname or mutable verification cache.
+    for (const auto& entry : entries) {
+        const auto error = verify(entry.image, entry.end - entry.image, entry.record,
+                                  entry.record_end - entry.record, tunix_service_trust_start,
+                                  tunix_service_trust_end - tunix_service_trust_start, entry.role);
+        if (error != Error::none) {
+            console::printf("service-image: rejected role=%u reason=%u\n", uint64_t(entry.role),
+                            uint64_t(error));
+            return false;
+        }
+    }
+    __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
+    console::write(
+        "service-image: Ed25519/SHA-512 verified init and edu-driver; authority unchanged\n");
+    return true;
+}
+
+bool identify(const uint8_t* image, size_t bytes, Role& role) {
+    role = Role::none;
+    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
+        return false;
+    }
+    for (const auto& entry : entries) {
+        if (image == entry.image) {
+            if (bytes != size_t(entry.end - entry.image)) {
+                return false;
+            }
+            role = entry.role;
+            return true;
+        }
+    }
+    return true; // Unsigned application, not an authenticated service image.
+}
+}

@@ -10,12 +10,20 @@ manifest, group-admission integration, serialization and admission accounting ar
 documented in the D5/D6 sections of the plan. Requirements below are normative for
 general grants, not claims that those gaps are already implemented.
 
+The initial first-party authorization front end is now the kernel-first
+[service-role plan](service-identity.md). Build-authenticated identity is followed
+by compiled role profiles and controlled launch. The manager/ticket contracts
+below remain applicable to the existing laboratory and future delegation; an
+independent policy daemon is not required for initial service grants.
+
 ## Architecture and performance boundary
 
 The kernel owns physical resources, requester isolation, address translation,
-interrupt destinations and retirement. A trusted manager chooses a device policy,
-launches a driver and supervises failure. The driver owns device-specific queues,
-register sequencing and completion processing within its grant. Application
+interrupt destinations and retirement. Initially a compiled kernel role profile
+chooses the permitted device policy and authorizes controlled driver launch;
+userspace can supervise within that authority. A later trusted manager may
+choose and delegate policies within its kernel-issued scope. The driver owns
+device-specific queues, register sequencing and completion processing within its grant. Application
 requests use the existing authenticated service protocol; a device completion is
 not itself a service reply or proof of successful application-level execution.
 

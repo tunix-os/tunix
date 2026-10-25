@@ -41,4 +41,17 @@ tunix_service_demo_end:
 tunix_edu_driver_start:
 .incbin TUNIX_EDU_DRIVER_ELF
 tunix_edu_driver_end:
+.balign 16
+.global tunix_service_trust_start, tunix_service_trust_end
+tunix_service_trust_start:
+.incbin TUNIX_SERVICE_TRUST
+tunix_service_trust_end:
+.global tunix_service_init_record_start, tunix_service_init_record_end
+tunix_service_init_record_start:
+.incbin TUNIX_SERVICE_INIT_RECORD
+tunix_service_init_record_end:
+.global tunix_service_edu_record_start, tunix_service_edu_record_end
+tunix_service_edu_record_start:
+.incbin TUNIX_SERVICE_EDU_RECORD
+tunix_service_edu_record_end:
 .section .note.GNU-stack,"",@progbits

@@ -908,3 +908,23 @@ test-device-multi-overflow: device-retirement-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --retirement overflow --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
 test-device-multi-overflow-uefi: device-retirement-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --retirement overflow --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
+
+SERVICE_CRYPTO_TEST_OBJS := $(BUILD_DIR)/tests/monocypher.o $(BUILD_DIR)/tests/monocypher-ed25519.o
+$(SERVICE_CRYPTO_TEST_OBJS): $(BUILD_DIR)/tests/%.o: third_party/monocypher/%.c third_party/monocypher/monocypher.h third_party/monocypher/monocypher-ed25519.h
+	@mkdir -p "$(@D)"
+	$(HOST_CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -c "$<" -o "$@"
+$(BUILD_DIR)/tests/service_image_test: tests/service_image_test.cpp kernel/security/service_verify.cpp kernel/include/kernel/service_image.hpp $(SERVICE_CRYPTO_TEST_OBJS)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include -Ithird_party/monocypher tests/service_image_test.cpp kernel/security/service_verify.cpp $(SERVICE_CRYPTO_TEST_OBJS) -o "$@"
+.PHONY: test-service-signing
+test-service-signing: $(BUILD_DIR)/tests/service_image_test $(BUILD_DIR)/kernel/security/service_verify.o $(MONOCYPHER_OBJS)
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/service_signing_test.py --verifier "$(BUILD_DIR)/tests/service_image_test" --work "$(BUILD_DIR)/tests/service-signing"
+test: test-service-signing
+
+.PHONY: service-image-build test-service-images test-service-images-uefi
+service-image-build: check-qemu
+	$(MAKE) kernel check-gpr BUILD_DIR="$(BUILD_DIR)/service-identity" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 SERVICE_DEMO=1
+test-service-images: service-image-build
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/service_image_test.py --kernel "$(BUILD_DIR)/service-identity/kernel/tunix.elf" --output "$(BUILD_DIR)/service-identity/results" --grub-dir "$(GRUB_DIR)"
+test-service-images-uefi: service-image-build
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/service_image_test.py --kernel "$(BUILD_DIR)/service-identity/kernel/tunix.elf" --output "$(BUILD_DIR)/service-identity/results" --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --grub-efi-dir "$(GRUB_EFI_DIR)"

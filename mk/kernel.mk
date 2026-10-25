@@ -18,6 +18,13 @@ KERNEL_ASM := $(sort $(wildcard kernel/arch/$(ARCH)/*.S))
 KERNEL_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(KERNEL_CPP)) \
   $(patsubst %.S,$(BUILD_DIR)/%.o,$(KERNEL_ASM))
 GPR_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(filter-out kernel/tests/xstate.cpp kernel/tests/scheduler.cpp,$(KERNEL_CPP)))
+MONOCYPHER_OBJS := $(BUILD_DIR)/third_party/monocypher/monocypher.o $(BUILD_DIR)/third_party/monocypher/monocypher-ed25519.o
+KERNEL_OBJS += $(MONOCYPHER_OBJS)
+GPR_OBJS += $(MONOCYPHER_OBJS)
+$(BUILD_DIR)/kernel/security/service_verify.o: CPPFLAGS += -Ithird_party/monocypher
+$(BUILD_DIR)/third_party/monocypher/%.o: third_party/monocypher/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags
+	@mkdir -p "$(@D)"
+	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
 # Discovery has no hardware event ownership. Full runtime remains an explicit
 # opt-in while firmware/device ownership integration is being qualified.
 UACPI_FLAGS := -Ithird_party/uacpi/include \

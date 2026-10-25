@@ -1,4 +1,5 @@
 #include <kernel/device_runtime.hpp>
+#include <kernel/service_image.hpp>
 #include "user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/ipc.hpp>
@@ -547,6 +548,10 @@ bool relocate_static(Space& space, const Loaded& object) {
 
 Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             const security::Credentials* authority = nullptr) {
+    service_image::Role identity;
+    if (!service_image::identify(image.begin, image.end - image.begin, identity)) {
+        return nullptr;
+    }
     auto* space = create_space();
     if (!space)
         return nullptr;
@@ -1407,6 +1412,8 @@ bool start() {
                    terminal::initialize();
                    if (!vfs::initialize())
                        debug::panic("vfs", "namespace initialization failed");
+                   if (!service_image::initialize())
+                       debug::panic("service-image", "build authentication failed before userspace");
                    if (TUNIX_SELF_TESTS) {
 #if TUNIX_SELF_TESTS
                        if (!loader_self_test())

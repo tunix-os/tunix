@@ -49,12 +49,20 @@ IOAPIC and compatibility-interrupt isolation tests with the maintained QEMU fork
 with copied/shared requests, revocation, quarantine and retained-resource accounting. AMD-Vi completion is deferred. See the
 [device-protection stages](docs/device-protection.md) for limits and tests.
 
+Build-approved service identity uses Ed25519 signatures and SHA-512 ELF digests.
+The kernel verifies embedded init and EDU driver images before userspace starts;
+this establishes identity without adding permissions. Compiled role profiles and
+controlled service launch are the next steps of the accepted kernel-first
+[service authority plan](docs/service-identity.md). Build keys remain host-only
+under BUILD_DIR and survive incremental builds. OpenSSL 3.x is required for host
+signing; the freestanding kernel uses vendored Monocypher verification.
+
 ## Build and run
 
 On Debian/Ubuntu:
 
 ```sh
-sudo apt install build-essential binutils grub-common grub-pc-bin python3 python3-venv \
+sudo apt install build-essential binutils openssl grub-common grub-pc-bin python3 python3-venv \
   curl xz-utils ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
 make qemu-build
 make check-tools
