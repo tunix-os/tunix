@@ -65,7 +65,7 @@ void Engine::write64(unsigned offset, uint64_t value) {
 
 bool Engine::fail() {
     console::write("iommu: engine uncertain; all backing retained\n");
-    uncertain_ = true;
+    __atomic_store_n(&uncertain_, true, __ATOMIC_RELEASE);
     return false;
 }
 
@@ -84,7 +84,8 @@ bool Engine::command(uint64_t low, uint64_t high) {
     const bool intel = scope_.vendor == Vendor::intel;
     const uint32_t next = (tail_ + 16) & 4095;
     const auto head = read64(intel ? 0x80 : 0x2000);
-    if (head >= 4096 || (head & 15) || next == head || uncertain_) {
+    if (head >= 4096 || (head & 15) || next == head ||
+        __atomic_load_n(&uncertain_, __ATOMIC_ACQUIRE)) {
         return fail();
     }
     auto* entry = words(queue_) + tail_ / 8;

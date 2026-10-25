@@ -36,6 +36,8 @@ struct Device {
     irq::Message message;
     Grant* grant = nullptr;  // Membership owns a reference under catalog_lock.
     Grant* routed = nullptr; // BSP IRQ exclusion; lives until message retirement.
+    bool cleanup_pending = false;
+    thread::WaitQueue cleanup_queue;
 };
 
 struct Grant {
@@ -79,6 +81,7 @@ GroupClaims group_claims;
 acpi::Ecam runtime_ecam;
 iommu::Engine* engine;
 thread::Mutex unit_control;
+thread::Mutex fault_control;
 SpinLock catalog_lock;
 user::Process* manager;
 uint64_t manager_image, generation;
@@ -162,7 +165,9 @@ void revoke(Grant& g, unsigned reason = TUNIX_DEVICE_REASON_REVOKED) {
         g.event_active = false;
     }
     g.events.notify();
-    wake_worker();
+    auto& d = devices[g.device];
+    __atomic_store_n(&d.cleanup_pending, true, __ATOMIC_RELEASE);
+    d.cleanup_queue.wake_one();
 }
 
 bool dying(const user::Process& p) {
@@ -368,7 +373,7 @@ void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
     }
 }
 
-void drain_faults() { // unit_control held; membership still identifies the old generation.
+void drain_faults() { // fault_control held; membership still identifies the old generation.
     iommu::Fault records[16];
     size_t count = 0;
     if (!engine->faults(records, 16, count)) {
@@ -409,40 +414,48 @@ void cleanup(Grant& g) {
         if (g.group.held() && !group_claims.close(g.group)) {
             debug::panic("device", "group revocation ownership lost");
         }
-        if (g.lifecycle.hardware_published()) {
-            mask(d);
-            if (!g.lifecycle.enroll(g.publication, Work::retirement)) {
-                uncertain();
-            }
-            reusable = idle(d);
-            if (reusable && d.domain->attached) {
-                reusable = sanitize(d, g);
-            }
-            master(d, false);
+    }
+    if (g.lifecycle.hardware_published()) {
+        mask(d);
+        if (!g.lifecycle.enroll(g.publication, Work::retirement)) {
+            uncertain();
+        }
+        // Device waits own only this grant's transition mutex. Other devices
+        // and fault intake must progress even when this one never becomes idle.
+        reusable = idle(d);
+        if (reusable && d.domain->attached) {
+            reusable = sanitize(d, g);
+        }
+        master(d, false);
+        {
+            Lock unit(unit_control);
             if (d.domain->attached && !engine->block(*d.domain)) {
                 uncertain();
             }
             if (!engine->remove_interrupt(g.device)) {
                 uncertain();
             }
-            if (!g.lifecycle.finish(g.publication)) {
+        }
+        if (!g.lifecycle.finish(g.publication)) {
+            uncertain();
+        }
+    }
+    if (g.routed) {
+        const auto deadline = clock::now() + 1000000000;
+        while (!irq::retire_message(d.message)) {
+            if (clock::now() >= deadline) {
                 uncertain();
             }
+            thread::sleep_until(clock::now() + 1000000);
         }
-        if (g.routed) {
-            const auto deadline = clock::now() + 1000000000;
-            while (!irq::retire_message(d.message)) {
-                if (clock::now() >= deadline) {
-                    uncertain();
-                }
-                thread::sleep_until(clock::now() + 1000000);
-            }
-            d.routed = nullptr;
-            g.routed = false;
-        }
-        if (g.lifecycle.hardware_published()) {
-            regs(d)[0x64 / 4] = ~0u;
-        }
+        d.routed = nullptr;
+        g.routed = false;
+    }
+    if (g.lifecycle.hardware_published()) {
+        regs(d)[0x64 / 4] = ~0u;
+    }
+    {
+        Lock faults(fault_control);
         // Do not let a queued fault from the retiring requester blame its next
         // generation. Idle + context/IEC completion precedes this final drain.
         drain_faults();
@@ -501,25 +514,11 @@ void worker(void*) {
                         nullptr);
         __atomic_store_n(&work_pending, false, __ATOMIC_RELEASE);
         if (__atomic_exchange_n(&faults_pending, false, __ATOMIC_ACQ_REL)) {
-            Lock unit(unit_control);
+            Lock faults(fault_control);
             drain_faults();
             if (!engine->unmask_fault_interrupt()) {
                 uncertain();
             }
-        }
-        for (auto& d : devices) {
-            Grant* g;
-            {
-                LockedIrq guard(catalog_lock);
-                g = d.grant;
-                if (g) {
-                    retain(*g);
-                }
-            }
-            if (g && __atomic_load_n(&g->revoked, __ATOMIC_ACQUIRE)) {
-                cleanup(*g);
-            }
-            put(g);
         }
         user::Process* dead = nullptr;
         {
@@ -532,6 +531,31 @@ void worker(void*) {
         if (dead) {
             user::put(*dead);
         }
+    }
+}
+
+void device_worker(void* context) {
+    auto& d = *static_cast<Device*>(context);
+    for (;;) {
+        d.cleanup_queue.wait(
+            [](void* pointer) {
+                return __atomic_load_n(&static_cast<Device*>(pointer)->cleanup_pending,
+                                       __ATOMIC_ACQUIRE);
+            },
+            &d);
+        __atomic_store_n(&d.cleanup_pending, false, __ATOMIC_RELEASE);
+        Grant* g;
+        {
+            LockedIrq guard(catalog_lock);
+            g = d.grant;
+            if (g) {
+                retain(*g);
+            }
+        }
+        if (g && __atomic_load_n(&g->revoked, __ATOMIC_ACQUIRE)) {
+            cleanup(*g);
+        }
+        put(g);
     }
 }
 
@@ -876,13 +900,16 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
 }
 
 long activate(Grant& g, user::Process& p, vfs::File& input) {
-    Lock unit(unit_control);
     if (!g.prepared || g.lifecycle.phase() != Phase::preparing) {
         return -TU_EBUSY;
     }
-    if (group_claims.revalidate(g.authority, admission_provider, g.group) != AdmissionError::none) {
-        revoke(g);
-        return -TU_EIO;
+    {
+        Lock unit(unit_control);
+        if (group_claims.revalidate(g.authority, admission_provider, g.group) !=
+            AdmissionError::none) {
+            revoke(g);
+            return -TU_EIO;
+        }
     }
     Stamp stamp;
     {
@@ -898,18 +925,24 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         LockedIrq guard(g.event_lock);
         g.status_phase = TUNIX_DEVICE_ACTIVATING;
     }
-    if (!g.lifecycle.publish_hardware(g.publication) || !engine->prepare(*d.domain) ||
-        !engine->map(*d.domain, 0x1000, g.physical, true, true) ||
-        !engine->map(*d.domain, 0x2000, g.physical + 4096, true, true)) {
-        uncertain();
+    {
+        Lock unit(unit_control);
+        if (!g.lifecycle.publish_hardware(g.publication) || !engine->prepare(*d.domain) ||
+            !engine->map(*d.domain, 0x1000, g.physical, true, true) ||
+            !engine->map(*d.domain, 0x2000, g.physical + 4096, true, true)) {
+            uncertain();
+        }
     }
     master(d, true);
     if (!sanitize(d, g)) {
         uncertain(); // The issued DMA may still complete; retain its enrollment.
     }
-    if (!engine->interrupt(g.device, d.domain->requester, x86::current_cpu().apic_id.value,
-                           d.message.vector)) {
-        uncertain();
+    {
+        Lock unit(unit_control);
+        if (!engine->interrupt(g.device, d.domain->requester, x86::current_cpu().apic_id.value,
+                               d.message.vector)) {
+            uncertain();
+        }
     }
     d.address[0] = engine->message_address(g.device);
     d.address[1] = 0;
@@ -1122,6 +1155,11 @@ bool initialize_lab(iommu::Engine& unit, iommu::Domain* domains, const acpi::Eca
                                            x86::current_cpu().apic_id.value) ||
         !thread::create(worker, nullptr, {0})) {
         return false;
+    }
+    for (auto& d : devices) {
+        if (!thread::create(device_worker, &d, {0})) {
+            return false;
+        }
     }
     initialized = true;
     console::printf("device: catalog group gate ready epoch=%u groups=%u\n",

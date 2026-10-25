@@ -89,6 +89,10 @@ void exercise(int manager, Case mode) {
         edu::Device d;
         d.claim(l.ticket);
         if (mode == Case::death || mode == Case::fault) {
+            if (mode == Case::fault) {
+                check(d.transfer(false, 32) && d.transfer(true, 32),
+                      "working DMA/IRQ before attributed fault");
+            }
             auto* r = reinterpret_cast<volatile uint64_t*>(d.mmio);
             r[0x80 / 8] = 0x40000;
             r[0x88 / 8] = mode == Case::fault ? 0x4000 : 0x2000;
@@ -243,6 +247,12 @@ void injection(int manager) {
     check(call(l.supervisor, progress) && monotonic_ns() - start < 1000000000,
           "status/revoke progress independently of device drain");
     printf("device-user: status/revoke progressed during busy retirement\n");
+    exercise(manager, Case::fault);
+    progress = request(TUNIX_DEVICE_STATUS);
+    check(call(l.supervisor, progress) && progress.state == TUNIX_DEVICE_REVOKING,
+          "independent DMA/IRQ/fault retirement completes before busy peer drain");
+    printf(
+        "device-user: independent activation/DMA/IRQ/fault retirement during busy drain passed\n");
     auto status = terminal(l.supervisor, TUNIX_DEVICE_QUARANTINED);
     check(status.bytes == 8192 && status.argument == TUNIX_DEVICE_REASON_BUSY,
           "busy device quarantined with retained arena");

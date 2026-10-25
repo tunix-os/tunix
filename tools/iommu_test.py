@@ -192,6 +192,9 @@ def run(args, vendor):
                     if (args.retirement == 'quarantine' and
                             'device-user: status/revoke progressed during busy retirement' not in text):
                         raise RuntimeError(f'{label}: status/revoke blocked behind cleanup')
+                    if (args.retirement == 'quarantine' and
+                            'device-user: independent activation/DMA/IRQ/fault retirement during busy drain passed' not in text):
+                        raise RuntimeError(f'{label}: independent device/fault progress not demonstrated')
                     for marker in ['device: catalog group gate ready',
                                    'isolation-groups=3 grants=0',
                                    'device-user: confined EDU service DMA/IRQ copied/shared requests passed',

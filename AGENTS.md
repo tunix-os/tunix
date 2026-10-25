@@ -229,6 +229,11 @@ STATUS/ARM and REVOKE stay on the caller's CPU. The short event lock protects
 published phase/charge snapshots and serializes ARM with IRQ/activation/revoke;
 none of these operations waits for the per-grant cleanup mutex. Device retirement
 tests require status/revoke progress during an injected busy-device drain.
+Each laboratory device has a boot-owned cleanup worker, separate from unit fault
+intake. Idle/sanitize and IRQ-retirement waits hold only the affected grant mutex;
+table/queue transactions still serialize through completion. BIOS/OVMF retirement
+tests require independent activation, DMA/IRQ and attributed-fault retirement
+while another device is stuck draining.
 
 General management P1–P4 adds an immutable epoch/record catalog and a firmware-derived
 resource tree on complete discovery. Read the implemented P1–P4 contracts in

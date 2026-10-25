@@ -4,8 +4,10 @@
 #include <kernel/virtual_memory.hpp>
 
 namespace kernel::iommu {
-// Initial laboratory control plane: one externally serialized owner. Published
-// allocations survive failure; an uncertain engine cannot authorize reclamation.
+// Initial laboratory control plane: externally serialized table/queue owner.
+// Fault intake has separate external serialization and may run while commands
+// wait; uncertainty is an atomic, irreversible latch. Published allocations
+// survive failure; an uncertain engine cannot authorize reclamation.
 struct Domain {
     uint64_t tables = 0;
     uint16_t id = 0, requester = 0;
@@ -43,7 +45,7 @@ public:
     uint32_t message_address(unsigned slot) const;
 
     bool healthy() const {
-        return ready_ && !uncertain_;
+        return ready_ && !__atomic_load_n(&uncertain_, __ATOMIC_ACQUIRE);
     }
 
     bool interrupt_remapping_active() const {
