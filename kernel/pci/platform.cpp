@@ -1,4 +1,5 @@
 #include <kernel/pci_transport.hpp>
+#include <kernel/pci_catalog.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/device_contract.hpp>
@@ -11,6 +12,7 @@ namespace kernel::pci {
 namespace {
 Discovery discovery;
 Inventory scratch;
+Catalog catalog;
 
 bool aperture_safe(const acpi::Ecam& e) {
     uint64_t begin, end;
@@ -152,10 +154,17 @@ bool discover_platform() {
         {io.ecam, io.ecam_count}, want_legacy && legacy_available(), TUNIX_PCI_DISCOVERY == 2};
     const Config config{&transport, PlatformTransport::read, 4096, PlatformTransport::size};
     discover_roots(config, roots, namespace_roots.count, discovery, scratch);
+    if (!build_catalog(discovery, config, 1, catalog)) {
+        KLOG(warning, "pci", "catalog unavailable; no assignment eligibility");
+    }
     if (!transport.ecam.release()) {
         debug::panic("pci", "ECAM mapping retirement failed");
     }
     return discovery.state == DiscoveryState::complete;
+}
+
+const Catalog& platform_catalog() {
+    return catalog;
 }
 
 const Inventory& platform_inventory() {

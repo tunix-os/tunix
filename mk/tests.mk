@@ -818,3 +818,11 @@ test-acpi-storm: check-qemu
 test-acpi-storm-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-storm" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 ACPI_HARDWARE=1 ACPI_STORM_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_hardware_test.py --storm --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-storm/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-storm/results"
+
+.PHONY: test-pci-catalog
+test: test-pci-catalog
+test-pci-catalog: $(BUILD_DIR)/tests/pci_catalog_test
+	$<
+$(BUILD_DIR)/tests/pci_catalog_test: tests/pci_catalog_test.cpp kernel/pci/catalog.cpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/pci_catalog_test.cpp kernel/pci/catalog.cpp -o "$@"

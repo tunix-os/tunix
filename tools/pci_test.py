@@ -102,6 +102,8 @@ def run(args, iommu):
             mcfg, dmar, ivrs = map(int, match.groups())
             if mcfg != (1 if args.machine == 'q35' else 0) or bool(dmar) != (iommu == 'intel') or bool(ivrs) != (iommu == 'amd'):
                 raise RuntimeError(f'{label}: unexpected firmware tables {match.groups()}')
+            if f'pci: catalog epoch=1 functions={len(guest)} isolation-groups=' not in output:
+                raise RuntimeError(f'{label}: missing immutable device catalog')
             marker = f'pci: read-only inventory complete functions={len(guest)} transport={args.transport}'
             if marker not in output:
                 raise RuntimeError(f'{label}: missing completion marker')

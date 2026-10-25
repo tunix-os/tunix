@@ -1,3 +1,4 @@
+#include <kernel/pci_catalog.hpp>
 #include <kernel/pci.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/acpi_namespace.hpp>
@@ -79,6 +80,9 @@ void print_platform_summary() {
     const auto& io = acpi.io;
     KLOG(info, "pci", "firmware MCFG=%u DMAR=%u IVRS=%u", uint64_t(io.ecam_count),
          uint64_t(io.dmar.count), uint64_t(io.ivrs.count));
+    const auto& catalog = platform_catalog();
+    KLOG(info, "pci", "catalog epoch=%u functions=%u isolation-groups=%u grants=0", catalog.epoch,
+         uint64_t(catalog.count), uint64_t(catalog.groups));
     unsigned access = 0;
     for (size_t i = 0; i < d.count; ++i) {
         const auto& r = d.roots[i];

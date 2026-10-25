@@ -1624,3 +1624,51 @@ storm run reached containment but its simultaneous fatal records interleaved;
 printing the containment record before sending peer NMIs fixed the diagnostic,
 and both firmware modes then passed. These are functional emulator results, not
 physical qualification or performance measurements. The QEMU fork/pin is unchanged.
+
+## General device-management work (P1–P4)
+
+This continuation implements kernel mechanisms up to the userspace capability
+policy boundary. It preserves direct granted MMIO/DMA data paths; initialization,
+isolation, interrupt routing and revocation remain kernel control-plane operations.
+No new userspace hardware authority follows from discovering a function.
+
+1. P1: immutable epoch/record catalog, conservative isolation groups, separate
+   reset scopes, PCIe/ACS/requester metadata and explicit outstanding obligations.
+2. P2: generic firmware-derived root/bridge resource accounting and exclusions,
+   with no chipset address constants or host-bridge identity checks.
+3. P3: exclusive provider-based acquisition. Device-specific quiescence and known
+   extents are explicit inputs; BAR probing is never discovery. Existing emulator
+   devices are adapters that exercise this same mechanism.
+4. P4: whole-unit IOMMU takeover planning over firmware scopes and all affected
+   requesters, with unresolved ownership/reserved mappings refusing activation.
+
+After these mechanisms are validated, define userspace capability subsets and
+reviewed manifests before general driver grants: MMIO pages/register permissions,
+DMA allocation and mutation limits, IRQ/vector permissions, lifecycle/reset rights,
+manager delegation and recovery policy. Physical qualification, AMD completion and
+advanced optional PCIe facilities remain separately identified acceptance gates.
+
+### P1 catalog checkpoint
+
+Boot now publishes a kernel-only immutable catalog alongside inventory. Record
+IDs are one-based within a nonzero discovery epoch. It reports requester aliases,
+observed ACS capability/control bits, PCIe type/link status, advertised FLR and
+secondary-bus reset scope separately from isolation groups. No ACS control is
+changed and advertised FLR is not proof of reset/reuse safety.
+
+Grouping is deliberately conservative: multifunction slots and shared requesters
+are inseparable; an upstream path separates children only with explicit enabled
+source validation, translation blocking, request/completion redirection and
+upstream forwarding, and without direct-translated forwarding. Unresolved root
+fabric is grouped across roots/segments. This may overgroup hardware; it must not
+invent isolation from absent capabilities. Firmware-specific aliases still need
+IOMMU scope resolution. Incomplete inventory and unsupported extensions remain
+explicit obligations, as do firmware handoff, resources, DMA isolation and the
+future service policy. Catalog membership never authorizes assignment.
+
+Register definitions were cross-checked against the primary
+[Linux PCI register definitions](https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/pci_regs.h);
+no implementation code was imported. Sanitizer host tests cover epochs, enabled
+versus merely advertised ACS, grouping, separate reset scopes and failed reads.
+BIOS/OVMF Q35 no/Intel/AMD-IOMMU inventory comparisons and i440FX discovery passed
+with two KVM vCPUs. These test observations do not qualify physical isolation.
