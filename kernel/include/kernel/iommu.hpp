@@ -63,7 +63,8 @@ public:
     bool faults(Fault*, size_t capacity, size_t& count, bool* overflow = nullptr);
     // One trusted IOAPIC gets immutable destination/vector entries.
     // PCI messages use separate entries with full requester-ID validation.
-    bool enable_interrupts(uint16_t ioapic_requester);
+    // A PCI-only unit has no IOAPIC scope and must not receive fabricated entries.
+    bool enable_interrupts(const uint16_t* ioapic_requester);
     bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector,
                    Completion* = nullptr);
     bool remove_interrupt(unsigned slot, Completion* = nullptr);
@@ -95,6 +96,7 @@ private:
     size_t unit_ = 0;
     uint64_t interrupts_ = 0;
     unsigned message_base_ = 0;
+    bool ioapic_owned_ = false;
     bool interrupt_ready_ = false;
 
     memory::DeviceMapping registers_{};

@@ -279,7 +279,10 @@ refused units: unsupported capabilities close their segment and group-connected
 units after complete routing/aperture checks; providers cannot run on them.
 Ambiguous routing and unresolved firmware obligations still reject the whole plan.
 Multi-unit/segment planning has host
-coverage; active VM qualification remains the single-unit VT-d fixture. General
+coverage; active BIOS/OVMF qualification includes one or two VT-d engines in one
+segment. The two-engine QEMU fixture is opt-in (`tunix-split-devfn=24`); tunix
+binds units through firmware scopes. Only the owning engine installs the IOAPIC
+bank; PCI-only units require no fabricated IOAPIC requester. General
 physical handoff providers and userspace capability policies are still separate gates.
 
 

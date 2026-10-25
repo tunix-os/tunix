@@ -14,7 +14,10 @@
 
 namespace kernel::iommu {
 namespace {
-Engine engine;
+// The explicit two-device fixture supports at most two firmware-derived units.
+Engine engines[2];
+Engine* units[2]{};
+size_t engine_count = 0;
 constinit TakeoverPlan takeover;
 Domain domains[2];
 memory::DeviceMapping devices[2];
@@ -133,7 +136,7 @@ bool transfer(unsigned device, uint64_t iova, bool to_memory, uint64_t bytes = 2
 bool fault(unsigned device, uint64_t address) {
     Fault records[16];
     size_t count;
-    if (!engine.faults(records, 16, count) || !count) {
+    if (!units[device]->faults(records, 16, count) || !count) {
         console::write("iommu: expected fault absent or engine unhealthy\n");
         return false;
     }
@@ -170,23 +173,49 @@ bool run(Work& work) {
         targets[count++] = i;
     }
     if (count != 2 || scopes[0].vendor != scopes[1].vendor ||
-        scopes[0].registers != scopes[1].registers || scopes[0].requester == scopes[1].requester) {
+        (scopes[0].segment == scopes[1].segment && scopes[0].requester == scopes[1].requester)) {
         return false;
     }
-    console::printf("iommu: resolved sources=%x,%x unit=%x\n", uint64_t(scopes[0].requester),
-                    uint64_t(scopes[1].requester), scopes[0].registers);
+    console::printf("iommu: resolved sources=%x,%x unit=%x peer-unit=%x\n", uint64_t(scopes[0].requester),
+                    uint64_t(scopes[1].requester), scopes[0].registers, scopes[1].registers);
     if (!takeover.prepare(acpi::platform().io, pci::platform_discovery(), pci::platform_catalog(),
                           work.config) ||
-        takeover.count() != 1 ||
-        !takeover.quiesce(0, {&work, handoff_platform, handoff_function}) ||
-        !engine.initialize(takeover, 0)) {
-        console::printf("iommu: handoff or engine initialization failed scope=%u function=%u\n",
-                        uint64_t(takeover.scope_error()), uint64_t(takeover.failed_at()));
+        !takeover.count() || takeover.count() > 2) {
         return false;
     }
-    console::printf("iommu: whole-unit handoff epoch=%u functions=%u requesters=%u units=%u\n",
-                    takeover.epoch(), uint64_t(takeover.unit(0)->members),
-                    uint64_t(takeover.unit(0)->requesters), uint64_t(takeover.count()));
+    // Complete every whole-unit handoff before enabling any engine. Firmware
+    // unit order and aperture addresses do not determine device ownership.
+    for (size_t u = 0; u < takeover.count(); ++u) {
+        if (!takeover.quiesce(u, {&work, handoff_platform, handoff_function})) {
+            console::printf("iommu: handoff failed scope=%u function=%u\n",
+                            uint64_t(takeover.scope_error()), uint64_t(takeover.failed_at()));
+            return false;
+        }
+    }
+    engine_count = takeover.count();
+    for (size_t u = 0; u < engine_count; ++u) {
+        const auto& unit = *takeover.unit(u);
+        if (!engines[u].initialize(takeover, u)) {
+            return false;
+        }
+        console::printf("iommu: whole-unit handoff epoch=%u functions=%u requesters=%u units=%u\n",
+                        takeover.epoch(), uint64_t(unit.members), uint64_t(unit.requesters),
+                        uint64_t(engine_count));
+        for (unsigned i = 0; i < 2; ++i) {
+            if (unit.scope.registers == scopes[i].registers &&
+                unit.scope.segment == scopes[i].segment && unit.scope.vendor == scopes[i].vendor &&
+                takeover.covers(u, scopes[i].requester)) {
+                if (units[i]) {
+                    return false;
+                }
+                units[i] = &engines[u];
+            }
+        }
+    }
+    if (!units[0] || !units[1]) {
+        return false;
+    }
+    auto& engine = *units[0];
     for (unsigned i = 0; i < 3; ++i) {
         backing[i] =
             memory::pages.allocate(1, 1, memory::pages.limit() > (1ull << 32) ? (1ull << 32) : 0);
@@ -211,14 +240,14 @@ bool run(Work& work) {
              !command(*work.ecam, f, false))) {
             return false;
         }
-        if (!engine.attach(domains[i], scopes[i].requester)) {
+        if (!units[i]->attach(domains[i], scopes[i].requester)) {
             console::write("iommu: attach failed\n");
             return false;
         }
     }
     if (!engine.map(domains[0], 0x1000, backing[0], true, true) ||
         !engine.map(domains[0], 0x2000, backing[1], false, true) ||
-        !engine.map(domains[1], 0x3000, backing[2], true, true)) {
+        !units[1]->map(domains[1], 0x3000, backing[2], true, true)) {
         console::write("iommu: initial mappings failed\n");
         return false;
     }
@@ -277,18 +306,22 @@ bool run(Work& work) {
     }
     if (engine.vendor() == Vendor::intel) {
         Engine::Completion first, later;
-        Engine foreign;
-        if (!engine.block(domains[0], &first) || !engine.block(domains[1], &later) ||
-            foreign.wait(first) || !engine.wait(later) || !engine.wait(first) ||
+        Engine inactive;
+        auto& foreign = units[0] == units[1] ? inactive : *units[1];
+        if (!engine.block(domains[0], &first) || !units[1]->block(domains[1], &later) ||
+            foreign.wait(first) || !units[1]->wait(later) || !engine.wait(first) ||
             engine.wait(first) || !engine.healthy()) {
             return false;
+        }
+        if (units[0] != units[1]) {
+            console::write("iommu: wrong live engine rejected completion; owner completed\n");
         }
         console::write("iommu: ordered completion tokens and engine binding verified\n");
     }
     for (unsigned i = 0; i < 2; ++i) {
         // Quiescent EDU has completed its last request. Keep BME set briefly
         // after blocking to prove the withdrawn context denies actual DMA.
-        if ((engine.vendor() != Vendor::intel && !engine.block(domains[i])) ||
+        if ((engine.vendor() != Vendor::intel && !units[i]->block(domains[i])) ||
             (engine.vendor() == Vendor::intel &&
              (!transfer(i, 0x1000, true, 1) || !fault(i, 0x1000))) ||
             !command(*work.ecam, inventory.functions[targets[i]], false)) {
@@ -305,8 +338,8 @@ bool run(Work& work) {
     if (TUNIX_IOMMU_INTERRUPT_LAB && engine.vendor() == Vendor::intel) {
         const pci::Function* functions[] = {&inventory.functions[targets[0]],
                                             &inventory.functions[targets[1]]};
-        Engine* units[] = {&engine, &engine};
-        if (!test_interrupts(engine, scopes, *work.ecam, functions, devices) ||
+        if (!test_interrupts(engines, engine_count, takeover, units, scopes, *work.ecam, functions,
+                             devices) ||
             (TUNIX_IOMMU_USER_LAB &&
              !device::initialize_lab(units, domains, *work.ecam, functions, devices))) {
             return false;
@@ -322,11 +355,27 @@ void worker(void* context) {
 }
 
 bool laboratory_dma_active() {
-    return engine.healthy();
+    if (!engine_count) {
+        return false;
+    }
+    for (size_t i = 0; i < engine_count; ++i) {
+        if (!engines[i].healthy()) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool laboratory_interrupts_active() {
-    return engine.interrupt_remapping_active();
+    if (!engine_count) {
+        return false;
+    }
+    for (size_t i = 0; i < engine_count; ++i) {
+        if (!engines[i].interrupt_remapping_active()) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool test_q35(pci::Config config, const pci::Inventory& inventory, const acpi::Ecam& ecam) {

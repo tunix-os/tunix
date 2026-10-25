@@ -159,13 +159,28 @@ int main() {
     assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::none);
     assert(source == 0xfff8);
     result.registers += 4096;
-    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::topology);
+    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::absent);
     assert(source == 0xfff8); // Transactional failure.
     result.registers -= 4096;
     std::memcpy(e + 8, e, 8);
     table.records[0].length = 32;
     table.length = 80;
     assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::ambiguous);
+
+    // A scope owned by a different engine is absent locally, but duplicate
+    // ownership is ambiguous globally, including for a PCI-only engine.
+    table.records[0].length = 24;
+    table.records[1] = table.records[0];
+    table.records[1].offset = 72;
+    std::memcpy(table.bytes + 72, table.bytes + 48, 24);
+    table.bytes[80] ^= 0x10; // Distinct register aperture.
+    table.count = 2;
+    table.length = 96;
+    result.registers += 8192;
+    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::ambiguous);
+    table.count = 1;
+    e[1] = 10; // Unsupported multihop IOAPIC path cannot become local absence.
+    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::topology);
 
     device::Event event;
     using iommu::QueueSpace;

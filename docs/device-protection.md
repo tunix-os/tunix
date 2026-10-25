@@ -1017,7 +1017,7 @@ remains separate, explicit, and forbidden with live firmware.
 
 The resource fixture transport now routes through all copied ECAM allocations;
 it no longer tests a Q35 host ID, fixed ECAM placement or a single firmware root.
-The single-unit IOMMU emulator harness remains explicitly limited.
+The IOMMU emulator harness remains explicitly limited to two EDU devices and at most two units.
 
 ### P4: whole-unit takeover
 
@@ -1036,8 +1036,8 @@ through shared isolation groups to a fixed point. Such units retain a diagnostic
 reason and cannot invoke handoff providers or be consumed. Independently complete
 segments remain eligible. This does not admit dormant advanced capabilities or
 infer that an unsupported facility is disabled. Multi-unit/segment refusal and
-alias closure have sanitizer host coverage; active VM qualification remains
-single-unit VT-d.
+alias closure have sanitizer host coverage. Active VM qualification covers one or
+two VT-d engines in a single segment; cross-segment refusal remains synthetic coverage.
 
 Each unit needs trusted platform evidence covering firmware/SMM/non-PCI sources
 and device-specific handoff for **every** member, including aliases and devices
@@ -1051,9 +1051,12 @@ The engine now requires this plan instead of an arbitrary `Scope`; DMA attachmen
 and PCI MSI entries accept only requesters in its consumed unit. The caller pins
 the immutable catalog/discovery, serializes ownership, and retains the transport
 until all planned transitions are terminal. There is no userspace assertion path.
-The planner supports multiple units; the current emulator activation harness
-still deliberately exercises one unit. The engine still has bounded domain/table
-capacity and one trusted IOAPIC remapping bank. These are implementation limits,
+The emulator activation harness completes every planned unit handoff before
+enabling either engine, then binds each device by firmware scope and requester
+membership. It supports at most two units. The engine retains bounded domain/table
+capacity; only the firmware-selected IOAPIC owner installs an IOAPIC bank. PCI-only
+units enable interrupt remapping without fabricated IOAPIC entries. SCI delivery
+resumes after all required units are enabled and the IOAPIC owner is installed. These are implementation limits,
 not facts inferred from a host chipset.
 
 The only active platform/device handoff provider remains the explicit emulator
@@ -1214,8 +1217,8 @@ publication and the nonblocking revocation latch do not take it. This initial
 bounded adapter intentionally serializes control transactions, not queue I/O.
 It is not the short state lock described in D0: it may span VM work/copyout and
 bounded hardware waits, while catalog, descriptor and IRQ state locks never do.
-A per-unit controller mutex serializes bounded table/command submission. Owned
-controller objects now retain the engine binding, submission/fault locks,
+A per-unit controller mutex serializes bounded table/command submission. Controller
+objects retain the engine binding, submission/fault locks,
 fault IRQ/worker, containment latch and queue-test completion storage. Devices
 bind one controller for their boot-long lifetime. A separate group-index mutex
 serializes complete-catalog leases before taking a controller submission lock;
@@ -1224,8 +1227,7 @@ Manager identity remains independent of unit health, while lease/activation
 admission checks the selected controller. Uncertain containment still closes all
 controllers and stops the platform. The current one-unit profiles retain their
 BIOS/OVMF, multifunction, queue-pressure and overflow coverage during this refactor.
-Owned
-completion tokens wait outside it, under the affected grant's transition mutex
+Owned completion tokens wait outside the submission mutex, under the affected grant's transition mutex
 and Pending enrollment. The boot-long coherent status word is monotonic: fenced
 VT-d wait descriptors let a later completion subsume earlier batch markers
 without resetting a word still observed by another waiter. Tokens bind their
@@ -1485,15 +1487,21 @@ group ownership, DMA/IRQ, completion and retirement. Broader manager delegation,
 physical handoff procedures and disabled advanced-capability admission remain
 separate implementation work, not conclusions inferred from the synthetic tests.
 
-Active multi-unit/segment operation and cross-unit refusal propagation remain
-unqualified in a VM. The maintained QEMU rejects a second x86 vIOMMU in
-[`pc_machine_device_pre_plug_cb`](../qemu/hw/i386/pc.c). A two-`intel-iommu` launch
-reproduces that refusal before boot. This is not a host-CPU limitation: QEMU's
-machine has one IOMMU owner, VT-d realization maps one fixed MMIO aperture and
-installs one PCI-bus DMA router/IOAPIC address space, and ACPI generation describes
-that singleton. Removing the rejection alone would not create independent units.
-A faithful fixture needs per-unit apertures, disjoint requester routing, matching
-DMAR scopes and explicit IOAPIC ownership before tunix's active multi-unit runtime
-can be qualified. Running synthetic planner fixtures inside the guest would not
-close that hardware coverage gap. The queue and multifunction profiles require
-no additional QEMU patch.
+Active two-unit VT-d execution uses the maintained QEMU fork's explicit
+`tunix-split-devfn=24` fixture. It creates independent register apertures, tables,
+caches, queues and faults, routes one root-port subtree to the secondary engine,
+and emits matching DMAR scopes. The default engine retains INCLUDE_ALL and sole
+IOAPIC ownership. Only the host fixture knows these addresses/port identities;
+tunix uses its normal discovery, takeover and requester-resolution paths.
+The fixture rejects migration, host assignment and ATS/PASID/scalable profiles;
+see `qemu/README.tunix.md`. Arbitrary additional `-device intel-iommu` instances
+remain rejected. This is functional emulator qualification, not physical hardware
+or multi-segment qualification.
+
+`tools/iommu_test.py --multi-unit --interrupts --userspace` runs the two-engine
+BIOS/OVMF guest path. It requires both whole-unit handoffs, real DMA isolation and
+MSI delivery, wrong-index rejection, compatibility-message blocking, IOAPIC
+migration, and a completion token rejected by the other **live** engine before
+successful completion by its owner. Single-unit mode retains the ordered-token
+and multifunction regressions. Queue pressure and unit-local fault containment
+are the next qualification layer.

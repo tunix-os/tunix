@@ -478,11 +478,12 @@ uint64_t interrupt_low(uint32_t destination, uint8_t vector, bool level) {
 }
 }
 
-bool Engine::enable_interrupts(uint16_t ioapic_requester) {
+bool Engine::enable_interrupts(const uint16_t* ioapic_requester) {
     if (!healthy() || scope_.vendor != Vendor::intel || interrupts_ || !(read64(0x10) & 8)) {
         return false;
     }
-    const auto cpus = smp::online_count();
+    const auto cpus = ioapic_requester ? smp::online_count() : 0;
+    ioapic_owned_ = ioapic_requester != nullptr;
     message_base_ = cpus * vectors_per_cpu;
     unsigned entries = 256, size = 7;
     while (entries < message_base_ + 64) {
@@ -502,7 +503,7 @@ bool Engine::enable_interrupts(uint16_t ioapic_requester) {
         for (unsigned level = 0; level < 2; ++level) {
             for (unsigned vector = 0x30; vector < 0xe0; ++vector) {
                 const auto index = cpu * vectors_per_cpu + level * 176 + vector - 0x30;
-                table[index * 2 + 1] = ioapic_requester | (1 << 18); // SVT=SID, SQ=all bits.
+                table[index * 2 + 1] = *ioapic_requester | (1 << 18); // SVT=SID, SQ=all bits.
                 table[index * 2] = interrupt_low(destination, vector, level);
             }
         }
@@ -526,7 +527,7 @@ bool Engine::enable_interrupts(uint16_t ioapic_requester) {
 }
 
 bool Engine::ioapic_entry(uint32_t destination, uint8_t vector, bool level, uint64_t& entry) const {
-    if (!healthy() || !interrupt_ready_ || vector < 0x30 || vector >= 0xe0) {
+    if (!healthy() || !interrupt_ready_ || !ioapic_owned_ || vector < 0x30 || vector >= 0xe0) {
         return false;
     }
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {

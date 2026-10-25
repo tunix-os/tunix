@@ -270,7 +270,7 @@ ScopeError resolve_ioapic(const acpi::IoFirmware& firmware, const Scope& unit, u
         !(table.bytes[37] & 1)) {
         return ScopeError::unsupported;
     }
-    bool found = false;
+    bool found = false, owned = false;
     uint16_t source = 0;
     for (size_t r = 0; r < table.count; ++r) {
         const auto& record = table.records[r];
@@ -288,14 +288,15 @@ ScopeError resolve_ioapic(const acpi::IoFirmware& firmware, const Scope& unit, u
             }
             // Initial platform scope accepts a direct pseudo-BDF only. More
             // complex paths need explicit bridge traversal, never last-hop guessing.
-            if (e[1] != 8 || get(p + 6, 2) != unit.segment || get(p + 8, 8) != unit.registers) {
+            if (e[1] != 8) {
                 return ScopeError::topology;
             }
+            owned = get(p + 6, 2) == unit.segment && get(p + 8, 8) == unit.registers;
             source = (uint16_t(e[5]) << 8) | (e[6] << 3) | e[7];
             found = true;
         }
     }
-    if (!found) {
+    if (!found || !owned) {
         return ScopeError::absent;
     }
     requester = source;

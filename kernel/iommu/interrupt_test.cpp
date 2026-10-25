@@ -79,20 +79,45 @@ bool rejected(Engine& engine, uint16_t requester, unsigned reason) {
 }
 }
 
-bool test_interrupts(Engine& engine, const Scope* scopes, const acpi::Ecam& ecam,
+bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
+                     Engine* const units[2], const Scope* scopes, const acpi::Ecam& ecam,
                      const pci::Function* const functions[2], memory::DeviceMapping* devices) {
+    auto& engine = *units[0];
     const auto& scope = scopes[0];
     const auto& platform = acpi::platform();
-    uint16_t source;
-    if (platform.io_apic_count != 1 ||
-        resolve_ioapic(platform.io, scope, platform.io_apics[0].id, source) != ScopeError::none ||
-        !irq::finish_self_tests() || !acpi::pause_runtime_delivery() ||
-        !irq::remapping_quiescent() || !engine.enable_interrupts(source) ||
-        !irq::install_remapper(
+    Engine* ioapic = nullptr;
+    uint16_t source = 0;
+    if (platform.io_apic_count != 1 || count != plan.count()) {
+        return false;
+    }
+    for (size_t u = 0; u < count; ++u) {
+        uint16_t candidate;
+        const auto result =
+            resolve_ioapic(platform.io, plan.unit(u)->scope, platform.io_apics[0].id, candidate);
+        if (result == ScopeError::none) {
+            if (ioapic) {
+                return false;
+            }
+            ioapic = &engines[u];
+            source = candidate;
+        } else if (result != ScopeError::absent) {
+            return false;
+        }
+    }
+    if (!ioapic || !irq::finish_self_tests() || !acpi::pause_runtime_delivery() ||
+        !irq::remapping_quiescent()) {
+        return false;
+    }
+    for (size_t u = 0; u < count; ++u) {
+        if (!engines[u].enable_interrupts(&engines[u] == ioapic ? &source : nullptr)) {
+            return false;
+        }
+    }
+    if (!irq::install_remapper(
             [](void* p, uint32_t dest, uint8_t vector, bool level, uint64_t& entry) {
                 return static_cast<Engine*>(p)->ioapic_entry(dest, vector, level, entry);
             },
-            &engine)) {
+            ioapic)) {
         console::write("iommu: interrupt transition failed\n");
         return false;
     }
@@ -123,11 +148,11 @@ bool test_interrupts(Engine& engine, const Scope* scopes, const acpi::Ecam& ecam
         s.address = reinterpret_cast<volatile uint32_t*>(bytes + cap + 4);
         s.registers = static_cast<volatile uint32_t*>(devices[i].base);
         if (!irq::create_message(s.message, notify, &s) ||
-            !engine.interrupt(i, scopes[i].requester, x86::current_cpu().apic_id.value,
-                              s.message.vector)) {
+            !units[i]->interrupt(i, scopes[i].requester, x86::current_cpu().apic_id.value,
+                                 s.message.vector)) {
             return false;
         }
-        s.address[0] = engine.message_address(i);
+        s.address[0] = units[i]->message_address(i);
         s.address[1] = 0;
         s.data = reinterpret_cast<volatile uint16_t*>(bytes + cap + 12);
         *s.data = 0;
@@ -150,9 +175,10 @@ bool test_interrupts(Engine& engine, const Scope* scopes, const acpi::Ecam& ecam
         return false;
     }
     // Wrong table index cannot redirect A's message to B's handler.
+    // A shared engine rejects the foreign SID; separate tables reject the absent entry.
     a.address[0] = engine.message_address(1);
     a.registers[0x60 / 4] = 1;
-    if (!rejected(engine, scope.requester, 0x26) ||
+    if (!rejected(engine, scope.requester, units[0] == units[1] ? 0x26 : 0x22) ||
         __atomic_load_n(&b.deliveries, __ATOMIC_RELAXED) != 1 ||
         __atomic_load_n(&a.deliveries, __ATOMIC_RELAXED) != 2) {
         return false;
@@ -203,7 +229,7 @@ bool test_interrupts(Engine& engine, const Scope* scopes, const acpi::Ecam& ecam
         *s.control &= ~1u;
         (void)*s.control;
         s.registers[0x64 / 4] = ~0u;
-        if (!engine.remove_interrupt(i) || !irq::retire_message(s.message)) {
+        if (!units[i]->remove_interrupt(i) || !irq::retire_message(s.message)) {
             return false;
         }
         auto* command =
@@ -214,6 +240,9 @@ bool test_interrupts(Engine& engine, const Scope* scopes, const acpi::Ecam& ecam
     console::write(
         "iommu: MSI source validation, compatibility rejection, coalescing and IOAPIC migration verified\n");
     if (TUNIX_IOMMU_FAULT_OVERFLOW) {
+        if (units[0] != units[1]) {
+            return false;
+        }
         // Distinct requesters prevent same-source fault compression. Both IRTEs
         // are absent, and no record is consumed until the second request arrives.
         for (auto& s : sources) {

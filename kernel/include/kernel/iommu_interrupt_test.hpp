@@ -2,6 +2,6 @@
 #include <kernel/iommu.hpp>
 
 namespace kernel::iommu {
-bool test_interrupts(Engine&, const Scope*, const acpi::Ecam&, const pci::Function* const[2],
-                     memory::DeviceMapping*);
+bool test_interrupts(Engine*, size_t, const TakeoverPlan&, Engine* const[2], const Scope*,
+                     const acpi::Ecam&, const pci::Function* const[2], memory::DeviceMapping*);
 }

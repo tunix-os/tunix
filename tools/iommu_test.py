@@ -41,6 +41,10 @@ def require_runtime_evidence(args, text, label):
     if ('iommu: whole-unit handoff epoch=' not in text or
             text.count('pci: provider acquired epoch=') != 2):
         raise RuntimeError(f'{label}: missing generic acquisition/whole-unit handoff evidence')
+    if args.multi_unit and (sum(line.startswith('iommu: whole-unit handoff ') and line.endswith('units=2')
+                                for line in text.splitlines()) != 2 or
+                            'iommu: wrong live engine rejected completion; owner completed' not in text):
+        raise RuntimeError(f'{label}: missing two-engine handoff/completion evidence')
     if not args.require_acpi_runtime:
         return
     required = ['runtime retained profile=hardware',
@@ -62,6 +66,8 @@ def run(args, vendor):
         label += '-group-denial'
     if args.queue_pressure:
         label += '-queue-pressure'
+    if args.multi_unit:
+        label += '-multi-unit'
     if args.multifunction:
         label += '-multifunction'
     args.output.mkdir(parents=True, exist_ok=True)
@@ -85,6 +91,12 @@ def run(args, vendor):
                    '-device', 'edu,id=edu1,bus=bridge2,addr=1',
                    '-device', 'intel-iommu,id=vi,intremap=on' if vendor == 'intel' else 'amd-iommu,dma-remap=on',
                    *uefi.flags(args, work)]
+        if args.multi_unit:
+            model = 'intel-iommu,id=vi,intremap=on'
+            index = command.index(model)
+            del command[index - 1:index + 1]
+            index = command.index('-device')
+            command[index:index] = ['-device', model + ',tunix-split-devfn=24']
         if args.userspace:
             # Direct endpoints behind ACS-capable ports avoid conventional-bridge
             # alias groups. Configure only this explicit preboot emulator fixture.
@@ -328,6 +340,7 @@ def main():
     parser.add_argument('--retirement', choices=['quarantine', 'timeout', 'readback', 'overflow'])
     parser.add_argument('--userspace', action='store_true')
     parser.add_argument('--queue-pressure', action='store_true')
+    parser.add_argument('--multi-unit', action='store_true')
     parser.add_argument('--multifunction', action='store_true')
     parser.add_argument('--group-denial', action='store_true')
     parser.add_argument('--trace', action='store_true')
@@ -337,6 +350,8 @@ def main():
     parser.add_argument('--timeout', type=float, default=90)
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.multi_unit and (args.vendor != 'intel' or args.multifunction or args.fault_overflow):
+        parser.error('--multi-unit requires Intel and separate ports, excludes fatal overflow')
     if args.multifunction and (not args.userspace or not args.interrupts or args.queue_pressure or args.retirement or args.group_denial or args.fault_overflow):
         parser.error('--multifunction requires --userspace --interrupts and excludes injections')
     if args.queue_pressure and (not args.userspace or not args.interrupts or args.retirement or args.group_denial or args.fault_overflow):
