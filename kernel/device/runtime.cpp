@@ -313,6 +313,17 @@ bool idle(Device& d) {
     return false;
 }
 
+bool retire_cpu_writes(Device& d) {
+    // All user aliases and their shootdowns retired before this provider hook.
+    // EDU's side-effect-free identity read orders the earlier doorbells before
+    // the following idle observation. An absent readback never certifies reuse.
+    // This reviewed emulator procedure does not qualify physical PCIe fabrics.
+    asm volatile("mfence" ::: "memory");
+    const auto identity = regs(d)[0];
+    asm volatile("mfence" ::: "memory");
+    return identity == 0x010000ed;
+}
+
 bool sanitize(Device& d, Grant& g) {
     // EDU has no FLR. Its reviewed reuse procedure is idle + clear status +
     // overwrite the entire internal buffer before exposing a new owner.
@@ -414,7 +425,7 @@ void cleanup(Grant& g) {
     }
     detach_cpu(g);
     auto& d = devices[g.device];
-    bool reusable = true;
+    bool reusable = true, writes_retired = true;
     {
         Lock unit(unit_control);
         if (g.group.held() && !group_claims.close(g.group)) {
@@ -428,7 +439,8 @@ void cleanup(Grant& g) {
         }
         // Device waits own only this grant's transition mutex. Other devices
         // and fault intake must progress even when this one never becomes idle.
-        reusable = idle(d);
+        writes_retired = retire_cpu_writes(d);
+        reusable = writes_retired && idle(d);
         if (reusable && d.domain->attached) {
             reusable = sanitize(d, g);
         }
@@ -511,12 +523,17 @@ void cleanup(Grant& g) {
         g.events.notify();
         put(&g); // Membership pin; caller retains its own pin.
     } else {
-        __atomic_store_n(&g.reason, unsigned(TUNIX_DEVICE_REASON_BUSY), __ATOMIC_RELEASE);
+        __atomic_store_n(
+            &g.reason,
+            unsigned(writes_retired ? TUNIX_DEVICE_REASON_BUSY : TUNIX_DEVICE_REASON_READBACK),
+            __ATOMIC_RELEASE);
         {
             LockedIrq guard(g.event_lock);
             g.status_phase = TUNIX_DEVICE_QUARANTINED;
         }
-        console::write("device: quarantined busy EDU; arena and lease retained\n");
+        console::write(writes_retired
+                           ? "device: quarantined busy EDU; arena and lease retained\n"
+                           : "device: quarantined missing readback; arena and lease retained\n");
         g.events.notify();
     }
 }

@@ -192,6 +192,45 @@ void quota(int manager) {
     printf("device-user: retained quota/generation/reclamation passed\n");
 }
 
+void posted_writes(int manager) {
+    auto l = lease(manager);
+    int go[2], ready[2];
+    check(!pipe(go) && !pipe(ready), "posted-write pipes");
+    const auto pid = fork();
+    check(pid >= 0, "posted-write driver fork");
+    if (!pid) {
+        discard(l.ticket, go[0], ready[1]);
+        edu::Device d;
+        d.claim(l.ticket);
+        char byte = 1;
+        check(write(ready[1], &byte, 1) == 1 && read(go[0], &byte, 1) == 1, "posted-write barrier");
+        auto* r = reinterpret_cast<volatile uint64_t*>(d.mmio);
+        r[0x80 / 8] = 0x40000;
+        r[0x88 / 8] = 0x2000;
+        r[0x90 / 8] = 256;
+        r[0x98 / 8] = 3;
+        check(!(r[0x98 / 8] & 1), "held doorbell is invisible to idle polling");
+        _exit(0); // Cleanup must read back before accepting an idle observation.
+    }
+    close(l.ticket);
+    close(go[0]);
+    close(ready[1]);
+    char byte;
+    check(read(ready[0], &byte, 1) == 1, "posted-write driver ready");
+    printf("device-user: QEMU posted-write injection ready\n");
+    fflush(stdout);
+    char line[8]{};
+    check(read(0, line, sizeof(line)) >= 1 && line[0] == 'p', "host posted-write injection");
+    check(write(go[1], &byte, 1) == 1, "posted-write release");
+    close(go[1]);
+    close(ready[0]);
+    collect(pid);
+    check(!terminal(l.supervisor).bytes, "posted-write drain permits reclamation");
+    close(l.supervisor);
+    exercise(manager, Case::revoke);
+    printf("device-user: posted-write retirement and safe reuse passed\n");
+}
+
 void injection(int manager) {
     auto l = lease(manager, 1);
     int go[2], ready[2];
@@ -224,7 +263,7 @@ void injection(int manager) {
     fflush(stdout);
     // Host QMP sets the fault fixture after activation, then sends q/t + Enter.
     char line[8]{};
-    check(read(0, line, sizeof(line)) >= 1 && (line[0] == 'q' || line[0] == 't'),
+    check(read(0, line, sizeof(line)) >= 1 && (line[0] == 'q' || line[0] == 't' || line[0] == 'r'),
           "host-selected retirement injection");
     check(write(go[1], &byte, 1) == 1 && read(ready[0], &byte, 1) == 1, "injection DMA running");
     close(go[1]);
@@ -237,24 +276,30 @@ void injection(int manager) {
     }
     // The host leaves EDU busy for longer than the kernel's two-second drain
     // budget. STATUS and repeated REVOKE must not wait for that control mutex.
-    const auto start = monotonic_ns();
-    auto progress = request(TUNIX_DEVICE_STATUS);
-    check(call(l.supervisor, progress) && progress.state == TUNIX_DEVICE_REVOKING &&
-              progress.bytes == 8192,
-          "status observes in-progress busy retirement");
-    progress = request(TUNIX_DEVICE_REVOKE);
-    check(call(l.supervisor, progress) && monotonic_ns() - start < 1000000000,
-          "status/revoke progress independently of device drain");
-    printf("device-user: status/revoke progressed during busy retirement\n");
-    exercise(manager, Case::fault);
-    progress = request(TUNIX_DEVICE_STATUS);
-    check(call(l.supervisor, progress) && progress.state == TUNIX_DEVICE_REVOKING,
-          "independent DMA/IRQ/fault retirement completes before busy peer drain");
-    printf(
-        "device-user: independent activation/DMA/IRQ/fault retirement during busy drain passed\n");
+    if (line[0] == 'q') {
+        const auto start = monotonic_ns();
+        auto progress = request(TUNIX_DEVICE_STATUS);
+        check(call(l.supervisor, progress) && progress.state == TUNIX_DEVICE_REVOKING &&
+                  progress.bytes == 8192,
+              "status observes in-progress busy retirement");
+        progress = request(TUNIX_DEVICE_REVOKE);
+        check(call(l.supervisor, progress) && monotonic_ns() - start < 1000000000,
+              "status/revoke progress independently of device drain");
+        printf("device-user: status/revoke progressed during busy retirement\n");
+        exercise(manager, Case::fault);
+        progress = request(TUNIX_DEVICE_STATUS);
+        check(call(l.supervisor, progress) && progress.state == TUNIX_DEVICE_REVOKING,
+              "independent DMA/IRQ/fault retirement completes before busy peer drain");
+        printf(
+            "device-user: independent activation/DMA/IRQ/fault retirement during busy drain passed\n");
+    }
     auto status = terminal(l.supervisor, TUNIX_DEVICE_QUARANTINED);
-    check(status.bytes == 8192 && status.argument == TUNIX_DEVICE_REASON_BUSY,
-          "busy device quarantined with retained arena");
+    check(status.bytes == 8192 && status.argument == (line[0] == 'r' ? TUNIX_DEVICE_REASON_READBACK
+                                                                     : TUNIX_DEVICE_REASON_BUSY),
+          "unproven reuse quarantined with retained arena");
+    if (line[0] == 'r') {
+        printf("device-user: missing readback refused reuse and retained backing\n");
+    }
     auto r = edu::lease_request(manager, 1);
     check(!call(manager, r) && errno == EBUSY, "quarantined requester cannot be reused");
     pause_ms(6000); // Allow the intentionally late real EDU DMA callback to fire.
@@ -311,6 +356,7 @@ extern "C" int device_retirement_tests(int manager) {
     exercise(manager, Case::exec);
     printf("device-user: revoke/close/death/fault/stale-mapping/exec passed\n");
     quota(manager);
+    posted_writes(manager);
     injection(manager);
     return manager_loss(manager);
 }

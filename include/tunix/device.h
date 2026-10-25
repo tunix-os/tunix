@@ -32,7 +32,7 @@ enum {
 };
 
 /* STATUS.argument on grant handles; the first revoke cause is retained unless
- * a failed reuse procedure establishes the more specific BUSY quarantine. */
+ * a failed reuse procedure establishes the more specific BUSY/READBACK quarantine. */
 enum {
     TUNIX_DEVICE_REASON_NONE,
     TUNIX_DEVICE_REASON_REVOKED,
@@ -40,6 +40,7 @@ enum {
     TUNIX_DEVICE_REASON_FAULT,
     TUNIX_DEVICE_REASON_BUSY,
     TUNIX_DEVICE_REASON_LAST_SLOT,
+    TUNIX_DEVICE_REASON_READBACK,
 };
 
 /* Zero all output/reserved fields on input. A failed copy may leave tentative

@@ -241,6 +241,11 @@ grants' containment work; update this bound with grant counts/command shapes.
 BIOS/OVMF retirement
 tests require independent activation, DMA/IRQ and attributed-fault retirement
 while another device is stuck draining.
+The EDU provider performs identity readback after CPU alias retirement and before
+idle/sanitize. The maintained QEMU fork includes a one-shot held-doorbell fixture
+and a missing-readback fixture. Retirement targets require actual readback flush
+and safe reuse; `test-device-readback` and `-uefi` require READBACK quarantine and
+retained backing after late DMA rejection. This is emulator-provider qualification.
 
 General management P1–P4 adds an immutable epoch/record catalog and a firmware-derived
 resource tree on complete discovery. Read the implemented P1–P4 contracts in

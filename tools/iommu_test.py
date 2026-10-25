@@ -101,15 +101,38 @@ def run(args, vendor):
                     (args.output / f'{label}.groups.json').write_text(json.dumps(evidence, indent=2) + '\n')
                     qmp_commands(qmp, [('cont', {})])
                 injected = False
+                posted_injected = posted_verified = False
                 dma_before = None
                 deadline = time.monotonic() + args.timeout
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if args.retirement and not posted_injected and 'device-user: QEMU posted-write injection ready' in text:
+                        path = '/machine/peripheral/edu0'
+                        results = qmp_commands(qmp, [
+                            ('qom-set', {'path': path, 'property': 'tunix-posted-delay-ms', 'value': 5000}),
+                            ('qom-get', {'path': path, 'property': 'tunix-posted-delay-ms'}),
+                        ])
+                        if results[1] != 5000:
+                            raise RuntimeError('posted-write fixture readback mismatch')
+                        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key})
+                                          for key in ['p', 'ret']])
+                        posted_injected = True
+                    if posted_injected and not posted_verified and 'device-user: posted-write retirement and safe reuse passed' in text:
+                        values = qmp_commands(qmp, [('qom-get', {'path': '/machine/peripheral/edu0', 'property': prop})
+                                                  for prop in ['tunix-posted-delay-ms', 'tunix-posted-flushes']])
+                        if values != [0, 1]:
+                            raise RuntimeError(f'posted-write flush evidence missing: {values}')
+                        (args.output / f'{label}.posted-write.json').write_text(json.dumps({
+                            'configured_delay_ms': 5000, 'remaining_one_shot_delay_ms': values[0],
+                            'readback_flushes': values[1], 'guest_safe_reuse': True,
+                        }, indent=2) + '\n')
+                        posted_verified = True
                     if args.retirement and not injected and 'device-user: QEMU retirement injection ready' in text:
-                        path = '/machine/peripheral/' + ('edu1' if args.retirement == 'quarantine' else 'vi')
-                        prop = 'tunix-dma-delay-ms' if args.retirement == 'quarantine' else 'tunix-qi-stall'
-                        value = 5000 if args.retirement == 'quarantine' else True
-                        if args.retirement == 'quarantine':
+                        device_fault = args.retirement in ('quarantine', 'readback')
+                        path = '/machine/peripheral/' + ('edu1' if device_fault else 'vi')
+                        prop = 'tunix-dma-delay-ms' if device_fault else 'tunix-qi-stall'
+                        value = 5000 if device_fault else True
+                        if device_fault:
                             dma_before = qmp_commands(qmp, [('qom-get', {'path': path, 'property': prop})
                                 for prop in ['tunix-dma-completions', 'tunix-dma-failures']])
                         results = qmp_commands(qmp, [
@@ -118,12 +141,20 @@ def run(args, vendor):
                         ])
                         if results[1] != value:
                             raise RuntimeError('fault injection readback mismatch')
+                        if args.retirement == 'readback':
+                            readback = qmp_commands(qmp, [
+                                ('qom-set', {'path': path, 'property': 'tunix-readback-failure', 'value': 1}),
+                                ('qom-get', {'path': path, 'property': 'tunix-readback-failure'}),
+                            ])
+                            if readback[1] != 1:
+                                raise RuntimeError('readback-failure fixture mismatch')
                         (args.output / f'{label}.injection.json').write_text(json.dumps({
                             'path': path, 'property': prop, 'value': value, 'readback': results[1],
                             'dma_before': dma_before,
+                            'missing_readback': args.retirement == 'readback',
                         }, indent=2) + '\n')
                         qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key})
-                                          for key in [('q' if args.retirement == 'quarantine' else 't'), 'ret']])
+                                          for key in [{'quarantine': 'q', 'readback': 'r', 'timeout': 't'}[args.retirement], 'ret']])
                         injected = True
                     if (args.retirement == 'timeout' and
                             'IOMMU containment uncertain; all backing retained' in text and
@@ -131,7 +162,7 @@ def run(args, vendor):
                         required = ['device-user: retained quota/generation/reclamation passed',
                                     'iommu: queued completion timed out; publication retained',
                                     'device: containment stop DMA bytes=8192; bus masters disabled']
-                        if not injected or not all(marker in text for marker in required) or 'keytest: ready>' in text:
+                        if not injected or not posted_verified or not all(marker in text for marker in required) or 'keytest: ready>' in text:
                             raise RuntimeError(f'{label}: incomplete invalidation timeout evidence')
                         require_runtime_evidence(args, text, label)
                         print(f'PASS {label}: stalled real invalidation queue, peer fatal NMI, 8192 DMA bytes retained')
@@ -167,14 +198,17 @@ def run(args, vendor):
                     require_runtime_evidence(args, text, label)
                     print(f'PASS {label}: merged catalog group refused; no user grant/backing retained')
                     return
-                if args.retirement == 'quarantine':
+                if args.retirement in ('quarantine', 'readback'):
                     required = ['device-user: revoke/close/death/fault/stale-mapping/exec passed',
                                 'device-user: retained quota/generation/reclamation passed',
                                 'device-user: late DMA blocked; quarantined arena retained',
                                 'device-user: manager death revoked living driver',
                                 'device-user: retirement and retained quarantine tests passed']
-                    if not injected or not all(marker in text for marker in required):
+                    if not injected or not posted_verified or not all(marker in text for marker in required):
                         raise RuntimeError(f'{label}: incomplete retirement evidence')
+                    if (args.retirement == 'readback' and
+                            'device-user: missing readback refused reuse and retained backing' not in text):
+                        raise RuntimeError(f'{label}: missing readback did not prevent reuse')
                     dma_after = qmp_commands(qmp, [('qom-get', {'path': '/machine/peripheral/edu1', 'property': prop})
                         for prop in ['tunix-dma-completions', 'tunix-dma-failures']])
                     if dma_before is None or dma_after != [value + 1 for value in dma_before]:
@@ -254,7 +288,7 @@ def main():
     parser.add_argument('--vendor', choices=['intel', 'amd', 'both'], default='intel')
     parser.add_argument('--memory', default='512M')
     parser.add_argument('--require-high', action='store_true')
-    parser.add_argument('--retirement', choices=['quarantine', 'timeout'])
+    parser.add_argument('--retirement', choices=['quarantine', 'timeout', 'readback'])
     parser.add_argument('--userspace', action='store_true')
     parser.add_argument('--group-denial', action='store_true')
     parser.add_argument('--trace', action='store_true')

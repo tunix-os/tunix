@@ -1281,13 +1281,19 @@ checks, not physical hardware or performance evidence.
 
 D6 is complete for the Intel/Q35 laboratory scope. It does **not** qualify a
 physical reset sequence, AMD-Vi, arbitrary devices, or recovery from quarantine.
-EDU has no qualified FLR: its normal reuse certificate requires idle state and
-sanitizing its whole internal DMA buffer. If the device remains busy beyond the
+EDU has no qualified FLR: after acknowledged CPU mapping retirement its provider
+fences and reads the side-effect-free identity register before observing idle or
+sanitizing its whole internal DMA buffer. This orders an earlier posted doorbell
+before the idle/drain decision in the reviewed emulator model. A missing readback
+never certifies reuse and retains the grant/arena in quarantine. Physical fabrics
+and other device readback/reset sequences still need independent qualification.
+If the device remains busy beyond the
 bounded drain deadline, reset/reuse is unproven and the lease stays QUARANTINED
 until reboot. No unsafe reset or early page recycling is substituted.
 
 The runtime now records the first revoke cause (explicit, final operating/ticket
-slot, owner loss or attributed fault), with BUSY identifying failed device reuse.
+slot, owner loss or attributed fault), with BUSY identifying a failed idle/reuse
+procedure and READBACK identifying missing posted-write retirement evidence.
 Bootstrap STATUS independently accounts for arena bytes, retained grant metadata,
 and runtime fault records. Arena charge follows actual contiguous-page allocation
 and successful release; it survives FD close, driver exit, manager exit and zombie
@@ -1301,6 +1307,11 @@ checks stalled/resumed invalidation completion, delayed EDU DMA contents, and a
 late callback denied after bus-master removal. Guest tests set these properties
 through QMP only after the target grant is active; every run retains readback.
 The guest cannot enable the fixtures through its MMIO or descriptor ABI.
+The posted-write fixture holds one doorbell and its payload for five seconds
+while RUN still reads idle. Cleanup's identity read flushes that command; the
+runner requires a real flush counter increment, drained DMA and subsequent safe
+reuse. A separate missing-readback profile returns an invalid identity, requires
+quarantine, and observes the late DMA fail with the original backing retained.
 
 `IOMMU_RETIRE_TEST=1` requires the D5 profile and adds these gates:
 
@@ -1312,6 +1323,8 @@ The guest cannot enable the fixtures through its MMIO or descriptor ABI.
 | Final operating slot via dup2 replacement | Earlier operating/IRQ duplicate close preserves ACTIVE; final operating slot triggers retirement even with a retained IRQ handle |
 | Device descriptor transfer | SCM_RIGHTS rejects the operating handle |
 | Owner death during DMA | RUN is observed before exit; cleanup drains and retires the generation |
+| Posted doorbell after owner exit | RUN appears idle until readback; actual flush/drain precedes reclamation and safe reuse |
+| Missing readback | READBACK quarantine retains backing and the later real DMA is denied |
 | Unmapped IOVA | Real VT-d fault revokes the correctly attributed owner |
 | Stale MMIO and arena addresses | Separate children receive SIGSEGV after retirement |
 | Exec | Failed lookup preserves usable DMA; successful exec closes operating FD and removes CPU authority |
@@ -1340,6 +1353,8 @@ make -j2 test-device-retirement
 make -j2 test-device-retirement-uefi
 make -j2 test-device-invalidation-timeout
 make -j2 test-device-invalidation-timeout-uefi
+make -j2 test-device-readback
+make -j2 test-device-readback-uefi
 ```
 
 ## Validation commands and scope
@@ -1378,10 +1393,11 @@ Historical passes and local evidence paths are consolidated in
 
 The common group gate and its EDU provider now connect the P1–P4 mechanisms to
 userspace grants. Next in the [general v1 sequence](#implementation-sequence-and-acceptance-gates)
-are posted-write retirement, queue backpressure/owned completions and more precise
-refusal where dependency closure permits it. Catalog-scoped manager views, fixed
-grant-owned arenas, local status/ARM and independent device/fault workers are
-implemented; additional provider profiles and independent manager delegation
+are scoped unit containment and more precise refusal where dependency closure
+permits it. Catalog-scoped manager views, fixed grant-owned arenas, local
+status/ARM, independent device/fault workers, queued completion ownership and
+backpressure, and EDU posted-write retirement are implemented. Additional
+provider profiles and independent manager delegation
 remain separate authority extensions. No grant may bypass unresolved catalog obligations. Device-specific
 policies and manager scopes require review when adding providers; the fixed EDU
 ABI remains laboratory-only even though it now uses the common admission path.

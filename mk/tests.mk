@@ -806,6 +806,12 @@ test-device-invalidation-timeout: device-retirement-images
 test-device-invalidation-timeout-uefi: device-retirement-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement timeout --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
 
+.PHONY: test-device-readback test-device-readback-uefi
+test-device-readback: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement readback --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
+test-device-readback-uefi: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement readback --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
+
 .PHONY: test-acpi-runtime test-acpi-runtime-uefi
 test-acpi-runtime: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-runtime" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 ACPI_HARDWARE=0 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
