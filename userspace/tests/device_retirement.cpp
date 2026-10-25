@@ -130,6 +130,8 @@ void exercise(int manager, Case mode) {
             send_rejected(d.operating);
             auto r = request(TUNIX_DEVICE_REVOKE);
             check(call(d.operating, r) && call(d.operating, r), "idempotent revoke");
+            r = request(TUNIX_DEVICE_ARM);
+            check(!call(d.irq, r) && errno == EPERM, "late ARM cannot reopen revoked source");
         }
         const auto status = terminal(status_fd);
         check(!status.bytes, "exact arena reclamation");
@@ -230,6 +232,17 @@ void injection(int manager) {
         (void)terminal(l.supervisor);
         check(false, "stalled invalidation incorrectly completed");
     }
+    // The host leaves EDU busy for longer than the kernel's two-second drain
+    // budget. STATUS and repeated REVOKE must not wait for that control mutex.
+    const auto start = monotonic_ns();
+    auto progress = request(TUNIX_DEVICE_STATUS);
+    check(call(l.supervisor, progress) && progress.state == TUNIX_DEVICE_REVOKING &&
+              progress.bytes == 8192,
+          "status observes in-progress busy retirement");
+    progress = request(TUNIX_DEVICE_REVOKE);
+    check(call(l.supervisor, progress) && monotonic_ns() - start < 1000000000,
+          "status/revoke progress independently of device drain");
+    printf("device-user: status/revoke progressed during busy retirement\n");
     auto status = terminal(l.supervisor, TUNIX_DEVICE_QUARANTINED);
     check(status.bytes == 8192 && status.argument == TUNIX_DEVICE_REASON_BUSY,
           "busy device quarantined with retained arena");

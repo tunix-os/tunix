@@ -189,6 +189,9 @@ def run(args, vendor):
                     if marker not in text:
                         raise RuntimeError(f'{label}: missing evidence {marker}')
                 if args.userspace:
+                    if (args.retirement == 'quarantine' and
+                            'device-user: status/revoke progressed during busy retirement' not in text):
+                        raise RuntimeError(f'{label}: status/revoke blocked behind cleanup')
                     for marker in ['device: catalog group gate ready',
                                    'isolation-groups=3 grants=0',
                                    'device-user: confined EDU service DMA/IRQ copied/shared requests passed',

@@ -40,7 +40,7 @@ struct Device {
 
 struct Grant {
     explicit Grant(uint64_t generation, unsigned index)
-        : lifecycle({generation, 1}), device(index) {}
+        : lifecycle({generation, 1}), device(index), generation(generation) {}
 
     unsigned references = 1;
     unsigned reason = TUNIX_DEVICE_REASON_NONE;
@@ -58,6 +58,12 @@ struct Grant {
     uint64_t physical = 0;
     uintptr_t mmio = 0, arena = 0;
     SpinLock event_lock;
+    // Published control snapshot; lifecycle/backing mutations remain under control.
+    // IRQ arming, activation and revoke serialize under this short local lock.
+    const uint64_t generation;
+    unsigned status_phase = TUNIX_DEVICE_PREPARING;
+    uint64_t status_bytes = 0;
+    bool event_active = false;
     Event event;
     ipc::PollSource events;
 };
@@ -148,7 +154,13 @@ void revoke(Grant& g, unsigned reason = TUNIX_DEVICE_REASON_REVOKED) {
     unsigned unset = TUNIX_DEVICE_REASON_NONE;
     __atomic_compare_exchange_n(&g.reason, &unset, reason, false, __ATOMIC_RELEASE,
                                 __ATOMIC_RELAXED);
-    __atomic_store_n(&g.revoked, true, __ATOMIC_RELEASE);
+    {
+        LockedIrq guard(g.event_lock);
+        __atomic_store_n(&g.revoked, true, __ATOMIC_RELEASE);
+        // Hardware teardown owns masking. Closing event admission under the same
+        // lock as ARM guarantees no later ARM can enable a retiring source.
+        g.event_active = false;
+    }
     g.events.notify();
     wake_worker();
 }
@@ -312,13 +324,15 @@ bool sanitize(Device& d, Grant& g) {
 
 void interrupt(void* context) {
     auto& d = *static_cast<Device*>(context);
-    mask(d);
     if (auto* g = d.routed) {
         {
             LockedIrq guard(g->event_lock);
+            mask(d);
             g->event.publish();
         }
         g->events.notify();
+    } else {
+        mask(d);
     }
 }
 
@@ -463,10 +477,19 @@ void cleanup(Grant& g) {
             LockedIrq guard(catalog_lock);
             d.grant = nullptr;
         }
+        {
+            LockedIrq guard(g.event_lock);
+            g.status_bytes = 0;
+            g.status_phase = TUNIX_DEVICE_RETIRED;
+        }
         g.events.notify();
         put(&g); // Membership pin; caller retains its own pin.
     } else {
         __atomic_store_n(&g.reason, unsigned(TUNIX_DEVICE_REASON_BUSY), __ATOMIC_RELEASE);
+        {
+            LockedIrq guard(g.event_lock);
+            g.status_phase = TUNIX_DEVICE_QUARANTINED;
+        }
         console::write("device: quarantined busy EDU; arena and lease retained\n");
         g.events.notify();
     }
@@ -792,6 +815,10 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
         return -TU_ENOMEM;
     }
     __atomic_add_fetch(&arena_bytes, uint64_t(arena_pages * 4096), __ATOMIC_RELEASE);
+    {
+        LockedIrq guard(g.event_lock);
+        g.status_bytes = arena_pages * 4096;
+    }
     auto* bytes = static_cast<uint8_t*>(memory::physical_pointer({g.physical}));
     for (unsigned i = 0; i < arena_pages * 4096; ++i) {
         bytes[i] = 0;
@@ -840,6 +867,10 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
         }
         __atomic_sub_fetch(&arena_bytes, uint64_t(arena_pages * 4096), __ATOMIC_RELEASE);
         g.physical = 0;
+        {
+            LockedIrq guard(g.event_lock);
+            g.status_bytes = 0;
+        }
     }
     return result;
 }
@@ -863,6 +894,10 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         }
     }
     auto& d = devices[g.device];
+    {
+        LockedIrq guard(g.event_lock);
+        g.status_phase = TUNIX_DEVICE_ACTIVATING;
+    }
     if (!g.lifecycle.publish_hardware(g.publication) || !engine->prepare(*d.domain) ||
         !engine->map(*d.domain, 0x1000, g.physical, true, true) ||
         !engine->map(*d.domain, 0x2000, g.physical + 4096, true, true)) {
@@ -910,8 +945,16 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             return -TU_EIO;
         }
     }
-    *d.msi |= 1;
-    (void)*d.msi;
+    {
+        LockedIrq guard(g.event_lock);
+        if (__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE)) {
+            return -TU_EIO;
+        }
+        g.event_active = true;
+        g.status_phase = TUNIX_DEVICE_ACTIVE;
+        *d.msi |= 1;
+        (void)*d.msi;
+    }
     return 0;
 }
 
@@ -962,9 +1005,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         return lease(p, request, transfer, file);
     } else if (h.grant) {
         auto& g = *h.grant;
-        Bsp bsp;
-        Lock control(g.control);
         if (h.kind == Kind::ticket && request.operation == TUNIX_DEVICE_CLAIM) {
+            Lock control(g.control);
             return claim(g, p, request, transfer, file);
         }
         {
@@ -977,15 +1019,15 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
             }
         }
         if (request.operation == TUNIX_DEVICE_STATUS) {
-            request.state = unsigned(g.lifecycle.phase());
+            LockedIrq guard(g.event_lock);
+            request.state = g.status_phase;
             if (__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE) &&
                 request.state < TUNIX_DEVICE_REVOKING) {
                 request.state = TUNIX_DEVICE_REVOKING;
             }
-            request.generation = g.lifecycle.stamp().generation;
+            request.generation = g.generation;
             request.argument = __atomic_load_n(&g.reason, __ATOMIC_ACQUIRE);
-            request.bytes = g.physical ? arena_pages * 4096 : 0;
-            LockedIrq guard(g.event_lock);
+            request.bytes = g.status_bytes;
             request.sequence = g.event.sequence;
         } else if (request.operation == TUNIX_DEVICE_REVOKE &&
                    (h.kind == Kind::operating || h.kind == Kind::supervisor)) {
@@ -999,15 +1041,21 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 }
             }
             if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_PREPARE) {
+                Bsp bsp;
+                Lock control(g.control);
                 return prepare(g, p, request, transfer, file);
             }
             if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_ACTIVATE) {
+                Bsp bsp;
+                Lock control(g.control);
                 return activate(g, p, file);
             }
-            if (h.kind == Kind::interrupt && request.operation == TUNIX_DEVICE_ARM &&
-                g.lifecycle.phase() == Phase::active) {
+            if (h.kind == Kind::interrupt && request.operation == TUNIX_DEVICE_ARM) {
                 auto& d = devices[g.device];
                 LockedIrq guard(g.event_lock);
+                if (!g.event_active || __atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE)) {
+                    return -TU_EPERM;
+                }
                 if (!g.event.acknowledge(request.argument)) {
                     return -TU_EINVAL;
                 }

@@ -225,6 +225,10 @@ The laboratory device ABI is version 2: PREPARE publishes one IRQ descriptor and
 the fixed grant-owned DMA arena's VA/IOVA/size. There is no separate DMA FD.
 Device userspace tests exercise full-table and failed-copyout rollback, setup
 with one free slot, and retirement with retained IRQ references.
+STATUS/ARM and REVOKE stay on the caller's CPU. The short event lock protects
+published phase/charge snapshots and serializes ARM with IRQ/activation/revoke;
+none of these operations waits for the per-grant cleanup mutex. Device retirement
+tests require status/revoke progress during an injected busy-device drain.
 
 General management P1–P4 adds an immutable epoch/record catalog and a firmware-derived
 resource tree on complete discovery. Read the implemented P1–P4 contracts in

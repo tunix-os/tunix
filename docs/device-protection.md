@@ -1180,9 +1180,13 @@ It is not the short state lock described in D0: it may span VM work/copyout and
 bounded hardware waits, while catalog, descriptor and IRQ state locks never do.
 A per-unit controller mutex currently also spans device idle/sanitization and
 IRQ retirement waits; a single BSP worker handles cleanup and unit faults.
-Every grant-bound ioctl, including STATUS and ARM, migrates to the BSP and
-takes the transaction mutex. These are scalability/availability gaps relative to
-general v1, not required controller semantics. No locks are held while
+STATUS reads a short event-lock-protected phase/charge snapshot on the caller's
+CPU. ARM uses that same lock to serialize MSI masking/rearming with interrupt
+publication, activation and the revoke latch; it cannot enable a revoked source.
+REVOKE closes admission without taking the transition mutex. CLAIM also stays
+on the caller's CPU; hardware setup/activation and cleanup remain BSP-affine.
+The long unit lock and shared cleanup/fault worker remain availability gaps
+relative to general v1. No locks are held while
 waiting for exec's CPU-detachment condition. Setup, activation, CPU publication
 and retirement retain D0 Pending enrollment until their operations settle.
 
@@ -1265,6 +1269,7 @@ The guest cannot enable the fixtures through its MMIO or descriptor ABI.
 | Case | Required evidence |
 | --- | --- |
 | Explicit revoke and repeated revoke | Terminal state, zero arena bytes, fork permitted after CPU detachment |
+| Control during busy drain | STATUS reports REVOKING with charged backing and REVOKE returns within one second during the injected two-second device drain; late ARM refuses |
 | Final operating slot via dup2 replacement | Earlier operating/IRQ duplicate close preserves ACTIVE; final operating slot triggers retirement even with a retained IRQ handle |
 | Device descriptor transfer | SCM_RIGHTS rejects the operating handle |
 | Owner death during DMA | RUN is observed before exit; cleanup drains and retires the generation |
