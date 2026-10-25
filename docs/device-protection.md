@@ -1416,3 +1416,61 @@ completed guest checks but failed the late-helper affinity audit. These are
 functional results, not performance evidence. Logs/reports are retained under
 `build/acpi-runtime/validation/`. Live regions, SCI synchronization and firmware
 takeover remain subsequent stages; the QEMU fork is unchanged.
+
+### A2: live firmware and operation-region access
+
+The staged `ACPI_RUNTIME=1 ACPI_HARDWARE=1` profile now uses live SystemMemory,
+SystemIO and PCIConfig adapters. The same upstream PCI namespace/bridge resolver
+and validated MCFG/legacy routing run on every platform. No production code
+recognizes Q35 identities or fixture BAR addresses. Basic PCI header writes stay
+under device ownership control; CF8 accesses share the inventory selector lock.
+Kernel controller, keyboard, console and clock resources remain protected.
+Hardware-profile initialization errors stop boot; a reset of interpreter objects
+is not evidence that firmware hardware writes were rolled back.
+
+Multiboot2 requests and validates the optional EFI memory-map tag, including
+descriptor stride/version and range arithmetic. Live firmware mappings choose WB
+when supported by firmware RAM/cache metadata and otherwise UC; unsupported
+cache-only descriptions, read/write protection conflicts and ambiguous overlaps
+are rejected. Allocator, module, boot-information, kernel and display aliases are
+excluded. Ordinary UC mapping APIs cannot create conflicting aliases of firmware
+pages selected as WB. Table copying follows the same cache policy. The validated
+FADT's preferred FACS pointer maps the actual physical synchronization structure;
+ordinary table maps remain private copies. These rules follow the
+[Multiboot2 memory-map format](https://www.gnu.org/software/grub/manual/multiboot2/html_node/Boot-information-format.html)
+and [UEFI memory/cache requirements](https://uefi.org/specs/UEFI/2.11/02_Overview.html).
+
+Register/ECAM maps have 256 bounded lifetime records. A short IRQ-safe lock pins
+the record through one native-width MMIO instruction; allocation and page-table
+retirement occur outside that lock. This is firmware control-plane serialization,
+not a driver data-path API. SystemIO handles validate complete widths against
+their extents. Live regions remain bounded to 1 MiB each and the managed device
+VA arena; allocation/unsupported cases fail explicitly.
+
+Validation passed with sequential two-vCPU KVM guests:
+
+- Full host suite, including EFI descriptor/cache/protection/alias-policy tests
+  and FADT 32/64-bit FACS selection; production GPR audits.
+- BIOS and OVMF on Q35 and i440FX: injected AML reads the fixture's BARs through
+  PCIConfig, then performs MMIO and PIO writes whose device counters prove actual
+  transactions. No test-supplied BAR address enters the production adapter.
+- Controller, keyboard-port and allocator-RAM access rejection with explicit AML
+  region failure and fail-stop evidence on both machines/firmware modes.
+- Live FACS physical mapping, matching cache policy, conflicting-alias rejection,
+  exact mapping retirement, persistent evaluation and the discovery-only negative
+  matrix on BIOS/OVMF.
+- BIOS VGA and OVMF RGB keyboard/Bash tests, plus a production 5-GiB UEFI Bash boot.
+- Service AUTO, required WAITPKG and feature-masked AUTO with forced reference
+  time. Required WAITPKG qualified common TSC/CPL3 and recorded 1,833 worker and
+  229 dispatcher hardware attempts, with zero PAUSE fallback. Masked AUTO recorded
+  zero hardware attempts. All three final affinity audits passed with vCPUs on
+  1/2 and helpers on 0/3, including late-helper repinning.
+
+Commands/logs are retained in `build/acpi-hardware/validation/`; fixture serial
+results are in `build/acpi-hardware/results/`. This is functional VM coverage.
+The reduced uACPI build still excludes SCI/global-lock events and `_INI` execution;
+A3 supplies those. Shared firmware/device reservations and remapper transition
+coordination remain A4 gates, so this staging option currently excludes
+`PCI_RESOURCES=1`. DataTableRegion, EC-dependent firmware, INTx links and hotplug
+remain explicitly unsupported; no native ownership is advertised for them.
+The QEMU fork is unchanged and no physical-device qualification is claimed.

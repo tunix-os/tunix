@@ -1,0 +1,346 @@
+#include <kernel/acpi_runtime.hpp>
+#if TUNIX_ACPI_NAMESPACE
+#include <kernel/acpi.hpp>
+#include <kernel/device_contract.hpp>
+#include <kernel/pci_transport.hpp>
+#include <kernel/wait.hpp>
+#include <kernel/x86_io.hpp>
+#include <kernel/debug.hpp>
+#include <uacpi/kernel_api.h>
+#include <new>
+
+namespace {
+using namespace kernel;
+
+uacpi_status denied() {
+    acpi::reject_hardware_access();
+    return UACPI_STATUS_DENIED;
+}
+
+bool overlaps(device::Range range, uint64_t base, uint64_t bytes) {
+    device::Range other;
+    return !device::Range::from_size(base, bytes, other) || range.overlaps(other);
+}
+
+bool memory_allowed(device::Range range) {
+    const auto& p = acpi::platform();
+    if (overlaps(range, p.local_apic_address, 4096)) {
+        return false;
+    }
+    for (size_t i = 0; i < p.io_apic_count; ++i) {
+        if (overlaps(range, p.io_apics[i].address, 4096)) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < p.hpet_count; ++i) {
+        if (overlaps(range, p.hpets[i].registers.address, 4096)) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < p.io.ecam_count; ++i) {
+        uint64_t begin, end;
+        if (!pci::ecam_bounds(p.io.ecam[i], begin, end) || range.overlaps({begin, end})) {
+            return false; // PCI configuration must use its serialized transport.
+        }
+    }
+    auto address = [](const uint8_t* bytes) {
+        uint64_t value = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            value |= uint64_t(bytes[i]) << (8 * i);
+        }
+        return value;
+    };
+    for (size_t i = 0; i < p.io.dmar.count; ++i) {
+        const auto& r = p.io.dmar.records[i];
+        const auto* bytes = p.io.dmar.bytes + r.offset;
+        if (r.type == 0 && overlaps(range, address(bytes + 8), 4096ull << bytes[5])) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < p.io.ivrs.count; ++i) {
+        const auto& r = p.io.ivrs.records[i];
+        if ((r.type == 0x10 || r.type == 0x11 || r.type == 0x40) &&
+            overlaps(range, address(p.io.ivrs.bytes + r.offset + 8), 16384)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct LiveMap {
+    memory::DeviceMapping mapping{};
+    void* pointer = nullptr;
+    size_t bytes = 0;
+    uint64_t physical = 0;
+    bool registers = false;
+};
+
+LiveMap maps[256];
+SpinLock access_lock;
+
+void* publish_mapping(memory::DeviceMapping mapping, uint64_t physical, size_t bytes,
+                      bool registers) {
+    auto* pointer = static_cast<uint8_t*>(mapping.base) + (physical & 4095);
+    LockedIrq guard(access_lock);
+    for (auto& entry : maps) {
+        if (!entry.pointer) {
+            entry = {mapping, pointer, bytes, physical, registers};
+            return pointer;
+        }
+    }
+    return UACPI_MAP_FAILED;
+}
+
+// Called with access_lock held. Pin metadata and mapping through one bus
+// transaction; allocation and page-table retirement run outside this lock.
+void check_mmio(void* pointer, unsigned width, bool write) {
+    const auto address = reinterpret_cast<uintptr_t>(pointer);
+    for (const auto& map : maps) {
+        const auto base = reinterpret_cast<uintptr_t>(map.pointer);
+        if (!base || address < base || address - base >= map.bytes ||
+            width > map.bytes - (address - base)) {
+            continue;
+        }
+        const auto& timer = acpi::platform().pm_timer;
+        const auto physical = map.physical + (address - base);
+        if (write && map.registers && timer.address && timer.space == 0 &&
+            overlaps({physical, physical + width}, timer.address, 4)) {
+            debug::panic("acpi", "firmware write to kernel clock register");
+        }
+        return;
+    }
+    debug::panic("acpi", "access outside live firmware register mapping");
+}
+
+struct IoHandle {
+    uint16_t base;
+    uint32_t bytes;
+};
+
+bool io_allowed(device::Range range) {
+    if (range.end > 65536) {
+        return false;
+    }
+    // Architectural/kernel-owned resources, independent of chipset identity.
+    constexpr device::Range protected_ports[]{
+        {0, 0x10},    {0x20, 0x22}, {0x40, 0x44}, {0x60, 0x61},   {0x64, 0x65},
+        {0x70, 0x72}, {0xa0, 0xa2}, {0xc0, 0xe0}, {0x3f8, 0x400}, {0xcf8, 0xd00}};
+    for (auto reserved : protected_ports) {
+        if (range.overlaps(reserved)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool io_access(IoHandle* handle, size_t offset, unsigned width, bool write) {
+    if (!handle || offset >= handle->bytes || width > handle->bytes - offset) {
+        return false;
+    }
+    const auto& timer = acpi::platform().pm_timer;
+    return !write || timer.space != 1 || !timer.address ||
+           !overlaps({handle->base + offset, handle->base + offset + width}, timer.address, 4);
+}
+
+struct PciHandle {
+    pci::Address address;
+    memory::DeviceMapping mapping;
+    uint16_t bytes;
+};
+
+bool pci_access(PciHandle* handle, size_t offset, unsigned width, bool write) {
+    return handle && offset <= UINT16_MAX && (!write || offset >= 0x40) &&
+           pci::valid_access(handle->address, uint16_t(offset), width, handle->bytes);
+}
+}
+
+extern "C" {
+void* tunix_acpi_map_registers(uacpi_phys_addr address, uacpi_size bytes) {
+    device::Range range;
+    if (!TUNIX_ACPI_HARDWARE || !bytes || bytes > 1024 * 1024 ||
+        !device::Range::from_size(address, bytes, range) || !memory_allowed(range)) {
+        denied();
+        return UACPI_MAP_FAILED;
+    }
+    void* pointer = UACPI_MAP_FAILED;
+    const size_t offset = address & 4095;
+    auto mapping = memory::map_firmware({address - offset}, (offset + bytes + 4095) / 4096);
+    if (mapping.base) {
+        pointer = publish_mapping(mapping, address, bytes, true);
+        if (pointer == UACPI_MAP_FAILED && !memory::unmap_device(mapping)) {
+            debug::panic("acpi", "register mapping rollback failed");
+        }
+    }
+    if (pointer == UACPI_MAP_FAILED) {
+        denied();
+    }
+    return pointer;
+}
+
+void tunix_acpi_unmap_registers(void* pointer, uacpi_size bytes) {
+    memory::DeviceMapping mapping;
+    {
+        LockedIrq guard(access_lock);
+        for (auto& map : maps) {
+            if (map.pointer == pointer && map.bytes == bytes) {
+                mapping = map.mapping;
+                map = {};
+                break;
+            }
+        }
+    }
+    if (!mapping.base || !memory::unmap_device(mapping)) {
+        debug::panic("acpi", "unmatched or failed register mapping release");
+    }
+}
+
+uacpi_status uacpi_kernel_io_map(uacpi_io_addr address, uacpi_size bytes, uacpi_handle* out) {
+    device::Range range;
+    if (!TUNIX_ACPI_HARDWARE || !out || !device::Range::from_size(address, bytes, range) ||
+        !io_allowed(range)) {
+        return denied();
+    }
+    auto* handle = static_cast<IoHandle*>(uacpi_kernel_alloc(sizeof(IoHandle)));
+    if (!handle) {
+        return UACPI_STATUS_OUT_OF_MEMORY;
+    }
+    *handle = {uint16_t(address), uint32_t(bytes)};
+    *out = handle;
+    return UACPI_STATUS_OK;
+}
+
+void uacpi_kernel_io_unmap(uacpi_handle handle) {
+    uacpi_kernel_free(handle);
+}
+
+uacpi_status uacpi_kernel_pci_device_open(uacpi_pci_address a, uacpi_handle* out) {
+    const pci::Address address{a.segment, a.bus, a.device, a.function};
+    if (!TUNIX_ACPI_HARDWARE || !out || !pci::valid_access(address, 0, 4, 4096) ||
+        !pci::configuration_routes_valid()) {
+        return denied();
+    }
+    const auto& io = acpi::platform().io;
+    memory::DeviceMapping mapping;
+    uint16_t bytes;
+    if (const auto* e = pci::ecam_for_bus(io.ecam, io.ecam_count, a.segment, a.bus)) {
+        uint64_t physical;
+        if (!pci::ecam_address(*e, address, 0, 4, physical)) {
+            return denied();
+        }
+        mapping = memory::map_device({physical}, 1);
+        if (!mapping.base) {
+            return UACPI_STATUS_MAPPING_FAILED;
+        }
+        if (publish_mapping(mapping, physical, 4096, false) == UACPI_MAP_FAILED) {
+            if (!memory::unmap_device(mapping)) {
+                debug::panic("acpi", "PCI mapping publication rollback failed");
+            }
+            return UACPI_STATUS_OUT_OF_MEMORY;
+        }
+        bytes = 4096;
+    } else if (!io.mcfg.length && !a.segment && pci::legacy_available()) {
+        bytes = 256;
+    } else {
+        return denied();
+    }
+    auto* handle = static_cast<PciHandle*>(uacpi_kernel_alloc(sizeof(PciHandle)));
+    if (!handle) {
+        if (mapping.base) {
+            tunix_acpi_unmap_registers(mapping.base, 4096);
+        }
+        return UACPI_STATUS_OUT_OF_MEMORY;
+    }
+    *handle = {address, mapping, bytes};
+    *out = handle;
+    return UACPI_STATUS_OK;
+}
+
+void uacpi_kernel_pci_device_close(uacpi_handle pointer) {
+    auto& handle = *static_cast<PciHandle*>(pointer);
+    if (handle.mapping.base) {
+        tunix_acpi_unmap_registers(handle.mapping.base, 4096);
+    }
+    uacpi_kernel_free(pointer);
+}
+
+// Native callbacks operate only on previously mapped, pinned registers. Each
+// access is exactly one instruction, including unaligned x86 memory accesses;
+// no allocation, sleeping locks, scheduler calls or split byte transactions.
+#define MMIO(bits, suffix, reg)                                                                    \
+    uacpi_u##bits uacpi_kernel_mmio_read##bits(void* address) {                                    \
+        LockedIrq guard(access_lock);                                                              \
+        check_mmio(address, bits / 8, false);                                                      \
+        uacpi_u##bits value;                                                                       \
+        asm volatile("mov" suffix " (%1),%" reg "0" : "=r"(value) : "r"(address) : "memory");      \
+        return value;                                                                              \
+    }                                                                                              \
+    void uacpi_kernel_mmio_write##bits(void* address, uacpi_u##bits value) {                       \
+        LockedIrq guard(access_lock);                                                              \
+        check_mmio(address, bits / 8, true);                                                       \
+        asm volatile("mov" suffix " %" reg "0,(%1)" : : "r"(value), "r"(address) : "memory");      \
+    }
+MMIO(8, "b", "b")
+MMIO(16, "w", "w")
+MMIO(32, "l", "k")
+MMIO(64, "q", "q")
+#undef MMIO
+
+#define IO(bits, suffix)                                                                           \
+    uacpi_status uacpi_kernel_io_read##bits(uacpi_handle pointer, uacpi_size offset,               \
+                                            uacpi_u##bits* value) {                                \
+        auto* handle = static_cast<IoHandle*>(pointer);                                            \
+        if (!value || !io_access(handle, offset, bits / 8, false)) {                               \
+            return denied();                                                                       \
+        }                                                                                          \
+        const uint16_t port = handle->base + offset;                                               \
+        asm volatile("in" suffix " %1,%0" : "=a"(*value) : "Nd"(port) : "memory");                 \
+        return UACPI_STATUS_OK;                                                                    \
+    }                                                                                              \
+    uacpi_status uacpi_kernel_io_write##bits(uacpi_handle pointer, uacpi_size offset,              \
+                                             uacpi_u##bits value) {                                \
+        auto* handle = static_cast<IoHandle*>(pointer);                                            \
+        if (!io_access(handle, offset, bits / 8, true)) {                                          \
+            return denied();                                                                       \
+        }                                                                                          \
+        const uint16_t port = handle->base + offset;                                               \
+        asm volatile("out" suffix " %0,%1" : : "a"(value), "Nd"(port) : "memory");                 \
+        return UACPI_STATUS_OK;                                                                    \
+    }                                                                                              \
+    uacpi_status uacpi_kernel_pci_read##bits(uacpi_handle pointer, uacpi_size offset,              \
+                                             uacpi_u##bits* value) {                               \
+        auto* handle = static_cast<PciHandle*>(pointer);                                           \
+        if (!value || !pci_access(handle, offset, bits / 8, false)) {                              \
+            return denied();                                                                       \
+        }                                                                                          \
+        if (handle->mapping.base) {                                                                \
+            *value = uacpi_kernel_mmio_read##bits(static_cast<uint8_t*>(handle->mapping.base) +    \
+                                                  offset);                                         \
+        } else {                                                                                   \
+            uint32_t result;                                                                       \
+            if (!pci::legacy_read(nullptr, handle->address, offset, bits / 8, result)) {           \
+                return denied();                                                                   \
+            }                                                                                      \
+            *value = result;                                                                       \
+        }                                                                                          \
+        return UACPI_STATUS_OK;                                                                    \
+    }                                                                                              \
+    uacpi_status uacpi_kernel_pci_write##bits(uacpi_handle pointer, uacpi_size offset,             \
+                                              uacpi_u##bits value) {                               \
+        auto* handle = static_cast<PciHandle*>(pointer);                                           \
+        if (!pci_access(handle, offset, bits / 8, true)) {                                         \
+            return denied();                                                                       \
+        }                                                                                          \
+        if (handle->mapping.base) {                                                                \
+            uacpi_kernel_mmio_write##bits(static_cast<uint8_t*>(handle->mapping.base) + offset,    \
+                                          value);                                                  \
+        } else if (!pci::legacy_firmware_write(handle->address, offset, bits / 8, value)) {        \
+            return denied();                                                                       \
+        }                                                                                          \
+        return UACPI_STATUS_OK;                                                                    \
+    }
+IO(8, "b")
+IO(16, "w")
+IO(32, "l")
+#undef IO
+}
+#endif

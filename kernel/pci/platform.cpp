@@ -110,6 +110,21 @@ struct PlatformTransport {
 
 }
 
+bool configuration_routes_valid() {
+    const auto& io = acpi::platform().io;
+    if ((io.mcfg.length && !io.mcfg.understood) || !valid_ecam_layout(io.ecam, io.ecam_count)) {
+        KLOG(warning, "pci", "unsupported or invalid ECAM layout; no legacy fallback");
+        return false;
+    }
+    for (size_t i = 0; i < io.ecam_count; ++i) {
+        if (!aperture_safe(io.ecam[i])) {
+            KLOG(warning, "pci", "ECAM conflicts with platform memory; no legacy fallback");
+            return false;
+        }
+    }
+    return true;
+}
+
 bool discover_platform() {
     const auto& io = acpi::platform().io;
     const auto& namespace_roots = acpi::namespace_roots();
@@ -120,15 +135,8 @@ bool discover_platform() {
         return false;
     }
     discovery.state = DiscoveryState::failed;
-    if ((io.mcfg.length && !io.mcfg.understood) || !valid_ecam_layout(io.ecam, io.ecam_count)) {
-        KLOG(warning, "pci", "unsupported or invalid ECAM layout; no legacy fallback");
+    if (!configuration_routes_valid()) {
         return false;
-    }
-    for (size_t i = 0; i < io.ecam_count; ++i) {
-        if (!aperture_safe(io.ecam[i])) {
-            KLOG(warning, "pci", "ECAM conflicts with platform memory; no legacy fallback");
-            return false;
-        }
     }
     Root roots[acpi::NamespaceRoots::capacity];
     for (size_t i = 0; i < namespace_roots.count; ++i) {

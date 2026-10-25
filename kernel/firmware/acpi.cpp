@@ -220,6 +220,16 @@ struct Parser {
         out.pm_timer_32bit = out.fadt_flags & (1u << 8);
         if (out.fadt_flags & (1u << 20))
             return Error::none; // Hardware-reduced ACPI.
+        out.facs_address = u32(bytes + 36);
+        // Match pinned uACPI's compatibility rule: prefer the legacy FACS
+        // pointer when nonzero, otherwise use the extended pointer if present.
+        if (!out.facs_address && bytes[8] >= 2 && length >= 140) {
+            uint8_t extended[8];
+            if (!read(address + 132, extended, sizeof(extended))) {
+                return error;
+            }
+            out.facs_address = u64(extended);
+        }
         Gas timer{};
         if (u32(bytes + 76) && bytes[91] == 4)
             timer = {u32(bytes + 76), 1, 32, 0, 3};

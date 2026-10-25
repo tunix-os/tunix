@@ -19,7 +19,7 @@ bool overlaps(Range a, Range b) {
 // Treat Multiboot tags as untrusted byte ranges. Publish the borrowed view
 // only after a valid final tag and a complete memory map have been checked.
 bool BootInfo::parse(const void* data, size_t available) {
-    data_ = map_ = nullptr;
+    data_ = map_ = efi_map_ = nullptr;
     size_ = 0;
     framebuffer_ = {};
     efi_ = false;
@@ -30,6 +30,7 @@ bool BootInfo::parse(const void* data, size_t available) {
     if (total < 16 || total > available || (total & 7) || u32(bytes + 4))
         return false;
     const uint8_t* map = nullptr;
+    const uint8_t* efi_map = nullptr;
     bool old_acpi = false, new_acpi = false, efi = false;
     Framebuffer framebuffer;
     for (size_t offset = 8; offset <= total - 8;) {
@@ -43,6 +44,7 @@ bool BootInfo::parse(const void* data, size_t available) {
                 return false;
             data_ = bytes;
             map_ = map;
+            efi_map_ = efi_map;
             size_ = total;
             framebuffer_ = framebuffer;
             efi_ = efi;
@@ -50,6 +52,25 @@ bool BootInfo::parse(const void* data, size_t available) {
         }
         if (type == 18) // EFI boot services must already be terminated by GRUB.
             return false;
+        if (type == 17) {
+            // EFI descriptors can grow; consume the version-1 prefix using
+            // the loader-provided stride, never a compiler structure layout.
+            if (efi_map || size < 16 || u32(tag + 8) < 40 || u32(tag + 12) != 1) {
+                return false;
+            }
+            const size_t stride = u32(tag + 8);
+            if ((size - 16) % stride) {
+                return false;
+            }
+            for (size_t i = 16; i < size; i += stride) {
+                const auto base = u64(tag + i + 8), pages = u64(tag + i + 24);
+                if (base % page_size || !pages || pages > (UINT64_MAX - base) / page_size) {
+                    return false;
+                }
+            }
+            efi_map = tag;
+            efi = true;
+        }
         if (type == 11 || type == 12) {
             if (size != (type == 11 ? 12u : 16u))
                 return false;
@@ -209,6 +230,69 @@ bool BootInfo::firmware(Range range) const {
             covered = true;
     }
     return covered;
+}
+
+bool BootInfo::firmware_memory(Range range, FirmwareMemory& output) const {
+    output = {};
+    if (!map_ || range.begin < 0x100000 || range.begin >= range.end || range.begin % page_size ||
+        range.end % page_size || overlaps_module(range) || overlaps_framebuffer(range)) {
+        return false;
+    }
+    bool found = false;
+    uint32_t kind = 0;
+    for (size_t i = 0; i < region_count(); ++i) {
+        uint32_t type;
+        const auto entry = region(i, type);
+        if (entry.begin == entry.end || !overlaps(entry, range)) {
+            continue;
+        }
+        if ((type != 2 && type != 3 && type != 4) || entry.begin > range.begin ||
+            entry.end < range.end || (found && kind != type)) {
+            return false;
+        }
+        found = true;
+        kind = type;
+    }
+    // Unlisted device apertures are UC. Reserved memory without a known RAM
+    // type is UC too. BIOS ACPI reclaim/NVS is firmware RAM, never allocator RAM.
+    FirmwareMemory policy{!efi_ && (kind == 3 || kind == 4), true, kind == 4};
+    bool described = false;
+    if (efi_map_) {
+        const size_t size = u32(efi_map_ + 4), stride = u32(efi_map_ + 8);
+        for (size_t i = 16; i < size; i += stride) {
+            const auto* descriptor = efi_map_ + i;
+            const auto base = u64(descriptor + 8);
+            const Range entry{base, base + u64(descriptor + 24) * page_size};
+            if (!overlaps(entry, range)) {
+                continue;
+            }
+            const auto type = u32(descriptor);
+            const auto attributes = u64(descriptor + 32);
+            // Reserved, runtime data, ACPI reclaim/NVS and MMIO only. Code,
+            // conventional/loader/boot-services RAM and port-space descriptors
+            // cannot become writable firmware aliases through this interface.
+            if ((type != 0 && type != 6 && type != 9 && type != 10 && type != 11) ||
+                entry.begin > range.begin || entry.end < range.end ||
+                (attributes & 0x2000)) { // EFI_MEMORY_RP
+                return false;
+            }
+            const auto cache = attributes & 0x1f;
+            if (cache && !(cache & (1u | 8u))) { // UC or WB supported by our PAT policy.
+                return false;
+            }
+            const FirmwareMemory candidate{bool(cache & 8u), !(attributes & (0x1000 | 0x20000)),
+                                           type == 10};
+            if (described &&
+                (candidate.write_back != policy.write_back ||
+                 candidate.writable != policy.writable || candidate.nvs != policy.nvs)) {
+                return false;
+            }
+            policy = candidate;
+            described = true;
+        }
+    }
+    output = policy;
+    return true;
 }
 
 uint64_t BootInfo::ram_end() const {

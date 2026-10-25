@@ -528,11 +528,13 @@ $(BUILD_DIR)/tests/device_contract_test: tests/device_contract_test.cpp kernel/d
 
 .PHONY: test-service-execution
 SERVICE_TEST_CPUS ?= 2
+SERVICE_TEST_AFFINITY_REPORT ?= $(BUILD_DIR)/service-test/results/$(SERVICE_TEST_WAIT)-affinity.json
 test-service-execution: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-test" BASH=0 SELF_TESTS=1 SERVICE_TEST_WAIT="$(SERVICE_TEST_WAIT)"
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/service-test/images/tunix.img" \
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --timeout 120 \
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
 	  --expect-any 'service-execution: FAILED' \
 	  --expect 'keytest: ready>' --require 'userspace: bounded service execution passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
@@ -788,3 +790,11 @@ test-acpi-runtime: check-qemu
 test-acpi-runtime-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-runtime" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_namespace_test.py --runtime --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-runtime/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-runtime/results"
+
+.PHONY: test-acpi-hardware test-acpi-hardware-uefi
+test-acpi-hardware: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-hardware" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 ACPI_HARDWARE=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_hardware_test.py --disk "$(BUILD_DIR)/acpi-hardware/images/tunix.img" --output "$(BUILD_DIR)/acpi-hardware/results"
+test-acpi-hardware-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-hardware" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 ACPI_HARDWARE=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_hardware_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-hardware/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-hardware/results"

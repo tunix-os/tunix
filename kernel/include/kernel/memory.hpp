@@ -36,6 +36,13 @@ struct Framebuffer {
     uint8_t blue_position = 0, blue_bits = 0;
 };
 
+// Validated firmware memory policy, independent of virtual mapping ownership.
+struct FirmwareMemory {
+    bool write_back = false;
+    bool writable = true;
+    bool nvs = false;
+};
+
 class BootInfo {
 public:
     bool parse(const void* data, size_t available);
@@ -51,6 +58,9 @@ public:
     uint64_t ram_end() const;
     ByteView acpi_rsdp() const;
     bool firmware(Range range) const;
+    // Page-granular live firmware access. Rejects allocator RAM, modules,
+    // framebuffer pages and ambiguous/unsupported EFI attributes.
+    bool firmware_memory(Range range, FirmwareMemory& output) const;
 
     const Framebuffer& framebuffer() const {
         return framebuffer_;
@@ -66,6 +76,7 @@ public:
 private:
     const uint8_t* data_ = nullptr;
     const uint8_t* map_ = nullptr;
+    const uint8_t* efi_map_ = nullptr;
     size_t size_ = 0;
     Framebuffer framebuffer_{};
     bool efi_ = false;

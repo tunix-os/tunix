@@ -61,6 +61,7 @@ struct Platform {
     Hpet hpets[max_hpets];
     size_t processor_count, io_apic_count, override_count, nmi_count, hpet_count;
     uint64_t local_apic_address;
+    uint64_t facs_address; // Preferred FADT pointer; not a copied synchronization object.
     Gas pm_timer;
     uint32_t fadt_flags;
     uint16_t boot_architecture;

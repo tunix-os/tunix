@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Golden AML fixtures for the generic ACPI hardware adapters."""
+import argparse
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import time
+
+from acpi_namespace_test import package, integer, name, method, fixture
+from smoke import LOCAL_QEMU, SGR
+import uefi
+
+
+def region(key, space, base, size):
+    return b'\x5b\x80' + key.encode() + bytes([space]) + base + integer(size)
+
+
+def field(key, flags, fields):
+    return package(b'\x5b\x81', key.encode() + bytes([flags]) + fields)
+
+
+def hardware_fixture():
+    body = name('_ADR', integer(4 << 16))
+    body += region('PCFG', 2, integer(0), 256)
+    # DWord field: identity, skip to BAR0, BAR0 and BAR1. ReservedField
+    # bit lengths use AML PkgLength encoding without including encoding bytes.
+    body += field('PCFG', 3, b'IDEN\x20\x00\x40\x06BAR0\x20BAR1\x20')
+    body += method('RDID', b'\xa4IDEN')
+    for prefix, space, bar, mask, size, entry in (
+            ('M', 0, b'BAR0', 0xfffffff0, 4096, 'MTST'),
+            ('I', 1, b'BAR1', 0xfffffffc, 256, 'ITST')):
+        reg, sel, off, data, count, target, value = [
+            (prefix + part).encode() for part in ('REG', 'SEL', 'OFF', 'DAT', 'CNT', 'TGT', 'VAL')]
+        code = region(reg.decode(), space, b'\x7b' + bar + integer(mask) + b'\x60', size)
+        code += field(reg.decode(), 3, sel + b'\x20' + off + b'\x20' + data + b'\x20' + count + b'\x20')
+        # Select no-eventfd test; derive its data register from the device header.
+        code += b'\x70\x00' + sel
+        code += region(target.decode(), space, b'\x72\x60' + off + b'\x61', 1)
+        code += field(target.decode(), 1, value + b'\x08')
+        code += b'\x70' + data + value + b'\xa4' + count
+        body += package(b'\x14', entry.encode() + b'\x08' + code)  # Serialized method.
+    body = package(b'\x10', b'\\._SB_PCI0' + package(b'\x5b\x82', b'TDEV' + body))
+    header = struct.pack('<4sIBB6s8sI4sI', b'SSDT', 36 + len(body), 2, 0,
+                         b'TUNIX ', b'REGTEST ', 1, b'TEST', 1)
+    table = bytearray(header + body)
+    table[9] = (-sum(table)) & 255
+    return bytes(table)
+
+
+def run(args, machine, case):
+    label = f'{"uefi" if args.uefi else "bios"}-{machine}-{case}'
+    serial = (args.output / (label + '.serial')).resolve()
+    table = (args.output / (label + '.aml')).resolve()
+    if case == 'regions':
+        data = hardware_fixture()
+    else:
+        data = bytearray(fixture('memory-read'))
+        old = b'\x5b\x80REG0\x00' + integer(0xfee00000)
+        space, address = (1, 0x60) if case == 'denied-keyboard' else (0, 0x100000 if case == 'denied-ram' else 0xfee00000)
+        data = data.replace(old, b'\x5b\x80REG0' + bytes([space]) + integer(address))
+        data[9] = 0
+        data[9] = (-sum(data)) & 255
+    table.write_bytes(data)
+    serial.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(prefix='tunix-acpi-hw-') as work, (args.output / (label + '.qemu.log')).open('wb') as log:
+        command = [str(LOCAL_QEMU), '-machine', machine, '-accel', 'kvm',
+                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', '512M',
+                   '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
+                   '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
+                   '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
+                   '-device', 'pci-testdev,addr=4', '-acpitable', f'file={table}',
+                   *uefi.flags(args, work)]
+        process = subprocess.Popen(command, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + args.timeout
+            while time.monotonic() < deadline:
+                output = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                if '[panic]' in output or 'keytest: ready>' in output:
+                    break
+                if process.poll() is not None:
+                    raise RuntimeError(f'{label}: emulator exited; see {log.name}')
+                time.sleep(.05)
+            else:
+                raise RuntimeError(f'{label}: timeout; see {serial}')
+            if case == 'regions':
+                for marker in ('AML PCIConfig/MMIO/PIO live access passed',
+                               'live firmware mapping/cache/retirement passed',
+                               'persistent concurrent evaluation passed',
+                               'runtime retained profile=regions', 'keytest: ready>'):
+                    if marker not in output:
+                        raise RuntimeError(f'{label}: missing {marker}; see {serial}')
+                if '[panic]' in output:
+                    raise RuntimeError(f'{label}: unexpected panic; see {serial}')
+            else:
+                space = 'SystemIO' if case == 'denied-keyboard' else 'SystemMemory'
+                denial = f'unable to attach ({space}) operation region \\_SB_.TST0.REG0'
+                if (denial not in output or
+                        '[panic] acpi: initialization failed; firmware state retained' not in output):
+                    raise RuntimeError(f'{label}: missing region rejection/fail-stop evidence; see {serial}')
+            print(f'PASS {label}', flush=True)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--disk', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--timeout', type=float, default=45)
+    uefi.arguments(parser)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    for machine in ('q35', 'pc'):
+        for case in ('regions', 'denied-controller', 'denied-keyboard', 'denied-ram'):
+            run(args, machine, case)
+
+
+if __name__ == '__main__':
+    main()

@@ -83,6 +83,10 @@ struct DeviceMapping {
 
 // Any CPU, process/boot context. Owns VA/tables, borrows device frames. Page aligned.
 DeviceMapping map_device(PhysicalAddress pa, size_t count);
+// Live firmware pages use the immutable boot memory cache policy. This grants
+// mapping ownership only; callers must separately own the firmware resource.
+// Never aliases allocator/loader/kernel memory. Released with unmap_device.
+DeviceMapping map_firmware(PhysicalAddress pa, size_t count);
 bool unmap_device(DeviceMapping mapping);
 // Boot or ordinary thread context, no external locks. Serialized scratch
 // mappings retire through the normal VM domain/shootdown path. Copies at most

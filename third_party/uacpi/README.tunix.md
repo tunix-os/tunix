@@ -15,13 +15,17 @@ instruction audit includes the C objects. The host adapters and policy live in
 `kernel/firmware/namespace.cpp`, with resource normalization in
 `kernel/firmware/root_resources.cpp`.
 
-One internal integration point is deliberately replaced: `default_handlers.c`
-is omitted from compilation, and tunix supplies
-`uacpi_install_default_address_space_handlers`. It installs handlers that reject
-operation-region reads and writes before mapping any device memory. The upstream
-file is retained verbatim for provenance and future full-hardware integration.
-This override must be reviewed against `source/uacpi.c` and
-`include/uacpi/internal/opregion.h` whenever the dependency changes.
+Tunix supplies `uacpi_install_default_address_space_handlers`. Discovery installs
+handlers that reject region accesses. The staged `ACPI_HARDWARE=1` profile uses
+the unmodified upstream `default_handlers.c` for PCI namespace/bridge resolution
+and ordinary regions. Per-object symbol renames route its installer through a
+Tunix wrapper and its memory map callbacks through live register adapters.
+`io.c` uses the same live callbacks for mapped GAS registers. Table loader maps
+remain private copies, except the validated FADT-selected FACS, which is mapped
+live. DataTableRegion remains explicitly denied until a live table-view adapter
+is implemented; stores must never silently modify private discovery copies.
+Review these pinned integration points against `source/uacpi.c`, `source/io.c`,
+`source/default_handlers.c` and `include/uacpi/internal/opregion.h` on updates.
 
 `UACPI_REDUCED_HARDWARE` compiles out events, power management and the firmware
 global-lock machinery. This is a build restriction, **not** a claim that the
@@ -32,10 +36,19 @@ and AML methods using ordinary namespace/buffer operations work; methods that
 need operation regions are rejected. Upstream `_OS`/`_OSI` compatibility defaults
 are retained, without enabling optional host-feature interfaces.
 
-The map callback supplies private immutable table copies, including a padded
-36-byte view of a validated 20-byte legacy Multiboot RSDP. This is valid only for
-this restricted profile: FACS synchronization and live operation regions require
-real mappings and ownership rules before the full-hardware build is enabled.
+The table map callback supplies private immutable copies, including a padded
+36-byte view of a validated 20-byte legacy Multiboot RSDP. Runtime FACS mappings
+preserve the actual physical synchronization object. Live register mappings
+validate EFI cache/protection attributes, reject allocator/loader/kernel/display
+aliases, and share the VM retirement path. MMIO callbacks pin bounded live-map
+records with a short IRQ-safe lock around one native-width transaction. No
+allocation or sleeping lock occurs in a register callback. SystemIO handles
+enforce extent bounds and kernel port exclusions; CF8 transactions share the
+inventory selector lock. PCI routing uses validated MCFG, or legacy access only
+when MCFG is absent. The basic PCI header remains outside firmware write access.
+Hardware initialization failures retain state and stop; interpreter reset cannot
+roll back completed hardware writes. Shared assignment ownership and SCI remain
+later stages, so `ACPI_HARDWARE=1` currently excludes `PCI_RESOURCES=1`.
 
 Interpreter allocations are charged against 16 MiB, each map is at most 1 MiB,
 and there are at most 256 simultaneous maps. AML call depth is 64 and each loop

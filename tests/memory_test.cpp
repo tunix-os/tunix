@@ -142,6 +142,85 @@ void efi_tests() {
     assert(unavailable.parse(info) && !info.ap_page({}, {}));
 }
 
+void firmware_memory_tests() {
+    Fixture bios;
+    bios.map({{0x100000, 0x100000, 1},
+              {0x200000, 0x200000, 4},
+              {0x400000, 0x100000, 3},
+              {0x500000, 0x100000, 2}});
+    bios.module(0x210000, 0x211000);
+    bios.finish();
+    BootInfo info;
+    FirmwareMemory policy;
+    assert(bios.parse(info));
+    assert(!info.firmware_memory({0x100000, 0x101000}, policy));
+    assert(!info.firmware_memory({0x210000, 0x211000}, policy));
+    assert(!info.firmware_memory({0x200001, 0x201000}, policy));
+    assert(!info.firmware_memory({0x1ff000, 0x201000}, policy));
+    assert(info.firmware_memory({0x200000, 0x201000}, policy) && policy.write_back && policy.nvs &&
+           policy.writable);
+    assert(info.firmware_memory({0x400000, 0x401000}, policy) && policy.write_back && !policy.nvs);
+    assert(info.firmware_memory({0x500000, 0x501000}, policy) && !policy.write_back);
+    assert(info.firmware_memory({0xf0000000, 0xf0001000}, policy) && !policy.write_back);
+
+    auto efi = bios;
+    efi.bytes.resize(efi.bytes.size() - 8);
+    const auto tag = efi.bytes.size();
+    efi.bytes.resize(tag + 16 + 48);
+    efi.put32(tag, 17);
+    efi.put32(tag + 4, 64);
+    efi.put32(tag + 8, 48); // Extended descriptor stride, not sizeof(prefix).
+    efi.put32(tag + 12, 1);
+    efi.put32(tag + 16, 10); // EfiACPIMemoryNVS.
+    efi.put64(tag + 24, 0x200000);
+    efi.put64(tag + 40, 0x200); // NumberOfPages.
+    efi.put64(tag + 48, 0xf);   // Supported UC/WC/WT/WB; choose WB.
+    efi.finish();
+    assert(efi.parse(info) && info.efi());
+    assert(info.firmware_memory({0x200000, 0x201000}, policy) && policy.nvs && policy.write_back);
+    // No EFI cache attributes for this reserved range: conservative UC.
+    assert(info.firmware_memory({0x400000, 0x401000}, policy) && !policy.write_back);
+    for (unsigned mode = 0; mode < 5; ++mode) {
+        auto bad = efi;
+        if (mode == 0) {
+            bad.put32(tag + 8, 32);
+        } else if (mode == 1) {
+            bad.put32(tag + 12, 2);
+        } else if (mode == 2) {
+            bad.put64(tag + 24, 0x200001);
+        } else if (mode == 3) {
+            bad.put64(tag + 40, UINT64_MAX / page_size);
+        } else {
+            bad.put32(tag + 4, 63);
+        }
+        assert(!bad.parse(info));
+        assert(!info.firmware_memory({0x200000, 0x201000}, policy));
+    }
+    auto restricted = efi;
+    restricted.put64(tag + 48, 8 | 0x20000); // Read-only EFI memory.
+    assert(restricted.parse(info));
+    assert(info.firmware_memory({0x200000, 0x201000}, policy) && !policy.writable);
+    restricted.put64(tag + 48, 4); // WT-only cannot silently become WB/UC.
+    assert(restricted.parse(info));
+    assert(!info.firmware_memory({0x200000, 0x201000}, policy));
+    restricted.put64(tag + 48, 8);
+    restricted.put32(tag + 16, 7); // EFI usable contradicts E820 reserved.
+    assert(restricted.parse(info));
+    assert(!info.firmware_memory({0x200000, 0x201000}, policy));
+
+    auto duplicate = efi;
+    duplicate.bytes.resize(duplicate.bytes.size() - 8);
+    duplicate.bytes.resize(tag + 16 + 96);
+    for (size_t i = 0; i < 48; ++i) {
+        duplicate.bytes[tag + 64 + i] = duplicate.bytes[tag + 16 + i];
+    }
+    duplicate.put32(tag + 4, 112);
+    duplicate.put64(tag + 96, 1); // Same range, conflicting cache policy.
+    duplicate.finish();
+    assert(duplicate.parse(info));
+    assert(!info.firmware_memory({0x200000, 0x201000}, policy));
+}
+
 void parser_tests() {
     BootInfo info;
     Fixture valid;
@@ -418,6 +497,7 @@ int main() {
     parser_tests();
     efi_tests();
     firmware_tests();
+    firmware_memory_tests();
     allocator_tests();
     expanded_allocator_tests();
     sharded_concurrency_tests();

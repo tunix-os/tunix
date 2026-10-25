@@ -13,6 +13,10 @@ header:
     .long 12
     .long 6                      /* memory map */
     .balign 8
+    .short 1, 1                   /* optional EFI memory attributes */
+    .long 12
+    .long 17
+    .balign 8
     .short 4, 0                   /* console flags tag, required */
     .long 12
     .long 2                       /* EGA supported; early failures can use serial */

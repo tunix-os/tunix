@@ -530,6 +530,10 @@ bool borrowed_allowed(uint64_t pa, Access access, Cache cache) {
     if (cache == Cache::write_back)
         return mapped && direct.cache == cache &&
                (access == Access::read_only || direct.access == Access::read_write);
+    FirmwareMemory firmware;
+    if (boot_information().firmware_memory({pa, pa + page_size}, firmware) && firmware.write_back) {
+        return false; // Live firmware aliases must retain their WB policy.
+    }
     // Device pages have no RAM alias. Restrict to >=1 MiB; VGA has its own UC map.
     return cache == Cache::uncached && pa >= 0x100000 && !mapped && direct_flags(pa) != 0 &&
            !(pa >= reinterpret_cast<uintptr_t>(kernel_text_start) - kernel_base &&
@@ -886,7 +890,7 @@ bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count) {
 
 // Reserve device VA before installing leaves. Keep that reservation until
 // rollback or unmap has invalidated every CPU's cached translation.
-DeviceMapping map_device(PhysicalAddress pa, size_t count) {
+static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmware) {
     if (!allocation_context())
         return {};
     VmGuard transaction(domain_mask(device_mapping_base));
@@ -912,10 +916,27 @@ DeviceMapping map_device(PhysicalAddress pa, size_t count) {
     size_t done = 0;
     for (; done < count; ++done) {
         const auto physical = pa.value + done * page_size;
-        if (!borrowed_allowed(physical, Access::read_write, Cache::uncached) ||
+        auto flags = present | writable | nx | uncached;
+        bool allowed = false;
+        if (firmware) {
+            const Range page{physical, physical + page_size};
+            const Range kernel{reinterpret_cast<uintptr_t>(kernel_text_start) - kernel_base,
+                               reinterpret_cast<uintptr_t>(kernel_end) - kernel_base};
+            FirmwareMemory policy;
+            Mapping alias;
+            allowed = boot_information().firmware_memory(page, policy) && policy.writable &&
+                      !(page.begin < kernel.end && kernel.begin < page.end) &&
+                      !(page.begin < retained_info.end && retained_info.begin < page.end) &&
+                      !(physical < direct_capacity && query({direct_base + physical}, alias));
+            if (policy.write_back) {
+                flags &= ~uncached;
+            }
+        } else {
+            allowed = borrowed_allowed(physical, Access::read_write, Cache::uncached);
+        }
+        if (!allowed ||
             !insert(base + done * page_size, physical,
-                    present | writable | nx | uncached | owned | (done == 0 ? first : 0) |
-                        (done + 1 == count ? last : 0)))
+                    flags | owned | (done == 0 ? first : 0) | (done + 1 == count ? last : 0)))
             break;
     }
     if (done == count)
@@ -926,6 +947,14 @@ DeviceMapping map_device(PhysicalAddress pa, size_t count) {
     for (size_t i = start; i < start + count; ++i)
         device_used[i / 64] &= ~(1ull << (i % 64));
     return {};
+}
+
+DeviceMapping map_device(PhysicalAddress pa, size_t count) {
+    return map_borrowed(pa, count, false);
+}
+
+DeviceMapping map_firmware(PhysicalAddress pa, size_t count) {
+    return map_borrowed(pa, count, true);
 }
 
 bool unmap_device(DeviceMapping mapping) {
@@ -978,9 +1007,12 @@ bool copy_firmware(const BootInfo& boot, PhysicalAddress pa, void* output, size_
         const size_t count = bytes < page_size - offset ? bytes : page_size - offset;
         Mapping alias;
         uint64_t flags = present | nx | uncached;
+        FirmwareMemory policy;
+        if (boot.firmware_memory({page, page + page_size}, policy) && policy.write_back) {
+            flags &= ~uncached;
+        }
         if (page < direct_capacity && query({direct_base + page}, alias)) {
-            if (alias.cache == Cache::write_back)
-                flags &= ~uncached;
+            flags = alias.cache == Cache::write_back ? flags & ~uncached : flags | uncached;
         }
         if (!insert(scratch, page, flags))
             return false;

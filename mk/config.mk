@@ -66,6 +66,8 @@ endif
 PCI_DISCOVERY ?= auto
 ACPI_RUNTIME ?= 0
 ACPI_RUNTIME_TEST ?= 0
+ACPI_HARDWARE ?= 0
+CPPFLAGS += -DTUNIX_ACPI_HARDWARE=$(ACPI_HARDWARE)
 CPPFLAGS += -DTUNIX_ACPI_RUNTIME=$(ACPI_RUNTIME) -DTUNIX_ACPI_RUNTIME_TEST=$(ACPI_RUNTIME_TEST)
 ACPI_NAMESPACE ?= $(if $(filter off,$(PCI_DISCOVERY)),0,1)
 PCI_RESOURCES ?= 0
@@ -88,6 +90,17 @@ ifeq ($(ACPI_RUNTIME_TEST),1)
 ifneq ($(ACPI_RUNTIME),1)
 $(error ACPI_RUNTIME_TEST=1 requires ACPI_RUNTIME=1)
 endif
+endif
+ifeq ($(ACPI_HARDWARE),1)
+ifneq ($(ACPI_RUNTIME),1)
+$(error ACPI_HARDWARE=1 requires ACPI_RUNTIME=1)
+endif
+ifeq ($(PCI_RESOURCES),1)
+$(error ACPI_HARDWARE and PCI_RESOURCES require the pending shared ownership transition)
+endif
+endif
+ifeq ($(filter $(ACPI_HARDWARE),0 1),)
+$(error ACPI_HARDWARE must be 0 or 1)
 endif
 ifeq ($(filter $(PCI_DISCOVERY),off auto ecam legacy),)
 $(error PCI_DISCOVERY must be off, auto, ecam or legacy)

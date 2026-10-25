@@ -1,5 +1,6 @@
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/acpi_runtime.hpp>
+#include <kernel/acpi.hpp>
 #if TUNIX_ACPI_NAMESPACE
 #include <kernel/virtual_memory.hpp>
 #include <kernel/acpi_resources.hpp>
@@ -33,6 +34,7 @@ struct Map {
     void* allocation;
     void* pointer;
     size_t bytes;
+    memory::DeviceMapping live{};
 };
 
 Map maps[256];
@@ -232,7 +234,7 @@ uacpi_iteration_decision visit(void*, uacpi_namespace_node* node, uacpi_u32 dept
     return root(&flags, node, depth);
 }
 
-void discover(void*) {
+void discover_worker(void*) {
     if (TUNIX_ACPI_RUNTIME && !acpi::start_runtime_work()) {
         fail();
         return;
@@ -258,9 +260,15 @@ void discover(void*) {
         if (TUNIX_ACPI_RUNTIME_TEST && !acpi::runtime_self_test()) {
             debug::panic("acpi", "runtime lifecycle self-test failed");
         }
-        KLOG(info, "acpi", "runtime retained profile=discovery bytes=%u pending=%u",
+        KLOG(info, "acpi", "runtime retained profile=%s bytes=%u pending=%u",
+             TUNIX_ACPI_HARDWARE ? "regions" : "discovery",
              uint64_t(__atomic_load_n(&charged, __ATOMIC_ACQUIRE)), acpi::runtime_work_pending());
         return;
+    }
+    if (TUNIX_ACPI_HARDWARE) {
+        // Hardware writes cannot be undone by resetting the interpreter. Keep
+        // all ownership/storage and stop before publishing a usable platform.
+        debug::panic("acpi", "initialization failed; firmware state retained");
     }
     uacpi_state_reset();
     if (TUNIX_ACPI_RUNTIME) {
@@ -285,10 +293,9 @@ void discover(void*) {
 }
 }
 
-// The vendored default_handlers.c is deliberately excluded from this profile.
-// This is the sole pinned internal integration point; no upstream files change.
-// Reject OpRegion access before it can map/read device memory (reads can have
-// side effects too). Table mappings remain independent immutable snapshots.
+// Discovery rejects OpRegions before any hardware access. The staged hardware
+// profile reuses upstream handlers through the explicit live register adapters;
+// ordinary table mappings remain independent immutable snapshots.
 namespace {
 uacpi_status query_region(uacpi_region_op operation, void* data) {
     if (operation == UACPI_REGION_OP_ATTACH) {
@@ -298,13 +305,37 @@ uacpi_status query_region(uacpi_region_op operation, void* data) {
     if (operation == UACPI_REGION_OP_DETACH) {
         return UACPI_STATUS_OK;
     }
-    KLOG(error, "aml", "operation region access denied by discovery profile");
+    KLOG(error, "aml", "operation region access denied by current profile");
     return deny();
 }
 }
 
 extern "C" {
+// Pinned internal C integration point; its internal header is not C++ compatible.
+uacpi_status uacpi_install_address_space_handler_with_flags(uacpi_namespace_node*,
+                                                            uacpi_address_space,
+                                                            uacpi_region_handler, uacpi_handle,
+                                                            uacpi_u16);
+void tunix_acpi_install_builtin_handlers();
+
+uacpi_status tunix_acpi_install_builtin_handler(uacpi_namespace_node* node,
+                                                uacpi_address_space space,
+                                                uacpi_region_handler handler, uacpi_handle context,
+                                                uacpi_u16 flags) {
+    // DataTableRegion needs a live physical table view. Never silently apply
+    // firmware stores to our private immutable discovery copies.
+    if (space == UACPI_ADDRESS_SPACE_TABLE_DATA) {
+        handler = query_region;
+        context = nullptr;
+    }
+    return uacpi_install_address_space_handler_with_flags(node, space, handler, context, flags);
+}
+
 void uacpi_install_default_address_space_handlers() {
+    if (TUNIX_ACPI_HARDWARE) {
+        tunix_acpi_install_builtin_handlers();
+        return;
+    }
     constexpr uacpi_address_space spaces[] = {
         UACPI_ADDRESS_SPACE_SYSTEM_MEMORY, UACPI_ADDRESS_SPACE_SYSTEM_IO,
         UACPI_ADDRESS_SPACE_PCI_CONFIG, UACPI_ADDRESS_SPACE_TABLE_DATA};
@@ -374,6 +405,30 @@ void* uacpi_kernel_map(uacpi_phys_addr address, uacpi_size bytes) {
         if (map.pointer) {
             continue;
         }
+        if (TUNIX_ACPI_RUNTIME && address == acpi::platform().facs_address) {
+            uint8_t header[8];
+            if (address % 64 || !copy(address, header, sizeof(header)) || header[0] != 'F' ||
+                header[1] != 'A' || header[2] != 'C' || header[3] != 'S') {
+                fail();
+                return UACPI_MAP_FAILED;
+            }
+            const uint32_t length = uint32_t(header[4]) | uint32_t(header[5]) << 8 |
+                                    uint32_t(header[6]) << 16 | uint32_t(header[7]) << 24;
+            if (length < 64 || length > mapping_limit || bytes > length) {
+                fail();
+                return UACPI_MAP_FAILED;
+            }
+            const auto offset = address & 4095;
+            auto live_map =
+                memory::map_firmware({address - offset}, (offset + bytes + 4095) / 4096);
+            if (!live_map.base) {
+                fail();
+                return UACPI_MAP_FAILED;
+            }
+            void* pointer = static_cast<uint8_t*>(live_map.base) + offset;
+            map = {nullptr, pointer, bytes, live_map};
+            return pointer;
+        }
         void* allocation = uacpi_kernel_alloc(bytes + 8192);
         if (!allocation) {
             return UACPI_MAP_FAILED;
@@ -399,7 +454,13 @@ void uacpi_kernel_unmap(void* pointer, uacpi_size bytes) {
     MapGuard guard;
     for (auto& map : maps) {
         if (map.pointer == pointer && map.bytes == bytes) {
-            uacpi_kernel_free(map.allocation);
+            if (map.live.base) {
+                if (!memory::unmap_device(map.live)) {
+                    debug::panic("aml", "live firmware mapping retirement failed");
+                }
+            } else {
+                uacpi_kernel_free(map.allocation);
+            }
             map = {};
             return;
         }
@@ -507,49 +568,6 @@ void uacpi_kernel_unlock_spinlock(uacpi_handle handle, uacpi_cpu_flags flags) {
     kernel::x86::irq_restore({flags});
 }
 
-uacpi_status uacpi_kernel_pci_device_open(uacpi_pci_address, uacpi_handle*) {
-    return deny();
-}
-
-void uacpi_kernel_pci_device_close(uacpi_handle) {}
-
-uacpi_status uacpi_kernel_io_map(uacpi_io_addr, uacpi_size, uacpi_handle*) {
-    return deny();
-}
-
-void uacpi_kernel_io_unmap(uacpi_handle) {}
-
-#define DENIED_IO(bits)                                                                            \
-    uacpi_status uacpi_kernel_pci_read##bits(uacpi_handle, uacpi_size, uacpi_u##bits*) {           \
-        return deny();                                                                             \
-    }                                                                                              \
-    uacpi_status uacpi_kernel_pci_write##bits(uacpi_handle, uacpi_size, uacpi_u##bits) {           \
-        return deny();                                                                             \
-    }                                                                                              \
-    uacpi_status uacpi_kernel_io_read##bits(uacpi_handle, uacpi_size, uacpi_u##bits*) {            \
-        return deny();                                                                             \
-    }                                                                                              \
-    uacpi_status uacpi_kernel_io_write##bits(uacpi_handle, uacpi_size, uacpi_u##bits) {            \
-        return deny();                                                                             \
-    }
-DENIED_IO(8)
-DENIED_IO(16)
-DENIED_IO(32)
-#undef DENIED_IO
-#define DENIED_MMIO(bits)                                                                          \
-    uacpi_u##bits uacpi_kernel_mmio_read##bits(void*) {                                            \
-        fail();                                                                                    \
-        return 0;                                                                                  \
-    }                                                                                              \
-    void uacpi_kernel_mmio_write##bits(void*, uacpi_u##bits) {                                     \
-        fail();                                                                                    \
-    }
-DENIED_MMIO(8)
-DENIED_MMIO(16)
-DENIED_MMIO(32)
-DENIED_MMIO(64)
-#undef DENIED_MMIO
-
 uacpi_status uacpi_kernel_handle_firmware_request(uacpi_firmware_request*) {
     return deny();
 }
@@ -565,6 +583,10 @@ uacpi_status uacpi_kernel_uninstall_interrupt_handler(uacpi_interrupt_handler, u
 }
 
 namespace kernel::acpi {
+void reject_hardware_access() {
+    fail();
+}
+
 bool runtime_ready() {
     return __atomic_load_n(&live, __ATOMIC_ACQUIRE);
 }
@@ -598,6 +620,11 @@ bool runtime_self_test() {
     if (!runtime_work_self_test()) {
         return false;
     }
+#if TUNIX_ACPI_RUNTIME_TEST
+    if (!runtime_memory_self_test()) {
+        return false;
+    }
+#endif
     EvalTest tests[2];
     thread::Thread* threads[2]{};
     bool ok = true;
@@ -630,7 +657,7 @@ bool discover_namespace() {
     if (completed) {
         return true;
     }
-    auto* worker = thread::create(discover, nullptr, x86::current_cpu().id);
+    auto* worker = thread::create(discover_worker, nullptr, x86::current_cpu().id);
     if (!worker) {
         return false;
     }

@@ -103,7 +103,8 @@ struct Fixture {
         ++self.reads;
         if (self.deny)
             return false;
-        const uint64_t addresses[] = {root_address, madt_address, fadt_address, hpet_address, io_address};
+        const uint64_t addresses[] = {root_address, madt_address, fadt_address, hpet_address,
+                                      io_address};
         const Bytes* tables[] = {&self.root, &self.madt, &self.fadt, &self.hpet, &self.io};
         for (unsigned i = 0; i < 5; ++i) {
             if (address < addresses[i])
@@ -141,11 +142,18 @@ void good_tables() {
     assert(!p.nmis[1].local && p.nmis[1].gsi.value == 26 && p.nmis[2].uid == 9);
     assert(p.pm_timer.address == 0x508 && p.pm_timer_32bit && p.boot_architecture == 3);
     assert(p.hpet_count == 1 && p.hpets[0].minimum_tick == 128);
+    put(f.fadt, 36, 0x200000);
+    put(f.fadt, 132, 0x120000000ull, 8);
+    f.seal();
+    assert(f.parse(p) == Error::none && p.facs_address == 0x200000);
+    put(f.fadt, 36, 0);
+    f.seal();
+    assert(f.parse(p) == Error::none && p.facs_address == 0x120000000ull);
     // Extended fields absent: legacy PM timer remains valid.
     f.fadt.resize(116);
     put(f.fadt, 4, 116);
     f.seal();
-    assert(f.parse(p) == Error::none && p.pm_timer.address == 0x408);
+    assert(f.parse(p) == Error::none && p.pm_timer.address == 0x408 && !p.facs_address);
     put(f.fadt, 112, 1u << 20);
     f.seal();
     assert(f.parse(p) == Error::none && !p.pm_timer.address);

@@ -257,6 +257,17 @@ workers. `test-acpi-runtime` and `test-acpi-runtime-uefi` exercise lifetime,
 concurrent evaluation, self-requeue/free, transitive drain and rejection cleanup.
 Keep the option disabled by default until live mappings, full initialization and
 SCI/ownership adapters pass the physical ACPI stages in docs/device-protection.md.
+`ACPI_HARDWARE=1 ACPI_RUNTIME=1` stages live operation regions. It currently
+excludes `PCI_RESOURCES=1` until shared firmware/device ownership and interrupt
+remapping transitions are integrated. `test-acpi-hardware` and its `-uefi` variant
+use injected AML plus pci-testdev on Q35 and i440FX, deriving BAR addresses through
+the production PCIConfig adapter. The firmware table callback still copies tables,
+except the FADT-selected FACS; register mappings are separate live extents.
+DataTableRegion remains denied. The EFI memory-map tag is parsed for cache and
+protection policy; do not create UC aliases of firmware pages selected as WB.
+Optional service-test pinning uses `SERVICE_TEST_VCPU_CPUS=1,2
+SERVICE_TEST_HELPER_CPUS=0,3`, with late-helper repinning before service execution;
+`SERVICE_TEST_AFFINITY_REPORT` selects the retained report path.
 The user approved proceeding through D6 with VT-d tested on 2026-10-22.
 AMD-Vi completion/qualification and its D4 remapper are deferred to another
 system. Preserve the partial AMD backend and QEMU fault-field reproducer; its

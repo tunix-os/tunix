@@ -8,6 +8,8 @@ namespace kernel::acpi {
 bool evaluate_integer(const char* path, uint64_t& value);
 bool runtime_ready();
 bool runtime_self_test();
+bool runtime_memory_self_test();
+void reject_hardware_access();
 
 // Internal lifecycle. Start before uACPI initialization; stop only after its
 // interrupts/callbacks have drained and state_reset has released every work item.
