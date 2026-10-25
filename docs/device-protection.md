@@ -1413,12 +1413,24 @@ Historical passes and local evidence paths are consolidated in
 
 The common group gate and its EDU provider now connect the P1–P4 mechanisms to
 userspace grants. The [general v1 sequence](#implementation-sequence-and-acceptance-gates)
-has reached integrated qualification. Catalog-scoped manager views, fixed grant-owned arenas, local
+has functional qualification for the fixed two-EDU VT-d provider. Catalog-scoped
+manager views, fixed grant-owned arenas, local
 status/ARM, independent device/fault workers, queued completion ownership and
 backpressure, EDU posted-write retirement, healthy-unit overflow containment and
 segment/group refusal closure
-are implemented. Additional
-provider profiles and independent manager delegation
+are implemented. The full host suite, BIOS/OVMF group and DMA/IRQ profiles,
+adversarial retirement/readback/overflow/timeout profiles, and pinned service
+WAITPKG/AUTO/masked-fallback profiles pass. Required WAITPKG records qualified
+worker hardware attempts with zero PAUSE fallback; a one-vCPU AUTO check parks
+without hardware attempts. The standalone IOMMU laboratory also retains its
+synchronous completion and fatal-overflow coverage.
+
+This closes the emulator functional portion, not the physical or performance
+acceptance gates. Queue-capacity saturation and multi-unit refusal closure have
+host coverage; the active VM uses one VT-d unit. EDU's deliberately delayed
+emulated DMA is not an actual-driver throughput/latency qualification. Pinned
+real-driver cost and latency measurements remain with the reviewed hardware
+provider/driver work. Additional provider profiles and independent manager delegation
 remain separate authority extensions. No grant may bypass unresolved catalog obligations. Device-specific
 policies and manager scopes require review when adding providers; the fixed EDU
 ABI remains laboratory-only even though it now uses the common admission path.
