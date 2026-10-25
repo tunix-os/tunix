@@ -17,6 +17,62 @@ void collect(pid_t pid) {
           "child exit");
 }
 
+void retired(int supervisor) {
+    const auto deadline = service_reference::monotonic_ns() + 5000000000;
+    do {
+        auto r = request(TUNIX_DEVICE_STATUS);
+        check(call(supervisor, r), "supervisor status");
+        if (r.state == TUNIX_DEVICE_RETIRED) {
+            check(!r.bytes, "owner-loss arena release");
+            return;
+        }
+        timespec delay{0, 1000000};
+        nanosleep(&delay, nullptr);
+    } while (service_reference::monotonic_ns() < deadline);
+    check(false, "owner-loss retirement deadline");
+}
+
+void sibling_reuse(int manager, const tunix_device_catalog& candidate) {
+    // The former selected function is now a blocked member of the same group.
+    // The previous failed sibling lease may still have inert cleanup in flight.
+    const auto deadline = service_reference::monotonic_ns() + 5000000000;
+    auto r = edu::select(TUNIX_DEVICE_LEASE, candidate);
+    while (!call(manager, r)) {
+        check(errno == EBUSY && service_reference::monotonic_ns() < deadline,
+              "multifunction group becomes reusable");
+        timespec delay{0, 1000000};
+        nanosleep(&delay, nullptr);
+        r = edu::select(TUNIX_DEVICE_LEASE, candidate);
+    }
+    const int supervisor = r.descriptors[0], ticket = r.descriptors[1];
+    const auto child = fork();
+    check(child >= 0, "sibling driver fork");
+    if (!child) {
+        for (int fd = 3; fd < 256; ++fd) {
+            if (fd != ticket) {
+                close(fd);
+            }
+        }
+        edu::Device device;
+        device.claim(ticket);
+        uint8_t input[64], output[64];
+        for (unsigned i = 0; i < sizeof(input); ++i) {
+            input[i] = i ^ 0x73;
+        }
+        check(edu::Device::transform(&device, input, sizeof(input), output), "sibling DMA and IRQ");
+        for (unsigned i = 0; i < sizeof(input); ++i) {
+            check(output[i] == (input[i] ^ 0x5a), "sibling DMA bytes");
+        }
+        _exit(0);
+    }
+    close(ticket);
+    collect(child);
+    retired(supervisor);
+    close(supervisor);
+    printf(
+        "device-user: multifunction group exclusion and alternate-function DMA/IRQ reuse passed\n");
+}
+
 int manager() {
     auto r = request(TUNIX_DEVICE_MANAGER);
     check(call(3, r), "manager bootstrap");
@@ -69,6 +125,13 @@ int manager() {
     }
     const int supervisor = r.descriptors[0], ticket = r.descriptors[1];
     close(scoped);
+    if (first.group == second.group) {
+        auto sibling = edu::select(TUNIX_DEVICE_LEASE, second);
+        check(!call(manager, sibling) && errno == EBUSY && !sibling.generation &&
+                  !sibling.descriptors[0] && !sibling.descriptors[1],
+              "blocked sibling belongs to the same exclusive group lease");
+        printf("device-user: multifunction sibling lease denied without authority\n");
+    }
     auto invalid = edu::select(TUNIX_DEVICE_LEASE, first);
     check(!call(manager, invalid) && errno == EBUSY, "exclusive group busy");
     int stop[2], ready[2];
@@ -132,18 +195,11 @@ int manager() {
     close(scope);
     close(stop[1]);
     collect(driver);
-    const auto deadline = service_reference::monotonic_ns() + 5000000000;
-    do {
-        r = request(TUNIX_DEVICE_STATUS);
-        check(call(supervisor, r), "supervisor status");
-        if (r.state == TUNIX_DEVICE_RETIRED) {
-            break;
-        }
-        timespec delay{0, 1000000};
-        nanosleep(&delay, nullptr);
-    } while (service_reference::monotonic_ns() < deadline);
-    check(r.state == TUNIX_DEVICE_RETIRED && !r.bytes, "owner-loss retirement");
+    retired(supervisor);
     close(supervisor);
+    if (first.group == second.group) {
+        sibling_reuse(manager, second);
+    }
     device_queue_tests(manager);
     const int orphan = device_retirement_tests(manager);
     close(manager);

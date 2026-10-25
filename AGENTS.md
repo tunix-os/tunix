@@ -220,6 +220,10 @@ ACS-disabled refusal profiles sequentially. Only the host fixture programs known
 Q35 root-port ACS controls before firmware runs; the guest observes normal catalog
 evidence. Retain qtest/readback logs. Independent manager delegation and physical
 providers remain gated; host synthetic evidence is not hardware qualification.
+`test-device-multifunction` and `-uefi` additionally place both EDU functions in
+one slot, require exclusive whole-group ownership, then exercise DMA/IRQ after
+retirement and regrant to the other function. These use normal catalog/provider
+paths and require empty grant/arena accounting; they do not qualify a reset.
 Read the foundation section in `docs/device-protection.md`.
 The laboratory device ABI is version 3: PREPARE publishes one IRQ descriptor and
 the fixed grant-owned DMA arena's VA/IOVA/size. There is no separate DMA FD.

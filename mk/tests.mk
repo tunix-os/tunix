@@ -789,10 +789,20 @@ test-device-groups: test-device-userspace
 test-device-groups-uefi: test-device-userspace-uefi
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --group-denial --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
 
+.PHONY: test-device-multifunction test-device-multifunction-uefi
+test-device-multifunction: test-device-userspace
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multifunction --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
+test-device-multifunction-uefi: test-device-userspace-uefi
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multifunction --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
+
 .PHONY: test-pci-group-fixture
-test: test-pci-group-fixture
+test: test-pci-group-fixture test-iommu-queue-runner
 test-pci-group-fixture:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/pci_group_fixture_test.py
+
+.PHONY: test-iommu-queue-runner
+test-iommu-queue-runner:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/iommu_queue_fixture_test.py
 
 .PHONY: device-queue-images test-device-queue test-device-queue-uefi
 device-queue-images: check-qemu

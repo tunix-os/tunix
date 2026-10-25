@@ -62,6 +62,8 @@ def run(args, vendor):
         label += '-group-denial'
     if args.queue_pressure:
         label += '-queue-pressure'
+    if args.multifunction:
+        label += '-multifunction'
     args.output.mkdir(parents=True, exist_ok=True)
     serial = (args.output / f'{label}.serial').resolve()
     serial.unlink(missing_ok=True)
@@ -92,6 +94,11 @@ def run(args, vendor):
                 del command[index - 1:index + 1]
             command = [part.replace('bus=bridge1,addr=1', 'bus=rp1,addr=0')
                        .replace('bus=bridge2,addr=1', 'bus=rp2,addr=0') for part in command]
+            if args.multifunction:
+                command = [part.replace('edu,id=edu0,bus=rp1,addr=0',
+                                        'edu,id=edu0,bus=rp1,addr=0,multifunction=on')
+                           .replace('edu,id=edu1,bus=rp2,addr=0',
+                                    'edu,id=edu1,bus=rp1,addr=0.1') for part in command]
             command += ['-S', '-qtest', f'unix:{qtest},server=on,wait=off',
                         '-qtest-log', str((args.output / f'{label}.qtest.log').resolve())]
         if args.trace:
@@ -251,6 +258,11 @@ def run(args, vendor):
                 if vendor == 'intel' and 'iommu: ordered completion tokens and engine binding verified' not in text:
                     raise RuntimeError(f'{label}: missing completion ownership evidence')
                 if args.userspace:
+                    if args.multifunction:
+                        for marker in ['device-user: multifunction sibling lease denied without authority',
+                                       'device-user: multifunction group exclusion and alternate-function DMA/IRQ reuse passed']:
+                            if marker not in text:
+                                raise RuntimeError(f'{label}: missing multifunction evidence {marker}')
                     if (args.retirement == 'quarantine' and
                             'device-user: status/revoke progressed during busy retirement' not in text):
                         raise RuntimeError(f'{label}: status/revoke blocked behind cleanup')
@@ -259,7 +271,7 @@ def run(args, vendor):
                         raise RuntimeError(f'{label}: independent device/fault progress not demonstrated')
                     for marker in ['device: catalog group gate ready',
                                    'device-user: catalog identity and manager scope attenuation passed',
-                                   'isolation-groups=3 grants=0',
+                                   f'isolation-groups={2 if args.multifunction else 3} grants=0',
                                    'device-user: confined EDU service DMA/IRQ copied/shared requests passed',
                                    'device-user: grant/copyout/ownership/retirement tests passed',
                                    'device-user: grant-owned arena and single-FD setup rollback passed']:
@@ -316,6 +328,7 @@ def main():
     parser.add_argument('--retirement', choices=['quarantine', 'timeout', 'readback', 'overflow'])
     parser.add_argument('--userspace', action='store_true')
     parser.add_argument('--queue-pressure', action='store_true')
+    parser.add_argument('--multifunction', action='store_true')
     parser.add_argument('--group-denial', action='store_true')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--interrupts', action='store_true')
@@ -324,6 +337,8 @@ def main():
     parser.add_argument('--timeout', type=float, default=90)
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.multifunction and (not args.userspace or not args.interrupts or args.queue_pressure or args.retirement or args.group_denial or args.fault_overflow):
+        parser.error('--multifunction requires --userspace --interrupts and excludes injections')
     if args.queue_pressure and (not args.userspace or not args.interrupts or args.retirement or args.group_denial or args.fault_overflow):
         parser.error('--queue-pressure requires --userspace --interrupts and excludes other injections')
     if args.group_denial and (not args.userspace or not args.interrupts or args.retirement or args.fault_overflow):

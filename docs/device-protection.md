@@ -1139,6 +1139,17 @@ must retire. Normal positive tests never accept that refusal as success. Retaine
 command, serial, qtest and ACS-readback evidence is under `build/device-user/results`.
 The capability-walk refusal test is included in `make test`.
 
+`test-device-multifunction` and `test-device-multifunction-uefi` add a positive
+whole-group topology: the two EDU functions occupy one multifunction slot behind
+the same ACS-enabled port. Firmware enumerates both functions; the ordinary
+catalog groups them, and the ordinary provider verifies both members. Leasing
+one function prevents an independent sibling lease without publishing descriptors
+or authority. The selected function completes copied/shared service DMA/IRQ;
+after retirement, a new grant selects the other function and completes DMA/IRQ
+with the former function blocked. Both drivers retire with zero retained grant
+and arena charge. This is live coverage of group membership and reuse; no device
+reset or new reset policy is asserted.
+
 The public manager ABI selects reviewed policy IDs and immutable catalog
 epoch/record IDs. A bounded read-only catalog query returns one candidate at a
 time with its group, obligations and fixed policy limits; it publishes no physical
@@ -1441,7 +1452,8 @@ synchronous completion and fatal-overflow coverage.
 
 This closes the emulator functional portion, not the physical or performance
 acceptance gates. Queue-pressure backpressure, reserved retirement and retry now
-have live BIOS/OVMF coverage. Multi-unit refusal closure still has host coverage;
+have live BIOS/OVMF coverage, as do successful multifunction group exclusion and
+alternate-function reuse. Multi-unit refusal closure still has host coverage;
 the active VM uses one VT-d unit. EDU's deliberately delayed
 emulated DMA is not an actual-driver throughput/latency qualification. Pinned
 real-driver cost and latency measurements remain with the reviewed hardware
@@ -1452,3 +1464,26 @@ ABI remains laboratory-only even though it now uses the common admission path.
 
 UINTR/FRED, physical qualification, AMD backend completion, hotplug, arbitrary BAR
 relocation and advanced PCIe translation facilities retain their separate gates.
+
+### Remaining host-only coverage and emulator prerequisite
+
+The pure bounds, malformed-table, policy-attenuation and topology tests exercise
+the same implementations linked into tunix. Keeping exhaustive synthetic inputs
+in host tests does not mean those mechanisms are absent from the guest. The live
+profiles exercise actual discovery, resource acquisition, whole-unit handoff,
+group ownership, DMA/IRQ, completion and retirement. Broader manager delegation,
+physical handoff procedures and disabled advanced-capability admission remain
+separate implementation work, not conclusions inferred from the synthetic tests.
+
+Active multi-unit/segment operation and cross-unit refusal propagation remain
+unqualified in a VM. The maintained QEMU rejects a second x86 vIOMMU in
+[`pc_machine_device_pre_plug`](../qemu/hw/i386/pc.c). A two-`intel-iommu` launch
+reproduces that refusal before boot. This is not a host-CPU limitation: QEMU's
+machine has one IOMMU owner, VT-d realization maps one fixed MMIO aperture and
+installs one PCI-bus DMA router/IOAPIC address space, and ACPI generation describes
+that singleton. Removing the rejection alone would not create independent units.
+A faithful fixture needs per-unit apertures, disjoint requester routing, matching
+DMAR scopes and explicit IOAPIC ownership before tunix's active multi-unit runtime
+can be qualified. Running synthetic planner fixtures inside the guest would not
+close that hardware coverage gap. The queue and multifunction profiles require
+no additional QEMU patch.
