@@ -1477,7 +1477,7 @@ separate implementation work, not conclusions inferred from the synthetic tests.
 
 Active multi-unit/segment operation and cross-unit refusal propagation remain
 unqualified in a VM. The maintained QEMU rejects a second x86 vIOMMU in
-[`pc_machine_device_pre_plug`](../qemu/hw/i386/pc.c). A two-`intel-iommu` launch
+[`pc_machine_device_pre_plug_cb`](../qemu/hw/i386/pc.c). A two-`intel-iommu` launch
 reproduces that refusal before boot. This is not a host-CPU limitation: QEMU's
 machine has one IOMMU owner, VT-d realization maps one fixed MMIO aperture and
 installs one PCI-bus DMA router/IOAPIC address space, and ACPI generation describes
