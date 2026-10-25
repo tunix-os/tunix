@@ -5,7 +5,7 @@ userspace I/O services. The goal is a small set of explicit ownership boundaries
 efficient communication, and failures that can be contained without sacrificing
 memory protection or scheduler fairness.
 
-This document records the architectural direction agreed on 2026-10-19. It
+This document records the current architectural direction. It
 separates that direction from existing implementation and experiments that still
 need qualification. It does not define new syscall numbers or authorize starting
 all of the subsystems below. Persistent filesystems, networking, and hardware
@@ -17,9 +17,9 @@ The kernel currently provides scheduling, memory management, an immutable
 embedded VFS root/devfs, credentials and descriptor rights, IPC transports,
 scoped services, shared backing, and process-shared futexes. Libc provides SPSC
 record rings and qualified bounded hardware waits followed by kernel parking.
-The userspace IRQ facility currently grants the PIT; it is not yet a general
-PCI/MMIO/DMA driver framework. The boot display and PS/2 input remain in-kernel.
-A unified disk page cache, persistent filesystem and block drivers, PCI/IOMMU
+The PIT bootstrap IRQ API and opt-in VT-d/EDU grants are implemented; general
+physical PCI/MMIO/DMA assignment remains gated. The boot display and PS/2 input remain in-kernel.
+A unified disk page cache, persistent filesystem and block drivers, general physical PCI/IOMMU
 assignment, and network/GPU services are future work.
 
 The table describes intended ownership as those facilities are implemented:
@@ -78,9 +78,11 @@ rules, and corruption handling remain necessary despite avoiding IPC crossings.
 
 The [device-protection proposal](device-protection.md) expands this boundary into
 PCI discovery, Intel/AMD IOMMU backends, grant and DMA lifetime rules, and staged
-validation gates. Its concrete interfaces remain proposed, not implemented.
-The [D0 contract](device-contract.md) adds executable lifecycle policy and defines
-the required VFS/VM/process integration; D3 includes both VT-d and AMD-Vi.
+validation gates. Generic discovery/resource/acquisition/takeover mechanisms
+and a bounded VT-d/EDU descriptor ABI are implemented. General userspace policy
+and physical qualification remain gates; AMD-Vi completion is deferred. The
+[D0 contract](device-contract.md) defines the broader lifecycle and integration
+requirements; its pure helpers alone confer no hardware authority.
 
 A device grant is an owning kernel object associated with an authorized driver
 process and a hardware isolation boundary. An untrusted PID, device identifier,
@@ -306,22 +308,22 @@ process's retained mapping.
 ## Implementation sequence and acceptance gates
 
 The first software milestone is specified in [the service execution contract](service-execution.md),
-including a source audit, identified gaps, and acceptance tests.
+including protocol contracts, coverage and acceptance tests.
 
 This sequence describes dependencies for future work, not a request to implement
 all stages now. Kernel storage work can proceed independently when requested;
 networking is not a prerequisite for adding a filesystem.
 
-1. **Specify ownership and lifecycle.** Define service/worker association,
+1. **Software contracts implemented.** Preserve service/worker association,
    request acceptance/completion, buffer transitions, quotas, shutdown, and
    restart generations. Preserve the existing IPC and scheduler contracts.
-2. **Exercise software services first.** Extend the existing synthetic service
-   and ring tests using ordinary EEVDF. Validate malformed peers, full queues,
+2. **Software runtime and baseline implemented.** Copied/shared services use
+   ordinary EEVDF. Maintain coverage for malformed peers, full queues,
    enrollment/publication races, cancellation, client/service death, and cleanup.
-   Establish copied-message and shared-buffer baselines without handoff hints.
-3. **Build device-protection infrastructure.** Add PCI discovery, isolation-group
-   ownership, IOMMU and interrupt handling, restricted MMIO, registered DMA
-   backing, and revocation/reset state machines. Admit bus mastering only after
+   Keep copied/shared baselines and their open measurement work separate from handoff.
+3. **Device protection in progress.** General discovery/control mechanisms and
+   the bounded VT-d laboratory are implemented. Complete reviewed group authority,
+   physical handoff and remaining vendor qualification before general assignment. Admit bus mastering only after
    protection and failure paths are validated.
 4. **Bring up one userspace NIC service.** Choose a supported device with a
    documented programming/reset model. Validate packet flow, bounded resource

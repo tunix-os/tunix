@@ -1,6 +1,6 @@
-# IPC architecture and implementation plan
+# IPC architecture and contracts
 
-Tunix will provide a capability-controlled native IPC core with POSIX, BSD and
+Tunix provides a capability-controlled native IPC core with POSIX, BSD and
 SysV interfaces over shared ownership, permission, waiting and accounting
 infrastructure. Userspace services use copied messages for control and persistent
 shared buffers for bulk data. BSD sockets and the socket API overlap; SysV
@@ -18,7 +18,7 @@ objects have distinct semantics and are not aliases for one universal queue.
 | Readiness | Multiplexing | Common subscriptions for poll/select and later kqueue/epoll |
 | POSIX and SysV IPC | Portability | Separate semantic layers over common primitives |
 
-Start with anonymous channels/socketpair, then controlled discovery. Named local
+Anonymous channels/socketpair and scoped discovery are implemented. Named local
 sockets and FIFOs need mutable in-memory nodes with owning references, not a disk
 filesystem. Network protocols and persistent filesystems remain separate work.
 The first service demonstration uses an embedded userspace program and synthetic
@@ -27,8 +27,8 @@ service bootstrap must not recursively depend on the service itself.
 
 ## Authority and lifecycle
 
-Add process credentials (UID/GID, supplementary groups and authenticated peer
-identity), object ownership and per-descriptor rights. Rights live on descriptor
+Process credentials (UID/GID, supplementary groups and authenticated peer
+identity), object ownership and per-descriptor rights govern admission. Rights live on descriptor
 entries, separate from shared open-file descriptions. Duplication and delegation
 must not increase authority; restriction affects that descriptor and future
 operations, not already-pinned operations or independently held duplicates.
@@ -62,9 +62,9 @@ did not execute; cancellation does not undo completed work. A synchronous RPC
 helper may wrap asynchronous channels. Scheduler handoff and priority donation
 are deferred; retain the current scheduler policy.
 
-Process-shared futexes need backing-object-plus-offset keys and owning references
-across unmap/remap/fork, rather than the current address-space-plus-VA identity.
-Begin with single-producer/single-consumer rings per direction and multiple queues
+Process-shared futexes use backing-object-plus-offset keys and owning references
+across unmap/remap/fork; private keys use address-space-plus-VA identity.
+Shared rings are single-producer/single-consumer per direction; use multiple queues
 for concurrency. Validate indices, lengths and ownership transitions. Shared data
 remains mutable by the peer; copy security-sensitive metadata into private memory
 before using it. Receiver read-only permissions do not make data immutable while
@@ -74,35 +74,12 @@ another writable alias exists. Sealing must account for all such mappings.
 
 Reduce crossings, copies, cache contention and wakeups first. Separate hot queue
 indices by cache line, publish with acquire/release ordering, and batch operations.
-Reuse qualified bounded MWAITX waits followed by kernel parking; qualify and
-measure WAITPKG on Alder Lake before selecting it automatically. Hardware waits
+Reuse the qualified, bounded [MWAITX/WAITPKG policy](synchronization.md)
+followed by kernel parking. Hardware waits
 do not replace the lost-wakeup protocol. Evaluate scalar and capability-gated
 ERMS/FSRM copies by size. SIMD copies require measured benefit including state
 cost, preserving production GPR-only rules. Do not depend on TSX or AVX-512, flush
-coherent RAM unnecessarily, weaken KPTI/CET, or assume active PCID coverage.
-
-## Implementation stages
-
-1. **Authority and lifecycle:** credentials, per-FD rights, bounded descriptor
-   growth, object references, quotas and transfer rules; document fork/exec/close.
-2. **Channels and readiness:** copied channel pairs, pipes, blocking/nonblocking
-   operations, peer closure, cancellation and readiness subscriptions; poll/select
-   first with lifetimes suitable for later kqueue/epoll.
-3. **Sockets and services:** UNIX sockets, authenticated peers, descriptor passing,
-   controlled discovery and a concurrent userspace service with crash recovery.
-4. **Shared fast paths:** backing objects, permissions/seals, shared futexes,
-   process-shared synchronization and measured rings with wait/park alternatives.
-5. **Compatibility:** POSIX named shared memory/semaphores/message queues; SysV
-   shared memory, typed messages and semaphore sets including atomic multi-op and
-   undo semantics. Preserve each API's ordering, lifetime and permissions.
-6. **Hardening and qualification:** malformed input, exhaustion, reference cycles,
-   close/unmap races, service death, fairness and sustained load at 1/4/16 CPUs.
-
-Each stage adds relevant tests and benchmarks from its first working transport:
-ping-pong, one-way bandwidth, small-message fan-in, bulk transfer, handle passing,
-idle-to-active latency and slow/malicious receivers. Record p50/p95/p99, CPU time,
-copies, syscalls, wakes/IPIs, memory and backpressure. Preserve raw samples under
-BUILD_DIR; separate scheduler effects and VM measurements from hardware claims.
+coherent RAM unnecessarily, weaken KPTI/CET, or infer optional-feature execution from CPUID alone.
 
 ## Current implementation scope
 
@@ -120,67 +97,14 @@ realtime clocks/timestamps and general endpoint transfer remain follow-up work.
 Capability mode is explicit, inherited descriptors retain authority, and closing
 one handle does not revoke independently held references or mappings.
 
-## Continuation review: live truncation requires a VM ownership change
+## Live shared-memory resize remains deferred
 
-The dedicated [VM resize and invalidation plan](vm-shared-resize-plan.md) expands
-this review into ownership, transaction, futex/fault and validation work. The
-independent [scheduler proposal](scheduler-plan.md) does not remove this VM
-correctness dependency.
-
-The continuation review stopped at this architectural boundary, per the user's
-instruction to stop on a major issue. No runtime behavior was changed by this
-review. The existing EBUSY restriction is intentional and remains necessary.
-
-`SharedObject` in `kernel/mm/user_memory.cpp` counts mapping leases but has no
-reverse index identifying the address spaces and virtual ranges holding them.
-Backing references survive splits and fork, so a backing count is not a list of
-PTEs to invalidate. `populate_locked` accesses the frame array under an object
-page-domain lock; `resize_shared` replaces that array under the seal lock only
-after proving that no mapping or futex pin exists. Removing the exclusion would
-introduce unsynchronized frame-array access as well as leave resident mappings
-usable beyond the new end. Shared futex keys also retain direct word aliases
-through object ownership, rather than independent frame references.
-
-The proposed implementation is a coordinated VM change:
-
-1. Add a bounded, lifetime-safe mapping index from shared objects to address
-   spaces/ranges. Update it transactionally through map, split, fork, unmap and
-   final space release. Avoid an owning Space -> object -> Space reference cycle;
-   lookup must acquire temporary space pins safely against retirement.
-2. Serialize extent changes per object and establish a lock order compatible
-   with the existing space-topology -> page-domain path. Snapshot mapping pins
-   without retaining the index lock while acquiring topology locks. A generation
-   or invalidation-in-progress protocol must prevent concurrent faults, fork and
-   new mappings from escaping the invalidation pass. Do not wait for a resize
-   while holding a topology lock that the resizer needs.
-3. Invalidate removed pages in every affected root, acknowledge targeted TLB
-   shootdowns, and only then retire frames. Preserve reservations for later
-   regrowth, exclude checked-copy aliases during invalidation, and define
-   partial-page clearing alongside concurrent user writes.
-4. Give shared futex pins independent frame lifetime and specify waiter behavior
-   across shrink/regrowth without turning a stale alias into freed memory. Keep
-   queue predicates nonfaulting and preserve the bucket/wait/thread lock order.
-5. Return a typed fault result so accesses to removed backing pages can deliver
-   SIGBUS while protection/unmapped-address faults retain SIGSEGV. Today
-   `resolve_fault` returns only bool and failed page faults select SIGSEGV.
-
-A bounded scan of all live address spaces is an alternative to reverse mappings,
-but would still need safe space registration/retirement, race exclusion and the
-futex/fault changes. Prefer the object index for work proportional to the object's
-mappings and to avoid coupling truncation cost to unrelated processes. This is a
-proposal, not an implemented or validated lock protocol.
-
-Acceptance tests must include shrink/regrow with aliases in forked processes,
-resident and absent pages, partial-page zeroing, concurrent fault/copy/map/fork/
-unmap/exit, sleeping shared futexes, quota rollback and allocation failure. Run
-these at 1/4/16 CPUs with production boot, GPR auditing and the existing VM and IPC
-regressions. Scheduler policy and hardware wait selection need no change.
-
-Other pending work remains independent: mutable owning VFS nodes for pathname
-sockets/FIFOs; one-shot mq_notify registration/delivery/close/exit semantics; and
-a real wall-clock source plus clock-change-aware realtime deadlines. None was
-implemented by this review, and none should be claimed complete on the strength
-of the existing bounded-subset tests.
+Mapped-object/futex-pin resize returns EBUSY intentionally. The shared object has
+no reverse mapping index for all spaces/ranges, and frame-array replacement is
+safe only while those leases are absent. Removing the exclusion would race
+faults and retained futex aliases. The [VM resize plan](vm-shared-resize-plan.md)
+contains the required ownership, invalidation, fault and acceptance contracts;
+scheduler improvements do not remove this correctness dependency.
 
 ## References
 
@@ -189,24 +113,6 @@ of the existing bounded-subset tests.
 - [FreeBSD kqueue](https://man.freebsd.org/cgi/man.cgi?query=kqueue&sektion=2)
 - [POSIX shared memory](https://pubs.opengroup.org/onlinepubs/009695099/functions/shm_open.html)
 - [POSIX semaphore sets](https://pubs.opengroup.org/onlinepubs/9799919799/functions/semget.html)
-
-## First slice validation and continuation
-
-On 2026-10-15, native KVM userspace regressions passed at 1/4/16 CPUs with
-MWAITX enabled. New coverage checks monotonic rights reduction, forbidden
-operations, independent duplicates/fork tables, shared thread tables, exec
-inheritance, high CLOEXEC slots, concurrent table growth and fork snapshots.
-The existing VFS exhaustion test now fills all 256 slots and checks recovery.
-Host sanitizer tests and C/C++ header checks, production GPR auditing,
-SELF_TESTS=0/SCHED_DEBUG=0/LOG_LEVEL=0 ring-3 boot and the PS/2 keyboard/VFS suite
-passed. Logs are under `build/ipc-authority-*.log`; raw generated artifacts remain
-outside Git. No IPC transport performance claim is made by this foundation.
-
-The following slices implement the stage-1 credential/confinement checks and
-stage-2 copied transports/readiness. Stage 3 begins with UNIX stream and sequenced-packet socket pairs.
-Continue with socket message semantics, descriptor transfer, controlled discovery
-and service recovery before claiming stage 3 complete. Shared backing/futexes,
-POSIX/SysV compatibility and the full qualification matrix remain later stages.
 
 ## Credentials and capability mode
 
@@ -299,8 +205,9 @@ described below; pathname-bound sockets remain pending.
 and channels at 16/64/256/4096 bytes, retaining nine warmed samples per workload,
 p50/p95/p99/max and metadata under BUILD_DIR. These are virtualized round-trip
 wall times, including clock-read syscall and scheduler costs; they are neither
-one-way latency nor host CPU residency measurements. Fan-in, throughput, service
-recovery and shared-memory comparisons still need their own workloads.
+one-way latency nor host CPU residency measurements. The same suite includes fan-in, throughput,
+descriptor transfer and ring
+workloads; whole-service measurements are separate.
 
 Checked user-memory copies and ring spans use a GPR-only RAM-copy helper. It uses
 REP MOVSB for FSRM, or for ERMS at 256 bytes and above; otherwise REP MOVSQ plus a
@@ -310,45 +217,6 @@ validated kernel RAM, never raw user addresses or MMIO. Ring wrapping uses at
 most two spans. Host tests exercise every size through a page, alignments and
 protected boundaries for all tuning selections; production instruction auditing
 continues to reject SIMD.
-
-Initial four-CPU measurements reduced 4096-byte median round trips from about
-25.6–25.9 microseconds to 17.3–17.7 microseconds for the combined checked-copy and
-ring-copy change. Small-message results are near 15–16 microseconds and noisier.
-Raw baseline and first candidate data are in `build/ipc-baseline-4` and
-`build/ipc-copy-4`; these are development VM measurements, not universal hardware
-claims. Scheduler policy, CET, KPTI and checked-copy boundaries are unchanged.
-
-The isolated later run in `build/ipc-current-4` measured 16.4–17.0 microseconds
-for 4096-byte round trips with the added readiness/socket code. The earlier repeat
-in `build/ipc-copy-repeat-4` overlapped another regression VM and is excluded from
-performance comparisons. Metadata now includes CPU information and hashes of
-tracked and untracked source files as well as the built image. ERMS/FSRM tuning
-on other hardware, notably Intel, still needs native measurements.
-
-## Validation of credentials, copied IPC and socket pairs
-
-On 2026-10-15, the following checks passed on the development KVM host:
-
-- `make test` (including credentials policy and guard-page RAM-copy tests).
-- `make test-userspace USER_TEST_CPU_PM=1 USER_TEST_CPUS=1`, and the 4/16 CPU
-  variants: credentials/confinement, copied IPC, readiness, stream/packet pairs,
-  signals, peer death and quota recovery alongside the existing runtime suite.
-- The final four-CPU run additionally filled the descriptor table, left one slot
-  free and verified atomic failure of pair creation without output publication.
-- Production GPR auditing and SELF_TESTS=0/SCHED_DEBUG=0/LOG_LEVEL=0 ring-3 boot.
-- `make test-keyboard`, including actual PS/2 injection and VGA checks.
-- `make test-platform test-baseline test-faults test-interrupts test-xstate`:
-  27 expected boot/panic results, including actual XSAVEC execution with mask
-  0x207, plus forced XSAVE and FXSAVE. This does not establish active PCID or
-  AVX-512 coverage.
-- C11/C++20 public-header syntax/layout checks and `git diff --check`.
-
-Logs are `build/ipc-final-{1,4,16}.log`, `build/ipc-final-host.log`,
-`build/ipc-production.log`, `build/ipc-keyboard.log` and
-`build/ipc-kernel-regressions.log`. The first foundation was committed as
-`3a677cd`; that slice was subsequently committed as `b64e470`. The continuation below adds
-descriptor passing, datagrams, services and the shared/compatibility work. Earlier
-logs qualify their historical slice; later logs cover the expanded subset.
 
 ## Descriptor transfer and native scoped services
 
@@ -366,7 +234,8 @@ with MSG_CMSG_CLOEXEC available; shared open-file flags/offsets remain shared.
 Immutable namespace-backed file descriptions and shared-memory leaf objects may
 currently be transferred.
 Anonymous IPC endpoints, listeners and scope FDs return ENOTSUP, preventing
-reference cycles without pretending to provide a general collector. Shared-memory objects contain no outgoing file references. Closing/shutting down a receiving endpoint
+reference cycles without pretending to provide a general collector. Shared-memory objects
+contain no outgoing file references. Closing/shutting down a receiving endpoint
 drops queued references outside transport locks. Plain read/recv consumes and
 closes unrequested ancillary references; MSG_PEEK duplicates accepted references
 and retains the queued originals.
@@ -417,8 +286,7 @@ exercises concurrent versioned requests with generation/request IDs, authenticat
 peers, kills the service with an accepted request incomplete, checks old-connection
 closure/name removal, then starts and contacts a new generation. This demonstrates
 transport recovery, not exactly-once execution or automatic replay of uncertain
-requests. A one-CPU regression exposed delayed file-table release behind internal
-Process snapshot references. Last-thread retirement now releases the process's
+requests. Last-thread retirement releases the process's
 file-table reference before publishing waitable exit status, so zombies do not
 retain service names or queued IPC resources merely through internal metadata pins.
 
@@ -431,7 +299,7 @@ are owned by the object, and are retained independently by page tables. Fork kee
 shared mappings shared; private mappings retain COW behavior. File close does not
 remove mappings. Limits are 16 MiB/object, 64 objects/64 MiB system-wide, and 16
 objects/16 MiB per creator real UID, charged for reserved size before publication.
-This is a native API, not yet `shm_open` or resizable POSIX shared memory.
+This native fixed-size API is separate from the named POSIX adapter below.
 
 Descriptor MAP_READ/MAP_WRITE rights constrain a mapping's lifetime maximum;
 write requires read on x86. `mprotect` cannot exceed that maximum or grant execute.
@@ -483,17 +351,9 @@ Ring copy tuning uses baseline-safe REP forms, selected using ERMS/FSRM capabili
 bits. `make benchmark-ipc` now includes thread/process shared-ring round trips with
 PARK, PAUSE and AUTO waits alongside copied pipe/channel workloads. Setup, mapped
 bytes, cleanup and parent-side wait/wake/hardware-attempt counters are reported;
-these counters are not whole-system syscall counts or host CPU residency. Initial
-byte-copy results are retained under `build/ipc-ring-bytecopy-4`; compare the later
-REP-copy run before making performance claims. Batching/one-way throughput and
-broader hardening remain necessary before stage 6 is complete.
-
-The descriptor/scoped-service tests passed at 1/4/16 CPUs. Shared-memory and
-process-shared synchronization tests passed at 1/4/16 CPUs; initial ring correctness
-passed at four CPUs. Logs are `build/ipc-services-fixed-{1,16}.log`,
-`build/ipc-services-4.log`, `build/ipc-pshared-{1,4,16}.log` and
-`build/ipc-ring-4.log`. These results establish the documented subset, not full
-POSIX compatibility or completion of the remaining compatibility stage.
+these counters are not whole-system syscall counts or host CPU residency.
+Batch throughput, fan-in and regression scope are described in the validation
+section. Historical copy comparisons are consolidated in the history file.
 
 ## SysV semaphore sets and typed messages
 
@@ -534,11 +394,8 @@ operation releases the removed object.
 
 IPC_STAT time fields currently remain zero because CLOCK_REALTIME does not exist;
 boot-relative seconds are not substituted for epoch timestamps. These APIs do not
-claim complete XSI conformance. The following slice adds named POSIX objects and SysV shared attachments with
-explicit limitations described below. The four-CPU userspace
-suite passed both new SysV suites (`build/ipc-semaphore-final-4.log` and
-`build/ipc-sysvmsg-4.log`); the initial semaphore suite also passed at one and
-sixteen CPUs (`build/ipc-shared-sysvsem-{1,16}.log`).
+claim complete XSI conformance. Named POSIX objects and SysV shared attachments
+have their own limits below.
 
 
 ## POSIX named IPC and SysV shared attachments
@@ -599,74 +456,29 @@ remain zero; shm_lpid currently records the last explicit successful attachment,
 not exit/exec detach identities. `ftok` supplies the conventional truncated
 project/device/inode key and does not promise collision freedom.
 
-The complete implemented IPC subset passed the expanded userspace suite at one
-and sixteen CPUs (`build/ipc-compat-{1,16}.log`), with four-CPU slice logs
-`build/ipc-mqueue-4.log`, `build/ipc-named-4.log` and
-`build/ipc-sysvshm-fixed-4.log`. The first SysV attachment run correctly rejected
-partial unmapping but exposed an incorrect ENOMEM translation; `unmap_checked`
-now preserves EINVAL for that contract and the rerun passed. All new suite markers
-are explicit requirements of `make test-userspace`.
+## Validation and benchmark scope
 
-## Final qualification of the delivered subset
+The userspace suite requires markers for descriptor rollback, quota recovery,
+service crash/restart, shared futex unmap/remap, seals, cross-VA synchronization,
+malformed rings, SysV undo/atomic operations, typed messages, priority queues,
+named objects and attachment retirement. Mapping/resize races, named-semaphore
+fork repair and read-only sealing authority are also covered. Retain production
+boot, GPR, host sanitizer and relevant clock/xstate/CET regressions. Passing this
+bounded subset is not full POSIX/XSI conformance.
 
-The continuation implements the bounded core of stages 3–5 and adds stage-6
-qualification alongside the previously committed authority/copied-transport work.
-The compatibility omissions above remain explicit follow-up work, especially
-pathname-bound sockets/FIFOs, live truncation, mq_notify and realtime timestamps;
-these tests must not be described as full POSIX/XSI conformance.
+`benchmark-ipc` retains 41 latency workloads, six process throughput workloads
+and nine four-producer fan-in samples, with source/image/QEMU metadata. Fan-in
+checks per-producer order/integrity and reports p50/p95/p99 and producer completion
+spread. Descriptor passing includes receive installation/close before acknowledgment.
+Throughput amortizes notification over 1024 messages; scheduled-time/wait counters
+cover the parent only. Setup and cleanup remain separate from cache-resident
+steady-state data transfer. Use two vCPUs and sequential runs on the N100.
 
-Final functional validation on the development KVM host:
+Past copy/ring measurements are in [historical notes](historical_notes.md#ipc-measurements).
+Current AUTO policy is defined by [synchronization](synchronization.md), including
+the WAITPKG mutex/RW exception. Unavailable backends do not count as execution.
 
-- Expanded userspace regression at 1/4/16 CPUs with native MWAITX opt-in:
-  `build/ipc-hardened-{1,4,16}.log`. The suite includes descriptor-copy rollback,
-  quota recovery, service crash/restart, shared futex unmap/remap, seals, cross-VA
-  shared synchronization, malformed rings, SysV atomic operations/undo, typed
-  messages, priority queues, named objects and attachment retirement.
-- Mapping/resize races and named-semaphore cache mutation during fork, including
-  child cache-lock repair: `build/ipc-races-fixed-4.log` and the hardened matrix.
-  Read-only shared descriptors cannot add write seals; the final four-CPU run
-  explicitly checks this authority boundary.
-- Host sanitizer tests and production GPR auditing:
-  `build/ipc-qualification-host.log`. Broad platform/baseline/fault/interrupt/xstate
-  checks produced 27 expected boot/panic successes in
-  `build/ipc-qualification-arch.log`. Optional hardware execution remains limited
-  to what the host actually exposes; this does not establish PCID or WAITPKG coverage.
-- SELF_TESTS=0/SCHED_DEBUG=0/LOG_LEVEL=0 boot requiring both ring-3 hello and keyboard
-  readiness: `build/ipc-qualification-production.log`. PS/2 injection, VGA checks
-  and VFS/terminal lifecycle: `build/ipc-qualification-keyboard.log`.
-- C11/C++20 public-header layout/syntax checks, clang-format verification and
-  `git diff --check` passed. The regular test target explicitly requires every new
-  IPC success marker, rather than accepting an otherwise successful boot.
-
-The final benchmark matrix is retained in `build/ipc-qualified-{1,4,16}` with
-image/source hashes, QEMU revision, CPU configuration, raw serial samples and JSON.
-It contains 41 latency workloads (pipe/channel/ring variants plus SCM_RIGHTS),
-six process throughput workloads, and nine four-producer fan-in samples. Fan-in
-checks per-producer ordering and payload integrity and reports p50/p95/p99 plus
-fastest/slowest producer completion. Handle passing includes receive installation
-and closing the received descriptor before acknowledgement. Throughput pumps 1024
-messages through bounded queues before acknowledgement, amortizing notifications.
-Its scheduled-time and wait/wake counters describe the parent only.
-
-| Guest CPUs | 4 KiB channel round trip | 4 KiB AUTO ring round trip | 4 KiB channel throughput | 4 KiB AUTO ring throughput |
-| --- | ---: | ---: | ---: | ---: |
-| 1 | 10.9 us | 7.9 us | 567 MiB/s | 639 MiB/s |
-| 4 | 17.8 us | 16.5 us | 2238 MiB/s | 22646 MiB/s |
-| 16 | 21.1 us | 19.8 us | 1663 MiB/s | 6482 MiB/s |
-
-These are medians of nine warmed virtualized samples, not host CPU residency,
-DRAM bandwidth or scheduler-independent transport latency. The reusable working
-set is cache-resident; setup/mapping and cleanup costs are separate. Earlier
-isolated four-CPU runs varied substantially (`build/ipc-throughput-4` and
-`build/ipc-throughput-repeat-4`): channel bulk rates were 1546–2340 MiB/s and AUTO
-rings 6383–23920 MiB/s. Keep both rather than selecting the fastest run. The
-one-CPU wait policy parks promptly; the SMP AUTO policy uses only qualified,
-independently bounded MWAITX attempts before the shared futex slow path. WAITPKG
-remains gated and is not automatically selected without relevant hardware data.
-Scheduler policy, CET/KPTI, xstate preservation and production GPR rules remain intact.
-
-Two additional audit fixes accompany this slice. F_SETFL and mq_setattr serialize
-open-description flag updates with old-attribute copyout, preventing inconsistent
-snapshots under concurrent writers without holding table spinlocks across copies.
-Named shared memory checks both descriptor rights and open access mode before
-sealing, so a read-only opener cannot deny a writer's future write mappings.
+F_SETFL and mq_setattr serialize open-description flag updates with old-attribute
+copyout, without holding table spinlocks across copies. Named shared memory checks
+both descriptor rights and open access mode before sealing; a read-only opener
+cannot deny a writer's future write mappings.

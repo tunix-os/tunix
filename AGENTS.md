@@ -209,7 +209,7 @@ rejects incomplete/unqualified evidence and is part of `make test`.
 ## Device protection development
 
 General management P1–P4 adds an immutable epoch/record catalog and a firmware-derived
-resource tree on complete discovery. Read the P1–P4 checkpoints in
+resource tree on complete discovery. Read the implemented P1–P4 contracts in
 `docs/device-protection.md`. Root/bridge ownership, exclusions and resource conflict
 checks are generic; only explicit fixture adapters know Q35 identities/extents.
 `test-pci-catalog` and `test-pci-resource-plan` are sanitizer host tests in `make test`.
@@ -248,10 +248,11 @@ transport writes configuration data. Firmware tables are bounded to 16 KiB and
 establish root ownership; D2 adds resource claims and namespace integration.
 Duplicate capabilities have no usable offset until explicitly resolved.
 D2's laboratory path is implemented: `ACPI_NAMESPACE=1` (default when discovery is enabled) enables
-pinned uACPI 7.0.0 discovery. Read `third_party/uacpi/README.tunix.md` and the D2
-validation in `docs/device-protection.md`. It evaluates AML PCI roots/resources
-but rejects operation-region access and does not run `_INI`, SCI/events or `_OSC`.
-No physical assignment is authorized by the copied snapshot.
+pinned uACPI 7.0.0. Read `third_party/uacpi/README.tunix.md` and the current ACPI
+lifecycle in `docs/device-protection.md`. The explicit `ACPI_RUNTIME=0` profile
+evaluates AML roots/resources with operation-region access rejected and no
+`_INI`, SCI/events or `_OSC`. Normal boot uses the full runtime described below.
+No physical assignment is authorized by a copied snapshot.
 `PCI_RESOURCES=1` requires namespace discovery and ECAM; it imports root/bridge
 windows, boot/controller exclusions and ECAM into the resource registry, then
 exclusively probes known Q35 EDU/pci-testdev fixtures. EDU quiescence is verified
@@ -303,7 +304,7 @@ vanilla v11.1.2 incorrectly passes compatibility MSI through with CFIS=0.
 `test-iommu-overflow`/`test-iommu-overflow-uefi` require bounded fail-stop containment
 with both EDU bus masters disabled and backing retained. D3 DMA targets remain
 independent. D5/D6 laboratory adapters are qualified; read their current scope before extending them. `test-iommu-scope` includes IOAPIC scope/event-state host checks
-and is included in `make test`. Read the current checkpoint in
+and is included in `make test`. Read the current implementation scope in
 `docs/device-protection.md`. D7 remains physical qualification. Lifecycle evidence comes only from
 kernel adapters, not userspace claims. Every asynchronous publication retains
 an enrollment until completion/cancellation is established. Revocation does not
@@ -661,8 +662,8 @@ in a native host harness. Keep benchmark counters under PERF_TESTS and libc
 selection/counters under SELF_TESTS or PERF_TESTS. Scheduler policy is unchanged.
 
 For thread-runtime history, read
-[docs/thread-runtime-handoff.md](docs/thread-runtime-handoff.md). It records
-stages 1–6 and historical measurements; use the current userspace, synchronization
+[docs/historical_notes.md](docs/historical_notes.md). It consolidates selected
+past measurements and decisions; use the current userspace, synchronization
 and task-scalability docs for contracts and reproduction. Follow the user's next
 instruction before starting new implementation work.
 
@@ -808,8 +809,9 @@ sequentially with rotating variant order and validated host/guest LLC placement.
 
 ## Scheduler follow-up contracts
 
-Admission is 32 CPUs/128 total threads (including permanent workers), with
-32 process groups. Ordinary thread stacks are 64 KiB, CET shadows 32 KiB.
+CPU capacity is 32. H1/FIFO use dynamic admission (defaults: 4096 threads,
+1024 owners, 1024 MiB); H2 retains 128 threads/owners and 64 MiB. Counts include
+permanent workers. Ordinary thread stacks are 64 KiB, CET shadows 32 KiB.
 VM allocation arenas remain 16; do not equate arena count with CPU count.
 `SCHED_TOPOLOGY=1` prefers idle physical cores before idle SMT siblings and uses
 bounded LLC locality preference. Prepared AP threads may be queued before online
@@ -922,7 +924,7 @@ changes the kernel's clock contracts.
 
 ## D5/D6 userspace device laboratory
 
-`IOMMU_USER_LAB=1` requires D4's Intel/Q35 profile. Read the D5 section in
+`IOMMU_USER_LAB=1` requires D4's Intel/Q35 profile. Read the D5 implementation section in
 `docs/device-protection.md` and `include/tunix/device.h`. Run
 `make -j2 test-device-userspace` and `test-device-userspace-uefi` sequentially
 (two KVM vCPUs), plus explicit WAITPKG service regression. The descriptor-3

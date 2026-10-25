@@ -1,7 +1,7 @@
 # Device protection: D0 contract
 
 Status: D0 design and executable policy foundation, with a D5/D6 Intel/Q35 adapter
-qualified on 2026-10-22. The [implementation plan](device-protection.md) records
+qualified within its bounded laboratory scope. The [implementation plan](device-protection.md) records
 hardware references, current limits and D0-D8 gates. AMD-Vi completion and physical
 qualification remain deferred. D0's pure helpers themselves provide no hardware
 authority. `include/tunix/device.h` now defines the native descriptor ABI; the
@@ -319,10 +319,10 @@ queue descriptor or drain bit leaks into the user protocol or common lifecycle.
 | Faults | Intel fault reporting and bounded recovery | AMD event reporting and bounded recovery |
 
 Both backends must prove the common postconditions using their own specification;
-one may not emulate an unsupported guarantee with a successful no-op. D3 includes
-both emulated engines, independent of host CPU vendor. The 2026-10-22 user-approved
-sequencing amendment defers AMD-Vi completion/qualification to a later system and
-allows D3-D6 to proceed with VT-d tested. Keep AMD code and failing emulator
+one may not emulate an unsupported guarantee with a successful no-op. VT-d has D3–D6 laboratory
+qualification. AMD-Vi completion/qualification is
+deferred to another system; emulated IOMMU behavior is independent of host CPU
+vendor. Keep AMD code and failing emulator
 evidence explicitly unqualified; never substitute an Intel result for AMD coverage.
 D4's AMD interrupt-remapping path is likewise deferred. D7 qualifies real machines
 separately. The abstract completion state machine in
@@ -346,7 +346,7 @@ IRQ status is a non-destructive `(grant, route, produced sequence, flags)` snaps
 Sequence counts notifications, not completed device descriptors. Multiple workers
 may poll, but one driver-designated queue consumer owns arm/ack for a route.
 `ack(observed_sequence)` cannot acknowledge a newer event or clear pending work
-that arrived after the snapshot. At D4 define source masking, device queue drain,
+that arrived after the snapshot. Each adapter must define source masking, device queue drain,
 arm and recheck as one reviewed device-specific protocol. MSI without per-vector
 masking must not inherit the PIT's level-source assumptions. Saturation sets an
 explicit overflow/fault indication and triggers bounded containment rather than
@@ -383,23 +383,9 @@ reclamation versus reuse. A simulated publication ledger checks external resourc
 effects across these interleavings. Kernel compilation/check-gpr covers the same
 implementation; no test claims DMA or vendor-backend execution.
 
-D1 will implement MCFG/DMAR/IVRS parsers, width-specific config transports and
-topology inventory against these helpers and real firmware fixtures. D2 adds
-resource acquisition/AML adapters. D3/D4 require separate Intel and AMD functional
-evidence before D5 exposes grants. Every runtime adapter must carry its own
-race/failure tests; passing the pure model cannot substitute for VFS/VM/IRQ
-integration or physical retirement evidence.
-
-Validation on the N100, 2026-10-20:
-
-- `make -j2 test-device-contract check-gpr`: ASan/UBSan policy tests passed;
-  73 production C++ objects, including the new helper, passed the GPR-only audit.
-- Sequential `make -j2 test-service-execution SERVICE_TEST_CPUS=2` runs passed
-  with `SERVICE_TEST_WAIT=auto`, `SERVICE_TEST_WAIT=waitpkg`, and AUTO with
-  `USER_TEST_CPU=host,migratable=off,waitpkg=off` for masked fallback.
-- Required WAITPKG qualified and recorded 1,888 worker hardware attempts,
-  239 dispatcher attempts and zero PAUSE fallbacks. Masked AUTO reported no
-  available/usable hardware waits, zero hardware attempts and PAUSE/park progress.
-
-Logs are under `build/device-d0/`. These are functional regression results, not
-performance measurements or coverage of a PCI/IOMMU implementation.
+The production parsers, resource/acquisition protocols, VT-d engine and D5/D6
+adapter have separate host/VM coverage described in [device protection](device-protection.md).
+Passing this pure model cannot substitute for VFS/VM/IRQ integration or hardware
+retirement evidence. General grant policy, physical qualification and AMD-Vi
+completion remain explicit gates. Selected past validation is consolidated in
+[historical notes](historical_notes.md#device-protection-and-emulator-qualification).

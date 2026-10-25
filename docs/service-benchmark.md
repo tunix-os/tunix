@@ -31,8 +31,8 @@ The script rejects missing/duplicate samples, wrong workload geometry, malformed
 latencies, absent mixed-load progress and unexpected steady-state record-byte
 counts. A host test exercises these rejection paths. Unavailable hardware cannot
 produce a successful comparison. Supporting AMD uses
-`SERVICE_BENCH_REQUIRE_BACKEND=mwaitx USER_TEST_CPU_PM=1`; the N100 QEMU checkout
-remains unchanged and supplies no MWAITX execution evidence.
+`SERVICE_BENCH_REQUIRE_BACKEND=mwaitx USER_TEST_CPU_PM=1`; the maintained N100 QEMU fork
+supplies no MWAITX execution evidence.
 
 Output contains raw serial, affinity reports, metadata and parsed results JSON.
 Metadata records source hashes (including uncommitted sources), source diff, kernel
@@ -97,45 +97,15 @@ They are not physical-memory high-water measurements. Page-fault counts, detaile
 copy attribution and per-worker rather than aggregate CPU distribution remain
 instrumentation extensions; no kernel ABI was changed for this baseline.
 
-## N100 results, 2026-10-20
+## Interpretation and remaining work
 
-Two sequential complete runs passed all 180 samples each, using verified host
-CPU affinity, active PCID and qualified WAITPKG. Local evidence is
-`build/service-benchmark/final-1/` and `final-2/`. Each hardware sample recorded
-worker hardware attempts and zero PAUSE fallback. All mixed samples recorded
-busy-client and compute progress. The tables show the range of the two run medians,
-not statistical confidence intervals.
-
-Isolated 1024-byte requests, depth 8:
-
-| Backend | Payload mode | Requests/s | Sample p99 median (µs) |
-| --- | --- | ---: | ---: |
-| AUTO | copied | 37,923–38,390 | 221.0–268.9 |
-| AUTO | shared | 39,694–42,171 | 204.0–214.7 |
-| PARK | copied | 42,104–42,731 | 184.1–195.3 |
-| PARK | shared | 43,693–44,226 | 184.3–224.1 |
-| WAITPKG | copied | 33,715–41,114 | 211.0–268.1 |
-| WAITPKG | shared | 41,819–41,863 | 197.7–212.7 |
-
-Sparse 1024-byte requests, depth 1, with busy client and compute load:
-
-| Backend | Payload mode | Sparse requests/s | Sample p99 median (µs) |
-| --- | --- | ---: | ---: |
-| AUTO | copied | 4,843–4,904 | 392.7–1,712.1 |
-| AUTO | shared | 5,280–5,747 | 389.7–520.9 |
-| PARK | copied | 5,308–5,384 | 438.3–1,305.8 |
-| PARK | shared | 4,509–5,796 | 308.6–1,473.0 |
-| WAITPKG | copied | 4,951–6,283 | 313.2–1,495.5 |
-| WAITPKG | shared | 4,918–5,385 | 433.2–1,203.1 |
-
-The baseline shows that shared payloads reduce transport bytes while retaining
-control-call and scheduling costs. PARK is competitive; explicit WAITPKG is not a
-uniform win. Mixed-load tails vary substantially even with pinning, and backend
-rankings change between runs. These observations do not justify a new AUTO rule,
-scheduler handoff, or a claimed fairness/latency bound. Preserve the current wait
-policy and repeat on AMD MWAITX before generalizing across architectures.
+The retained [2026-10-20 N100 baseline](historical_notes.md#whole-service-n100-baseline)
+found competitive PARK performance and variable mixed-load tails; it did not
+justify a new AUTO rule or scheduler handoff. These are past image-specific
+measurements, not guarantees for later kernels.
 
 Further optimization should start with longer sustained samples and attribution
 of copies, page faults and resident memory. Any handoff experiment must compare
-both isolated throughput and sparse/compute progress against this ordinary-wake
-baseline, retaining the lifecycle and failure tests.
+isolated throughput and sparse/compute progress against ordinary wakes while
+retaining lifecycle/failure tests. Repeat on a qualified AMD MWAITX host before
+generalizing across architectures.

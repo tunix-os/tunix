@@ -5,12 +5,14 @@ firmware, driver, and IPC boundaries. Static init/libc, private user address
 spaces, COW fork/clone/exec/exit/wait, basic signals and driver-thread IRQ delivery
 are implemented. A kernel VFS with an embedded root/devfs and a kernel PS/2
 keyboard/terminal stack and a reduced static native Bash are implemented; persistent
-filesystems remain future work. `BASH=1` selects the shell image and terminal launch. Channels, pipes, socket pairs, scoped services, shared backing/rings
+filesystems remain future work. `BASH=1` selects the shell image and terminal launch. Channels,
+pipes, socket pairs, scoped services, shared backing/rings
 and the POSIX/SysV IPC subsets are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend
 boundaries and the current file/terminal subset.
 [Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The default scheduler
 is CPU-local EEVDF; `SCHED_POLICY=fifo` retains the original comparison policy.
-Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback for unknown topology; placement now prefers idle physical cores and applies bounded LLC affinity.
+Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback for unknown
+topology; placement now prefers idle physical cores and applies bounded LLC affinity.
 NUMA placement and SMT capacity weighting remain deferred. Performance-only scheduler diagnostics and
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
@@ -33,21 +35,22 @@ activation. Trusted providers supply device-specific quiescence and complete
 extents; only explicit emulator providers currently activate hardware. General
 userspace MMIO/DMA/IRQ delegation policy is the next design boundary.
 D2's controlled BAR save/size/restore now serves this acquisition protocol for
-known EDU extents, alongside the separate discovery-only destructive probe fixture. A shared ownership index prevents firmware/device
+known EDU extents, alongside the separate discovery-only destructive probe fixture. A shared
+ownership index prevents firmware/device
 conflicts; SCI delivery pauses across remapper activation while retaining firmware
 state. Physical device grants remain gated. D3 tests kernel-owned VT-d DMA isolation
 under QEMU. D4 adds MSI/source validation, IOAPIC remapping and bounded fail-stop
 fault containment. AMD-Vi completion is deferred by explicit sequencing approval.
 EC-dependent firmware, translated/subtractive resource allocation, PCI INTx links,
 native hotplug/power management and physical qualification remain future work.
-See the current physical ACPI stages and limits in the same plan. The [D0 device
+See the current ACPI lifecycle and physical gates in the same plan. The [D0 device
 contract](device-contract.md) records ownership/protocol rules with tested pure
 lifecycle/bounds helpers. D5 adds opt-in laboratory EDU grants, revocable CPU
 regions, dedicated DMA arenas and a confined userspace service. D6 qualifies
 owner loss, late DMA, stale CPU access, quarantine, retained charges and fatal
 invalidation timeout. Default boots provide no new device authority.
-[The service execution contract](service-execution.md) defines the first software
-milestone and its code-backed gap analysis. Its copied-control reference dispatcher
+[The service execution contract](service-execution.md) defines the implemented software
+milestone and its protocol/coverage contracts. Its copied-control reference dispatcher
 and fixed worker pool have guest regression coverage. The bounded copied client
 retains request ownership through timeout/EINTR and classifies unresolved requests
 as unknown on service loss; same-name restart requires a fresh instance and tokens.
@@ -180,7 +183,8 @@ XSAVEC uses the compacted layout, including XCOMP_BV and CPUID-specified compone
 alignment. XRSTOR accepts both. The BSP selects the format, mask, and size, and
 APs validate the exact common layout. Enabled state includes x87/SSE, AVX when
 available, all dependent AVX-512 components when enumerated, and PKRU (component 9).
-MPX, AMX, and supervisor XSAVE state are excluded. User and kernel SSPs have explicit context-switch ownership. CET policy is
+MPX, AMX, and supervisor XSAVE state are excluded. User and kernel SSPs have explicit
+context-switch ownership. CET policy is
 immutable per CPU, avoiding redundant policy MSR writes on switches. FXSAVE diagnostics preserve PKRU
 separately at offset 512 in a 576-byte image. Images are limited to 4096 bytes.
 `FORCE_FXSAVE`, `FORCE_XSAVE`, and `FORCE_XSAVEC` are mutually exclusive diagnostics;
@@ -251,7 +255,8 @@ Legacy PIC routes and unowned I/O APIC pins are masked before IF is enabled.
 Local APICs use x2APIC when available, otherwise xAPIC. The dispatcher owns EOI;
 device handlers must deassert level sources. I/O APIC control remains BSP-only,
 with masked routing updates, drained old destinations, and reserved late-delivery
-vectors. PCI/MSI, interrupt remapping, CPU hotplug, and deep idle are deferred.
+vectors. VT-d MSI/IOAPIC remapping is implemented in the opt-in laboratory;
+general physical assignment, CPU hotplug and deep idle remain deferred.
 
 Clocks distinguish the reference clocksource from CPU-local event hardware.
 HPET or ACPI PM supplies calibration and fallback. A 64-bit HPET read uses an
@@ -308,7 +313,8 @@ capacity separately: dynamic objects and IDs, resource admission, queued
 reclamation, timer/runtime limits and scalable H1 bookkeeping. The implementation includes
 admission, dynamic kernel object lifetime, sparse identities, queued reclamation,
 intrusive timers, lazy H1 debt/epoch maintenance and dynamic pthread registries.
-The plan records qualification toward 65,536 guest tasks with up to 32 GiB RAM.
+Historical AMD qualification reached 65,536 application pthreads in a 32-GiB
+guest; the current N100 is not qualified for that population.
 Admission charges cover requested object bytes and ordinary/shadow/xstate page
 backing, not user mappings, heap rounding, cached slabs or page tables. They are
 not RSS. User creation leaves 32 threads, eight owners and 4 MiB unavailable to
@@ -318,8 +324,8 @@ Short admission locks never span allocation, queue operations or reclamation;
 no admission work occurs in dispatch. Successful reap/destroy frees metadata
 immediately, so callers must stop accessing the object.
 
-The [tickless SMP/LLC scheduler proposal](scheduler-plan.md) records researched
-replacement options and a staged implementation plan. Topology, telemetry,
+The [scheduler direction](scheduler-plan.md) records current scope and remaining
+experiments. Topology, telemetry,
 [accounting models, integer ledger and fair queue index](scheduler-model.md) are implemented;
 the CPU-local EEVDF adapter documented in the model report is now the default. Its bounded
 dispatch protection is controlled by `SCHED_PROTECT_NS`; zero keeps strict
@@ -389,7 +395,8 @@ rejection when the emulator masks that feature. Self-test source files live in
 
 `make benchmark` defaults to host CPU/KVM and reports TSC ticks for general vs
 full-state interrupt entry, simultaneous per-CPU clock reads, bulk alloc/free,
-shootdown/checkpoint counts, and warmed heap allocation. TCG is used for baseline rejection; CET execution tests require QEMU 11+ with KVM. The current
+shootdown/checkpoint counts, and warmed heap allocation. TCG is used for baseline rejection; CET
+execution tests require QEMU 11+ with KVM. The current
 KVM validation uses direct host execution. `make test-kvm` requires an actual
 common-TSC selection and runs clock monotonicity/migration/timer tests, warmed
 TLB replacement tests, and idle wakeup tests; it also boots forced reference/HLT
@@ -401,38 +408,12 @@ TSC, which QEMU's default migratable host model masks. Serial coverage markers
 are mandatory in addition to successful boot. CPU-pm disables selected KVM
 instruction exits and remains an explicit opt-in for these tests.
 
-On a Ryzen 9950X, four- and sixteen-CPU KVM boots passed common-TSC, native MONITOR/MWAIT,
-and context-0 INVPCID tests, plus the existing SIMD/TLS/migration tests with
-live AVX-512 components enabled. Forced XSAVEC also passed a full SMP boot.
-The ACPI-PM reference variant and a production build without self-tests passed
-on KVM as well.
-The TLB test directly replaces a solely owned PTE after warming every CPU's
-translation, then tests both the production full shootdown and the exact
-INVPCID type-1 helper; descriptor PCID=0 works even with CR4.PCIDE clear.
-That historical host's native and KVM CPUID reported PCID absent. A disposable
-guest with
-QEMU's forced PCID override raised #GP on the CR4.PCIDE write. Production
-gates PCID independently and requires INVPCID for invalidation. The N100
-subsequently passed active-PCID KVM tests on 2026-10-18, including warmed TLB
-replacement, acknowledged shootdowns and the userspace/Bash suite on four CPUs.
-Do not infer support from Zen model
-names or conflate INVPCID with PCID. The architectural tests verify behavior,
-not performance. The initial tag pair is recycled on scheduler admission rather
-than retained for inactive processes.
-
 Build the local emulator with `make qemu-build` before any VM validation;
 all Makefile VM targets use that binary across BUILD_DIR variants. See
 [build prerequisites](../README.md#build-and-run) for dependencies and cleanup behavior.
 
-The CET baseline was validated with local QEMU 11.0.0/KVM at 1, 4 and 16 CPUs,
-including user/kernel enforcement, allocation rollback, signal nesting, and
-XSAVE/XSAVEC/FXSAVE PKRU preservation. Production builds, PS/2/VGA tests,
-xAPIC/countdown/reference-clock fallback, native monitor wakes, and platform/fault
-regressions passed. That historical KVM profile exposed XCR0=0x207 and no PCID;
-AVX-512 execution and active PCID are not coverage claims for this CET run.
-The four-CPU KVM microbenchmark reported approximately 2160/2855 TSC ticks for
-GPR/full-state IRQ entry and 1754–2732 ticks for a shared-space 256-byte copyout/in.
-These are single-run measurements, not an isolated measurement of CET overhead.
+Past CPU/boot measurements and their feature-specific limits are consolidated
+in [historical notes](historical_notes.md#cpu-boot-and-pthread-bring-up).
 
 ## Boot disk layouts
 
@@ -453,13 +434,6 @@ Bash (or keytest with `BASH=0`), while `test-keyboard-uefi` injects PS/2 keys an
 checks actual screenshot pixels. Secure Boot, EFI runtime services and USB input
 are not implemented.
 
-On 2026-10-18, two-vCPU KVM boots on the N100 passed BIOS/VGA and OVMF/RGB
-Bash command, PS/2 editing, rendered-output and clean-exit checks. OVMF with
-5 GiB RAM passed the kernel/userspace suites, including RAM above 4 GiB, SMP,
-active PCID/INVPCID, KPTI and CET coverage. Both firmware paths reached ring 3
-and Bash with `SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0`. These are emulator
-functional results; physical UEFI firmware has not yet been tested.
-
 Architectural references: [GCC x86 options](https://gcc.gnu.org/onlinedocs/gcc/x86-Options.html),
 [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),
 [AMD system programming manual](https://docs.amd.com/v/u/en-US/24593_3.44_APM_Vol2),
@@ -469,7 +443,7 @@ and [KVM API](https://www.kernel.org/doc/html/latest/virt/kvm/api.html).
 
 ## Userspace thread runtime
 
-The stage-3 libc runtime provides 1:1 pthread lifecycle, attributes, and keys over
+The libc runtime provides 1:1 pthread lifecycle, attributes, and keys over
 clone/futex and retirement completion. Static and dynamic loaders publish the
 same immutable, versioned startup TLS layout; constructors run only after the
 initial TCB is registered. Thread identities use generations, and creator pins
@@ -477,19 +451,18 @@ cover exit-before-create-return. Join or the detached helper owns reclamation an
 must observe kernel completion before removing ordinary stack/TLS mappings.
 The helper does not keep a process alive after its application threads finish.
 Fork coordinates runtime mapping mutations and rebuilds child ownership while
-preserving the caller's identity. Stage 4 adds atomic/futex synchronization,
+preserving the caller's identity. It also provides atomic/futex synchronization,
 bounded capability-qualified hardware waits, and benchmarks. The IPC work extends
 this with backing-object futex identity and process-shared primitives.
 The futex hash mixes full keys to avoid aligned-object bucket concentration.
-The stage-5 atfork/libc-lock audit is implemented, including the later Bash libc
-state domains. See
+Atfork/libc fork recovery includes the Bash libc state domains. See
 [synchronization and measurements](synchronization.md) and
-[userspace contracts](userspace.md#thread-runtime-stages-13) for POSIX behavior,
+[userspace contracts](userspace.md#thread-runtime) for POSIX behavior,
 resource bounds, raw-clone interoperability, and supported API limits.
 
-Stages 5/6 add ordered atfork and explicit libc lock ownership across fork,
-including repair of vanished once initializers before stack reclamation. Read
-[the lifecycle audit](userspace.md#atfork-and-the-libc-lifecycle-audit-stage-5)
+Ordered atfork and explicit libc lock ownership across fork include
+repair of vanished once initializers before stack reclamation. Read
+[the lifecycle audit](userspace.md#atfork-and-libc-lifecycle)
 before adding shared libc state. Opt-in thread accounting samples dispatch
 intervals locally and exports current-thread snapshots through checked copyout;
 SELF_TESTS=0/PERF_TESTS=0 omits the fields and accounting. It measures guest

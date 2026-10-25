@@ -2,7 +2,7 @@
 
 Status: copied/shared runtime, bounded client and production demo implemented,
 with setup-failure, lifecycle and mixed-load coverage plus pinned whole-service
-baselines, 2026-10-20. Protocol/state helpers have focused host coverage; the
+baselines. Protocol/state helpers have focused host coverage; the
 dispatcher and fixed workers have guest integration coverage, including local wait
 interruption, shared leases and service/client death. Detailed resident-memory/copy
 attribution and longer sustained-tail studies remain. This is the first
@@ -12,12 +12,12 @@ existing [IPC](ipc.md), [descriptor authority](vfs.md#descriptor-authority), and
 ordinary CPU-local EEVDF scheduler. It introduces no syscall,
 priority donation, device grant, networking API, or filesystem implementation.
 
-## First milestone
+## Implemented software scope
 
-Build a bounded reference service with multiple clients and a fixed worker pool.
-Use copied, pollable control records and shared bulk buffers. Demonstrate request
-acceptance, execution, completion, cancellation, overload, disconnect, restart,
-and reclamation before optimizing dispatch or introducing device DMA.
+The bounded reference service runs with multiple clients and a fixed worker pool.
+It uses copied, pollable control records and shared bulk buffers, with request
+acceptance, execution, completion, cancellation, overload, disconnect, restart
+and reclamation. Dispatch optimization is a separate follow-up.
 
 The initial test profile is four connections, two workers, and at most eight
 outstanding accepted requests per connection. Each connection has separate input
@@ -39,10 +39,9 @@ completion and cancellation semantics without touching storage or hardware.
 Test gates can stop a request at defined transitions; production execution must
 not depend on those gates.
 
-First integrate with the existing userspace regression harness. Factor protocol
-and runtime logic out of test orchestration so it can later run in a separate
-embedded executable and with SELF_TESTS disabled. A general service manager and
-kernel worker registry are unnecessary for this milestone.
+Reusable protocol/runtime/client code lives separately from test orchestration
+and runs in an embedded production demo with SELF_TESTS disabled. There is no
+general service manager or kernel worker registry in this milestone.
 
 ## Connection authority, setup, and identities
 
@@ -310,40 +309,12 @@ respect service debt, virtual deadline eligibility, unfinished requests, and
 bounded protection. This milestone does not modify those functions, force worker
 migration, or add a kernel table mapping endpoints to worker TIDs.
 
-## Code-backed gap analysis
-
-The original source audit found that `userspace/tests/services.cpp` used four
-client threads in one process, with a server worker holding each connection.
-The new `userspace/tests/service_execution.cpp` exercises copied/shared payloads
-with four independent client processes and selected shared-lease crash/restart
-cases; the original regression is retained separately.
-The table records the original gaps; implemented slices and validation are tracked
-below it.
-
-| Contract area | Existing implementation and evidence | Work for this milestone |
-| --- | --- | --- |
-| Discovery, authority, endpoint lifetime | [services.cpp](../kernel/ipc/services.cpp): `service_listen/connect/accept`, `release_listener`; [service tests](../userspace/tests/services.cpp) cover scope isolation, backlog, credentials, crash/restart | Reuse; add handshake, supervisor generations, independently exiting clients and setup rollback |
-| Copied control and handles | [transport.cpp](../kernel/ipc/transport.cpp): `socket_message`, `socket_message_header`, `socket_shutdown`, readiness; [vfs.cpp](../kernel/fs/vfs.cpp): `get_transfer`; [rights tests](../userspace/tests/ipc_rights.cpp) exercise SCM_RIGHTS and attenuation | Reuse seqpacket; validate malformed/truncated setup, descriptor counts and rights; TRANSFER propagates, so do not promise nondelegation; do not transfer endpoints |
-| Shared payloads and seals | [shared_memory.cpp](../kernel/ipc/shared_memory.cpp), [shared-memory tests](../userspace/tests/shared_memory.cpp) | Build per-connection pool/lease protocol; no new memory object or general revocation primitive |
-| Multiple descriptor waits | [poll.cpp](../kernel/ipc/poll.cpp): `wait_descriptors` pins files and subscribes before waiting, unsubscribes before releasing | Reuse for control and worker notification; add lifecycle and backpressure integration tests |
-| Shared-ring waits | [ring.cpp](../userspace/libc/ring.cpp), [ring API](../userspace/include/tunix/ring.h), [ring tests](../userspace/tests/ring.cpp) | No pollable aggregate/death bridge exists; defer direct-ring service multiplexing and preserve current API |
-| Bounded hardware waits | [wait.cpp](../userspace/libc/wait.cpp): `brief_wait`, `park64`, `wake`; [futex.cpp](../kernel/proc/futex.cpp) | Reuse qualification and operation policy; do not add an independent service busy-wait loop |
-| Requests and worker ownership | [service tests](../userspace/tests/services.cpp) have version/generation/ID records and a crash gate | Add private state machine, bounded rotating dispatch, acceptance/terminal reservations, cancellation arbitration and RELEASE |
-| Process exit and resources | [userspace.cpp](../kernel/proc/userspace.cpp) drops the retiring process's file-table reference before waitable status; existing service test checks name reuse | Add shared-pool/in-flight retirement tests, retained-reference accounting and inherited-FD cases |
-| Scheduler contracts | [fair_policy.cpp](../kernel/proc/fair_policy.cpp), [wait.cpp](../kernel/proc/wait.cpp), [thread.cpp](../kernel/proc/thread.cpp); [policy tests](../tests/fair_policy_test.cpp) | No new scheduler mechanism; add composed service fairness/progress coverage |
-| Packaging and measurements | [service scaffold](../userspace/services/README.md), [test targets](../mk/tests.mk), [IPC benchmark runner](../tools/ipc_benchmark.py) | Factor reusable userspace code, add focused test/benchmark integration and whole-service accounting; existing ring counters are not whole-system counts |
-
-No required kernel ABI gap has been identified for the first milestone. A failing
-composition test may expose a concrete kernel bug; fix that narrowly rather than
-adding speculative scheduler or wait-set infrastructure. A direct-ring lifecycle
-bridge is an explicit later design gap, not an implemented capability.
-
 ## Acceptance-test matrix
 
 Extend existing tests and add deterministic transition gates under SELF_TESTS.
 Use gates/barriers and resource assertions rather than arbitrary sleeps to claim
-race coverage. The cases below are required new integration coverage, not implied
-by the existing broad suite's pass markers.
+race coverage. The coverage index below maps these cases to implemented tests; broad suite
+pass markers alone do not establish every interleaving.
 
 | ID | Scenario | Required observation |
 | --- | --- | --- |
@@ -382,7 +353,7 @@ transport copies. Guest CPU-time/host residency and functional/timing evidence
 remain distinct. No numerical latency improvement is an acceptance prerequisite
 for establishing the lifecycle contract.
 
-## Bounded implementation slices
+## Implementation and test integration
 
 Implemented placement: protocol/state helpers under
 `userspace/services/reference/` and tests of those same helpers in
@@ -410,35 +381,13 @@ separate selectable executable; production targets reuse the bounded smoke runne
 for BIOS/OVMF. The benchmark runner reuses verified affinity handling and keeps
 generated evidence under BUILD_DIR. The demo does not replace normal Bash startup.
 
-1. Implemented: versioned private protocol/state/credit helpers with focused
-   state-machine tests for acceptance, claim/cancel, terminal, RELEASE, overflow
-   and rollback. Runtime synchronization, actual storage and transport remain
-   the caller's responsibilities.
-2. Implemented: dispatcher and fixed workers using current seqpacket/poll/private
-   condition/pipe mechanisms, copied setup and payloads, bounded rejection outbox,
-   rotating dispatch, cancellation/expiry, completion enrollment and clean shutdown
-   regressions. The bounded `ServiceClient` now owns request/slot correlation,
-   timeout/EINTR tokens, cancellation, release and unknown outcomes. Low-level
-   protocol stress cases still explicitly manage their own request tables.
-3. Implemented: attenuated shared pools and leases, shared client timeout/EINTR
-   and restart semantics, executing-client death, setup rollback and retained
-   mapping/object accounting, plus inherited control FDs surviving owner exit.
-   Busy/sparse clients and unrelated runnable work now have composed progress
-   coverage. Setup resource failures are injected before each pool creation/sealing/
-   mapping/attenuation operation and dispatcher snapshot allocation; exact object
-   and descriptor capacity is restored.
-4. Implemented: selectable reference executable and bounded production BIOS/OVMF
-   targets. Whole-service measurements under PERF_TESTS now include pinned
-   copied/shared samples, transport-call/byte counters, scheduled guest time and
-   mixed-client progress/tails. See [baseline results](service-benchmark.md).
-   Detailed memory/copy attribution and longer sustained-tail experiments remain
-   before proposing direct-ring multiplexing or scheduler handoff.
+The runtime, client, shared-pool and production-demo contracts are described
+below. [Whole-service measurements](service-benchmark.md) define the baseline;
+detailed memory/copy attribution and sustained tails remain before direct-ring
+multiplexing or scheduler handoff. No pollable aggregate/death bridge exists for
+the low-level ring API. Networking/socket integration remains separate work.
 
-Kernel changes are limited to defects established by these tests. Socket
-integration remains deferred to network-stack design. PCI/IOMMU/DMA and scheduler
-handoff/donation remain subsequent, independently reviewed work.
-
-## Copied-runtime qualification
+## Copied runtime and coverage
 
 The copied profile fixes storage at four connection slots and at most eight 1-KiB
 input/output pairs per connection, with two workers by default. It allocates no
@@ -494,30 +443,14 @@ selection does not change production AUTO's operation-specific WAITPKG policy.
 
 Use `SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` on a supporting AMD host with
 compatible QEMU. That profile is available but has no execution evidence on the
-N100. Do not force unsupported CPUID features or modify the vanilla Intel checkout.
+N100. Use the maintained QEMU fork; do not force unsupported CPUID features.
 Both hardware profiles require two or more CPUs because one-CPU libc waits park.
-
-On 2026-10-19, sequential two-vCPU KVM runs on the N100 passed the full service
-regression and reached the keytest prompt with these profiles:
-
-| Profile | Worker hardware attempts | Dispatcher hardware attempts | PAUSE attempts | Result |
-| --- | ---: | ---: | ---: | --- |
-| Explicit WAITPKG | 1203 | 155 | 0 | Common-TSC/CPL3 qualified; passed |
-| PARK, WAITPKG masked | 0 | 0 | 0 | Futex fallback passed |
-| AUTO | 1698 | 4 | 845 | Qualified WAITPKG plus operation-specific PAUSE passed |
-
-These are helper-attempt counts, not retired-instruction counts or performance
-measurements. Reusing the required-WAITPKG image with `waitpkg=off` failed at
-`required hardware wait qualification`, as intended. Local logs are
-`build/service-waitpkg.log`, `build/service-park.log`, `build/service-auto.log`,
-and `build/service-waitpkg-masked.log`; generated logs are not committed.
-The GPR audit and a `SELF_TESTS=0 SCHED_DEBUG=0` runtime compilation also passed.
 
 The bounded implementation and its ownership API are described in
 [the service README](../userspace/services/README.md). Setup rollback and mixed-client measurements now have additional coverage below;
 this is not an exhaustive fault-injection or whole-kernel accounting claim.
 
-## Copied-client qualification
+## Copied client and coverage
 
 `userspace/services/reference/client.{hpp,cpp}` adds a single-owner connection
 with eight fixed pending entries and private result storage. Tokens correlate
@@ -537,23 +470,9 @@ and name with a fresh instance. Missing ACCEPTED is also classified as UNKNOWN.
 A synthetic peer verifies rejection of early terminal, foreign identity, stale
 generation, oversized output and duplicate ACCEPTED records. These establish
 selected copied-mode S03–S06/S10/S13 cases, not the full shared-buffer or
-retained-reference matrix. No new kernel/scheduler interface was needed.
+retained-reference matrix.
 
-On 2026-10-19, the expanded suite passed sequential two-vCPU KVM runs with explicit
-WAITPKG, masked PARK and AUTO. WAITPKG qualified at CPL3 and recorded 1309 worker
-and 237 dispatcher hardware-helper attempts with zero PAUSE fallback. PARK
-recorded no hardware/PAUSE attempts. Logs are `build/service-client-waitpkg.log`,
-`build/service-client-park.log` and `build/service-client-auto.log`. These counts
-establish functional path coverage, not performance.
-
-One-vCPU AUTO with WAITPKG masked also passed with zero hardware/PAUSE attempts
-(`build/service-client-one-cpu.log`). The client/runtime compiled with
-`SELF_TESTS=0 SCHED_DEBUG=0`, the host protocol/ledger ASan/UBSan tests passed,
-and the VM targets passed the production GPR audit. That earlier compilation alone
-did not establish S17; the later selectable demo
-provides production execution evidence below.
-
-## Shared-pool qualification
+## Shared pools and coverage
 
 `pool.{hpp,cpp}` implements fixed anonymous per-connection input/output objects,
 exact attenuation and OFFER transfer, receiver validation and mapping rollback.
@@ -588,18 +507,7 @@ objects. Dropping the final references restores the measured object-quota baseli
 These are object and logical-request accounting checks, not exact whole-kernel
 physical-page accounting or complete S01–S17 coverage.
 
-On 2026-10-19, explicit WAITPKG passed on two-vCPU N100 KVM with common-TSC/CPL3
-qualification, 1663 worker and 181 dispatcher hardware-helper attempts and no PAUSE
-fallback (`build/service-shared-waitpkg.log`). Masked PARK passed with zero hardware
-or PAUSE attempts (`build/service-shared-park.log`). These are functional runs,
-not affinity-controlled performance comparisons. MWAITX execution still awaits AMD.
-Two-vCPU AUTO and one-vCPU AUTO with WAITPKG masked also passed
-(`build/service-shared-auto.log`, `build/service-shared-one-cpu.log`). The latter
-recorded no hardware or PAUSE attempts. Updated protocol/ledger host tests passed
-ASan/UBSan; pool/runtime/client compiled with `SELF_TESTS=0 SCHED_DEBUG=0`. All VM
-targets passed the GPR audit. See the subsequent S17 execution evidence below.
-
-## Inherited endpoint and production demo qualification
+## Inherited endpoints and production demo
 
 The inherited-endpoint regression forks a holder after a shared client submits
 three requests. The original client exits; its descendant then submits a fourth
@@ -629,22 +537,7 @@ absent; production uses libc AUTO. Explicit hardware-path evidence comes from th
 separate instrumented suite, not from the production boot alone. The ordinary
 production demo verifies operation/credit counts, not physical-page accounting.
 
-Validation on 2026-10-19 used sequential N100 KVM runs. The inherited-endpoint
-suite passed with explicit WAITPKG (1821 worker and 304 dispatcher hardware-helper
-attempts, zero PAUSE fallback) and with WAITPKG masked under PARK. Logs are
-`build/service-endpoint-waitpkg.log` and `build/service-endpoint-park.log`.
-The production demo passed BIOS and OVMF, plus BIOS with WAITPKG masked, all with
-two vCPUs and both clients completing 34 total operations. Logs are
-`build/service-demo-bios.log`, `build/service-demo-uefi.log` and
-`build/service-demo-masked.log`. ELF inspection confirms a PIE with the SHSTK
-property and no diagnostic wait override/counter symbols. These close the
-implemented S11 case and S17 interaction; they do not establish the complete
-failure matrix or whole-service performance. One-vCPU AUTO with WAITPKG masked
-also passed (`build/service-endpoint-one-cpu.log`), as did the host ASan/UBSan
-protocol/ledger tests and GPR audits. The BASH=1 embedded namespace branch was
-compiled separately; no new interactive Bash execution claim is made here.
-
-## Mixed-client progress qualification
+## Mixed-client progress coverage
 
 The guest regression now runs an eight-request pipelined busy client alongside a
 sparse client with one outstanding counter request and an unrelated compute
@@ -665,18 +558,7 @@ run does not prove a latency bound under arbitrary load. The separate
 records sparse-client latency and busy-client/compute progress; longer sustained
 tail characterization remains.
 
-On 2026-10-20, the expanded suite passed sequential N100 KVM runs with two CPUs
-under explicit WAITPKG, masked PARK and AUTO, plus one CPU with WAITPKG masked
-under AUTO. All reached the keytest prompt and passed the production GPR audit.
-The WAITPKG run qualified common TSC/CPL3 and recorded 1981 worker and 223
-dispatcher hardware-helper attempts with zero PAUSE fallback. Masked PARK and
-single-CPU AUTO recorded no hardware or PAUSE attempts. Logs are
-`build/service-progress-waitpkg.log`, `build/service-progress-park.log`,
-`build/service-progress-auto.log` and `build/service-progress-one-cpu.log`.
-These aggregate suite counters establish backend execution, not performance or
-per-case instruction counts.
-
-## Setup failure and notification saturation qualification
+## Setup failure and notification saturation coverage
 
 SELF_TESTS-only fault injection fails each of eight pool-creation resource steps:
 creating and sealing each object, mapping each alias, and attenuating each handle.
@@ -709,24 +591,6 @@ EMFILE. It verifies descriptor rollback and listener-name retirement. The helper
 itself remains part of the explicit baseline; this is not a claim that libc caches
 or all kernel memory disappear after each invocation.
 
-The final expanded suite passed sequential N100 KVM profiles on 2026-10-20:
-two-vCPU explicit WAITPKG, AUTO and WAITPKG-masked PARK, plus one-vCPU masked
-AUTO. WAITPKG qualified and recorded 2052 worker and 269 dispatcher hardware
-attempts with zero PAUSE fallback. The masked PARK and single-CPU runs recorded
-no hardware/PAUSE attempts. Every run required startup/setup rollback, mixed-client
-progress, inherited endpoint and existing IPC/VM/CET markers through keytest.
-Logs are `build/service-final-waitpkg.log`, `service-final-park.log`,
-`service-final-auto.log` and `service-final-one-cpu.log` under `build/`.
-
-Two-vCPU AUTO with WAITPKG masked also passed, recording zero hardware attempts
-and 2883 PAUSE attempts (`build/service-final-masked-auto.log`). Final production
-demo boots passed BIOS, OVMF and masked-WAITPKG BIOS on two CPUs
-(`build/service-final-demo-bios.log`, `service-final-demo-uefi.log` and
-`service-final-demo-masked.log` under `build/`). Symbol inspection confirms no
-fault-injection or benchmark/wait-diagnostic symbols in the production demo.
-Host protocol/state sanitizer checks, benchmark evidence-rejection tests, GPR
-audits and source formatting checks passed. No kernel ABI or wait policy changed.
-
 ## Coverage index for the software milestone
 
 These are bounded observations tied to the tests, not a claim to exhaustively
@@ -747,8 +611,8 @@ to use the scheduler and descriptor/VM contracts described above.
 
 The software-service baseline is now in place. Detailed resident-memory/copy and
 page-fault attribution, longer sustained tail studies, AMD measurements and any
-optional handoff experiment remain separate follow-ups. Device protection,
-PCI/IOMMU/DMA and networking remain the later architecture stages; this milestone
+optional handoff experiment remain separate follow-ups. Device protection has its own [scope and gates](device-protection.md);
+networking remains future work; this milestone
 adds no device authority or scheduler ABI.
 
 ## Setup wire format, version 1
@@ -774,7 +638,7 @@ The default deadline is two seconds; the regression uses 500 ms for expiry cover
 
 ## Private post-READY wire format, version 1
 
-The first helper slice encodes an 80-byte little-endian header followed by exactly
+The codec encodes an 80-byte little-endian header followed by exactly
 `inline_size` opaque bytes. It does not cast the buffer to a C++ structure and
 accepts unaligned input. This is private service protocol, not a syscall ABI.
 The HELLO/OFFER/READY exchange is specified above; request records may only be

@@ -55,13 +55,14 @@ namespace-wide runtime lock. `Filesystem` lookup/enumeration operations and
 file `Operations` are separate backend interfaces. A bootstrap device registry
 associates names and major/minor identifiers with character-device operations.
 
-Future userspace filesystem/device adapters will need IPC, authenticated service
-handles, cancellation, and server-death handling. The interfaces can block and
+Future userspace device adapters need IPC, authenticated service handles,
+cancellation and server-death handling. Filesystems and the page cache remain
+kernel-owned under the [hybrid architecture](userspace-kernelspace-split.md). The interfaces can block and
 return errors, and no descriptor-table spinlock spans a backend call. They do
 not yet implement remote services. Mutable namespaces will additionally need
 owning path/node references, directory mutation locks and cache invalidation.
-Exec currently obtains a permanent immutable image view from the embedded
-backend after VFS lookup; remote executable contents will need owned staging.
+Exec obtains a permanent immutable image view from the embedded backend after
+VFS lookup; future mutable executable backing will need explicit ownership.
 
 There are no disk filesystems, writable files, creation/unlink/rename, symlinks,
 user mount/unmount calls, page cache or block I/O. Immutable nodes are root-owned
@@ -161,7 +162,8 @@ other queued input is retained. Mode changes do not retroactively reinterpret
 stored bytes. Terminal output applies newline processing before sending raw
 bytes to the selected display and COM1; kernel logs retain their existing newline/color behavior.
 Both VGA and RGB consoles support carriage return, line feed, backspace, tabs
-and scrolling. VGA uses its hardware cursor; RGB uses a software underline. NUL writes are counted but do not render a glyph.
+and scrolling. VGA uses its hardware cursor; RGB uses a software underline. NUL writes are
+counted but do not render a glyph.
 
 Terminal waits are interruptible. Signals produce EINTR or restart read with
 SA_RESTART; a killed/exec-retired reader releases its file operation pin before

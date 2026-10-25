@@ -21,9 +21,10 @@ make test-userspace USER_TEST_CPUS=16
 `mk/userspace.mk` builds freestanding libc/startup, `/bin/init`, `/bin/child`,
 `/bin/keytest`, `/bin/service-demo`, `/lib/ld-tunix.so`, and `/lib/libtest.so`. The default `BASH=1` also builds
 and embeds the static `/bin/bash`; see [the native shell profile](bash-port.md).
-The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel
-and these payloads from the existing raw-sector image; no filesystem, mount,
-partition table, or host disk installation is involved. The executable catalog
+The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel and embedded
+payloads from the raw-sector BIOS image
+or the UEFI image's FAT32 ESP. Image creation needs no mount or host disk
+installation; tunix still needs no disk filesystem. The executable catalog
 uses the immutable embedded filesystem backend. `execve` resolves bundled
 executables through the kernel VFS, including relative paths. Persistent filesystems
 remain future work. See [the IPC contract](ipc.md) for credentials, confinement,
@@ -41,7 +42,8 @@ devfs, pathname resolution, terminal controls, testing and remaining limits.
 
 Each address space owns paired roots sharing its lower-half tables. The full
 root borrows permanent supervisor branches; the restricted root maps only the
-entry trampoline, IDT, per-CPU entry metadata, GDT/TSS, entry stacks and IST stacks. Dynamic kernel PML4 branches are allocated before private roots exist and
+entry trampoline, IDT, per-CPU entry metadata, GDT/TSS, entry stacks and IST stacks. Dynamic
+kernel PML4 branches are allocated before private roots exist and
 are never pruned, so subsequent kernel mappings remain visible in every process.
 VGA uses a supervisor high-half alias. User virtual addresses start at 64 KiB;
 kernel addresses, holes, and permission violations are rejected by checked copies.
@@ -142,8 +144,8 @@ admission invalidates tag 1 before reuse; entry/exit can then use no-flush loads
 Both tags are invalidated on shootdown. INVPCID is required and also serves
 context-0 flushes when PCID is absent. Multiple cached process
 pairs and generation-based retention across scheduling remain future optimization.
-Active PCID passed four-vCPU N100 KVM TLB/shootdown and userspace/Bash tests on
-2026-10-18. This is functional coverage, not a measured PCID speedup.
+Past PCID/CET/boot qualification is recorded in
+[historical notes](historical_notes.md#cpu-boot-and-pthread-bring-up).
 
 Ordinary kernel and IRQ code stays GPR-only. Switches eagerly preserve full
 enabled extended state and TLS, including AVX-512 when available. Exec restores
@@ -213,7 +215,8 @@ A group ID stays reserved after its leader exits until the group becomes empty.
 Index pages and sparse SEM_UNDO rows consume the metadata byte budget. Per-CPU
 timers use intrusive deadline trees without a fixed population cap. See
 [the scalability plan](task-scalability-plan.md) for remaining scheduler, runtime
-and VM limits; dynamic objects do not establish unlimited capacity. Fork/clone report EAGAIN for admission/identity exhaustion and ENOMEM
+and VM limits; dynamic objects do not establish unlimited capacity. Fork/clone report EAGAIN for
+admission/identity exhaustion and ENOMEM
 for backing allocation failure.
 
 ## Signals and POSIX scope
@@ -251,13 +254,13 @@ Design references: [POSIX fork](https://pubs.opengroup.org/onlinepubs/9799919799
 [sigaction](https://pubs.opengroup.org/onlinepubs/9799919799/functions/sigaction.html),
 and [Linux clone extensions](https://man7.org/linux/man-pages/man2/clone.2.html).
 
-## Thread runtime (stages 1–3)
+## Thread runtime
 
 `<pthread.h>` implements create/self/equal/exit/join/detach, stack/guard/detach
 attributes, thread-specific keys and pthread_sigmask. Supported operations follow
 POSIX semantics; errors are returned directly without changing errno. The opaque
 layouts are native tunix ABI version 1, not Linux/glibc binary layouts. Public
-synchronization is implemented in stage 4; ordered atfork handlers are implemented in stage 5.
+synchronization and ordered atfork handlers are implemented.
 See [synchronization contracts and benchmarks](synchronization.md).
 
 Static executables, static PIE and the startup dynamic graph share a versioned
@@ -326,7 +329,7 @@ with libc fork. Ordinary registry scopes cover metadata only; fork freezes both
 locks across its snapshot. The child preserves the caller's pthread identity,
 TLS and key values, removes vanished runtime mappings, re-registers completion,
 and resets helper/lock bookkeeping. Exec replaces this state with the new image.
-Stage 5 also coordinates atexit/atfork state and repairs unfinished once
+Libc also coordinates atexit/atfork state and repairs unfinished once
 initializers owned by vanished threads. Pthread lifecycle calls and this fork
 wrapper are not async-signal-safe. No public scheduling-policy or affinity attributes,
 cancellation, robust/process-shared synchronization, or full POSIX conformance
@@ -350,8 +353,10 @@ Completion is arbitrated under the bucket lock: a notification claimed before
 removal wins over concurrent timeout/interruption, so a counted wake is not lost
 to a timeout return. Timer callbacks drain before the private queue leaves scope.
 Unmap/reuse requires application lifetime coordination; the kernel does not infer
-object lifetime from a recycled virtual address. Process-shared keys remain
-unsupported; supported waits are keyed to a single Space even without PRIVATE.
+object lifetime from a recycled virtual address. Non-PRIVATE waits on shared backing instead
+retain the shared object and
+byte offset; nonshared backing still uses Space/VA identity. See [IPC](ipc.md)
+for shared-key lifetime and resize exclusions.
 
 `TU_FUTEX_WAIT_MONOTONIC` is a native operation (256, optionally PRIVATE). Its
 required timespec is an absolute CLOCK_MONOTONIC deadline; relative WAIT remains
@@ -360,7 +365,7 @@ rejected. Value mismatch returns EAGAIN before timeout handling. Automatic signa
 restart preserves absolute deadlines; legacy relative waits can restart their
 relative interval. No CLOCK_REALTIME behavior is implied.
 
-`tunix_wait_capabilities` returns the all-CPU CPUID intersection. Stage 4 adds
+`tunix_wait_capabilities` returns the all-CPU CPUID intersection. Libc also supplies
 versioned topology/TSC information, CPL3 execution qualification, bounded
 MONITORX/MWAITX and UMONITOR/UMWAIT helpers, and PAUSE/futex fallback. See
 [synchronization](synchronization.md) for selection, OS controls, benchmark evidence
@@ -370,17 +375,13 @@ Host tests compile the public ABI as C and C++ and check deadline overflow edges
 The userspace suite exercises hash collisions, wake-one counts, wake/timeout
 arbitration, signal interruption/restart deadlines, and immediate stack/TLS
 reclamation after completion. VM boot tests cover atomic-store COW, allocation
-failure, alignment, permission and shadow-stack rejection. Direct-host KVM runs
-at 1, 4 and 16 CPUs passed, including forced XSAVE/XSAVEC/FXSAVE backends and a
-production build. Those historical runs exercised x87/SSE/AVX/PKRU. Later AMD
-experiments executed MWAITX through a local QEMU patch. The N100 with vanilla
-QEMU executes WAITPKG in the startup probe and AUTO contention paths. AUTO
-prefers qualified MWAITX, then WAITPKG, with PAUSE/futex fallback. WAITPKG-backed
-mutex/RW acquisition uses PAUSE/futex following pinned N100 comparisons; one CPU
-skips brief waits. See synchronization.md for current evidence.
-Neither result establishes AVX-512 or XSAVES coverage on the N100.
+failure, alignment, permission and shadow-stack rejection. Current AUTO selects qualified
+MWAITX, then WAITPKG, with bounded PAUSE/futex
+fallback. WAITPKG mutex/RW acquisition uses the measured PAUSE exception; one
+CPU skips brief waits. See [synchronization](synchronization.md) for execution
+gates and [historical notes](historical_notes.md) for platform-specific evidence.
 
-`make test-pthreads` and `make test-sync` alias the complete userspace suite and requires
+`make test-pthreads` and `make test-sync` alias the complete userspace suite and require
 the pthread and static-PIE markers before the keyboard prompt. Tests include
 aligned initialized/zero TLS, errno, full-width
 results, creator isolation, bounded destructors, stale keys/identities, guarded
@@ -395,8 +396,8 @@ is not a hardware performance benchmark or a general allocator telemetry API.
 
 ## Deferred userspace threading-library work
 
-[Thread runtime handoff](thread-runtime-handoff.md) records completed stages 1–6,
-acceptance criteria, validation and remaining optional-hardware coverage.
+Current wait policy and validation are in [synchronization](synchronization.md);
+selected bring-up evidence is in [historical notes](historical_notes.md#cpu-boot-and-pthread-bring-up).
 
 The kernel already provides clone, per-thread TLS/state, thread-only exit,
 clear-child-TID notification, and futex WAIT/WAKE. The following library work
@@ -415,7 +416,7 @@ These extensions are outside the implemented private/shared synchronization subs
 
 ## VM and loader follow-up work
 
-The five foundation areas above are implemented with explicit limits. Next
+VM and loader foundations are implemented with explicit limits. Next
 extensions include shared file-page caching/reclaim, shorter topology leases,
 multiple retained PCID pairs per CPU, and a stronger ASLR generator/seed source.
 The current PCID pair is safely reused at each scheduling admission; it does not
@@ -454,9 +455,11 @@ Init receives the bootstrap PIT capability; descendants inherit the grant.
 Binding grants exclusive process ownership of its firmware-resolved IRQ0 source,
 not an arbitrary IDT vector. Mediated device_write8/device_read8 allow only ports
 0x40..0x43 and only to the current owner. This provides a concrete driver without
-granting IOPL or privileged controller ports. General capability delegation,
-MMIO device grants, PCI/MSI discovery and DMA/IOMMU remain future work. The
-delivered IPC subset and its remaining extensions are documented in ipc.md.
+granting IOPL or privileged controller ports. General hardware delegation remains gated.
+Firmware-driven PCI discovery and
+the separate opt-in VT-d/EDU grant runtime are described in
+[device protection](device-protection.md); this PIT ABI does not confer their
+authority. The delivered IPC subset is documented in [IPC](ipc.md).
 
 The hard IRQ masks the source before APIC EOI and publishes an allocation-free
 sequence notification. A normal preemptible userspace thread services the device.
@@ -485,7 +488,8 @@ incompatible properties. IBT is not required and there is no CET-disable API.
 Each user thread has an independent guarded 64-KiB shadow stack. Clone with a
 new ordinary stack starts a fresh shadow chain; fork copies shadow contents
 instead of sharing writable shadow backing. Exec replaces it. Kernel ownership
-blocks ordinary mmap/protect/unmap/copyout from altering shadow regions. SSPs are preserved explicitly on scheduling, independently of SIMD. CET policy
+blocks ordinary mmap/protect/unmap/copyout from altering shadow regions. SSPs are preserved
+explicitly on scheduling, independently of SIMD. CET policy
 is immutable per CPU. Return validates the live task-owned reservation bounds
 without a VM lock; only exec/retirement can replace/release that reservation.
 Retirement releases mappings after the thread has left its stack and root.
@@ -518,7 +522,8 @@ PCID does not validate active PCID.
 `make test-userspace` and its `test-user-irqs` alias build an isolated self-test
 image and require the final userspace marker plus subsystem markers. They default
 to direct-host KVM, host,migratable=off and four CPUs. QEMU 11+ and KVM CET
-virtualization are required; older TCG models cannot execute this baseline. Existing smoke stops at kernel bring-up;
+virtualization are required; older TCG models cannot execute this baseline. Existing smoke stops
+at kernel bring-up;
 it alone does not prove userspace execution.
 
 The suite covers deterministic VM allocation-failure rollback and COW OOM,
@@ -529,7 +534,7 @@ faults and privilege sanitization, stop/continue/kill, exec arguments/environmen
 and CLOEXEC, multithreaded fork/group exit, competing execs, concurrent nested
 fork/reap stress, and real PIT IRQ notification/ack/exit/rebinding.
 
-## Atfork and the libc lifecycle audit (stage 5)
+## Atfork and libc lifecycle
 
 `pthread_atfork` supports 128 ordered registrations, returning ENOMEM when full
 without changing errno. Prepare handlers run in reverse registration order;
@@ -574,7 +579,8 @@ async-signal-safe restrictions. Tunix tests its stronger internal recovery with
 child thread creation, key/atexit use and once recovery, without promising that
 all application library calls are safe. Fork/pthread locking in a signal handler,
 callback longjmp/unwinding/cancellation, alternate signal stacks, dynamic unloading
-of registered callbacks, and new allocator/loader lock domains remain unsupported.
+of registered callbacks remain unsupported. New libc lock domains must join
+the documented fork ordering and recovery audit.
 CET, PKRU, signal-entry rights and the full enabled xstate mask are unchanged.
 
 
@@ -712,8 +718,7 @@ floating-point values and four rounding modes. ASan/UBSan instrument the host
 harness; the linked production formatter objects retain their production flags.
 Guest tests require `userspace: libc formatting/conversions passed`, including
 truncation, positional output, arithmetic limits, all-base round trips, concurrent
-format/parse calls and stream errors. Four-/sixteen-CPU and forced-FXSAVE full
-userspace suites passed, as did a production ring-3/keytest boot.
+format/parse calls and stream errors.
 
 
 ## Floating conversion, environment and C locale
@@ -750,11 +755,6 @@ ASCII case folding. Locale objects, other encodings and multibyte APIs remain
 unimplemented. The guest marker `userspace: libc environment/locale/fork passed`
 covers ownership, aliases, external vectors, locale precedence and mutation
 concurrent with fork.
-
-Four- and sixteen-CPU full userspace suites, forced-FXSAVE userspace coverage,
-and a production ring-3/keytest boot passed for this increment. Production GPR
-instruction auditing also passed; these are functional results, not throughput
-measurements.
 
 
 ## CET-aware nonlocal jumps
@@ -797,11 +797,9 @@ The required marker `userspace: libc CET nonlocal jumps/signals passed` covers
 300-level unwinds, reused buffers, return values, repeated signal escapes beyond
 the signal-depth limit, inner-to-outer handler jumps followed by normal sigreturn,
 FP-control preservation, cross-thread rejection, malformed raw requests,
-concurrent threads and inherited fork continuations. Four-/sixteen-CPU and forced
-FXSAVE userspace suites passed, including existing CET return/store/WRSS fault
-tests. Production boot reaches ring 3/keytest and passes GPR auditing. These are
-functional checks; no nonlocal-jump throughput claim is made. The complete host
-test suite and all four kernel CET fault variants also passed.
+concurrent threads and inherited fork continuations. Retain the existing CET
+return/store/WRSS faults, forced-xstate, production boot and GPR checks when
+changing these paths.
 
 Reference contracts: [POSIX nonlocal jumps](https://pubs.opengroup.org/onlinepubs/9799919799/functions/longjmp.html)
 and [Intel instruction reference (RDSSPQ)](https://cdrdv2-public.intel.com/671110/325383-sdm-vol-2abcd.pdf).
@@ -823,8 +821,8 @@ publication on short buffers, and return success with a null result for unknown
 accounts. No other UID is mapped to root. This is descriptive bootstrap metadata,
 not an authentication mechanism or a mutable account database. Kernel credential
 changes do not create records. Account enumeration, password authentication,
-passwd files and user management remain future work. The shell pathname describes
-the intended Bash port; it is not installed in the image yet.
+passwd files and user management remain future work. The default image embeds the named shell;
+`BASH=0` selects the keytest profile.
 
 sleep/usleep use nanosleep and the existing monotonic kernel wait; interrupted
 sleep rounds the remaining fraction upward. getpagesize reports the native
@@ -839,9 +837,8 @@ blocked, ignored or returning handler. The marker is
 
 Public headers expose supported signal names as preprocessor constants, signed
 64-bit time_t/clock_t, and single-byte C-locale MB_CUR_MAX/MB_LEN_MAX. Type
-availability does not imply wall-clock/calendar APIs or full POSIX conformance.
-Four-/sixteen-CPU and forced-FXSAVE userspace tests passed for this foundation
-increment, along with production ring-3/keytest boot and GPR auditing.
+availability does not imply wall-clock acquisition or full POSIX conformance.
+UTC calendar conversion is implemented as described below.
 
 
 access/faccessat now use native kernel path/permission checks; see docs/vfs.md
@@ -850,8 +847,7 @@ shared by sys/select.h so either include order is valid. This adds a public
 layout, not gettimeofday or realtime support. Mode-test constants describe node
 encodings without enabling their creation. bcopy uses overlap-safe movement and
 bzero clears exactly the requested range. The expanded libc tests include these
-helpers and path access; four/sixteen-CPU, forced-FXSAVE and production/GPR checks
-passed, along with host regressions.
+helpers and path access.
 
 ### Calendar conversion subset
 
@@ -880,8 +876,7 @@ CLOCK_REALTIME or alarm timers. CLOCK_MONOTONIC retains its existing meaning.
 algorithm with host libc over 30,031 cases, including negative and distant dates,
 normalization, leap/century boundaries and output buffer limits. Native guest
 coverage checks the wrappers, TLS isolation, error rollback, timezone rejection
-and formatting through Tunix libc. Four-/sixteen-CPU and forced-FXSAVE full
-userspace suites passed.
+and formatting through Tunix libc.
 
 
 Native getcwd supports the allocating extension: a null buffer with nonzero size

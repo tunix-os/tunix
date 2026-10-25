@@ -1,68 +1,61 @@
-# Device protection and PCI/IOMMU implementation proposal
+# Device protection and PCI/IOMMU architecture
 
-Current platform behavior (2026-10-24): normal boot uses general firmware-driven
-read-only PCI inventory plus full persistent ACPI initialization, live regions,
-resource reservations and SCI/GPE/Notify delivery. `_OSC` requests no native
-control. `ACPI_RUNTIME=0` retains discovery-only operation. The Q35 resource and
-activation harness remains separate; live EDU tests coordinate SCI remapping.
-Historical D1-D6 and A1-A4 checkpoints below record their then-current defaults;
-see A5 at the end for current contracts, validation and remaining physical gates.
+Normal boot uses firmware-driven read-only PCI inventory and persistent ACPI
+initialization, live regions, reservations and SCI/GPE/Notify delivery. `_OSC`
+requests no native control. `ACPI_RUNTIME=0` retains discovery-only operation.
+Default `make run` uses the `pc` machine without an emulated IOMMU; IOMMU engine
+activation and device grants remain explicit laboratory opt-ins.
 
-Status: D0-D6 are implemented and qualified for the opt-in Intel VT-d/Q35
-laboratory profile (2026-10-22). AMD-Vi completion and physical-platform
-qualification remain deferred by explicit sequencing approval. The staged proposal
-below records the broader design; the D5/D6 sections describe the narrower
-implemented ABI, limits, tests and remaining gates. `include/tunix/device.h` is the
-native version-1 descriptor protocol. Default boots grant no new device authority.
+D0–D6 are qualified for the bounded Intel VT-d/Q35 laboratory profile. Generic
+catalog/resource/acquisition/takeover mechanisms (P1–P4) are implemented, but
+general userspace authority, physical handoff providers and physical qualification
+remain gates. AMD-Vi is partial and unqualified, with completion deferred to
+another system. `include/tunix/device.h` defines the laboratory version-1 ABI.
+The design below includes requirements beyond that ABI; implementation sections
+state its actual limits. [Historical notes](historical_notes.md#device-protection-and-emulator-qualification)
+retain the emulator failures and past qualification evidence.
 
 Build kernel-enforced device ownership around a group-scoped grant. Keep PCI
 configuration, address translation, interrupt routing and revocation in the kernel;
 let the userspace driver manage approved registers and queues within that boundary.
-Start with read-only PCI discovery, then Intel VT-d and AMD-Vi implementations and
-a QEMU DMA test service. Both backends remain an eventual requirement; shared ownership
+Read-only discovery precedes protected acquisition and DMA activation. Both backends remain an
+eventual requirement; shared ownership
 contracts do not imply shared register or invalidation protocols. The detailed
 [D0 contract](device-contract.md) defines lifecycle, operations and integration
 rules; its pure helpers are used by the opt-in runtime adapter. Network
 protocols and scheduler/wait
 optimizations remain outside this milestone.
 
-## Recommended first scope
+## Scope
 
-| Decision | Proposed first implementation | Reason |
+| Decision | Scope and status | Reason |
 | --- | --- | --- |
 | Platform | Q35 with virtual Intel VT-d and AMD-Vi, BIOS and OVMF; later physical qualification of both | Reproducible fault tests on the N100 without assigning a host device |
-| IOMMU | Intel legacy-format translation and AMD device/I/O page tables, separate completion protocols; interrupt remapping in D4 | Both backends required in D3; capability-gated support independent of CPU model |
+| IOMMU | Intel legacy-format translation and AMD device/I/O page tables, separate completion protocols; interrupt remapping in D4 | VT-d laboratory qualified; AMD completion deferred; capability-gated independently of CPU model |
 | DMA memory | Dedicated, zeroed, fixed-size objects; mappings frozen during an active grant | Avoid arbitrary-address pinning, COW hazards and live IOVA reuse |
 | Interrupts | Kernel-programmed, source-validated MSI first | Avoid initial PCI INTx routing/sharing and MSI-X table exposure |
 | Device test | QEMU EDU for register access, DMA and interrupts | Exercise protection before adding network-stack complexity |
-| Physical PCI roots | Integrate a maintained AML implementation, preferably uACPI, before general assignment | Static MCFG enumeration alone cannot establish full platform resource ownership |
+| Physical PCI roots | Pinned uACPI with controlled platform adapters; physical handoff remains gated | Static MCFG enumeration alone cannot establish full platform resource ownership |
 | Recovery | Revoke first; regrant only with proven isolation and reset completion | Driver exit or a timeout is not hardware completion |
 
 IOMMU absence does not change the CPU admission baseline or prevent ordinary
 BIOS/UEFI boot. It prevents sandboxed userspace DMA assignment. There is no
 unprotected assignment fallback. Kernel-owned devices remain a separate policy.
 
-## Existing code and required extensions
+## Code boundaries
 
-| Existing implementation | Reuse | Missing contract |
-| --- | --- | --- |
-| [ACPI parser](../kernel/firmware/acpi.cpp), [platform interface](../kernel/include/kernel/acpi.hpp) | Checked copied reads, MCFG/DMAR/IVRS records, checksums, bounded records, explicit errors | Root namespace/resources, requester-scope resolution, ownership negotiation |
-| [Kernel device mappings](../kernel/include/kernel/virtual_memory.hpp) | Supervisor NX/UC mappings and acknowledged shootdowns | Physical resource claims and revocable user MMIO |
-| [User memory](../kernel/include/kernel/user_memory.hpp), [shared objects](../kernel/ipc/shared_memory.cpp) | Frame references, region topology, checked copies, backing ownership | Dedicated DMA backing, device pins and non-inheritable/revocable region types |
-| [IRQ routes](../kernel/include/kernel/irq.hpp), [PIT binding](../kernel/irq/user_irq.cpp) | Short hard handlers, sequence notifications, retirement | MSI sources, interrupt-remapping entries, grant-owned pollable events |
-| [Descriptor authority](../userspace/include/tunix/capability.h), VFS/process retirement | Attenuation, pinned descriptions, process-incarnation ownership | Device-specific handles and owner-death revocation independent of last close |
-| [Reference service](../userspace/services/reference/runtime.hpp) | Bounded dispatcher/workers, copied control, scoped launch, failure semantics | A driver-specific data plane and hardware lifecycle |
+- `kernel/firmware/`: copied tables, persistent uACPI, regions and firmware ownership.
+- `kernel/pci/`: read-only discovery, catalog, resource tree and exclusive acquisition.
+- `kernel/iommu/`: scope/takeover planning, vendor programming and laboratory adapters.
+- `kernel/device/`: pure contracts, resource ownership and laboratory grant runtime.
+- Existing VFS, process, VM and IRQ code owns descriptor, image and mapping integration.
+- `userspace/services/edu/` exercises the protection path through the service runtime.
 
-Ordinary FD-rights attenuation does not revoke existing mappings. Ordinary shared
-objects are not DMA registrations. The PIT's single process-owned binding is a
-bootstrap facility, not a general device manager.
-
-The current kernel device-VA window is only 16 MiB. PCI config access should map
-bounded windows/function pages rather than permanently mapping every ECAM aperture.
-Any later expansion needs explicit VA/accounting changes. Memory initialization
-currently precedes ACPI platform discovery; physical resource exclusion therefore
-needs an early bounded reservation pass before affected RAM can enter allocation,
-not a late promise to reserve already-used pages.
+Ordinary descriptor attenuation does not revoke mappings, and ordinary shared
+objects are not DMA registrations. The PIT binding is a separate bootstrap API.
+The bounded device-VA mapper maps individual ECAM function pages; do not reserve
+entire ECAM apertures as permanent aliases. Resource ownership must precede access,
+and conflicting allocator/firmware/cache aliases must reject acquisition.
 
 ## Protection model and invariants
 
@@ -120,7 +113,7 @@ separate from a supervisor's revoke/status handle. Only the kernel bootstrap
 creates manager authority; init can delegate a narrowly scoped ticket. Root UID,
 a scoped service name and a signed binary are not substitutes for that authority.
 
-Proposed launch flow:
+General grant launch contract:
 
 1. The launcher obtains a catalog entry and requests an inactive group lease.
 2. The kernel returns a supervisor handle and a one-use claim ticket.
@@ -166,11 +159,10 @@ a general arbitrary-config-write or physical-memory-map operation.
 
 ### Static discovery
 
-Extend the production ACPI parser with separate copied MCFG and DMAR records.
+The production parser retains separate copied MCFG, DMAR and IVRS records.
 Validate complete table checksums, lengths, revisions, reserved fields as required,
 record strides, duplicate scopes, address arithmetic and explicit limits. Preserve
-the existing MADT/FADT/HPET path. Include checked IVRS records in discovery work;
-both DMAR and IVRS scope resolution must be ready for their D3 backends.
+the existing MADT/FADT/HPET path. DMAR and IVRS scope resolution are separate from structural parsing.
 
 An MCFG allocation describes a config aperture, not a root-resource reservation.
 Its base is relative to bus zero even when its valid bus range starts elsewhere.
@@ -189,12 +181,12 @@ claim. Never subtract the allocation's first bus from the specification's base.
 Test nonzero starting buses explicitly.
 
 Use width-specific config accessors with ordering and short serialization where
-needed. Keep CF8/CFC as an explicitly supported segment-zero diagnostic fallback
+needed. Keep CF8/CFC as a checked segment-zero fallback when MCFG is absent
 for legacy 256-byte config space. It cannot discover PCIe extended capabilities
 and cannot alone qualify secure assignment. Serialize the entire address/data
 transaction; do not expose the ports to drivers.
 
-Begin with an inventory-only Q35 profile. Enumerate firmware-configured reachable
+Enumerate firmware-configured reachable
 buses, recognize multifunction devices and bridges, bound capability walks with
 visited-offset detection, and detect overlapping/cyclic bus routes. Record PCIe,
 MSI/MSI-X, ACS, ARI, ATS, PASID, PRI, SR-IOV and reset-related capabilities without
@@ -217,19 +209,13 @@ The [ACPI device configuration specification](https://uefi.org/specs/ACPI/6.6/)
 defines these namespace contracts. Do not infer host windows from the lowest BAR
 address or treat every MCFG allocation as a complete root bridge.
 
-I recommend evaluating and pinning [uACPI](https://github.com/uACPI/uACPI), a
-MIT-licensed AML implementation, rather than writing a partial AML interpreter.
-Retain the small early static-table parser. Run namespace evaluation later in
+Use the pinned [uACPI integration](../third_party/uacpi/README.tunix.md)
+alongside the small early static-table parser. Run namespace evaluation later in
 ordinary kernel thread context with explicit allocation, locking, event and
 operation-region adapters. Validate GPR-only compilation and bound interpreter
 resources and supported operation regions. Firmware AML becomes part of the
 trusted platform path; restricting method selection does not make it untrusted
 code safe. Failure to resolve roots/ownership leaves assignment unavailable.
-
-Before that integration, permit an explicit Q35 laboratory root profile with
-validated firmware-assigned windows. Label it emulator-specific and never use it
-as a fallback for an unknown physical platform. No UEFI boot-services dependency
-is introduced; both GRUB boot paths supply ACPI to the same kernel implementation.
 
 A physical resource registry must reject RAM/MMIO/ECAM/firmware/framebuffer/BAR
 conflicts and incompatible cache aliases. Represent root/bridge windows as parent
@@ -310,10 +296,11 @@ must remain separate. The [kernel's architecture guide](https://docs.kernel.org/
 identifies the firmware models and AMD specification 48882; pin an accessible
 vendor specification revision before implementing registers.
 
-Require QEMU AMD-Vi functional tests on the N100 in D3, then qualify physical AMD
-hardware separately. AMD IOMMU emulation does not establish AMD MWAITX execution,
-physical isolation-group correctness or real-device reset behavior. Do not block
-Intel discovery work on obtaining the old MWAITX-patched QEMU fork.
+AMD-Vi completion, functional qualification and interrupt remapping are deferred
+to another system; physical qualification remains separate. AMD IOMMU emulation does not
+establish AMD MWAITX execution,
+physical isolation-group correctness or real-device reset behavior. MWAITX passthrough is an
+independent emulator/CPU feature.
 
 ## DMA and MMIO contracts
 
@@ -406,31 +393,11 @@ publish bounded work to cleanup workers and cannot synchronously call into VM.
 
 ### Deferred expansion: direct userspace interrupts
 
-The 2026-10-20 discussion identified UINTR as a possible future notification
-backend. It is outside D0-D8 and is not a prerequisite for device services.
-The planned path remains a bounded kernel IRQ handler that records an event and
-wakes the userspace driver when needed; no separate kernel worker is required
-for every interrupt. Drivers can batch completions under the ordinary scheduler.
-
-UINTR can deliver a handler within a running Ring 3 thread without kernel entry.
-FRED independently changes kernel event entry/return and is not required for that
-userspace path. See Intel's [UINTR architecture](https://cdrdv2-public.intel.com/868137/325462-089-sdm-vol-1-2abcd-3abcd-4.pdf)
-and [FRED specification](https://cdrdv2-public.intel.com/780121/346446-flexible-return-and-event-delivery.pdf).
-
-Connecting PCIe MSI/MSI-X to UINTR requires a qualified arrangement of I/O
-interrupt routing/posting and user-interrupt state. This is not necessarily a new
-chipset feature: [SPDK+](https://zhou-diyu.github.io/files/spdkp-hotstorage25.pdf)
-demonstrates device-to-userspace delivery using existing hardware. Ordinary VT-d
-posted-interrupt descriptors and UINTR descriptors have different layouts and
-bookkeeping, so feature presence alone does not establish a usable integration.
-
-A future design must preserve kernel-controlled routing, protected descriptor
-state, notification rearming, migration/descheduling, pending-event ownership and
-revocation. Prototype delivery is not proof of safe assignment to a compromised
-driver. Keep the grant and DMA lifetime contracts independent of notification
-delivery, and retain a kernel-mediated fallback. The N100 host directly reported
-CPUID.7.0:EDX[5]=0 on 2026-10-20; no Panther Lake platform or direct device UINTR
-path was qualified during this discussion.
+UINTR/FRED remain outside D0–D8. Current device notifications enter a bounded
+kernel handler and wake an ordinary driver thread. Any direct userspace backend
+must preserve kernel-controlled routing, scheduling, pending-event ownership and
+revocation, with a kernel-mediated fallback. The unqualified design discussion is
+retained in [historical notes](historical_notes.md#deferred-direct-userspace-interrupts).
 
 ## Activation, revocation and quarantine
 
@@ -488,8 +455,7 @@ A reset affecting another owner's function is forbidden. Report operational
 failure and unknown request outcomes through the existing service protocol;
 never reconnect/replay a device operation automatically.
 
-The implemented D5/D6 laboratory policy is deliberately smaller than the original
-provisional 64-MiB/eight-arena proposal: two concurrent grants, one 8-KiB arena and
+The implemented D5/D6 laboratory policy permits two concurrent grants, one 8-KiB arena and
 one IRQ each, plus at most 64 retained grant records. IOMMU tables/commands and
 fault records have separate fixed bounds. These limits cover the sole manager
 scope across every driver UID, including preparing, retiring and quarantined
@@ -501,32 +467,19 @@ manager/policy model, not to this fixed two-device fixture.
 | Stage | Deliverable | Gate before proceeding |
 | --- | --- | --- |
 | D0 | Detailed contracts, checked byte/range helpers and executable lifecycle with simulated publication/completion | Host malformed-input, overflow, rollback, generation and state-transition tests; integration lock/lifetime rules recorded |
-| D1 | MCFG/DMAR/IVRS parsing and read-only PCI inventory; config transport and explicit Q35 root profile | BIOS/OVMF discovery matches QMP; no config writes; nonzero bus, bridges, multifunction and malformed capability coverage |
-| D2 | Physical resource claims, exclusive BAR probing, root-provider interface and AML integration | Conflicts rejected; save/restore verified; real root resources/ownership resolved before physical assignment |
-| D3 | Intel VT-d and AMD-Vi scope resolution, blocked domains and DMA-only kernel tests | Both backends: allowed DMA succeeds; unmapped/wrong-permission/foreign-domain DMA faults and canaries remain intact |
-| D4 | MSI and both backends' interrupt remapping, bounded fault/event handling | Source forgery rejected, ordinary timer/keyboard routes still work, overflow/storm tests remain bounded |
+| D1 | Implemented MCFG/DMAR/IVRS parsing and general read-only PCI inventory | BIOS/OVMF discovery matches QMP; no config writes; nonzero bus, bridges, multifunction and malformed capability coverage |
+| D2 | Implemented resource claims, exclusive BAR probing and uACPI integration; physical handoff still gated | Conflicts rejected; save/restore verified; real root resources/ownership resolved before physical assignment |
+| D3 | VT-d laboratory qualified; AMD-Vi completion deferred | Each backend independently: allowed DMA succeeds; unmapped/wrong-permission/foreign-domain DMA faults and canaries remain intact |
+| D4 | VT-d MSI/IOAPIC remapping qualified; AMD remapper deferred | Source forgery rejected, ordinary timer/keyboard routes still work, overflow/storm tests remain bounded |
 | D5 | Grant/ticket, dedicated arenas, revocable user MMIO and userspace EDU service | Owner checks, fork/exec/exit rules, failed-copyout rollback, DMA and IRQ functionality under confinement |
 | D6 | Revoke, drain, reset/quarantine and admission accounting | Death during DMA, delayed completion, stale mappings, invalidation timeout, failed reset and exact safe reclamation |
 | D7 | Physical Intel and AMD qualification | Both implemented backends pass machine-specific gates; unavailable features explicitly refuse assignment |
 | D8 | Select one real NIC and implement its userspace driver | Reviewed register/reset policy and device-specific containment tests before network-stack integration |
 
-D2's Q35 resource work and D3 laboratory bring-up can proceed before general AML
-support is complete, but physical assignment cannot bypass D2. D6 will be designed
-and unit-tested from D0 onward; the sequence does not postpone thinking about
-cleanup until after granting a userspace driver DMA.
-
-Suggested source layout: `kernel/pci/` for config/topology/resources,
-`kernel/iommu/` for domain/IOVA policy and Intel/AMD backends, `kernel/device/` for
-grants and retirement, and `userspace/services/edu/` for the confined test driver.
-Extend existing ACPI, VFS, process, VM and IRQ interfaces rather than introducing
-parallel ownership systems. Keep hardware parsers/state helpers testable without
-booting the kernel. Preserve the GPR-only audit on production kernel paths.
-
 ## Validation profiles and limitations
 
-Use the existing bounded VM runner with new additive device/machine options.
-Use the pinned maintained QEMU fork and sequential two-vCPU KVM runs. Initial proposed
-Intel options, confirmed against the installed emulator's option list, are:
+Use the bounded device VM runners and their explicit machine/device profiles.
+Use the pinned maintained QEMU fork and sequential two-vCPU KVM runs. The Intel laboratory profile uses:
 
 ```text
 -machine q35,kernel-irqchip=split
@@ -536,10 +489,10 @@ Intel options, confirmed against the installed emulator's option list, are:
 ```
 
 Test 48-bit address width and caching-mode separately. Use the normal GRUB disk
-and OVMF runner for UEFI, never direct kernel boot. The required AMD profile uses
+and OVMF runner for UEFI, never direct kernel boot. The deferred AMD profile uses
 `-device amd-iommu,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off` with the
-corresponding backend. These are proposed functional profiles, not boot validation
-already performed for an unimplemented kernel IOMMU driver. The local
+corresponding backend. Intel has laboratory qualification; the AMD profile retains the failing
+qualification reproducer. Neither establishes physical isolation. The local
 [QEMU options](../qemu/qemu-options.hx) require split/off irqchip for these remapping
 profiles; actual `-device ...,help` output takes precedence over stale defaults.
 
@@ -574,7 +527,7 @@ reservations and translation tables at defined quiescent boundaries. Track
 permanently retained kernel infrastructure separately and exactly. Do not tolerate
 an unexplained page delta or pretend quarantined memory is reclaimed.
 
-## D1 implementation and limits
+## Implemented discovery and configuration access
 
 The production [firmware decoder](../kernel/firmware/io_tables.cpp) is called by
 normal ACPI discovery on both boot paths. Each optional table retains at most
@@ -588,16 +541,17 @@ MCFG decodes bus-zero-relative bases with checked aperture arithmetic and reject
 physical or same-segment bus overlap. DMAR walks DRHD/RMRR/ATSR/RHSA/ANDD/SATC/SIDP
 layouts and bounded device paths. IVRS accepts revisions 1/2, IVHD 10h/11h/40h,
 fixed device/alias/range entries, F0h HID entries and IVMD extents. Alternative IVHD
-formats for one engine are retained separately. The layouts follow Intel VT-d revision 4.0 and AMD IOMMU revision 3.10
+formats for one engine are retained separately. The layouts follow Intel VT-d revision 4.0 and
+AMD IOMMU revision 3.10
 ([AMD-authored specification mirror](https://kib.kiev.ua/x86docs/AMD/IOMMU/48882-3.10.pdf)).
 IVMD byte extents remain exact;
-D3 must check outward page rounding before creating mappings. Unknown delimited
+Any future reserved-memory mapping policy must check outward page rounding. Unknown delimited
 records are retained with `understood=false`. Unknown variable IVHD entry types
 have no generic stride: retain the enclosing record, mark it incomplete and stop
 walking that record. The flag describes structural decoder coverage, **not**
 assignment eligibility. Cross-record requester ownership, scope resolution,
 reserved-memory policy, engine selection and register capability checks belong
-to D3. No IOMMU registers are mapped or programmed by D1.
+to takeover and engine admission. Discovery itself never programs IOMMU registers.
 
 The [PCI scanner](../kernel/pci/discovery.cpp) takes explicit roots and a read-only
 transport. Its inventory limit is 512 functions and 32 roots, with at most 256
@@ -612,68 +566,43 @@ ambiguity mask. QEMU 11.1.2's AMD IOMMU exposes this case with two MSI
 entries; later programming must resolve it explicitly. Raw assigned BAR values
 are copied without size probing; their extents remain unknown.
 
-At the D1 checkpoint, `PCI_DISCOVERY=off` was the default. The `ecam` and
-`legacy` opt-ins enabled the
-[Q35 laboratory adapter](../kernel/pci/q35.cpp) in ordinary kernel thread context
-after SMP startup. It checks Q35 host-bridge identity and requires one segment-zero,
-bus-0..255, 256-MiB MCFG window in the supported Q35 range. It rejects overlap with
-RAM, reclaim/NVS memory, modules and the framebuffer; the existing mapper also
-rejects RAM/cache aliases. This is an emulator profile, not physical root/resource
-discovery. There is no physical-device assignment or general resource registry.
+The generic scanner, firmware root adapter, transports and summary contain no
+Q35 identity/layout requirement. `kernel/pci/fixture.cpp` is solely the explicit
+activation harness; it validates its fixture after general discovery and owns
+its restricted writer. The inventory's configuration interface has no write
+operation. Legacy CF8 writes select a read transaction and restore the previous
+selector; they never write CFC configuration data.
 
-ECAM holds one supervisor NX/UC function page at a time and releases it before
-publishing inventory. Mapping operations hold no spinlock. The synchronous scanner
-has one owner; future concurrent callers need explicit transport ownership.
-`legacy` uses segment-zero CF8/CFC and the first 256 bytes only. Selector writes
-are serialized and restored; there are no writes to device configuration data.
-The laboratory profile still requires the checked Q35 MCFG window, even when
-selecting this diagnostic transport. Neither path sizes BARs, changes BME,
-renumbers buses, resets devices or changes interrupt routing. Inventory is kernel
-metadata and serial diagnostics, with no new syscall or userspace grant API.
+The copied namespace supplies root identity and bus bounds; MCFG supplies access
+routes, not root ownership. AUTO prefers ECAM and only considers x86 mechanism
+#1 after an absent MCFG and a successful serialized selector probe. It does not
+invent roots, renumber bridges, fill ECAM holes or enable bus masters. Explicit
+`legacy` is a diagnostic override. Both access paths require firmware roots.
+Every root's entire advertised bus range must have supported configuration access;
+a missing route makes that root unsupported without publishing part of it.
 
-Run the profiles sequentially:
+`Discovery` retains up to 32 root outcomes and 512 total functions. Independent
+completed roots survive another root's failure. Per-root counts/parent indexes
+refer to the aggregate immutable boot inventory. Overlapping or inverted root ranges are rejected
+before access, malformed capability chains roll back their root, and exhausting
+the aggregate function budget discards the whole affected root. Partial snapshots
+are diagnostic and cannot enter the activation harness. The existing
+`diagnostic_only` function flag also records unknown/ambiguous capabilities and
+limited legacy configuration visibility; it is not a driver-binding decision.
 
-```sh
-make -j2 test-pci
-make -j2 test-pci-discovery
-make -j2 test-pci-discovery-uefi
-make -j2 test-pci-legacy
-```
+ECAM maps one supervisor NX/UC function page at a time. The scanner and its
+transport have one synchronous owner; concurrent control callers require explicit
+serialization. The pre-userspace info summary reports validated ACPI identities,
+CPU/interrupt/timer topology, firmware tables, per-root access/outcomes, BDF/class/
+IDs/capabilities, catalog groups and actual laboratory engine state. Table presence
+never implies enabled isolation. Detailed window/cleanup output is debug-level.
 
-The BIOS/OVMF runner uses two KVM vCPUs, production configuration
-(`SELF_TESTS=0 SCHED_DEBUG=0`), a nested bridge and multifunction root ports. It
-compares every BDF/vendor/device against QMP, checks expected MCFG/DMAR/IVRS
-presence and requires userspace/keytest startup. It runs no-IOMMU, Intel VT-d and
-AMD-Vi profiles, with private temporary OVMF variables and bounded process cleanup.
-Results live under `build/pci-test/results`; CF8 results use
-`build/pci-legacy-test/results`. These establish discovery, not functioning DMA
-or interrupt isolation. ASan/UBSan host tests cover parser truncation/checksums,
-address overflow, nonzero MCFG buses/segments, alternate AMD records, duplicate
-scopes/engines, capability cycles, bridge conflicts and inventory limits. Root
-ACPI tests cover optional-table dispatch and rollback.
+## Implemented ACPI platform lifecycle
 
-Validation on the N100 (2026-10-20): the six BIOS/OVMF ECAM profiles matched
-QMP (10 functions without/with Intel IOMMU, 11 with AMD), and BIOS CF8 matched all
-10 functions. The full host suite and production GPR audit passed. The service
-suite passed AUTO, required WAITPKG and AUTO with `waitpkg=off`, on two vCPUs.
-Required WAITPKG reported 1,941 worker and 226 dispatcher hardware attempts with
-zero PAUSE fallback; the masked run reported zero hardware attempts. These are
-functional coverage counters, not performance comparisons. A production OVMF
-boot with 5 GiB RAM and the UEFI PS/2/framebuffer regression also passed with
-discovery disabled. Logs are under
-`build/device-d1` and the inventory result directories above.
-
-The following sections record D2 resource claims, BAR save/restore and root-provider
-integration. DMA and userspace activation remain gated until their later stages.
-
-## D2 AML discovery foundation (2026-10-21)
-
-The initial `ACPI_NAMESPACE=1` discovery foundation uses a pinned, vendored
-[uACPI 7.0.0](../third_party/uacpi/README.tunix.md) interpreter and resource decoder;
-its default was zero at this checkpoint (general discovery now enables it).
-There is no hand-written AML parser. Upstream files are
-unchanged, and ordinary builds need no network access. C objects use freestanding,
-GPR-only production flags and participate in the instruction audit.
+The pinned uACPI 7.0.0 integration and its two vendor patches are documented in
+[the dependency notes](../third_party/uacpi/README.tunix.md). Production C objects
+are freestanding and GPR-only. Namespace evaluation runs in ordinary thread
+context; the early static-table parser remains independent.
 
 One ordinary kernel thread loads DSDT/SSDT, walks device identities through
 `_HID`/`_CID`, checks root `_STA`, evaluates `_SEG`/`_BBN` and decodes `_CRS`.
@@ -684,386 +613,278 @@ root. The snapshot holds at most 32 roots, 64 windows per root and 127-character
 paths. It preserves memory write/cache/range attributes and distinguishes producer
 windows from consumer extents. Fixed, positive-decode, untranslated address
 resources are accepted; unsupported translations, dynamic allocation constraints
-and other descriptor types fail explicitly. Root `_STA` is diagnostic evidence,
-not initialization or ownership proof.
+and other descriptor types fail explicitly. Root status and successful evaluation alone do not
+prove device handoff.
 
-The Q35 laboratory scanner uses the matching AML root when namespace discovery
-is enabled. Its existing single-aperture restrictions remain; this does not yet
-make it a general physical PCI transport. Extra roots in the AML snapshot are
-not implicitly scanned through that laboratory transport.
+`ACPI_RUNTIME` defaults to `ACPI_NAMESPACE`; `ACPI_HARDWARE` defaults to runtime.
+Normal boot uses full uACPI: ACPI-mode transition, SCI/global-lock delivery and
+namespace `_INI`/`_STA`/`_REG` initialization. Recorded initialization errors reject
+publication even if upstream traversal completes. Hardware-profile failure retains
+state and stops; freeing interpreter objects cannot undo firmware writes.
 
-This first profile deliberately has **no operation-region access**. The build
-omits upstream `default_handlers.c` and supplies one pinned internal hook that
-installs rejecting handlers. Attempts to read or write SystemMemory, SystemIO,
-PCIConfig or TableData fail before accessing hardware. Other unsupported spaces
-have no handler. Table maps are bounded private copies, never live writable
-firmware aliases. A 20-byte legacy Multiboot RSDP receives a zero-padded 36-byte
-view for uACPI without reading outside the boot tag. Runtime firmware copying
-uses the existing serialized VM scratch/shootdown path in ordinary thread context.
+`ACPI_RUNTIME=0` selects temporary discovery-only evaluation, with operation-region
+access rejected, no `_INI`/SCI/`_OSC`, private table copies and interpreter cleanup
+before publication. `ACPI_RUNTIME=1 ACPI_HARDWARE=0` retains that restricted
+interpreter for concurrent evaluations. These diagnostic profiles do not establish
+physical ownership. AUTO can continue after unsupported/partial discovery; explicit
+profiles require complete discovery. Foundational ACPI errors remain fatal.
 
-The reduced-hardware compile option excludes ACPI event/power/global-lock code;
-it does not describe the actual platform. No `_INI` pass, ACPI-mode transition,
-`_OSC` negotiation, SCI/Notify installation, or hardware initialization occurs.
-Methods depending on hardware access or prior initialization are not yet supported.
-Interpreter state is reset after copying results, and zero retained interpreter
-bytes/maps are required before publication. This is a discovery experiment and
-foundation for physical ACPI support, not completed physical qualification or a
-firmware sandbox. The dependency README records allocation and execution bounds.
+Runtime allocation charging is atomic and copied-table mapping uses a sleeping
+lock. GPE and notification callbacks use separate BSP workers and preallocated,
+IRQ-safe submissions. Callbacks may requeue/free themselves; drains include
+transitive work. There is no live interpreter reset API. Failed unpublished
+restricted initialization retires workers and interpreter state.
 
-The new [resource registry](../kernel/device/resources.cpp) is a separate pure
-control-plane helper. Caller-owned nodes represent disjoint siblings under explicit
-containing windows. Physical memory and I/O namespaces are global; bus namespaces
-are segmented. Claims reject overlaps, invalid bounds and stale generations.
-A parent cannot be released while it has children. Callers must serialize access
-and retain node storage while tokens exist. No allocations or hardware operations
-occur under its index operations; its linear sibling scans are outside runtime
-I/O paths. The Q35 adapter below now connects it to boot resources and BARs;
-device grants remain a later stage.
+The hardware profile uses live SystemMemory,
+SystemIO and PCIConfig adapters. The same upstream PCI namespace/bridge resolver
+and validated MCFG/legacy routing run on every platform. No production code
+recognizes Q35 identities or fixture BAR addresses. Basic PCI header writes stay
+under device ownership control; CF8 accesses share the inventory selector lock.
+Kernel controller, keyboard, console and clock resources remain protected.
+Hardware-profile initialization errors stop boot; a reset of interpreter objects
+is not evidence that firmware hardware writes were rolled back.
 
-Targeted checks:
+Multiboot2 requests and validates the optional EFI memory-map tag, including
+descriptor stride/version and range arithmetic. Live firmware mappings choose WB
+when supported by firmware RAM/cache metadata and otherwise UC; unsupported
+cache-only descriptions, read/write protection conflicts and ambiguous overlaps
+are rejected. Allocator, module, boot-information, kernel and display aliases are
+excluded. Ordinary UC mapping APIs cannot create conflicting aliases of firmware
+pages selected as WB. Table copying follows the same cache policy. The validated
+FADT's preferred FACS pointer maps the actual physical synchronization structure;
+ordinary table maps remain private copies. These rules follow the
+[Multiboot2 memory-map format](https://www.gnu.org/software/grub/manual/multiboot2/html_node/Boot-information-format.html)
+and [UEFI memory/cache requirements](https://uefi.org/specs/UEFI/2.11/02_Overview.html).
 
-```sh
-make -j2 test-acpi-resources test-device-resources
-make -j2 test-acpi-namespace
-make -j2 test-acpi-namespace-uefi
-```
+Register/ECAM maps have 256 bounded lifetime records. A short IRQ-safe lock pins
+the record through one native-width MMIO instruction; allocation and page-table
+retirement occur outside that lock. This is firmware control-plane serialization,
+not a driver data-path API. SystemIO handles validate complete widths against
+their extents. Live regions remain bounded to 1 MiB each and the managed device
+VA arena; allocation/unsupported cases fail explicitly.
 
-The namespace targets run sequential two-vCPU KVM guests. They require AML root
-and interpreter-cleanup evidence, compare PCI inventory with QMP under no/Intel/AMD
-IOMMU firmware, and inject SSDTs exercising executable methods, a nonzero segment
-and bus range, a memory window above 4 GiB, absent roots, malformed/truncated
-resources, translations, overlapping roots, invalid identity/status types, and
-operation-region reads/writes during both loading and method evaluation. Negative
-cases must reject discovery without publishing roots and release interpreter state.
-The fixture emitter constructs test inputs; uACPI performs production decoding.
+SCI defaults to level/low and honors explicit MADT interrupt overrides. Routes
+are BSP-affine and retain stable callback storage; removal masks and drains
+accepted vectors before context release, with fail-stop on uncertain retirement.
+Work completion first synchronizes in-flight BSP interrupts. IRQ logging uses a
+bounded preallocated ring and ordinary notification worker. The fixed power-button
+handler reports events without initiating shutdown. GPE and Notify policy is described below.
 
-At the safe stopping checkpoint, targeted ASan/UBSan resource tests, BIOS/EFI
-production image builds and the C/C++ GPR audit passed. All 26 final BIOS/OVMF
-firmware and injected-AML cases passed. Their results are retained under `build/device-d2/results`, with the build
-and validation summaries in `build/device-d2/checkpoint-*.log`. These are functional
-checks, not performance evidence.
+FACS reads for the real firmware global lock are tracked live accesses. HPET
+observation for AML `_STA` is allowed, with writes still excluded. SystemIO handles
+are allocation-free checked extents; actual transactions enforce protected ports.
+Fixed GAS mappings are prepared before SCI publication, avoiding allocation under
+uACPI's register spinlock. Two documented vendor changes preserve SystemMemory
+when splitting PM1 event blocks and eagerly map fixed registers; invalid advertised
+register mappings fail initialization. See `third_party/uacpi/README.tunix.md`.
 
-## D2 laboratory acquisition validated (2026-10-22)
+### Firmware ownership and remapper coordination
 
-`PCI_RESOURCES=1` requires `ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam`. The default
-remains off. The Q35 adapter imports root producer/consumer resources, bridge bus,
-I/O, memory and prefetch windows, RAM, low firmware/kernel memory, framebuffer,
-APIC/HPET and ECAM exclusions into the registry before probing selected devices.
-It merges overlapping kernel exclusions and partitions them under root windows.
-The catalog is bounded to 2048 nodes, 512 merged exclusions and eight acquisitions;
-exhaustion refuses acquisition. Claims remain held if a hardware result is uncertain.
+A generic, allocation-free ownership index now arbitrates firmware and device
+extents in memory, I/O and segment-qualified PCI-function namespaces. Its 1,024
+records are boot-long: same-owner aliases may overlap, conflicting owners cannot,
+and saturation rejects admission without removing earlier claims. The short
+IRQ-safe lock covers metadata only. Root/bridge placement still uses the separate
+hierarchical resource registry; a placement window alone never grants access.
 
-Only the explicit EDU and pci-testdev fixtures receive configuration writes.
-EDU's known 1-MiB BAR is claimed first, then its identity, DMA/factorial/IRQ state
-and disabled MSI are checked through a temporary UC mapping. The no-DMA pci-testdev
-needs no engine drain. This explicit QEMU handoff allows BME to be cleared even
-when OVMF left it enabled; clearing BME alone is never the quiescence proof.
-The private writer permits only 16-bit command writes with BME off and 32-bit BAR
-writes. Status W1C bits are untouched. Ordinary inventory and CF8 remain read-only.
+Firmware regions, fixed registers, FACS, PCIConfig opens, root consumer windows
+and PNP0C01/PNP0C02 system resources reserve their extents before device acquisition.
+System IDs are recognized through either `_HID` or `_CID`. System-resource address
+descriptors remain reservations even when labeled Producer; only PCI root windows
+are allocation apertures. Existing checked fixed/untranslated resource semantics
+apply. Unsupported descriptors fail explicitly; IRQ/ISA DMA remain owned without
+an assignment API. This does not implement translated/subtractive resource routing.
 
-The production BAR helper saves command and all six BAR words before publication,
-disables decoding with readback, sizes 32-bit memory, I/O and paired 64-bit BARs,
-then restores and verifies all saved words. Decoding stays disabled until all
-resource claims succeed. Malformed masks, unassigned/unaligned ranges, unsupported
-BAR types and inaccessible registers reject the acquisition. Failure paths restore
-what they can and retain ownership on uncertainty; no failed operation implies a
-safe release. ROM sizing and arbitrary PCI configuration access are not provided.
-The handling was checked against the PCI discovery practices in
-[Linux probe.c](https://github.com/torvalds/linux/blob/master/drivers/pci/probe.c)
-and the [QEMU EDU register contract](https://www.qemu.org/docs/master/specs/edu.html).
+Each root receives a PCI `_OSC` revision-1 query with zero optional support and
+zero requested control. Missing `_OSC` is allowed. Malformed results, status errors
+or unsolicited bits reject the hardware profile; no native hotplug, PME, AER,
+SHPC or other unimplemented service is advertised or taken from firmware.
 
-```sh
-make -j2 test-pci-resources
-make -j2 test-pci-acquisition
-make -j2 test-pci-acquisition-uefi
-```
+Device claims share the index before hardware access, including known EDU BAR
+extents before quiescence reads. A later AML reservation cannot reopen an assigned
+BAR/function. The variable-sized pci-testdev acquisition fixture remains limited
+to discovery-only operation: live firmware needs known complete extents before
+changing decoding. This is a laboratory admission limit, not a chipset assumption
+in the platform parser. Physical device assignment remains separately gated.
 
-Both acquisition targets passed their no/Intel/AMD firmware matrices on sequential
-two-vCPU KVM guests. QMP agrees with all four fixture BAR extents, including an
-8-GiB 64-bit BAR above 4 GiB. Guest checks reject RAM, ECAM, display and duplicate
-BAR conflicts. Sanitizer tests inject every read/write failure of a successful
-probe, including errors reported after a write took effect. Full host tests,
-production BIOS/EFI builds, GPR audit and default-off CF8 regression passed.
-The earlier 26 namespace cases remain valid; the interpreter was unchanged.
-Service execution with namespace discovery passed AUTO, WAITPKG and masked AUTO
-fallback. Required WAITPKG recorded 2125 worker and 215 dispatcher hardware
-attempts with zero PAUSE attempts after common-TSC/CPL3 qualification. These are
-functional checks, not measurements of comparative performance. Logs are under
-`build/device-d2`, including `resource-bios.log`, `resource-uefi.log`,
-`full-host.log`, `legacy-regression.log` and `service-{auto,waitpkg,fallback}.log`.
-Raw acquisition evidence is under `build/device-d2/resource-results`.
+The generic SCI pause/resume protocol closes kernel evaluation admission, drains
+callbacks with SCI live, retires accepted vectors, then permits remapper activation.
+If retirement publishes more work, delivery is restored before draining/retrying.
+The bounded transition retains firmware state and callback storage; resumed routes
+use the new remapper. Delivery suspension is not device/DMA quiescence evidence.
+The EDU VT-d laboratory now exercises this protocol with live ACPI enabled.
 
-This completes the Q35 laboratory D2 path permitted by the stage sequencing
-exception above. It does **not** authorize physical assignment: general AML
-initialization/operation regions, platform handoff and full physical resource
-ownership still require implementation and machine qualification. In particular,
-unprobed firmware/kernel-owned BARs are not inferred safe from their base address;
-Q35's fixed exclusion policy is not a physical-platform policy. Other devices
-remain owned by firmware/kernel. No DMA translation, IRQ activation or userspace
-device authority was added here. Real ACPI is intended; AHCI/storage comes later.
+### Events and remaining physical gates
 
-A subsequent D3 bring-up check exposed a boot-continuation interrupt issue shared
-with namespace discovery: a sleeping worker could not receive its timer wakeup
-while the boot loop kept IF clear. The discovery wait now explicitly enables
-interrupts and restores the caller's IF afterward. Every injected `_BBN` method
-now executes `Sleep(1)` before returning, exercising a real timer park/wake.
-All 26 BIOS/OVMF inventory and injected-AML cases passed again with this fix;
-see `build/device-d2/aml-sleep-{bios,uefi}.log`.
+A root Notify handler is installed before namespace initialization, and runtime
+GPE handlers are finalized after root/resource discovery. Notify reports events
+without rebinding devices or changing ownership. GPE work executes on ordinary
+BSP workers; hardware fixed-event acknowledgment remains in the bounded IRQ path.
+A per-source budget permits 4,096 interrupts per 100 ms. Excess delivery masks
+that source, emits a diagnostic, sends fatal NMIs to peers and halts locally while
+retaining firmware state. This is interrupt/CPU containment, not proof of device
+or DMA quiescence. `ACPI_STORM_TEST=1` selects four events per 60 seconds solely
+for bounded functional qualification.
 
-## Historical D3 checkpoint: emulator fault reporting (2026-10-22)
+The fixtures now exercise real PCI hotplug GPE/Notify delivery on i440FX, matching
+the newly inserted slot's namespace notification. This does not implement native
+hotplug: the event remains firmware-owned and no automatic driver grant or bus
+reconfiguration follows. Injected AML exercises Notify install, transitive drain,
+uninstall and absence of further callbacks into the retired handler. Q35/i440FX
+power-button fixtures exercise repeated fixed SCI delivery; the separate storm
+profile proves masking and peer fatal NMI under BIOS and OVMF.
 
-At this checkpoint D3 was **not complete**. The worktree contained an opt-in `IOMMU_LAB=1` prototype
-requiring the D2 ECAM/resource/namespace profile. D4-D6 have not begun. This
-checkpoint does not authorize user or physical device assignment. Default builds
-leave the IOMMU experiment disabled, and the vanilla QEMU checkout remains at
-`4fc49f46dc` without local changes.
+Remaining physical-platform gates are explicit:
 
-The prototype resolves Intel DRHD endpoint/subhierarchy paths and include-all
-fallbacks, and AMD IVHD select/range/alias entries with matching legacy/extended
-alternatives. It derives conventional-bridge requester aliases from the actual
-inventory and PCIe bridge type. Ambiguous coverage, unsupported firmware,
-reserved-memory requirements and inconsistent topology reject authority.
-`test-iommu-scope` runs the production resolver under ASan/UBSan. This is not yet
-a complete physical isolation-group/ACS policy.
+- Qualification on physical Intel and AMD firmware, including real SMM/global-lock
+  contention, ACPI-mode handoff and device reset/teardown behavior. QEMU checks do
+  not establish these motherboard-specific properties.
+- EC-dependent operation regions, DataTableRegion live views and other unsupported
+  region spaces; low-memory firmware mappings remain excluded by the current
+  borrowed-memory policy.
+- Additional resource semantics (translated/subtractive/dynamic windows, broader
+  descriptor support), unconfigured bridge allocation, PCI INTx `_PRT`/link-device
+  routing and shared IRQ policy. Unknown cases fail instead of using Q35 values.
+- Native hotplug, power/suspend/wake policy and native PCI service ownership. The
+  current `_OSC` exchange is query-only with zero requested control.
+- General physical driver assignment and proven firmware relinquishment. Unmapping
+  an AML region never releases its boot-long reservation. AMD-Vi completion and
+  qualification remain deferred to the separate system as requested.
 
-The initial control plane has one boot-owned remapping unit, at most eight
-non-reused domains and a 2-MiB IOVA aperture per domain, using 4-KiB pages and
-39-bit walks. Intel uses legacy root/context tables and queued invalidation;
-AMD uses a full device table, command ring and event ring. AMD blocked entries
-point to an empty paging root, not a mode-zero bypass. Before BME is admitted,
-the laboratory handoff verifies EDU idle state and that QEMU's ICH9 AHCI has no
-active/queued commands, rejects unknown devices and disables other bus masters.
-All tables, test backing and mappings remain boot-owned even on failure; this is
-not the general D6 reclamation implementation. Commands use bounded completion
-waits, and a failed completion/overflow refuses further authority.
+## Implemented general management (P1–P4)
 
-`tools/iommu_test.py` uses two separate PCIe-to-PCI bridges, each with one EDU,
-so source IDs are `0x0200` and `0x0400`. Both firmware profiles use two KVM vCPUs
-and preserve serial/QEMU logs and exact launch commands. AMD requires QEMU's
-explicit `dma-remap=on`; its default does not exercise DMA translation despite
-advertising the firmware/capability interface. No instruction or hardware
-capability is faked.
+### P1: catalog and isolation groups
 
-Intel BIOS and OVMF runs passed: allowed bidirectional DMA, a read/write-to-read-only
-permission change followed by invalidation, unmapped and foreign-domain writes,
-withdrawn-mapping writes, source/address fault attribution and unchanged canaries.
-Both then reached userspace/keyboard startup. Host scope tests and production
-C/C++ GPR audits passed. This is functional emulator evidence, not physical VT-d
-qualification or performance data.
+Boot now publishes a kernel-only immutable catalog alongside inventory. Record
+IDs are one-based within a nonzero discovery epoch. It reports requester aliases,
+observed ACS capability/control bits, PCIe type/link status, advertised FLR and
+secondary-bus reset scope separately from isolation groups. No ACS control is
+changed and advertised FLR is not proof of reset/reuse safety.
 
-AMD BIOS and OVMF runs passed queued completion and allowed bidirectional DMA,
-then rejected the deliberately invalid event evidence. A **one-byte write from
-requester `0x0200` to unmapped IOVA `0x4000`** returned:
+Grouping is deliberately conservative: multifunction slots and shared requesters
+are inseparable; an upstream path separates children only with explicit enabled
+source validation, translation blocking, request/completion redirection and
+upstream forwarding, and without direct-translated forwarding. Unresolved root
+fabric is grouped across roots/segments. This may overgroup hardware; it must not
+invent isolation from absent capabilities. Firmware-specific aliases still need
+IOMMU scope resolution. Incomplete inventory and unsupported extensions remain
+explicit obligations, as do firmware handoff, resources, DMA isolation and the
+future service policy. Catalog membership never authorizes assignment.
 
-```text
-iommu: AMD-Vi event low=0x200a000000000000 high=0x0
-iommu: fault source=0x0 expected=0x200 address=0x0 reason=2
-```
+### P2: resource tree
 
-The retained QEMU source explains both corrupt fields:
+Normal complete discovery now builds a boot-owned resource tree from every AML
+root and configured bridge, independently of the laboratory flag. There is no
+Q35 host identity, ECAM-base range or top-of-RAM constant in this mechanism.
+Root ownership is explicit: a function cannot borrow a different root's aperture.
+Segmented bus namespaces and nested 32/64-bit bridge windows are checked before
+publication. Unsupported/contradictory windows leave acquisition unavailable.
 
-- `amdvi_page_walk()` calls `amdvi_page_fault()` with `as->devfn`, omitting the
-  bus byte used for the actual device-table lookup.
-- `amdvi_setevent_bits()` calculates its mask from the absolute bit offset.
-  Encoding the address uses offset 64, causing `MAKE_64BIT_MASK(64, 64)` to shift
-  a 64-bit value by 64 instead of using the offset within the selected word.
-- The same fault path also unconditionally marks the event as an interrupt;
-  event flag encoding, cached-permission fault reporting and overflow handling
-  require review before D4's fault/storm gates can be trusted.
+Exclusions combine firmware operation-region reservations, non-reserved boot
+memory, explicit kernel/boot-block/module backing, the framebuffer, architectural
+legacy ports/low memory, discovered APIC/HPET/PM registers, and copied ECAM and
+IOMMU register ranges. Generic E820 reserved holes are not presumed to be RAM or
+free PCI space. Exclusions crossing window boundaries are split into the deepest
+owning windows. Later firmware reservations are rechecked through the shared
+ownership ledger when committing a claim. Uncertain/failed claims remain held.
 
-AMD's published IOMMU specification, revision 3.10, section 2.5.2/Table 57,
-requires the device ID that caused the lookup and the faulting address. Copies
-of that primary specification remain in `build/device-d1/amd-iommu-3.10.{pdf,txt}`.
-The emulator's source is `qemu/hw/i386/amd_iommu.c` (event encoding near lines
-322-357, page-walk fault near line 1933). Tunix must not substitute the expected
-requester or address for corrupt event fields, nor treat a bus-zero-only test as
-qualification of downstream requester attribution.
+The resource registry also provides nonmutating conflict checks and bounded,
+aligned gap searches. These are control-plane primitives, not permission to
+relocate devices. This stage imports assigned windows; it does not program
+unconfigured bridges, relocate BARs, infer unknown BAR extents, or select memory
+cacheability. Such programming requires device handoff and further constraints.
 
-Raw evidence is under `build/device-d3/results`, with image/source hashes in
-`build/device-d3/evidence.json`. Reproduction after building the opt-in image:
+Registry nodes are caller-owned and retained while their generation-checked
+tokens exist. Siblings must be disjoint within explicit parent windows; memory
+and I/O namespaces are global, while bus namespaces are segmented. A parent
+cannot be released with live children. Callers serialize mutations; index work
+does not allocate or access hardware. Its bounded sibling scans are control-plane
+work, outside runtime I/O.
 
-```sh
-make -j2 disk disk-uefi check-gpr BUILD_DIR=build/device-d3 \
-  ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 \
-  SELF_TESTS=0 SCHED_DEBUG=0 BASH=0
-python3 tools/iommu_test.py --vendor amd --disk build/device-d3/images/tunix.img \
-  --output build/device-d3/results
-python3 tools/iommu_test.py --vendor amd --uefi \
-  --disk build/device-d3/images/tunix-uefi.img --output build/device-d3/results
-```
+### P3: exclusive acquisition
 
-The original both-vendor `test-iommu` and `test-iommu-uefi` profiles failed on this QEMU revision;
-they are not part of default `make test`. The latter includes only the pure
-resolver test. Next work requires an emulator fault-reporting fix in a separately
-reviewed qualification build, or a suitable alternate validation platform, while
-preserving the requested vanilla checkout. Then finish D3 scope/lifetime review,
-negative publication/completion tests and both-vendor qualification before
-committing D3 and proceeding to interrupt remapping, userspace grants and retirement.
+`acquire_device()` is a kernel-only, externally serialized control-plane protocol.
+It binds the catalog epoch/record and owner, reserves configuration, checks live
+identity/assigned BAR values, reserves every provider-supplied extent, invokes
+trusted device quiescence, verifies BME clear, probes/restores BARs, compares the
+complete result to those extents, and finally restores decoding with BME off.
+Any attempted claim or hardware failure leaves a terminal retained record. It
+never releases ownership on the strength of a failed operation or publishes a
+userspace grant. Current boot epochs are stable; hotplug would require an epoch
+lease and explicit removal protocol before using this interface concurrently.
 
-At the stopping checkpoint, full `make -j2 test` also passed. With
-`ACPI_NAMESPACE=1` and the IOMMU experiment disabled, service execution passed
-AUTO, required WAITPKG and masked AUTO fallback on two vCPUs. Required WAITPKG
-qualified usable mask `0x2` and recorded 1917 worker/328 dispatcher hardware
-attempts with zero PAUSE attempts; masked fallback recorded zero hardware
-attempts. See `build/device-d3/{host-tests,service-auto,service-waitpkg,service-fallback}.log`.
-These regressions protect the existing architecture; they do not substitute for
-the failed AMD DMA qualification. The D3 sources remained uncommitted at that checkpoint. The subsequent authorized
-VT-d-only completion is recorded below.
+Providers must establish firmware/driver handoff and review diagnostic capability
+coverage for the specific device. The inventory flag also covers conventional
+PCI endpoints, so it alone cannot distinguish a known EDU from an unknown device.
+Ambiguous capabilities and the unimplemented translation/virtualization extensions
+remain rejected. There is no generic physical-device provider or blanket fallback.
+The reviewed EDU adapter supplies its complete documented BAR and checks idle DMA,
+computation and interrupts. The variable-size pci-testdev destructive-probe test
+remains separate, explicit, and forbidden with live firmware.
 
-## D3 VT-d laboratory completion; AMD deferred (2026-10-22)
+The resource fixture transport now routes through all copied ECAM allocations;
+it no longer tests a Q35 host ID, fixed ECAM placement or a single firmware root.
+The single-unit IOMMU emulator harness remains explicitly limited.
 
-The user explicitly approved continuing D3-D6 with only VT-d tested and finishing
-AMD-Vi on a different system. Both vendors remain the architectural objective;
-AMD completion and the AMD D4 interrupt-remapping path are deferred, not accepted by proxy.
-The N100 provides no physical AMD-Vi qualification. The QEMU fault encoder issues
-above are independent of the host CPU and must still be addressed for future
-emulator qualification. The vanilla checkout is unchanged.
+### P4: whole-unit takeover
 
-`test-iommu` and `test-iommu-uefi` now select Intel by default;
-`IOMMU_TEST_VENDOR=amd` retains the failing AMD reproducer explicitly. The final
-VT-d BIOS and OVMF profiles passed real DMA attempts before attachment and after
-requester blocking as well as the mapping, permissions, foreign-domain and
-withdrawal tests. A separate two-vCPU BIOS guest with 5 GiB RAM passed with all
-three test backing pages above 4 GiB. Logs are under `build/device-d3/vtd-results`
-and `build/device-d3/vtd-high-results`; the build/GPR/sanitizer summary is
-`build/device-d3/vtd-build.log`. These tests are sequential functional coverage.
+`TakeoverPlan` resolves every function in a complete discovery epoch through the
+copied DMAR/IVRS scopes. It partitions members by hardware unit, retains requester
+aliases, checks agreement with the PCI catalog, and refuses unresolved scope,
+unsupported translation extensions, conflicting/overlapping unit registers,
+reserved-memory requirements or stale/incomplete discovery. Multiple segments
+and units are represented without assuming a bus-zero root or an IOMMU address.
+Current reserved-memory policy is refusal; no RMRR/IVMD identity map is invented.
 
-D3 completes the bounded kernel-owned VT-d laboratory milestone; user grants,
-interrupt remapping and general reclamation remain D4-D6. No general physical
-assignment, firmware bypass mappings, ATS/PRI/PASID, dynamic IOVA reuse or domain
-reuse is authorized. The fixed Q35 register apertures are checked before mapping.
-Published allocations remain held on failure. Queue completion waits are bounded,
-and any uncertain engine closes further admission. D0's failure/lifecycle tests
-remain applicable; hardware timeout/quarantine injection belongs to D6.
+Each unit needs trusted platform evidence covering firmware/SMM/non-PCI sources
+and device-specific handoff for **every** member, including aliases and devices
+that will stay blocked. A final whole-set identity/BME check follows the last
+callback and is repeated when consuming the handoff. A failed or partially
+performed handoff is terminal and retained. Clearing BME alone does not prove
+DMA drain or IRQ silence. The protocol is noncopyable and a unit transition can
+be consumed only once. Activation failures cannot retry as fresh transitions.
 
+The engine now requires this plan instead of an arbitrary `Scope`; DMA attachment
+and PCI MSI entries accept only requesters in its consumed unit. The caller pins
+the immutable catalog/discovery, serializes ownership, and retains the transport
+until all planned transitions are terminal. There is no userspace assertion path.
+The planner supports multiple units; the current emulator activation harness
+still deliberately exercises one unit. The engine still has bounded domain/table
+capacity and one trusted IOAPIC remapping bank. These are implementation limits,
+not facts inferred from a host chipset.
 
-## Historical D4 checkpoint: VT-d compatibility interrupt bypass (2026-10-22)
+The only active platform/device handoff provider remains the explicit emulator
+fixture. Its chipset/AHCI checks are confined to `kernel/iommu/laboratory.cpp`;
+they are not physical-hardware ownership procedures. General physical providers,
+firmware-managed DMA handoff and reserved-region policy still require review and
+qualification. AMD-Vi completion remains deferred to the other system; Intel is
+the exercised DMA/remapping backend here.
 
-D3 is committed as `63d56bc`. AMD-Vi remains explicitly deferred by user direction.
-D4 is **not complete**. The uncommitted prototype is isolated behind
-`IOMMU_INTERRUPT_LAB=1`, which requires the existing `IOMMU_LAB=1` D2/D3 profile.
-The normal DMA targets retain D3 coverage; `test-iommu-interrupts` and
-`test-iommu-interrupts-uefi` are strict D4 gates and currently **fail** on the
-unchanged vanilla QEMU v11.1.2 checkout. D5/D6 have not begun.
+The resource tree has 4,096 nodes and 2,048 exclusion slots; the acquisition
+fixture retains at most eight records. Exhaustion refuses acquisition without
+releasing uncertain claims. The BAR helper saves command/all six BAR words,
+disables decoding with readback, sizes I/O/32-bit/paired 64-bit BARs and verifies
+restoration. Its writer permits 16-bit command writes with BME off and 32-bit BAR
+writes, avoiding status W1C bits. ROM probing and arbitrary writes are absent.
 
-The prototype installs a VT-d interrupt table with exact requester-ID validation
-and queued interrupt-entry-cache invalidation/completion. The single Q35 IOAPIC
-source is resolved independently from its DMAR enumeration ID. Before enabling
-remapping, every IOAPIC pin must be masked, with no outstanding level delivery,
-live route, or global NMI source. PCI MSI configuration stays kernel-owned; INTx
-is independently disabled. MSI delivery masks its source and publishes a bounded,
-coalesced sequence. Sequence exhaustion is terminal; stale acknowledgements cannot
-consume newer publications. This is still laboratory infrastructure, not a public
-IRQ-event descriptor or fault worker.
+The engine has eight non-reused domains, 2-MiB IOVA apertures, 4-KiB pages and
+39-bit walks. Published infrastructure remains boot-owned. One trusted IOAPIC
+bank covers online CPUs/vectors/trigger modes with exact source validation;
+multiple IOAPICs, non-direct scope paths and destinations above 255 are not
+supported by the laboratory adapter. Completion failures poison admission.
 
-The trusted IOAPIC uses an immutable bank for each online CPU, external kernel
-vector and trigger mode. This avoids sleeping or invalidation inside existing
-IRQ route creation/migration transactions. On two CPUs the whole interrupt table
-is 16 KiB, including 64 separately managed PCI entries. Only the IOAPIC's exact
-source ID can use its bank. More than one IOAPIC, non-direct firmware scope paths,
-CPU hotplug and destinations above 255 are unsupported in this initial adapter.
-Published tables/configuration mappings and retired vector reservations remain
-boot-owned. General recycling and runtime control concurrency are not implemented.
-
-BIOS and OVMF two-vCPU runs both verified actual MSI delivery, rejection of A's
-attempt to use B's IRTE (fault reason `0x26`), bounded coalescing of 1024 masked
-notifications, sticky-status recheck on rearm, and HPET level delivery/EOI/rearm
-with IOAPIC migration between CPUs. They then failed the compatibility-format
-test with this retained evidence:
-
-```
-iommu: interrupt status GSTS=0xc7000000 IRTA=...
-iommu: MSI requester rejection/coalescing and remapped IOAPIC migration passed
-iommu: UNSAFE compatibility MSI bypass delivered=3 expected=2; bus masters disabled
-[panic] iommu: laboratory isolation failed; hardware/backing retained
-```
-
-GSTS.IRES is set and GSTS.CFIS is clear. The test supplies a compatibility-format
-MSI targeting only its own harmless test vector, with a valid vector in MSI data.
-An extra handler delivery proves bypass; this is not merely missing fault
-reporting. Both EDU sources have MSI and bus mastering disabled before the test
-returns failure, and their DMA contexts were already blocked. No backing is freed.
-Logs, QEMU traces and exact commands are retained in `build/device-d4/results`.
-
-Intel VT-d revision 4.0 section 5.1.4 requires compatibility-format requests to be
-blocked when CFIS is clear (and also when IRTA.EIME is set). Section 11's GCMD/GSTS
-register definitions confirm CFI/CFIS bit 23. The local primary reference is
-`build/device-proposal/vtd.pdf` from
-<https://cdrdv2-public.intel.com/671081/vt-directed-io-spec.pdf>.
-In this QEMU checkout, `hw/i386/intel_iommu.c:vtd_interrupt_remap_msi()` instead
-copies every compatibility-format message directly to its output when
-`int_mode != VTD_IR_INT_FORMAT_REMAP`, without consulting CFIS or EIME. Its GCMD
-handler also does not implement CFI state transitions. Changing guest destination
-mode, interrupt-table entries, DMA PTEs or KVM IRQ-chip mode cannot close that
-unconditional bypass. The QEMU source remains unchanged as requested.
-
-The next step requires a corrected emulator implementation or physical VT-d
-qualification before claiming hostile-driver interrupt isolation. Keep this test
-failing rather than treating ordinary remapped MSI delivery as full qualification.
-On a corrected platform, finish compatibility rejection, post-remapping keyboard
-injection and fault-overflow containment, then review D4 lifetime/control paths and
-commit D4. Only then continue to D5 userspace grants and D6 retirement/quarantine.
-The keyboard check is implemented in the runner but has not been reached here.
-
-Checkpoint regression results: full `make -j2 test`, production GPR audit and
-format/diff checks passed. With `IOMMU_INTERRUPT_LAB=0`, the D3 BIOS and OVMF DMA
-profiles both passed again (`build/device-d4/d3-regression`). Service execution
-with ACPI discovery enabled passed AUTO, required WAITPKG and WAITPKG-masked AUTO
-in sequential two-vCPU VMs. The required WAITPKG sample recorded usable mask
-`0x2`, 2007 worker hardware attempts, 177 dispatcher hardware attempts and zero
-PAUSE fallbacks. These are functional checks without a performance claim. Logs
-are `build/device-d4/{host-tests,service-auto,service-waitpkg,service-fallback}.log`.
-D4 BIOS/OVMF security gates remain failures; ordinary regression success does not
-qualify the compatibility-interrupt bypass.
-
-
-## Maintained QEMU fork and D4 continuation (2026-10-22)
-
-The user superseded the vanilla-only requirement and prepared the
-`tunix_dev_patches` branch from v11.1.2. Fork commit `479c008406` implements
-GCMD.CFI/GSTS.CFIS state and rejects compatibility MSI with reason `0x25` when
-CFIS is clear or EIME is set. The existing CSR migration state contains CFIS;
-no new migration fields were added. The accompanying independent QTest sends
-real PCI EDU MSI writes and checks IR-disabled passthrough, CFI toggling, EIME's
-override, valid remapped messages, requester mismatch, fault attribution and reset.
-QTest and tunix's BIOS/OVMF real MSI and post-remapping keyboard checks passed.
-The historical bypass reproducer remains a strict regression gate. No kernel
-expectation was relaxed to accept the emulator's former behavior.
-
-Fresh clones use the published fork commit recorded by the superproject. Preserve
-patches and tests in the fork; publish fork commits before pinning them here.
-MWAITX passthrough will be reimplemented separately, with AMD execution coverage.
-
-
-## D4 VT-d laboratory completion (2026-10-22)
-
-With published QEMU fork commit `479c008406`, the strict BIOS and OVMF interrupt
-profiles now pass real MSI delivery, wrong-requester rejection, compatibility
-blocking (fault `0x25`), coalescing/rearm, HPET level IRQ/EOI, CPU migration and
-QMP-injected keyboard input after userspace startup. `test-iommu-overflow` and its
-OVMF counterpart inject faults from two distinct requesters without consuming the
-first record, observe FSTS `0x3`, disable both EDU bus masters, poison further
-engine admission and retain all published backing before the intentional panic.
-This is bounded fail-stop handling; recoverable production fault service and
-per-grant quarantine belong to the next lifecycle adapters. No unknown overflow
-is treated as complete attribution or permission to reclaim.
-
-QEMU QTest, scope/event ASan/UBSan host tests, and the production GPR audit pass.
-Evidence is retained under `build/device-d4` (QEMU build/QTest and final BIOS/OVMF
-logs), `build/iommu-interrupts/results` and `build/iommu-overflow/results`.
-All guest runs used two vCPUs sequentially. The D4 implementation retains the
-single externally serialized control owner, immutable trusted IOAPIC bank and
-boot-owned table/vector storage described above. AMD's remapper and physical
-qualification remain deferred. D5 adds userspace lifetime and runtime ownership;
-this stage alone grants no userspace MMIO, config or DMA authority.
-
-## D5 userspace adapter (2026-10-22)
+## D5: implemented userspace laboratory adapter
 
 `IOMMU_USER_LAB=1` requires the D4 Intel laboratory profile and remains disabled
 by default. It hands init descriptor 3, a one-use bootstrap ticket for a manager
 scoped to the two already-qualified EDU requesters. It exposes no pathname, raw
 physical mapping, arbitrary PCI configuration, or physical-platform assignment.
 AMD-Vi and physical qualification remain deferred.
+
+Laboratory leases select individual fixture devices; they do not consume the
+generic catalog's conservative isolation-group lease. These tests therefore do
+not qualify general group-scoped authority. Connecting that admission boundary
+is part of the outstanding userspace-policy work.
 
 The fixed-width version-1 protocol is in `include/tunix/device.h`. All input fields
 not used by an operation must be zero. Bootstrap MANAGER publishes an
@@ -1146,15 +967,7 @@ owner-loss retirement and zero retained grant records. They also retain D3/D4
 isolation tests and QMP-injected keyboard delivery. They are functional emulator
 checks, not physical hardware or performance evidence.
 
-D5 validation passed on the N100: BIOS and OVMF device/service runs, full host
-`make -j2 test`, GPR audit (99 production units in the device profile), and
-service execution with required WAITPKG, AUTO, and masked WAITPKG/MONITOR fallback.
-The required WAITPKG run recorded 2,012 worker hardware attempts and zero PAUSE
-fallback. Evidence is under `build/device-user/results` and
-`build/device-d4/d5-{bios,uefi,host,waitpkg,auto,fallback}.log`. Broader retirement
-injection and exact retained-resource accounting were subsequently qualified in D6 below.
-
-## D6 retirement qualification (2026-10-22)
+## D6: retirement and quarantine coverage
 
 D6 is complete for the Intel/Q35 laboratory scope. It does **not** qualify a
 physical reset sequence, AMD-Vi, arbitrary devices, or recovery from quarantine.
@@ -1217,565 +1030,39 @@ make -j2 test-device-invalidation-timeout
 make -j2 test-device-invalidation-timeout-uefi
 ```
 
-BIOS and OVMF passed both the quarantine and timeout profiles on the N100.
-Artifacts are in `build/device-retirement/results`, including command JSON,
-serial, QEMU diagnostics, injection readback, and late-DMA counters. QTest evidence
-is in `build/device-d6/qemu-final-qtest.log`. These are functional emulator results;
-physical Intel/AMD qualification remains D7, followed by a reviewed real NIC in D8.
-
-D6's final regression set also passed full host `make -j2 test`, production GPR
-audit, required WAITPKG service execution (1,953 worker hardware attempts, zero
-PAUSE fallback), AUTO, and masked WAITPKG/MONITOR fallback. The ordinary D5 BIOS
-service profile passed again after the uncertain-completion driver fix. Logs are
-in `build/device-d6/{host,waitpkg,auto,fallback,device-user-final}.log`. The
-maintained QEMU commits are `479c008406` (CFI/CFIS correction) and `aaa2cae1bc`
-(retirement fixtures), both pushed to `tunix_dev_patches`. Device-specific
-uncertain-request handling terminates the service; reference-client UNKNOWN
-semantics have separate service-execution coverage. The D6 injected DMA cases
-exercise raw driver ownership/retirement rather than claiming end-to-end network
-or application recovery.
-
-## General PCI discovery, stage 1 (2026-10-24)
-
-Read-only configuration transports and the boot inventory now live separately
-from the Q35 activation harness. `run_resource_laboratory()` consumes the completed
-inventory and owns the narrow configuration writer, resource acquisition and
-IOMMU test entry. Ordinary enumeration never enters these operations. Root and
-aperture selection retain their previous laboratory restrictions at this first
-checkpoint; the following stages replace those restrictions with firmware data.
-Host PCI/parser and BAR rollback tests and the production GPR audit passed.
-
-## General PCI discovery, stage 2 (2026-10-24)
-
-The boot adapter now obtains roots from the copied uACPI namespace and routes
-configuration reads through MCFG by segment and bus. General discovery has no
-Q35 identity, aperture placement or single-allocation requirement. Pure routing
-checks reject ambiguous bus coverage, physical aliases, misalignment and overflow;
-the host adapter also excludes boot memory, modules, kernel, framebuffer and known
-APIC/HPET/IOMMU registers. Explicit discovery enables the existing restricted AML
-profile by default. Q35 identity and fixed resource policy remain in the activation
-harness only. Firmware-driven BIOS inventories matched QMP under no/Intel/AMD
-IOMMU firmware. Routing/parser and ACPI resource ASan/UBSan checks and the GPR
-audit passed. Per-root failure publication and AUTO selection follow in stage 3.
-
-## General PCI discovery, stage 3 (2026-10-24)
-
-Configuration access limits can now vary by function. The boot snapshot records
-complete/unsupported/failed outcomes per root and a complete/partial/unavailable
-aggregate. Each root is transactional; parent indexes are rebased when appending
-completed roots. Overlapping roots are rejected before any configuration reads.
-Capacity exhaustion is explicit and never publishes a truncated root. The Q35
-activation harness requires a complete snapshot. AUTO transport selection prefers
-MCFG and considers x86 mechanism #1 only when MCFG is absent and the CF8 selector
-probe succeeds; it never fills ECAM holes or hides invalid firmware. Explicit
-legacy still requires firmware roots. No mechanism writes configuration data.
-Host tests cover mixed access limits, multiple segments, independent root rollback,
-parent rebasing and pre-access topology rejection. BIOS and OVMF inventories match
-QMP under no/Intel/AMD IOMMU firmware; production GPR audit passed. AUTO remains
-opt-in until stage 4 installs normal-boot error handling and the summary.
-
-## General PCI discovery, stage 4 (2026-10-24)
-
-`PCI_DISCOVERY=auto` is now the normal boot default. Namespace discovery follows
-it unless explicitly overridden. AUTO logs unsupported/failed namespace discovery
-and continues without a root snapshot; failed/partial PCI enumeration is likewise
-nonfatal. Explicit ECAM/legacy profiles still require complete enumeration, and
-activation remains separately gated. Malformed foundational ACPI tables retain
-the existing early boot failure contract; AUTO does not weaken MADT/FADT parsing.
-
-The pre-userspace info summary reports validated, printable root-table OEM IDs and
-RSDP revision, enabled versus online CPUs, interrupt topology, selected/available
-timers, firmware record counts, root access/outcomes, standard BDF/class/IDs and
-capabilities, inventory completeness, and actual laboratory IOMMU engine state.
-Firmware-table presence never implies enabled isolation. Detailed AML allocation,
-resource window and cleanup evidence is debug-level; namespace/acquisition tests
-request LOG_LEVEL=3. PCIe link speed/width decoding remains deferred.
-
-BIOS/OVMF AUTO inventories match QMP under no/Intel/AMD IOMMU firmware. An i440FX
-(non-Q35) BIOS boot selected CF8 automatically and reached userspace. All ten BIOS
-AML injection cases passed, including a valid unsupported extra root yielding a
-partial inventory, rejected operation-region access and cleanup with continued
-boot. The namespace runner now removes stale serial files before starting QEMU,
-preventing results from earlier runs being accepted during startup. ACPI/PCI host
-checks and the production GPR audit passed.
-
-## General discovery contracts and stage 5 qualification (2026-10-24)
-
-The generic scanner, firmware root adapter, transports and summary contain no
-Q35 identity/layout requirement. `kernel/pci/q35.cpp` is solely the explicit
-activation harness; it validates its fixture after general discovery and owns
-its restricted writer. The inventory's configuration interface has no write
-operation. Legacy CF8 writes select a read transaction and restore the previous
-selector; they never write CFC configuration data.
-
-The copied namespace supplies root identity and bus bounds; MCFG supplies access
-routes, not root ownership. AUTO prefers ECAM and only considers x86 mechanism
-#1 after an absent MCFG and a successful serialized selector probe. It does not
-invent roots, renumber bridges, fill ECAM holes or enable bus masters. Explicit
-`legacy` is a diagnostic override. Both access paths require firmware roots.
-Every root's entire advertised bus range must have supported configuration access;
-a missing route makes that root unsupported without publishing part of it.
-
-`Discovery` retains up to 32 root outcomes and 512 total functions. Independent
-completed roots survive another root's failure. Per-root counts/parent indexes
-refer to the aggregate immutable boot inventory. Overlapping or inverted root ranges are rejected
-before access, malformed capability chains roll back their root, and exhausting
-the aggregate function budget discards the whole affected root. Partial snapshots
-are diagnostic and cannot enter the activation harness. The existing
-`diagnostic_only` function flag also records unknown/ambiguous capabilities and
-limited legacy configuration visibility; it is not a driver-binding decision.
-
-Firmware-dependent operation regions, ACPI initialization/ownership, unconfigured
-bridge setup, ARI/SR-IOV enumeration and hotplug remain outside this boot profile.
-These limits are reported rather than replaced by Q35 assumptions. Some physical
-firmware therefore still cannot supply a usable root snapshot. No physical-device
-qualification or AMD-Vi completion is claimed by these emulator checks.
-
-Permanent non-Q35 tests are `test-pci-pc` and `test-pci-pc-uefi`: i440FX with two
-multifunction bridge entries and downstream endpoints, MCFG absent, AUTO selecting
-CF8, with every discovered function compared against QMP. The PCI runner also
-requires the platform summary before userspace and verifies that inventory alone
-does not claim enabled isolation. Namespace injection rejects unsupported AML,
-proves zero retained interpreter allocations/maps, and checks that rejection
-publishes no PCI functions while AUTO still reaches userspace. Host coverage
-includes multiple segments/windows, nonzero starting buses, mixed configuration
-limits, ambiguous/overflowing apertures, independent-root rollback, parent-index
-rebasing and aggregate capacity exhaustion. These are functional checks.
-
-Validation completed on the N100 with sequential two-vCPU KVM guests:
-
-- Full `make -j2 test` host suite, including ASan/UBSan and new routing/publication
-  limits; GPR audits in every changed kernel profile.
-- Q35 AUTO BIOS/OVMF inventories under no/Intel/AMD IOMMU firmware; i440FX AUTO
-  BIOS/OVMF inventories; explicit CF8; explicit ECAM rejection without MCFG.
-- All ten AML injection cases on BIOS and OVMF, including partial discovery and
-  rejected-namespace continuation with zero published functions.
-- Q35 resource/BAR acquisition on BIOS/OVMF under all three firmware profiles.
-- Intel VT-d D5 userspace grants and D6 quarantine/invalidation-timeout containment
-  on BIOS/OVMF, including actual DMA, interrupt isolation and remapped keyboard.
-- Service AUTO, required WAITPKG and feature-masked fallback. Required WAITPKG
-  had usable mask 0x2 after qualification, a validated common TSC, 1,637 worker
-  hardware attempts, 298 dispatcher attempts and zero PAUSE fallback. Masked
-  AUTO had zero hardware attempts and passed through fallback.
-- Production SELF_TESTS=0/SCHED_DEBUG=0 Bash BIOS/OVMF boots, 5 GiB UEFI RAM,
-  BIOS VGA and UEFI RGB keyboard/editing/EOF checks; discovery-off boot.
-
-All 28 final validation jobs passed. Commands/results and logs are retained in
-`build/pci-general/validation/`; detailed QMP/serial evidence remains in the
-individual target result directories. The maintained QEMU submodule was unchanged.
-These results qualify the implemented discovery profile, not physical hardware
-ownership, firmware takeover or performance. AMD-Vi completion remains deferred.
-
-
-## Physical ACPI runtime implementation sequence (2026-10-24)
-
-The next stages use the same platform process on every machine; QEMU BIOS/OVMF
-and injected firmware provide fixtures, never production identity checks:
-
-1. Persistent interpreter lifetime, concurrency-safe allocation/mapping adapters,
-   preallocated IRQ-safe work submission and blocking callback workers.
-2. Live firmware/FACS mappings and controlled SystemMemory/SystemIO/PCIConfig
-   operation regions, with resource/cache-alias exclusions and host tests.
-3. Full uACPI initialization, ACPI-mode transition and `_INI`, with the SCI
-   registration plumbing needed by upstream initialization.
-4. General firmware resource reservations and root ownership/capability reporting,
-   including supported `_CRS` semantics and conservative `_OSC` negotiation.
-5. SCI/GPE/fixed-event/Notify execution and lifecycle tests, followed by the
-   complete BIOS/OVMF and service regression matrix. INTx routing, EC-dependent
-   firmware and hotplug must remain explicitly unsupported until their respective
-   adapters are implemented and qualified; do not advertise them through `_OSC`.
-6. Physical Intel/AMD qualification is a separate follow-up. VM qualification
-   does not establish a motherboard-specific handoff/reset guarantee.
-
-The runtime option starts disabled while the adapters are being built. The
-existing discovery-only profile remains available for comparisons and rejection
-coverage. Runtime ownership is boot-long; no arbitrary userspace AML evaluation
-or live interpreter reset is introduced.
-
-### A1: persistent interpreter and workers
-
-Implemented behind `ACPI_RUNTIME=1`, with the discovery-only hardware policy
-still enforced. Allocation charging is atomic, copied table mappings use a
-sleeping lock, and ordinary kernel callers can evaluate the retained interpreter.
-GPE and notification work have separate BSP-pinned threads. Submission uses
-preallocated items and IRQ-safe locks; callbacks may requeue or free their own
-item, and completion waits include transitive work. There is no live reset API.
-Failed unpublished initialization resets the interpreter and retires its workers.
-
-`test-acpi-runtime` and `test-acpi-runtime-uefi` passed all ten injected-firmware
-cases, including concurrent evaluation, self-requeue/free, transitive drain and
-zero retained allocation/mapping counts after rejection. The discovery-only BIOS
-suite also passed. Service AUTO and required WAITPKG passed; masked AUTO passed
-with a forced reference clock. The fallback run exposed a socket-close ordering
-race: write-error readiness could become visible before peer EOF. Teardown now
-publishes EOF first, including full shutdown, before descriptor disposal/wakeups.
-
-The final required WAITPKG run passed common-TSC/CPL3 qualification with zero
-PAUSE fallback. Its two vCPUs were pinned to 1/2 and helpers to 0/3, including
-repinning late KVM helpers before service execution; the final affinity audit
-passed. One earlier run correctly rejected an unqualified common TSC; another
-completed guest checks but failed the late-helper affinity audit. These are
-functional results, not performance evidence. Logs/reports are retained under
-`build/acpi-runtime/validation/`. Live regions, SCI synchronization and firmware
-takeover remain subsequent stages; the QEMU fork is unchanged.
-
-### A2: live firmware and operation-region access
-
-The staged `ACPI_RUNTIME=1 ACPI_HARDWARE=1` profile now uses live SystemMemory,
-SystemIO and PCIConfig adapters. The same upstream PCI namespace/bridge resolver
-and validated MCFG/legacy routing run on every platform. No production code
-recognizes Q35 identities or fixture BAR addresses. Basic PCI header writes stay
-under device ownership control; CF8 accesses share the inventory selector lock.
-Kernel controller, keyboard, console and clock resources remain protected.
-Hardware-profile initialization errors stop boot; a reset of interpreter objects
-is not evidence that firmware hardware writes were rolled back.
-
-Multiboot2 requests and validates the optional EFI memory-map tag, including
-descriptor stride/version and range arithmetic. Live firmware mappings choose WB
-when supported by firmware RAM/cache metadata and otherwise UC; unsupported
-cache-only descriptions, read/write protection conflicts and ambiguous overlaps
-are rejected. Allocator, module, boot-information, kernel and display aliases are
-excluded. Ordinary UC mapping APIs cannot create conflicting aliases of firmware
-pages selected as WB. Table copying follows the same cache policy. The validated
-FADT's preferred FACS pointer maps the actual physical synchronization structure;
-ordinary table maps remain private copies. These rules follow the
-[Multiboot2 memory-map format](https://www.gnu.org/software/grub/manual/multiboot2/html_node/Boot-information-format.html)
-and [UEFI memory/cache requirements](https://uefi.org/specs/UEFI/2.11/02_Overview.html).
-
-Register/ECAM maps have 256 bounded lifetime records. A short IRQ-safe lock pins
-the record through one native-width MMIO instruction; allocation and page-table
-retirement occur outside that lock. This is firmware control-plane serialization,
-not a driver data-path API. SystemIO handles validate complete widths against
-their extents. Live regions remain bounded to 1 MiB each and the managed device
-VA arena; allocation/unsupported cases fail explicitly.
-
-Validation passed with sequential two-vCPU KVM guests:
-
-- Full host suite, including EFI descriptor/cache/protection/alias-policy tests
-  and FADT 32/64-bit FACS selection; production GPR audits.
-- BIOS and OVMF on Q35 and i440FX: injected AML reads the fixture's BARs through
-  PCIConfig, then performs MMIO and PIO writes whose device counters prove actual
-  transactions. No test-supplied BAR address enters the production adapter.
-- Controller, keyboard-port and allocator-RAM access rejection with explicit AML
-  region failure and fail-stop evidence on both machines/firmware modes.
-- Live FACS physical mapping, matching cache policy, conflicting-alias rejection,
-  exact mapping retirement, persistent evaluation and the discovery-only negative
-  matrix on BIOS/OVMF.
-- BIOS VGA and OVMF RGB keyboard/Bash tests, plus a production 5-GiB UEFI Bash boot.
-- Service AUTO, required WAITPKG and feature-masked AUTO with forced reference
-  time. Required WAITPKG qualified common TSC/CPL3 and recorded 1,833 worker and
-  229 dispatcher hardware attempts, with zero PAUSE fallback. Masked AUTO recorded
-  zero hardware attempts. All three final affinity audits passed with vCPUs on
-  1/2 and helpers on 0/3, including late-helper repinning.
-
-Commands/logs are retained in `build/acpi-hardware/validation/`; fixture serial
-results are in `build/acpi-hardware/results/`. This is functional VM coverage.
-The reduced uACPI build still excludes SCI/global-lock events and `_INI` execution;
-A3 supplies those. Shared firmware/device reservations and remapper transition
-coordination remain A4 gates, so this staging option currently excludes
-`PCI_RESOURCES=1`. DataTableRegion, EC-dependent firmware, INTx links and hotplug
-remain explicitly unsupported; no native ownership is advertised for them.
-The QEMU fork is unchanged and no physical-device qualification is claimed.
-
-### A3: full initialization and SCI plumbing
-
-`ACPI_HARDWARE=1` now builds full uACPI, enters ACPI mode, loads the namespace,
-installs SCI/global-lock delivery, and executes namespace initialization. This
-runs `_INI`/`_STA`/`_REG`; upstream's successful traversal does not prove that every
-optional firmware method succeeded. Tunix still rejects recorded initialization
-errors before publishing usable roots. Discovery-only builds remain available.
-
-SCI defaults to level/low and honors explicit MADT interrupt overrides. Routes
-are BSP-affine and retain stable callback storage; removal masks and drains
-accepted vectors before context release, with fail-stop on uncertain retirement.
-Work completion first synchronizes in-flight BSP interrupts. IRQ logging uses a
-bounded preallocated ring and ordinary notification worker. The fixed power-button
-handler reports events without initiating shutdown. GPE enabling and Notify policy
-remain A5 work.
-
-FACS reads for the real firmware global lock are tracked live accesses. HPET
-observation for AML `_STA` is allowed, with writes still excluded. SystemIO handles
-are allocation-free checked extents; actual transactions enforce protected ports.
-Fixed GAS mappings are prepared before SCI publication, avoiding allocation under
-uACPI's register spinlock. Two documented vendor changes preserve SystemMemory
-when splitting PM1 event blocks and eagerly map fixed registers; invalid advertised
-register mappings fail initialization. See `third_party/uacpi/README.tunix.md`.
-
-Validation: the sanitizer host register harness passed, as did GPR auditing,
-discovery-runtime rejection/cleanup regression, and all eight hardware cases each
-under BIOS and OVMF. Both Q35 and i440FX prove injected `_INI` execution, live
-PCI/MMIO/PIO accesses, resource rejection, and three separately triggered/acknowledged
-SCI power-button events per positive guest. Logs are under
-`build/acpi-hardware/results/`. Shared ownership/remapper coordination remains A4;
-this profile is still opt-in and cannot be combined with device assignment yet.
-
-### A4: firmware reservations and ownership coordination
-
-A generic, allocation-free ownership index now arbitrates firmware and device
-extents in memory, I/O and segment-qualified PCI-function namespaces. Its 1,024
-records are boot-long: same-owner aliases may overlap, conflicting owners cannot,
-and saturation rejects admission without removing earlier claims. The short
-IRQ-safe lock covers metadata only. Root/bridge placement still uses the separate
-hierarchical resource registry; a placement window alone never grants access.
-
-Firmware regions, fixed registers, FACS, PCIConfig opens, root consumer windows
-and PNP0C01/PNP0C02 system resources reserve their extents before device acquisition.
-System IDs are recognized through either `_HID` or `_CID`. System-resource address
-descriptors remain reservations even when labeled Producer; only PCI root windows
-are allocation apertures. Existing checked fixed/untranslated resource semantics
-apply. Unsupported descriptors fail explicitly; IRQ/ISA DMA remain owned without
-an assignment API. This does not implement translated/subtractive resource routing.
-
-Each root receives a PCI `_OSC` revision-1 query with zero optional support and
-zero requested control. Missing `_OSC` is allowed. Malformed results, status errors
-or unsolicited bits reject the hardware profile; no native hotplug, PME, AER,
-SHPC or other unimplemented service is advertised or taken from firmware.
-
-Device claims share the index before hardware access, including known EDU BAR
-extents before quiescence reads. A later AML reservation cannot reopen an assigned
-BAR/function. The variable-sized pci-testdev acquisition fixture remains limited
-to discovery-only operation: live firmware needs known complete extents before
-changing decoding. This is a laboratory admission limit, not a chipset assumption
-in the platform parser. Physical device assignment remains separately gated.
-
-The generic SCI pause/resume protocol closes kernel evaluation admission, drains
-callbacks with SCI live, retires accepted vectors, then permits remapper activation.
-If retirement publishes more work, delivery is restored before draining/retrying.
-The bounded transition retains firmware state and callback storage; resumed routes
-use the new remapper. Delivery suspension is not device/DMA quiescence evidence.
-The EDU VT-d laboratory now exercises this protocol with live ACPI enabled.
-
-Validation passed: sanitizer ownership tests cover both conflict directions,
-segment separation, same-owner aliases, bounds, saturation and unchanged prior
-claims after rejection. BIOS/OVMF fixtures on Q35/i440FX cover `_CID` system
-reservations, real region transactions, SCI delivery, malformed/unsolicited `_OSC`
-rejection, and protected-resource failures. VT-d MSI isolation and remapped
-keyboard/SCI delivery passed with live ACPI on BIOS and OVMF. Logs are under
-`build/acpi-hardware/results/` and `build/acpi-ownership/iommu-interrupts/results/`.
-
-### A5: runtime events and default platform lifecycle
-
-Normal boot now enables `ACPI_RUNTIME` when namespace discovery is enabled and
-`ACPI_HARDWARE` when runtime is enabled. `ACPI_RUNTIME=0` retains the restricted
-boot-discovery path; `ACPI_HARDWARE=0 ACPI_RUNTIME=1` retains its interpreter.
-Discovery-specific tests select those profiles explicitly. PCI scanning remains
-read-only; ACPI initialization and exclusive device acquisition are separate
-operations with their own ownership rules. No default userspace device grant is
-created.
-
-A root Notify handler is installed before namespace initialization, and runtime
-GPE handlers are finalized after root/resource discovery. Notify reports events
-without rebinding devices or changing ownership. GPE work executes on ordinary
-BSP workers; hardware fixed-event acknowledgment remains in the bounded IRQ path.
-A per-source budget permits 4,096 interrupts per 100 ms. Excess delivery masks
-that source, emits a diagnostic, sends fatal NMIs to peers and halts locally while
-retaining firmware state. This is interrupt/CPU containment, not proof of device
-or DMA quiescence. `ACPI_STORM_TEST=1` selects four events per 60 seconds solely
-for bounded functional qualification.
-
-The fixtures now exercise real PCI hotplug GPE/Notify delivery on i440FX, matching
-the newly inserted slot's namespace notification. This does not implement native
-hotplug: the event remains firmware-owned and no automatic driver grant or bus
-reconfiguration follows. Injected AML exercises Notify install, transitive drain,
-uninstall and absence of further callbacks into the retired handler. Q35/i440FX
-power-button fixtures exercise repeated fixed SCI delivery; the separate storm
-profile proves masking and peer fatal NMI under BIOS and OVMF.
-
-Remaining physical-platform gates are explicit:
-
-- Qualification on physical Intel and AMD firmware, including real SMM/global-lock
-  contention, ACPI-mode handoff and device reset/teardown behavior. QEMU checks do
-  not establish these motherboard-specific properties.
-- EC-dependent operation regions, DataTableRegion live views and other unsupported
-  region spaces; low-memory firmware mappings remain excluded by the current
-  borrowed-memory policy.
-- Additional resource semantics (translated/subtractive/dynamic windows, broader
-  descriptor support), unconfigured bridge allocation, PCI INTx `_PRT`/link-device
-  routing and shared IRQ policy. Unknown cases fail instead of using Q35 values.
-- Native hotplug, power/suspend/wake policy and native PCI service ownership. The
-  current `_OSC` exchange is query-only with zero requested control.
-- General physical driver assignment and proven firmware relinquishment. Unmapping
-  an AML region never releases its boot-long reservation. AMD-Vi completion and
-  qualification remain deferred to the separate system as requested.
-
-Final A5 validation passed with sequential two-vCPU KVM guests:
-
-- Full host suite (ASan/UBSan where configured), production GPR audits, formatting
-  and whitespace checks; queued-spinlock stress remained excluded.
-- Hardware fixtures, discovery-only persistent-runtime rejection/cleanup, and
-  default PCI/QMP inventory on Q35 and i440FX under BIOS and OVMF.
-- BIOS VGA and UEFI RGB keyboard/input lifecycle tests with the full userspace
-  suites; a production `SELF_TESTS=0 SCHED_DEBUG=0` UEFI Bash boot with 5 GiB RAM.
-- Pinned service AUTO, required WAITPKG and masked AUTO with forced reference
-  time. All affinity audits passed (vCPUs 1/2, helpers 0/3). Required WAITPKG
-  qualified common TSC/CPL3, recorded 2,112 worker and 292 dispatcher hardware
-  attempts and zero PAUSE fallback. Masked AUTO recorded zero hardware attempts.
-- D5 confined EDU service and D6 late-DMA quarantine/invalidation-timeout tests
-  with live ACPI on BIOS and OVMF, including remapped SCI delivery after successful
-  runs and required runtime evidence in intentional failure runs.
-- Discovery-only BAR acquisition and VT-d fault-overflow containment regressions
-  under BIOS and OVMF. The storm fixtures separately prove masked SCI delivery
-  and peer fatal NMI with a small injected budget on both firmware modes.
-
-The 22-job main matrix and four compatibility jobs all passed. Commands/results,
-serial output and affinity audits are retained in `build/acpi-final/validation/`;
-detailed fixture outputs remain under their target build directories. An initial
-storm run reached containment but its simultaneous fatal records interleaved;
-printing the containment record before sending peer NMIs fixed the diagnostic,
-and both firmware modes then passed. These are functional emulator results, not
-physical qualification or performance measurements. The QEMU fork/pin is unchanged.
-
-## General device-management work (P1–P4)
-
-This continuation implements kernel mechanisms up to the userspace capability
-policy boundary. It preserves direct granted MMIO/DMA data paths; initialization,
-isolation, interrupt routing and revocation remain kernel control-plane operations.
-No new userspace hardware authority follows from discovering a function.
-
-1. P1: immutable epoch/record catalog, conservative isolation groups, separate
-   reset scopes, PCIe/ACS/requester metadata and explicit outstanding obligations.
-2. P2: generic firmware-derived root/bridge resource accounting and exclusions,
-   with no chipset address constants or host-bridge identity checks.
-3. P3: exclusive provider-based acquisition. Device-specific quiescence and known
-   extents are explicit inputs; BAR probing is never discovery. Existing emulator
-   devices are adapters that exercise this same mechanism.
-4. P4: whole-unit IOMMU takeover planning over firmware scopes and all affected
-   requesters, with unresolved ownership/reserved mappings refusing activation.
-
-After these mechanisms are validated, define userspace capability subsets and
-reviewed manifests before general driver grants: MMIO pages/register permissions,
-DMA allocation and mutation limits, IRQ/vector permissions, lifecycle/reset rights,
-manager delegation and recovery policy. Physical qualification, AMD completion and
-advanced optional PCIe facilities remain separately identified acceptance gates.
-
-### P1 catalog checkpoint
-
-Boot now publishes a kernel-only immutable catalog alongside inventory. Record
-IDs are one-based within a nonzero discovery epoch. It reports requester aliases,
-observed ACS capability/control bits, PCIe type/link status, advertised FLR and
-secondary-bus reset scope separately from isolation groups. No ACS control is
-changed and advertised FLR is not proof of reset/reuse safety.
-
-Grouping is deliberately conservative: multifunction slots and shared requesters
-are inseparable; an upstream path separates children only with explicit enabled
-source validation, translation blocking, request/completion redirection and
-upstream forwarding, and without direct-translated forwarding. Unresolved root
-fabric is grouped across roots/segments. This may overgroup hardware; it must not
-invent isolation from absent capabilities. Firmware-specific aliases still need
-IOMMU scope resolution. Incomplete inventory and unsupported extensions remain
-explicit obligations, as do firmware handoff, resources, DMA isolation and the
-future service policy. Catalog membership never authorizes assignment.
-
-Register definitions were cross-checked against the primary
-[Linux PCI register definitions](https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/pci_regs.h);
-no implementation code was imported. Sanitizer host tests cover epochs, enabled
-versus merely advertised ACS, grouping, separate reset scopes and failed reads.
-BIOS/OVMF Q35 no/Intel/AMD-IOMMU inventory comparisons and i440FX discovery passed
-with two KVM vCPUs. These test observations do not qualify physical isolation.
-
-### P2 resource-tree checkpoint
-
-Normal complete discovery now builds a boot-owned resource tree from every AML
-root and configured bridge, independently of the laboratory flag. There is no
-Q35 host identity, ECAM-base range or top-of-RAM constant in this mechanism.
-Root ownership is explicit: a function cannot borrow a different root's aperture.
-Segmented bus namespaces and nested 32/64-bit bridge windows are checked before
-publication. Unsupported/contradictory windows leave acquisition unavailable.
-
-Exclusions combine firmware operation-region reservations, non-reserved boot
-memory, explicit kernel/boot-block/module backing, the framebuffer, architectural
-legacy ports/low memory, discovered APIC/HPET/PM registers, and copied ECAM and
-IOMMU register ranges. Generic E820 reserved holes are not presumed to be RAM or
-free PCI space. Exclusions crossing window boundaries are split into the deepest
-owning windows. Later firmware reservations are rechecked through the shared
-ownership ledger when committing a claim. Uncertain/failed claims remain held.
-
-The resource registry also provides nonmutating conflict checks and bounded,
-aligned gap searches. These are control-plane primitives, not permission to
-relocate devices. This stage imports assigned windows; it does not program
-unconfigured bridges, relocate BARs, infer unknown BAR extents, or select memory
-cacheability. Such programming requires device handoff and further constraints.
-
-Sanitizer tests cover non-Q35 addresses, two segments with nonzero root buses,
-nested above-4-GiB windows, exclusions crossing a bridge boundary, cross-root
-claim rejection, gaps, and retained partial failure. BIOS and OVMF acquisition
-matrices passed with no/Intel/AMD IOMMU firmware (two KVM vCPUs); the AMD profiles
-exercise firmware/resources, not AMD-Vi DMA qualification.
-
-### P3 acquisition checkpoint
-
-`acquire_device()` is a kernel-only, externally serialized control-plane protocol.
-It binds the catalog epoch/record and owner, reserves configuration, checks live
-identity/assigned BAR values, reserves every provider-supplied extent, invokes
-trusted device quiescence, verifies BME clear, probes/restores BARs, compares the
-complete result to those extents, and finally restores decoding with BME off.
-Any attempted claim or hardware failure leaves a terminal retained record. It
-never releases ownership on the strength of a failed operation or publishes a
-userspace grant. Current boot epochs are stable; hotplug would require an epoch
-lease and explicit removal protocol before using this interface concurrently.
-
-Providers must establish firmware/driver handoff and review diagnostic capability
-coverage for the specific device. The inventory flag also covers conventional
-PCI endpoints, so it alone cannot distinguish a known EDU from an unknown device.
-Ambiguous capabilities and the unimplemented translation/virtualization extensions
-remain rejected. There is no generic physical-device provider or blanket fallback.
-The reviewed EDU adapter supplies its complete documented BAR and checks idle DMA,
-computation and interrupts. The variable-size pci-testdev destructive-probe test
-remains separate, explicit, and forbidden with live firmware.
-
-The resource fixture transport now routes through all copied ECAM allocations;
-it no longer tests a Q35 host ID, fixed ECAM placement or a single firmware root.
-The single-unit IOMMU emulator harness remains explicitly limited. An unrelated
-erroneous laboratory invocation in the early interrupt-test failure branch was
-removed: acquisition runs only after discovery and its dependencies are ready.
-
-Sanitizer coverage injects failures throughout the production acquisition path,
-checks stale epochs, changed BARs, partial claims, busy devices, extent mismatch,
-terminal retries, and ordering before hardware writes. BIOS/OVMF resource matrices
-pass through the generic EDU path and retain QMP extent comparisons.
-The live-ACPI BIOS VT-d DMA suite also passes after the acquisition refactor.
-
-### P4 whole-unit takeover checkpoint
-
-`TakeoverPlan` resolves every function in a complete discovery epoch through the
-copied DMAR/IVRS scopes. It partitions members by hardware unit, retains requester
-aliases, checks agreement with the PCI catalog, and refuses unresolved scope,
-unsupported translation extensions, conflicting/overlapping unit registers,
-reserved-memory requirements or stale/incomplete discovery. Multiple segments
-and units are represented without assuming a bus-zero root or an IOMMU address.
-Current reserved-memory policy is refusal; no RMRR/IVMD identity map is invented.
-
-Each unit needs trusted platform evidence covering firmware/SMM/non-PCI sources
-and device-specific handoff for **every** member, including aliases and devices
-that will stay blocked. A final whole-set identity/BME check follows the last
-callback and is repeated when consuming the handoff. A failed or partially
-performed handoff is terminal and retained. Clearing BME alone does not prove
-DMA drain or IRQ silence. The protocol is noncopyable and a unit transition can
-be consumed only once. Activation failures cannot retry as fresh transitions.
-
-The engine now requires this plan instead of an arbitrary `Scope`; DMA attachment
-and PCI MSI entries accept only requesters in its consumed unit. The caller pins
-the immutable catalog/discovery, serializes ownership, and retains the transport
-until all planned transitions are terminal. There is no userspace assertion path.
-The planner supports multiple units; the current emulator activation harness
-still deliberately exercises one unit. The engine still has bounded domain/table
-capacity and one trusted IOAPIC remapping bank. These are implementation limits,
-not facts inferred from a host chipset.
-
-The only active platform/device handoff provider remains the explicit emulator
-fixture. Its chipset/AHCI checks are confined to `kernel/iommu/laboratory.cpp`;
-they are not physical-hardware ownership procedures. General physical providers,
-firmware-managed DMA handoff and reserved-region policy still require review and
-qualification. AMD-Vi completion remains deferred to the other system; Intel is
-the exercised DMA/remapping backend here. No new QEMU patch or pin was needed.
-
-Sanitizer tests cover independent units in nonzero segments, conventional requester
-aliases, unknown/reserved firmware records, missing members, stopped-device
-restarts, changed epochs/counts, overlapping register apertures, partial failures,
-and refusal before whole-unit completion. These checks establish protocol behavior,
-not physical platform safety or performance.
-
-### Next boundary: reviewed userspace hardware authority
+## Validation commands and scope
+
+Run VM targets sequentially with two KVM vCPUs and the pinned maintained QEMU
+fork. Host tests exercise production parsers/policy helpers under sanitizers;
+VM tests exercise firmware/configuration transactions, DMA and IRQ delivery.
+
+| Area | Targets (run BIOS and `-uefi` variants where listed) |
+| --- | --- |
+| Pure contracts/resources | `test-device-contract`, `test-device-resources`, `test-acpi-resources`, `test-pci-resources` |
+| Discovery/catalog/planning | `test-pci`, `test-pci-catalog`, `test-pci-resource-plan`, `test-iommu-scope`, `test-iommu-takeover` |
+| Firmware register patches | `test-uacpi-registers` |
+| QMP inventory | `test-pci-discovery`, `test-pci-discovery-uefi`, `test-pci-legacy`, `test-pci-pc`, `test-pci-pc-uefi` |
+| Restricted AML/runtime | `test-acpi-namespace`, `test-acpi-runtime`, both `-uefi` variants |
+| Live regions/events/containment | `test-acpi-hardware`, `test-acpi-storm`, both `-uefi` variants |
+| BAR acquisition | `test-pci-acquisition` and `-uefi` |
+| VT-d DMA/IR/overflow | `test-iommu`, `test-iommu-interrupts`, `test-iommu-overflow`, all `-uefi` variants |
+| Userspace lifetime | D5/D6 commands above, including timeout's intentional failed boot |
+
+Inventory/acquisition fixtures compare against QMP under no/Intel/AMD firmware;
+AMD firmware parsing is not AMD-Vi DMA qualification. Host cases cover nonzero
+segments/buses, multiple units/roots, malformed/partial discovery, stale epochs,
+claim rollback, requester aliases and retained failure. Namespace injection checks
+unsupported methods/resources and transactional rejection. Live ACPI fixtures use
+Q35/i440FX as golden examples, never production identity rules.
+
+Include service AUTO, required WAITPKG and masked fallback, plus production
+BIOS/OVMF startup and keyboard/display checks when platform integration changes.
+A required hardware-wait run must qualify common TSC/CPL3 and record real service
+worker hardware attempts with no PAUSE fallback. These are functional checks.
+Historical passes and local evidence paths are consolidated in
+[historical notes](historical_notes.md#latest-consolidated-device-validation-before-this-cleanup).
+
+## Next boundary: reviewed userspace hardware authority
 
 P1–P4 supply kernel control-plane mechanisms. They intentionally leave catalog
 service-policy obligations unresolved. The next design work should define:
@@ -1799,17 +1086,3 @@ The existing confined EDU grant ABI remains a laboratory protocol, not a general
 manifest. UINTR/FRED, physical qualification, AMD backend completion, hotplug,
 arbitrary BAR relocation and advanced PCIe translation facilities remain separate
 work rather than implicit additions to that ABI.
-
-P4 validation on the N100: all 19 sequential jobs in
-`build/device-general/validation/results.json` passed: full host suite; BIOS/OVMF
-VT-d DMA, remapping, confined EDU service, late-DMA retirement, invalidation timeout
-and overflow containment; BIOS/OVMF resource matrices; i440FX OVMF discovery; and
-pinned service AUTO, required WAITPKG, and masked AUTO fallback. Two KVM vCPUs were
-used throughout VM validation. Affinity reports verify vCPUs 1/2 and helpers 0/3
-for the service profiles. WAITPKG had common-TSC/CPL3 qualification, 1,923 worker
-hardware attempts, 206 dispatcher attempts and zero PAUSE fallbacks; masking
-produced zero hardware attempts and real PAUSE/parking. These are functional
-results, not performance comparisons. Final focused takeover host tests and
-BIOS/OVMF VT-d runs also passed after the last bounds/constant-initialization checks.
-Raw serial/QMP/fault-injection evidence remains in the individual target build
-folders; orchestration logs and affinity evidence are in `build/device-general/validation/`.

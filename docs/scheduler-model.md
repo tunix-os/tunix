@@ -1,17 +1,17 @@
 # EEVDF accounting models and CPU-local policy core
 
-Implemented 2026-10-16 as part of S3 of the [scheduler plan](scheduler-plan.md).
+The [scheduler plan](scheduler-plan.md) describes current policy and open work.
 `tools/scheduler_model.py` contains executable exact-rational specifications for
 the H1 CPU-local and H2 shared-domain candidates. `kernel/proc/fair_queue.cpp`
 provides the allocation-free intrusive AVL eligibility index, and
 `kernel/proc/fair_account.cpp` implements bounded integer CPU-local accounting.
-`kernel/proc/fair_policy.cpp` now joins that ledger and two queue indexes into a
+`kernel/proc/fair_policy.cpp` joins that ledger and the ready queue index into a
 CPU-local policy with tested state transitions and an explicit ownership-lease
 contract. The default `SCHED_POLICY=eevdf` runtime adapter now connects these
 components to real threads; `SCHED_POLICY=fifo` retains the comparison policy.
 An opt-in `SCHED_POLICY=eevdf-shared` kernel adapter is described in the H2 section below. See the runtime section
-below for ownership, clock attribution and validation limits. The [comparison report](scheduler-comparison.md) retains the measured
-FIFO baselines; these model results are correctness experiments, not performance
+below for ownership, clock attribution and validation limits. The [comparison workflow](scheduler-comparison.md)
+and [historical measurements](historical_notes.md#final-amd-scheduler-comparisons) distinguish hardware evidence; these model results are correctness experiments, not performance
 measurements or a reason to select an H1/H2 default.
 
 ## CPU-local reference
@@ -60,8 +60,8 @@ and also retains unconverted fractional service. A 1,000-cycle migration test
 verifies that moving through an empty queue does not renew the request or discard
 that remainder. This is local fairness, not proof that arbitrary affinity changes
 preserve a global entitlement. A future globally conserved debt or quota policy
-needs a separately specified ledger; do not claim the stronger migration guarantee
-from the original proposal. The SMP comparison must still include affinity abuse.
+needs a separately specified ledger; the local policy does not provide that
+stronger guarantee. The SMP comparison must still include affinity abuse.
 
 With stable membership, `V` advances by `dt/sum(w)`. A future eligibility crossing
 for another entity therefore occurs after `(v_other-V)*sum(w)`. The model chooses
@@ -69,18 +69,17 @@ the earlier of request completion, an earlier-deadline competitor's eligibility,
 and delayed-sleeper release. A sole accounted runnable entity has no periodic
 fairness event. Membership and external wake/control events require reevaluation.
 The model uses unlimited precision. Integer timer rounding is implemented below;
-current/IRQ execution attribution remains runtime integration work.
+the runtime charges elapsed dispatch time including IRQs and host descheduling.
 
 ## Bounded integer CPU-local ledger
 
-`FairAccount` owns an intrusive accounting-membership list, a total weight, and
-a signed 128-bit sum of `weight * integer_runtime`. Entity coordinates are signed
-64-bit values bounded to `[-2^60, 2^60]`; deadlines must fit the same range.
-One nanosecond of service advances virtual time by `65536/weight` ticks.
-Weights are bounded to 1–65536, future requests to 1–1,000,000,000 ns, and a
-ledger to 4,096 members. These are arithmetic admission limits, not selected
-scheduler defaults or an increase to Tunix's current 64-thread capacity. Their
-largest intermediate products fit signed 128 bits with ample headroom.
+`FairAccount` uses an intrusive aggregate accounting AVL. Relative runtime and
+deadline coordinates are bounded to `[-2^60, 2^60]`; absolute coordinates use
+signed 128-bit epochs bounded by 2^88. One nanosecond advances virtual time by
+`65536/weight` ticks. Weights are 1–65536, future requests 1–1,000,000,000 ns, and
+the arithmetic member ceiling is 2^20. Aggregate weights fit 36 bits and placement
+products fit 112 bits. These are arithmetic bounds, not production admission
+budgets or proof that such populations fit memory.
 
 Per-entity division remainders carry service smaller than a virtual tick into
 the next charge. Thus splitting a service interval into many charges produces
@@ -105,10 +104,11 @@ A sole accounting member has no relative runtime to preserve. Charging it resets
 the common origin to zero while retaining modular request and service remainders;
 even a `UINT64_MAX`-ns elapsed interval is representable. There is no requirement
 for a fairness tick merely to prevent that case from overflowing. With multiple
-members, explicit `rebase()` subtracts the floored mean from every runtime and
-deadline in a rare O(n) pass. It preserves lag and ordering. All index translations
-must happen within the same owning critical section; the combined policy below
-performs that synchronization. Large spread cannot be repaired by translating an origin.
+members, `rebase()` checks aggregate extrema and advances an epoch in constant
+time, preserving lag and ordering. The runnable index epoch changes in the same
+owning critical section. Lazy aggregate pruning removes eligible debt prefixes
+without a population-sized scan; retained nodes keep their lifetime leases. Large spread cannot
+be repaired by translating an origin.
 
 Failed mutations leave membership, budget, coordinates and sums unchanged.
 Coordinate, quotient and output-range errors return false; nothing is silently
@@ -118,14 +118,15 @@ for unsupported spans or unrepresentable exported lag. A caller must never treat
 a rejected charge as successful accounting. The ledger intentionally exposes these
 failures before a scheduling policy is allowed to depend on it.
 
-Ordinary operations are O(1), require no allocation, and acquire no locks. The
+Charging, membership and reweighting use logarithmic tree operations; epoch
+translation is constant-time. These helpers allocate nothing and acquire no locks. The
 caller supplies already measured elapsed service and owns serialization and
 references. Accounting membership is independent of runnable or blocked state;
 `remove()` does not free an entity. Native x86 `DIVQ` handles bounded 128/64
 division after validating its quotient-overflow precondition. The freestanding
 object has no unresolved compiler-runtime helpers and passes the GPR-only audit.
-This is a functional arithmetic implementation, not yet a measured scheduler
-hot-path optimization or an implementation of SMP ownership.
+SMP ownership belongs to the runtime adapter below; arithmetic tests alone
+do not establish concurrency or hardware performance.
 
 ## Combined CPU-local policy
 
@@ -136,14 +137,14 @@ hot-path optimization or an implementation of SMP ownership.
 | Detached | No; caller owns migration/creation lifetime | No | None |
 | Ready | Yes | Yes | Deadline-ordered ready AVL |
 | Running | Yes | Yes | None |
-| Delayed sleeper | Yes | Yes | Runtime-ordered delayed AVL, never selectable |
+| Delayed sleeper | Yes | Yes, until lazy debt pruning | None; debt is indexed in the accounting AVL |
 | Neutral sleeper | Yes | No | None |
 
-One preallocated index node serves the mutually exclusive ready/delayed states.
+Preallocated nodes separate ready selection from accounting membership.
 The policy owns neither stacks nor heap allocations. Its lease is a caller
-contract: the future kernel adapter must hold a real Thread reference before
-admission. The host tests exercise membership and safe reclamation, not that
-future Thread reference implementation. Neutral sleepers retain the lease until
+contract: the kernel adapter holds a real Thread reference before admission.
+Host tests exercise membership and safe reclamation; runtime ownership also needs
+guest integration coverage. Neutral sleepers retain the lease until
 wake, retirement or an explicit future transfer operation; removing expired debt
 does not reclaim a task underneath the scheduler or call a callback under a lock.
 
@@ -153,7 +154,7 @@ must run only after the old stack is inactive. A wake racing an active park is
 still handled by the runtime's existing `wake_pending` protocol: a running task
 cannot be woken or extracted through this policy API. Ready requeue retains the
 unfinished request. Blocking removes nonnegative-lag tasks from accounting;
-negative-lag tasks enter the delayed index. Expiry removes only their accounting
+negative-lag tasks enter the accounting AVL's delayed set. Expiry removes only their accounting
 membership, keeping the ownership lease. Wake retains unexpired debt or rejoins
 neutrally after expiry. All-blocked sets release their delayed accounting through
 cascading eligibility checks; no periodic timer is required to clean them up.
@@ -170,8 +171,8 @@ Every timestamped operation accounts current execution before changing membershi
 Backward timestamps are rejected. A failed admission may therefore still charge
 the current task up to the observed time; that service is real and is not rolled
 back. A repeated observation at the same timestamp does not charge twice. The
-actual adapter must supply a serialized, monotonic queue clock and settle IRQ/
-switch-overhead attribution. The core does not read hardware clocks or send IPIs.
+adapter supplies a serialized, monotonic queue clock, charging IRQ/switch overhead
+as described below. The core does not read hardware clocks or send IPIs.
 
 `observe()` returns a candidate, a preemption decision and a relative next policy
 event. It keeps the current task if it still wins. Otherwise it requests handoff
@@ -183,11 +184,10 @@ an immediate preemption decision or a finite event. This describes the strict
 core; the runtime timer/IPI adapter and bounded protection extension are
 documented below.
 
-Rebasing translates both indexes in O(n) while preserving AVL structure and
-augmentation; it does not reinsert every node. Normal insertion, selection,
-wake, retirement and extraction use logarithmic index operations plus O(1)
-ledger updates. Expiring k sleepers costs O(k log n), amortized across their
-admissions; the ledger's finite capacity bounds a batch. Arithmetic failure
+Rebasing advances the accounting and ready-index epochs without visiting members.
+Insertion, selection, wake, retirement and extraction use logarithmic tree work.
+Debt pruning computes the fixed-point cutoff and lazily clears an eligible
+prefix; wake/retirement normalizes retained membership before reuse. Arithmetic failure
 triggers at most one rebase/retry, then returns failure. Internal impossible
 membership failures trap; no silent dropped task or allocation fallback exists.
 
@@ -207,8 +207,7 @@ For example, weights `100:1:1` sharing two CPUs receive rates `1:1/2:1/2`, not
 `200/102:2/102:2/102`. If weights `1:3` are confined to CPU 0 and weight `100` to
 CPU 1, their rates are `1/4:3/4:1`. The oracle enumerates CPU subsets and rejects
 more than eight CPUs. This intentionally expensive reference must never become
-the production path; a scalable allocator or a narrower, explicitly specified
-shared-domain policy is still required.
+the production path; the bounded integer allocator below supplies runtime rates.
 
 At each coherent event, all active entities accrue `rho_i*dt` of ideal service,
 and each executing entity consumes `dt`. Physical lag is ideal minus consumed
@@ -261,11 +260,11 @@ The caller owns synchronization, node lifetime and accounting. Nodes and queues
 cannot be copied. Keys are immutable while queued; detach before modifying them.
 Wrong-owner removal, duplicate keys and duplicate insertion are rejected. Remove
 every node before destroying it or its queue. Current threads and delayed sleepers
-will need separate accounting ownership; the container alone does not solve that
+use separate accounting ownership; the container alone does not solve that
 lifetime problem. Signed coordinates must be rebased before overflow. Comparisons
 avoid subtraction so signed extremes remain valid keys.
 
-## Reproduction and results
+## Reproduction and model coverage
 
 ```sh
 make test-scheduler-model
@@ -318,56 +317,6 @@ absolute lag at most `2/3` unit. Forty seeded mixed-weight/request/affinity case
 run for 100 units each; the observed worst absolute lag is `6/7` unit. These are
 finite test observations, not universal lag bounds.
 
-The kernel build passes the GPR audit with the new container compiled. A four-CPU
-KVM boot reaches the keyboard prompt after kernel/userspace regressions. Because
-dispatch remained FIFO at that development step, that boot established compatibility, not execution coverage for either EEVDF candidate.
-
-## Remaining S3 and integration gates
-
-The CPU-local adapter below implements the Thread lease, off-stack handoff,
-queue-clock integration and initial one-shot event handling. Remaining work:
-
-- Extend stress coverage for delayed interrupts, IRQ attribution, simultaneous
-  remote wake storms and migration. Per-thread weights do not promise
-  process/group fairness.
-- Extend the implemented bounded LLC assistance with richer topology/affinity
-  placement, then compare H2 with the same pinned workloads.
-- Qualify the implemented H2 integer allocator, shared-domain migration and
-  coherent running slots on larger and more diverse workloads.
-- Retain FIFO and policy identification until correctness and overhead are known.
-
-The current scheduler's off-stack handoff must remain the publication boundary.
-A running entity remains accounted while absent from the selectable index;
-off-stack requeue retains that membership, while actual migration exports lag
-and transfers ownership. Sleepers retain a policy lease even after their debt
-leaves accounting. Exit must withdraw that reference
-before final retirement. No index removal may acquire a thread lock underneath
-the queue lock; detached candidates still need the existing revalidation step.
-
-Accounting must also catch up to each membership event before changing weights
-or placing a newcomer. Merely charging a full dispatch interval on return to the
-idle stack would place remote wakeups against a stale virtual clock. Integration
-must therefore serialize current elapsed accounting with enqueue/dequeue, using
-an explicit queue-owned timestamp and qualified clock contract. These are runtime
-ownership changes. The combined policy now performs catch-up from supplied
-timestamps; the kernel clock and reference adapter must enforce its preconditions.
-
-Validation for the integer addition is retained in
-`build/scheduler-integer-{regression,final,smoke}.log`: full host regressions,
-22 model/differential tests, sanitizer arithmetic/container tests, the 63-object
-GPR audit, kernel/image build and four-CPU KVM kernel/userspace boot through
-`keytest: ready>`. The freestanding accounting object has no undefined symbols.
-That integer-only validation used FIFO in the VM; it covered integer policy
-execution only on the host.
-
-The subsequent combined-policy validation is retained in
-`build/scheduler-policy-{regression,final,smoke}.log`: full host regressions,
-the 23-test model/differential suite and combined-policy sanitizer tests, a
-64-object GPR audit, kernel/image build and four-CPU KVM kernel/userspace boot
-through `keytest: ready>`. That boot still executes FIFO; no H1/H2 performance
-result or new SMP scheduling guarantee follows from it.
-
-
 ## CPU-local runtime adapter
 
 `SCHED_POLICY=eevdf` is the default. `SCHED_LLC_ASSIST=0` selects the original
@@ -402,26 +351,13 @@ Policy observations rearm one-shot deadlines for request/eligibility/debt events
 a sole accounted runner needs no fairness timer. Remote wakeups kick the owner
 for reevaluation. Explicit yield still hands off, while involuntary checkpoints
 reevaluate eligibility. Signal notifications, affinity exclusion and bootstrap
-deferred callbacks retain required handoffs. The first integration boot exposed
-that bootstrap dependency: suppressing a sole-runner handoff prevented an idle
-continuation from delivering the timer callback that wakes its peer. The adapter
-now preserves that handoff without introducing a periodic tick.
-
-Reproduction:
+deferred callbacks retain required handoffs. Reproduction:
 
 ```sh
-make -j4 test disk check-gpr BUILD_DIR=build/eevdf SCHED_POLICY=eevdf SCHED_LLC_ASSIST=0
-python3 tools/smoke.py --disk build/eevdf/images/tunix.img --cpus 4 --cpu-pm \
+make -j2 test disk check-gpr BUILD_DIR=build/eevdf BASH=0 SCHED_POLICY=eevdf SCHED_LLC_ASSIST=0
+python3 tools/smoke.py --disk build/eevdf/images/tunix.img --cpus 2 \
   --timeout 120 --expect 'keytest: ready>' --require 'policy=eevdf-local'
 ```
-
-Full host tests and 1/4/16-CPU KVM boots through `keytest: ready>` passed,
-including non-yielding xstate rendezvous/migration, timed waits and userspace
-lifecycle/IPC/synchronization tests. A four-CPU `SELF_TESTS=0 SCHED_DEBUG=0`
-production image also reached ring 3 and the keyboard prompt. Four-CPU
-reference-clock/HLT fallback and default-FIFO regression boots passed too. Logs are under
-`build/eevdf-*`. These establish initial integration coverage, not scalability
-or an H1/H2 performance winner.
 
 ### Bounded dispatch protection experiment
 
@@ -451,13 +387,6 @@ at protection zero, and add protection expiry under repeated observations,
 request caps, overshoot, sole-runner behavior, weighted service and protected
 randomized lifecycle/migration transitions.
 
-The initial trace disproved dispatch-start rejection as the main same-CPU
-handoff cause: three measured samples had zero such rejections, but 598 positive
-sub-50-us policy deadlines and 444 scheduler timer expirations. The first 50-us
-protection trial eliminated those expirations and reduced median handoff time
-from 10.61 to 6.43 us, before the timer-programming optimization below. These are
-single exploratory runs; the interleaved matrix supplies the comparison data.
-
 ### Timer programming ownership
 
 The local clock backend and APIC LVT mode are immutable after calibration. Set
@@ -477,7 +406,7 @@ reports actual program requests and unchanged-deadline reuses along with policy
 checks, immediate decisions, dispatch-start decisions and short future events.
 Counters are diagnostics, not a claim that each program request causes a VM exit.
 
-## H2 flow allocator experiment
+## H2 exact flow allocator
 
 `tools/scheduler_flow.py` now supplies an alternative exact-rational allocator
 for `SharedEEVDF`. It constructs a bipartite flow network: source-to-task edges
@@ -503,36 +432,7 @@ oracle for all 343 three-task/three-CPU affinity combinations and 600 seeded
 random cases through eight CPUs. A 64-task/16-CPU overlapping-affinity case
 checks total capacity, per-task caps, flow feasibility and task-order invariance.
 One hundred membership/weight/affinity transitions compare complete shared
-model state with both allocators. The runtime limit at that milestone was 16 CPUs;
-the subsequent admission audit below raises it to 32.
-
-The host prototype established these H2 implementation gates (the kernel
-integration below now implements the first bounded version):
-
-1. Port capacity allocation to bounded integer arithmetic and preallocated graph
-   storage. Differential-test rounding against this oracle, including extreme
-   weights, restricted masks and membership changes. Measure worst-case rebuild
-   cost before allowing it underneath an IRQ-masked domain lock. Rate rebuilding
-   belongs to membership/weight/affinity transitions, not every dispatch.
-2. Add a shared ledger with one claimed running slot per CPU. At each coherent
-   observation, charge every occupied slot through the same timestamp before
-   changing membership or rates. Preserve physical lag and unfinished requests;
-   use explicit bounded rounding/remainder rules. The single-CPU weighted-average
-   ledger cannot simply be shared among multiple CPUs.
-3. Separate requested assignments from actual execution. A remote preemption
-   request leaves the old slot occupied and chargeable until its owner reaches
-   the off-stack handoff. Never assign an active stack to another CPU, nor count
-   an IPI as completion. Matching must respect these temporarily unavailable
-   slots and migration pins. Publish changes before coalesced owner notification.
-4. Differential-test handoff/wake/affinity/exit interleavings, stale notifications,
-   delayed acknowledgements, borrowing and finite eligibility protection before
-   adding an opt-in kernel adapter. No domain lock may span a context switch,
-   synchronous RPC, allocation or acquisition of a Thread lock.
-
-These gates preceded the H2 kernel implementation below. Broader H1/H2
-qualification remains open. The existing model's event floor remains a specification
-parameter; the CPU-local 50-us protection does not automatically establish a
-correct shared-domain protection policy.
+model state with both allocators. The current runtime CPU limit is 32.
 
 ## H2 bounded integer core and kernel adapter
 
@@ -566,15 +466,12 @@ oracles: 343 exhaustive three-task/three-CPU affinity combinations, 1,000 seeded
 random cases through eight CPUs, ten 64-task/16-CPU random cases, and four 128-task/32-CPU cases. Tests exhaust
 small affinity cuts and sample large ones for capacity violations. The largest observed rate error
 was `2.02587181994e-9` CPU; this is a finite-test observation, not a universal
-bound. Sanitizers cover admission and full-capacity cases. The repeated
-64-task/16-CPU overlapping-mask host case averaged about 26 us without sanitizers
-and 40 us with them after grouping, versus roughly 1.2 ms with the original
-unaggregated sanitizer build. These host timings are not guest IRQ-latency bounds.
+bound. Sanitizers cover admission and full-capacity cases.
 
 Residual storage is a compact 128-task by 32-CPU flow array (32 KiB), plus
 source/sink capacities and traversal vectors (38.8125 KiB total workspace).
 Structural edges are computed on demand. Traversal scratch stays off boot/idle
-and IRQ stacks; the flow routine uses a 72-byte compiled stack frame.
+and IRQ stacks.
 The adapter allocates it once, outside locks, only for actual multi-CPU LLC
 leaders. Singleton bootstrap/unknown domains use the disjoint closed form and
 need no scratch. Scratch is permanent after topology publication. Task membership
@@ -662,7 +559,8 @@ idle CPUs can pull from one rotating outside peer. Each pass examines at most
 four occupied movable members and moves at most one thread, with a 5-ms residence interval.
 Destination comparisons normalize active-count hints by domain CPU count, with
 whole-task hysteresis. These are stale hints, not capacity reservations or a
-weighted cross-domain fairness theorem. Initial placement still scans the bounded CPU array, preferring idle physical
+weighted cross-domain fairness theorem. Initial placement still scans the bounded CPU array,
+preferring idle physical
 cores before idle SMT siblings. Any idle eligible CPU outranks loaded placement;
 LLC preference can cost at most one extra runnable task when all eligible CPUs
 are busy. SMT CPUs remain equal logical capacity; NUMA and heterogeneous-core
@@ -683,7 +581,7 @@ handoff acknowledgement, pending publication, sleep debt, populated/empty
 migration, sole-runner timer suppression, weighted service and 30,000 seeded
 interleaved slot operations. Full userspace boots also exercise real IRQ-return
 preemption, migration pins, fork/exec/exit, signals, IPC, synchronization and CET.
-The comparison report records VM configurations and measured costs.
+The comparison workflow defines VM profiles; historical notes retain past costs.
 
 This remains an experimental H2 kernel policy. It does not prove a universal lag bound
 under arbitrary wake/affinity/weight histories, global process fairness, bounded

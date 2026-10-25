@@ -147,7 +147,7 @@ KVM tests set these options and verify the selected paths through serial markers
 The historical AMD QEMU patch exposed actual host MWAITX support under this opt-in;
 `make test-mwaitx` requires that patch and a supporting host. It is unavailable
 on this N100 with the maintained QEMU fork.
-See [synchronization experiments](docs/synchronization.md#mwaitx-vm-experiment-2026-10-15).
+See [historical MWAITX experiment](docs/historical_notes.md#amd-mwaitx-experiment).
 `test-kvm-monitor` requires at least two CPUs and native monitor support;
 `KVM_TEST_CPUS` defaults to 4, and `KVM_TEST_CPU` to `host,migratable=off`.
 
@@ -282,23 +282,21 @@ future service boundaries, keyboard tests and current limits.
 signal semantics, driver API, validation, and current POSIX limits.
 
 [docs/design.md](docs/design.md) describes the current contracts, limits,
-validation coverage, and work remaining. Historical Ryzen results cover common
-TSC, native monitor idle and optional AVX-512 state. On 2026-10-18 the N100
-passed four-vCPU KVM userspace/Bash tests with active PCID, CET/PKRU and
-common TSC; WAITPKG passed the CPL3 probe. See the current
-[wait-policy evidence](docs/synchronization.md#n100-validation-2026-10-18).
+validation coverage, and work remaining. Selected past platform qualification and measurements are consolidated in
+[historical notes](docs/historical_notes.md); current wait policy and validation
+requirements are in [synchronization](docs/synchronization.md).
 TCG throughput is not a hardware performance measurement.
 
-[docs/synchronization.md](docs/synchronization.md) records stage-4 primitive contracts,
+[docs/synchronization.md](docs/synchronization.md) records primitive contracts,
 hardware-wait qualification, benchmark methodology, and current measurement limits.
 
 The implemented pthread subset now includes ordered atfork handlers and libc
-fork-state recovery. [The lifecycle audit](docs/userspace.md#atfork-and-the-libc-lifecycle-audit-stage-5)
+fork-state recovery. [The lifecycle audit](docs/userspace.md#atfork-and-libc-lifecycle)
 describes the supported contract and application responsibilities. Stage-6
 benchmarks report lifecycle/TLS costs, guest execution counters and storage peaks.
 
 [The IPC implementation plan](docs/ipc.md) records the native service transports,
-security model and six implementation stages. Implemented foundations include FD
+security model and current implementation limits. Implemented foundations include FD
 rights, credentials/capability mode, bounded channels/pipes, poll/select and UNIX
 stream/packet/datagram pairs, bounded descriptor passing, scoped discovery and
 service recovery. Shared backing/seals, process-shared synchronization, SPSC rings,

@@ -1,8 +1,8 @@
 # Shared-memory resize and invalidation plan
 
-Status: proposed, not implemented. Recorded 2026-10-15 after the IPC continuation
-review. The current mapped-object/futex-pin EBUSY restriction remains in force.
-See [IPC scope](ipc.md) and the independent [scheduler proposal](scheduler-plan.md).
+Status: proposed, not implemented. The mapped-object/futex-pin EBUSY restriction
+remains in force. See [IPC scope](ipc.md) and the independent
+[scheduler direction](scheduler-plan.md).
 
 ## Problem and scope
 
