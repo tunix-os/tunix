@@ -29,16 +29,17 @@ The bundled `/bin/service-demo [copied|shared|both]` exercises the reference ser
 `make -j2 benchmark-service` records pinned copied/shared baselines and mixed-client
 progress/latency; see [service measurements](docs/service-benchmark.md).
 
-Device-protection work is in progress. Normal boot uses `PCI_DISCOVERY=auto` and
-AML PCI root/resource discovery through vendored uACPI. With
-`PCI_DISCOVERY=ecam PCI_RESOURCES=1`, the Q35 laboratory profile claims resources
-and verifies BAR save/size/restore on selected, quiescent test devices. Operation-region
-access remains disabled by default; physical-platform assignment remains gated.
-The staged `ACPI_RUNTIME=1 ACPI_HARDWARE=1` profile retains uACPI and enables
-controlled live operation regions, ACPI-mode/namespace initialization and SCI
-fixed-event delivery. Shared firmware/device reservations and SCI remapper transitions are implemented;
-broader event qualification remains in progress. `make -j2 test-acpi-hardware` (also `-uefi`) exercises the same
-adapters on Q35 and i440FX firmware fixtures. `IOMMU_LAB=1` adds
+Device-protection work is in progress. Normal boot uses `PCI_DISCOVERY=auto`
+and a persistent uACPI runtime: ACPI-mode/namespace initialization, controlled
+live regions, firmware reservations, conservative `_OSC` queries and SCI events.
+The PCI scanner itself remains read-only. `ACPI_RUNTIME=0` selects discovery-only
+operation; `ACPI_HARDWARE=0 ACPI_RUNTIME=1` retains the restricted interpreter.
+Physical-platform assignment remains gated. The Q35 laboratory can acquire known
+EDU resources and coordinates live SCI delivery across VT-d remapping. The
+variable-sized pci-testdev acquisition fixture retains its discovery-only profile.
+`make -j2 test-acpi-hardware` (also `-uefi`) validates generic adapters with Q35 and
+i440FX golden fixtures. `test-acpi-storm` exercises bounded SCI containment.
+`IOMMU_LAB=1` adds
 kernel-owned VT-d DMA isolation tests; `IOMMU_INTERRUPT_LAB=1` adds strict MSI,
 IOAPIC and compatibility-interrupt isolation tests with the maintained QEMU fork.
 `IOMMU_USER_LAB=1` adds scoped userspace EDU grants and a confined DMA/IRQ service

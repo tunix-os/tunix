@@ -1,15 +1,20 @@
 #include <kernel/acpi_runtime.hpp>
 #if TUNIX_ACPI_NAMESPACE
 #include <kernel/irq.hpp>
+#include <kernel/apic.hpp>
+#include <kernel/acpi_event_budget.hpp>
 #include <kernel/irq_state.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/console.hpp>
 #include <kernel/x86_io.hpp>
 #include <uacpi/kernel_api.h>
 #include <uacpi/event.h>
 #include <uacpi/acpi.h>
+#include <uacpi/notify.h>
+#include <uacpi/namespace.h>
 
 namespace {
 using namespace kernel;
@@ -19,6 +24,7 @@ struct Interrupt {
     uacpi_interrupt_handler handler = nullptr;
     void* context = nullptr;
     bool retired = false;
+    acpi::EventBudget budget;
 };
 
 // Match the interrupt core's route admission bound. Storage and vector
@@ -27,6 +33,23 @@ Interrupt sources[64];
 
 void deliver(void* pointer) {
     auto& source = *static_cast<Interrupt*>(pointer);
+    constexpr uint64_t interval = TUNIX_ACPI_STORM_TEST ? 60000000000ull : 100000000;
+    constexpr uint64_t limit = TUNIX_ACPI_STORM_TEST ? 4 : 4096;
+    if (!source.budget.accept(clock::reference_now(), interval, limit)) {
+        if (!irq::mask_from_interrupt(*source.route)) {
+            debug::panic("acpi", "SCI storm masking failed");
+        }
+        // Retain backing and firmware state. Fatal NMI stops other CPUs even
+        // when ordinary interrupts are masked; no hardware-quiescence claim.
+        // Emergency raw output precedes peer NMIs, so their fatal records do
+        // not interleave with our containment evidence. No formatter/lock here.
+        console::write(
+            "[panic] acpi: SCI storm contained; delivery masked and firmware state retained\n");
+        (void)apic::send({0}, (3u << 18) | (4u << 8));
+        for (;;) {
+            asm volatile("cli; hlt" ::: "memory");
+        }
+    }
     source.handler(source.context); // uACPI clears the source; IRQ core owns EOI.
 }
 
@@ -113,6 +136,16 @@ bool pause_runtime_delivery() {
 
 bool initialize_runtime_events() {
 #if TUNIX_ACPI_HARDWARE
+    const auto notify = [](void*, uacpi_namespace_node* node, uacpi_u64 value) -> uacpi_status {
+        const char* path = uacpi_namespace_node_generate_absolute_path(node);
+        KLOG(info, "acpi", "Notify %s value=%x; no device ownership change",
+             path ? path : "<unavailable>", value);
+        uacpi_free_absolute_path(path);
+        return UACPI_STATUS_OK;
+    };
+    if (uacpi_install_notify_handler(uacpi_namespace_root(), notify, nullptr) != UACPI_STATUS_OK) {
+        return false;
+    }
     uacpi_bool reduced;
     if (uacpi_is_platform_reduced_hardware(&reduced) != UACPI_STATUS_OK) {
         return false;
@@ -129,6 +162,18 @@ bool initialize_runtime_events() {
             return false;
         }
     }
+#endif
+    return true;
+}
+
+bool finalize_runtime_events() {
+#if TUNIX_ACPI_HARDWARE
+    // No suspend/wake policy is advertised. Enable runtime AML GPE handlers
+    // after namespace/resource initialization; retain all device ownership.
+    if (uacpi_finalize_gpe_initialization() != UACPI_STATUS_OK) {
+        return false;
+    }
+    KLOG(info, "acpi", "runtime GPE handlers enabled; wake/hotplug ownership retained");
 #endif
     return true;
 }

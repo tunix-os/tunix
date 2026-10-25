@@ -1,10 +1,12 @@
 # Device protection and PCI/IOMMU implementation proposal
 
-Current discovery behavior (2026-10-24): `PCI_DISCOVERY=auto` enables general
-firmware-driven read-only inventory and the compact pre-userspace summary.
-The Q35 resource/activation harness is separate. Historical D1-D6 checkpoints
-below describe the defaults at those checkpoints; see the general-discovery
-stages at the end for current contracts.
+Current platform behavior (2026-10-24): normal boot uses general firmware-driven
+read-only PCI inventory plus full persistent ACPI initialization, live regions,
+resource reservations and SCI/GPE/Notify delivery. `_OSC` requests no native
+control. `ACPI_RUNTIME=0` retains discovery-only operation. The Q35 resource and
+activation harness remains separate; live EDU tests coordinate SCI remapping.
+Historical D1-D6 and A1-A4 checkpoints below record their then-current defaults;
+see A5 at the end for current contracts, validation and remaining physical gates.
 
 Status: D0-D6 are implemented and qualified for the opt-in Intel VT-d/Q35
 laboratory profile (2026-10-22). AMD-Vi completion and physical-platform
@@ -1550,3 +1552,75 @@ reservations, real region transactions, SCI delivery, malformed/unsolicited `_OS
 rejection, and protected-resource failures. VT-d MSI isolation and remapped
 keyboard/SCI delivery passed with live ACPI on BIOS and OVMF. Logs are under
 `build/acpi-hardware/results/` and `build/acpi-ownership/iommu-interrupts/results/`.
+
+### A5: runtime events and default platform lifecycle
+
+Normal boot now enables `ACPI_RUNTIME` when namespace discovery is enabled and
+`ACPI_HARDWARE` when runtime is enabled. `ACPI_RUNTIME=0` retains the restricted
+boot-discovery path; `ACPI_HARDWARE=0 ACPI_RUNTIME=1` retains its interpreter.
+Discovery-specific tests select those profiles explicitly. PCI scanning remains
+read-only; ACPI initialization and exclusive device acquisition are separate
+operations with their own ownership rules. No default userspace device grant is
+created.
+
+A root Notify handler is installed before namespace initialization, and runtime
+GPE handlers are finalized after root/resource discovery. Notify reports events
+without rebinding devices or changing ownership. GPE work executes on ordinary
+BSP workers; hardware fixed-event acknowledgment remains in the bounded IRQ path.
+A per-source budget permits 4,096 interrupts per 100 ms. Excess delivery masks
+that source, emits a diagnostic, sends fatal NMIs to peers and halts locally while
+retaining firmware state. This is interrupt/CPU containment, not proof of device
+or DMA quiescence. `ACPI_STORM_TEST=1` selects four events per 60 seconds solely
+for bounded functional qualification.
+
+The fixtures now exercise real PCI hotplug GPE/Notify delivery on i440FX, matching
+the newly inserted slot's namespace notification. This does not implement native
+hotplug: the event remains firmware-owned and no automatic driver grant or bus
+reconfiguration follows. Injected AML exercises Notify install, transitive drain,
+uninstall and absence of further callbacks into the retired handler. Q35/i440FX
+power-button fixtures exercise repeated fixed SCI delivery; the separate storm
+profile proves masking and peer fatal NMI under BIOS and OVMF.
+
+Remaining physical-platform gates are explicit:
+
+- Qualification on physical Intel and AMD firmware, including real SMM/global-lock
+  contention, ACPI-mode handoff and device reset/teardown behavior. QEMU checks do
+  not establish these motherboard-specific properties.
+- EC-dependent operation regions, DataTableRegion live views and other unsupported
+  region spaces; low-memory firmware mappings remain excluded by the current
+  borrowed-memory policy.
+- Additional resource semantics (translated/subtractive/dynamic windows, broader
+  descriptor support), unconfigured bridge allocation, PCI INTx `_PRT`/link-device
+  routing and shared IRQ policy. Unknown cases fail instead of using Q35 values.
+- Native hotplug, power/suspend/wake policy and native PCI service ownership. The
+  current `_OSC` exchange is query-only with zero requested control.
+- General physical driver assignment and proven firmware relinquishment. Unmapping
+  an AML region never releases its boot-long reservation. AMD-Vi completion and
+  qualification remain deferred to the separate system as requested.
+
+Final A5 validation passed with sequential two-vCPU KVM guests:
+
+- Full host suite (ASan/UBSan where configured), production GPR audits, formatting
+  and whitespace checks; queued-spinlock stress remained excluded.
+- Hardware fixtures, discovery-only persistent-runtime rejection/cleanup, and
+  default PCI/QMP inventory on Q35 and i440FX under BIOS and OVMF.
+- BIOS VGA and UEFI RGB keyboard/input lifecycle tests with the full userspace
+  suites; a production `SELF_TESTS=0 SCHED_DEBUG=0` UEFI Bash boot with 5 GiB RAM.
+- Pinned service AUTO, required WAITPKG and masked AUTO with forced reference
+  time. All affinity audits passed (vCPUs 1/2, helpers 0/3). Required WAITPKG
+  qualified common TSC/CPL3, recorded 2,112 worker and 292 dispatcher hardware
+  attempts and zero PAUSE fallback. Masked AUTO recorded zero hardware attempts.
+- D5 confined EDU service and D6 late-DMA quarantine/invalidation-timeout tests
+  with live ACPI on BIOS and OVMF, including remapped SCI delivery after successful
+  runs and required runtime evidence in intentional failure runs.
+- Discovery-only BAR acquisition and VT-d fault-overflow containment regressions
+  under BIOS and OVMF. The storm fixtures separately prove masked SCI delivery
+  and peer fatal NMI with a small injected budget on both firmware modes.
+
+The 22-job main matrix and four compatibility jobs all passed. Commands/results,
+serial output and affinity audits are retained in `build/acpi-final/validation/`;
+detailed fixture outputs remain under their target build directories. An initial
+storm run reached containment but its simultaneous fatal records interleaved;
+printing the containment record before sending peer NMIs fixed the diagnostic,
+and both firmware modes then passed. These are functional emulator results, not
+physical qualification or performance measurements. The QEMU fork/pin is unchanged.

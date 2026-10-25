@@ -14,6 +14,7 @@ bool track_firmware_view(void* pointer, uint64_t physical, size_t bytes);
 void untrack_firmware_view(void* pointer, size_t bytes);
 bool synchronize_runtime_interrupts();
 bool initialize_runtime_events();
+bool finalize_runtime_events();
 // Boot control-plane remapper transaction. Pauses delivery/evaluation only;
 // it makes no claim that firmware devices or DMA are quiescent.
 bool pause_runtime_delivery();

@@ -249,27 +249,27 @@ no/Intel/AMD IOMMU firmware, with BIOS and OVMF. Namespace injection, full host,
 AUTO, required WAITPKG and masked-fallback service tests passed for D2.
 Real physical ACPI takeover/ownership remains a gate before physical assignment;
 AHCI/storage remains later work.
-`ACPI_RUNTIME=1` is the staged persistent interpreter profile. Without `ACPI_HARDWARE`, it retains
-discovery-only hardware restrictions and supports concurrent kernel evaluations
-and preallocated work submitted to ordinary GPE/notification workers. Runtime
-ownership lasts until reboot; failed unpublished initialization resets and reaps
-workers. `test-acpi-runtime` and `test-acpi-runtime-uefi` exercise lifetime,
-concurrent evaluation, self-requeue/free, transitive drain and rejection cleanup.
-Keep the option disabled by default until live mappings, full initialization and
-SCI/ownership adapters pass the physical ACPI stages in docs/device-protection.md.
-`ACPI_HARDWARE=1 ACPI_RUNTIME=1` stages live operation regions. It can run with the EDU device laboratory: firmware regions, system
-reservations and PCI functions arbitrate through a shared boot-long ownership
-index, and SCI delivery pauses/resumes around interrupt-remapper activation.
-The variable-sized pci-testdev acquisition fixture remains discovery-only; live
-firmware requires known complete extents before changing its decoding. `test-acpi-hardware` and its `-uefi` variant
-use injected AML plus pci-testdev on Q35 and i440FX, deriving BAR addresses through
-the production PCIConfig adapter. The firmware table callback still copies tables,
-except the FADT-selected FACS; register mappings are separate live extents.
-The hardware profile now enters ACPI mode, runs namespace initialization and
-installs BSP SCI/global-lock delivery; repeated QMP power-button events exercise
-fixed-event acknowledgment and deferred reporting. Fixed registers map before
-interrupt publication. `test-uacpi-registers` checks the two documented vendor
-patches; review `third_party/uacpi/README.tunix.md` when updating uACPI.
+`ACPI_RUNTIME` now defaults to `ACPI_NAMESPACE`; `ACPI_HARDWARE` defaults to
+`ACPI_RUNTIME`. Normal boot initializes full uACPI with boot-long ownership.
+`ACPI_RUNTIME=0` selects discovery-only operation; `ACPI_HARDWARE=0` with runtime
+retained supports concurrent restricted evaluations. `test-acpi-runtime` and its
+`-uefi` variant explicitly select that profile and check callback lifetime,
+self-requeue/free, transitive drain, concurrent evaluation and rejection cleanup.
+Hardware-profile failures retain state and stop; they cannot be rolled back by
+freeing interpreter objects. `test-acpi-hardware` and its `-uefi` variant test live
+regions, `_INI`, `_CID` reservations, `_OSC` rejection, SCI, Notify retirement and
+real GPE execution using Q35/i440FX golden fixtures. No production adapter assumes
+those chipsets or the fixture BAR addresses. `test-acpi-storm` and `-uefi` use a
+small explicit test budget and prove source masking/peer fatal NMI; production
+allows 4,096 source interrupts per 100 ms before containment. No deep sleep,
+wake, hotplug ownership or native PCI services are advertised.
+Firmware/device extents share a boot-long ownership index, and SCI delivery
+pauses/resumes around remapper activation. EDU device tests run with live ACPI;
+variable-sized pci-testdev acquisition explicitly retains discovery-only operation
+because live firmware requires known extents before changing decoding.
+Fixed registers map before interrupt publication. `test-uacpi-registers` checks
+the two documented vendor patches; review `third_party/uacpi/README.tunix.md`
+when updating uACPI. Ordinary table maps remain copies except live FACS.
 DataTableRegion remains denied. The EFI memory-map tag is parsed for cache and
 protection policy; do not create UC aliases of firmware pages selected as WB.
 Optional service-test pinning uses `SERVICE_TEST_VCPU_CPUS=1,2

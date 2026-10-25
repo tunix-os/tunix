@@ -5,6 +5,8 @@
 #include <kernel/debug.hpp>
 #if TUNIX_ACPI_NAMESPACE
 #include <uacpi/kernel_api.h>
+#include <uacpi/notify.h>
+#include <uacpi/namespace.h>
 #endif
 
 namespace kernel::acpi {
@@ -85,6 +87,32 @@ bool runtime_memory_self_test() {
             return false;
         }
         KLOG(info, "acpi", "firmware _CID/_CRS reservation conflict passed");
+        uacpi_namespace_node* node = nullptr;
+        uint64_t notifications = 0;
+        auto notify = [](void* context, uacpi_namespace_node*, uacpi_u64 event) -> uacpi_status {
+            if (event != 0x80) {
+                return UACPI_STATUS_INVALID_ARGUMENT;
+            }
+            __atomic_add_fetch(static_cast<uint64_t*>(context), uint64_t(1), __ATOMIC_RELEASE);
+            return UACPI_STATUS_OK;
+        };
+        if (uacpi_namespace_node_find(nullptr, "\\_SB_.PCI0.TDEV", &node) != UACPI_STATUS_OK ||
+            uacpi_install_notify_handler(node, notify, &notifications) != UACPI_STATUS_OK) {
+            return false;
+        }
+        bool notified = evaluate_integer("\\_SB_.PCI0.TDEV.NTFY", value) && value == 1;
+        notified &= uacpi_kernel_wait_for_work_completion() == UACPI_STATUS_OK;
+        notified &= __atomic_load_n(&notifications, __ATOMIC_ACQUIRE) == 1;
+        if (uacpi_uninstall_notify_handler(node, notify) != UACPI_STATUS_OK) {
+            debug::panic("acpi-test", "Notify callback retirement failed");
+        }
+        notified &= evaluate_integer("\\_SB_.PCI0.TDEV.NTFY", value) && value == 1;
+        notified &= uacpi_kernel_wait_for_work_completion() == UACPI_STATUS_OK;
+        notified &= __atomic_load_n(&notifications, __ATOMIC_ACQUIRE) == 1;
+        if (!notified) {
+            return false;
+        }
+        KLOG(info, "acpi", "Notify dispatch/drain/handler retirement passed");
         KLOG(info, "acpi", "AML PCIConfig/MMIO/PIO live access passed");
     }
     if (ok) {

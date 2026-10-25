@@ -17,17 +17,22 @@ controlled benchmarks are described in [the comparison report](scheduler-compari
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
 The [device-protection plan](device-protection.md) includes implemented D1 copied
 MCFG/DMAR/IVRS parsing and default-on, firmware-driven read-only PCI inventory.
-Discovery publishes per-root outcomes and never assumes a Q35 host. AUTO boot
-continues with diagnostics if the restricted AML/transport profile cannot discover
-the platform; partial inventories cannot enter laboratory activation. D2 adds
-uACPI AML root discovery, hierarchical resource claims and controlled BAR
-save/size/restore for explicitly quiescent Q35 fixtures. Physical ACPI takeover,
-and physical device grants remain gated; D3 now tests kernel-owned VT-d DMA isolation
-under QEMU. D4 adds VT-d MSI/source validation, IOAPIC remapping and bounded
-fail-stop overflow tests with the maintained QEMU fork. AMD-Vi completion is
-deferred by explicit sequencing approval. The discovery profile rejects
-operation-region access; the resource adapter is laboratory-only. See the D2
-validation and limits in the same plan. The [D0 device
+Discovery publishes per-root outcomes and never assumes a Q35 host. The normal
+ACPI runtime performs full initialization, retains live FACS/region mappings,
+reserves firmware resources, queries `_OSC` without requesting native control,
+and handles SCI/GPE/Notify events through bounded ordinary-thread workers.
+Hardware initialization failure retains state and stops; it cannot be undone by
+freeing the interpreter. `ACPI_RUNTIME=0` retains discovery-only AUTO diagnostics
+and partial inventory, which cannot enter laboratory activation.
+D2 adds hierarchical resource claims and controlled BAR save/size/restore for
+explicitly quiescent fixtures. A shared ownership index prevents firmware/device
+conflicts; SCI delivery pauses across remapper activation while retaining firmware
+state. Physical device grants remain gated. D3 tests kernel-owned VT-d DMA isolation
+under QEMU. D4 adds MSI/source validation, IOAPIC remapping and bounded fail-stop
+fault containment. AMD-Vi completion is deferred by explicit sequencing approval.
+EC-dependent firmware, translated/subtractive resource allocation, PCI INTx links,
+native hotplug/power management and physical qualification remain future work.
+See the current physical ACPI stages and limits in the same plan. The [D0 device
 contract](device-contract.md) records ownership/protocol rules with tested pure
 lifecycle/bounds helpers. D5 adds opt-in laboratory EDU grants, revocable CPU
 regions, dedicated DMA arenas and a confined userspace service. D6 qualifies

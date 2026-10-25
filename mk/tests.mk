@@ -694,11 +694,11 @@ $(BUILD_DIR)/tests/acpi_resources_test: tests/acpi_resources_test.cpp kernel/fir
 
 .PHONY: test-acpi-namespace test-acpi-namespace-uefi
 test-acpi-namespace: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_NAMESPACE=1 PCI_DISCOVERY=auto LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_RUNTIME=0 ACPI_HARDWARE=0 ACPI_NAMESPACE=1 PCI_DISCOVERY=auto LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --disk "$(BUILD_DIR)/acpi-namespace/images/tunix.img" --output "$(BUILD_DIR)/acpi-namespace/results"
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_namespace_test.py --disk "$(BUILD_DIR)/acpi-namespace/images/tunix.img" --output "$(BUILD_DIR)/acpi-namespace/results"
 test-acpi-namespace-uefi: check-qemu
-	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_NAMESPACE=1 PCI_DISCOVERY=auto LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-namespace" ACPI_RUNTIME=0 ACPI_HARDWARE=0 ACPI_NAMESPACE=1 PCI_DISCOVERY=auto LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-namespace/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-namespace/results"
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_namespace_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-namespace/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-namespace/results"
 
@@ -706,7 +706,7 @@ test-acpi-namespace-uefi: check-qemu
 test: test-device-resources
 test-device-resources: $(BUILD_DIR)/tests/device_resources_test
 	$(BUILD_DIR)/tests/device_resources_test
-$(BUILD_DIR)/tests/device_resources_test: tests/device_resources_test.cpp kernel/device/resources.cpp kernel/device/contract.cpp kernel/include/kernel/device_resources.hpp kernel/include/kernel/device_ownership.hpp kernel/include/kernel/device_contract.hpp
+$(BUILD_DIR)/tests/device_resources_test: tests/device_resources_test.cpp kernel/include/kernel/acpi_event_budget.hpp kernel/device/resources.cpp kernel/device/contract.cpp kernel/include/kernel/device_resources.hpp kernel/include/kernel/device_ownership.hpp kernel/include/kernel/device_contract.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -724,10 +724,10 @@ $(BUILD_DIR)/tests/pci_resources_test: tests/pci_resources_test.cpp kernel/pci/r
 
 .PHONY: test-pci-acquisition test-pci-acquisition-uefi
 test-pci-acquisition: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_RUNTIME=0 ACPI_HARDWARE=0 ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --resources --disk "$(BUILD_DIR)/pci-acquisition/images/tunix.img" --output "$(BUILD_DIR)/pci-acquisition/results"
 test-pci-acquisition-uefi: check-qemu
-	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-acquisition" ACPI_RUNTIME=0 ACPI_HARDWARE=0 ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_test.py --namespace --resources --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/pci-acquisition/images/tunix-uefi.img" --output "$(BUILD_DIR)/pci-acquisition/results"
 
 IOMMU_TEST_VENDOR ?= intel
@@ -786,10 +786,10 @@ test-device-invalidation-timeout-uefi: device-retirement-images
 
 .PHONY: test-acpi-runtime test-acpi-runtime-uefi
 test-acpi-runtime: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-runtime" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-runtime" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 ACPI_HARDWARE=0 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_namespace_test.py --runtime --disk "$(BUILD_DIR)/acpi-runtime/images/tunix.img" --output "$(BUILD_DIR)/acpi-runtime/results"
 test-acpi-runtime-uefi: check-qemu
-	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-runtime" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-runtime" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 ACPI_HARDWARE=0 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_namespace_test.py --runtime --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-runtime/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-runtime/results"
 
 .PHONY: test-acpi-hardware test-acpi-hardware-uefi
@@ -809,3 +809,12 @@ $(BUILD_DIR)/tests/uacpi_register_test: tests/uacpi_register_test.c tests/uacpi_
 	$(HOST_CC) -std=c11 -g -O1 -ffunction-sections -fdata-sections \
 	  -fsanitize=address,undefined -fno-pie -no-pie -Ithird_party/uacpi/include \
 	  tests/uacpi_register_test.c tests/uacpi_table_test.c -Wl,--gc-sections -o "$@"
+
+
+.PHONY: test-acpi-storm test-acpi-storm-uefi
+test-acpi-storm: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-storm" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 ACPI_HARDWARE=1 ACPI_STORM_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_hardware_test.py --storm --disk "$(BUILD_DIR)/acpi-storm/images/tunix.img" --output "$(BUILD_DIR)/acpi-storm/results"
+test-acpi-storm-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/acpi-storm" ACPI_RUNTIME=1 ACPI_RUNTIME_TEST=1 ACPI_HARDWARE=1 ACPI_STORM_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_hardware_test.py --storm --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/acpi-storm/images/tunix-uefi.img" --output "$(BUILD_DIR)/acpi-storm/results"

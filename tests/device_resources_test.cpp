@@ -1,10 +1,19 @@
 #include <kernel/device_resources.hpp>
 #include <kernel/device_ownership.hpp>
+#include <kernel/acpi_event_budget.hpp>
 #include <cassert>
 #include <cstdio>
 using namespace kernel::device;
 
 int main() {
+    kernel::acpi::EventBudget budget;
+    assert(budget.accept(100, 10, 2));
+    assert(budget.accept(105, 10, 2));
+    assert(!budget.accept(109, 10, 2));
+    assert(budget.accept(110, 10, 2));
+    assert(!budget.accept(109, 10, 2));
+    assert(!budget.accept(111, 0, 2));
+    assert(!budget.accept(111, 10, 0));
     OwnershipLedger ownership;
     const Space mem{SpaceKind::memory, 0}, cfg{SpaceKind::configuration, 3};
     assert(ownership.reserve(mem, {0x1000, 0x2000}, 0));

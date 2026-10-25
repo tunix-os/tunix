@@ -391,12 +391,13 @@ void discover_worker(void*) {
     }
 #if TUNIX_ACPI_HARDWARE
     if (status == UACPI_STATUS_OK && !failure()) {
-        status = uacpi_namespace_initialize();
-    }
-    if (status == UACPI_STATUS_OK && !failure()) {
         if (!acpi::initialize_runtime_events()) {
             fail();
+        } else {
+            status = uacpi_namespace_initialize();
         }
+    }
+    if (status == UACPI_STATUS_OK && !failure()) {
         KLOG(info, "acpi", "ACPI mode and namespace initialization complete");
     }
 #endif
@@ -411,6 +412,10 @@ void discover_worker(void*) {
                                            UACPI_OBJECT_DEVICE_BIT, UACPI_MAX_DEPTH_ANY, nullptr);
         KLOG(info, "acpi", "firmware resource reservations=%u",
              uint64_t(device::ownership_reservations()));
+    }
+    if (TUNIX_ACPI_HARDWARE && status == UACPI_STATUS_OK && !failure() &&
+        !acpi::finalize_runtime_events()) {
+        fail();
     }
     const bool ok = status == UACPI_STATUS_OK && !failure() && result.count;
     KLOG(debug, "aml", "namespace query status=%s accepted=%u roots=%u peak-bytes=%u",

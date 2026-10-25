@@ -35,6 +35,20 @@ def qmp_commands(path, commands):
     return results[1:]
 
 
+def require_runtime_evidence(args, text, label):
+    if not args.require_acpi_runtime:
+        return
+    required = ['runtime retained profile=hardware',
+                'firmware resource reservations=',
+                'native-control=0 firmware retains services',
+                'runtime GPE handlers enabled']
+    if args.interrupts:
+        required += ['SCI delivery and callbacks paused for remapper transition']
+    for marker in required:
+        if marker not in text:
+            raise RuntimeError(f'{label}: missing live ACPI evidence {marker}')
+
+
 def run(args, vendor):
     label = f'{"uefi" if args.uefi else "bios"}-{vendor}'
     if args.retirement:
@@ -97,6 +111,7 @@ def run(args, vendor):
                                     'device: containment stop DMA bytes=8192; bus masters disabled']
                         if not injected or not all(marker in text for marker in required) or 'keytest: ready>' in text:
                             raise RuntimeError(f'{label}: incomplete invalidation timeout evidence')
+                        require_runtime_evidence(args, text, label)
                         print(f'PASS {label}: stalled real invalidation queue, peer fatal NMI, 8192 DMA bytes retained')
                         return
                     if 'device-user: FAILED' in text:
@@ -107,6 +122,7 @@ def run(args, vendor):
                                     'iommu: fault overflow contained; all EDU bus masters disabled; backing retained']
                         if not all(marker in text for marker in required) or 'keytest: ready>' in text:
                             raise RuntimeError(f'{label}: incomplete overflow containment evidence')
+                        require_runtime_evidence(args, text, label)
                         print(f'PASS {label}: expected fault overflow fail-stop; DMA backing retained')
                         return
                     if 'keytest: ready>' in text:
@@ -162,14 +178,7 @@ def run(args, vendor):
                     else:
                         raise RuntimeError(f'{label}: remapped keyboard delivery failed')
                 if args.require_acpi_runtime:
-                    required = ['runtime retained profile=hardware',
-                                'firmware resource reservations=',
-                                'native-control=0 firmware retains services']
-                    if args.interrupts:
-                        required += ['SCI delivery and callbacks paused for remapper transition']
-                    for marker in required:
-                        if marker not in text:
-                            raise RuntimeError(f'{label}: missing live ACPI evidence {marker}')
+                    require_runtime_evidence(args, text, label)
                     qmp_commands(qmp, [('system_powerdown', {})])
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:

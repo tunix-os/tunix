@@ -110,6 +110,9 @@ void run(void* context) {
         // uACPI permits this callback to free/requeue its own item. Never touch
         // the item again, even to release execution ownership after return.
         handler(argument);
+        if (TUNIX_ACPI_RUNTIME_TEST && &q == &queues[0]) {
+            KLOG(info, "acpi", "GPE worker callback completed");
+        }
         __atomic_sub_fetch(&outstanding, uint64_t(1), __ATOMIC_RELEASE);
         drained.wake_all();
     }

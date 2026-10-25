@@ -26,6 +26,7 @@ def hardware_fixture():
     body += name('INIT', integer(0))
     body += method('_INI', b'\x70' + integer(0x1234) + b'INIT')
     body += method('RINI', b'\xa4INIT')
+    body += method('NTFY', b'\x86\\/\x03_SB_PCI0TDEV' + integer(0x80) + b'\xa4\x01')
     body += region('PCFG', 2, integer(0), 256)
     # DWord field: identity, skip to BAR0, BAR0 and BAR1. ReservedField
     # bit lengths use AML PkgLength encoding without including encoding bytes.
@@ -100,11 +101,38 @@ def run(args, machine, case):
                                'persistent concurrent evaluation passed',
                                'ACPI mode and namespace initialization complete',
                                'firmware _CID/_CRS reservation conflict passed',
+                               'Notify dispatch/drain/handler retirement passed',
+                               'runtime GPE handlers enabled',
                                'runtime retained profile=hardware', 'keytest: ready>'):
                     if marker not in output:
                         raise RuntimeError(f'{label}: missing {marker}; see {serial}')
                 if '[panic]' in output:
                     raise RuntimeError(f'{label}: unexpected panic; see {serial}')
+                if args.storm:
+                    for _ in range(8):
+                        qmp_commands(qmp, [('system_powerdown', {})])
+                        time.sleep(.03)
+                    end = time.monotonic() + 5
+                    while time.monotonic() < end:
+                        output = SGR.sub(b'', serial.read_bytes()).decode(errors='replace')
+                        if ('SCI storm contained; delivery masked and firmware state retained' in output and
+                                'vector=0x0000000000000002' in output):
+                            print(f'PASS {label}: bounded SCI storm masked; peer fatal NMI', flush=True)
+                            return
+                        time.sleep(.02)
+                    raise RuntimeError(f'{label}: missing storm containment evidence; see {serial}')
+                if machine == 'pc':
+                    before = output.count('GPE worker callback completed')
+                    qmp_commands(qmp, [('device_add', {'driver': 'pci-testdev', 'id': 'event-device', 'addr': '5'})])
+                    end = time.monotonic() + 5
+                    while time.monotonic() < end:
+                        output = SGR.sub(b'', serial.read_bytes()).decode(errors='replace')
+                        if (output.count('GPE worker callback completed') > before and
+                                'Notify \\_SB_.PCI0.S28_ value=0x1; no device ownership change' in output):
+                            break
+                        time.sleep(.02)
+                    else:
+                        raise RuntimeError(f'{label}: real hotplug GPE/Notify missing; see {serial}')
                 for count in range(1, 4):
                     qmp_commands(qmp, [('system_powerdown', {})])
                     end = time.monotonic() + 5
@@ -142,11 +170,13 @@ def main():
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--timeout', type=float, default=45)
+    parser.add_argument('--storm', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     for machine in ('q35', 'pc'):
-        for case in ('regions', 'denied-controller', 'denied-keyboard', 'denied-ram', 'osc-type', 'osc-control'):
+        cases = ('regions',) if args.storm else ('regions', 'denied-controller', 'denied-keyboard', 'denied-ram', 'osc-type', 'osc-control')
+        for case in cases:
             run(args, machine, case)
 
 
