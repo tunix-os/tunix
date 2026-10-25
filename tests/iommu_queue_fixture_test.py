@@ -19,7 +19,7 @@ class Fixture(QueueFixture):
         self.stalled = commands[0][1]['value']
         return [None, self.stalled]
 
-    def registers(self, _):
+    def registers(self, _, peer=False):
         return self.observations.pop(0)
 
     def acknowledge(self, key):
@@ -73,6 +73,41 @@ class QueueEvidenceTest(unittest.TestCase):
         self.fixture.observations = [{'head': 1216, 'tail': 928, 'used': 238}]
         with self.assertRaises(RuntimeError):
             self.fixture.poll('device-queue: containment submitted round=1')
+        self.assertTrue(self.fixture.stalled)
+
+    def test_split_engine_retirement(self):
+        self.fixture.multi_unit = True
+        for number in range(1, 4):
+            self.fixture.observations = [
+                {'head': 1216, 'tail': 1216, 'used': 0},
+                {'head': 96, 'tail': 96, 'used': 0}]
+            self.fixture.poll(f'device-queue: QEMU stall ready round={number}')
+            self.full(number)
+            self.fixture.observations = [
+                {'head': 1216, 'tail': 928, 'used': 238},
+                {'head': 176, 'tail': 176, 'used': 0}]
+            self.fixture.poll(f'device-queue: QEMU independent ready round={number}')
+            self.assertFalse(self.fixture.stalled)
+        self.assertEqual(self.fixture.acks, ['u', 'f', 'i'] * 3)
+        markers = '\n'.join(f'device-queue: backpressure containment retry DMA/IRQ passed round={i}'
+                            for i in range(1, 4))
+        self.fixture.verify(markers + '\ndevice-queue: live queue wraparound and recovery passed')
+        del self.fixture.rounds[-1]['peer_retired']
+        with self.assertRaises(RuntimeError):
+            self.fixture.verify(markers + '\ndevice-queue: live queue wraparound and recovery passed')
+
+    def test_split_peer_must_complete(self):
+        self.fixture.multi_unit = True
+        self.fixture.observations = [
+            {'head': 1216, 'tail': 1216, 'used': 0},
+            {'head': 96, 'tail': 96, 'used': 0}]
+        self.fixture.poll('device-queue: QEMU stall ready round=1')
+        self.full()
+        self.fixture.observations = [
+            {'head': 1216, 'tail': 928, 'used': 238},
+            {'head': 96, 'tail': 96, 'used': 0}]
+        with self.assertRaises(RuntimeError):
+            self.fixture.poll('device-queue: QEMU independent ready round=1')
         self.assertTrue(self.fixture.stalled)
 
     def test_injection_readback(self):

@@ -282,7 +282,12 @@ Multi-unit/segment planning has host
 coverage; active BIOS/OVMF qualification includes one or two VT-d engines in one
 segment. The two-engine QEMU fixture is opt-in (`tunix-split-devfn=24`); tunix
 binds units through firmware scopes. Only the owning engine installs the IOAPIC
-bank; PCI-only units require no fabricated IOAPIC requester. General
+bank; PCI-only units require no fabricated IOAPIC requester. Run
+`test-device-multi-unit`, `test-device-multi-queue`, `test-device-multi-overflow`
+and their `-uefi` variants sequentially. Queue tests retain both units' IQH/IQT
+readbacks; overflow must quarantine only the secondary's 8-KiB arena while the
+primary completes DMA/IRQ and regrant. Preserve single-unit regressions. These
+are bounded emulator fixtures, not multi-segment or physical qualification. General
 physical handoff providers and userspace capability policies are still separate gates.
 
 

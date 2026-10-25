@@ -5,19 +5,22 @@ import socket
 
 
 class QueueFixture:
-    def __init__(self, qmp, qtest, output, commands):
+    def __init__(self, qmp, qtest, output, commands, multi_unit=False):
         self.qmp, self.qtest, self.output, self.commands = qmp, qtest, output, commands
         self.rounds = []
+        self.multi_unit = multi_unit
 
     def consumer(self, stalled):
-        args = {'path': '/machine/peripheral/vi', 'property': 'tunix-qi-stall'}
+        path = '/machine/peripheral/vi' + ('/tunix-secondary' if self.multi_unit else '')
+        args = {'path': path, 'property': 'tunix-qi-stall'}
         values = self.commands(self.qmp, [('qom-set', {**args, 'value': stalled}),
                                          ('qom-get', args)])
         if values[1] is not stalled:
             raise RuntimeError('queue consumer control readback mismatch')
 
-    def registers(self, text):
-        match = re.search(r'iommu: resolved sources=\S+ unit=(0x[0-9a-fA-F]+)', text)
+    def registers(self, text, peer=False):
+        field = 'peer-unit' if self.multi_unit and not peer else 'unit'
+        match = re.search(r'iommu: resolved sources=\S+ (?:\S+ )*?' + field + r'=(0x[0-9a-fA-F]+)', text)
         if not match:
             raise RuntimeError('queue fixture missing discovered register base')
         base = int(match[1], 16)
@@ -52,8 +55,13 @@ class QueueFixture:
             if before['used']:
                 raise RuntimeError('queue was not drained before pressure injection')
             self.rounds.append({'round': number, 'stalled_readback': True, 'before': before})
+            if self.multi_unit:
+                primary = self.registers(text, peer=True)
+                if primary['used']:
+                    raise RuntimeError('independent queue was not drained')
+                self.rounds[-1]['peer_before'] = primary
             self.save()
-            self.acknowledge('s')
+            self.acknowledge('u' if self.multi_unit else 's')
         if not self.rounds:
             return
         current = self.rounds[-1]
@@ -64,16 +72,24 @@ class QueueFixture:
             current['full'] = full
             self.save()
             self.acknowledge('f')
-        if (f'device-queue: containment submitted round={number}' in text
-                and 'containment' not in current):
+        marker = (f'device-queue: QEMU independent ready round={number}' if self.multi_unit else
+                  f'device-queue: containment submitted round={number}')
+        if marker in text and 'containment' not in current:
             contained = self.registers(text)
             if ('full' not in current or contained['head'] != current['full']['head']
-                    or contained['used'] != 243):
-                raise RuntimeError(f'queue containment did not use five reserved entries: {contained}')
+                    or contained['used'] != (238 if self.multi_unit else 243)):
+                raise RuntimeError(f'queue occupancy changed unexpectedly at retirement: {contained}')
+            if self.multi_unit:
+                primary = self.registers(text, peer=True)
+                if primary['used'] or primary['head'] == current['peer_before']['head']:
+                    raise RuntimeError('independent queue did not complete peer retirement')
+                current['peer_retired'] = primary
             current['containment'] = contained
             self.consumer(False)
             current['resumed_readback'] = False
             self.save()
+            if self.multi_unit:
+                self.acknowledge('i')
 
     def save(self):
         self.output.write_text(json.dumps(self.rounds, indent=2) + '\n')
@@ -81,6 +97,8 @@ class QueueFixture:
     def verify(self, text):
         if len(self.rounds) != 3 or not all('containment' in r for r in self.rounds):
             raise RuntimeError('incomplete queue pressure injection evidence')
+        if self.multi_unit and not all('peer_retired' in r for r in self.rounds):
+            raise RuntimeError('missing independent engine retirement evidence')
         for number in range(1, 4):
             if f'device-queue: backpressure containment retry DMA/IRQ passed round={number}' not in text:
                 raise RuntimeError('missing guest queue recovery evidence')

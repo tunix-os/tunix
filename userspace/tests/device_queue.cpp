@@ -18,13 +18,15 @@ void receive(int fd, char expected) {
           "queue barrier read");
 }
 
-void host(unsigned round, const char* phase, char expected) {
+bool host(unsigned round, const char* phase, char expected) {
     printf("device-queue: QEMU %s ready round=%u\n", phase, round);
     fflush(stdout);
     pollfd event{0, POLLIN, 0};
     char line[8]{};
-    check(poll(&event, 1, 10000) == 1 && read(0, line, sizeof(line)) >= 1 && line[0] == expected,
+    check(poll(&event, 1, 10000) == 1 && read(0, line, sizeof(line)) >= 1 &&
+              (line[0] == expected || (expected == 's' && line[0] == 'u')),
           "queue host barrier");
+    return line[0] == 'u';
 }
 
 void retired(int supervisor) {
@@ -106,7 +108,7 @@ void round(int manager, unsigned number) {
         close(c.done[1]);
         receive(c.done[0], 'p');
     }
-    host(number, "stall", 's');
+    const bool split = host(number, "stall", 's');
     send(children[1].go[1], 'a');
     receive(children[1].done[0], 'b');
     host(number, "full", 'f');
@@ -117,6 +119,11 @@ void round(int manager, unsigned number) {
     check(call(children[0].supervisor, r), "queue revoke active peer");
     retired(children[0].supervisor);
     send(children[0].go[1], 'x');
+    if (split) {
+        // Engine 0's real retirement completed while engine 1 remains full and
+        // stalled. The host checks both queues before releasing only engine 1.
+        host(number, "independent", 'i');
+    }
     send(children[1].go[1], 'r');
     receive(children[1].done[0], 'd');
     send(children[1].go[1], 'x');

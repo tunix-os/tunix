@@ -176,8 +176,9 @@ bool run(Work& work) {
         (scopes[0].segment == scopes[1].segment && scopes[0].requester == scopes[1].requester)) {
         return false;
     }
-    console::printf("iommu: resolved sources=%x,%x unit=%x peer-unit=%x\n", uint64_t(scopes[0].requester),
-                    uint64_t(scopes[1].requester), scopes[0].registers, scopes[1].registers);
+    console::printf("iommu: resolved sources=%x,%x unit=%x peer-unit=%x\n",
+                    uint64_t(scopes[0].requester), uint64_t(scopes[1].requester),
+                    scopes[0].registers, scopes[1].registers);
     if (!takeover.prepare(acpi::platform().io, pci::platform_discovery(), pci::platform_catalog(),
                           work.config) ||
         !takeover.count() || takeover.count() > 2) {
@@ -216,6 +217,15 @@ bool run(Work& work) {
         return false;
     }
     auto& engine = *units[0];
+    if (units[0] != units[1]) {
+        Domain refused{};
+        if (units[0]->attach(refused, scopes[1].requester) || refused.tables || refused.id ||
+            units[1]->attach(refused, scopes[0].requester) || refused.tables || refused.id ||
+            !units[0]->healthy() || !units[1]->healthy()) {
+            return false;
+        }
+        console::write("iommu: cross-unit requester attachment refused before publication\n");
+    }
     for (unsigned i = 0; i < 3; ++i) {
         backing[i] =
             memory::pages.allocate(1, 1, memory::pages.limit() > (1ull << 32) ? (1ull << 32) : 0);

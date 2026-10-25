@@ -121,6 +121,17 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
         console::write("iommu: interrupt transition failed\n");
         return false;
     }
+    if (units[0] != units[1]) {
+        uint64_t entry = 0;
+        auto* pci_only = units[0] == ioapic ? units[1] : units[0];
+        if (pci_only->ioapic_entry(x86::current_cpu().apic_id.value, 0x40, false, entry) ||
+            units[0]->interrupt(7, scopes[1].requester, x86::current_cpu().apic_id.value, 0x40) ||
+            units[1]->interrupt(7, scopes[0].requester, x86::current_cpu().apic_id.value, 0x40) ||
+            !units[0]->healthy() || !units[1]->healthy()) {
+            return false;
+        }
+        console::write("iommu: cross-unit MSI and non-owner IOAPIC routes refused\n");
+    }
     if (!acpi::resume_runtime_delivery()) {
         return false;
     }

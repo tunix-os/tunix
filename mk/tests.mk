@@ -894,3 +894,17 @@ test-iommu-takeover: $(BUILD_DIR)/tests/iommu_takeover_test
 $(BUILD_DIR)/tests/iommu_takeover_test: tests/iommu_takeover_test.cpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp kernel/include/kernel/iommu_takeover.hpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci_catalog.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/iommu_takeover_test.cpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp -o "$@"
+
+.PHONY: test-device-multi-unit test-device-multi-unit-uefi test-device-multi-queue test-device-multi-queue-uefi test-device-multi-overflow test-device-multi-overflow-uefi
+test-device-multi-unit: test-device-userspace
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
+test-device-multi-unit-uefi: test-device-userspace-uefi
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
+test-device-multi-queue: device-queue-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --queue-pressure --timeout 180 --disk "$(BUILD_DIR)/device-queue/images/tunix.img" --output "$(BUILD_DIR)/device-queue/results"
+test-device-multi-queue-uefi: device-queue-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --queue-pressure --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-queue/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-queue/results"
+test-device-multi-overflow: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --retirement overflow --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
+test-device-multi-overflow-uefi: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --retirement overflow --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"

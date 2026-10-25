@@ -231,8 +231,11 @@ void posted_writes(int manager) {
     printf("device-user: posted-write retirement and safe reuse passed\n");
 }
 
-void unit_overflow(int manager) {
-    const auto candidate = edu::catalog(manager);
+void unit_overflow(int manager, bool split) {
+    auto candidate = edu::catalog(manager);
+    if (split) {
+        candidate = edu::catalog(manager, candidate.epoch, candidate.record);
+    }
     Lease grants[2];
     pid_t children[2];
     int ready[2], stop[2];
@@ -249,6 +252,15 @@ void unit_overflow(int manager) {
             check(write(ready[1], &byte, 1) == 1, "unit containment driver ready");
             char command;
             check(read(stop[0], &command, 1) == 0, "unit containment release");
+            if (split && i == 0) {
+                auto status = request(TUNIX_DEVICE_STATUS);
+                check(call(d.operating, status) && status.state == TUNIX_DEVICE_ACTIVE,
+                      "unaffected engine grant stays active");
+                check(d.transfer(false, 32) && d.transfer(true, 32),
+                      "unaffected engine DMA/IRQ after peer overflow");
+                printf("device-user: unaffected engine DMA/IRQ after peer overflow passed\n");
+                _exit(0);
+            }
             const auto status = terminal(d.operating, TUNIX_DEVICE_QUARANTINED);
             check(status.bytes == 8192 && status.argument == TUNIX_DEVICE_REASON_UNIT_FAULT,
                   "unit closure retains each driver arena");
@@ -265,10 +277,16 @@ void unit_overflow(int manager) {
     printf("device-user: QEMU retirement injection ready\n");
     fflush(stdout);
     char line[8]{};
-    check(read(0, line, sizeof(line)) >= 1 && line[0] == 'o', "unit fault injection");
+    check(read(0, line, sizeof(line)) >= 1 && line[0] == (split ? 'm' : 'o'),
+          "unit fault injection");
     close(stop[1]);
     for (unsigned i = 0; i < 2; ++i) {
         collect(children[i]);
+        if (split && i == 0) {
+            check(!terminal(grants[i].supervisor).bytes, "unaffected grant reclaims arena");
+            close(grants[i].supervisor);
+            continue;
+        }
         const auto status = terminal(grants[i].supervisor, TUNIX_DEVICE_QUARANTINED);
         check(status.bytes == 8192 && status.argument == TUNIX_DEVICE_REASON_UNIT_FAULT,
               "all unit grants quarantined");
@@ -276,7 +294,13 @@ void unit_overflow(int manager) {
     }
     auto r = edu::select(TUNIX_DEVICE_LEASE, candidate);
     check(!call(manager, r) && errno == EPERM, "unit closure rejects new leases");
-    printf("device-user: unit overflow revoked both drivers and preserved OS progress\n");
+    if (split) {
+        exercise(manager, Case::revoke);
+        printf(
+            "device-user: peer overflow isolated; unaffected engine regrant/retirement passed\n");
+    } else {
+        printf("device-user: unit overflow revoked both drivers and preserved OS progress\n");
+    }
 }
 
 void injection(int manager) {
@@ -409,9 +433,11 @@ extern "C" int device_retirement_tests(int manager) {
     fflush(stdout);
     char profile[8]{};
     check(read(0, profile, sizeof(profile)) >= 1, "host retirement profile");
-    if (profile[0] == 'o') {
-        unit_overflow(manager);
-        return 0;
+    if (profile[0] == 'o' || profile[0] == 'm') {
+        const bool split = profile[0] == 'm';
+        unit_overflow(manager, split);
+        // Negative report denotes no orphan and one retained quarantine.
+        return split ? -2 : 0;
     }
     check(profile[0] == 'q' || profile[0] == 't' || profile[0] == 'r', "retirement profile value");
     injection(manager);

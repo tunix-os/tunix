@@ -43,7 +43,10 @@ def require_runtime_evidence(args, text, label):
         raise RuntimeError(f'{label}: missing generic acquisition/whole-unit handoff evidence')
     if args.multi_unit and (sum(line.startswith('iommu: whole-unit handoff ') and line.endswith('units=2')
                                 for line in text.splitlines()) != 2 or
-                            'iommu: wrong live engine rejected completion; owner completed' not in text):
+                            not all(marker in text for marker in [
+                                'iommu: wrong live engine rejected completion; owner completed',
+                                'iommu: cross-unit requester attachment refused before publication',
+                                'iommu: cross-unit MSI and non-owner IOAPIC routes refused'])):
         raise RuntimeError(f'{label}: missing two-engine handoff/completion evidence')
     if not args.require_acpi_runtime:
         return
@@ -76,7 +79,7 @@ def run(args, vendor):
     with tempfile.TemporaryDirectory(prefix='tunix-iommu-') as work:
         qmp = Path(work) / 'qmp.sock'
         qtest = Path(work) / 'qtest.sock'
-        queue = QueueFixture(qmp, qtest, args.output / f'{label}.queue.json', qmp_commands) if args.queue_pressure else None
+        queue = QueueFixture(qmp, qtest, args.output / f'{label}.queue.json', qmp_commands, args.multi_unit) if args.queue_pressure else None
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
                    '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', args.memory,
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
@@ -133,7 +136,7 @@ def run(args, vendor):
                     if queue:
                         queue.poll(text)
                     if args.retirement and not profile_selected and 'device-user: QEMU retirement profile ready' in text:
-                        key = {'quarantine': 'q', 'readback': 'r', 'timeout': 't', 'overflow': 'o'}[args.retirement]
+                        key = {'quarantine': 'q', 'readback': 'r', 'timeout': 't', 'overflow': 'm' if args.multi_unit else 'o'}[args.retirement]
                         qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key}),
                                           ('human-monitor-command', {'command-line': 'sendkey ret'})])
                         profile_selected = True
@@ -161,6 +164,8 @@ def run(args, vendor):
                     if args.retirement and not injected and 'device-user: QEMU retirement injection ready' in text:
                         device_fault = args.retirement in ('quarantine', 'readback')
                         path = '/machine/peripheral/' + ('edu1' if device_fault else 'vi')
+                        if args.multi_unit and not device_fault:
+                            path += '/tunix-secondary'
                         prop = 'tunix-dma-delay-ms' if device_fault else 'tunix-qi-stall'
                         value = 5000 if device_fault else True
                         if args.retirement == 'overflow':
@@ -190,7 +195,7 @@ def run(args, vendor):
                             'missing_readback': args.retirement == 'readback',
                         }, indent=2) + '\n')
                         qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key})
-                                          for key in [{'quarantine': 'q', 'readback': 'r', 'timeout': 't', 'overflow': 'o'}[args.retirement], 'ret']])
+                                          for key in [{'quarantine': 'q', 'readback': 'r', 'timeout': 't', 'overflow': 'm' if args.multi_unit else 'o'}[args.retirement], 'ret']])
                         injected = True
                     if (args.retirement == 'timeout' and
                             'IOMMU containment uncertain; all backing retained' in text and
@@ -229,6 +234,11 @@ def run(args, vendor):
                     required = ['device: fault-log overflow contained to unit; grants closed, translation retained',
                                 'device-user: unit overflow revoked both drivers and preserved OS progress',
                                 'device-user: unit fault contained with two quarantined grants']
+                    if args.multi_unit:
+                        required = [required[0],
+                                    'device-user: unaffected engine DMA/IRQ after peer overflow passed',
+                                    'device-user: peer overflow isolated; unaffected engine regrant/retirement passed',
+                                    'device-user: unit fault contained with one quarantined grant']
                     if not injected or not posted_verified or not all(marker in text for marker in required) or '[panic]' in text:
                         raise RuntimeError(f'{label}: incomplete unit-containment evidence')
                 if args.group_denial:

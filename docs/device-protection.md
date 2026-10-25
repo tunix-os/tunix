@@ -1225,8 +1225,9 @@ serializes complete-catalog leases before taking a controller submission lock;
 cross-controller groups cannot borrow a sibling engine's provider evidence.
 Manager identity remains independent of unit health, while lease/activation
 admission checks the selected controller. Uncertain containment still closes all
-controllers and stops the platform. The current one-unit profiles retain their
-BIOS/OVMF, multifunction, queue-pressure and overflow coverage during this refactor.
+controllers and stops the platform. One-unit profiles retain BIOS/OVMF,
+multifunction, queue-pressure and overflow coverage. Two-unit profiles exercise
+independent DMA/MSI, queue progress and unit-scoped overflow in a running guest.
 Owned completion tokens wait outside the submission mutex, under the affected grant's transition mutex
 and Pending enrollment. The boot-long coherent status word is monotonic: fenced
 VT-d wait descriptors let a later completion subsume earlier batch markers
@@ -1431,6 +1432,7 @@ VM tests exercise firmware/configuration transactions, DMA and IRQ delivery.
 | BAR acquisition | `test-pci-acquisition` and `-uefi` |
 | VT-d DMA/IR/overflow | `test-iommu`, `test-iommu-interrupts`, `test-iommu-overflow`, all `-uefi` variants |
 | Userspace lifetime | D5/D6 commands above, including timeout's intentional failed boot |
+| Two-unit runtime | `test-device-multi-unit`, `test-device-multi-queue`, `test-device-multi-overflow`, all `-uefi` variants |
 
 Inventory/acquisition fixtures compare against QMP under no/Intel/AMD firmware;
 AMD firmware parsing is not AMD-Vi DMA qualification. Host cases cover nonzero
@@ -1465,8 +1467,8 @@ synchronous completion and fatal-overflow coverage.
 This closes the emulator functional portion, not the physical or performance
 acceptance gates. Queue-pressure backpressure, reserved retirement and retry now
 have live BIOS/OVMF coverage, as do successful multifunction group exclusion and
-alternate-function reuse. Multi-unit refusal closure still has host coverage;
-the active VM uses one VT-d unit. EDU's deliberately delayed
+alternate-function reuse. Active one- and two-unit execution has VM coverage;
+multi-segment refusal closure remains host-tested. EDU's deliberately delayed
 emulated DMA is not an actual-driver throughput/latency qualification. Pinned
 real-driver cost and latency measurements remain with the reviewed hardware
 provider/driver work. Additional provider profiles and independent manager delegation
@@ -1477,7 +1479,7 @@ ABI remains laboratory-only even though it now uses the common admission path.
 UINTR/FRED, physical qualification, AMD backend completion, hotplug, arbitrary BAR
 relocation and advanced PCIe translation facilities retain their separate gates.
 
-### Remaining host-only coverage and emulator prerequisite
+### Host coverage and two-engine guest qualification
 
 The pure bounds, malformed-table, policy-attenuation and topology tests exercise
 the same implementations linked into tunix. Keeping exhaustive synthetic inputs
@@ -1503,5 +1505,38 @@ BIOS/OVMF guest path. It requires both whole-unit handoffs, real DMA isolation a
 MSI delivery, wrong-index rejection, compatibility-message blocking, IOAPIC
 migration, and a completion token rejected by the other **live** engine before
 successful completion by its owner. Single-unit mode retains the ordered-token
-and multifunction regressions. Queue pressure and unit-local fault containment
-are the next qualification layer.
+and multifunction regressions. It also rejects attachment and MSI programming
+for the other unit's requester before publication, and rejects IOAPIC routes on
+the PCI-only unit.
+
+The following targets run sequential two-vCPU KVM tests; each has a `-uefi`
+variant using OVMF:
+
+- `test-device-multi-unit`: ordinary one-unit regression followed by two-unit
+  discovery, DMA/MSI isolation, completion ownership and userspace execution.
+- `test-device-multi-queue`: three rounds of actual queue pressure on the secondary
+  engine. The prepared grant receives retryable EAGAIN with no IRQ activation.
+  The primary engine continues DMA/IRQ and completes retirement while the host
+  verifies the secondary queue still holds exactly 238 descriptors. Only then
+  does the host resume it; the same prepared grant activates, performs DMA/IRQ
+  and retires. Repeated leases finish with zero retained grants/arena bytes.
+- `test-device-multi-overflow`: two active userspace drivers, then secondary fault
+  overflow. Only its grant is revoked/quarantined, retaining one 8-KiB arena and
+  one record after all owners exit. The primary grant stays active and performs
+  DMA/IRQ, retires, and accepts a fresh grant. New leases on the failed engine
+  are rejected while the manager and OS remain usable.
+
+The queue host runner retains both engines' IQH/IQT observations and rejects
+missing peer progress, incomplete rounds or inconsistent occupancy. It changes
+only the emulator's host fixture controls; tunix performs the real admission,
+submission, completion, fault intake and retirement. Queue-pressure hooks remain
+behind `IOMMU_QUEUE_TEST=1`; overflow uses `IOMMU_RETIRE_TEST=1`. Normal images do
+not include these test workloads. The ordinary queue/overflow profiles keep
+same-unit reserved-capacity and unit-wide closure coverage. A stalled invalidation
+completion still requires platform fail-stop, even when another unit is healthy.
+
+These results qualify the bounded single-segment Intel fixture. Multi-segment
+runtime, cross-unit refusal propagation under real advanced-capability topologies,
+physical handoff and AMD-Vi remain unqualified. Broader manager delegation,
+physical providers and less-conservative capability admission are the next policy
+work; none is implicitly authorized by this fixture.
