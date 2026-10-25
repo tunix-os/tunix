@@ -18,7 +18,8 @@
 
 namespace kernel::device {
 namespace {
-static_assert(sizeof(tunix_device_request) == 104);
+static_assert(sizeof(tunix_device_request) == 120);
+static_assert(sizeof(tunix_device_catalog) == 96);
 constexpr unsigned arena_pages = 2, retained_limit = 64;
 static_assert(arena_pages * 4096 == edu::policy.limits.dma_bytes);
 struct Grant;
@@ -74,6 +75,7 @@ enum class Kind { bootstrap, manager, supervisor, ticket, operating, interrupt }
 struct Handle {
     Kind kind;
     Grant* grant;
+    uint64_t record = 0; // Immutable manager view: zero is the bootstrap's candidate set.
 };
 
 Device devices[2];
@@ -612,7 +614,7 @@ const vfs::Operations inheritable{nullptr, nullptr, ioctl, release,    ready, so
 const vfs::Operations bound{nullptr, nullptr, ioctl, release,    ready, source,
                             nullptr, false,   false, close_last, true};
 
-vfs::File* make_file(Kind kind, Grant* g) {
+vfs::File* make_file(Kind kind, Grant* g, uint64_t record = 0) {
     auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
     if (!storage) {
         return nullptr;
@@ -624,7 +626,7 @@ vfs::File* make_file(Kind kind, Grant* g) {
         memory::deallocate(file);
         return nullptr;
     }
-    *h = {kind, g};
+    *h = {kind, g, record};
     if (g) {
         retain(*g);
     }
@@ -650,8 +652,8 @@ struct Publication {
         }
     }
 
-    bool add(Kind kind, Grant* g) {
-        auto* f = make_file(kind, g);
+    bool add(Kind kind, Grant* g, uint64_t record = 0) {
+        auto* f = make_file(kind, g, record);
         if (!f) {
             return false;
         }
@@ -700,11 +702,99 @@ long establish(user::Process& p, tunix_device_request& request, vfs::Transfer& t
     return 0;
 }
 
+// The trusted bootstrap selects eligible provider bindings. A manager may only
+// narrow that set; catalog identity never substitutes for a provider or ownership.
+long select(user::Process& p, const tunix_device_request& request, vfs::File& input) {
+    const auto& h = *static_cast<Handle*>(input.context);
+    LockedIrq guard(catalog_lock);
+    if (!manager_is(p) || input.closing() || (h.record && h.record != request.id)) {
+        return -TU_EPERM;
+    }
+    if (request.epoch != pci::platform_catalog().epoch) {
+        return -TU_EAGAIN;
+    }
+    if (request.policy != edu::policy.id) {
+        return -TU_ENOTSUP;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        if (devices[i].record == request.id) {
+            return i;
+        }
+    }
+    return -TU_ENODEV;
+}
+
+long scope(user::Process& p, tunix_device_request& request, vfs::Transfer& transfer,
+           vfs::File& input) {
+    const auto index = select(p, request, input);
+    if (index < 0) {
+        return index;
+    }
+    Publication pub(p);
+    if (!pub.add(Kind::manager, nullptr, request.id)) {
+        return -TU_ENOMEM;
+    }
+    const auto error = pub.copy(request, transfer);
+    if (error) {
+        return error;
+    }
+    LockedIrq guard(catalog_lock);
+    return manager_is(p) && !input.closing() && pub.commit(input) ? 0 : -TU_EPERM;
+}
+
+long catalog(user::Process& p, vfs::File& input, vfs::Transfer& transfer) {
+    tunix_device_catalog r;
+    if (!transfer.in(transfer.context, 0, &r, sizeof(r))) {
+        return -TU_EFAULT;
+    }
+    if (r.version != TUNIX_DEVICE_VERSION || r.size != sizeof(r) || r.record || r.policy ||
+        r.group || r.obligations || r.vendor || r.device || r.class_revision || r.dma_bytes ||
+        r.iova_begin || r.iova_end || r.dma_objects || r.irq_routes || r.dma_access || r.reserved ||
+        (!r.epoch && r.after)) {
+        return -TU_EINVAL;
+    }
+    const auto& h = *static_cast<Handle*>(input.context);
+    {
+        LockedIrq guard(catalog_lock);
+        if (h.kind != Kind::manager || !manager_is(p) || input.closing()) {
+            return -TU_EPERM;
+        }
+    }
+    const auto& snapshot = pci::platform_catalog();
+    if (r.epoch && r.epoch != snapshot.epoch) {
+        return -TU_EAGAIN;
+    }
+    r.epoch = snapshot.epoch;
+    for (const auto& d : devices) {
+        if (d.record > r.after && (!h.record || h.record == d.record) &&
+            (!r.record || d.record < r.record)) {
+            r.record = d.record;
+        }
+    }
+    if (r.record) {
+        const auto& entry = *snapshot.lookup(r.epoch, r.record);
+        const auto& f = pci::platform_inventory().functions[r.record - 1];
+        r.policy = edu::policy.id;
+        r.group = entry.group;
+        r.obligations = entry.obligations;
+        r.vendor = f.vendor;
+        r.device = f.device_id;
+        r.class_revision = f.class_revision;
+        r.dma_bytes = edu::policy.limits.dma_bytes;
+        r.iova_begin = edu::policy.limits.iova.begin;
+        r.iova_end = edu::policy.limits.iova.end;
+        r.dma_objects = edu::policy.limits.dma_objects;
+        r.irq_routes = edu::policy.limits.irq_routes;
+        r.dma_access = edu::policy.limits.dma_access;
+    }
+    return transfer.out(transfer.context, 0, &r, sizeof(r)) ? 0 : -TU_EFAULT;
+}
+
 long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& transfer,
            vfs::File& input) {
-    const unsigned index = request.id;
-    if (request.id >= 2) {
-        return -TU_ENODEV;
+    const auto index = select(p, request, input);
+    if (index < 0) {
+        return index;
     }
     auto* storage = memory::allocate(sizeof(Grant), alignof(Grant));
     if (!storage) {
@@ -996,20 +1086,24 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
 }
 
 long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
-    if (command != TUNIX_DEVICE_IOCTL) {
+    if (command != TUNIX_DEVICE_IOCTL && command != TUNIX_DEVICE_CATALOG_IOCTL) {
         return -TU_ENOTTY;
     }
-    tunix_device_request request;
-    if (!transfer.in(transfer.context, 0, &request, sizeof(request))) {
-        return -TU_EFAULT;
-    }
-    if (request.version != TUNIX_DEVICE_VERSION || request.size != sizeof(request) ||
-        request.flags || request.mapping[0] || request.mapping[1] || request.descriptors[0] ||
-        request.descriptors[1] || request.descriptors[2] || request.state || request.generation ||
-        request.sequence || request.bytes || request.reserved[0] || request.reserved[1] ||
-        (request.id && request.operation != TUNIX_DEVICE_LEASE) ||
-        (request.argument && request.operation != TUNIX_DEVICE_ARM)) {
-        return -TU_EINVAL;
+    tunix_device_request request{};
+    if (command == TUNIX_DEVICE_IOCTL) {
+        if (!transfer.in(transfer.context, 0, &request, sizeof(request))) {
+            return -TU_EFAULT;
+        }
+        const bool selector =
+            request.operation == TUNIX_DEVICE_LEASE || request.operation == TUNIX_DEVICE_SCOPE;
+        if (request.version != TUNIX_DEVICE_VERSION || request.size != sizeof(request) ||
+            request.flags || request.mapping[0] || request.mapping[1] || request.descriptors[0] ||
+            request.descriptors[1] || request.descriptors[2] || request.state ||
+            request.generation || request.sequence || request.bytes || request.reserved[0] ||
+            request.reserved[1] || ((request.id || request.epoch || request.policy) && !selector) ||
+            (request.argument && request.operation != TUNIX_DEVICE_ARM)) {
+            return -TU_EINVAL;
+        }
     }
     auto& h = *static_cast<Handle*>(file.context);
     auto& p = *user::current_task()->process;
@@ -1029,6 +1123,9 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     if (dying(p) || file.closing()) {
         return -TU_EPERM;
     }
+    if (command == TUNIX_DEVICE_CATALOG_IOCTL) {
+        return catalog(p, file, transfer);
+    }
     if (h.kind == Kind::bootstrap && request.operation == TUNIX_DEVICE_MANAGER) {
         return establish(p, request, transfer, file);
     }
@@ -1040,6 +1137,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         // Copy after leaving the state lock below.
     } else if (h.kind == Kind::manager && request.operation == TUNIX_DEVICE_LEASE) {
         return lease(p, request, transfer, file);
+    } else if (h.kind == Kind::manager && request.operation == TUNIX_DEVICE_SCOPE) {
+        return scope(p, request, transfer, file);
     } else if (h.grant) {
         auto& g = *h.grant;
         if (h.kind == Kind::ticket && request.operation == TUNIX_DEVICE_CLAIM) {

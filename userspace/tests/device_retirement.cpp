@@ -21,8 +21,7 @@ struct Lease {
 };
 
 Lease lease(int manager, unsigned id = 0) {
-    auto r = request(TUNIX_DEVICE_LEASE);
-    r.id = id;
+    auto r = edu::lease_request(manager, id);
     check(call(manager, r), "retirement lease");
     return {r.descriptors[0], r.descriptors[1], r.generation};
 }
@@ -173,7 +172,7 @@ void quota(int manager) {
         close(l.ticket); // Last unclaimed ticket cancels its lease.
         check(!terminal(l.supervisor).bytes, "unclaimed lease has no DMA backing");
     }
-    auto r = request(TUNIX_DEVICE_LEASE);
+    auto r = edu::lease_request(manager);
     check(!call(manager, r) && errno == ENOSPC, "retained metadata quota");
     r = request(TUNIX_DEVICE_STATUS);
     check(call(3, r) && r.argument == 64 && !r.bytes, "exact retained metadata accounting");
@@ -256,8 +255,7 @@ void injection(int manager) {
     auto status = terminal(l.supervisor, TUNIX_DEVICE_QUARANTINED);
     check(status.bytes == 8192 && status.argument == TUNIX_DEVICE_REASON_BUSY,
           "busy device quarantined with retained arena");
-    auto r = request(TUNIX_DEVICE_LEASE);
-    r.id = 1;
+    auto r = edu::lease_request(manager, 1);
     check(!call(manager, r) && errno == EBUSY, "quarantined requester cannot be reused");
     pause_ms(6000); // Allow the intentionally late real EDU DMA callback to fire.
     r = request(TUNIX_DEVICE_STATUS);

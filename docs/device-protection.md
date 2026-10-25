@@ -10,7 +10,7 @@ D0–D6 are qualified for the bounded Intel VT-d/Q35 laboratory profile. Generic
 catalog/resource/acquisition/takeover mechanisms (P1–P4) are implemented, but
 general userspace authority, physical handoff providers and physical qualification
 remain gates. AMD-Vi is partial and unqualified, with completion deferred to
-another system. `include/tunix/device.h` defines the laboratory version-2 ABI.
+another system. `include/tunix/device.h` defines the laboratory version-3 ABI.
 The design below specifies the intended general v1 design, including requirements
 beyond that laboratory ABI; implementation sections state its actual limits.
 This plan owns architecture, implementation status and acceptance gates; the
@@ -1127,10 +1127,17 @@ must retire. Normal positive tests never accept that refusal as success. Retaine
 command, serial, qtest and ACS-readback evidence is under `build/device-user/results`.
 The capability-walk refusal test is included in `make test`.
 
-The public manager ABI still selects only two fixed EDU profiles with its existing
-64-record/arena bounds. General manager policy selection/delegation, configurable
-quotas and physical providers remain gated. Host limit-attenuation tests do not
-imply those controls are already exposed through the laboratory ABI.
+The public manager ABI selects reviewed policy IDs and immutable catalog
+epoch/record IDs. A bounded read-only catalog query returns one candidate at a
+time with its group, obligations and fixed policy limits; it publishes no physical
+addresses or grant eligibility assertion. SCOPE creates an immutable single-record
+manager view. Views cannot widen, enumerate or lease outside their parent scope,
+and retain the original manager's incarnation/image binding. Driver authority
+still delegates through one-use launch tickets, not inherited manager handles.
+The bootstrap's candidate set remains the two trusted EDU provider bindings;
+additional policies/providers, independent manager processes and configurable
+quotas remain gates. Host limit-attenuation tests do not imply arbitrary DMA/IRQ
+limits are exposed through this fixed-profile ABI.
 
 ## D5: implemented userspace laboratory adapter
 
@@ -1140,14 +1147,14 @@ scoped to the two already-qualified EDU requesters. It exposes no pathname, raw
 physical mapping, arbitrary PCI configuration, or physical-platform assignment.
 AMD-Vi and physical qualification remain deferred.
 
-Laboratory IDs select candidate EDU devices, but every lease consumes the generic
+Catalog IDs select candidate EDU devices, but every lease consumes the generic
 catalog group gate described above. Independent leases require genuinely separate
 observed groups. There is no per-device group bypass; unresolved ownership of any
 member refuses the lease. Emulator results still do not qualify physical isolation.
 
-The fixed-width version-2 protocol is in `include/tunix/device.h`. All input fields
+The fixed-width version-3 protocol is in `include/tunix/device.h`. All input fields
 not used by an operation must be zero. Bootstrap MANAGER publishes an
-incarnation/image-bound manager; LEASE selects opaque laboratory ID 0 or 1 and
+incarnation/image-bound manager; LEASE selects an exact epoch/record/policy and
 returns supervisor and one-use ticket descriptors. CLAIM binds a private process
 space/table and publishes an operating descriptor. PREPARE publishes one IRQ
 descriptor in slot 0 and inaccessible MMIO/arena VAs, plus an 8-KiB arena at IOVA
@@ -1161,7 +1168,13 @@ ARM accepts the observed IRQ sequence after the driver clears device status.
 The bootstrap ticket's STATUS reports retained grant-record count in `argument`,
 charged arena bytes in `bytes`, and consumed runtime fault-record count in
 `sequence`. Grant STATUS uses `argument` for a stable reason enum.
-The prototype deliberately has no general catalog pagination or dynamic manifest.
+The separate CATALOG ioctl starts with epoch/after zero and returns one candidate;
+continue with its epoch and record as the next `after` cursor. Record zero marks
+the end. A stale epoch returns EAGAIN, unsupported policy ENOTSUP, and a selection
+outside a narrowed view EPERM. SCOPE uses the same selector as LEASE and publishes
+one manager view after successful copyout. Closing a view does not revoke grants;
+the supervising manager process retains that responsibility. Dynamic manifests
+and independently delegated manager processes are not implemented.
 
 Every device has one 4-KiB reviewed MMIO page, two dedicated zeroed coherent RAM
 pages, one MSI event and one exclusive domain generation. Two device leases and
@@ -1238,6 +1251,7 @@ make -j2 test-service-execution ACPI_NAMESPACE=1 SERVICE_TEST_WAIT=waitpkg
 The device tests require actual DMA/IRQ service replies, one-use tickets,
 failed CLAIM/PREPARE copyout rollback, descriptor-exhaustion rollback followed by
 successful setup with exactly one free descriptor, private CLONE_VM/FILES ownership,
+scoped catalog enumeration, stale epoch/policy refusal and immutable view narrowing,
 mandatory CLOEXEC, no post-claim fork, zero arenas, generic-copy rejection,
 owner-loss retirement and zero retained grant records. They also retain D3/D4
 isolation tests and QMP-injected keyboard delivery. They are functional emulator
@@ -1344,9 +1358,11 @@ Historical passes and local evidence paths are consolidated in
 
 The common group gate and its EDU provider now connect the P1–P4 mechanisms to
 userspace grants. Next in the [general v1 sequence](#implementation-sequence-and-acceptance-gates)
-are broader manager policy selection/delegation, simpler grant resources and unit
-lifetime, followed by posted-write retirement, availability and control-path
-concurrency. No grant may bypass unresolved catalog obligations. Device-specific
+are posted-write retirement, queue backpressure/owned completions and more precise
+refusal where dependency closure permits it. Catalog-scoped manager views, fixed
+grant-owned arenas, local status/ARM and independent device/fault workers are
+implemented; additional provider profiles and independent manager delegation
+remain separate authority extensions. No grant may bypass unresolved catalog obligations. Device-specific
 policies and manager scopes require review when adding providers; the fixed EDU
 ABI remains laboratory-only even though it now uses the common admission path.
 

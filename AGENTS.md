@@ -218,11 +218,15 @@ whole-unit requester coverage and live bridge/ACS checks. There is no per-device
 group bypass. `test-device-groups` and `test-device-groups-uefi` run positive and
 ACS-disabled refusal profiles sequentially. Only the host fixture programs known
 Q35 root-port ACS controls before firmware runs; the guest observes normal catalog
-evidence. Retain qtest/readback logs. General manager delegation and physical
+evidence. Retain qtest/readback logs. Independent manager delegation and physical
 providers remain gated; host synthetic evidence is not hardware qualification.
 Read the foundation section in `docs/device-protection.md`.
-The laboratory device ABI is version 2: PREPARE publishes one IRQ descriptor and
+The laboratory device ABI is version 3: PREPARE publishes one IRQ descriptor and
 the fixed grant-owned DMA arena's VA/IOVA/size. There is no separate DMA FD.
+Managers enumerate a bounded catalog view and select exact epoch/record/policy
+IDs for LEASE. SCOPE returns an immutable single-record view bound to the same
+manager incarnation/image; inherited views confer no authority. Views can only
+narrow the trusted bootstrap candidate set. Driver launch uses one-use tickets.
 Device userspace tests exercise full-table and failed-copyout rollback, setup
 with one free slot, and retirement with retained IRQ references.
 STATUS/ARM and REVOKE stay on the caller's CPU. The short event lock protects

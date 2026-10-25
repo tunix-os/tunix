@@ -158,6 +158,7 @@ def run(args, vendor):
                     raise RuntimeError(f'{label}: invalidation timeout profile reached userspace')
                 if args.group_denial:
                     required = ['isolation-groups=1 grants=0',
+                                'device-user: catalog identity and manager scope attenuation passed',
                                 'device: group admission refused',
                                 'device-user: group isolation refusal and empty accounting passed']
                     if (not all(marker in text for marker in required) or '[panic]' in text or
@@ -196,6 +197,7 @@ def run(args, vendor):
                             'device-user: independent activation/DMA/IRQ/fault retirement during busy drain passed' not in text):
                         raise RuntimeError(f'{label}: independent device/fault progress not demonstrated')
                     for marker in ['device: catalog group gate ready',
+                                   'device-user: catalog identity and manager scope attenuation passed',
                                    'isolation-groups=3 grants=0',
                                    'device-user: confined EDU service DMA/IRQ copied/shared requests passed',
                                    'device-user: grant/copyout/ownership/retirement tests passed',

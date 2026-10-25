@@ -26,14 +26,47 @@ inline void check(bool ok, const char* reason) {
     }
 }
 
-inline void failed_copy(int fd, unsigned operation) {
+inline tunix_device_catalog catalog(int fd, uint64_t epoch = 0, uint64_t after = 0) {
+    tunix_device_catalog r{};
+    r.version = TUNIX_DEVICE_VERSION;
+    r.size = sizeof(r);
+    r.epoch = epoch;
+    r.after = after;
+    check(ioctl(fd, TUNIX_DEVICE_CATALOG_IOCTL, &r) == 0, "scoped catalog query");
+    return r;
+}
+
+inline tunix_device_request select(unsigned operation, const tunix_device_catalog& entry) {
+    auto r = request(operation);
+    r.id = entry.record;
+    r.epoch = entry.epoch;
+    r.policy = entry.policy;
+    return r;
+}
+
+// Qualification fixture chooses its first/second enumerated EDU; production
+// launchers select a returned catalog record and reviewed policy explicitly.
+inline tunix_device_request lease_request(int manager, unsigned candidate = 0) {
+    auto entry = catalog(manager);
+    while (candidate-- && entry.record) {
+        entry = catalog(manager, entry.epoch, entry.record);
+    }
+    check(entry.record != 0, "catalog candidate exists");
+    return select(TUNIX_DEVICE_LEASE, entry);
+}
+
+inline void failed_copy(int fd, tunix_device_request input) {
     auto* r = static_cast<tunix_device_request*>(
         mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     check(r != MAP_FAILED, "copyout scratch");
-    *r = request(operation);
+    *r = input;
     check(!mprotect(r, 4096, PROT_READ), "read-only result");
     check(ioctl(fd, TUNIX_DEVICE_IOCTL, r) == -1 && errno == EFAULT, "failed copyout rollback");
     check(!munmap(r, 4096), "copyout scratch release");
+}
+
+inline void failed_copy(int fd, unsigned operation) {
+    failed_copy(fd, request(operation));
 }
 
 inline void reject_shared_claim(int ticket, unsigned flags) {

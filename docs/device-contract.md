@@ -101,7 +101,7 @@ DMA IDs are meaningful only through authorized grant operations; they are not
 transferable capabilities. Pollable IRQ descriptors provide an independent wait
 interface while route ownership stays with the grant. Internal resource records
 do not each need a descriptor. SCM_RIGHTS remains forbidden for device handles.
-The current EDU version-2 ABI uses one fixed grant-owned arena: PREPARE returns
+The current EDU version-3 ABI uses one fixed grant-owned arena: PREPARE returns
 its VA/IOVA/size and a single IRQ descriptor. It needs no separate arena ID until
 a profile supports multiple arenas, and no DMA descriptor extends its lifetime.
 Closing a supervisor reference does not revoke a lease while its manager remains
@@ -465,8 +465,9 @@ adapter have separate host/VM coverage described in [device protection](device-p
 whole-group ownership. `make test-device-admission` tests admission/revalidation
 against the production catalog builder with synthetic trusted evidence. The EDU
 adapter connects its lease path to the general group index using real acquisition,
-resource, requester and live configuration evidence. General manager delegation
-and additional physical providers remain gates.
+resource, requester and live configuration evidence. Manager catalog queries and
+immutable single-record views consume exact epoch/record/policy selectors;
+independent manager-process delegation and additional physical providers remain gates.
 Passing this pure model cannot substitute for VFS/VM/IRQ integration or hardware
 retirement evidence. General grant policy, physical qualification and AMD-Vi
 completion remain explicit gates. Selected past validation is consolidated in
