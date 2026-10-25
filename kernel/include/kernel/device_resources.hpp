@@ -50,6 +50,9 @@ public:
     ResourceRegistry& operator=(const ResourceRegistry&) = delete;
     ClaimError claim(ResourceNode&, const Resource&, ResourceToken parent, ResourceToken& output);
     ClaimError release(ResourceToken);
+    ClaimError check(const Resource&, ResourceToken parent = {}) const;
+    bool find_gap(ResourceToken parent, uint64_t bytes, uint64_t alignment, uint64_t ceiling,
+                  Range&) const;
     bool inspect(ResourceToken, Resource&) const;
 
     size_t count() const {

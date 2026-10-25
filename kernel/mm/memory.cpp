@@ -12,10 +12,15 @@ extern "C" char kernel_start[], kernel_phys_start[], kernel_phys_end[];
 namespace kernel::memory {
 namespace {
 BootInfo boot;
+Range boot_range;
 }
 
 const BootInfo& boot_information() {
     return boot;
+}
+
+Range boot_storage() {
+    return boot_range;
 }
 
 // Memory initialization is staged: validate loader data, establish a low-RAM
@@ -30,6 +35,7 @@ bool initialize(uintptr_t boot_info) {
     const Range kernel{reinterpret_cast<uintptr_t>(kernel_phys_start),
                        reinterpret_cast<uintptr_t>(kernel_phys_end)};
     const Range info{boot_info, boot_info + boot.size()};
+    boot_range = info;
     if (boot.overlaps_framebuffer(kernel) || boot.overlaps_framebuffer(info))
         return false;
     if (!pages.initialize(boot, kernel, info))

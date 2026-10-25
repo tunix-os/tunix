@@ -179,6 +179,19 @@ Range BootInfo::region(size_t index, uint32_t& type) const {
     return {base, base + u64(entry + 8)};
 }
 
+bool BootInfo::module(size_t index, Range& range) const {
+    range = {};
+    for (size_t offset = 8; offset < size_;) {
+        const auto* tag = data_ + offset;
+        if (u32(tag) == 3 && index-- == 0) {
+            range = {u32(tag + 8), u32(tag + 12)};
+            return true;
+        }
+        offset += (size_t(u32(tag + 4)) + 7) & ~size_t(7);
+    }
+    return false;
+}
+
 bool BootInfo::overlaps_module(Range range) const {
     for (size_t offset = 8; offset < size_;) {
         const auto* tag = data_ + offset;

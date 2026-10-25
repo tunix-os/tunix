@@ -29,6 +29,11 @@ int main() {
     assert(!ownership.reserve({SpaceKind::io, 0}, {65535, 65537}, 0));
     assert(!ownership.reserve({SpaceKind::bus, 0}, {0, 1}, 0));
     assert(!ownership.reserve(mem, {5, 5}, 0));
+    Resource copied[2];
+    size_t copied_count;
+    assert(ownership.firmware_resources(copied, 2, copied_count) && copied_count == 1);
+    assert(copied[0].space == mem && copied[0].range.begin == 0x1000);
+    assert(!ownership.firmware_resources(nullptr, 0, copied_count) && copied_count == 0);
     for (size_t i = ownership.count(); i < OwnershipLedger::capacity; ++i) {
         assert(ownership.reserve(mem, {0x10000 + 2 * i, 0x10001 + 2 * i}, 0));
     }
@@ -53,6 +58,15 @@ int main() {
     assert(registry.claim(other, request, r, temporary) == ClaimError::conflict);
     assert(registry.claim(other, request, {}, temporary) == ClaimError::conflict);
     assert(registry.claim(other, request, leaf, temporary) == ClaimError::conflict);
+    Range gap;
+    assert(registry.find_gap(b, 0x1000, 0x2000, 0xa0000000, gap));
+    assert(gap.begin == 0x90100000 && gap.end == 0x90101000);
+    assert(!registry.find_gap(b, 0x1000, 0x2000, 0x90100000, gap));
+    assert(!registry.find_gap(b, 0x1000, 3, UINT64_MAX, gap));
+    assert(!registry.find_gap(leaf, 1, 1, UINT64_MAX, gap));
+    assert(registry.check(request, b) == ClaimError::conflict && registry.count() == 3);
+    assert(registry.find_gap(r, 0x1000, 0x1000, UINT64_MAX, gap));
+    assert(gap.begin == 0x80000000); // Child windows themselves consume parent space.
     Resource snapshot;
     assert(registry.inspect(leaf, snapshot) && snapshot.owner == 2);
     assert(registry.release(leaf) == ClaimError::none);

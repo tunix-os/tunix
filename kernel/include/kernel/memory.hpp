@@ -54,6 +54,7 @@ public:
     size_t region_count() const;
     Range region(size_t index, uint32_t& type) const;
     bool overlaps_module(Range range) const;
+    bool module(size_t index, Range& range) const;
     bool usable(Range range) const;
     uint64_t ram_end() const;
     ByteView acpi_rsdp() const;
@@ -148,5 +149,6 @@ private:
 
 extern PageAllocator pages;
 const BootInfo& boot_information();
+Range boot_storage();
 bool initialize(uintptr_t boot_info);
 }

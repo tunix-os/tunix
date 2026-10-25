@@ -266,6 +266,10 @@ void parser_tests() {
     assert(!module.parse(info));
     module.put32(60, 0x103000);
     assert(module.parse(info));
+    Range module_range;
+    assert(info.module(0, module_range) && module_range.begin == 0x102000 &&
+           module_range.end == 0x103000);
+    assert(!info.module(1, module_range));
     module.bytes[64] = 'x'; // Remove the only in-tag string terminator.
     assert(!module.parse(info));
 }

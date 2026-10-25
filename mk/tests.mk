@@ -826,3 +826,11 @@ test-pci-catalog: $(BUILD_DIR)/tests/pci_catalog_test
 $(BUILD_DIR)/tests/pci_catalog_test: tests/pci_catalog_test.cpp kernel/pci/catalog.cpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/pci_catalog_test.cpp kernel/pci/catalog.cpp -o "$@"
+
+.PHONY: test-pci-resource-plan
+test: test-pci-resource-plan
+test-pci-resource-plan: $(BUILD_DIR)/tests/pci_resource_plan_test
+	$<
+$(BUILD_DIR)/tests/pci_resource_plan_test: tests/pci_resource_plan_test.cpp kernel/pci/resource_plan.cpp kernel/device/resources.cpp kernel/device/contract.cpp kernel/include/kernel/pci_resource_plan.hpp kernel/include/kernel/device_resources.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/pci_resource_plan_test.cpp kernel/pci/resource_plan.cpp kernel/device/resources.cpp kernel/device/contract.cpp -o "$@"

@@ -1672,3 +1672,32 @@ no implementation code was imported. Sanitizer host tests cover epochs, enabled
 versus merely advertised ACS, grouping, separate reset scopes and failed reads.
 BIOS/OVMF Q35 no/Intel/AMD-IOMMU inventory comparisons and i440FX discovery passed
 with two KVM vCPUs. These test observations do not qualify physical isolation.
+
+### P2 resource-tree checkpoint
+
+Normal complete discovery now builds a boot-owned resource tree from every AML
+root and configured bridge, independently of the laboratory flag. There is no
+Q35 host identity, ECAM-base range or top-of-RAM constant in this mechanism.
+Root ownership is explicit: a function cannot borrow a different root's aperture.
+Segmented bus namespaces and nested 32/64-bit bridge windows are checked before
+publication. Unsupported/contradictory windows leave acquisition unavailable.
+
+Exclusions combine firmware operation-region reservations, non-reserved boot
+memory, explicit kernel/boot-block/module backing, the framebuffer, architectural
+legacy ports/low memory, discovered APIC/HPET/PM registers, and copied ECAM and
+IOMMU register ranges. Generic E820 reserved holes are not presumed to be RAM or
+free PCI space. Exclusions crossing window boundaries are split into the deepest
+owning windows. Later firmware reservations are rechecked through the shared
+ownership ledger when committing a claim. Uncertain/failed claims remain held.
+
+The resource registry also provides nonmutating conflict checks and bounded,
+aligned gap searches. These are control-plane primitives, not permission to
+relocate devices. This stage imports assigned windows; it does not program
+unconfigured bridges, relocate BARs, infer unknown BAR extents, or select memory
+cacheability. Such programming requires device handoff and further constraints.
+
+Sanitizer tests cover non-Q35 addresses, two segments with nonzero root buses,
+nested above-4-GiB windows, exclusions crossing a bridge boundary, cross-root
+claim rejection, gaps, and retained partial failure. BIOS and OVMF acquisition
+matrices passed with no/Intel/AMD IOMMU firmware (two KVM vCPUs); the AMD profiles
+exercise firmware/resources, not AMD-Vi DMA qualification.

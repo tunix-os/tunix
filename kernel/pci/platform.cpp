@@ -1,5 +1,6 @@
 #include <kernel/pci_transport.hpp>
 #include <kernel/pci_catalog.hpp>
+#include <kernel/pci_resource_plan.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/device_contract.hpp>
@@ -156,6 +157,10 @@ bool discover_platform() {
     discover_roots(config, roots, namespace_roots.count, discovery, scratch);
     if (!build_catalog(discovery, config, 1, catalog)) {
         KLOG(warning, "pci", "catalog unavailable; no assignment eligibility");
+    }
+    if (!prepare_platform_resources(config)) {
+        KLOG(warning, "pci", "resource tree unavailable nodes=%u; acquisition disabled",
+             uint64_t(platform_resources().count()));
     }
     if (!transport.ecam.release()) {
         debug::panic("pci", "ECAM mapping retirement failed");

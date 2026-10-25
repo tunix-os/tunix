@@ -144,6 +144,8 @@ def run(args, iommu):
                     raise RuntimeError(f'{label}: missing conflict rejection evidence')
                 if not re.search(r'pci: Q35 resources claimed=\d+ devices=2 BAR save/restore verified BME=off', output):
                     raise RuntimeError(f'{label}: missing resource/restore evidence')
+            if not re.search(r'pci: firmware resource tree ready nodes=[1-9][0-9]*', output):
+                raise RuntimeError(f'{label}: missing firmware resource tree evidence')
             if args.namespace:
                 if ('acpi: root \\_SB_.PCI0 segment=0 buses=0..255' not in output or
                     'acpi: namespace roots copied; interpreter released; hardware ownership unchanged' not in output or

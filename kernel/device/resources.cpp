@@ -10,7 +10,29 @@ bool ResourceRegistry::live(ResourceToken token) const {
 ClaimError ResourceRegistry::claim(ResourceNode& node, const Resource& resource,
                                    ResourceToken parent, ResourceToken& output) {
     output = {};
-    if (node.registry_ || !resource.owner || resource.range.begin >= resource.range.end ||
+    if (node.registry_)
+        return ClaimError::invalid;
+    const auto error = check(resource, parent);
+    if (error != ClaimError::none)
+        return error;
+    auto*& siblings = parent.node ? parent.node->children_ : roots_;
+    if (!next_generation_) {
+        return ClaimError::exhausted;
+    }
+    node.resource_ = resource;
+    node.parent_ = parent.node;
+    node.children_ = nullptr;
+    node.next_ = siblings;
+    node.generation_ = next_generation_++;
+    node.registry_ = this;
+    siblings = &node;
+    ++count_;
+    output = {&node, node.generation_};
+    return ClaimError::none;
+}
+
+ClaimError ResourceRegistry::check(const Resource& resource, ResourceToken parent) const {
+    if (!resource.owner || resource.range.begin >= resource.range.end ||
         (resource.space.kind != SpaceKind::memory && resource.space.kind != SpaceKind::io &&
          resource.space.kind != SpaceKind::bus) ||
         (resource.kind != ClaimKind::window && resource.kind != ClaimKind::exclusive) ||
@@ -29,26 +51,48 @@ ClaimError ResourceRegistry::claim(ResourceNode& node, const Resource& resource,
             return ClaimError::conflict;
         }
     }
-    auto*& siblings = parent.node ? parent.node->children_ : roots_;
+    auto* siblings = parent.node ? parent.node->children_ : roots_;
     for (auto* sibling = siblings; sibling; sibling = sibling->next_) {
         if (sibling->resource_.space == resource.space &&
             sibling->resource_.range.overlaps(resource.range)) {
             return ClaimError::conflict;
         }
     }
-    if (!next_generation_) {
-        return ClaimError::exhausted;
-    }
-    node.resource_ = resource;
-    node.parent_ = parent.node;
-    node.children_ = nullptr;
-    node.next_ = siblings;
-    node.generation_ = next_generation_++;
-    node.registry_ = this;
-    siblings = &node;
-    ++count_;
-    output = {&node, node.generation_};
     return ClaimError::none;
+}
+
+bool ResourceRegistry::find_gap(ResourceToken parent, uint64_t bytes, uint64_t alignment,
+                                uint64_t ceiling, Range& output) const {
+    output = {};
+    if (!live(parent) || parent.node->resource_.kind != ClaimKind::window || !bytes || !alignment ||
+        (alignment & (alignment - 1)))
+        return false;
+    const auto& window = parent.node->resource_;
+    if (ceiling > window.range.end)
+        ceiling = window.range.end;
+    uint64_t cursor = window.range.begin;
+    while (cursor < ceiling) {
+        if (cursor > UINT64_MAX - (alignment - 1))
+            return false;
+        cursor = (cursor + alignment - 1) & ~(alignment - 1);
+        if (cursor >= ceiling || bytes > ceiling - cursor)
+            return false;
+        Range candidate{cursor, cursor + bytes};
+        bool conflict = false;
+        for (auto* child = parent.node->children_; child; child = child->next_) {
+            if (child->resource_.space == window.space &&
+                child->resource_.range.overlaps(candidate)) {
+                cursor = child->resource_.range.end;
+                conflict = true;
+                break;
+            }
+        }
+        if (!conflict) {
+            output = candidate;
+            return true;
+        }
+    }
+    return false;
 }
 
 ClaimError ResourceRegistry::release(ResourceToken token) {
@@ -111,6 +155,23 @@ bool OwnershipLedger::reserve(Space space, Range range, uint64_t owner) {
     // Keep disjoint and partially overlapping provenance extents separately;
     // bounded monotonic metadata avoids release or merge races with borrowers.
     entries_[count_++] = {space, range, owner};
+    return true;
+}
+}
+
+namespace kernel::device {
+bool OwnershipLedger::firmware_resources(Resource* output, size_t capacity, size_t& count) const {
+    count = 0;
+    for (size_t i = 0; i < count_; ++i) {
+        const auto& r = entries_[i];
+        if (r.owner || r.space.kind == SpaceKind::configuration)
+            continue;
+        if (!output || count == capacity) {
+            count = 0;
+            return false;
+        }
+        output[count++] = {r.space, r.range, 1, ClaimKind::exclusive};
+    }
     return true;
 }
 }

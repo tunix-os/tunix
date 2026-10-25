@@ -11,6 +11,8 @@ public:
     static constexpr size_t capacity = 1024;
     bool reserve(Space, Range, uint64_t owner);
 
+    bool firmware_resources(Resource* output, size_t capacity, size_t& count) const;
+
     size_t count() const {
         return count_;
     }
@@ -29,4 +31,5 @@ private:
 // IRQ-safe, allocation-free admission; no bus transactions under the lock.
 bool reserve_ownership(Space, Range, uint64_t owner);
 size_t ownership_reservations();
+bool firmware_resources(Resource*, size_t capacity, size_t& count);
 }

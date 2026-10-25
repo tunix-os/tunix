@@ -208,6 +208,14 @@ rejects incomplete/unqualified evidence and is part of `make test`.
 
 ## Device protection development
 
+General management P1/P2 adds an immutable epoch/record catalog and a firmware-derived
+resource tree on complete discovery. Read the P1–P4 checkpoints in
+`docs/device-protection.md`. Root/bridge ownership, exclusions and resource conflict
+checks are generic; only explicit fixture adapters know Q35 identities/extents.
+`test-pci-catalog` and `test-pci-resource-plan` are sanitizer host tests in `make test`.
+The tree imports assigned windows; it does not authorize relocation or userspace grants.
+
+
 Read `docs/device-protection.md` and `docs/device-contract.md` before extending
 device authority. D0 supplies pure checked-byte/range and lifecycle helpers in
 `kernel/device/contract.cpp`; `make test-device-contract` runs ASan/UBSan host
