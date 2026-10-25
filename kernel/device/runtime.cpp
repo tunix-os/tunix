@@ -24,10 +24,25 @@ constexpr unsigned arena_pages = 2, retained_limit = 64;
 static_assert(arena_pages * 4096 == edu::policy.limits.dma_bytes);
 struct Grant;
 
+struct Controller {
+    iommu::Engine* engine = nullptr;
+    thread::Mutex submission, faults;
+    bool failed = false, work_pending = false, faults_pending = false;
+    thread::WaitQueue work_queue;
+    irq::Message fault_message;
+#if TUNIX_IOMMU_QUEUE_TEST
+    iommu::Engine::Completion pressure_completion;
+    uint64_t pressure_generation = 0;
+    unsigned pressure_round = 0;
+    bool pressure_pending = false;
+#endif
+};
+
 struct Device {
     uint64_t record = 0;
-    bool denial_reported = false; // Bounded boot-long diagnostic, unit_control held.
+    bool denial_reported = false; // Bounded boot-long diagnostic, controller submission held.
     iommu::Domain* domain = nullptr;
+    Controller* controller = nullptr; // Immutable, boot-owned engine binding.
     memory::DeviceMapping config{}, mmio{};
     uint64_t physical = 0;
     volatile uint16_t* command = nullptr;
@@ -81,28 +96,16 @@ struct Handle {
 Device devices[2];
 GroupClaims group_claims;
 acpi::Ecam runtime_ecam;
-iommu::Engine* engine;
-thread::Mutex unit_control;
-thread::Mutex fault_control;
+Controller controllers[2]; // At most one distinct engine per eligible EDU binding.
+unsigned controller_count;
+thread::Mutex group_control; // One externally serialized index for the complete catalog.
 SpinLock catalog_lock;
 user::Process* manager;
 uint64_t manager_image, generation;
 unsigned retained;
 uint64_t arena_bytes, fault_records;
 bool manager_consumed, manager_dead, initialized;
-bool unit_failed;
-bool work_pending, faults_pending;
-thread::WaitQueue work_queue, cpu_retired;
-irq::Message fault_message;
-
-#if TUNIX_IOMMU_QUEUE_TEST
-// Boot-owned diagnostic work on an unused IRTE. No public operation or caller
-// flag enables this fixture; the dedicated test image and host coordinate it.
-iommu::Engine::Completion pressure_completion;
-uint64_t pressure_generation;
-unsigned pressure_round;
-bool pressure_pending;
-#endif
+thread::WaitQueue cpu_retired;
 
 class Lock {
 public:
@@ -140,9 +143,9 @@ private:
     uint64_t affinity_;
 };
 
-void wake_worker() {
-    __atomic_store_n(&work_pending, true, __ATOMIC_RELEASE);
-    work_queue.wake_one();
+void wake_worker(Controller& c) {
+    __atomic_store_n(&c.work_pending, true, __ATOMIC_RELEASE);
+    c.work_queue.wake_one();
 }
 
 void retain(Grant& g) {
@@ -185,9 +188,8 @@ bool dying(const user::Process& p) {
     return __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE);
 }
 
-bool manager_is(const user::Process& p, bool require_healthy = true) { // catalog_lock held
-    return (!require_healthy || !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE)) &&
-           manager == &p && !manager_dead && !dying(p) &&
+bool manager_is(const user::Process& p) { // catalog_lock held; unit admission is separate.
+    return manager == &p && !manager_dead && !dying(p) &&
            manager_image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
 }
 
@@ -197,7 +199,7 @@ bool owner_is(const Grant& g, const user::Process& p) { // catalog_lock held
 }
 
 bool admission(const Grant& g) {
-    return !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) &&
+    return !__atomic_load_n(&devices[g.device].controller->failed, __ATOMIC_ACQUIRE) &&
            !__atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE) && !manager_dead;
 }
 
@@ -211,13 +213,15 @@ volatile uint64_t* dma_regs(Device& d) {
 
 // Fixed EDU adapter for the common group gate. It consumes real boot-owned
 // acquisition tokens and whole-unit coverage; no user-supplied proof is accepted.
-// unit_control serializes this evidence with all engine/device transitions.
-bool review_member(void*, uint64_t record, const pci::Function& f, const pci::CatalogRecord& entry,
-                   const GroupAuthority& authority, const DeviceLimits& requested, bool,
-                   UnitIdentity& output) {
+// group_control then the selected controller submission lock protect this evidence.
+bool review_member(void* context, uint64_t record, const pci::Function& f,
+                   const pci::CatalogRecord& entry, const GroupAuthority& authority,
+                   const DeviceLimits& requested, bool, UnitIdentity& output) {
+    auto& c = *static_cast<Controller*>(context);
     if (authority.policy != &edu::policy || !matches(edu::policy, f) ||
         !within(requested, edu::policy.limits) || !within(edu::policy.limits, requested) ||
-        !engine->covers(authority.epoch, f.address.segment, entry.requester)) {
+        __atomic_load_n(&c.failed, __ATOMIC_ACQUIRE) ||
+        !c.engine->covers(authority.epoch, f.address.segment, entry.requester)) {
         return false;
     }
     Device* device = nullptr;
@@ -227,10 +231,10 @@ bool review_member(void*, uint64_t record, const pci::Function& f, const pci::Ca
         }
     }
     const auto* acquired = pci::fixture_acquisition(authority.epoch, record);
-    if (!device || !acquired || acquired->count != 1 || acquired->owner != record + 1 ||
-        device->domain->requester != entry.requester || device->domain->attached ||
-        (*device->command & 4) || (*device->msi & 1) || (dma_regs(*device)[0x98 / 8] & 1) ||
-        (regs(*device)[0x20 / 4] & 1)) {
+    if (!device || device->controller != &c || !acquired || acquired->count != 1 ||
+        acquired->owner != record + 1 || device->domain->requester != entry.requester ||
+        device->domain->attached || (*device->command & 4) || (*device->msi & 1) ||
+        (dma_regs(*device)[0x98 / 8] & 1) || (regs(*device)[0x20 / 4] & 1)) {
         return false;
     }
     const auto& extent = acquired->extents[0];
@@ -270,11 +274,9 @@ bool review_member(void*, uint64_t record, const pci::Function& f, const pci::Ca
     if (!path) {
         return false;
     }
-    output = {engine, authority.epoch};
+    output = {c.engine, authority.epoch};
     return true;
 }
-
-AdmissionProvider admission_provider{nullptr, review_member};
 
 void mask(Device& d) {
     *d.msi &= ~1u;
@@ -285,7 +287,7 @@ bool master(Device& d, bool enable) {
     // All BME transitions run on the BSP. Exclude its fault worker between
     // checking the unit latch and enabling; userspace cannot map PCI config.
     x86::IrqGuard irq;
-    if (enable && __atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE)) {
+    if (enable && __atomic_load_n(&d.controller->failed, __ATOMIC_ACQUIRE)) {
         return false;
     }
     *d.command = (*d.command & ~4u) | (1u << 10) | (enable ? 4 : 0);
@@ -297,12 +299,14 @@ bool master(Device& d, bool enable) {
 
 [[noreturn]] void uncertain() {
     // No backing is released after an unacknowledged translation transaction.
-    __atomic_store_n(&unit_failed, true, __ATOMIC_RELEASE);
+    for (unsigned i = 0; i < controller_count; ++i) {
+        __atomic_store_n(&controllers[i].failed, true, __ATOMIC_RELEASE);
+        controllers[i].engine->mask_fault_interrupt();
+    }
     for (auto& d : devices) {
         mask(d);
         master(d, false);
     }
-    engine->mask_fault_interrupt();
     {
         console::Record report;
         report.printf("device: containment stop DMA bytes=%u; bus masters disabled\n",
@@ -374,10 +378,11 @@ void interrupt(void* context) {
     }
 }
 
-void fault_interrupt(void*) {
-    engine->mask_fault_interrupt();
-    __atomic_store_n(&faults_pending, true, __ATOMIC_RELEASE);
-    wake_worker();
+void fault_interrupt(void* context) {
+    auto& c = *static_cast<Controller*>(context);
+    c.engine->mask_fault_interrupt();
+    __atomic_store_n(&c.faults_pending, true, __ATOMIC_RELEASE);
+    wake_worker(c);
 }
 
 void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
@@ -406,11 +411,11 @@ void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
     }
 }
 
-void drain_faults() { // fault_control held; membership still identifies the old generation.
+void drain_faults(Controller& c) { // c.faults held; membership still identifies the old generation.
     iommu::Fault records[16];
     size_t count = 0;
     bool overflow = false;
-    if (!engine->faults(records, 16, count, &overflow)) {
+    if (!c.engine->faults(records, 16, count, &overflow)) {
         uncertain();
     }
     __atomic_add_fetch(&fault_records, uint64_t(count), __ATOMIC_RELEASE);
@@ -420,7 +425,7 @@ void drain_faults() { // fault_control held; membership still identifies the old
         for (size_t n = 0; n < count; ++n) {
             bool found = false;
             for (auto& d : devices) {
-                if (d.domain->requester == records[n].requester) {
+                if (d.controller == &c && d.domain->requester == records[n].requester) {
                     found = true;
                     if (d.grant) {
                         revoke(*d.grant, TUNIX_DEVICE_REASON_FAULT);
@@ -432,17 +437,20 @@ void drain_faults() { // fault_control held; membership still identifies the old
             }
         }
         if (overflow) {
-            first = !__atomic_exchange_n(&unit_failed, true, __ATOMIC_ACQ_REL);
+            first = !__atomic_exchange_n(&c.failed, true, __ATOMIC_ACQ_REL);
             // Keep translation/remapping enabled: other requesters remain blocked
             // by whole-unit handoff. Lost records cannot identify innocent grants.
             for (auto& d : devices) {
+                if (d.controller != &c) {
+                    continue;
+                }
                 if (d.grant) {
                     revoke(*d.grant, TUNIX_DEVICE_REASON_UNIT_FAULT);
                 }
                 mask(d);
                 master(d, false);
             }
-            engine->mask_fault_interrupt();
+            c.engine->mask_fault_interrupt();
         }
     }
     if (first) {
@@ -462,9 +470,10 @@ void cleanup(Grant& g) {
     }
     detach_cpu(g);
     auto& d = devices[g.device];
+    auto& c = *d.controller;
     bool reusable = true, writes_retired = true;
     {
-        Lock unit(unit_control);
+        Lock groups(group_control);
         if (g.group.held() && !group_claims.close(g.group)) {
             debug::panic("device", "group revocation ownership lost");
         }
@@ -477,32 +486,32 @@ void cleanup(Grant& g) {
         // Device waits own only this grant's transition mutex. Other devices
         // and fault intake must progress even when this one never becomes idle.
         writes_retired = retire_cpu_writes(d);
-        reusable = !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) && writes_retired && idle(d);
+        reusable = !__atomic_load_n(&c.failed, __ATOMIC_ACQUIRE) && writes_retired && idle(d);
         if (reusable && d.domain->attached) {
             reusable = sanitize(d, g);
         }
         master(d, false);
         iommu::Engine::Completion completion;
         {
-            Lock unit(unit_control);
-            if (engine->admission(5, true) != iommu::QueueSpace::ready) {
+            Lock unit(c.submission);
+            if (c.engine->admission(5, true) != iommu::QueueSpace::ready) {
                 uncertain(); // Reserved containment capacity must remain available.
             }
-            if (d.domain->attached && !engine->block(*d.domain, &completion)) {
+            if (d.domain->attached && !c.engine->block(*d.domain, &completion)) {
                 uncertain();
             }
-            if (!engine->remove_interrupt(g.device, &completion)) {
+            if (!c.engine->remove_interrupt(g.device, &completion)) {
                 uncertain();
             }
 #if TUNIX_IOMMU_QUEUE_TEST
-            if (g.device == 0 && pressure_pending) {
+            if (g.device == 0 && c.pressure_pending) {
                 // Host verifies the real IQH/IQT delta before resuming consumption.
                 console::printf("device-queue: containment submitted round=%u\n",
-                                uint64_t(pressure_round));
+                                uint64_t(c.pressure_round));
             }
 #endif
         }
-        if (!engine->wait(completion)) {
+        if (!c.engine->wait(completion)) {
             uncertain();
         }
         if (!g.lifecycle.finish(g.publication)) {
@@ -524,10 +533,10 @@ void cleanup(Grant& g) {
         regs(d)[0x64 / 4] = ~0u;
     }
     {
-        Lock faults(fault_control);
+        Lock faults(c.faults);
         // Do not let a queued fault from the retiring requester blame its next
         // generation. Idle + context/IEC completion precedes this final drain.
-        drain_faults();
+        drain_faults(c);
     }
     {
         LockedIrq guard(g.event_lock);
@@ -537,7 +546,7 @@ void cleanup(Grant& g) {
     // A still-busy device is quarantined, and its arena/lease stays charged.
     {
         LockedIrq guard(catalog_lock);
-        reusable &= !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE);
+        reusable &= !__atomic_load_n(&c.failed, __ATOMIC_ACQUIRE);
         const uint32_t evidence = hardware_retirement | (reusable ? uint32_t(device_reusable) : 0u);
         if (!g.lifecycle.record_retirement(stamp, evidence) ||
             !(reusable ? g.lifecycle.retire(stamp) : g.lifecycle.quarantine(stamp))) {
@@ -546,7 +555,7 @@ void cleanup(Grant& g) {
     }
     if (reusable) {
         {
-            Lock unit(unit_control);
+            Lock groups(group_control);
             if (g.group.held() && !group_claims.release(g.group)) {
                 debug::panic("device", "group released without reuse proof");
             }
@@ -571,7 +580,7 @@ void cleanup(Grant& g) {
         g.events.notify();
         put(&g); // Membership pin; caller retains its own pin.
     } else {
-        const bool unit_fault = __atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE);
+        const bool unit_fault = __atomic_load_n(&c.failed, __ATOMIC_ACQUIRE);
         __atomic_store_n(&g.reason,
                          unsigned(unit_fault       ? TUNIX_DEVICE_REASON_UNIT_FAULT
                                   : writes_retired ? TUNIX_DEVICE_REASON_BUSY
@@ -589,16 +598,21 @@ void cleanup(Grant& g) {
     }
 }
 
-void worker(void*) {
+void worker(void* context) {
+    auto& c = *static_cast<Controller*>(context);
     for (;;) {
-        work_queue.wait([](void*) { return __atomic_load_n(&work_pending, __ATOMIC_ACQUIRE); },
-                        nullptr);
-        __atomic_store_n(&work_pending, false, __ATOMIC_RELEASE);
-        if (__atomic_exchange_n(&faults_pending, false, __ATOMIC_ACQ_REL)) {
-            Lock faults(fault_control);
-            drain_faults();
-            if (!__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) &&
-                !engine->unmask_fault_interrupt()) {
+        c.work_queue.wait(
+            [](void* p) {
+                return __atomic_load_n(&static_cast<Controller*>(p)->work_pending,
+                                       __ATOMIC_ACQUIRE);
+            },
+            &c);
+        __atomic_store_n(&c.work_pending, false, __ATOMIC_RELEASE);
+        if (__atomic_exchange_n(&c.faults_pending, false, __ATOMIC_ACQ_REL)) {
+            Lock faults(c.faults);
+            drain_faults(c);
+            if (!__atomic_load_n(&c.failed, __ATOMIC_ACQUIRE) &&
+                !c.engine->unmask_fault_interrupt()) {
                 uncertain();
             }
         }
@@ -666,7 +680,7 @@ unsigned ready(vfs::File& file) {
         LockedIrq guard(catalog_lock);
         if (!task ||
             (h.kind == Kind::supervisor
-                 ? !manager_is(*task->process, false)
+                 ? !manager_is(*task->process)
                  : !(g.incarnation == task->process->incarnation &&
                      g.image == __atomic_load_n(&task->process->image_epoch, __ATOMIC_ACQUIRE)))) {
             return TU_POLLERR;
@@ -764,8 +778,7 @@ long establish(user::Process& p, tunix_device_request& request, vfs::Transfer& t
         return error;
     }
     LockedIrq guard(catalog_lock);
-    if (manager_consumed || __atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) || dying(p) ||
-        input.closing()) {
+    if (manager_consumed || dying(p) || input.closing()) {
         return -TU_EPERM;
     }
     if (!pub.commit(input)) {
@@ -794,7 +807,8 @@ long select(user::Process& p, const tunix_device_request& request, vfs::File& in
     }
     for (unsigned i = 0; i < 2; ++i) {
         if (devices[i].record == request.id) {
-            return i;
+            return __atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE) ? -TU_EPERM
+                                                                                     : long(i);
         }
     }
     return -TU_ENODEV;
@@ -901,11 +915,14 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
         memory::deallocate(storage);
         return rejected;
     }
+    auto& c = *devices[index].controller;
+    AdmissionProvider admission_provider{&c, review_member};
     long result = -TU_ENOMEM;
     {
         Lock control(g->control);
         {
-            Lock unit(unit_control);
+            Lock groups(group_control);
+            Lock unit(c.submission);
             const auto error =
                 group_claims.acquire(g->authority, devices[index].record, edu::policy.limits,
                                      admission_provider, g->lifecycle, g->group);
@@ -930,7 +947,8 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
             request.generation = g->lifecycle.stamp().generation;
             result = pub.copy(request, transfer);
             if (!result) {
-                Lock unit(unit_control);
+                Lock groups(group_control);
+                Lock unit(c.submission);
                 if (group_claims.revalidate(g->authority, admission_provider, g->group) !=
                     AdmissionError::none) {
                     result = -TU_EIO;
@@ -1075,46 +1093,48 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     }
     Stamp stamp;
     auto& d = devices[g.device];
+    auto& c = *d.controller;
+    AdmissionProvider admission_provider{&c, review_member};
     iommu::Engine::Completion completion;
 #if TUNIX_IOMMU_QUEUE_TEST
     if (g.device == 1) {
-        if (pressure_generation == g.generation) {
+        if (c.pressure_generation == g.generation) {
             bool available;
             {
-                Lock unit(unit_control);
-                available = engine->admission(12) == iommu::QueueSpace::ready;
+                Lock unit(c.submission);
+                available = c.engine->admission(12) == iommu::QueueSpace::ready;
             }
             // Retry after the host resumes the actual queue. The diagnostic
             // completion storage survives the preceding EAGAIN and cleanup wait.
             // A still-full queue falls through to the ordinary admission gate.
-            if (available && pressure_pending) {
-                if (!engine->wait(pressure_completion)) {
+            if (available && c.pressure_pending) {
+                if (!c.engine->wait(c.pressure_completion)) {
                     uncertain();
                 }
-                Lock unit(unit_control);
-                pressure_pending = false;
+                Lock unit(c.submission);
+                c.pressure_pending = false;
             }
         } else {
-            Lock unit(unit_control);
-            if (pressure_pending || pressure_round == 3 || !engine->healthy()) {
+            Lock unit(c.submission);
+            if (c.pressure_pending || c.pressure_round == 3 || !c.engine->healthy()) {
                 uncertain();
             }
-            pressure_generation = g.generation;
-            ++pressure_round;
+            c.pressure_generation = g.generation;
+            ++c.pressure_round;
             // A real global IEC plus fenced wait costs two descriptors. Slot 7
             // is permanently unused by this two-device provider. No active
             // device table or DMA mapping is changed to manufacture pressure.
             for (unsigned i = 0; i < 119; ++i) {
-                if (engine->admission(2) != iommu::QueueSpace::ready ||
-                    !engine->remove_interrupt(7, &pressure_completion)) {
+                if (c.engine->admission(2) != iommu::QueueSpace::ready ||
+                    !c.engine->remove_interrupt(7, &c.pressure_completion)) {
                     uncertain();
                 }
             }
-            pressure_pending = true;
-            if (engine->admission(2) != iommu::QueueSpace::busy ||
-                engine->admission(12) != iommu::QueueSpace::busy ||
-                engine->admission(10, true) != iommu::QueueSpace::ready ||
-                engine->admission(18, true) != iommu::QueueSpace::busy || !engine->healthy() ||
+            c.pressure_pending = true;
+            if (c.engine->admission(2) != iommu::QueueSpace::busy ||
+                c.engine->admission(12) != iommu::QueueSpace::busy ||
+                c.engine->admission(10, true) != iommu::QueueSpace::ready ||
+                c.engine->admission(18, true) != iommu::QueueSpace::busy || !c.engine->healthy() ||
                 g.lifecycle.hardware_published()) {
                 uncertain();
             }
@@ -1122,13 +1142,14 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     }
 #endif
     {
-        Lock unit(unit_control);
+        Lock groups(group_control);
+        Lock unit(c.submission);
         if (group_claims.revalidate(g.authority, admission_provider, g.group) !=
             AdmissionError::none) {
             revoke(g);
             return -TU_EIO;
         }
-        const auto space = engine->admission(12);
+        const auto space = c.engine->admission(12);
         if (space == iommu::QueueSpace::busy) {
             return -TU_EAGAIN; // No lifecycle/table/hardware publication yet.
         }
@@ -1148,13 +1169,13 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             g.status_phase = TUNIX_DEVICE_ACTIVATING;
         }
         if (!g.lifecycle.publish_hardware(g.publication) ||
-            !engine->prepare(*d.domain, &completion) ||
-            !engine->map(*d.domain, 0x1000, g.physical, true, true, &completion) ||
-            !engine->map(*d.domain, 0x2000, g.physical + 4096, true, true, &completion)) {
+            !c.engine->prepare(*d.domain, &completion) ||
+            !c.engine->map(*d.domain, 0x1000, g.physical, true, true, &completion) ||
+            !c.engine->map(*d.domain, 0x2000, g.physical + 4096, true, true, &completion)) {
             uncertain();
         }
     }
-    if (!engine->wait(completion)) {
+    if (!c.engine->wait(completion)) {
         uncertain();
     }
     if (!master(d, true)) {
@@ -1171,15 +1192,15 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     for (;;) {
         bool submitted = false;
         {
-            Lock unit(unit_control);
-            const auto space = engine->admission(2);
+            Lock unit(c.submission);
+            const auto space = c.engine->admission(2);
             if (space == iommu::QueueSpace::invalid) {
                 uncertain();
             }
             if (space == iommu::QueueSpace::ready) {
-                if (!engine->interrupt(g.device, d.domain->requester,
-                                       x86::current_cpu().apic_id.value, d.message.vector,
-                                       &completion)) {
+                if (!c.engine->interrupt(g.device, d.domain->requester,
+                                         x86::current_cpu().apic_id.value, d.message.vector,
+                                         &completion)) {
                     uncertain();
                 }
                 submitted = true;
@@ -1199,10 +1220,10 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         }
         thread::sleep_until(clock::now() + 1000000);
     }
-    if (!engine->wait(completion)) {
+    if (!c.engine->wait(completion)) {
         uncertain();
     }
-    d.address[0] = engine->message_address(g.device);
+    d.address[0] = c.engine->message_address(g.device);
     d.address[1] = 0;
     *d.data = 0;
     *d.msi &= ~0x71u;
@@ -1314,11 +1335,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
             // Detached owner identity remains usable for inert terminal status.
             const bool owner = g.incarnation == p.incarnation &&
                                g.image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
-            if (h.kind == Kind::ticket ||
-                (h.kind == Kind::supervisor
-                     ? !manager_is(p, request.operation != TUNIX_DEVICE_STATUS &&
-                                          request.operation != TUNIX_DEVICE_REVOKE)
-                     : !owner)) {
+            if (h.kind == Kind::ticket || (h.kind == Kind::supervisor ? !manager_is(p) : !owner)) {
                 return -TU_EPERM;
             }
         }
@@ -1381,18 +1398,32 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
 }
 } // namespace
 
-bool initialize_lab(iommu::Engine& unit, iommu::Domain* domains, const acpi::Ecam& ecam,
+bool initialize_lab(iommu::Engine* const units[2], iommu::Domain* domains, const acpi::Ecam& ecam,
                     const pci::Function* const functions[2], const memory::DeviceMapping* mmio) {
-    if (!TUNIX_IOMMU_USER_LAB || initialized || unit.vendor() != iommu::Vendor::intel) {
+    if (!TUNIX_IOMMU_USER_LAB || initialized) {
         return false;
     }
     if (!group_claims.initialize(pci::platform_discovery(), pci::platform_catalog())) {
         return false;
     }
     runtime_ecam = ecam;
-    engine = &unit;
     for (unsigned i = 0; i < 2; ++i) {
         auto& d = devices[i];
+        if (!units[i] || units[i]->vendor() != iommu::Vendor::intel ||
+            !units[i]->interrupt_remapping_active()) {
+            return false;
+        }
+        unsigned c = 0;
+        while (c < controller_count && controllers[c].engine != units[i]) {
+            ++c;
+        }
+        if (c == controller_count) {
+            if (controller_count == 2) {
+                return false;
+            }
+            controllers[controller_count++].engine = units[i];
+        }
+        d.controller = &controllers[c];
         const auto& f = *functions[i];
         for (size_t n = 0; n < pci::platform_inventory().count; ++n) {
             if (pci::platform_inventory().functions[n].address == f.address) {
@@ -1421,11 +1452,14 @@ bool initialize_lab(iommu::Engine& unit, iommu::Domain* domains, const acpi::Eca
             return false;
         }
     }
-    if (!irq::create_message(fault_message, fault_interrupt, nullptr) ||
-        !engine->configure_fault_interrupt(fault_message.vector,
-                                           x86::current_cpu().apic_id.value) ||
-        !thread::create(worker, nullptr, {0})) {
-        return false;
+    for (unsigned i = 0; i < controller_count; ++i) {
+        auto& c = controllers[i];
+        if (!irq::create_message(c.fault_message, fault_interrupt, &c) ||
+            !c.engine->configure_fault_interrupt(c.fault_message.vector,
+                                                 x86::current_cpu().apic_id.value) ||
+            !thread::create(worker, &c, {0})) {
+            return false;
+        }
     }
     for (auto& d : devices) {
         if (!thread::create(device_worker, &d, {0})) {
@@ -1470,7 +1504,7 @@ void owner_lost(user::Process& p) {
         }
     }
     if (loss) {
-        wake_worker();
+        wake_worker(controllers[0]);
     }
 }
 

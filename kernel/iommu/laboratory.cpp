@@ -305,9 +305,10 @@ bool run(Work& work) {
     if (TUNIX_IOMMU_INTERRUPT_LAB && engine.vendor() == Vendor::intel) {
         const pci::Function* functions[] = {&inventory.functions[targets[0]],
                                             &inventory.functions[targets[1]]};
+        Engine* units[] = {&engine, &engine};
         if (!test_interrupts(engine, scopes, *work.ecam, functions, devices) ||
             (TUNIX_IOMMU_USER_LAB &&
-             !device::initialize_lab(engine, domains, *work.ecam, functions, devices))) {
+             !device::initialize_lab(units, domains, *work.ecam, functions, devices))) {
             return false;
         }
     }

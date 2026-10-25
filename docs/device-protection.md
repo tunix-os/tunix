@@ -1215,6 +1215,16 @@ bounded adapter intentionally serializes control transactions, not queue I/O.
 It is not the short state lock described in D0: it may span VM work/copyout and
 bounded hardware waits, while catalog, descriptor and IRQ state locks never do.
 A per-unit controller mutex serializes bounded table/command submission. Owned
+controller objects now retain the engine binding, submission/fault locks,
+fault IRQ/worker, containment latch and queue-test completion storage. Devices
+bind one controller for their boot-long lifetime. A separate group-index mutex
+serializes complete-catalog leases before taking a controller submission lock;
+cross-controller groups cannot borrow a sibling engine's provider evidence.
+Manager identity remains independent of unit health, while lease/activation
+admission checks the selected controller. Uncertain containment still closes all
+controllers and stops the platform. The current one-unit profiles retain their
+BIOS/OVMF, multifunction, queue-pressure and overflow coverage during this refactor.
+Owned
 completion tokens wait outside it, under the affected grant's transition mutex
 and Pending enrollment. The boot-long coherent status word is monotonic: fenced
 VT-d wait descriptors let a later completion subsume earlier batch markers
