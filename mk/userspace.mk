@@ -53,6 +53,8 @@ $(BUILD_DIR)/userspace/tests/service_execution.o: $(BUILD_DIR)/userspace/service
 $(BUILD_DIR)/userspace/tests/service_execution.o: SERVICE_TEST_CPPFLAGS := -DTUNIX_SERVICE_TEST_WAIT=$(SERVICE_TEST_WAIT_$(SERVICE_TEST_WAIT))
 -include $(USER_SERVICE_OBJECTS:.o=.d) $(BUILD_DIR)/userspace/tests/service_execution.d
 $(BUILD_DIR)/userspace/init.elf: $(USER_SERVICE_OBJECTS) $(BUILD_DIR)/userspace/tests/service_execution.o
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_launch.o
+-include $(BUILD_DIR)/userspace/tests/service_launch.d
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"

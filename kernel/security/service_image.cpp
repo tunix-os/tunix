@@ -50,10 +50,10 @@ bool initialize() {
             return false;
         }
     }
-    console::write("service-policy: compiled ceilings validated; live role grants pending\n");
+    console::write("service-policy: compiled ceilings validated\n");
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     console::write(
-        "service-image: Ed25519/SHA-512 verified init and edu-driver; authority unchanged\n");
+        "service-image: Ed25519/SHA-512 verified init and edu-driver; identity only\n");
     return true;
 }
 
@@ -72,5 +72,21 @@ bool identify(const uint8_t* image, size_t bytes, Role& role) {
         }
     }
     return true; // Unsigned application, not an authenticated service image.
+}
+
+bool backing(Role role, const uint8_t*& image, size_t& bytes) {
+    image = nullptr;
+    bytes = 0;
+    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
+        return false;
+    }
+    for (const auto& entry : entries) {
+        if (entry.role == role) {
+            image = entry.image;
+            bytes = entry.end - entry.image;
+            return true;
+        }
+    }
+    return false;
 }
 }

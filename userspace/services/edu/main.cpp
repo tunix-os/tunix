@@ -5,9 +5,85 @@
 #include <sys/socket.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tunix/service.h>
+#include <pthread.h>
 
-extern "C" int main(int argc, char** argv, char**) {
+namespace {
+int bootstrap(char** env) {
     using edu::check;
+    if (tunix_service_role() != TU_ROLE_EDU) {
+        return 77; // An ordinary invocation of this signed file has no role.
+    }
+    check(env && !*env && getuid() == 1 && geteuid() == 1 && getgid() == 1 && getegid() == 1 &&
+              getgroups(0, nullptr) == 0,
+          "controlled credentials and environment");
+    uint64_t rights;
+    check(!tunix_device_rights_get(&rights) && !rights, "no inherited device rights");
+    check(fcntl(0, F_GETFD) == -1 && errno == EBADF, "no inherited stdin");
+    for (int fd = 1; fd <= 2; ++fd) {
+        check(!tunix_fd_rights_get(fd, &rights) && rights == (TU_RIGHT_WRITE | TU_RIGHT_STAT),
+              "fresh attenuated diagnostics");
+    }
+    for (int fd = 3; fd < 256; ++fd) {
+        check(fcntl(fd, F_GETFD) == -1 && errno == EBADF, "no inherited descriptors");
+    }
+    struct sigaction action{};
+    check(!sigaction(SIGUSR1, nullptr, &action) && action.sa_handler == SIG_DFL,
+          "fresh signal dispositions");
+#if TUNIX_SELF_TESTS
+    pthread_t worker;
+    check(
+        !pthread_create(
+            &worker, nullptr,
+            [](void*) -> void* { return reinterpret_cast<void*>(uintptr_t(tunix_service_role())); },
+            nullptr),
+        "role worker creation");
+    void* worker_role;
+    check(!pthread_join(worker, &worker_role) && uintptr_t(worker_role) == TU_ROLE_EDU,
+          "threads share process role");
+    char missing[] = "/missing", name[] = "/bin/edu-driver";
+    char after[] = "--service-after-exec";
+    char* args[]{name, after, nullptr};
+    char* empty[]{nullptr};
+    check(execve(missing, args, empty) == -1 && errno == ENOENT &&
+              tunix_service_role() == TU_ROLE_EDU,
+          "failed exec retains role");
+    const auto child = fork();
+    check(child >= 0, "controlled service fork");
+    if (!child) {
+        check(tunix_service_role() == TU_ROLE_NONE, "service child has no role");
+        execve(name, args, empty);
+        _exit(94);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 42,
+          "ordinary signed exec has no role");
+    check(!raise(SIGSTOP), "service lifecycle checkpoint");
+    execve(name, args, empty);
+    check(false, "controlled service exec");
+#else
+    printf("service-launch: EDU role ready; hardware grants pending\n");
+    for (;;) {
+        pause();
+    }
+#endif
+    return 1;
+}
+}
+
+extern "C" int main(int argc, char** argv, char** env) {
+    using edu::check;
+    if (argc == 2 && !strcmp(argv[1], "--service-bootstrap")) {
+        return bootstrap(env);
+    }
+#if TUNIX_SELF_TESTS
+    if (argc == 2 && !strcmp(argv[1], "--service-after-exec")) {
+        check(tunix_service_role() == TU_ROLE_NONE, "successful exec drops role");
+        check(tunix_service_start(TU_ROLE_EDU) == -1 && errno == EPERM,
+              "exec image cannot reacquire role");
+        return 42;
+    }
+#endif
     if (argc == 3 && !strcmp(argv[1], "--retired-exec")) {
         check(fcntl(atoi(argv[2]), F_GETFD) == -1 && errno == EBADF,
               "exec closes operating handle");

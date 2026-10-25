@@ -14,8 +14,8 @@ from smoke import LOCAL_QEMU, SGR
 import uefi
 
 ROOT = Path(__file__).resolve().parents[1]
-VERIFIED = 'service-image: Ed25519/SHA-512 verified init and edu-driver; authority unchanged'
-POLICY = 'service-policy: compiled ceilings validated; live role grants pending'
+VERIFIED = 'service-image: Ed25519/SHA-512 verified init and edu-driver; identity only'
+POLICY = 'service-policy: compiled ceilings validated'
 REJECTED = 'build authentication failed before userspace'
 # Internal x86-64 C++ fixture layout, not a serialized policy ABI. Check the
 # expected role/ABI prefix before altering it; source/ELF symbols remain required.
@@ -63,6 +63,7 @@ def boot(args, image, case, directory):
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
                     if case == 'valid' and 'keytest: ready>' in text:
                         if (VERIFIED not in text or POLICY not in text or
+                                'service-launch: init role active' not in text or
                                 'service-demo: passed' not in text or '[panic]' in text):
                             raise RuntimeError('missing authenticated production service execution')
                         return
@@ -75,7 +76,11 @@ def boot(args, image, case, directory):
                                 'userspace: init PID=' in text or VERIFIED in text):
                             raise RuntimeError('incorrect rejection phase or userspace ran')
                         return
-                    if '[panic]' in text or process.poll() is not None or (case != 'valid' and VERIFIED in text):
+                    # Serial reads may stop between the panic prefix and its
+                    # expected rejection message. Judge unexpected panics only
+                    # after the complete line arrives, not an arbitrary chunk.
+                    panic = any('[panic]' in line for line in text.split('\n')[:-1])
+                    if panic or process.poll() is not None or (case != 'valid' and VERIFIED in text):
                         raise RuntimeError('unexpected guest result; see ' + str(serial))
                     time.sleep(.1)
                 raise RuntimeError('guest timeout; see ' + str(serial))

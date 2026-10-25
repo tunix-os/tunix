@@ -216,8 +216,15 @@ record and SHA-512 of the entire ELF. It grants no new capabilities and leaves t
 laboratory manager path intact. Ordinary unsigned applications remain supported.
 Stage 2 validates compiled init/EDU role ceilings before identity publication.
 Read `service_policy.hpp` for exact launch/device/endpoint eligibility and budgets;
-these are metadata/pure admission helpers, not live instance or grant enforcement.
-Prepared/retained/quarantined authority must remain charged in stages 3–4.
+stage 3 enforces instance slots, while device/publication budgets remain metadata.
+Controlled launch uses exact verified static backing and fresh configured process
+state. Init may start EDU; ordinary exec/fork never claims a role. Same-process
+threads share it; cross-process CLONE_VM/CLONE_FILES from active roles is refused.
+Successful exec/exit revokes roles. Slots stay charged through actual process
+destruction, including retained ancestry/zombies. Stage 4 must retain leases and
+charges through all grant/publication cleanup and quarantine.
+`test-service-instance` checks the production ledger under sanitizers;
+`test-service-launch` and `test-service-launch-uefi` qualify live role lifetimes.
 `test-service-policy` runs sanitizer checks against the production implementation
 and is included in `make test`. The image VM tests also reject a damaged profile.
 Use ChaCha20-Poly1305 when a future protocol needs AEAD; no image encryption is

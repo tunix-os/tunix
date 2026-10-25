@@ -4,8 +4,8 @@ The accepted initial architecture makes the kernel the chief grant authority for
 first-party OS services. A build-approved executable identifies a service role;
 a compiled kernel role profile defines its maximum hardware, resource,
 privileged-operation and protected-service-publication permissions. The kernel
-will authorize particular running instances through a controlled launch path.
-Being signed will not make ordinary exec acquire those permissions.
+authorizes particular running instances through a controlled launch path.
+Being signed does not make ordinary exec acquire those permissions.
 
 This replaces a userspace manager hierarchy as the next required milestone.
 Delegation to a future policy service remains possible within an explicit kernel
@@ -26,14 +26,17 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
    define hardware-policy eligibility, budgets,
    protected publication/connect permissions, permitted privileged operations and
    instance limits. Boot validates the complete table before publishing image
-   identities. Live role instances/accounting and issuance remain stages 3–4;
-   existing laboratory manager/ticket grants remain unchanged.
-3. **Controlled service launch:** kernel-approved boot/start/restart entries,
+   identities. Instance accounting is implemented in stage 3; device/publication
+   issuance and their resource charges remain stage 4. Existing laboratory
+   manager/ticket grants remain unchanged.
+3. **Controlled service launch:** implemented kernel-approved boot/start entries,
    controlled arguments/environment/descriptors, and instance ownership bound to
    process incarnation and image epoch. An ordinary invocation of a signed file
    must not claim an OS service role. Initially use static executables without
    unapproved interpreters, shared libraries or plugins. Successful exec drops
-   role authority; failed pre-commit exec preserves the old instance.
+   role authority; failed pre-commit exec preserves the old instance. Init starts
+   with its boot role. Its controlled EDU start entry currently bootstraps a role
+   without hardware grants; real driver grant/publication integration is stage 4.
 4. **Grant and publication integration:** issue existing restricted hardware and
    IPC handles from the role profile, reserve protected service identities, and
    connect role loss to existing revoke/retirement/quarantine accounting. Runtime
@@ -118,7 +121,7 @@ grants. Restart must first satisfy the old instance's cleanup and reuse gates.
 There is no wildcard privileged-operation mask, delegation, raw PCI access or
 ability to modify profiles. Init has no hardware permission merely because it
 can request a driver start. Fork does not create another authorized instance;
-the launch integration must enforce this along with successful-exec role loss.
+the launch integration enforces this along with successful-exec role loss.
 
 The extra budgets cover authority resources, not all process allocations. Normal
 task/creation-UID, VM, descriptor and IPC limits still apply independently. Device
@@ -128,16 +131,15 @@ DMA backing; they do not mean IOVA span or general heap bytes. MMIO effects/exte
 come from the reviewed device policy. Publication counts mean live or reserved
 protected listeners, not connected clients or private-scope listeners.
 
-Prepared, active, revoking and quarantined grants remain charged. A service exit
-does not reset its per-instance budget or release its role-wide charges. The
-instance slot also remains charged until the instance's retained authority is
-reclaimed. Reclaiming backing and making a device reusable are separate proofs.
+Stage 4 must keep prepared, active, revoking and quarantined grants charged.
+A service exit must not reset its per-instance budget or release role-wide
+charges. Reclaiming backing and making a device reusable are separate proofs.
 The pure `fits`/`instance_fits` checks reject overflow and over-ceiling usage; zero
-ceilings deny new allocations. They do not themselves reserve anything. Stages
-3–4 must serialize admission
-and charging across both the instance and role totals, retain rollback obligations,
+ceilings deny new allocations. They do not themselves reserve anything. Stage 3
+serializes retained-instance accounting; stage 4 must additionally serialize
+resource charging across both instance and role totals, retain rollback obligations,
 and release only after actual reclamation. This prevents restart from bypassing a
-quarantined allocation. No live role budget enforcement is claimed at stage 2.
+quarantined allocation. Device/publication budget enforcement remains pending.
 
 Protected endpoint rules use exact canonical names (1–63 lowercase ASCII letters,
 digits, dots or hyphens), a nonzero protocol version and publish/connect rights.
@@ -158,6 +160,78 @@ The entire table and every registered image role are checked before userspace;
 validation failure stops startup. Eligibility queries belong at launch/grant setup,
 not the device/IPC data path. Mutable policy, independent manager delegation,
 untrusted manifests and per-call signature checks remain out of scope.
+
+## Controlled launch and instance lifetime
+
+`TU_SERVICE_CONTROL` (542) has two operations exposed through
+`<tunix/service.h>`: `tunix_service_role()` queries the caller's active role, and
+`tunix_service_start(role)` requests a compiled start entry and returns a child
+PID. Nonzero reserved arguments and unknown operations are rejected. The role ID
+is descriptive, not a capability; UID 0, parentage, a copied ID or an ordinary
+exec of a signed image cannot authorize START. Only init's active role may start
+EDU. Init itself is kernel-boot-only. Capability-mode callers cannot start roles.
+The returned child uses ordinary wait/signal supervision; a PID is not a stable
+service credential or a grant handle.
+
+The kernel selects exact boot-verified immutable image backing, bypassing pathname
+selection. Controlled load requires the expected authenticated role, no ELF
+interpreter, and the static relocation path, which rejects external dependencies.
+Normal unsigned/dynamic applications keep their existing loader behavior. Init's
+startup image now follows this same controlled static-image requirement.
+
+EDU starts with fixed argv `[/bin/edu-driver, --service-bootstrap]`, empty env,
+fresh VM/TLS/xstate/shadow stacks, default signal dispositions/mask, cwd `/`, umask
+0077 and UID/GID 1 for real/effective/saved IDs, with no supplementary groups.
+Its descriptor table is new: fd 0 is absent, fds 1/2 are fresh console descriptions
+limited to write/stat, and no other descriptors or legacy device rights are
+inherited. The kernel installs these explicit diagnostics; UID 1 cannot open the
+console by pathname. The caller supplies no argv, environment, image, device
+selector, descriptor, resource ceiling or alternate launch program. Credentials
+are an initial compiled launch choice, not an authorization substitute. Normal
+task/UID admission still applies. The parent relationship is retained solely for
+ordinary supervision; caller signal handlers, file table, cwd, credentials and
+limits are not used as the service's startup context.
+
+`service_instance::Ledger` is a pure, externally serialized admission/lifecycle
+helper. The kernel uses a short spinlock for its instance charges and role reads;
+no allocation, load, user copy or wait runs under that lock. A process-embedded,
+noncopyable lease reserves a role slot before image/task preparation and remains
+inert until successful load and activation bind it to that process incarnation
+and image epoch. Failed preparation drops the unpublished process and its charge.
+The caller image mutex serializes START against exec, and termination is checked
+again before publication. There is no periodic scan or data-path role lookup.
+Lease membership is immutable between process publication and final destruction;
+pinned ordinary processes skip this lock entirely during fork/exit and role queries.
+
+Same-process threads use their process role. Ordinary fork gets an independent
+process with no role; the lease is never copied. Active role holders cannot create
+a separate process using `CLONE_VM` or `CLONE_FILES`: such a process could mutate
+the authorized instance's code/data or descriptor authority. Ordinary applications
+retain these clone modes, and same-process pthreads remain supported. Fork does
+not grant hardware authority; existing device-claim fork restrictions also remain.
+
+Process termination revokes the role, as does successful exec at its commit point
+after other threads retire. Failed exec preserves it. Closed leases cannot be
+reactivated, even for the same signed image. Instance slots remain charged until
+the owning process object is actually destroyed, after its tasks, VM, files,
+controller cleanup, wait ownership and remaining process pins have retired. This
+intentionally includes zombies, retained ancestry and a live ordinary program
+that replaced a role through exec. It is conservative: supervisors must finish
+old-process cleanup before expecting that slot back. A start after cleanup is a
+new incarnation, not reuse of an old lease. No auto-restart loop is introduced.
+`waitpid` may return before the reaper drops its final process pin, so a supervisor
+must tolerate a transient `EAGAIN` after wait completion; it is not proof of a leak.
+
+This stage enforces live **instance slots**. It issues no new hardware/IPC grants,
+so DMA, IRQ, grant-count and publication charging are still stage 4. That integration
+must keep each lease alive through all grant/publication retirement, especially
+quarantine; process exit alone is not proof that hardware resources are reclaimable.
+The existing laboratory manager path and inherited bootstrap PIT capability remain
+separate authority paths pending explicit migration; neither is inherited by a
+controlled EDU start. The production EDU bootstrap
+reports its role and parks awaiting the later grant integration; it is not yet a
+working hardware service through this new entry. With SELF_TESTS=1, that entry instead
+exercises startup context, thread/fork behavior, a supervised stop, and exec loss.
 
 ## Build key lifetime
 
@@ -207,10 +281,21 @@ aliasing and protected publication/connect conflicts. It also compiles the kerne
 implementation and is part of `make test`. WAITPKG, AUTO and masked fallback service
 execution remain required regression coverage while building live authority.
 
-Stage 2 passed the full host suite, five BIOS and five OVMF image/policy boot cases,
-and the existing BIOS/OVMF EDU userspace DMA/IRQ suites on the N100. Sequential
-two-vCPU service runs passed pinned WAITPKG, AUTO and masked fallback. The required
-WAITPKG sample qualified common TSC/CPL3, recorded 2,016 worker hardware attempts
-and zero PAUSE fallback. Logs, result hashes and affinity reports are retained
-locally under `build/service-policy-evidence/`; these are functional results, not
-performance or physical-hardware qualification.
+`test-service-instance` checks the production ledger with ASan/UBSan: preparing,
+active and revoked limits; wrong-ledger/incarnation/image denial; rollback,
+retained charges, repeated reuse and terminal identity values. It is in `make test`.
+`test-service-launch` includes the pinned-capable BIOS service suite;
+`test-service-launch-uefi` exercises the same launch and service wait contracts
+under OVMF. Use `SERVICE_TEST_WAIT=waitpkg` explicitly on the N100, alongside AUTO
+and masked fallback. Guest tests check poisoned caller context, root/fork/ordinary
+signed-exec denial, same-process threads, clone-sharing refusal, failed/successful
+exec, two-instance exhaustion, termination and repeated restart. The existing
+production image/tampering suites also require init's active role. These are VM
+functional checks, not performance or physical-hardware qualification.
+
+The N100 qualification passed the full host suite, BIOS/OVMF launch checks,
+production image/policy tampering suites, and the existing EDU DMA/IRQ suites.
+Pinned two-vCPU WAITPKG runs recorded 2,042 worker hardware attempts on BIOS and
+2,021 on OVMF, both with zero PAUSE fallback and common-TSC/CPL3 qualification.
+AUTO and explicitly masked fallback also passed. Local serial, result and affinity
+evidence is retained under `build/service-launch-evidence/`.

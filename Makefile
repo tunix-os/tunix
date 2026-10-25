@@ -33,6 +33,8 @@ help:
 	  'make test-queued-spinlock  Opt-in 16-thread host contention stress (CPU intensive)' \
 	  'make test-service-signing  Check Ed25519/SHA-512 records and build-key lifetime' \
 	  'make test-service-policy   Check compiled service-role ceilings and denial rules' \
+	  'make test-service-instance Check role-instance binding and retained-slot accounting' \
+	  'make test-service-launch   Check controlled launches and service execution (also -uefi)' \
 	  'make test-service-images   Boot signed/tampered images (also -uefi)' \
 	  'make test-service-state  Validate private service protocol, lifecycle and credits' \
 	  'make test-device-contract  Validate device lifecycle, retirement and checked ranges' \

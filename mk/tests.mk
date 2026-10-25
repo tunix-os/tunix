@@ -539,6 +539,19 @@ $(BUILD_DIR)/tests/device_admission_test: $(DEVICE_ADMISSION_SOURCES) kernel/inc
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(DEVICE_ADMISSION_SOURCES) -o "$@"
 
 .PHONY: test-service-execution
+.PHONY: test-service-launch test-service-launch-uefi
+test-service-launch: test-service-execution
+test-service-launch-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/service-test" BASH=0 SELF_TESTS=1 SERVICE_TEST_WAIT="$(SERVICE_TEST_WAIT)"
+	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/service-test/images/tunix-uefi.img" \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --timeout 120 \
+	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
+	  --expect 'keytest: ready>' \
+	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
+	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
+	  --require 'userspace: bounded service execution passed'
 SERVICE_TEST_CPUS ?= 2
 SERVICE_TEST_AFFINITY_REPORT ?= $(BUILD_DIR)/service-test/results/$(SERVICE_TEST_WAIT)-affinity.json
 test-service-execution: check-qemu
@@ -549,6 +562,7 @@ test-service-execution: check-qemu
 	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
 	  --expect-any 'service-execution: FAILED' \
 	  --expect 'keytest: ready>' --require 'userspace: bounded service execution passed' \
+	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
 	  --require 'userspace: service client unknown/restart passed' \
 	  --require 'userspace: service client reply validation passed' \
@@ -930,6 +944,16 @@ $(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include
 test-service-policy: $(BUILD_DIR)/tests/service_policy_test $(BUILD_DIR)/kernel/security/service_policy.o
 	$(BUILD_DIR)/tests/service_policy_test
 test: test-service-policy
+
+SERVICE_INSTANCE_SOURCES := tests/service_instance_test.cpp kernel/security/service_instance.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
+$(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_INSTANCE_SOURCES) -o "$@"
+.PHONY: test-service-instance
+test-service-instance: $(BUILD_DIR)/tests/service_instance_test $(BUILD_DIR)/kernel/security/service_instance.o
+	$(BUILD_DIR)/tests/service_instance_test
+test: test-service-instance
 
 .PHONY: service-image-build test-service-images test-service-images-uefi
 service-image-build: check-qemu

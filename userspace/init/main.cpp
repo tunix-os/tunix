@@ -1,6 +1,8 @@
 extern "C" void device_tests();
+extern "C" void service_launch_tests();
 #include <tunix.h>
 #include <tunix/futex_hash.hpp>
+#include <tunix/service.h>
 extern "C" void pthread_tests();
 extern "C" void sync_tests();
 extern "C" void atfork_tests();
@@ -830,6 +832,14 @@ int vfs_exec_child(void*) {
 }
 
 void vfs_tests() {
+    // Shared-table coverage runs as an ordinary process. Authorized role
+    // instances deliberately forbid CLONE_FILES into a separate process.
+    const auto runner = fork();
+    check(runner >= 0, "VFS ordinary process");
+    if (runner) {
+        check(WEXITSTATUS(collect(runner)) == 0, "VFS ordinary process completion");
+        return;
+    }
     struct stat status;
     check(stat("/", &status) == 0 && S_ISDIR(status.st_mode), "root stat");
     check(stat("/dev/tty0", &status) == 0 && S_ISCHR(status.st_mode) && status.st_rdev,
@@ -927,6 +937,7 @@ void vfs_tests() {
     for (auto descriptor : descriptors)
         close(descriptor);
     print("userspace: VFS/devfs/descriptors passed\n");
+    _exit(0);
 }
 
 void irq_tests() {
@@ -961,6 +972,7 @@ void irq_tests() {
 extern "C" int main(int argc, char** argv, char**) {
     check(argc == 1 && argv && getpid() == 1 && getppid() == 0 && gettid() == 1,
           "init identity/stack");
+    check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
 #if TUNIX_IOMMU_USER_LAB
     device_tests();
@@ -983,6 +995,7 @@ extern "C" int main(int argc, char** argv, char**) {
     libc_time_tests();
     libc_environment_tests();
     fork_tests();
+    service_launch_tests();
     clone_tests();
     futex_tests();
     shadow_tests();

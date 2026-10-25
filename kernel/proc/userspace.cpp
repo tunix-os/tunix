@@ -12,11 +12,15 @@
 #include <kernel/smp.hpp>
 #include <tunix/elf_properties.hpp>
 #include <tunix/tls_layout.hpp>
+#include <tunix/service.h>
 
 extern "C" [[noreturn]] void x86_enter_user(kernel::x86::InterruptFrame*);
 
 namespace kernel::user {
 namespace {
+static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
+              uint32_t(service_image::Role::init) == TU_ROLE_INIT &&
+              uint32_t(service_image::Role::edu_driver) == TU_ROLE_EDU);
 
 // Permanent CPU-local queues own creator references after off-stack publication.
 struct alignas(64) Reaper {
@@ -30,6 +34,27 @@ struct alignas(64) Reaper {
 };
 
 Reaper reapers[x86::max_cpus];
+SpinLock service_lock;
+service_instance::Ledger service_ledger;
+
+service_image::Role service_role(Process& p) {
+    if (!p.service.held()) {
+        return service_image::Role::none;
+    }
+    LockedIrq guard(service_lock);
+    return __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE)
+               ? service_image::Role::none
+               : service_ledger.role(p.service, p.incarnation,
+                                     __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE));
+}
+
+void revoke_service(Process& p) {
+    if (!p.service.held()) {
+        return;
+    }
+    LockedIrq guard(service_lock);
+    service_ledger.revoke(p.service);
+}
 
 void enqueue_task(Task& task) {
     auto& queue = reapers[task.reaper_cpu];
@@ -79,6 +104,12 @@ void destroy_task_storage(Task* task) {
 }
 
 void destroy_process_storage(Process* process) {
+    if (process->service.held()) {
+        LockedIrq guard(service_lock);
+        if (!service_ledger.reclaim(process->service)) {
+            debug::panic("service", "live role at process destruction");
+        }
+    }
     auto charge = static_cast<task_resource::Ticket&&>(process->charge);
     auto* account = process->resource_owner;
     memory::deallocate(process);
@@ -153,7 +184,8 @@ long string(Space& space, uintptr_t address, char* output, size_t capacity) {
 
 // The registry owns a process until its wait status is consumed. Preparation
 // stays invisible (building), and failure drops every resource before reuse.
-Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* error = nullptr) {
+Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* error = nullptr,
+                         bool controlled_service = false) {
     if (error)
         *error = task_resource::Error::memory;
     task_resource::Ticket metadata;
@@ -181,7 +213,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         put(*p);
         return nullptr;
     }
-    if (parent) {
+    if (parent && !controlled_service) {
         {
             LockedIrq guard(parent->authority_lock);
             p->credentials = parent->credentials;
@@ -219,7 +251,21 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             put(*p);
             return nullptr;
         }
-        p->capabilities = 1ull << TU_DEVICE_PIT;
+        if (controlled_service) {
+            // Fresh descriptors, signals, cwd and credentials; the parent is
+            // only the wait/supervision relationship, never a startup manifest.
+            p->credentials.user = p->credentials.group = {1, 1, 1};
+            p->creation_mask = 0077;
+            vfs::close(*p->files, 0);
+            for (int fd = 1; fd <= 2; ++fd) {
+                if (vfs::rights_limit(*p->files, fd, TU_RIGHT_WRITE | TU_RIGHT_STAT)) {
+                    put(*p);
+                    return nullptr;
+                }
+            }
+        } else {
+            p->capabilities = 1ull << TU_DEVICE_PIT;
+        }
     }
     if (!reserve_user_process(*p)) {
         put(*p);
@@ -547,9 +593,11 @@ bool relocate_static(Space& space, const Loaded& object) {
 }
 
 Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
-            const security::Credentials* authority = nullptr) {
+            const security::Credentials* authority = nullptr,
+            service_image::Role required_role = service_image::Role::none) {
     service_image::Role identity;
-    if (!service_image::identify(image.begin, image.end - image.begin, identity)) {
+    if (!service_image::identify(image.begin, image.end - image.begin, identity) ||
+        (required_role != service_image::Role::none && identity != required_role)) {
         return nullptr;
     }
     auto* space = create_space();
@@ -559,6 +607,9 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     uintptr_t entry = 0;
     if (!load_object(*space, image, main, false))
         goto fail;
+    if (required_role != service_image::Role::none && main.interpreter[0]) {
+        goto fail; // Controlled roles require the authenticated static image alone.
+    }
     space->image_entry = main.entry;
     space->image_phdr = main.phdr;
     space->image_phnum = main.elf->phnum;
@@ -841,6 +892,7 @@ void reap_task(Task& task) {
     if (p.pid == 1)
         debug::panic("init", "PID 1 exited");
     p.charge.retire();
+    revoke_service(p);
     device::owner_lost(p);
     ipc::semaphore_exit(p);
     auto* files = p.files;
@@ -1068,6 +1120,11 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         parent.image_lock.unlock();
         return -TU_EBUSY;
     }
+    if (!same_process && (flags & (TU_CLONE_VM | TU_CLONE_FILES)) &&
+        service_role(parent) != service_image::Role::none) {
+        parent.image_lock.unlock();
+        return -TU_EPERM; // An unendorsed process must not mutate a role's image/FD table.
+    }
     task_resource::Error creation_error = task_resource::Error::none;
     Process* child = same_process ? &parent : prepare_process(&parent, flags, &creation_error);
     if (!child) {
@@ -1137,6 +1194,7 @@ void terminate(Process& p, int status) {
             __atomic_store_n(&t->thread->interrupt_requested, true, __ATOMIC_RELEASE);
         }
     }
+    revoke_service(p);
     device::owner_lost(p);
     wake_interruptible(p);
 }
@@ -1159,6 +1217,7 @@ void terminate(Process& p, int status) {
         }
     }
     if (__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE)) {
+        revoke_service(p);
         device::owner_lost(p);
     }
     thread::exit_current();
@@ -1349,6 +1408,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         return -TU_EAGAIN;
     }
     device::exec_detach(p);
+    revoke_service(p); // Only committed exec drops authority; preparation failures retain it.
     if (p.image_epoch == UINT64_MAX) {
         debug::panic("device", "image epoch exhausted");
     }
@@ -1399,6 +1459,98 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     return 0;
 }
 
+long service_control(uint64_t operation, uint64_t target) {
+    using service_image::Role;
+    auto& parent = *current_task()->process;
+    if (operation == TU_SERVICE_SELF) {
+        return target ? -TU_EINVAL : long(service_role(parent));
+    }
+    if (operation != TU_SERVICE_START || target > UINT32_MAX) {
+        return -TU_EINVAL;
+    }
+    ImageGuard image_guard(parent);
+    if (!image_guard) {
+        return -TU_EAGAIN;
+    }
+    const auto* profile = service_policy::lookup(service_role(parent));
+    const auto role = Role(target);
+    if (!profile || !service_policy::may_launch(*profile, role) || capability_mode(parent)) {
+        return -TU_EPERM;
+    }
+    // Stage 3 has one configured start entry. The driver waits for the later
+    // grant integration; no laboratory tickets, private scopes or caller FDs
+    // are smuggled through the authenticated launch path.
+    if (role != Role::edu_driver) {
+        return -TU_EPERM;
+    }
+    const uint8_t* data;
+    size_t bytes;
+    if (!service_image::backing(role, data, bytes)) {
+        return -TU_ENOEXEC;
+    }
+    task_resource::Error creation_error;
+    auto* child = prepare_process(&parent, 0, &creation_error, true);
+    if (!child) {
+        return creation_error == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
+    }
+    bool reserved;
+    {
+        LockedIrq guard(service_lock);
+        reserved =
+            service_ledger.reserve(child->service, role, child->incarnation, child->image_epoch);
+    }
+    if (!reserved) {
+        remove_process(*child);
+        return -TU_EAGAIN;
+    }
+    auto* args = object<Arguments>();
+    if (!args) {
+        remove_process(*child);
+        return -TU_ENOMEM;
+    }
+    const char* words[]{"/bin/edu-driver", "--service-bootstrap"};
+    for (auto* word : words) {
+        args->offsets[args->argc++] = args->used;
+        do {
+            args->data[args->used++] = *word;
+        } while (*word++);
+    }
+    x86::InterruptFrame frame;
+    uintptr_t tls;
+    child->space = load({data, data + bytes}, frame, tls, &child->credentials, role);
+    const bool loaded = child->space && initial_stack(*child->space, frame, *args);
+    memory::deallocate(args);
+    if (!loaded) {
+        remove_process(*child);
+        return -TU_ENOEXEC;
+    }
+    child->descriptor.root = child->space->root;
+    process::set_address_space(*child->kernel_owner, child->descriptor);
+    auto* task = prepare_task(*child, frame, nullptr, false, &creation_error);
+    if (!task) {
+        remove_process(*child);
+        return creation_error == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
+    }
+    bool activated;
+    {
+        LockedIrq guard(service_lock);
+        activated = !__atomic_load_n(&parent.dying, __ATOMIC_ACQUIRE) &&
+                    !__atomic_load_n(&child->dying, __ATOMIC_ACQUIRE) &&
+                    service_ledger.activate(child->service, child->incarnation, child->image_epoch);
+    }
+    if (!activated) {
+        discard_task(*task);
+        remove_process(*child);
+        return -TU_EAGAIN;
+    }
+    task->thread->machine.fs_base = tls;
+    const auto pid = child->pid;
+    __atomic_store_n(&child->state, State::live, __ATOMIC_RELEASE);
+    __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
+    thread::start(*task->thread);
+    return pid;
+}
+
 bool start() {
     return thread::create(
                [](void*) {
@@ -1435,9 +1587,18 @@ bool start() {
                    uintptr_t tls;
                    const uint8_t* data;
                    size_t bytes;
-                   if (vfs::image(vfs::root(), "/bin/init", data, bytes))
-                       debug::panic("vfs", "init lookup failed");
-                   p->space = load({data, data + bytes}, frame, tls);
+                   if (!service_image::backing(service_image::Role::init, data, bytes)) {
+                       debug::panic("service", "init backing unavailable");
+                   }
+                   {
+                       LockedIrq guard(service_lock);
+                       if (!service_ledger.reserve(p->service, service_image::Role::init,
+                                                   p->incarnation, p->image_epoch)) {
+                           debug::panic("service", "init instance reservation failed");
+                       }
+                   }
+                   p->space = load({data, data + bytes}, frame, tls, nullptr,
+                                   service_image::Role::init);
                    Arguments args;
                    const char* name = "/bin/init";
                    for (unsigned i = 0; name[i]; ++i)
@@ -1454,6 +1615,13 @@ bool start() {
                    if (!task)
                        debug::panic("user", "init thread preparation failed");
                    task->thread->machine.fs_base = tls;
+                   {
+                       LockedIrq guard(service_lock);
+                       if (!service_ledger.activate(p->service, p->incarnation, p->image_epoch)) {
+                           debug::panic("service", "init instance activation failed");
+                       }
+                   }
+                   console::write("service-launch: init role active\n");
                    __atomic_store_n(&p->state, State::live, __ATOMIC_RELEASE);
                    __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
                    thread::start(*task->thread);

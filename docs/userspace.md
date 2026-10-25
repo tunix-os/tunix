@@ -31,6 +31,16 @@ remain future work. See [the IPC contract](ipc.md) for credentials, confinement,
 channels/pipes, UNIX socket pairs, scoped services, descriptor passing, shared
 backing/seals, SPSC rings and the implemented POSIX/SysV compatibility subsets.
 
+Init receives a kernel-authorized service role tied to its authenticated static
+image and process incarnation. `<tunix/service.h>` exposes self-role lookup and
+controlled start of compiled entries; the current EDU entry bootstraps without
+hardware grants. Ordinary exec and fork never acquire a role. Active role holders
+cannot use CLONE_VM/CLONE_FILES to share state with a separate process; pthreads
+within the same process remain supported. Successful exec/exit revokes the role,
+with instance slots retained until process reclamation. See
+[service identity and controlled launch](service-identity.md) for fixed startup
+context, accounting, tests and the remaining hardware/IPC grant integration.
+
 `SELF_TESTS=1` includes the userspace regression program. `SELF_TESTS=0` builds
 a small init that prints on VGA/serial, launches `/bin/bash` (or `/bin/keytest`
 with BASH=0), and reaps adopted children. Init remains alive; its termination is a fatal system error.

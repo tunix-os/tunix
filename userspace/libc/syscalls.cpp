@@ -10,6 +10,7 @@
 #include <tunix/tls.h>
 #include <tunix/capability.h>
 #include <tunix/ipc.h>
+#include <tunix/service.h>
 #include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -907,4 +908,12 @@ extern "C" int setrlimit(int resource, const struct rlimit* value) {
 
 extern "C" int tunix_get_task_usage(struct tunix_task_usage* value) {
     return call(TU_TASK_USAGE, sizeof(*value), uintptr_t(value));
+}
+
+extern "C" int tunix_service_role() {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_SELF));
+}
+
+extern "C" int tunix_service_start(uint32_t role) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START, role));
 }

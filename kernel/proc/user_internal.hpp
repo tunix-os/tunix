@@ -5,6 +5,7 @@
 #include <tunix/abi.h>
 #include <kernel/vfs.hpp>
 #include <kernel/credentials.hpp>
+#include <kernel/service_instance.hpp>
 #include <kernel/task_index.hpp>
 #include <kernel/object_index.hpp>
 #include "user_resources.hpp"
@@ -96,6 +97,7 @@ struct Process {
     UserIdentity identity;
     uint64_t incarnation = 0;
     uint64_t image_epoch = 1;
+    service_instance::Lease service; // Never inherited; serialized by service_lock.
     unsigned device_claims = 0;
     bool registered = false, waitable = false;
     Process* parent_owner = nullptr; // Owning pin, changed under relationship lock.
@@ -188,6 +190,7 @@ long wait_child(int32_t pid, uintptr_t status, unsigned options);
 [[noreturn]] void exit_task(int status, bool group);
 void terminate(Process& process, int status);
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp);
+long service_control(uint64_t operation, uint64_t role);
 long process_group(int operation, int32_t pid, int32_t group);
 void send_child_event(Process& process, int code, int status);
 void discard_child_statuses(Process& parent);
