@@ -174,9 +174,10 @@ bool dying(const user::Process& p) {
     return __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE);
 }
 
-bool manager_is(const user::Process& p) { // catalog_lock held
-    return !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) && manager == &p && !manager_dead &&
-           !dying(p) && manager_image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
+bool manager_is(const user::Process& p, bool require_healthy = true) { // catalog_lock held
+    return (!require_healthy || !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE)) &&
+           manager == &p && !manager_dead && !dying(p) &&
+           manager_image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
 }
 
 bool owner_is(const Grant& g, const user::Process& p) { // catalog_lock held
@@ -284,9 +285,12 @@ void master(Device& d, bool enable) {
         master(d, false);
     }
     engine->mask_fault_interrupt();
-    console::printf("device: containment stop DMA bytes=%u; bus masters disabled\n",
-                    __atomic_load_n(&arena_bytes, __ATOMIC_ACQUIRE));
-    console::write("[panic] device: IOMMU containment uncertain; all backing retained\n");
+    {
+        console::Record report;
+        report.printf("device: containment stop DMA bytes=%u; bus masters disabled\n",
+                      __atomic_load_n(&arena_bytes, __ATOMIC_ACQUIRE));
+        report.printf("[panic] device: IOMMU containment uncertain; all backing retained\n");
+    }
     // NMI is unconditionally fatal in Tunix. Stop peers even if they mask normal
     // interrupts; no RPC acknowledgement, locks, or cleanup can precede this halt.
     x86::disable_interrupts();
@@ -1047,7 +1051,10 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
             // Detached owner identity remains usable for inert terminal status.
             const bool owner = g.incarnation == p.incarnation &&
                                g.image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
-            if (h.kind == Kind::ticket || (h.kind == Kind::supervisor ? !manager_is(p) : !owner)) {
+            if (h.kind == Kind::ticket ||
+                (h.kind == Kind::supervisor
+                     ? !manager_is(p, request.operation != TUNIX_DEVICE_STATUS)
+                     : !owner)) {
                 return -TU_EPERM;
             }
         }
