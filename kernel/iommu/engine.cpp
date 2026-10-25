@@ -64,7 +64,7 @@ void Engine::write64(unsigned offset, uint64_t value) {
 }
 
 bool Engine::fail() {
-    console::write("iommu: engine uncertain; all backing retained\n");
+    console::printf("iommu: engine uncertain; all backing retained\n");
     __atomic_store_n(&uncertain_, true, __ATOMIC_RELEASE);
     return false;
 }
@@ -153,7 +153,7 @@ bool Engine::wait(Completion& token) {
         }
         pause_poll();
     } while (clock::now() < deadline);
-    console::write("iommu: queued completion timed out; publication retained\n");
+    console::printf("iommu: queued completion timed out; publication retained\n");
     return fail();
 }
 
@@ -398,16 +398,25 @@ bool Engine::block(Domain& domain, Completion* completion) {
     return invalidate(domain, completion);
 }
 
-bool Engine::faults(Fault* output, size_t capacity, size_t& count) {
+bool Engine::faults(Fault* output, size_t capacity, size_t& count, bool* overflow) {
     count = 0;
+    if (overflow) {
+        *overflow = false;
+    }
     if (!healthy() || !output || !capacity) {
         return false;
     }
     if (scope_.vendor == Vendor::intel) {
         const auto status = read32(0x34);
-        console::printf("iommu: VT-d fault-status=%x\n", uint64_t(status));
-        if (status & 0x7d) { // Overflow, queue/completion/page-request errors.
+        if (status) {
+            console::printf("iommu: VT-d fault-status=%x\n", uint64_t(status));
+        }
+        if ((status & 0x7c) || ((status & 1) && !overflow)) {
+            // Queue/completion/page-request errors are not lost-log recovery.
             return fail();
+        }
+        if (overflow) {
+            *overflow = status & 1;
         }
         const unsigned records = ((capability_ >> 40) & 255) + 1;
         const unsigned base = ((capability_ >> 24) & 1023) * 16;
@@ -417,11 +426,19 @@ bool Engine::faults(Fault* output, size_t capacity, size_t& count) {
                 continue;
             }
             if (count == capacity) {
-                return fail();
+                if (!overflow) {
+                    return fail();
+                }
+                *overflow = true;
+                write64(base + i * 16 + 8, 1ull << 63);
+                continue;
             }
             output[count++] = {read64(base + i * 16) & ~4095ull, static_cast<uint16_t>(high),
                                static_cast<uint16_t>((high >> 32) & 255), !(high & (1ull << 62))};
             write64(base + i * 16 + 8, 1ull << 63);
+        }
+        if (status & 1) {
+            write32(0x34, 1); // Clear primary-log overflow after bounded drain.
         }
     } else {
         if (read64(0x2020) & 1) {

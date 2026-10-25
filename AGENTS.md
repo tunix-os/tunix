@@ -246,6 +246,12 @@ idle/sanitize. The maintained QEMU fork includes a one-shot held-doorbell fixtur
 and a missing-readback fixture. Retirement targets require actual readback flush
 and safe reuse; `test-device-readback` and `-uefi` require READBACK quarantine and
 retained backing after late DMA rejection. This is emulator-provider qualification.
+`test-device-unit-containment` and `-uefi` inject primary fault-log overflow with
+two active drivers. The runtime closes the unit, disables its bus masters,
+quarantines both arenas and keeps translation/IOAPIC remapping active; new leases
+fail while OS/keyboard progress continues. Other fault errors, unknown source
+ownership and uncertain invalidation retain fail-stop behavior. Unit recovery is
+not implemented. D4's earlier overflow fixture retains its fail-stop contract.
 
 General management P1–P4 adds an immutable epoch/record catalog and a firmware-derived
 resource tree on complete discovery. Read the implemented P1–P4 contracts in

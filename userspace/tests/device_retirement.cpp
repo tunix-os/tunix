@@ -231,6 +231,54 @@ void posted_writes(int manager) {
     printf("device-user: posted-write retirement and safe reuse passed\n");
 }
 
+void unit_overflow(int manager) {
+    const auto candidate = edu::catalog(manager);
+    Lease grants[2];
+    pid_t children[2];
+    int ready[2], stop[2];
+    check(!pipe(ready) && !pipe(stop), "unit containment pipes");
+    for (unsigned i = 0; i < 2; ++i) {
+        grants[i] = lease(manager, i);
+        children[i] = fork();
+        check(children[i] >= 0, "unit containment driver fork");
+        if (!children[i]) {
+            discard(grants[i].ticket, ready[1], stop[0]);
+            edu::Device d;
+            d.claim(grants[i].ticket);
+            const char byte = 1;
+            check(write(ready[1], &byte, 1) == 1, "unit containment driver ready");
+            char command;
+            check(read(stop[0], &command, 1) == 0, "unit containment release");
+            const auto status = terminal(d.operating, TUNIX_DEVICE_QUARANTINED);
+            check(status.bytes == 8192 && status.argument == TUNIX_DEVICE_REASON_UNIT_FAULT,
+                  "unit closure retains each driver arena");
+            _exit(0);
+        }
+        close(grants[i].ticket);
+    }
+    close(ready[1]);
+    close(stop[0]);
+    char byte;
+    check(read(ready[0], &byte, 1) == 1 && read(ready[0], &byte, 1) == 1,
+          "both unit drivers active");
+    close(ready[0]);
+    printf("device-user: QEMU retirement injection ready\n");
+    fflush(stdout);
+    char line[8]{};
+    check(read(0, line, sizeof(line)) >= 1 && line[0] == 'o', "unit fault injection");
+    close(stop[1]);
+    for (unsigned i = 0; i < 2; ++i) {
+        collect(children[i]);
+        const auto status = terminal(grants[i].supervisor, TUNIX_DEVICE_QUARANTINED);
+        check(status.bytes == 8192 && status.argument == TUNIX_DEVICE_REASON_UNIT_FAULT,
+              "all unit grants quarantined");
+        close(grants[i].supervisor);
+    }
+    auto r = edu::select(TUNIX_DEVICE_LEASE, candidate);
+    check(!call(manager, r) && errno == EPERM, "unit closure rejects new leases");
+    printf("device-user: unit overflow revoked both drivers and preserved OS progress\n");
+}
+
 void injection(int manager) {
     auto l = lease(manager, 1);
     int go[2], ready[2];
@@ -357,6 +405,15 @@ extern "C" int device_retirement_tests(int manager) {
     printf("device-user: revoke/close/death/fault/stale-mapping/exec passed\n");
     quota(manager);
     posted_writes(manager);
+    printf("device-user: QEMU retirement profile ready\n");
+    fflush(stdout);
+    char profile[8]{};
+    check(read(0, profile, sizeof(profile)) >= 1, "host retirement profile");
+    if (profile[0] == 'o') {
+        unit_overflow(manager);
+        return 0;
+    }
+    check(profile[0] == 'q' || profile[0] == 't' || profile[0] == 'r', "retirement profile value");
     injection(manager);
     return manager_loss(manager);
 }

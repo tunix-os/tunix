@@ -187,8 +187,11 @@ extern "C" void device_tests() {
     }
     check(call(3, r), "final device accounting");
 #if TUNIX_IOMMU_RETIRE_TEST
-    check(r.bytes == 8192 && r.argument == 1, "quarantine survives manager and driver collection");
-    printf("device-user: retirement and retained quarantine tests passed\n");
+    const unsigned expected = orphan ? 1 : 2;
+    check(r.bytes == 8192 * expected && r.argument == expected,
+          "quarantine survives manager and driver collection");
+    printf(orphan ? "device-user: retirement and retained quarantine tests passed\n"
+                  : "device-user: unit fault contained with two quarantined grants\n");
 #else
     check(!r.bytes && !r.argument, "all grant records reclaimed");
 #endif

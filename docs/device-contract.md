@@ -414,9 +414,10 @@ only if reliable containment cannot be established. Retain backing and command
 ownership throughout uncertainty. Bound storage, work and logging independently
 of driver behavior; service fault intake while slow grant cleanup waits.
 The laboratory checks normal batch capacity before mutation and reserves cleanup
-slots. Its fatal overflow/uncertain-completion policy remains more restrictive
-than this general availability contract; independent device/fault workers are
-qualified during slow per-device cleanup.
+slots. Runtime primary-log overflow closes its whole unit, retains translation,
+quarantines every affected grant and preserves OS progress. Other fault errors,
+unknown source ownership and uncertain completion still fail-stop. Unit recovery,
+broader providers and physical containment qualification remain gates.
 
 ## Event protocol and scaling
 

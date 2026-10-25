@@ -582,10 +582,14 @@ must never expose untranslated DMA. Mask/coalesce storms, bound work per dispatc
 and rate-limit diagnostics. No per-fault allocation or unbounded IRQ logging.
 
 The laboratory now applies normal queue backpressure and reserves containment
-capacity. It still stops the platform on fault-log overflow, uncertain invalidation
-or violated containment-reserve invariants. Those results qualify conservative
-memory containment, not scoped unit recovery. Independent device/fault progress
-during a busy-device drain is qualified; narrower unit containment remains a gate.
+capacity. A primary fault-log overflow with otherwise healthy VT-d state now closes
+the affected unit's user admission, disables its EDU bus masters, revokes every
+grant and masks fault delivery. Translation and interrupt remapping remain enabled;
+unassigned requesters stay blocked, while kernel IOAPIC routes continue working.
+All affected grant backing and group ownership remain quarantined until reboot.
+There is no unit restart/recovery API. Unknown source ownership, other fault-status
+errors, uncertain invalidation or violated containment reserves still fail-stop.
+The standalone D4 overflow fixture retains its earlier fail-stop caller contract.
 
 The implemented D5/D6 laboratory policy permits two concurrent grants, one 8-KiB arena and
 one IRQ each, plus at most 64 retained grant records. IOMMU tables/commands and
@@ -1241,8 +1245,9 @@ CPU retirement, independently of hardware drain.
 The IRQ handler disables MSI, coalesces a bounded event and wakes pollers. ARM
 rechecks sticky status after enabling MSI. Unit faults mask their interrupt and
 wake the ordinary BSP worker; the worker attributes records before retiring or
-reusing a requester. Overflow or uncertain invalidation stops the laboratory
-platform with backing retained. The basic cleanup waits for EDU idle, wipes its
+reusing a requester. Runtime primary-log overflow contains the whole unit as
+described above; uncertain invalidation stops the platform with backing retained.
+The basic cleanup waits for EDU idle, wipes its
 entire internal 4-KiB DMA buffer, blocks/drains the domain, removes the IRTE and
 retires pending APIC delivery. EDU has no qualified FLR; idle/sanitize is its
 reviewed normal-reuse procedure. A busy device remains quarantined with its arena
@@ -1293,7 +1298,8 @@ until reboot. No unsafe reset or early page recycling is substituted.
 
 The runtime now records the first revoke cause (explicit, final operating/ticket
 slot, owner loss or attributed fault), with BUSY identifying a failed idle/reuse
-procedure and READBACK identifying missing posted-write retirement evidence.
+procedure, READBACK identifying missing posted-write retirement evidence and
+UNIT_FAULT identifying grants retained by whole-unit containment.
 Bootstrap STATUS independently accounts for arena bytes, retained grant metadata,
 and runtime fault records. Arena charge follows actual contiguous-page allocation
 and successful release; it survives FD close, driver exit, manager exit and zombie
@@ -1325,6 +1331,7 @@ quarantine, and observes the late DMA fail with the original backing retained.
 | Owner death during DMA | RUN is observed before exit; cleanup drains and retires the generation |
 | Posted doorbell after owner exit | RUN appears idle until readback; actual flush/drain precedes reclamation and safe reuse |
 | Missing readback | READBACK quarantine retains backing and the later real DMA is denied |
+| Runtime primary fault-log overflow | Both active drivers become UNIT_FAULT quarantines, all 16 KiB remain charged, new leases fail, and userspace plus remapped keyboard input continue |
 | Unmapped IOVA | Real VT-d fault revokes the correctly attributed owner |
 | Stale MMIO and arena addresses | Separate children receive SIGSEGV after retirement |
 | Exec | Failed lookup preserves usable DMA; successful exec closes operating FD and removes CPU authority |
@@ -1344,7 +1351,11 @@ The timeout is an intentional failed boot. The runner requires the programmed
 stall/readback, exact retained-byte diagnostic, containment marker and peer fatal
 NMI entry, and rejects
 normal keytest startup. The guest never treats a timed-out hardware write as
-cancelled. Fault overflow remains covered by D4's separate fail-stop profiles.
+cancelled. Runtime overflow uses the fork's host-only architected PFO/event
+injection, with the guest paused for injection/readback. `test-device-unit-containment`
+and its UEFI variant require both grant closures and OS progress. D4's separate
+overflow profile still checks the backend's conservative caller without a
+whole-unit containment adapter.
 
 Run these sequentially, with the runner's fixed two KVM vCPUs:
 
@@ -1355,6 +1366,8 @@ make -j2 test-device-invalidation-timeout
 make -j2 test-device-invalidation-timeout-uefi
 make -j2 test-device-readback
 make -j2 test-device-readback-uefi
+make -j2 test-device-unit-containment
+make -j2 test-device-unit-containment-uefi
 ```
 
 ## Validation commands and scope
@@ -1393,10 +1406,11 @@ Historical passes and local evidence paths are consolidated in
 
 The common group gate and its EDU provider now connect the P1–P4 mechanisms to
 userspace grants. Next in the [general v1 sequence](#implementation-sequence-and-acceptance-gates)
-are scoped unit containment and more precise refusal where dependency closure
-permits it. Catalog-scoped manager views, fixed grant-owned arenas, local
+is more precise refusal where dependency closure permits it, followed by the
+remaining integrated qualification. Catalog-scoped manager views, fixed grant-owned arenas, local
 status/ARM, independent device/fault workers, queued completion ownership and
-backpressure, and EDU posted-write retirement are implemented. Additional
+backpressure, EDU posted-write retirement and healthy-unit overflow containment
+are implemented. Additional
 provider profiles and independent manager delegation
 remain separate authority extensions. No grant may bypass unresolved catalog obligations. Device-specific
 policies and manager scopes require review when adding providers; the fixed EDU

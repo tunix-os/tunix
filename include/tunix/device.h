@@ -41,6 +41,7 @@ enum {
     TUNIX_DEVICE_REASON_BUSY,
     TUNIX_DEVICE_REASON_LAST_SLOT,
     TUNIX_DEVICE_REASON_READBACK,
+    TUNIX_DEVICE_REASON_UNIT_FAULT,
 };
 
 /* Zero all output/reserved fields on input. A failed copy may leave tentative

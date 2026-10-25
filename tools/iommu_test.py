@@ -102,10 +102,16 @@ def run(args, vendor):
                     qmp_commands(qmp, [('cont', {})])
                 injected = False
                 posted_injected = posted_verified = False
+                profile_selected = False
                 dma_before = None
                 deadline = time.monotonic() + args.timeout
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if args.retirement and not profile_selected and 'device-user: QEMU retirement profile ready' in text:
+                        key = {'quarantine': 'q', 'readback': 'r', 'timeout': 't', 'overflow': 'o'}[args.retirement]
+                        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key}),
+                                          ('human-monitor-command', {'command-line': 'sendkey ret'})])
+                        profile_selected = True
                     if args.retirement and not posted_injected and 'device-user: QEMU posted-write injection ready' in text:
                         path = '/machine/peripheral/edu0'
                         results = qmp_commands(qmp, [
@@ -132,6 +138,9 @@ def run(args, vendor):
                         path = '/machine/peripheral/' + ('edu1' if device_fault else 'vi')
                         prop = 'tunix-dma-delay-ms' if device_fault else 'tunix-qi-stall'
                         value = 5000 if device_fault else True
+                        if args.retirement == 'overflow':
+                            prop = 'tunix-fault-overflow'
+                            qmp_commands(qmp, [('stop', {})])
                         if device_fault:
                             dma_before = qmp_commands(qmp, [('qom-get', {'path': path, 'property': prop})
                                 for prop in ['tunix-dma-completions', 'tunix-dma-failures']])
@@ -141,6 +150,8 @@ def run(args, vendor):
                         ])
                         if results[1] != value:
                             raise RuntimeError('fault injection readback mismatch')
+                        if args.retirement == 'overflow':
+                            qmp_commands(qmp, [('cont', {})])
                         if args.retirement == 'readback':
                             readback = qmp_commands(qmp, [
                                 ('qom-set', {'path': path, 'property': 'tunix-readback-failure', 'value': 1}),
@@ -154,7 +165,7 @@ def run(args, vendor):
                             'missing_readback': args.retirement == 'readback',
                         }, indent=2) + '\n')
                         qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key})
-                                          for key in [{'quarantine': 'q', 'readback': 'r', 'timeout': 't'}[args.retirement], 'ret']])
+                                          for key in [{'quarantine': 'q', 'readback': 'r', 'timeout': 't', 'overflow': 'o'}[args.retirement], 'ret']])
                         injected = True
                     if (args.retirement == 'timeout' and
                             'IOMMU containment uncertain; all backing retained' in text and
@@ -187,6 +198,12 @@ def run(args, vendor):
                     raise RuntimeError(f'{label}: timed out, see {serial}')
                 if args.retirement == 'timeout':
                     raise RuntimeError(f'{label}: invalidation timeout profile reached userspace')
+                if args.retirement == 'overflow':
+                    required = ['device: fault-log overflow contained to unit; grants closed, translation retained',
+                                'device-user: unit overflow revoked both drivers and preserved OS progress',
+                                'device-user: unit fault contained with two quarantined grants']
+                    if not injected or not posted_verified or not all(marker in text for marker in required) or '[panic]' in text:
+                        raise RuntimeError(f'{label}: incomplete unit-containment evidence')
                 if args.group_denial:
                     required = ['isolation-groups=1 grants=0',
                                 'device-user: catalog identity and manager scope attenuation passed',
@@ -288,7 +305,7 @@ def main():
     parser.add_argument('--vendor', choices=['intel', 'amd', 'both'], default='intel')
     parser.add_argument('--memory', default='512M')
     parser.add_argument('--require-high', action='store_true')
-    parser.add_argument('--retirement', choices=['quarantine', 'timeout', 'readback'])
+    parser.add_argument('--retirement', choices=['quarantine', 'timeout', 'readback', 'overflow'])
     parser.add_argument('--userspace', action='store_true')
     parser.add_argument('--group-denial', action='store_true')
     parser.add_argument('--trace', action='store_true')

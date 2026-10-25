@@ -59,7 +59,8 @@ public:
     // table mutation. Normal work leaves 16 slots for the two runtime grants'
     // containment batches (at most five descriptors each). Busy is retryable.
     QueueSpace admission(unsigned descriptors, bool retirement = false);
-    bool faults(Fault*, size_t capacity, size_t& count);
+    // Optional overflow reporting requires whole-unit containment by the caller.
+    bool faults(Fault*, size_t capacity, size_t& count, bool* overflow = nullptr);
     // One trusted IOAPIC gets immutable destination/vector entries.
     // PCI messages use separate entries with full requester-ID validation.
     bool enable_interrupts(uint16_t ioapic_requester);

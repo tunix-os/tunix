@@ -272,11 +272,18 @@ void mask(Device& d) {
     (void)*d.msi;
 }
 
-void master(Device& d, bool enable) {
+bool master(Device& d, bool enable) {
+    // All BME transitions run on the BSP. Exclude its fault worker between
+    // checking the unit latch and enabling; userspace cannot map PCI config.
+    x86::IrqGuard irq;
+    if (enable && __atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE)) {
+        return false;
+    }
     *d.command = (*d.command & ~4u) | (1u << 10) | (enable ? 4 : 0);
     if (bool(*d.command & 4u) != enable) {
         debug::panic("device", "bus master control failed");
     }
+    return true;
 }
 
 [[noreturn]] void uncertain() {
@@ -393,24 +400,45 @@ void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
 void drain_faults() { // fault_control held; membership still identifies the old generation.
     iommu::Fault records[16];
     size_t count = 0;
-    if (!engine->faults(records, 16, count)) {
+    bool overflow = false;
+    if (!engine->faults(records, 16, count, &overflow)) {
         uncertain();
     }
     __atomic_add_fetch(&fault_records, uint64_t(count), __ATOMIC_RELEASE);
-    LockedIrq guard(catalog_lock);
-    for (size_t n = 0; n < count; ++n) {
-        bool found = false;
-        for (auto& d : devices) {
-            if (d.domain->requester == records[n].requester) {
-                found = true;
-                if (d.grant) {
-                    revoke(*d.grant, TUNIX_DEVICE_REASON_FAULT);
+    bool first = false;
+    {
+        LockedIrq guard(catalog_lock);
+        for (size_t n = 0; n < count; ++n) {
+            bool found = false;
+            for (auto& d : devices) {
+                if (d.domain->requester == records[n].requester) {
+                    found = true;
+                    if (d.grant) {
+                        revoke(*d.grant, TUNIX_DEVICE_REASON_FAULT);
+                    }
                 }
             }
+            if (!found) {
+                uncertain();
+            }
         }
-        if (!found) {
-            debug::panic("device", "unattributed IOMMU fault");
+        if (overflow) {
+            first = !__atomic_exchange_n(&unit_failed, true, __ATOMIC_ACQ_REL);
+            // Keep translation/remapping enabled: other requesters remain blocked
+            // by whole-unit handoff. Lost records cannot identify innocent grants.
+            for (auto& d : devices) {
+                if (d.grant) {
+                    revoke(*d.grant, TUNIX_DEVICE_REASON_UNIT_FAULT);
+                }
+                mask(d);
+                master(d, false);
+            }
+            engine->mask_fault_interrupt();
         }
+    }
+    if (first) {
+        console::printf(
+            "device: fault-log overflow contained to unit; grants closed, translation retained\n");
     }
 }
 
@@ -440,7 +468,7 @@ void cleanup(Grant& g) {
         // Device waits own only this grant's transition mutex. Other devices
         // and fault intake must progress even when this one never becomes idle.
         writes_retired = retire_cpu_writes(d);
-        reusable = writes_retired && idle(d);
+        reusable = !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) && writes_retired && idle(d);
         if (reusable && d.domain->attached) {
             reusable = sanitize(d, g);
         }
@@ -491,10 +519,14 @@ void cleanup(Grant& g) {
     }
     // Block + completed read/write-draining invalidation proves memory isolation.
     // A still-busy device is quarantined, and its arena/lease stays charged.
-    const uint32_t evidence = hardware_retirement | (reusable ? uint32_t(device_reusable) : 0u);
-    if (!g.lifecycle.record_retirement(stamp, evidence) ||
-        !(reusable ? g.lifecycle.retire(stamp) : g.lifecycle.quarantine(stamp))) {
-        debug::panic("device", "retirement evidence rejected");
+    {
+        LockedIrq guard(catalog_lock);
+        reusable &= !__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE);
+        const uint32_t evidence = hardware_retirement | (reusable ? uint32_t(device_reusable) : 0u);
+        if (!g.lifecycle.record_retirement(stamp, evidence) ||
+            !(reusable ? g.lifecycle.retire(stamp) : g.lifecycle.quarantine(stamp))) {
+            debug::panic("device", "retirement evidence rejected");
+        }
     }
     if (reusable) {
         {
@@ -523,17 +555,20 @@ void cleanup(Grant& g) {
         g.events.notify();
         put(&g); // Membership pin; caller retains its own pin.
     } else {
-        __atomic_store_n(
-            &g.reason,
-            unsigned(writes_retired ? TUNIX_DEVICE_REASON_BUSY : TUNIX_DEVICE_REASON_READBACK),
-            __ATOMIC_RELEASE);
+        const bool unit_fault = __atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&g.reason,
+                         unsigned(unit_fault       ? TUNIX_DEVICE_REASON_UNIT_FAULT
+                                  : writes_retired ? TUNIX_DEVICE_REASON_BUSY
+                                                   : TUNIX_DEVICE_REASON_READBACK),
+                         __ATOMIC_RELEASE);
         {
             LockedIrq guard(g.event_lock);
             g.status_phase = TUNIX_DEVICE_QUARANTINED;
         }
-        console::write(writes_retired
-                           ? "device: quarantined busy EDU; arena and lease retained\n"
-                           : "device: quarantined missing readback; arena and lease retained\n");
+        console::printf(unit_fault ? "device: quarantined unit grant; arena and lease retained\n"
+                        : writes_retired
+                            ? "device: quarantined busy EDU; arena and lease retained\n"
+                            : "device: quarantined missing readback; arena and lease retained\n");
         g.events.notify();
     }
 }
@@ -546,7 +581,8 @@ void worker(void*) {
         if (__atomic_exchange_n(&faults_pending, false, __ATOMIC_ACQ_REL)) {
             Lock faults(fault_control);
             drain_faults();
-            if (!engine->unmask_fault_interrupt()) {
+            if (!__atomic_load_n(&unit_failed, __ATOMIC_ACQUIRE) &&
+                !engine->unmask_fault_interrupt()) {
                 uncertain();
             }
         }
@@ -614,7 +650,7 @@ unsigned ready(vfs::File& file) {
         LockedIrq guard(catalog_lock);
         if (!task ||
             (h.kind == Kind::supervisor
-                 ? !manager_is(*task->process)
+                 ? !manager_is(*task->process, false)
                  : !(g.incarnation == task->process->incarnation &&
                      g.image == __atomic_load_n(&task->process->image_epoch, __ATOMIC_ACQUIRE)))) {
             return TU_POLLERR;
@@ -1060,7 +1096,13 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     if (!engine->wait(completion)) {
         uncertain();
     }
-    master(d, true);
+    if (!master(d, true)) {
+        if (!g.lifecycle.finish(g.publication)) {
+            uncertain();
+        }
+        revoke(g, TUNIX_DEVICE_REASON_UNIT_FAULT);
+        return -TU_EIO;
+    }
     if (!sanitize(d, g)) {
         uncertain(); // The issued DMA may still complete; retain its enrollment.
     }
@@ -1213,7 +1255,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                                g.image == __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
             if (h.kind == Kind::ticket ||
                 (h.kind == Kind::supervisor
-                     ? !manager_is(p, request.operation != TUNIX_DEVICE_STATUS)
+                     ? !manager_is(p, request.operation != TUNIX_DEVICE_STATUS &&
+                                          request.operation != TUNIX_DEVICE_REVOKE)
                      : !owner)) {
                 return -TU_EPERM;
             }
@@ -1331,7 +1374,7 @@ bool initialize_lab(iommu::Engine& unit, iommu::Domain* domains, const acpi::Eca
     initialized = true;
     console::printf("device: catalog group gate ready epoch=%u groups=%u\n",
                     pci::platform_catalog().epoch, uint64_t(pci::platform_catalog().groups));
-    console::write("device: scoped EDU manager bootstrap ready; runtime fault IRQ active\n");
+    console::printf("device: scoped EDU manager bootstrap ready; runtime fault IRQ active\n");
     return true;
 }
 
