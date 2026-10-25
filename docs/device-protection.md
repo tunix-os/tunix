@@ -10,7 +10,7 @@ D0–D6 are qualified for the bounded Intel VT-d/Q35 laboratory profile. Generic
 catalog/resource/acquisition/takeover mechanisms (P1–P4) are implemented, but
 general userspace authority, physical handoff providers and physical qualification
 remain gates. AMD-Vi is partial and unqualified, with completion deferred to
-another system. `include/tunix/device.h` defines the laboratory version-1 ABI.
+another system. `include/tunix/device.h` defines the laboratory version-2 ABI.
 The design below specifies the intended general v1 design, including requirements
 beyond that laboratory ABI; implementation sections state its actual limits.
 This plan owns architecture, implementation status and acceptance gates; the
@@ -1145,12 +1145,16 @@ catalog group gate described above. Independent leases require genuinely separat
 observed groups. There is no per-device group bypass; unresolved ownership of any
 member refuses the lease. Emulator results still do not qualify physical isolation.
 
-The fixed-width version-1 protocol is in `include/tunix/device.h`. All input fields
+The fixed-width version-2 protocol is in `include/tunix/device.h`. All input fields
 not used by an operation must be zero. Bootstrap MANAGER publishes an
 incarnation/image-bound manager; LEASE selects opaque laboratory ID 0 or 1 and
 returns supervisor and one-use ticket descriptors. CLAIM binds a private process
-space/table and publishes an operating descriptor. PREPARE publishes DMA/IRQ
-handles and inaccessible MMIO/arena VAs, plus an 8-KiB arena at IOVA 0x1000.
+space/table and publishes an operating descriptor. PREPARE publishes one IRQ
+descriptor in slot 0 and inaccessible MMIO/arena VAs, plus an 8-KiB arena at IOVA
+0x1000. The fixed arena is a grant-owned subobject, with no independent descriptor
+or lifetime. Its complete description is returned by PREPARE; no separate object
+ID/query operation is needed for this single-arena profile. Unused descriptor
+slots remain zero. Obsolete protocol versions are rejected before mutation.
 ACTIVATE returns only syscall status. STATUS snapshots phase, generation, event
 sequence and retained arena bytes. REVOKE closes admission and queues cleanup;
 ARM accepts the observed IRQ sequence after the driver clears device status.
@@ -1185,7 +1189,7 @@ and retirement retain D0 Pending enrollment until their operations settle.
 Descriptor reservation/copyout precedes atomic publication under catalog -> file
 table ordering. Final-slot removal closes admission before dropping the table
 lock; callbacks queue cleanup afterward. Operation pins cannot resurrect a closed
-handle. Operating/DMA/IRQ descriptors enforce CLOEXEC even through dup/fcntl;
+handle. Operating/IRQ descriptors enforce CLOEXEC even through dup/fcntl;
 all device handles reject SCM_RIGHTS. Explicit process-owner counts distinguish
 CLONE_VM/FILES sharing from internal pins. Fork is rejected while CPU ownership
 remains; same-process workers are supported. Failed exec preserves authority;
@@ -1224,7 +1228,8 @@ make -j2 test-service-execution ACPI_NAMESPACE=1 SERVICE_TEST_WAIT=waitpkg
 ```
 
 The device tests require actual DMA/IRQ service replies, one-use tickets,
-failed CLAIM/PREPARE copyout rollback, private CLONE_VM/FILES ownership,
+failed CLAIM/PREPARE copyout rollback, descriptor-exhaustion rollback followed by
+successful setup with exactly one free descriptor, private CLONE_VM/FILES ownership,
 mandatory CLOEXEC, no post-claim fork, zero arenas, generic-copy rejection,
 owner-loss retirement and zero retained grant records. They also retain D3/D4
 isolation tests and QMP-injected keyboard delivery. They are functional emulator
@@ -1260,7 +1265,7 @@ The guest cannot enable the fixtures through its MMIO or descriptor ABI.
 | Case | Required evidence |
 | --- | --- |
 | Explicit revoke and repeated revoke | Terminal state, zero arena bytes, fork permitted after CPU detachment |
-| Final operating slot via dup2 replacement | Earlier dup/arena-handle close preserves ACTIVE; final slot triggers retirement |
+| Final operating slot via dup2 replacement | Earlier operating/IRQ duplicate close preserves ACTIVE; final operating slot triggers retirement even with a retained IRQ handle |
 | Device descriptor transfer | SCM_RIGHTS rejects the operating handle |
 | Owner death during DMA | RUN is observed before exit; cleanup drains and retires the generation |
 | Unmapped IOVA | Real VT-d fault revokes the correctly attributed owner |

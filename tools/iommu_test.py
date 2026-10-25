@@ -192,7 +192,8 @@ def run(args, vendor):
                     for marker in ['device: catalog group gate ready',
                                    'isolation-groups=3 grants=0',
                                    'device-user: confined EDU service DMA/IRQ copied/shared requests passed',
-                                   'device-user: grant/copyout/ownership/retirement tests passed']:
+                                   'device-user: grant/copyout/ownership/retirement tests passed',
+                                   'device-user: grant-owned arena and single-FD setup rollback passed']:
                         if marker not in text:
                             raise RuntimeError(f'{label}: missing userspace evidence {marker}')
                 if args.require_high and 'iommu: DMA backing above 4 GiB verified' not in text:

@@ -221,6 +221,10 @@ Q35 root-port ACS controls before firmware runs; the guest observes normal catal
 evidence. Retain qtest/readback logs. General manager delegation and physical
 providers remain gated; host synthetic evidence is not hardware qualification.
 Read the foundation section in `docs/device-protection.md`.
+The laboratory device ABI is version 2: PREPARE publishes one IRQ descriptor and
+the fixed grant-owned DMA arena's VA/IOVA/size. There is no separate DMA FD.
+Device userspace tests exercise full-table and failed-copyout rollback, setup
+with one free slot, and retirement with retained IRQ references.
 
 General management P1–P4 adds an immutable epoch/record catalog and a firmware-derived
 resource tree on complete discovery. Read the implemented P1–P4 contracts in

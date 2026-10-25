@@ -3,9 +3,11 @@
 #include <stdint.h>
 
 #define TUNIX_DEVICE_IOCTL 0x54554401u
-#define TUNIX_DEVICE_VERSION 1u
+#define TUNIX_DEVICE_VERSION 2u
 
-/* Initial Q35 EDU policy: one 8-KiB DMA arena, one MMIO page and one IRQ. */
+/* Reviewed EDU policy: one grant-owned 8-KiB DMA arena, one MMIO page and one IRQ.
+ * PREPARE returns only an IRQ FD; the arena has no independent handle/lifetime.
+ * Version 1's DMA/IRQ descriptor pair is no longer accepted. */
 enum {
     TUNIX_DEVICE_MANAGER = 1,
     TUNIX_DEVICE_LEASE,
@@ -44,6 +46,8 @@ struct tunix_device_request {
     uint32_t version, size, operation, flags;
     uint64_t id, argument;
     uint64_t mapping[2]; /* MMIO then DMA; inaccessible until activation. */
+    /* MANAGER/CLAIM: [0]; LEASE: supervisor [0], ticket [1]; PREPARE: IRQ [0].
+     * Unused output slots remain zero. */
     int32_t descriptors[3];
     uint32_t state;
     uint64_t generation, sequence, bytes;

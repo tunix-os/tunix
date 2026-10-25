@@ -61,7 +61,7 @@ struct Grant {
     Event event;
     ipc::PollSource events;
 };
-enum class Kind { bootstrap, manager, supervisor, ticket, operating, dma, interrupt };
+enum class Kind { bootstrap, manager, supervisor, ticket, operating, interrupt };
 
 struct Handle {
     Kind kind;
@@ -578,9 +578,7 @@ vfs::File* make_file(Kind kind, Grant* g) {
         retain(*g);
     }
     file->context = h;
-    file->operations = (kind == Kind::operating || kind == Kind::dma || kind == Kind::interrupt)
-                           ? &bound
-                           : &inheritable;
+    file->operations = (kind == Kind::operating || kind == Kind::interrupt) ? &bound : &inheritable;
     return file;
 }
 
@@ -808,7 +806,7 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     }
     Publication pub(p);
     long result = -TU_ENOMEM;
-    if (g.mmio && g.arena && g.routed && pub.add(Kind::dma, &g) && pub.add(Kind::interrupt, &g)) {
+    if (g.mmio && g.arena && g.routed && pub.add(Kind::interrupt, &g)) {
         request.mapping[0] = g.mmio;
         request.mapping[1] = g.arena;
         request.bytes = arena_pages * 4096;

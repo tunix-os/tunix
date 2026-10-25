@@ -118,12 +118,14 @@ void exercise(int manager, Case mode) {
             const int copy = dup(d.operating);
             check(copy >= 0, "duplicate operating slot");
             close(d.operating);
-            close(d.dma); // CPU/DMA backing belongs to the grant, not this slot.
+            const int irq_copy = dup(d.irq);
+            check(irq_copy >= 0, "duplicate IRQ slot");
+            close(d.irq); // Neither IRQ slot owns the grant's DMA backing.
             auto r = request(TUNIX_DEVICE_STATUS);
             check(call(copy, r) && r.state == TUNIX_DEVICE_ACTIVE && r.bytes == 8192,
                   "nonfinal slot close preserves grant");
             check(dup2(1, copy) == copy, "dup2 retires final operating slot");
-            status_fd = d.irq;
+            status_fd = irq_copy;
         } else {
             send_rejected(d.operating);
             auto r = request(TUNIX_DEVICE_REVOKE);

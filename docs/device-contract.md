@@ -101,6 +101,9 @@ DMA IDs are meaningful only through authorized grant operations; they are not
 transferable capabilities. Pollable IRQ descriptors provide an independent wait
 interface while route ownership stays with the grant. Internal resource records
 do not each need a descriptor. SCM_RIGHTS remains forbidden for device handles.
+The current EDU version-2 ABI uses one fixed grant-owned arena: PREPARE returns
+its VA/IOVA/size and a single IRQ descriptor. It needs no separate arena ID until
+a profile supports multiple arenas, and no DMA descriptor extends its lifetime.
 Closing a supervisor reference does not revoke a lease while its manager remains
 alive; explicit revoke and
 manager death/exec do. An unclaimed lease is cancelled when its last ticket closes

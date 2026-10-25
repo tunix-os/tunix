@@ -54,7 +54,7 @@ inline void reject_shared_claim(int ticket, unsigned flags) {
 }
 
 struct Device {
-    int operating{-1}, dma{-1}, irq{-1};
+    int operating{-1}, irq{-1};
     volatile uint32_t* mmio{};
     volatile uint8_t* arena{};
 
@@ -63,6 +63,9 @@ struct Device {
         reject_shared_claim(ticket, TU_CLONE_FILES);
         failed_copy(ticket, TUNIX_DEVICE_CLAIM);
         auto r = request(TUNIX_DEVICE_CLAIM);
+        r.version = 1; // Old PREPARE results had an independent DMA descriptor.
+        check(!call(ticket, r) && errno == EINVAL, "obsolete device ABI rejected before claim");
+        r = request(TUNIX_DEVICE_CLAIM);
         check(call(ticket, r), "claim");
         operating = r.descriptors[0];
         r = request(TUNIX_DEVICE_CLAIM);
@@ -73,13 +76,47 @@ struct Device {
         const int copy = dup(operating);
         check(copy >= 0 && fcntl(copy, F_GETFD) == FD_CLOEXEC, "dup retains CLOEXEC");
         close(copy);
-        failed_copy(operating, TUNIX_DEVICE_PREPARE);
+        // Exhaust the table through ordinary descriptors. A failed preparation
+        // must release its arena, VAs, route and descriptor reservation so the
+        // same grant can succeed with exactly one free slot afterward.
+        int copies[256]; // Matches the kernel's current descriptor-table bound.
+        unsigned count = 0;
+        for (;;) {
+            const int fd = dup(operating);
+            if (fd < 0) {
+                check(errno == EMFILE, "descriptor exhaustion");
+                break;
+            }
+            check(count < 256, "descriptor-table test bound");
+            copies[count++] = fd;
+        }
+        check(count > 0, "descriptor pressure created");
         r = request(TUNIX_DEVICE_PREPARE);
-        check(call(operating, r) && r.bytes == 8192 && r.argument == 0x1000, "prepare");
+        check(!call(operating, r) && errno == EMFILE, "prepare descriptor rollback");
+        r = request(TUNIX_DEVICE_STATUS);
+        check(call(operating, r) && r.state == TUNIX_DEVICE_PREPARING && !r.bytes,
+              "failed prepare retains no DMA charge");
+        close(copies[--count]);
+        failed_copy(operating, TUNIX_DEVICE_PREPARE);
+        r = request(TUNIX_DEVICE_STATUS);
+        check(call(operating, r) && r.state == TUNIX_DEVICE_PREPARING && !r.bytes,
+              "failed copyout retains no DMA charge");
+        r = request(TUNIX_DEVICE_PREPARE);
+        check(call(operating, r) && r.bytes == 8192 && r.argument == 0x1000 && !r.descriptors[1] &&
+                  !r.descriptors[2],
+              "prepare grant arena with one free descriptor");
         mmio = reinterpret_cast<volatile uint32_t*>(r.mapping[0]);
         arena = reinterpret_cast<volatile uint8_t*>(r.mapping[1]);
-        dma = r.descriptors[0];
-        irq = r.descriptors[1];
+        irq = r.descriptors[0];
+        check(dup(operating) == -1 && errno == EMFILE, "prepare publishes exactly one IRQ FD");
+        while (count) {
+            close(copies[--count]);
+        }
+        check(fcntl(irq, F_GETFD) == FD_CLOEXEC && fcntl(irq, F_SETFD, 0) == -1 && errno == EPERM,
+              "IRQ retains mandatory CLOEXEC");
+        r = request(TUNIX_DEVICE_PREPARE);
+        check(!call(operating, r) && errno == EBUSY, "fixed arena cannot be prepared twice");
+        printf("device-user: grant-owned arena and single-FD setup rollback passed\n");
         check(mprotect(const_cast<uint32_t*>(mmio), 4096, PROT_READ) == -1,
               "device protection controlled by grant");
         r = request(TUNIX_DEVICE_ACTIVATE);
