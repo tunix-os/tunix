@@ -238,6 +238,12 @@ intake. Idle/sanitize and IRQ-retirement waits hold only the affected grant mute
 table/queue submission is serialized, but owned completion tokens wait outside
 the unit mutex. Normal batches preserve sixteen command slots for the two
 grants' containment work; update this bound with grant counts/command shapes.
+`test-device-queue` and `test-device-queue-uefi` use `IOMMU_QUEUE_TEST=1` to
+qualify live queue pressure: 238 valid descriptors, retryable ACTIVATE EAGAIN,
+active DMA/IRQ progress, five reserved cleanup entries, host-resumed completion
+and successful retry across three wraparound rounds. Retain IQH/IQT and consumer
+control readbacks. The fixture owns an unused IRTE and boot-long completion token;
+it adds no public ABI and is absent from normal builds.
 BIOS/OVMF retirement
 tests require independent activation, DMA/IRQ and attributed-fault retirement
 while another device is stuck draining.

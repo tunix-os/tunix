@@ -1,4 +1,5 @@
 extern "C" int device_retirement_tests(int);
+extern "C" void device_queue_tests(int);
 #include "../services/edu/device.hpp"
 #include "../services/reference/client.hpp"
 #include <tunix/ipc.h>
@@ -143,6 +144,7 @@ int manager() {
     } while (service_reference::monotonic_ns() < deadline);
     check(r.state == TUNIX_DEVICE_RETIRED && !r.bytes, "owner-loss retirement");
     close(supervisor);
+    device_queue_tests(manager);
     const int orphan = device_retirement_tests(manager);
     close(manager);
     return orphan;

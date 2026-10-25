@@ -91,7 +91,7 @@ struct Device {
     volatile uint32_t* mmio{};
     volatile uint8_t* arena{};
 
-    void claim(int ticket) {
+    void claim(int ticket, bool start = true) {
         reject_shared_claim(ticket, TU_CLONE_VM);
         reject_shared_claim(ticket, TU_CLONE_FILES);
         failed_copy(ticket, TUNIX_DEVICE_CLAIM);
@@ -152,7 +152,13 @@ struct Device {
         printf("device-user: grant-owned arena and single-FD setup rollback passed\n");
         check(mprotect(const_cast<uint32_t*>(mmio), 4096, PROT_READ) == -1,
               "device protection controlled by grant");
-        r = request(TUNIX_DEVICE_ACTIVATE);
+        if (start) {
+            activate();
+        }
+    }
+
+    void activate() {
+        auto r = request(TUNIX_DEVICE_ACTIVATE);
         check(call(operating, r), "activate");
         check((mmio[0] & 0xffff) == 0x00ed, "EDU identity");
         for (unsigned i = 0; i < 8192; ++i) {

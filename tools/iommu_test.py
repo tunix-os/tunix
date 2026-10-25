@@ -11,6 +11,7 @@ import time
 from smoke import LOCAL_QEMU, SGR
 import uefi
 import pci_group_fixture
+from iommu_queue_fixture import QueueFixture
 
 
 def qmp_commands(path, commands):
@@ -59,12 +60,15 @@ def run(args, vendor):
         label += '-' + args.retirement
     if args.group_denial:
         label += '-group-denial'
+    if args.queue_pressure:
+        label += '-queue-pressure'
     args.output.mkdir(parents=True, exist_ok=True)
     serial = (args.output / f'{label}.serial').resolve()
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-iommu-') as work:
         qmp = Path(work) / 'qmp.sock'
         qtest = Path(work) / 'qtest.sock'
+        queue = QueueFixture(qmp, qtest, args.output / f'{label}.queue.json', qmp_commands) if args.queue_pressure else None
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
                    '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', args.memory,
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
@@ -107,6 +111,8 @@ def run(args, vendor):
                 deadline = time.monotonic() + args.timeout
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if queue:
+                        queue.poll(text)
                     if args.retirement and not profile_selected and 'device-user: QEMU retirement profile ready' in text:
                         key = {'quarantine': 'q', 'readback': 'r', 'timeout': 't', 'overflow': 'o'}[args.retirement]
                         qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key}),
@@ -198,6 +204,8 @@ def run(args, vendor):
                     raise RuntimeError(f'{label}: timed out, see {serial}')
                 if args.retirement == 'timeout':
                     raise RuntimeError(f'{label}: invalidation timeout profile reached userspace')
+                if queue:
+                    queue.verify(text)
                 if args.retirement == 'overflow':
                     required = ['device: fault-log overflow contained to unit; grants closed, translation retained',
                                 'device-user: unit overflow revoked both drivers and preserved OS progress',
@@ -307,6 +315,7 @@ def main():
     parser.add_argument('--require-high', action='store_true')
     parser.add_argument('--retirement', choices=['quarantine', 'timeout', 'readback', 'overflow'])
     parser.add_argument('--userspace', action='store_true')
+    parser.add_argument('--queue-pressure', action='store_true')
     parser.add_argument('--group-denial', action='store_true')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--interrupts', action='store_true')
@@ -315,6 +324,8 @@ def main():
     parser.add_argument('--timeout', type=float, default=90)
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.queue_pressure and (not args.userspace or not args.interrupts or args.retirement or args.group_denial or args.fault_overflow):
+        parser.error('--queue-pressure requires --userspace --interrupts and excludes other injections')
     if args.group_denial and (not args.userspace or not args.interrupts or args.retirement or args.fault_overflow):
         parser.error('--group-denial requires --userspace --interrupts and excludes fault injection')
     if args.retirement and (not args.interrupts or not args.userspace or args.fault_overflow):

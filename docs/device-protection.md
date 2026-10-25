@@ -1220,9 +1220,23 @@ IRQ publication can wait for normal capacity outside the unit lock; exhausting
 that bounded wait revokes only the inactive grant. Invalid queue state or lost
 containment reserve still requires fail-stop. The capacity bound must change
 with the runtime's grant count or command shapes. Sanitizer host coverage checks
-all head/tail wrap positions and normal/containment thresholds; it is not a live
-hardware saturation test. The VM checks simultaneous outstanding markers,
+all head/tail wrap positions and normal/containment thresholds. The VM checks simultaneous outstanding markers,
 later-before-earlier waits and wrong-engine/consumed-token rejection.
+
+`test-device-queue` and `test-device-queue-uefi` additionally run live pressure
+against the real emulated VT-d queue, using the opt-in `IOMMU_QUEUE_TEST=1` image.
+After an active driver and a prepared peer synchronize, the host stalls the queue
+consumer and reads back that control. Tunix submits 238 valid IEC/wait descriptors
+against an unused IRTE; its ordinary activation gate returns EAGAIN twice while
+the peer remains PREPARING with its arena charged and IRQ arming denied. The
+active driver still completes real DMA/IRQ work. Its revocation submits five
+descriptors from the containment reserve. The host checks the unchanged IQH and
+exact IQT deltas before resuming consumption; cleanup completes and the peer
+successfully retries activation and DMA/IRQ. Three rounds cross ring wraparound
+and end with zero grant/arena charge. Diagnostic completion storage remains
+boot-owned until acknowledged. No new public control operation or production
+queue-pressure trigger is introduced. Serial, command, qtest and per-round
+IQH/IQT evidence are retained under `build/device-queue/results`.
 
 Device idle/sanitization and IRQ retirement waits also hold only the affected
 grant's transition mutex. Each eligible
@@ -1426,8 +1440,9 @@ without hardware attempts. The standalone IOMMU laboratory also retains its
 synchronous completion and fatal-overflow coverage.
 
 This closes the emulator functional portion, not the physical or performance
-acceptance gates. Queue-capacity saturation and multi-unit refusal closure have
-host coverage; the active VM uses one VT-d unit. EDU's deliberately delayed
+acceptance gates. Queue-pressure backpressure, reserved retirement and retry now
+have live BIOS/OVMF coverage. Multi-unit refusal closure still has host coverage;
+the active VM uses one VT-d unit. EDU's deliberately delayed
 emulated DMA is not an actual-driver throughput/latency qualification. Pinned
 real-driver cost and latency measurements remain with the reviewed hardware
 provider/driver work. Additional provider profiles and independent manager delegation

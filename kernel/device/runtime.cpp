@@ -95,6 +95,15 @@ bool work_pending, faults_pending;
 thread::WaitQueue work_queue, cpu_retired;
 irq::Message fault_message;
 
+#if TUNIX_IOMMU_QUEUE_TEST
+// Boot-owned diagnostic work on an unused IRTE. No public operation or caller
+// flag enables this fixture; the dedicated test image and host coordinate it.
+iommu::Engine::Completion pressure_completion;
+uint64_t pressure_generation;
+unsigned pressure_round;
+bool pressure_pending;
+#endif
+
 class Lock {
 public:
     explicit Lock(thread::Mutex& mutex) : mutex_(mutex) {
@@ -485,6 +494,13 @@ void cleanup(Grant& g) {
             if (!engine->remove_interrupt(g.device, &completion)) {
                 uncertain();
             }
+#if TUNIX_IOMMU_QUEUE_TEST
+            if (g.device == 0 && pressure_pending) {
+                // Host verifies the real IQH/IQT delta before resuming consumption.
+                console::printf("device-queue: containment submitted round=%u\n",
+                                uint64_t(pressure_round));
+            }
+#endif
         }
         if (!engine->wait(completion)) {
             uncertain();
@@ -1060,6 +1076,51 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     Stamp stamp;
     auto& d = devices[g.device];
     iommu::Engine::Completion completion;
+#if TUNIX_IOMMU_QUEUE_TEST
+    if (g.device == 1) {
+        if (pressure_generation == g.generation) {
+            bool available;
+            {
+                Lock unit(unit_control);
+                available = engine->admission(12) == iommu::QueueSpace::ready;
+            }
+            // Retry after the host resumes the actual queue. The diagnostic
+            // completion storage survives the preceding EAGAIN and cleanup wait.
+            // A still-full queue falls through to the ordinary admission gate.
+            if (available && pressure_pending) {
+                if (!engine->wait(pressure_completion)) {
+                    uncertain();
+                }
+                Lock unit(unit_control);
+                pressure_pending = false;
+            }
+        } else {
+            Lock unit(unit_control);
+            if (pressure_pending || pressure_round == 3 || !engine->healthy()) {
+                uncertain();
+            }
+            pressure_generation = g.generation;
+            ++pressure_round;
+            // A real global IEC plus fenced wait costs two descriptors. Slot 7
+            // is permanently unused by this two-device provider. No active
+            // device table or DMA mapping is changed to manufacture pressure.
+            for (unsigned i = 0; i < 119; ++i) {
+                if (engine->admission(2) != iommu::QueueSpace::ready ||
+                    !engine->remove_interrupt(7, &pressure_completion)) {
+                    uncertain();
+                }
+            }
+            pressure_pending = true;
+            if (engine->admission(2) != iommu::QueueSpace::busy ||
+                engine->admission(12) != iommu::QueueSpace::busy ||
+                engine->admission(10, true) != iommu::QueueSpace::ready ||
+                engine->admission(18, true) != iommu::QueueSpace::busy || !engine->healthy() ||
+                g.lifecycle.hardware_published()) {
+                uncertain();
+            }
+        }
+    }
+#endif
     {
         Lock unit(unit_control);
         if (group_claims.revalidate(g.authority, admission_provider, g.group) !=
