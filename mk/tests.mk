@@ -716,11 +716,11 @@ $(BUILD_DIR)/tests/device_resources_test: tests/device_resources_test.cpp kernel
 test: test-pci-resources
 test-pci-resources: $(BUILD_DIR)/tests/pci_resources_test
 	$(BUILD_DIR)/tests/pci_resources_test
-$(BUILD_DIR)/tests/pci_resources_test: tests/pci_resources_test.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp kernel/include/kernel/pci_resources.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/pci_resources_test: tests/pci_resources_test.cpp kernel/pci/acquisition.cpp kernel/pci/catalog.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp kernel/include/kernel/pci_resources.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/pci_acquisition.hpp kernel/include/kernel/pci_catalog.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/pci_resources_test.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp -o "$@"
+	  tests/pci_resources_test.cpp kernel/pci/acquisition.cpp kernel/pci/catalog.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp -o "$@"
 
 .PHONY: test-pci-acquisition test-pci-acquisition-uefi
 test-pci-acquisition: check-qemu

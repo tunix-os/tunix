@@ -89,7 +89,7 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
         }
     }
     if (TUNIX_PCI_RESOURCES &&
-        !kernel::pci::run_q35_laboratory(kernel::pci::platform_inventory())) {
+        !kernel::pci::run_resource_laboratory(kernel::pci::platform_inventory())) {
         kernel::debug::panic("pci", "laboratory fixture failed");
     }
     kernel::pci::print_platform_summary();
@@ -112,11 +112,6 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
             kernel::console::write("tunix: memory initialization failed\n",
                                    kernel::console::Color::light_red);
         } else if (TUNIX_SELF_TESTS && !kernel::x86::interrupts_self_test()) {
-            if (TUNIX_PCI_RESOURCES &&
-                !kernel::pci::run_q35_laboratory(kernel::pci::platform_inventory())) {
-                kernel::debug::panic("pci", "laboratory fixture failed");
-            }
-            kernel::pci::print_platform_summary();
             kernel::console::write("tunix: interrupt self-test failed\n",
                                    kernel::console::Color::light_red);
         } else {

@@ -1238,7 +1238,7 @@ or application recovery.
 ## General PCI discovery, stage 1 (2026-10-24)
 
 Read-only configuration transports and the boot inventory now live separately
-from the Q35 activation harness. `run_q35_laboratory()` consumes the completed
+from the Q35 activation harness. `run_resource_laboratory()` consumes the completed
 inventory and owns the narrow configuration writer, resource acquisition and
 IOMMU test entry. Ordinary enumeration never enters these operations. Root and
 aperture selection retain their previous laboratory restrictions at this first
@@ -1701,3 +1701,36 @@ nested above-4-GiB windows, exclusions crossing a bridge boundary, cross-root
 claim rejection, gaps, and retained partial failure. BIOS and OVMF acquisition
 matrices passed with no/Intel/AMD IOMMU firmware (two KVM vCPUs); the AMD profiles
 exercise firmware/resources, not AMD-Vi DMA qualification.
+
+### P3 acquisition checkpoint
+
+`acquire_device()` is a kernel-only, externally serialized control-plane protocol.
+It binds the catalog epoch/record and owner, reserves configuration, checks live
+identity/assigned BAR values, reserves every provider-supplied extent, invokes
+trusted device quiescence, verifies BME clear, probes/restores BARs, compares the
+complete result to those extents, and finally restores decoding with BME off.
+Any attempted claim or hardware failure leaves a terminal retained record. It
+never releases ownership on the strength of a failed operation or publishes a
+userspace grant. Current boot epochs are stable; hotplug would require an epoch
+lease and explicit removal protocol before using this interface concurrently.
+
+Providers must establish firmware/driver handoff and review diagnostic capability
+coverage for the specific device. The inventory flag also covers conventional
+PCI endpoints, so it alone cannot distinguish a known EDU from an unknown device.
+Ambiguous capabilities and the unimplemented translation/virtualization extensions
+remain rejected. There is no generic physical-device provider or blanket fallback.
+The reviewed EDU adapter supplies its complete documented BAR and checks idle DMA,
+computation and interrupts. The variable-size pci-testdev destructive-probe test
+remains separate, explicit, and forbidden with live firmware.
+
+The resource fixture transport now routes through all copied ECAM allocations;
+it no longer tests a Q35 host ID, fixed ECAM placement or a single firmware root.
+The single-unit IOMMU emulator harness remains explicitly limited. An unrelated
+erroneous laboratory invocation in the early interrupt-test failure branch was
+removed: acquisition runs only after discovery and its dependencies are ready.
+
+Sanitizer coverage injects failures throughout the production acquisition path,
+checks stale epochs, changed BARs, partial claims, busy devices, extent mismatch,
+terminal retries, and ordering before hardware writes. BIOS/OVMF resource matrices
+pass through the generic EDU path and retain QMP extent comparisons.
+The live-ACPI BIOS VT-d DMA suite also passes after the acquisition refactor.

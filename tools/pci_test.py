@@ -116,6 +116,8 @@ def run(args, iommu):
             if not args.resources and 'DMA=not enabled by tunix interrupt-remapping=not enabled by tunix' not in output:
                 raise RuntimeError(f'{label}: inventory implied active isolation')
             if args.resources:
+                if 'pci: provider acquired epoch=' not in output:
+                    raise RuntimeError(f'{label}: missing generic acquisition evidence')
                 actual = {}
                 for row in re.findall(r'pci: BAR (0x[0-9a-f]+):(0x[0-9a-f]+):(0x[0-9a-f]+)\.(0x[0-9a-f]+) '
                                       r'index=(\d+) begin=(0x[0-9a-f]+) end=(0x[0-9a-f]+) io=(\d+) wide=(\d+)', output):
@@ -142,7 +144,7 @@ def run(args, iommu):
                     raise RuntimeError(f'{label}: missing actual 64-bit BAR extent above 4 GiB')
                 if 'pci: resource conflicts RAM/ECAM/display/BAR rejected' not in output:
                     raise RuntimeError(f'{label}: missing conflict rejection evidence')
-                if not re.search(r'pci: Q35 resources claimed=\d+ devices=2 BAR save/restore verified BME=off', output):
+                if not re.search(r'pci: fixture resources claimed=\d+ devices=2 BAR save/restore verified BME=off', output):
                     raise RuntimeError(f'{label}: missing resource/restore evidence')
             if not re.search(r'pci: firmware resource tree ready nodes=[1-9][0-9]*', output):
                 raise RuntimeError(f'{label}: missing firmware resource tree evidence')

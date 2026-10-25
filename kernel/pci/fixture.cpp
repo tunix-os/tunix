@@ -1,5 +1,6 @@
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/pci_transport.hpp>
+#include <kernel/pci_resource_plan.hpp>
 #include <kernel/iommu_laboratory.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/debug.hpp>
@@ -29,27 +30,22 @@ bool write(void* context, Address a, uint16_t offset, unsigned width, uint32_t v
 
 }
 
-bool run_q35_laboratory(const Inventory& inventory) {
+bool run_resource_laboratory(const Inventory& inventory) {
     if (platform_discovery().state != DiscoveryState::complete) {
         return false;
     }
     const auto& io = acpi::platform().io;
-    uint32_t host;
-    if (!legacy_read(nullptr, {0, 0, 0, 0}, 0, 4, host) || host != 0x29c08086 ||
-        io.ecam_count != 1 || io.ecam[0].segment != 0 || io.ecam[0].first_bus != 0 ||
-        io.ecam[0].last_bus != 255 || io.ecam[0].base < 0x80000000 ||
-        (io.ecam[0].base & 0xfffffff) || io.ecam[0].base > 0xe0000000 || !inventory.count) {
+    if (!io.ecam_count || !inventory.count || !platform_resources().ready())
         return false;
-    }
-    if (!prepare_q35_resources(io.ecam[0])) {
-        return false;
-    }
-    EcamTransport transport{io.ecam[0]};
+    // The transport routes each BDF through copied MCFG allocations. Only the
+    // explicit IOMMU laboratory still requires its single-unit fixture topology.
+    EcamTransport transport{io.ecam, io.ecam_count};
     const Config config{&transport, EcamTransport::read, 4096};
-    if (!acquire_q35_resources({config, write}, inventory, io.ecam[0])) {
+    if (!acquire_fixture_resources({config, write}, inventory, io.ecam[0])) {
         debug::panic("pci-resource", "laboratory acquisition failed; resources retained");
     }
-    if (TUNIX_IOMMU_LAB && !iommu::test_q35(config, inventory, io.ecam[0])) {
+    if (TUNIX_IOMMU_LAB &&
+        (io.ecam_count != 1 || !iommu::test_q35(config, inventory, io.ecam[0]))) {
         debug::panic("iommu", "laboratory isolation failed; hardware/backing retained");
     }
     if (!transport.release()) {

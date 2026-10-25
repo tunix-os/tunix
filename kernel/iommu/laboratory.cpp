@@ -60,7 +60,7 @@ bool handoff(Work& work) {
             // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
             // is a bounded handoff check, not a storage driver or reset claim.
             const uint64_t base = f.bars[5] & ~15u;
-            if (!base || (base & 4095) || !pci::claim_q35_controller(inventory, i, base, 4096)) {
+            if (!base || (base & 4095) || !pci::claim_fixture_controller(inventory, i, base, 4096)) {
                 return false;
             }
             auto mapping = memory::map_device({base}, 1);
