@@ -329,6 +329,7 @@ def run(args, vendor):
                             'device-user: independent activation/DMA/IRQ/fault retirement during busy drain passed' not in text):
                         raise RuntimeError(f'{label}: independent device/fault progress not demonstrated')
                     for marker in ['device: catalog group gate ready',
+                                   'service-device: inherited connection handoff, identity refresh and bounded supervision passed',
                                    'service-device: role budgets, protected startup, copied/shared DMA and restart passed',
                                    'device-user: catalog identity and manager scope attenuation passed',
                                    f'isolation-groups={2 if args.multifunction else 3} grants=0',

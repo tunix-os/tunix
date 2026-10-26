@@ -1,0 +1,129 @@
+#include "supervisor.hpp"
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+namespace service {
+namespace {
+uint64_t now() {
+    timespec value{};
+    clock_gettime(CLOCK_MONOTONIC, &value);
+    return uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
+}
+void tick() {
+    const timespec delay{0, 1000000};
+    nanosleep(&delay, nullptr);
+}
+int fail(int error) {
+    errno = error;
+    return -1;
+}
+}
+
+void Supervisor::close_pipes() {
+    if (launch_.stop >= 0) {
+        close(launch_.stop);
+        launch_.stop = -1;
+    }
+    if (launch_.ready >= 0) {
+        close(launch_.ready);
+        launch_.ready = -1;
+    }
+}
+
+Supervisor::~Supervisor() {
+    stop();
+    if (launch_.scope >= 0) {
+        close(launch_.scope);
+    }
+}
+
+int Supervisor::reap() {
+    if (launch_.pid < 0) {
+        return 1;
+    }
+    const auto pid = waitpid(launch_.pid, &status_, WNOHANG);
+    if (pid < 0) {
+        return -1;
+    }
+    if (!pid) {
+        return 0;
+    }
+    launch_.pid = -1;
+    close_pipes();
+    return 1;
+}
+
+int Supervisor::stop(unsigned grace_ms) {
+    if (launch_.pid < 0) {
+        return 0;
+    }
+    close_pipes();
+    const auto deadline = now() + uint64_t(grace_ms) * 1000000;
+    for (;;) {
+        const auto result = reap();
+        if (result) {
+            return result < 0 ? -1 : 0;
+        }
+        if (now() >= deadline) {
+            break;
+        }
+        tick();
+    }
+    if (kill(launch_.pid, SIGKILL) && errno != ESRCH) {
+        return -1;
+    }
+    // The grace period is bounded; final wait still obeys kernel retirement.
+    int result;
+    do {
+        result = waitpid(launch_.pid, &status_, 0);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0) {
+        return -1;
+    }
+    launch_.pid = -1;
+    return 0;
+}
+
+int Supervisor::start(unsigned timeout_ms) {
+    if (launch_.pid >= 0) {
+        return fail(EBUSY);
+    }
+    const auto deadline = now() + uint64_t(timeout_ms) * 1000000;
+    tunix_service_launch next{};
+    for (;;) {
+        const auto result = launch_.scope < 0
+                                ? tunix_service_start_device(role_, &next)
+                                : tunix_service_restart_device(role_, launch_.scope, &next);
+        if (!result) {
+            break;
+        }
+        if ((errno != EAGAIN && errno != EBUSY) || now() >= deadline) {
+            return -1;
+        }
+        tick(); // Reaping can precede final role pins and group/device retirement.
+    }
+    launch_ = next;
+    for (;;) {
+        const auto time = now();
+        const auto ms = time >= deadline ? 0 : (deadline - time + 999999) / 1000000;
+        pollfd ready{launch_.ready, POLLIN, 0};
+        const auto result = poll(&ready, 1, ms > INT32_MAX ? INT32_MAX : int(ms));
+        if (result < 0 && errno == EINTR) {
+            continue;
+        }
+        char byte;
+        if (result > 0 && read(launch_.ready, &byte, 1) == 1 && byte == 1) {
+            close(launch_.ready);
+            launch_.ready = -1;
+            return 0;
+        }
+        const int error = result == 0 ? ETIMEDOUT : result < 0 ? errno : EIO;
+        stop(0);
+        return fail(error);
+    }
+}
+}

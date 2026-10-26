@@ -43,6 +43,11 @@ unendorsed child. Successful exec/exit revokes the role,
 with instance slots and resource charges retained through reclamation/quarantine. See
 [service identity and controlled launch](service-identity.md) for fixed startup
 context, accounting, tests and remaining physical-provider/global-namespace limits.
+Controlled connection handles can be inherited by confined clients. Init can
+explicitly replace a retired provider behind the same private directory; clients
+query its new identity and reconnect without implicit replay. The userspace
+`service::Supervisor` helper handles readiness, wait status, shutdown grace and
+explicit restart. It does not introduce a global registry or crash-restart policy.
 
 `SELF_TESTS=1` includes the userspace regression program. `SELF_TESTS=0` builds
 a small init that prints on VGA/serial, launches `/bin/bash` (or `/bin/keytest`

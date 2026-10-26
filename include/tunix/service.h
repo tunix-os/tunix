@@ -10,15 +10,27 @@ enum tunix_service_role_id { TU_ROLE_NONE = 0, TU_ROLE_INIT = 1, TU_ROLE_EDU = 2
 enum tunix_service_operation {
     TU_SERVICE_SELF = 0,
     TU_SERVICE_START = 1,
-    TU_SERVICE_START_DEVICE = 2
+    TU_SERVICE_START_DEVICE = 2,
+    TU_SERVICE_RESTART_DEVICE = 3,
+    TU_SERVICE_QUERY = 4
 };
 
 /* Output only. Descriptor numbers are tentative until successful return. The
- * scope can connect to this instance's "edu" endpoint but cannot publish names.
+ * scope is a private connection directory; it cannot publish names. Only its
+ * original authorized supervisor can replace a retired provider. Existing
+ * connections retain their old peer. Restart returns the same scope descriptor.
  * Closing stop requests shutdown; ready supplies one byte after activation. */
 struct tunix_service_launch {
     int32_t pid, scope, stop, ready;
     uint32_t uid, reserved;
+    uint64_t instance;
+};
+
+/* Identity snapshot, not authority. Query again after a failed setup race; never
+ * replay a submitted request merely because the endpoint acquired a new owner. */
+struct tunix_service_endpoint {
+    int32_t pid;
+    uint32_t uid;
     uint64_t instance;
 };
 #ifdef __cplusplus
@@ -28,6 +40,8 @@ extern "C" {
 int tunix_service_role(void);
 int tunix_service_start(uint32_t role);
 int tunix_service_start_device(uint32_t role, struct tunix_service_launch* result);
+int tunix_service_restart_device(uint32_t role, int scope, struct tunix_service_launch* result);
+int tunix_service_query(int scope, struct tunix_service_endpoint* result);
 #ifdef __cplusplus
 }
 #endif

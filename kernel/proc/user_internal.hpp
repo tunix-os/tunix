@@ -190,7 +190,7 @@ long wait_child(int32_t pid, uintptr_t status, unsigned options);
 [[noreturn]] void exit_task(int status, bool group);
 void terminate(Process& process, int status);
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp);
-long service_control(uint64_t operation, uint64_t role, uintptr_t output);
+long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
 bool service_device_charge(Process&, uint64_t policy, const device::DeviceLimits&,
                            service_instance::Charge&);
 void service_release_charge(service_instance::Charge&);

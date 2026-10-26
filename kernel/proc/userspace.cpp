@@ -1493,7 +1493,8 @@ void service_release_charge(service_instance::Charge& charge) {
 }
 
 // All outputs remain unpublished until the caller's final descriptor commit.
-long service_startup_files(Process& parent, Process& child, uintptr_t output) {
+long service_startup_files(Process& parent, Process& child, uintptr_t output,
+                           vfs::File* replacement, int scope_descriptor) {
     struct Files {
         vfs::File *publication = nullptr, *connection = nullptr;
         vfs::File* stop[2]{};
@@ -1519,7 +1520,7 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output) {
     vfs::Reservation child_slots, parent_slots;
     error = vfs::reserve_descriptors(*child.files, 3, child_slots);
     if (!error)
-        error = vfs::reserve_descriptors(*parent.files, 3, parent_slots);
+        error = vfs::reserve_descriptors(*parent.files, replacement ? 2 : 3, parent_slots);
     if (error) {
         vfs::cancel_descriptors(*child.files, child_slots);
         return error;
@@ -1533,9 +1534,9 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output) {
         {files.stop[1], TU_RIGHT_WRITE | TU_RIGHT_POLL | TU_RIGHT_STAT, true},
         {files.ready[0], TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT, true}};
     const tunix_service_launch result{child.pid,
-                                      parent_slots.slots[0],
-                                      parent_slots.slots[1],
-                                      parent_slots.slots[2],
+                                      replacement ? scope_descriptor : parent_slots.slots[0],
+                                      parent_slots.slots[replacement ? 0 : 1],
+                                      parent_slots.slots[replacement ? 1 : 2],
                                       child.credentials.user.effective,
                                       0,
                                       child.incarnation};
@@ -1545,18 +1546,29 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output) {
         error = -TU_EFAULT;
     } else if (__atomic_load_n(&parent.dying, __ATOMIC_ACQUIRE) ||
                !vfs::commit_descriptors(*child.files, child_slots, child_files) ||
-               !vfs::commit_descriptors(*parent.files, parent_slots, parent_files)) {
+               !vfs::commit_descriptors(*parent.files, parent_slots,
+                                        parent_files + (replacement ? 1 : 0))) {
         error = -TU_EAGAIN;
+    }
+    if (!error && replacement) {
+        ipc::replace_service_scope(*replacement, *files.connection);
     }
     vfs::cancel_descriptors(*child.files, child_slots);
     vfs::cancel_descriptors(*parent.files, parent_slots);
     return error;
 }
 
-long service_control(uint64_t operation, uint64_t target, uintptr_t output) {
+long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
     auto& parent = *current_task()->process;
-    const bool hardware = operation == TU_SERVICE_START_DEVICE;
+    const bool restart = operation == TU_SERVICE_RESTART_DEVICE;
+    const bool hardware = operation == TU_SERVICE_START_DEVICE || restart;
+    if ((!restart && scope) || (restart && scope >= vfs::max_descriptors)) {
+        return -TU_EINVAL;
+    }
+    if (operation == TU_SERVICE_QUERY) {
+        return target < vfs::max_descriptors ? ipc::service_query(int(target), output) : -TU_EBADF;
+    }
     if (!hardware && output) {
         return -TU_EINVAL;
     }
@@ -1581,6 +1593,22 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output) {
     const auto* entry = service_policy::launch(role);
     if (!entry) {
         return -TU_EPERM;
+    }
+
+    struct Replacement {
+        vfs::File* file = nullptr;
+
+        ~Replacement() {
+            vfs::put(file);
+        }
+    } replacement;
+
+    if (restart) {
+        const auto error =
+            ipc::prepare_service_restart(int(scope), uint32_t(role), replacement.file);
+        if (error) {
+            return error;
+        }
     }
     const uint8_t* data;
     size_t bytes;
@@ -1659,7 +1687,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output) {
     if (hardware) {
         auto error = device::service_grant(*child, entry->device_policy);
         if (!error) {
-            error = service_startup_files(parent, *child, output);
+            error = service_startup_files(parent, *child, output, replacement.file, int(scope));
         }
         if (error) {
             revoke_service(*child);

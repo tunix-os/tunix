@@ -2,6 +2,7 @@
 #include <kernel/heap.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
+#include <tunix/service.h>
 
 namespace kernel::ipc {
 namespace {
@@ -66,6 +67,29 @@ struct Scope {
     service_image::Role role = service_image::Role::none;
     const char* endpoint = nullptr; // Permanent compiled launch description.
 };
+
+// Private rendezvous inherited by clients. It owns one scope file, never a
+// process or descriptor table. Nontransferability prevents IPC reference cycles.
+struct Directory {
+    SpinLock lock;
+    vfs::File* current = nullptr;
+    int32_t supervisor;
+    uint64_t incarnation, image;
+};
+
+void release_directory(vfs::File& file) {
+    auto* directory = static_cast<Directory*>(file.context);
+    vfs::put(directory->current);
+    directory->~Directory();
+    memory::deallocate(directory);
+}
+
+vfs::File* current_scope(Directory& directory) {
+    LockedIrq guard(directory.lock);
+    auto* file = directory.current;
+    __atomic_add_fetch(&file->references, 1u, __ATOMIC_RELAXED);
+    return file;
+}
 
 bool publisher_is(const Scope& scope, user::Process& p) {
     return !scope.publisher || (scope.publisher == p.pid && scope.incarnation == p.incarnation &&
@@ -184,6 +208,7 @@ PollSource* listener_source(vfs::File& file) {
 }
 
 const vfs::Operations scope_operations{nullptr, nullptr, nullptr, release_scope};
+const vfs::Operations directory_operations{nullptr, nullptr, nullptr, release_directory};
 const vfs::Operations publication_operations{nullptr, nullptr, nullptr, release_scope,
                                              nullptr, nullptr, nullptr, false,
                                              false,   nullptr, true};
@@ -208,6 +233,11 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file) {
     auto error = vfs::get(*user::current_task()->process->files, descriptor, rights, file);
     if (error)
         return error;
+    if (file->operations == &directory_operations) {
+        auto* current = current_scope(*static_cast<Directory*>(file->context));
+        vfs::put(file);
+        file = current;
+    }
     if (file->operations != &scope_operations && file->operations != &publication_operations) {
         vfs::put(file);
         file = nullptr;
@@ -259,7 +289,83 @@ long create_service_scope(user::Process& p, vfs::File*& publication, vfs::File*&
         publication = nullptr;
         return -TU_ENOMEM;
     }
+    auto* directory_storage = memory::allocate(sizeof(Directory), alignof(Directory));
+    auto* file =
+        directory_storage ? make_file(directory_operations, directory_storage, 0) : nullptr;
+    if (!file) {
+        memory::deallocate(directory_storage);
+        vfs::put(connection);
+        vfs::put(publication);
+        publication = connection = nullptr;
+        return -TU_ENOMEM;
+    }
+    auto& supervisor = *user::current_task()->process;
+    auto* directory = new (directory_storage) Directory{};
+    directory->current = connection;
+    directory->supervisor = supervisor.pid;
+    directory->incarnation = supervisor.incarnation;
+    directory->image = supervisor.image_epoch;
+    connection = file;
     return 0;
+}
+
+long prepare_service_restart(int descriptor, uint32_t role, vfs::File*& retained) {
+    retained = nullptr;
+    auto& caller = *user::current_task()->process;
+    vfs::File* file;
+    const auto error = vfs::get(*caller.files, descriptor, TU_RIGHT_LOOKUP, file);
+    if (error) {
+        return error;
+    }
+    long result = -TU_EPERM;
+    if (file->operations == &directory_operations) {
+        auto& directory = *static_cast<Directory*>(file->context);
+        auto* current = current_scope(directory);
+        auto& scope = *static_cast<Scope*>(current->context);
+        if (directory.supervisor == caller.pid && directory.incarnation == caller.incarnation &&
+            directory.image == caller.image_epoch && uint32_t(scope.role) == role) {
+            result = publisher_live(scope) ? -TU_EBUSY : 0;
+        }
+        vfs::put(current);
+    }
+    if (result) {
+        vfs::put(file);
+    } else {
+        retained = file;
+    }
+    return result;
+}
+
+void replace_service_scope(vfs::File& retained, vfs::File& prepared) {
+    // Both files are pinned. Only the original supervisor can write, serialized
+    // by its image lock across preparation and descriptor commit. Readers pin a
+    // snapshot under the short directory lock; old connections keep old peers.
+    auto& destination = *static_cast<Directory*>(retained.context);
+    auto& source = *static_cast<Directory*>(prepared.context);
+    LockedIrq guard(destination.lock);
+    auto* old = destination.current;
+    destination.current = source.current;
+    source.current = old; // The unpublished temporary releases the old scope.
+}
+
+long service_query(int descriptor, uintptr_t output) {
+    auto& caller = *user::current_task()->process;
+    vfs::File* file;
+    auto error = get_scope(descriptor, TU_RIGHT_LOOKUP, file);
+    if (error) {
+        return error;
+    }
+    auto& scope = *static_cast<Scope*>(file->context);
+    if (!scope.publisher) {
+        error = -TU_EINVAL;
+    } else if (!publisher_live(scope)) {
+        error = -TU_ECONNREFUSED;
+    } else {
+        const tunix_service_endpoint result{scope.publisher, scope.uid, scope.incarnation};
+        error = user::copy_to(*caller.space, output, &result, sizeof(result)) ? 0 : -TU_EFAULT;
+    }
+    vfs::put(file);
+    return error;
 }
 
 long service_scope(unsigned flags) {

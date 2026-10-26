@@ -1,6 +1,8 @@
 #include "../services/edu/device.hpp"
 #include "../services/reference/client.hpp"
+#include "../services/supervisor.hpp"
 #include <tunix/service.h>
+#include <tunix/capability.h>
 #include <tunix/ipc.h>
 #include <sys/socket.h>
 #if TUNIX_IOMMU_USER_LAB
@@ -35,10 +37,11 @@ void ready(const tunix_service_launch& launch) {
     close(launch.ready);
 }
 
-tunix_service_launch start() {
+tunix_service_launch start(int scope = -1) {
     tunix_service_launch launch{};
     const auto deadline = service_reference::monotonic_ns() + 5000000000;
-    while (tunix_service_start_device(TU_ROLE_EDU, &launch)) {
+    while (scope < 0 ? tunix_service_start_device(TU_ROLE_EDU, &launch)
+                     : tunix_service_restart_device(TU_ROLE_EDU, scope, &launch)) {
         check(errno == EAGAIN && service_reference::monotonic_ns() < deadline,
               "kernel role device start");
         const timespec delay{0, 1000000};
@@ -54,6 +57,101 @@ void stop(const tunix_service_launch& launch) {
     close(launch.stop);
     completed(launch.pid);
     close(launch.scope);
+}
+
+void request_at(int scope, const tunix_service_endpoint& endpoint, bool shared) {
+    service_reference::ServiceClient client;
+    check(!(shared ? client.connect_shared(scope, "edu", endpoint.instance, endpoint.pid, 65536,
+                                           2000, endpoint.uid)
+                   : client.connect(scope, "edu", endpoint.instance, endpoint.pid, 2000,
+                                    endpoint.uid)),
+          "supervised instance setup");
+    uint8_t input[]{0x12, 0x34, 0x56, 0x78};
+    service_reference::RequestToken token;
+    service_reference::RequestResult result;
+    check(!client.submit(service_reference::Operation::transform, input, sizeof(input),
+                         sizeof(input), token) &&
+              !client.wait(token, result, service_reference::monotonic_ns() + 5000000000) &&
+              result.outcome == service_reference::Outcome::done && result.size == sizeof(input),
+          "supervised DMA request");
+    for (unsigned i = 0; i < sizeof(input); ++i) {
+        check(result.data[i] == (input[i] ^ 0x5a), "supervised DMA result");
+    }
+    check(!client.release(token), "supervised request release");
+}
+
+void supervision() {
+    service::Supervisor supervisor(TU_ROLE_EDU);
+    check(!supervisor.start(), "supervisor startup and readiness");
+    const int scope = supervisor.scope();
+    tunix_service_endpoint initial{};
+    check(!tunix_service_query(scope, &initial) && initial.pid == supervisor.pid(),
+          "kernel instance discovery");
+    tunix_service_launch unused{};
+    check(tunix_service_restart_device(TU_ROLE_EDU, scope, &unused) == -1 && errno == EBUSY,
+          "cannot retarget a live provider");
+    int go[2], report[2];
+    check(!pipe(go) && !pipe(report), "client supervision pipes");
+    const auto client = fork();
+    check(client >= 0, "ordinary inherited-scope client");
+    if (!client) {
+        for (int fd = 3; fd < 256; ++fd) {
+            if (fd != scope && fd != go[0] && fd != report[1]) {
+                close(fd);
+            }
+        }
+        check(tunix_service_role() == TU_ROLE_NONE &&
+                  tunix_service_restart_device(TU_ROLE_EDU, scope, &unused) == -1 && errno == EPERM,
+              "connection authority cannot retarget or launch");
+        check(!tunix_cap_enter(), "client confines after connection handoff");
+        request_at(scope, initial, false);
+        char byte = 1;
+        check(write(report[1], &byte, 1) == 1 && read(go[0], &byte, 1) == 1,
+              "client waits for supervisor replacement");
+        tunix_service_endpoint next{};
+        check(!tunix_service_query(scope, &next) && next.instance != initial.instance,
+              "inherited handle resolves a new instance");
+        service_reference::ServiceClient stale;
+        check(stale.connect(scope, "edu", initial.instance, initial.pid, 2000, initial.uid) == -1,
+              "old expected identity cannot authenticate replacement");
+        request_at(scope, next, true);
+        _exit(0);
+    }
+    close(go[0]);
+    close(report[1]);
+    char byte;
+    check(read(report[0], &byte, 1) == 1, "first client request completed");
+    close(report[0]);
+    check(!supervisor.stop() && WIFEXITED(supervisor.status()) && !WEXITSTATUS(supervisor.status()),
+          "supervised graceful shutdown and reap");
+    check(tunix_service_query(scope, &initial) == -1 && errno == ECONNREFUSED,
+          "directory reports provider loss");
+    empty(); // A reaped owner can still retain the shared isolation group briefly.
+    auto* output = static_cast<tunix_service_launch*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(output != MAP_FAILED && !mprotect(output, 4096, PROT_READ), "restart output fault page");
+    check(tunix_service_restart_device(TU_ROLE_EDU, scope, output) == -1 && errno == EFAULT,
+          "failed restart preserves rendezvous");
+    munmap(output, 4096);
+    empty();
+    check(tunix_service_query(scope, &initial) == -1 && errno == ECONNREFUSED,
+          "failed replacement is never visible");
+    check(!supervisor.start() && supervisor.scope() == scope,
+          "explicit restart keeps client handle");
+    check(write(go[1], &byte, 1) == 1, "announce replacement readiness");
+    close(go[1]);
+    completed(client);
+    int stopped;
+    check(!kill(supervisor.pid(), SIGSTOP) &&
+              waitpid(supervisor.pid(), &stopped, WUNTRACED) == supervisor.pid() &&
+              WIFSTOPPED(stopped),
+          "provider stopped before grace deadline");
+    check(!supervisor.stop(10) && WIFSIGNALED(supervisor.status()) &&
+              WTERMSIG(supervisor.status()) == SIGKILL,
+          "bounded shutdown escalates a stopped provider");
+    empty();
+    printf(
+        "service-device: inherited connection handoff, identity refresh and bounded supervision passed\n");
 }
 
 #if TUNIX_IOMMU_RETIRE_TEST
@@ -76,18 +174,18 @@ bool quarantine() {
               WTERMSIG(status) == SIGKILL,
           "quarantined role collected");
     close(first.stop);
-    close(first.scope);
     // Wait beyond the normal drain budget and let process retirement finish.
     const timespec delay{3, 0};
     nanosleep(&delay, nullptr);
     for (unsigned round = 0; round < 2; ++round) {
-        const auto peer = start(); // Only the independent second device is reusable.
+        const auto peer = start(first.scope); // Only the independent second device is reusable.
         tunix_service_launch excess{};
         check(tunix_service_start_device(TU_ROLE_EDU, &excess) == -1 && errno == EAGAIN,
               "quarantined role keeps its instance and budget charged");
         check(tunix_service_start(TU_ROLE_EDU) == -1 && errno == EAGAIN,
               "quarantine forbids even a grant-free third role");
-        stop(peer);
+        close(peer.stop);
+        completed(peer.pid); // Keep the inherited rendezvous across replacements.
         const auto deadline = service_reference::monotonic_ns() + 5000000000;
         do {
             auto r = edu::request(TUNIX_DEVICE_STATUS);
@@ -102,6 +200,7 @@ bool quarantine() {
     }
     printf(
         "service-device: collected quarantine retains role and 8192 bytes; peer restart passed\n");
+    close(first.scope);
     close(3);
     return true;
 }
@@ -172,6 +271,7 @@ extern "C" bool service_device_tests() {
     }
     printf(
         "service-device: role budgets, protected startup, copied/shared DMA and restart passed\n");
+    supervision();
     const auto first = start();
     tunix_service_launch second{};
     if (tunix_service_start_device(TU_ROLE_EDU, &second)) {

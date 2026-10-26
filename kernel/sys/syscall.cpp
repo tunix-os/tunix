@@ -37,9 +37,9 @@ long dispatch(x86::InterruptFrame& frame) {
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
     case TU_SERVICE_CONTROL:
-        if (d || e || frame.r9)
+        if (e || frame.r9)
             return -TU_EINVAL;
-        return service_control(a, b, c);
+        return service_control(a, b, c, d);
     case TU_SHMGET:
         return ipc::sysv_memory_get(int(a), b, unsigned(c));
     case TU_SHMAT:

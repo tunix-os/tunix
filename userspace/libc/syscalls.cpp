@@ -921,3 +921,12 @@ extern "C" int tunix_service_start(uint32_t role) {
 extern "C" int tunix_service_start_device(uint32_t role, struct tunix_service_launch* result) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DEVICE, role, pointer(result)));
 }
+
+extern "C" int tunix_service_restart_device(uint32_t role, int scope,
+                                            struct tunix_service_launch* result) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_RESTART_DEVICE, role, pointer(result), scope));
+}
+
+extern "C" int tunix_service_query(int scope, struct tunix_service_endpoint* result) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_QUERY, scope, pointer(result)));
+}

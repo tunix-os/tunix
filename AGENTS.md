@@ -230,6 +230,14 @@ fresh operating/publication/stop/ready handles and returns only a connect scope,
 supervision pipes and kernel-derived instance identity. Publication scopes,
 listeners and accepted provider transports are image-bound and mandatory CLOEXEC.
 Global protected names remain ungranted; ordinary private IPC is unchanged.
+Compiled `service_policy::Launch` descriptions select fixed credentials, entry
+arguments, endpoint names and reviewed provider policy. Controlled connection
+handles are private inherited directories. QUERY snapshots the live instance;
+RESTART_DEVICE can retarget only the original supervisor's directory after old
+role loss, with normal grant/retirement limits. Clients explicitly reconnect and
+must not replay unknown requests. The small userspace Supervisor helper owns
+wait status and descriptors, uses readiness/shutdown deadlines and bounded
+cleanup retries, and introduces no automatic restart loop or global registry.
 `test-device-userspace` and its UEFI variant exercise controlled copied/shared
 DMA/IRQ services, rollback, two live instances and restart. The service quarantine
 targets (`test-service-device-quarantine` and `-uefi`) inject missing hardware

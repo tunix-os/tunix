@@ -55,6 +55,8 @@ $(BUILD_DIR)/userspace/tests/service_execution.o: SERVICE_TEST_CPPFLAGS := -DTUN
 $(BUILD_DIR)/userspace/init.elf: $(USER_SERVICE_OBJECTS) $(BUILD_DIR)/userspace/tests/service_execution.o
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_launch.o
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_device.o
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/services/supervisor.o
+-include $(BUILD_DIR)/userspace/services/supervisor.d
 -include $(BUILD_DIR)/userspace/tests/service_launch.d
 -include $(BUILD_DIR)/userspace/tests/service_device.d
 userspace: $(USER_ELFS)
