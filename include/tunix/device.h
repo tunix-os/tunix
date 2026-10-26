@@ -6,7 +6,8 @@
 #define TUNIX_DEVICE_CATALOG_IOCTL 0x54554402u
 #define TUNIX_DEVICE_VERSION 3u
 
-/* Reviewed EDU policy: one grant-owned 8-KiB DMA arena, one MMIO page and one IRQ.
+/* Reviewed policies own one bounded DMA arena, one MMIO region and one IRQ.
+ * EDU: 8 KiB arena/one MMIO page; 82574L: 32 KiB arena/two queue MMIO pages.
  * PREPARE returns only an IRQ FD; the arena has no independent handle/lifetime.
  * Version 1's DMA/IRQ descriptor pair is no longer accepted. */
 enum {
@@ -19,6 +20,8 @@ enum {
     TUNIX_DEVICE_REVOKE,
     TUNIX_DEVICE_ARM,
     TUNIX_DEVICE_SCOPE,
+    TUNIX_DEVICE_NIC_INFO, /* argument: MAC, low byte first; bytes: maximum raw frame (no FCS). */
+    TUNIX_DEVICE_START_IO, /* After queue setup in ACTIVE; reviewed provider enables RX/TX. */
 };
 
 enum {

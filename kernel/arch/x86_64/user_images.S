@@ -54,4 +54,13 @@ tunix_service_init_record_end:
 tunix_service_edu_record_start:
 .incbin TUNIX_SERVICE_EDU_RECORD
 tunix_service_edu_record_end:
+.balign 16
+.global tunix_nic_driver_start, tunix_nic_driver_end
+tunix_nic_driver_start:
+.incbin TUNIX_NIC_DRIVER_ELF
+tunix_nic_driver_end:
+.global tunix_service_nic_record_start, tunix_service_nic_record_end
+tunix_service_nic_record_start:
+.incbin TUNIX_SERVICE_NIC_RECORD
+tunix_service_nic_record_end:
 .section .note.GNU-stack,"",@progbits

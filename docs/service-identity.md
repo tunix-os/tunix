@@ -18,7 +18,7 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
 
 1. **Image authentication:** Ed25519 verification of a domain-separated service
    record containing the full ELF's SHA-512 digest, role, ABI versions and build
-   identity. Implemented for embedded init and EDU driver images. Both are checked
+   identity. Implemented for embedded init, EDU and NIC driver images. All are checked
    in ordinary kernel thread context before any userspace execution. A failed
    check stops startup. Exact immutable image spans subsequently identify the
    verified role without rehashing on every exec. This supplies identity only.
@@ -34,9 +34,9 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
    must not claim an OS service role. Initially use static executables without
    unapproved interpreters, shared libraries or plugins. Successful exec drops
    role authority; failed pre-commit exec preserves the old instance. Init starts
-   with its boot role. Its EDU entries support a grant-free bootstrap and a controlled hardware service.
-4. **Grant and publication integration:** implemented for the reviewed EDU/VT-d
-   fixture. The kernel issues restricted operating and private publication handles,
+   with its boot role. Its EDU and NIC entries support a grant-free bootstrap and a controlled hardware service.
+4. **Grant and publication integration:** implemented for reviewed EDU and 82574L/VT-d
+   fixtures. The kernel issues restricted operating and private publication handles,
    reserves instance/role resource budgets, and retains charges through revocation
    and quarantine. The private endpoint is bound to the process/image; no global
    name is granted. Runtime device queues and IPC do not perform cryptographic
@@ -100,8 +100,9 @@ up a signed executable or a profile does not create such an instance.
 
 | Role | Retained instance limit | Device ceiling per instance | Role-wide device ceiling | Privileged requests | Protected endpoints |
 | --- | --- | --- | --- | --- | --- |
-| init | 1, kernel boot only | None | None | Controlled start/restart of EDU role | None |
+| init | 1, kernel boot only | None | None | Controlled start/restart of EDU and NIC roles | None |
 | EDU driver | 2 | One reviewed EDU grant, 8 KiB DMA, one DMA object, one IRQ route | Two grants, 16 KiB DMA, two DMA objects, two IRQ routes | None | None |
+| NIC driver | 2 | One reviewed 82574L grant, 32 KiB DMA, one DMA object, one IRQ route | Two grants, 64 KiB DMA, two DMA objects, two IRQ routes | None | None |
 
 Two EDU instances allow the existing independent-device/unit fixtures without
 giving either process two devices. This is an initial explicit ceiling, not a
@@ -197,7 +198,7 @@ mode and confers no launch or publication authority.
 Nonzero reserved arguments and unknown operations are rejected. The role ID
 is descriptive, not a capability; UID 0, parentage, a copied ID or an ordinary
 exec of a signed image cannot authorize START. Only init's active role may start
-EDU. Init itself is kernel-boot-only. Capability-mode callers cannot start roles.
+EDU or NIC. Init itself is kernel-boot-only. Capability-mode callers cannot start roles.
 The returned child uses ordinary wait/signal supervision; a PID is not a stable
 service credential or a grant handle.
 
@@ -256,7 +257,7 @@ must tolerate a transient `EAGAIN` after wait completion; it is not proof of a l
 ## Controlled hardware entry and private publication
 
 START_DEVICE uses the same static authenticated image and fresh process state.
-The kernel chooses a free reviewed EDU binding, then runs the existing whole-group
+The kernel chooses a free binding matching the compiled launch policy, then runs the existing whole-group
 admission and revalidation before installing an operating handle. No caller BDF,
 manifest, policy, ticket, arguments or inherited descriptors enter this path.
 The trusted provider must still establish acquisition, complete requester coverage,
@@ -446,3 +447,13 @@ serial/fixture evidence, hashes and affinity reports are indexed under
 `build/service-grant-evidence/`. These are functional VM results; physical handoff,
 AMD-Vi, global protected endpoint issuance and manager delegation remain outside
 this qualification.
+
+## First real-device interface
+
+The same compiled launch and private supervision path now supports the signed
+82574L raw NIC service, role 3, UID/GID 2, endpoint `ethernet`. Its provider keeps
+reset/configuration/IRQ control in the kernel and exposes queue registers plus a
+bounded DMA arena to ring 3. See [the NIC contract](nic.md) for the raw protocol,
+BIOS/OVMF validation, and physical qualification limits. No networking layers
+are implemented. This expansion does not introduce a policy-manager hierarchy,
+mutable role profiles or a global service namespace.

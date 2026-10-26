@@ -50,9 +50,9 @@ with copied/shared requests, revocation, quarantine and retained-resource accoun
 [device-protection stages](docs/device-protection.md) for limits and tests.
 
 Build-approved service identity uses Ed25519 signatures and SHA-512 ELF digests.
-The kernel verifies embedded init and EDU driver images before userspace starts;
+The kernel verifies embedded init, EDU and NIC driver images before userspace starts;
 this establishes identity without adding permissions. Compiled role ceilings are
-validated at boot. Controlled init/EDU launches bind roles to process/image lifetimes
+validated at boot. Controlled service launches bind roles to process/image lifetimes
 and enforce instance and resource limits. The controlled EDU hardware entry uses
 restricted DMA/IRQ grants and a private instance-bound endpoint in the qualified
 VT-d fixture; quarantine retains role charges. See the kernel-first
@@ -343,3 +343,8 @@ device/platform providers, VT-d qualification and EDU grants remain explicit
 opt-in emulator tests. `test-pci-catalog`, `test-pci-resource-plan`,
 `test-pci-resources` and `test-iommu-takeover` cover the generic control plane. See
 [the current device-protection scope](docs/device-protection.md).
+
+The first [userspace NIC driver](docs/nic.md) targets the Intel 82574L interface
+through QEMU e1000e. `make -j2 test-nic` and `test-nic-uefi` exercise raw Ethernet
+TX/RX and service replacement under VT-d. No ARP/IP or other networking layers are
+implemented; physical handoff remains gated.

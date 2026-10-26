@@ -1,4 +1,5 @@
 #include <kernel/device_runtime.hpp>
+#include <kernel/device_provider.hpp>
 #include <kernel/iommu_laboratory.hpp>
 #include <kernel/iommu.hpp>
 #include <kernel/iommu_interrupt_test.hpp>
@@ -30,13 +31,14 @@ struct Work {
     bool success;
 };
 
-bool edu(const pci::Function& f) {
-    return f.vendor == 0x1234 && f.device_id == 0x11e8;
+bool reviewed_target(const pci::Function& f) {
+    return (f.vendor == 0x1234 && f.device_id == 0x11e8) ||
+           (TUNIX_NIC_LAB && device::reviewed_provider(f));
 }
 
 bool command(const acpi::Ecam& ecam, const pci::Function& f, bool master) {
     uint64_t physical;
-    if (!pci::ecam_address(ecam, f.address, 4, 2, physical) || (master && !edu(f))) {
+    if (!pci::ecam_address(ecam, f.address, 4, 2, physical) || (master && !reviewed_target(f))) {
         return false;
     }
     auto mapping = memory::map_device({physical & ~4095ull}, 1);
@@ -92,7 +94,7 @@ bool handoff_function(void* context, size_t i, const pci::Function& f, const Sco
         if (!memory::unmap_device(mapping) || !idle) {
             return false;
         }
-    } else if (!chipset && !bridge && !display && !unit && !edu(f)) {
+    } else if (!chipset && !bridge && !display && !unit && !reviewed_target(f)) {
         console::printf("iommu: unsupported handoff device=%x:%x\n", uint64_t(f.vendor),
                         uint64_t(f.device_id));
         return false;
@@ -104,7 +106,7 @@ bool handoff_function(void* context, size_t i, const pci::Function& f, const Sco
     // grantable. Reusing the acquisition owner preserves prior EDU claims.
     const uint64_t requester =
         (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
-    if ((bridge || edu(f)) &&
+    if ((bridge || reviewed_target(f)) &&
         !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
                                    {requester, requester + 1}, i + 2)) {
         return false;
@@ -158,7 +160,7 @@ bool run(Work& work) {
     const auto& inventory = *work.inventory;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        if (!edu(f)) {
+        if (!reviewed_target(f)) {
             continue;
         }
         if (count == 2 || f.capabilities[pci::ats] || f.capabilities[pci::pasid] ||
@@ -225,6 +227,29 @@ bool run(Work& work) {
             return false;
         }
         console::write("iommu: cross-unit requester attachment refused before publication\n");
+    }
+    if (TUNIX_NIC_LAB) {
+        const pci::Function* functions[2]{&inventory.functions[targets[0]],
+                                          &inventory.functions[targets[1]]};
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto* provider = device::reviewed_provider(*functions[i]);
+            if (!provider || units[i]->vendor() != Vendor::intel) {
+                return false;
+            }
+            devices[i] =
+                memory::map_device({functions[i]->bars[0] & ~15ull}, provider->kernel_pages);
+            if (!devices[i].base || !units[i]->attach(domains[i], scopes[i].requester) ||
+                !units[i]->block(domains[i])) {
+                return false;
+            }
+        }
+        if (!initialize_laboratory_interrupts(engines, engine_count, takeover, units, scopes) ||
+            !device::initialize_lab(units, domains, *work.ecam, functions, devices)) {
+            return false;
+        }
+        console::write(
+            "nic: reviewed fixture handoff with default-deny VT-d and IRQ remapping ready\n");
+        return true;
     }
     for (unsigned i = 0; i < 3; ++i) {
         backing[i] =

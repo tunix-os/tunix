@@ -73,13 +73,14 @@ int main(int argc, char** argv) {
         puts("");
         return 0;
     }
-    assert(argc == 4);
+    assert(argc == 4 || argc == 5);
+    const Role expected = argc == 5 ? Role::nic_driver : Role::init;
     primitives();
     auto image = read(argv[1]), record = read(argv[2]), trust = read(argv[3]);
     assert(record.size() == 224 && trust.size() == 64);
     const auto check = [&] {
         return verify(image.data(), image.size(), record.data(), record.size(), trust.data(),
-                      trust.size(), Role::init);
+                      trust.size(), expected);
     };
     assert(check() == Error::none);
     // Every byte of the signed record is meaningful or constrained to zero.
@@ -108,24 +109,24 @@ int main(int argc, char** argv) {
                   trust.size(), Role::none) == Error::role);
     for (size_t n = 0; n < record.size(); ++n) {
         assert(verify(image.data(), image.size(), record.data(), n, trust.data(), trust.size(),
-                      Role::init) == Error::bounds);
+                      expected) == Error::bounds);
     }
     for (size_t n = 0; n < trust.size(); ++n) {
         assert(verify(image.data(), image.size(), record.data(), record.size(), trust.data(), n,
-                      Role::init) == Error::bounds);
+                      expected) == Error::bounds);
     }
-    assert(verify(nullptr, 1, record.data(), record.size(), trust.data(), trust.size(),
-                  Role::init) == Error::bounds);
+    assert(verify(nullptr, 1, record.data(), record.size(), trust.data(), trust.size(), expected) ==
+           Error::bounds);
     assert(verify(image.data(), 0, record.data(), record.size(), trust.data(), trust.size(),
-                  Role::init) == Error::bounds);
+                  expected) == Error::bounds);
     assert(verify(image.data(), kernel::service_image::max_image_size + 1, record.data(),
-                  record.size(), trust.data(), trust.size(), Role::init) == Error::bounds);
+                  record.size(), trust.data(), trust.size(), expected) == Error::bounds);
     assert(verify(image.data(), image.size(), nullptr, record.size(), trust.data(), trust.size(),
-                  Role::init) == Error::bounds);
+                  expected) == Error::bounds);
     assert(verify(image.data(), image.size(), record.data(), record.size(), nullptr, trust.size(),
-                  Role::init) == Error::bounds);
+                  expected) == Error::bounds);
     assert(verify(image.data(), image.size(), record.data(), record.size(), trust.data(), 65,
-                  Role::init) == Error::bounds);
+                  expected) == Error::bounds);
     assert(verify(image.data(), image.size(), record.data(), record.size(), trust.data(),
                   trust.size(), Role(99)) == Error::role);
     record.push_back(0);

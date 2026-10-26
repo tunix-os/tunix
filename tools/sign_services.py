@@ -84,14 +84,15 @@ def record(image, role, trust, private, work):
     return payload + signature
 
 
-def sign(output, init, edu):
+def sign(output, init, edu, nic=None):
     output.mkdir(parents=True, exist_ok=True)
     with (output / 'lock').open('a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         private, trust = key_material(output)
         with tempfile.TemporaryDirectory(prefix='sign.', dir=output) as work:
             signed = [(name, record(image, role, trust, private, Path(work)))
-                      for name, image, role in [('init.record', init, 1), ('edu.record', edu, 2)]]
+                      for name, image, role in [('init.record', init, 1), ('edu.record', edu, 2)] +
+                      ([('nic.record', nic, 3)] if nic else [])]
         # Interrupted multi-file publication cannot authorize an image: the next
         # build repairs the public outputs and the kernel checks the entire set.
         write_if_changed(output / 'trust.bin', trust)
@@ -104,9 +105,10 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--init', type=Path, required=True)
     parser.add_argument('--edu', type=Path, required=True)
+    parser.add_argument('--nic', type=Path)
     args = parser.parse_args()
     try:
-        sign(args.output, args.init, args.edu)
+        sign(args.output, args.init, args.edu, args.nic)
     except (OSError, ValueError) as error:
         parser.exit(1, f'service signing: {error}\n')
 

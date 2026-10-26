@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Isolated raw Ethernet peer; never attaches the guest to a host network."""
+import argparse
+import json
+from pathlib import Path
+import select
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+
+from smoke import LOCAL_QEMU, SGR
+from iommu_test import qmp_commands
+import pci_group_fixture
+import uefi
+
+
+def run(args):
+    args.output.mkdir(parents=True, exist_ok=True)
+    label = 'uefi' if args.uefi else 'bios'
+    serial = (args.output / (label + '.serial')).resolve()
+    serial.unlink(missing_ok=True)
+    frames = []
+    with tempfile.TemporaryDirectory(prefix='tunix-nic-') as work:
+        # A connected stream uses QEMU's four-byte network-order length framing.
+        host, guest = socket.socketpair()
+        qmp, qtest = Path(work) / 'qmp', Path(work) / 'qtest'
+        command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
+                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', '1G',
+                   '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
+                   '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
+                   '-qmp', f'unix:{qmp},server=on,wait=off',
+                   '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null', '-S',
+                   '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
+                   '-device', 'pcie-root-port,id=rp1,bus=pcie.0,addr=2,chassis=1',
+                   '-device', 'pcie-pci-bridge,id=bridge1,bus=rp1',
+                   '-device', 'edu,id=edu0,bus=bridge1,addr=1',
+                   '-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2',
+                   '-device', 'e1000e,id=nic0,bus=rp2,addr=0,romfile=,mac=52:54:00:12:34:56,netdev=wire',
+                   '-netdev', f'socket,id=wire,fd={guest.fileno()}',
+                   '-device', 'intel-iommu,id=vi,intremap=on', *uefi.flags(args, work)]
+        with (args.output / (label + '.stderr')).open('w') as error:
+            process = subprocess.Popen(command, pass_fds=(guest.fileno(),), stderr=error, stdout=error)
+            guest.close()
+            try:
+                evidence = pci_group_fixture.configure(qtest, True)
+                (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2) + '\n')
+                qmp_commands(qmp, [('cont', {})])
+                pending = bytearray()
+                deadline = time.monotonic() + 120
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        raise RuntimeError('QEMU exited')
+                    if select.select([host], [], [], .02)[0]:
+                        block = host.recv(65536)
+                        if not block:
+                            raise RuntimeError('raw peer closed')
+                        pending.extend(block)
+                    while len(pending) >= 4:
+                        size = struct.unpack('!I', pending[:4])[0]
+                        if not 60 <= size <= 1514:
+                            raise RuntimeError(f'invalid raw frame size {size}')
+                        if len(pending) < size + 4:
+                            break
+                        frame = bytes(pending[4:4 + size]); del pending[:4 + size]
+                        if frame[6:12] != bytes.fromhex('525400123456') or frame[12:14] != b'\x88\xb5':
+                            raise RuntimeError('unexpected raw frame source or EtherType')
+                        index = len(frames)
+                        round_index = index if index < 20 else index - 20 if index < 32 else index - 32
+                        if (index >= 40 or size != [60, 128, 512, 1514][round_index % 4] or
+                                frame[:6] != bytes.fromhex('020000000002') or
+                                frame[14:] != bytes((j + round_index) & 255 for j in range(14, size))):
+                            raise RuntimeError('raw frame differs from independent expected payload')
+                        response = frame[6:12] + frame[:6] + frame[12:]
+                        frames.append({'tx': frame.hex(), 'rx': response.hex()})
+                        host.sendall(struct.pack('!I', size) + response)
+                    text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if 'FAILED' in text or 'PANIC' in text:
+                        raise RuntimeError('guest failure; see serial')
+                    if 'nic-test: raw TX/RX ring wrap, identity, graceful/forced restart passed' in text:
+                        required = ['nic: reviewed fixture handoff with default-deny VT-d and IRQ remapping ready',
+                                    'service-image: Ed25519/SHA-512 verified nic-driver; identity only',
+                                    'runtime retained profile=hardware',
+                                    'iommu: whole-unit handoff epoch=']
+                        if any(marker not in text for marker in required) or text.count('pci: provider acquired epoch=') != 2:
+                            raise RuntimeError('missing live ownership/remapping evidence')
+                        if len(frames) != 40:
+                            raise RuntimeError(f'expected 40 real frames, got {len(frames)}')
+                        print(f'nic: {label} raw TX/RX and restart passed (40 host-observed frames)')
+                        return
+                raise RuntimeError('NIC test timeout; see serial')
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill(); process.wait()
+                host.close()
+                (args.output / (label + '.frames.json')).write_text(json.dumps(frames, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--disk', required=True, type=Path)
+    parser.add_argument('--output', required=True, type=Path)
+    uefi.arguments(parser)
+    run(parser.parse_args())

@@ -5,7 +5,8 @@
 namespace kernel::service_image {
 // Authentication only. A role identifies a build-approved image; it does not
 // confer permissions or authorize a service instance. Controlled launch does that.
-enum class Role : uint32_t { none = 0, init = 1, edu_driver = 2 };
+enum class Role : uint32_t { none = 0, init = 1, edu_driver = 2, nic_driver = 3 };
+constexpr unsigned role_count = 3; // Dense nonzero authenticated role identifiers.
 constexpr size_t payload_size = 160, record_size = 224, trust_size = 64;
 constexpr uint32_t image_abi = 1, policy_abi = 1;
 constexpr size_t max_image_size = 64 * 1024 * 1024;

@@ -79,11 +79,8 @@ bool rejected(Engine& engine, uint16_t requester, unsigned reason) {
 }
 }
 
-bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
-                     Engine* const units[2], const Scope* scopes, const acpi::Ecam& ecam,
-                     const pci::Function* const functions[2], memory::DeviceMapping* devices) {
-    auto& engine = *units[0];
-    const auto& scope = scopes[0];
+bool initialize_laboratory_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
+                                      Engine* const units[2], const Scope* scopes) {
     const auto& platform = acpi::platform();
     Engine* ioapic = nullptr;
     uint16_t source = 0;
@@ -136,6 +133,17 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
         return false;
     }
     console::write("iommu: interrupt remapping active; CFIS=0 compatibility blocking requested\n");
+    return true;
+}
+
+bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
+                     Engine* const units[2], const Scope* scopes, const acpi::Ecam& ecam,
+                     const pci::Function* const functions[2], memory::DeviceMapping* devices) {
+    if (!initialize_laboratory_interrupts(engines, count, plan, units, scopes)) {
+        return false;
+    }
+    auto& engine = *units[0];
+    const auto& scope = scopes[0];
     for (unsigned i = 0; i < 2; ++i) {
         auto& s = sources[i];
         const auto& f = *functions[i];

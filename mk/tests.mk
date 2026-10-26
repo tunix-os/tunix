@@ -941,7 +941,7 @@ test-service-signing: $(BUILD_DIR)/tests/service_image_test $(BUILD_DIR)/kernel/
 test: test-service-signing
 
 SERVICE_POLICY_SOURCES := tests/service_policy_test.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
-$(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_POLICY_SOURCES) -o "$@"
@@ -951,7 +951,7 @@ test-service-policy: $(BUILD_DIR)/tests/service_policy_test $(BUILD_DIR)/kernel/
 test: test-service-policy
 
 SERVICE_INSTANCE_SOURCES := tests/service_instance_test.cpp kernel/security/service_instance.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
-$(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_INSTANCE_SOURCES) -o "$@"
@@ -967,3 +967,20 @@ test-service-images: service-image-build
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/service_image_test.py --kernel "$(BUILD_DIR)/service-identity/kernel/tunix.elf" --output "$(BUILD_DIR)/service-identity/results" --grub-dir "$(GRUB_DIR)"
 test-service-images-uefi: service-image-build
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/service_image_test.py --kernel "$(BUILD_DIR)/service-identity/kernel/tunix.elf" --output "$(BUILD_DIR)/service-identity/results" --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --grub-efi-dir "$(GRUB_EFI_DIR)"
+
+.PHONY: test-nic test-nic-uefi
+NIC_TEST_FLAGS := ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 NIC_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-nic: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/nic" $(NIC_TEST_FLAGS)
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --disk "$(BUILD_DIR)/nic/images/tunix.img" --output "$(BUILD_DIR)/nic/results"
+test-nic-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/nic" $(NIC_TEST_FLAGS)
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/nic/images/tunix-uefi.img" --output "$(BUILD_DIR)/nic/results"
+
+.PHONY: test-nic-protocol
+test-nic-protocol: $(BUILD_DIR)/tests/nic_protocol_test
+	$<
+$(BUILD_DIR)/tests/nic_protocol_test: tests/nic_protocol_test.cpp userspace/services/nic/protocol.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer $< -o $@
+test: test-nic-protocol

@@ -1,4 +1,5 @@
 extern "C" void device_tests();
+extern "C" void nic_tests();
 extern "C" void service_launch_tests();
 #include <tunix.h>
 #include <tunix/futex_hash.hpp>
@@ -974,7 +975,9 @@ extern "C" int main(int argc, char** argv, char**) {
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
-#if TUNIX_IOMMU_USER_LAB
+#if TUNIX_NIC_LAB
+    nic_tests();
+#elif TUNIX_IOMMU_USER_LAB
     device_tests();
 #endif
 #if TUNIX_TASK_SCALE_COUNT

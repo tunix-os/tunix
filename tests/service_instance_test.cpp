@@ -8,7 +8,7 @@ int main() {
     Ledger ledger, foreign;
     Lease init, first, second, third;
     assert(!ledger.reserve(init, Role::none, 1, 1));
-    assert(!ledger.reserve(init, Role(3), 1, 1));
+    assert(!ledger.reserve(init, Role(4), 1, 1));
     assert(!ledger.reserve(init, Role::init, 0, 1));
     assert(!ledger.reserve(init, Role::init, 1, 0));
     assert(ledger.reserve(init, Role::init, 1, 1));

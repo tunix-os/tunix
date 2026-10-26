@@ -1,4 +1,6 @@
 #include <kernel/pci_laboratory.hpp>
+#include <kernel/device_provider.hpp>
+#include <kernel/nic_policy.hpp>
 #include <kernel/pci_acquisition.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/device_ownership.hpp>
@@ -66,10 +68,54 @@ bool quiesce_edu(void*, ConfigWriter io, const Function& f) {
     return idle && msi && read(io, f, msi + 2, 2, control) && !(control & 1);
 }
 
+bool describe_nic(void*, const Function& f, Bar* bars, size_t& count) {
+    if (!TUNIX_NIC_LAB || !device::matches(device::nic::policy, f)) {
+        return false;
+    }
+    // Complete e1000e model extents, not a physical-firmware handoff claim.
+    constexpr uint64_t sizes[]{128 * 1024, 128 * 1024, 32, 16 * 1024};
+    for (unsigned i = 0; i < 4; ++i) {
+        const bool port = i == 2;
+        const auto base = uint64_t(f.bars[i] & (port ? ~3u : ~15u));
+        if (!base || bool(f.bars[i] & 1) != port || (!port && (f.bars[i] & 15))) {
+            return false;
+        }
+        bars[i] = {{base, base + sizes[i]}, uint8_t(i), port, false, false};
+    }
+    if (f.bars[4] || f.bars[5]) {
+        return false;
+    }
+    count = 4;
+    return true;
+}
+
+bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
+    const auto* provider = device::reviewed_provider(f);
+    uint32_t command, msi_control, msix_control;
+    if (!provider || !read(io, f, 4, 2, command) || !(command & 2) || !f.capabilities[msi] ||
+        !f.capabilities[msix] || !read(io, f, f.capabilities[msi] + 2, 2, msi_control) ||
+        (msi_control & 1) || !read(io, f, f.capabilities[msix] + 2, 2, msix_control) ||
+        (msix_control & 0x8000)) {
+        return false;
+    }
+    auto mapping = memory::map_device({f.bars[0] & ~15ull}, provider->kernel_pages);
+    if (!mapping.base) {
+        return false;
+    }
+    const bool okay = provider->sanitize(static_cast<volatile uint32_t*>(mapping.base), 0);
+    if (!memory::unmap_device(mapping)) {
+        debug::panic("pci-resource", "NIC register mapping retirement failed");
+    }
+    return okay;
+}
+
 bool acquire_fixture(ConfigWriter io, const Function& f, size_t index, Acquisition& acquisition) {
-    if (f.vendor == 0x1234) {
+    if (f.vendor == 0x1234 || (TUNIX_NIC_LAB && device::matches(device::nic::policy, f))) {
+        const AcquisitionProvider provider =
+            f.vendor == 0x1234 ? AcquisitionProvider{nullptr, describe_edu, quiesce_edu}
+                               : AcquisitionProvider{nullptr, describe_nic, quiesce_nic};
         if (!acquire_device(platform_catalog(), platform_inventory(), platform_catalog().epoch,
-                            index + 1, index + 2, io, {nullptr, describe_edu, quiesce_edu},
+                            index + 1, index + 2, io, provider,
                             {nullptr, configuration_claim, resource_claim}, acquisition.device)) {
             KLOG(error, "pci-resource",
                  "provider rejected state=%u published=%u extents=%u probe=%u diagnostic=%u",
@@ -143,10 +189,11 @@ bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory,
     }
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        // These explicit emulator fixtures have no firmware driver and no
-        // autonomous DMA at reset. We never probe storage/network/display BARs.
+        // Only explicitly reviewed emulator handoff providers may quiesce/probe.
+        // All other devices remain firmware/kernel-owned and read-only.
         if (!((f.vendor == 0x1234 && f.device_id == 0x11e8) ||
-              (f.vendor == 0x1b36 && f.device_id == 5))) {
+              (f.vendor == 0x1b36 && f.device_id == 5) ||
+              (TUNIX_NIC_LAB && device::matches(device::nic::policy, f)))) {
             continue;
         }
         if (probe_count == 8) {
@@ -166,8 +213,8 @@ bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory,
             bool claimed = false;
             if (acquisition.known_bar.node) {
                 Resource existing;
-                claimed = probe.count == 1 && bar.index == 0 && !bar.wide &&
-                          platform_resources().inspect(acquisition.known_bar, existing) &&
+                claimed = b < acquisition.device.count &&
+                          platform_resources().inspect(acquisition.device.claims[b], existing) &&
                           existing.space == space && existing.range.begin == bar.range.begin &&
                           existing.range.end == bar.range.end;
             } else {

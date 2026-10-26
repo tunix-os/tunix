@@ -39,7 +39,7 @@ Error verify(const uint8_t* image, size_t bytes, const uint8_t* record, size_t l
             return Error::format;
         }
     }
-    if ((expected != Role::init && expected != Role::edu_driver) ||
+    if (!uint32_t(expected) || uint32_t(expected) > role_count ||
         little(record + 28, 4) != uint32_t(expected)) {
         return Error::role;
     }

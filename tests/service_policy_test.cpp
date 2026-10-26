@@ -10,7 +10,12 @@ using namespace kernel::service_policy;
 int main() {
     assert(validate_compiled());
     assert(!lookup(Role::none) && !lookup(Role(0xffffffff)));
-    const auto& init = *lookup(Role::init);
+    auto init = *lookup(Role::init);
+    assert(may_launch(init, Role::nic_driver));
+    assert(valid_launch(*lookup(Role::nic_driver), *launch(Role::nic_driver)));
+    const Role test_launches[]{Role::edu_driver};
+    init.launches = test_launches;
+    init.launch_count = 1;
     const auto& edu = *lookup(Role::edu_driver);
     assert(!launch(Role::init) && !launch(Role::none));
     const auto& entry = *launch(Role::edu_driver);
@@ -94,7 +99,7 @@ int main() {
         entries[1] = edu;
     };
     bad_profile([](auto& p) { p.role = Role::none; });
-    bad_profile([](auto& p) { p.role = Role(3); });
+    bad_profile([](auto& p) { p.role = Role(4); });
     bad_profile([](auto& p) { p.role = Role::init; });
     bad_profile([](auto& p) { ++p.abi; });
     bad_profile([](auto& p) { p.instances = 0; });

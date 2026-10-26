@@ -1555,3 +1555,14 @@ launches an authenticated EDU instance with a restricted operating handle and
 private publication scope. Its role/resource charges survive quarantine. This
 uses the same reviewed fixture provider; it does not authorize physical handoff
 or broader permissions implicitly.
+
+
+## First raw NIC provider
+
+The explicit `NIC_LAB=1` path extends the common scoped grant runtime to Intel
+82574L queue registers and a 32-KiB DMA arena. Device-specific trusted hooks sit
+beneath the existing group/acquisition/whole-unit handoff and retirement gates;
+userspace owns actual descriptor processing and raw Ethernet I/O. The legacy EDU
+manager remains an EDU-only test path. See [the NIC contract](nic.md) for reviewed
+MMIO boundaries, signed role budgets, isolated BIOS/OVMF tests and physical gates.
+No ARP/IP or higher network layers are part of this implementation.

@@ -65,7 +65,7 @@ public:
     bool release(Charge&);
 
 private:
-    uint32_t retained_[2]{};
-    service_policy::Budget used_[2]{};
+    uint32_t retained_[service_image::role_count]{};
+    service_policy::Budget used_[service_image::role_count]{};
 };
 }

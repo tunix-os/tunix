@@ -1058,3 +1058,18 @@ these negative profiles into fallback success. EDU has no qualified FLR; busy
 reuse failure remains quarantined until reboot. AMD-Vi and physical qualification
 stay deferred. The fixed two-device scope has a global 64-record budget; general
 multi-manager per-UID quotas and recovery/reset policies are future extensions.
+
+
+## Raw NIC service
+
+Read `docs/nic.md` before changing the first real-device driver. `NIC_LAB=1`
+selects the explicit EDU + Intel 82574L/e1000e fixture; `test-nic` and
+`test-nic-uefi` run sequential two-vCPU BIOS/OVMF guests against an isolated raw
+socket peer, with no host network attachment. The signed NIC role uses UID/GID 2,
+private endpoint `ethernet`, one 32-KiB arena and one IRQ. Only RX/TX queue MMIO is
+exposed; reset/NVM/PHY/config/IRQ control stays kernel-owned. No ARP/IP/network
+stack is authorized in this stage. Physical takeover and AMD-Vi are still gated.
+`test-nic-protocol` is sanitizer coverage in `make test`. The common trusted
+Provider hooks must preserve EDU retirement/quarantine/queue behavior; run the
+existing EDU regressions when changing them. Keep explicit WAITPKG/AUTO/fallback
+service coverage alongside NIC tests.

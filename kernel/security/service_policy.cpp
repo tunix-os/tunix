@@ -1,17 +1,22 @@
 #include <kernel/service_policy.hpp>
 #include <kernel/edu_policy.hpp>
+#include <kernel/nic_policy.hpp>
 
 namespace kernel::service_policy {
 namespace {
-constexpr Role init_launches[]{Role::edu_driver};
+constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
+constexpr DeviceRule nic_devices[]{{&device::nic::policy, device::nic::policy.limits}};
+constexpr Budget nic_budget{1, 32768, 1, 1, 0};
 constexpr Launch launches[]{
     {Role::edu_driver, 1, 1, 0077, "/bin/edu-driver", "--service-bootstrap", "--service-device",
      "edu", device::edu::policy.id},
+    {Role::nic_driver, 2, 2, 0077, "/bin/nic-driver", "--service-bootstrap", "--service-device",
+     "ethernet", device::nic::policy.id},
 };
 constexpr Profile profiles[]{
-    {Role::init, service_image::policy_abi, 1, {}, {}, init_launches, 1, nullptr, 0, nullptr, 0},
+    {Role::init, service_image::policy_abi, 1, {}, {}, init_launches, 2, nullptr, 0, nullptr, 0},
     {Role::edu_driver,
      service_image::policy_abi,
      2,
@@ -23,10 +28,21 @@ constexpr Profile profiles[]{
      1,
      nullptr,
      0},
+    {Role::nic_driver,
+     service_image::policy_abi,
+     2,
+     nic_budget,
+     {2, 65536, 2, 2, 0},
+     nullptr,
+     0,
+     nic_devices,
+     1,
+     nullptr,
+     0},
 };
 
 bool known(Role role) {
-    return role == Role::init || role == Role::edu_driver;
+    return uint32_t(role) >= 1 && uint32_t(role) <= service_image::role_count;
 }
 
 template <class T> bool span(const T* data, size_t count) {

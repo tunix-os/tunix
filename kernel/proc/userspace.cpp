@@ -20,7 +20,8 @@ namespace kernel::user {
 namespace {
 static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::init) == TU_ROLE_INIT &&
-              uint32_t(service_image::Role::edu_driver) == TU_ROLE_EDU);
+              uint32_t(service_image::Role::edu_driver) == TU_ROLE_EDU &&
+              uint32_t(service_image::Role::nic_driver) == TU_ROLE_NIC);
 
 // Permanent CPU-local queues own creator references after off-stack publication.
 struct alignas(64) Reaper {

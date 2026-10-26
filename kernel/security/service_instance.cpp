@@ -13,21 +13,14 @@ bool empty(const Budget& budget) {
 }
 
 unsigned index(Role role) {
-    switch (role) {
-    case Role::init:
-        return 0;
-    case Role::edu_driver:
-        return 1;
-    default:
-        return 2;
-    }
+    return uint32_t(role) - 1;
 }
 }
 
 bool Ledger::reserve(Lease& lease, Role role, uint64_t incarnation, uint64_t image) {
     const auto* profile = service_policy::lookup(role);
-    if (lease.owner_ || !profile || index(role) >= 2 || !incarnation || !image ||
-        !service_policy::instance_fits(retained_[index(role)], *profile)) {
+    if (lease.owner_ || !profile || index(role) >= service_image::role_count || !incarnation ||
+        !image || !service_policy::instance_fits(retained_[index(role)], *profile)) {
         return false;
     }
     ++retained_[index(role)];
