@@ -12,6 +12,22 @@ int main() {
     assert(!lookup(Role::none) && !lookup(Role(0xffffffff)));
     const auto& init = *lookup(Role::init);
     const auto& edu = *lookup(Role::edu_driver);
+    assert(!launch(Role::init) && !launch(Role::none));
+    const auto& entry = *launch(Role::edu_driver);
+    assert(valid_launch(edu, entry) && !valid_launch(init, entry));
+    const auto bad_launch = [&](auto mutate) {
+        auto value = entry;
+        mutate(value);
+        assert(!valid_launch(edu, value));
+    };
+    bad_launch([](auto& e) { e.uid = 0; });
+    bad_launch([](auto& e) { e.gid = UINT32_MAX; });
+    bad_launch([](auto& e) { e.umask = 01000; });
+    bad_launch([](auto& e) { e.device_policy++; });
+    bad_launch([](auto& e) { e.executable[0] = 'x'; });
+    bad_launch([](auto& e) { memset(e.bootstrap, 'x', sizeof(e.bootstrap)); });
+    bad_launch([](auto& e) { e.device_entry[0] = 0; });
+    bad_launch([](auto& e) { e.endpoint[0] = '*'; });
     assert(may_launch(init, Role::edu_driver));
     assert(!may_launch(init, Role::init) && !may_launch(init, Role::none));
     assert(!may_launch(edu, Role::init) && !may_launch(edu, Role::edu_driver));

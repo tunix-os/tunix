@@ -64,6 +64,7 @@ struct Scope {
     int32_t publisher = 0;
     uint64_t incarnation = 0, image = 0;
     service_image::Role role = service_image::Role::none;
+    const char* endpoint = nullptr; // Permanent compiled launch description.
 };
 
 bool publisher_is(const Scope& scope, user::Process& p) {
@@ -225,7 +226,8 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file) {
 long create_service_scope(user::Process& p, vfs::File*& publication, vfs::File*& connection) {
     publication = connection = nullptr;
     const auto role = user::active_service_role(p);
-    if (role == service_image::Role::none) {
+    const auto* entry = service_policy::launch(role);
+    if (!entry) {
         return -TU_EPERM;
     }
     const auto uid = user::credentials(p).user.real;
@@ -243,6 +245,7 @@ long create_service_scope(user::Process& p, vfs::File*& publication, vfs::File*&
     scope.incarnation = p.incarnation;
     scope.image = p.image_epoch;
     scope.role = role;
+    scope.endpoint = entry->endpoint;
     publication = make_file(publication_operations, &scope, 0);
     if (!publication) {
         put(scope);
@@ -298,7 +301,7 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
     if (error)
         return error;
     auto& scope = *static_cast<Scope*>(scope_file->context);
-    if (scope.publisher && !equal(name, "edu")) {
+    if (scope.publisher && !equal(name, scope.endpoint)) {
         vfs::put(scope_file);
         return -TU_EPERM; // The compiled private launch endpoint, not a global name grant.
     }

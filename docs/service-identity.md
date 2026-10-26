@@ -172,6 +172,18 @@ untrusted manifests and per-call signature checks remain out of scope.
 
 ## Controlled launch and instance lifetime
 
+`service_policy::Launch` is the compiled startup description for an authorized
+role: executable label, bootstrap/hardware entry arguments, UID/GID, umask,
+private endpoint name and reviewed device-policy ID. Boot validates these bounded
+fields against the role profile, rejects duplicate entries and requires an entry
+for every permitted launch target. The executable label supplies argv only;
+the loader still selects exact authenticated backing by role. Credentials and
+endpoint naming no longer live in EDU-specific branches of process/IPC code.
+The common fixed descriptor layout and empty environment remain intentional.
+Adding a role requires a reviewed compiled description and provider, not a user
+manifest or a new policy language. The current descriptions cover the hardware
+service launch family; init remains kernel-boot-only.
+
 `TU_SERVICE_CONTROL` (542) exposes three operations through
 `<tunix/service.h>`: `tunix_service_role()` queries the active role,
 `tunix_service_start(role)` starts the grant-free bootstrap and returns its child

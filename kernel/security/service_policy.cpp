@@ -6,6 +6,10 @@ namespace {
 constexpr Role init_launches[]{Role::edu_driver};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
+constexpr Launch launches[]{
+    {Role::edu_driver, 1, 1, 0077, "/bin/edu-driver", "--service-bootstrap", "--service-device",
+     "edu", device::edu::policy.id},
+};
 constexpr Profile profiles[]{
     {Role::init, service_image::policy_abi, 1, {}, {}, init_launches, 1, nullptr, 0, nullptr, 0},
     {Role::edu_driver,
@@ -201,7 +205,72 @@ bool valid_registry(const Profile* entries, size_t count) {
 }
 
 bool validate_compiled() {
-    return valid_registry(profiles, sizeof(profiles) / sizeof(profiles[0]));
+    if (!valid_registry(profiles, sizeof(profiles) / sizeof(profiles[0]))) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(launches) / sizeof(launches[0]); ++i) {
+        const auto* profile = lookup(launches[i].role);
+        if (!profile || !valid_launch(*profile, launches[i])) {
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (launches[j].role == launches[i].role) {
+                return false;
+            }
+        }
+    }
+    for (const auto& profile : profiles) {
+        for (size_t i = 0; i < profile.launch_count; ++i) {
+            if (!launch(profile.launches[i])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool valid_launch(const Profile& profile, const Launch& entry) {
+    const auto text = [](const char* value, size_t bytes) {
+        if (!value[0]) {
+            return false;
+        }
+        bool ended = false;
+        for (size_t i = 0; i < bytes; ++i) {
+            if (!value[i]) {
+                ended = true;
+            } else if (ended || value[i] < 0x21 || value[i] > 0x7e) {
+                return false;
+            }
+        }
+        return ended;
+    };
+    EndpointRule endpoint{};
+    for (size_t i = 0; i < sizeof(endpoint.name); ++i) {
+        endpoint.name[i] = entry.endpoint[i];
+    }
+    if (!valid_profile(profile) || entry.role != profile.role || entry.role == Role::init ||
+        !entry.uid || entry.uid == UINT32_MAX || !entry.gid || entry.gid == UINT32_MAX ||
+        (entry.umask & ~0777u) || entry.executable[0] != '/' ||
+        !text(entry.executable, sizeof(entry.executable)) ||
+        !text(entry.bootstrap, sizeof(entry.bootstrap)) ||
+        !text(entry.device_entry, sizeof(entry.device_entry)) || !name_valid(endpoint.name)) {
+        return false;
+    }
+    for (size_t i = 0; i < profile.device_count; ++i) {
+        if (profile.devices[i].policy->id == entry.device_policy) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const Launch* launch(Role role) {
+    for (const auto& entry : launches) {
+        if (entry.role == role) {
+            return &entry;
+        }
+    }
+    return nullptr;
 }
 
 const Profile* lookup(Role role) {

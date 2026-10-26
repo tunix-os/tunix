@@ -44,6 +44,18 @@ struct Profile {
     size_t endpoint_count = 0;
 };
 
+// Fixed kernel startup contract, never accepted as a user manifest. All roles
+// use the same descriptor layout; device policy selects a reviewed provider.
+struct Launch {
+    Role role;
+    uint32_t uid, gid, umask;
+    char executable[64], bootstrap[32], device_entry[32], endpoint[64];
+    uint64_t device_policy;
+};
+
+const Launch* launch(Role);
+bool valid_launch(const Profile&, const Launch&);
+
 // Stable kernel spans only. Validation never dereferences untrusted user memory.
 // Tables must pass whole-registry validation before their queries are consumed.
 bool valid_registry(const Profile*, size_t count);

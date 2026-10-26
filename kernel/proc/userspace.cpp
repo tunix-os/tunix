@@ -185,7 +185,7 @@ long string(Space& space, uintptr_t address, char* output, size_t capacity) {
 // The registry owns a process until its wait status is consumed. Preparation
 // stays invisible (building), and failure drops every resource before reuse.
 Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* error = nullptr,
-                         bool controlled_service = false) {
+                         const service_policy::Launch* controlled_service = nullptr) {
     if (error)
         *error = task_resource::Error::memory;
     task_resource::Ticket metadata;
@@ -254,8 +254,10 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         if (controlled_service) {
             // Fresh descriptors, signals, cwd and credentials; the parent is
             // only the wait/supervision relationship, never a startup manifest.
-            p->credentials.user = p->credentials.group = {1, 1, 1};
-            p->creation_mask = 0077;
+            const auto uid = controlled_service->uid, gid = controlled_service->gid;
+            p->credentials.user = {uid, uid, uid};
+            p->credentials.group = {gid, gid, gid};
+            p->creation_mask = controlled_service->umask;
             vfs::close(*p->files, 0);
             for (int fd = 1; fd <= 2; ++fd) {
                 if (vfs::rights_limit(*p->files, fd, TU_RIGHT_WRITE | TU_RIGHT_STAT)) {
@@ -1576,7 +1578,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output) {
     }
     // Both start entries use a compiled image, fresh credentials and fixed
     // startup arguments. Hardware selection remains inside the kernel.
-    if (role != Role::edu_driver) {
+    const auto* entry = service_policy::launch(role);
+    if (!entry) {
         return -TU_EPERM;
     }
     const uint8_t* data;
@@ -1585,7 +1588,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output) {
         return -TU_ENOEXEC;
     }
     task_resource::Error creation_error;
-    auto* child = prepare_process(&parent, 0, &creation_error, true);
+    auto* child = prepare_process(&parent, 0, &creation_error, entry);
     if (!child) {
         return creation_error == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
     }
@@ -1604,7 +1607,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output) {
         remove_process(*child);
         return -TU_ENOMEM;
     }
-    const char* words[]{"/bin/edu-driver", hardware ? "--service-device" : "--service-bootstrap"};
+    const char* words[]{entry->executable, hardware ? entry->device_entry : entry->bootstrap};
     for (auto* word : words) {
         args->offsets[args->argc++] = args->used;
         do {
@@ -1654,7 +1657,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output) {
         return -TU_EAGAIN;
     }
     if (hardware) {
-        auto error = device::service_grant(*child);
+        auto error = device::service_grant(*child, entry->device_policy);
         if (!error) {
             error = service_startup_files(parent, *child, output);
         }

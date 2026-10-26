@@ -1498,8 +1498,8 @@ bool bootstrap(user::Process& p) {
     return fd == 3;
 }
 
-long service_grant(user::Process& p) {
-    if (!initialized || !TUNIX_IOMMU_USER_LAB) {
+long service_grant(user::Process& p, uint64_t policy) {
+    if (!initialized || !TUNIX_IOMMU_USER_LAB || policy != edu::policy.id) {
         return -TU_ENODEV; // Physical handoff remains a separate qualification gate.
     }
     auto* storage = memory::allocate(sizeof(Grant), alignof(Grant));
