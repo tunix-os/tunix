@@ -6,6 +6,7 @@
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/pci.hpp>
 #include <kernel/pci_laboratory.hpp>
+#include <kernel/iommu_platform.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/clock.hpp>
@@ -91,6 +92,9 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     if (TUNIX_PCI_RESOURCES &&
         !kernel::pci::run_resource_laboratory(kernel::pci::platform_inventory())) {
         kernel::debug::panic("pci", "laboratory fixture failed");
+    }
+    if (TUNIX_IOMMU_BOOT && !TUNIX_IOMMU_LAB && !kernel::iommu::initialize_platform()) {
+        kernel::debug::panic("iommu", "platform initialization failed; hardware/backing retained");
     }
     kernel::pci::print_platform_summary();
     kernel::console::write("tunix: interrupt and kthread bring-up complete\n");

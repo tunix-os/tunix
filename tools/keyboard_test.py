@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import uefi
+from qemu_platform import iommu_flags
 
 
 LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qemu-system-x86_64"
@@ -24,10 +25,18 @@ def main():
     parser.add_argument('--cpus', type=int, default=4)
     parser.add_argument('--machine', default='pc')
     parser.add_argument('--timeout', type=float, default=60)
+    parser.add_argument('--memory', default='128M')
+    parser.add_argument('--cpu-pm', action='store_true')
     parser.add_argument('--require-vfs-tests', action='store_true')
     parser.add_argument('--bash', action='store_true', help='exercise the native interactive Bash profile')
+    parser.add_argument('--iommu', choices=('none', 'amd', 'intel'), default='none')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.iommu != 'none' and (args.machine.split(',')[0] != 'q35' or
+                                 'kernel-irqchip=split' not in args.machine.split(',')):
+        parser.error('--iommu requires a Q35 machine with split IRQ chip')
+    if args.cpu_pm and args.accel != 'kvm':
+        parser.error('--cpu-pm requires --accel kvm')
     if args.cpus < 1 or args.timeout <= 0:
         parser.error('cpus and timeout must be positive')
     with tempfile.TemporaryDirectory(prefix='tunix-keyboard-') as temporary:
@@ -38,12 +47,13 @@ def main():
             environment['TMPDIR'] = str(work)
             process = subprocess.Popen([
                 args.qemu, '-machine', args.machine, '-accel', args.accel,
-                '-m', '128M', '-smp', str(args.cpus), '-cpu', args.cpu,
+                '-m', args.memory, '-smp', str(args.cpus), '-cpu', args.cpu,
                 '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                 '-boot', 'c', '-display', 'none', '-monitor', 'none',
                 '-qmp', f'unix:{qmp},server=on,wait=off', '-serial', f'file:{serial}',
                 '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
-                *uefi.flags(args, work)
+                *uefi.flags(args, work), *iommu_flags(args.iommu),
+                '-overcommit', 'cpu-pm=on' if args.cpu_pm else 'cpu-pm=off'
             ], stdout=log, stderr=log, env=environment)
             connection = None
             stream = None

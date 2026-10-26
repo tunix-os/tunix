@@ -1,5 +1,6 @@
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/iommu_interrupt_test.hpp>
+#include <kernel/iommu_platform.hpp>
 #include <kernel/irq.hpp>
 #include <kernel/device_event.hpp>
 #include <kernel/thread.hpp>
@@ -20,7 +21,7 @@ struct Source {
     uint64_t deliveries = 0;
 };
 
-Source sources[2]; // Stable after masking/retirement, including failed setup.
+constinit Source sources[2]{}; // Stable after masking/retirement, including failed setup.
 
 void notify(void* context) {
     auto& source = *static_cast<Source*>(context);
@@ -81,47 +82,16 @@ bool rejected(Engine& engine, uint16_t requester, unsigned reason) {
 
 bool initialize_laboratory_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
                                       Engine* const units[2], const Scope* scopes) {
-    const auto& platform = acpi::platform();
-    Engine* ioapic = nullptr;
-    uint16_t source = 0;
-    if (platform.io_apic_count != 1 || count != plan.count()) {
-        return false;
-    }
-    for (size_t u = 0; u < count; ++u) {
-        uint16_t candidate;
-        const auto result =
-            resolve_ioapic(platform.io, plan.unit(u)->scope, platform.io_apics[0].id, candidate);
-        if (result == ScopeError::none) {
-            if (ioapic) {
-                return false;
-            }
-            ioapic = &engines[u];
-            source = candidate;
-        } else if (result != ScopeError::absent) {
-            return false;
-        }
-    }
-    if (!ioapic || !irq::finish_self_tests() || !acpi::pause_runtime_delivery() ||
-        !irq::remapping_quiescent()) {
-        return false;
-    }
-    for (size_t u = 0; u < count; ++u) {
-        if (!engines[u].enable_interrupts(&engines[u] == ioapic ? &source : nullptr)) {
-            return false;
-        }
-    }
-    if (!irq::install_remapper(
-            [](void* p, unsigned pin, uint32_t dest, uint8_t vector, bool level,
-               irq::PreparedRoute& entry) {
-                return static_cast<Engine*>(p)->prepare_ioapic(pin, dest, vector, level, entry);
-            },
-            ioapic, ioapic->vendor() == Vendor::amd)) {
-        console::write("iommu: interrupt transition failed\n");
+    if (!initialize_interrupts(engines, count, plan)) {
         return false;
     }
     if (units[0] != units[1]) {
         uint64_t entry = 0;
-        auto* pci_only = units[0] == ioapic ? units[1] : units[0];
+        uint16_t source;
+        const bool first_owns =
+            resolve_ioapic(acpi::platform().io, plan.unit(0)->scope,
+                           acpi::platform().io_apics[0].id, source) == ScopeError::none;
+        auto* pci_only = first_owns ? &engines[1] : &engines[0];
         if (pci_only->ioapic_entry(x86::current_cpu().apic_id.value, 0x40, false, entry) ||
             units[0]->interrupt(7, scopes[1].requester, x86::current_cpu().apic_id.value, 0x40) ||
             units[1]->interrupt(7, scopes[0].requester, x86::current_cpu().apic_id.value, 0x40) ||
@@ -130,13 +100,6 @@ bool initialize_laboratory_interrupts(Engine* engines, size_t count, const Takeo
         }
         console::write("iommu: cross-unit MSI and non-owner IOAPIC routes refused\n");
     }
-    if (!acpi::resume_runtime_delivery()) {
-        return false;
-    }
-    console::write(
-        ioapic->vendor() == Vendor::intel
-            ? "iommu: interrupt remapping active; CFIS=0 compatibility blocking requested\n"
-            : "iommu: AMD interrupt remapping active; default-deny per-source tables\n");
     return true;
 }
 

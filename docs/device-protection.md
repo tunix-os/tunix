@@ -3,8 +3,9 @@
 Normal boot uses firmware-driven read-only PCI inventory and persistent ACPI
 initialization, live regions, reservations and SCI/GPE/Notify delivery. `_OSC`
 requests no native control. `ACPI_RUNTIME=0` retains discovery-only operation.
-Default `make run` uses the `pc` machine without an emulated IOMMU; IOMMU engine
-activation and device grants remain explicit laboratory opt-ins.
+Default `make run` / `make run-uefi` use Q35 with an emulated IOMMU and
+`IOMMU_BOOT=1` activates the reviewed virtual-platform runtime described below.
+Device grants and DMA transactions remain explicit laboratory opt-ins.
 
 D0–D6 are qualified for the bounded Intel VT-d and AMD-Vi Q35 laboratory profiles. Generic
 catalog/resource/acquisition/takeover mechanisms (P1–P4) are implemented, but
@@ -52,11 +53,72 @@ IOMMU absence does not change the CPU admission baseline or prevent ordinary
 BIOS/UEFI boot. It prevents sandboxed userspace DMA assignment. There is no
 unprotected assignment fallback. Kernel-owned devices remain a separate policy.
 
+## Normal virtual-platform runtime
+
+`IOMMU_BOOT=1` is the kernel default, independent of `IOMMU_LAB`. Interactive
+BIOS/UEFI targets select `QEMU_MACHINE=q35`, a split IRQ chip and
+`QEMU_IOMMU=auto`: AMD-Vi on AMD hosts, VT-d otherwise. `amd` and `intel`
+overrides exercise either emulator backend independently of host CPU vendor.
+`QEMU_IOMMU=none` omits the virtual unit; `IOMMU_BOOT=0` keeps firmware discovery
+but skips normal activation. `QEMU_MACHINE=pc QEMU_IOMMU=none` retains the older
+machine profile. Laboratory targets retain their explicit fixtures and takeover.
+
+The launch adds the fw_cfg file `opt/tunix/iommu=q35-isolated-v1`, an explicit
+assertion of the reviewed virtual-platform handoff contract, not hardware
+attestation. The kernel checks the default KVM CPUID signature before accessing
+fw_cfg ports. Hidden KVM, unmarked launches, incomplete discovery/resources,
+discovery-only ACPI and unrecognized requester ownership refuse normal activation
+without device grants. Physical hardware requires a separate reviewed provider;
+PCI IDs or firmware table presence alone never authorize takeover.
+
+`kernel/iommu/platform.cpp` owns engines, takeover metadata and fault workers
+for the boot lifetime. It completes a whole-unit plan and quiesces every
+requester through the shared Q35 provider before enabling translation. The
+provider verifies idle AHCI and a stopped AMD engine where present, retains
+resource/configuration claims, and clears bus mastering with readback. It accepts
+the reviewed chipset/display/bridge inventory; adding EDU or a NIC to a normal
+launch requires a future acquisition policy and currently refuses activation.
+No identity DMA map or userspace grant is installed. The ordinary kernel uses
+its embedded filesystem and PS/2 input, so it needs no PCI DMA.
+
+Common interrupt initialization pauses SCI delivery, retires disposable test
+routes, installs remapping and resumes SCI. AMD route preparation remains
+sleepable; commit masks interrupts briefly. Per-unit fault IRQs mask their source
+and wake an ordinary pinned worker. With no authorized DMA clients, unexpected
+traffic or fault overflow is fatal: translation, ownership and backing remain
+intact. Failures after selecting takeover stop boot; there is no partial hardware
+rollback. General device attachment and physical handoff remain separate work.
+
+The normal platform summary reports:
+
+```text
+DMA=active (default-deny) interrupt-remapping=active
+```
+
+Run `make -j2 test-iommu-boot IOMMU_TEST_VENDOR=amd` and its `-uefi` variant;
+repeat with `IOMMU_TEST_VENDOR=intel`. These build production images without
+self-tests or device fixtures and check Bash input through PS/2 plus live SCI.
+`tools/iommu_boot_test.py` also provides `unmarked`, `hidden-kvm` (use
+`--cpu host,migratable=off,kvm=off`), `unknown`, `disabled` (requires an
+`IOMMU_BOOT=0` image), and injected `fault` profiles. Serial logs and command
+JSON are retained under its `--output` directory. `test-fw-cfg` checks the bounded
+file parser under ASan/UBSan and is included in `make test`. Always run VM
+profiles sequentially. Emulator results do not establish physical isolation.
+
+The 2026-10-26 KVM qualification on the Ryzen 9 9950X passed both virtual
+backends with BIOS/OVMF: production activation, missing-marker/unknown-device
+refusal, disabled activation, no-IOMMU boot and injected fault overflow. Default
+self-test/debug builds also passed with four vCPUs and 5 GiB RAM, including hidden
+KVM refusal. Default smoke, UEFI and framebuffer keyboard targets passed. Host
+sanitizers/GPR audit, EDU/NIC regressions, Intel multi-unit/queue checks, and
+required MWAITX/AUTO/masked service execution passed. Evidence is retained locally
+under `build/iommu-integration/`; these are functional results, not benchmarks.
+
 ## Code boundaries
 
 - `kernel/firmware/`: copied tables, persistent uACPI, regions and firmware ownership.
 - `kernel/pci/`: read-only discovery, catalog, resource tree and exclusive acquisition.
-- `kernel/iommu/`: scope/takeover planning, vendor programming and laboratory adapters.
+- `kernel/iommu/`: scope/takeover planning, vendor programming, boot-owned runtime and laboratory adapters.
 - `kernel/device/`: pure contracts, resource ownership and laboratory grant runtime.
 - Existing VFS, process, VM and IRQ code owns descriptor, image and mapping integration.
 - `userspace/services/edu/` exercises the protection path through the service runtime.
@@ -309,8 +371,8 @@ Unit initialization and trusted whole-unit handoff have platform lifetime, separ
 from a driver grant. A unit may protect kernel-owned devices before any userspace
 manager exists. Grants attach eligible requesters/domains to an already-qualified
 unit; driver exit does not tear down shared unit infrastructure. Kernel and user
-devices use the same protection/retirement primitives. Introducing this lifecycle
-is separate from choosing when normal boot should activate available IOMMUs.
+devices use the same protection/retirement primitives. Normal Q35 boot now activates
+this infrastructure without granting device authority.
 
 Keep policy in a common layer and hardware sequencing in backend implementations.
 A `DmaDomain` has an allowed IOVA space, mapping ledger, charge owner and references
@@ -1071,8 +1133,8 @@ units enable interrupt remapping without fabricated IOAPIC entries. SCI delivery
 resumes after all required units are enabled and the IOAPIC owner is installed. These are implementation limits,
 not facts inferred from a host chipset.
 
-The only active platform/device handoff provider remains the explicit emulator
-fixture. Its chipset/AHCI checks are confined to `kernel/iommu/laboratory.cpp`;
+The only active platform/device handoff provider remains the reviewed Q35 emulator
+profile. Normal boot and laboratory adapters share `kernel/iommu/q35.cpp`;
 they are not physical-hardware ownership procedures. General physical providers,
 firmware-managed DMA handoff and reserved-region policy still require review and
 qualification. Both Intel and AMD emulated DMA/remapping backends are exercised;

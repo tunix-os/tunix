@@ -3,6 +3,7 @@
 #include <kernel/acpi.hpp>
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/iommu_laboratory.hpp>
+#include <kernel/iommu_platform.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/smp.hpp>
@@ -127,7 +128,11 @@ void print_platform_summary() {
          uint64_t(d.count), diagnostic);
     KLOG(info, "iommu", "DMAR=%s IVRS=%s DMA=%s interrupt-remapping=%s",
          io.dmar.length ? "present" : "absent", io.ivrs.length ? "present" : "absent",
-         iommu::laboratory_dma_active() ? "active (laboratory)" : "not enabled by tunix",
-         iommu::laboratory_interrupts_active() ? "active (laboratory)" : "not enabled by tunix");
+         iommu::platform_dma_active()     ? "active (default-deny)"
+         : iommu::laboratory_dma_active() ? "active (laboratory)"
+                                          : "not enabled by tunix",
+         iommu::platform_interrupts_active()     ? "active"
+         : iommu::laboratory_interrupts_active() ? "active (laboratory)"
+                                                 : "not enabled by tunix");
 }
 }

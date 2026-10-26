@@ -44,8 +44,8 @@ struct Dentry {
 namespace {
 // Namespace and mounts are published once, before init starts. Lookup needs no
 // global lock. Future mutable directories must serialize lookup and pin paths.
-Node nodes[17 + TUNIX_BASH];
-Dentry dentries[17 + TUNIX_BASH];
+constinit Node nodes[17 + TUNIX_BASH]{};
+constinit Dentry dentries[17 + TUNIX_BASH]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 

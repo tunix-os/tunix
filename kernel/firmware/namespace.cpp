@@ -38,7 +38,7 @@ struct Map {
     memory::DeviceMapping live{};
 };
 
-Map maps[256];
+constinit Map maps[256]{};
 size_t charged, peak;
 bool failed, completed;
 bool live;
@@ -67,7 +67,7 @@ struct MapGuard {
     }
 };
 
-acpi::NamespaceRoots result;
+constinit acpi::NamespaceRoots result{};
 
 uacpi_status deny() {
     fail();

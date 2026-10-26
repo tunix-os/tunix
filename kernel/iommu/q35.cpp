@@ -1,0 +1,135 @@
+#include <kernel/iommu_q35.hpp>
+#include <kernel/device_provider.hpp>
+#include <kernel/device_ownership.hpp>
+#include <kernel/pci_resource_plan.hpp>
+#include <kernel/console.hpp>
+
+namespace kernel::iommu {
+namespace {
+bool claim_controller(const pci::Inventory& inventory, size_t i, uint64_t base, uint64_t bytes) {
+    if (!bytes || bytes > UINT64_MAX - base) {
+        return false;
+    }
+    device::ResourceToken token;
+    return i < inventory.count &&
+           pci::reserve_platform_resource(i, device::SpaceKind::memory, {base, base + bytes}, i + 2,
+                                          token);
+}
+
+bool stop_bus_master(const acpi::Ecam& ecam, const pci::Function& f) {
+    uint64_t physical;
+    if (!pci::ecam_address(ecam, f.address, 4, 2, physical)) {
+        return false;
+    }
+    auto mapping = memory::map_device({physical & ~4095ull}, 1);
+    if (!mapping.base) {
+        return false;
+    }
+    auto* value =
+        reinterpret_cast<volatile uint16_t*>(reinterpret_cast<uintptr_t>(mapping.base) + 4);
+    const uint16_t desired = *value & ~4u;
+    *value = desired;
+    const bool okay = *value == desired;
+    return memory::unmap_device(mapping) && okay;
+}
+}
+
+bool q35_target(const pci::Function& f) {
+    return (f.vendor == 0x1234 && f.device_id == 0x11e8) ||
+           (TUNIX_NIC_LAB && device::reviewed_provider(f));
+}
+
+bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
+    for (size_t i = 0; i < inventory.count; ++i) {
+        const auto& f = inventory.functions[i];
+        const bool chipset =
+            f.vendor == 0x8086 && (f.device_id == 0x29c0 || f.device_id == 0x2918 ||
+                                   f.device_id == 0x2930 || f.device_id == 0x2922);
+        if (!chipset && (f.header & 0x7f) != 1 && !(f.vendor == 0x1234 && f.device_id == 0x1111) &&
+            !(f.vendor == 0x1022 && f.device_id == 0x1419) && !(laboratory && q35_target(f))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool q35_handoff_platform(void* context, const Scope&) {
+    const auto& work = *static_cast<Q35Handoff*>(context);
+    // Explicit emulator proof only: this fixture has no SMM/autonomous platform
+    // DMA. Keep the identity check here, never in the general takeover planner.
+    uint32_t host;
+    return work.config.read(work.config.context, {0, 0, 0, 0}, 0, 4, host) && host == 0x29c08086;
+}
+
+bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const Scope& scope) {
+    auto& work = *static_cast<Q35Handoff*>(context);
+    const auto& inventory = *work.inventory;
+    const bool chipset = f.vendor == 0x8086 &&
+                         (f.device_id == 0x29c0 || f.device_id == 0x2918 || f.device_id == 0x2930);
+    const bool bridge = (f.header & 0x7f) == 1;
+    const bool display = f.vendor == 0x1234 && f.device_id == 0x1111;
+    const bool unit = f.vendor == 0x1022 && f.device_id == 0x1419;
+    const bool sata = f.vendor == 0x8086 && f.device_id == 0x2922;
+    if (unit) {
+        // OVMF can leave the emulated IOMMU PCI command's BME bit set even
+        // though its engine is stopped. Verify the stopped state before this
+        // fixture retires BME; never overwrite an active firmware engine.
+        if (scope.vendor != Vendor::amd || !scope.registers) {
+            return false;
+        }
+        auto mapping = memory::map_device({scope.registers}, 1);
+        if (!mapping.base) {
+            return false;
+        }
+        const auto* registers = static_cast<volatile uint64_t*>(mapping.base);
+        const bool stopped = registers[0x18 / 8] == 0;
+        if (!memory::unmap_device(mapping) || !stopped) {
+            return false;
+        }
+    } else if (sata) {
+        // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
+        // is a bounded handoff check, not a storage driver or reset claim.
+        const uint64_t base = f.bars[5] & ~15u;
+        if (!base || (base & 4095) || !claim_controller(inventory, i, base, 4096)) {
+            return false;
+        }
+        auto mapping = memory::map_device({base}, 1);
+        if (!mapping.base) {
+            return false;
+        }
+        auto* reg = static_cast<volatile uint32_t*>(mapping.base);
+        const auto ports = reg[0xc / 4];
+        bool idle = !(reg[4 / 4] & 1); // HBA reset not in progress.
+        for (unsigned p = 0; p < 6; ++p) {
+            if (ports & (1u << p)) {
+                const unsigned offset = (0x100 + p * 0x80) / 4;
+                idle &= reg[offset + 0x34 / 4] == 0 && reg[offset + 0x38 / 4] == 0;
+            }
+        }
+        idle &= !(ports & ~63u);
+        if (!memory::unmap_device(mapping) || !idle) {
+            return false;
+        }
+    } else if (!chipset && !bridge && !display && !unit && !(work.laboratory && q35_target(f))) {
+        console::printf("iommu: unsupported handoff device=%x:%x\n", uint64_t(f.vendor),
+                        uint64_t(f.device_id));
+        return false;
+    }
+    // The reviewed Q35 chipset retains firmware configuration leases;
+    // this procedure is a fixture-specific handoff, not general physical policy.
+    // Reserve candidate/path configuration, including ACS/bridge routing, against
+    // later AML access. Chipset functions keep their firmware claims and are not
+    // grantable. Reusing the acquisition owner preserves prior EDU claims.
+    const uint64_t requester =
+        (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
+    if ((bridge || (work.laboratory && q35_target(f))) &&
+        !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
+                                   {requester, requester + 1}, i + 2)) {
+        return false;
+    }
+    if (!stop_bus_master(*work.ecam, f))
+        return false;
+    return true;
+}
+
+}

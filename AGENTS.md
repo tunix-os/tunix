@@ -169,6 +169,29 @@ LBA 2048. GRUB loads it through an embedded blocklist. Remaining bytes are unuse
 There is no partition table or filesystem, and image creation needs no mount,
 loop device, or installation of GRUB onto a host disk.
 
+## Normal IOMMU boot
+
+`IOMMU_BOOT=1` defaults on. Interactive BIOS/UEFI targets use Q35, split IRQ-chip
+mode and `QEMU_IOMMU=auto` (AMD-Vi on AMD hosts, VT-d otherwise). Explicit
+`amd`, `intel` and `none` profiles are available. `IOMMU_BOOT=0` disables normal
+activation while preserving discovery; `QEMU_MACHINE=pc QEMU_IOMMU=none` selects
+the older machine. The fw_cfg `opt/tunix/iommu=q35-isolated-v1` launch assertion
+selects only the reviewed virtual platform, after KVM CPUID identification.
+No physical provider or default device grant is authorized. Unsupported ownership
+or missing launch proof refuses activation; selected takeover failures stop.
+Normal runtime keeps requesters blocked, remaps keyboard/SCI, and retains protection
+and backing on unexpected fault/overflow. Labs bypass normal activation and share
+the Q35 handoff and IRQ-transition implementations. Read the normal-runtime section
+in `docs/device-protection.md` before extending this policy.
+
+Run `test-iommu-boot` and `test-iommu-boot-uefi` sequentially with
+`IOMMU_TEST_VENDOR=amd` and `intel`. The runner also checks unmarked/hidden-KVM,
+unknown ownership, disabled activation and injected fault profiles; retain serial
+and command JSON. Include default `SELF_TESTS=1 SCHED_DEBUG=1` boots as well as
+production coverage. `test-fw-cfg` is in `make test`. Boot-owned objects must use
+constant initialization; the linker retains and rejects `.init_array` entries,
+since tunix has no global-constructor runtime.
+
 ## Reference service demo
 
 `/bin/service-demo [copied|shared|both]` is an embedded static PIE. `SERVICE_DEMO=1`

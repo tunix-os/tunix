@@ -40,6 +40,11 @@ P1–P4 generalize management with immutable epoch/record catalog entries,
 conservative isolation groups and separate reset scopes, firmware-derived
 root/bridge resource trees, provider-based exclusive acquisition, and whole-unit
 IOMMU takeover plans. No chipset identity/address is embedded in those mechanisms.
+Normal Q35 BIOS/UEFI launches use a reviewed KVM/fw_cfg handoff profile and
+boot-owned IOMMU engines with default-deny DMA, remapped keyboard/SCI, and
+fatal fault intake that retains backing. This grants no device authority; explicit
+laboratory adapters retain acquisition and userspace grant tests. The normal
+runtime and labs share vendor IRQ transition and Q35 handoff code.
 Unknown ownership, reserved DMA requirements and incomplete discovery refuse
 activation. Trusted providers supply device-specific quiescence and complete
 extents; only explicit emulator providers currently activate hardware. General

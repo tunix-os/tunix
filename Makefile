@@ -39,6 +39,7 @@ help:
 	  'make test-service-state  Validate private service protocol, lifecycle and credits' \
 	  'make test-device-contract  Validate device lifecycle, retirement and checked ranges' \
 	  'make test-pci            Validate copied PCI/IOMMU firmware and bounded discovery' \
+	  'make test-iommu-boot     Check normal IOMMU boot, keyboard and SCI (also -uefi)' \
 	  'make test-pci-discovery  Compare BIOS Q35 inventory with QMP (none/VT-d/AMD-Vi)' \
 	  'make test-pci-discovery-uefi  Same discovery matrix with OVMF' \
 	  'make test-pci-legacy     Check the read-only CF8/CFC diagnostic transport' \

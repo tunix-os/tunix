@@ -13,9 +13,11 @@ struct EcamTransport {
     const acpi::Ecam* allocations;
     size_t count;
 
-    explicit EcamTransport(const acpi::Ecam& allocation) : allocations(&allocation), count(1) {}
+    constexpr explicit EcamTransport(const acpi::Ecam& allocation)
+        : allocations(&allocation), count(1) {}
 
-    EcamTransport(const acpi::Ecam* entries, size_t length) : allocations(entries), count(length) {}
+    constexpr EcamTransport(const acpi::Ecam* entries, size_t length)
+        : allocations(entries), count(length) {}
 
     memory::DeviceMapping mapping{};
     uint64_t page = UINT64_MAX;

@@ -1,0 +1,86 @@
+#include <kernel/fw_cfg.hpp>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <vector>
+#include <cstring>
+
+using Bytes = std::vector<uint8_t>;
+
+struct Fixture {
+    std::map<uint16_t, Bytes> files;
+    uint16_t selected = 0;
+    size_t offset = 0, reads = 0;
+
+    static void select(void* p, uint16_t key) {
+        auto& f = *static_cast<Fixture*>(p);
+        f.selected = key;
+        f.offset = 0;
+    }
+
+    static uint8_t read(void* p) {
+        auto& f = *static_cast<Fixture*>(p);
+        ++f.reads;
+        auto& bytes = f.files[f.selected];
+        return f.offset < bytes.size() ? bytes[f.offset++] : 0;
+    }
+
+    bool accepted() {
+        return kernel::firmware::q35_iommu_profile({this, select, read});
+    }
+};
+
+void big(Bytes& bytes, uint32_t value, unsigned n) {
+    while (n--) {
+        bytes.push_back(value >> (n * 8));
+    }
+}
+
+Fixture valid() {
+    Fixture f;
+    f.files[0] = {'Q', 'E', 'M', 'U'};
+    auto& directory = f.files[0x19];
+    big(directory, 1, 4);
+    big(directory, sizeof("q35-isolated-v1") - 1, 4);
+    big(directory, 0x31, 2);
+    big(directory, 0, 2);
+    directory.resize(68);
+    std::memcpy(directory.data() + 12, "opt/tunix/iommu", sizeof("opt/tunix/iommu"));
+    const char profile[] = "q35-isolated-v1";
+    f.files[0x31] = Bytes(profile, profile + sizeof(profile) - 1);
+    return f;
+}
+
+int main() {
+    auto f = valid();
+    assert(f.accepted());
+    assert(f.selected == 0x31); // Selector comes from the big-endian directory.
+    f = valid();
+    f.files[0][0] = 0xff;
+    assert(!f.accepted() && f.reads == 1);
+    f = valid();
+    f.files[0x19][2] = 2; // 513 entries exceeds the bounded scan.
+    assert(!f.accepted() && f.reads == 8);
+    for (unsigned byte : {7u, 8u, 10u, 12u, 26u}) {
+        f = valid();
+        f.files[0x19][byte] ^= 0x80;
+        assert(!f.accepted()); // Wrong size, selector, reserved bits or name.
+    }
+    f = valid();
+    f.files[0x31].back() = '2';
+    assert(!f.accepted()); // An unknown handoff contract grants nothing.
+    f = valid();
+    f.files[0x31].resize(5);
+    assert(!f.accepted());
+    f = valid();
+    auto duplicate = f.files[0x19];
+    f.files[0x19][3] = 2;
+    f.files[0x19].insert(f.files[0x19].end(), duplicate.begin() + 4, duplicate.end());
+    assert(!f.accepted());
+    f = valid();
+    f.files[0x19][3] = 0;
+    assert(!f.accepted());
+    assert(!kernel::firmware::q35_iommu_profile({nullptr, nullptr, nullptr}));
+    std::puts("PASS: bounded fw_cfg profile, byte order, duplication and refusal");
+}

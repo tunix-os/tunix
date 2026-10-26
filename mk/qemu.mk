@@ -46,9 +46,33 @@ else
 $(error QEMU_WAIT must be auto, mwaitx, waitpkg, or none)
 endif
 
+# Normal virtual-platform handoff is explicit and independent of CPU passthrough.
+QEMU_IOMMU ?= auto
+QEMU_MACHINE ?= q35
+QEMU_HOST_AMD := $(shell grep -m1 '^vendor_id' /proc/cpuinfo 2>/dev/null | grep -q AuthenticAMD && printf yes)
+QEMU_IOMMU_PROFILE := $(if $(filter auto,$(QEMU_IOMMU)),$(if $(QEMU_HOST_AMD),amd,intel),$(QEMU_IOMMU))
+ifeq ($(filter $(QEMU_IOMMU_PROFILE),amd intel none),)
+$(error QEMU_IOMMU must be auto, amd, intel, or none)
+endif
+ifneq ($(QEMU_IOMMU_PROFILE),none)
+ifneq ($(QEMU_MACHINE),q35)
+$(error QEMU IOMMU activation requires QEMU_MACHINE=q35)
+endif
+# Keep comma-containing device options outside Make function argument parsing.
+ifeq ($(QEMU_IOMMU_PROFILE),amd)
+QEMU_IOMMU_FLAGS := -device amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off
+else
+QEMU_IOMMU_FLAGS := -device intel-iommu,id=vi,intremap=on,device-iotlb=off
+endif
+QEMU_IOMMU_FLAGS += -fw_cfg name=opt/tunix/iommu,string=q35-isolated-v1
+QEMU_MACHINE_FLAGS := $(QEMU_MACHINE),kernel-irqchip=split
+else
+QEMU_MACHINE_FLAGS := $(QEMU_MACHINE)
+endif
+
 # No guest network is needed for bring-up. Serial remains available whether
 # a graphical display is open or the guest is launched headlessly.
-QEMU_COMMON := -machine pc -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
+QEMU_COMMON := -machine $(QEMU_MACHINE_FLAGS) $(QEMU_IOMMU_FLAGS) -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
 QEMU_DISK := -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot c
 
 .PHONY: run qemu run-headless debug smoke
@@ -64,7 +88,8 @@ debug: disk
 
 smoke: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" \
-	  --accel "$(QEMU_TEST_ACCEL)" --memory "$(QEMU_MEMORY)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)"
+	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  --accel "$(QEMU_TEST_ACCEL)" --memory "$(QEMU_MEMORY)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" --timeout 180
 
 OVMF_CODE ?= /usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS ?= /usr/share/OVMF/OVMF_VARS_4M.fd
@@ -81,6 +106,7 @@ run-uefi run-uefi-headless debug-uefi:
 smoke-uefi test-uefi: check-qemu disk-uefi
 	$(PYTHON) tools/smoke.py --disk "$(UEFI_IMAGE)" --uefi \
 	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  --accel "$(QEMU_TEST_ACCEL)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" \
 	  --memory "$(QEMU_MEMORY)" --timeout 180 --expect '$(if $(filter 1,$(BASH)),tunix$$ ,keytest: ready>)' \
 	  --require 'firmware=UEFI display=RGB'
@@ -89,5 +115,7 @@ smoke-uefi test-uefi: check-qemu disk-uefi
 test-keyboard-uefi: check-qemu disk-uefi
 	$(PYTHON) tools/keyboard_test.py --disk "$(UEFI_IMAGE)" --uefi \
 	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
-	  --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" --timeout 180 \
+	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" \
+	  --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" --memory "$(QEMU_MEMORY)" --timeout 180 \
+	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  $(if $(filter 1,$(BASH)),--bash)

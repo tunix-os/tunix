@@ -2,6 +2,8 @@
 #include <kernel/device_provider.hpp>
 #include <kernel/iommu_laboratory.hpp>
 #include <kernel/iommu.hpp>
+#include <kernel/iommu_platform.hpp>
+#include <kernel/iommu_q35.hpp>
 #include <kernel/iommu_interrupt_test.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/pci_laboratory.hpp>
@@ -31,14 +33,9 @@ struct Work {
     bool success;
 };
 
-bool reviewed_target(const pci::Function& f) {
-    return (f.vendor == 0x1234 && f.device_id == 0x11e8) ||
-           (TUNIX_NIC_LAB && device::reviewed_provider(f));
-}
-
 bool command(const acpi::Ecam& ecam, const pci::Function& f, bool master) {
     uint64_t physical;
-    if (!pci::ecam_address(ecam, f.address, 4, 2, physical) || (master && !reviewed_target(f))) {
+    if (!pci::ecam_address(ecam, f.address, 4, 2, physical) || (master && !q35_target(f))) {
         return false;
     }
     auto mapping = memory::map_device({physical & ~4095ull}, 1);
@@ -51,85 +48,6 @@ bool command(const acpi::Ecam& ecam, const pci::Function& f, bool master) {
     *value = desired;
     const bool okay = *value == desired;
     return memory::unmap_device(mapping) && okay;
-}
-
-bool handoff_platform(void* context, const Scope&) {
-    const auto& work = *static_cast<Work*>(context);
-    // Explicit emulator proof only: this fixture has no SMM/autonomous platform
-    // DMA. Keep the identity check here, never in the general takeover planner.
-    uint32_t host;
-    return work.config.read(work.config.context, {0, 0, 0, 0}, 0, 4, host) && host == 0x29c08086;
-}
-
-bool handoff_function(void* context, size_t i, const pci::Function& f, const Scope& scope) {
-    auto& work = *static_cast<Work*>(context);
-    const auto& inventory = *work.inventory;
-    const bool chipset = f.vendor == 0x8086 &&
-                         (f.device_id == 0x29c0 || f.device_id == 0x2918 || f.device_id == 0x2930);
-    const bool bridge = (f.header & 0x7f) == 1;
-    const bool display = f.vendor == 0x1234 && f.device_id == 0x1111;
-    const bool unit = f.vendor == 0x1022 && f.device_id == 0x1419;
-    const bool sata = f.vendor == 0x8086 && f.device_id == 0x2922;
-    if (unit) {
-        // OVMF can leave the emulated IOMMU PCI command's BME bit set even
-        // though its engine is stopped. Verify the stopped state before this
-        // fixture retires BME; never overwrite an active firmware engine.
-        if (scope.vendor != Vendor::amd || !scope.registers) {
-            return false;
-        }
-        auto mapping = memory::map_device({scope.registers}, 1);
-        if (!mapping.base) {
-            return false;
-        }
-        const auto* registers = static_cast<volatile uint64_t*>(mapping.base);
-        const bool stopped = registers[0x18 / 8] == 0;
-        if (!memory::unmap_device(mapping) || !stopped) {
-            return false;
-        }
-    } else if (sata) {
-        // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
-        // is a bounded handoff check, not a storage driver or reset claim.
-        const uint64_t base = f.bars[5] & ~15u;
-        if (!base || (base & 4095) || !pci::claim_fixture_controller(inventory, i, base, 4096)) {
-            return false;
-        }
-        auto mapping = memory::map_device({base}, 1);
-        if (!mapping.base) {
-            return false;
-        }
-        auto* reg = static_cast<volatile uint32_t*>(mapping.base);
-        const auto ports = reg[0xc / 4];
-        bool idle = !(reg[4 / 4] & 1); // HBA reset not in progress.
-        for (unsigned p = 0; p < 6; ++p) {
-            if (ports & (1u << p)) {
-                const unsigned offset = (0x100 + p * 0x80) / 4;
-                idle &= reg[offset + 0x34 / 4] == 0 && reg[offset + 0x38 / 4] == 0;
-            }
-        }
-        idle &= !(ports & ~63u);
-        if (!memory::unmap_device(mapping) || !idle) {
-            return false;
-        }
-    } else if (!chipset && !bridge && !display && !unit && !reviewed_target(f)) {
-        console::printf("iommu: unsupported handoff device=%x:%x\n", uint64_t(f.vendor),
-                        uint64_t(f.device_id));
-        return false;
-    }
-    // The laboratory's known chipset retains firmware configuration leases;
-    // this procedure is a fixture-specific handoff, not general physical policy.
-    // Reserve candidate/path configuration, including ACS/bridge routing, against
-    // later AML access. Chipset functions keep their firmware claims and are not
-    // grantable. Reusing the acquisition owner preserves prior EDU claims.
-    const uint64_t requester =
-        (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
-    if ((bridge || reviewed_target(f)) &&
-        !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
-                                   {requester, requester + 1}, i + 2)) {
-        return false;
-    }
-    if (!command(*work.ecam, f, false))
-        return false;
-    return true;
 }
 
 bool transfer(unsigned device, uint64_t iova, bool to_memory, uint64_t bytes = 256) {
@@ -176,7 +94,7 @@ bool run(Work& work) {
     const auto& inventory = *work.inventory;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        if (!reviewed_target(f)) {
+        if (!q35_target(f)) {
             continue;
         }
         if (count == 2 || f.capabilities[pci::ats] || f.capabilities[pci::pasid] ||
@@ -204,8 +122,9 @@ bool run(Work& work) {
     }
     // Complete every whole-unit handoff before enabling any engine. Firmware
     // unit order and aperture addresses do not determine device ownership.
+    Q35Handoff handoff{work.config, &inventory, work.ecam, true};
     for (size_t u = 0; u < takeover.count(); ++u) {
-        if (!takeover.quiesce(u, {&work, handoff_platform, handoff_function})) {
+        if (!takeover.quiesce(u, {&handoff, q35_handoff_platform, q35_handoff_function})) {
             console::printf("iommu: handoff failed scope=%u function=%u\n",
                             uint64_t(takeover.scope_error()), uint64_t(takeover.failed_at()));
             return false;

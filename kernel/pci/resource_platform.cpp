@@ -9,7 +9,7 @@ extern "C" char kernel_phys_start[], kernel_phys_end[];
 namespace kernel::pci {
 namespace {
 constinit ResourcePlan plan;
-device::Resource exclusions[ResourcePlan::max_exclusions];
+constinit device::Resource exclusions[ResourcePlan::max_exclusions]{};
 size_t excluded;
 
 bool add(device::SpaceKind kind, uint64_t base, uint64_t bytes) {

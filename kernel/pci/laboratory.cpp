@@ -149,16 +149,6 @@ bool acquire_fixture(ConfigWriter io, const Function& f, size_t index, Acquisiti
 
 }
 
-bool claim_fixture_controller(const Inventory& inventory, size_t index, uint64_t base,
-                              uint64_t bytes) {
-    if (index >= inventory.count || !bytes || bytes > UINT64_MAX - base) {
-        return false;
-    }
-    ResourceToken token;
-    return reserve_platform_resource(index, SpaceKind::memory, {base, base + bytes}, index + 2,
-                                     token);
-}
-
 const DeviceAcquisition* fixture_acquisition(uint64_t epoch, uint64_t record) {
     for (size_t i = 0; i < probe_count; ++i) {
         const auto& acquired = acquisitions[i].device;

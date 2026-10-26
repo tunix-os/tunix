@@ -986,3 +986,23 @@ $(BUILD_DIR)/tests/nic_protocol_test: tests/nic_protocol_test.cpp userspace/serv
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer $< -o $@
 test: test-nic-protocol
+
+.PHONY: test-fw-cfg test-iommu-boot test-iommu-boot-uefi
+test: test-fw-cfg
+test-fw-cfg: $(BUILD_DIR)/tests/fw_cfg_test
+	$(BUILD_DIR)/tests/fw_cfg_test
+$(BUILD_DIR)/tests/fw_cfg_test: tests/fw_cfg_test.cpp kernel/firmware/fw_cfg.cpp kernel/include/kernel/fw_cfg.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/fw_cfg_test.cpp kernel/firmware/fw_cfg.cpp -o "$@"
+# No EDU/NIC fixtures or boot self-tests. Exercise the ordinary runtime image.
+test-iommu-boot: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-boot" BASH=1 SELF_TESTS=0 SCHED_DEBUG=0 IOMMU_BOOT=1
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_boot_test.py --vendor "$(IOMMU_TEST_VENDOR)" \
+	  --disk "$(BUILD_DIR)/iommu-boot/images/tunix.img" --output "$(BUILD_DIR)/iommu-boot/results"
+test-iommu-boot-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-boot" BASH=1 SELF_TESTS=0 SCHED_DEBUG=0 IOMMU_BOOT=1
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_boot_test.py --vendor "$(IOMMU_TEST_VENDOR)" --uefi \
+	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --disk "$(BUILD_DIR)/iommu-boot/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu-boot/results"

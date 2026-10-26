@@ -90,6 +90,15 @@ one-CPU guests promptly park.
 Regression and benchmark targets retain their separate wait opt-ins.
 Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
 
+Normal BIOS/UEFI launches use Q35 with a split IRQ chip and `QEMU_IOMMU=auto`
+(AMD-Vi on AMD hosts, VT-d otherwise). The default `IOMMU_BOOT=1` kernel
+initializes the reviewed virtual platform with default-deny DMA and remapped
+interrupts, without adding device grants or test devices. Use `QEMU_IOMMU=amd`
+or `intel` to select a backend, `QEMU_IOMMU=none` to omit the virtual unit, or
+`IOMMU_BOOT=0` to retain discovery without activation. Physical handoff remains
+gated. See [normal IOMMU boot](docs/device-protection.md#normal-virtual-platform-runtime)
+for the platform contract, fault policy and validation commands.
+
 Building local **QEMU v11.1.2 is a prerequisite** for running or testing the OS.
 `make qemu-build` builds the `qemu/` submodule with x86-64
 KVM/TCG and GTK support, preserving initialized checkouts and local patches.
@@ -335,8 +344,8 @@ unsupported. Inventory never authorizes assignment or sizes BARs.
 QMP under no/Intel/AMD IOMMU firmware. `test-pci-pc` and `test-pci-pc-uefi` cover
 non-Q35 i440FX AUTO/CF8 discovery. Run VM targets sequentially. Acquisition and
 IOMMU takeover mechanisms use firmware-derived resources/scopes; their active
-device/platform providers, VT-d qualification and EDU grants remain explicit
-opt-in emulator tests. `test-pci-catalog`, `test-pci-resource-plan`,
+Q35 platform handoff also supports normal default-deny boot; device acquisition
+and EDU grants remain explicit opt-in emulator tests. `test-pci-catalog`, `test-pci-resource-plan`,
 `test-pci-resources` and `test-iommu-takeover` cover the generic control plane. See
 [the current device-protection scope](docs/device-protection.md).
 

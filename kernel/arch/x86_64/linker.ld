@@ -47,8 +47,9 @@ SECTIONS
     .data : AT(ADDR(.data) - KERNEL_BASE) { *(.data .data.*) } :data
 
     /* No hosted startup runs constructors. Reject accidental static dynamic
-     * initialization at link time; kernel initialization must be explicit. */
-    .init_array : AT(ADDR(.init_array) - KERNEL_BASE) { *(.init_array .init_array.*) } :data
+     * initialization at link time; kernel initialization must be explicit. KEEP
+     * prevents --gc-sections from hiding these unsupported constructors. */
+    .init_array : AT(ADDR(.init_array) - KERNEL_BASE) { KEEP(*(.init_array .init_array.*)) } :data
     ASSERT(SIZEOF(.init_array) == 0, "Global constructors are not supported; use explicit initialization")
     .bss ALIGN(4K) : AT(ADDR(.bss) - KERNEL_BASE) { *(COMMON) *(.bss .bss.*) } :data
     . = ALIGN(4K);
