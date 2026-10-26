@@ -16,14 +16,24 @@ struct Route {
     void* context = nullptr;
     uint64_t deliveries = 0;
     uint8_t vectors[x86::max_cpus]{}; // Reserved for this source, even across migration.
+    bool prepared = false, changing = false, directed_eoi = false;
+    uint8_t eoi_vector = 0;
 };
 
 bool initialize();
 // Boot transition only, one IOAPIC, no active routes or global NMI sources.
-// Formatter is immutable/nonblocking; the trusted IOAPIC bank needs no invalidation.
-using Remap = bool (*)(void*, uint32_t, uint8_t, bool, uint64_t&);
+// Preparation runs before the short masked register commit. A sleepable backend
+// requires a BSP-pinned ordinary thread with IF set and no atomic exclusions.
+struct PreparedRoute {
+    uint64_t entry = 0;
+    bool directed_eoi = false;
+    uint8_t eoi_vector = 0;
+};
+
+using Remap = bool (*)(void*, unsigned, uint32_t, uint8_t, bool, PreparedRoute&);
 bool remapping_quiescent();
-bool install_remapper(Remap, void*);
+bool install_remapper(Remap, void*, bool sleepable = false);
+void finish_eoi(uint8_t vector); // IRQ core, after LAPIC EOI; never sleeps.
 
 struct Message {
     Handler handler = nullptr;
@@ -36,7 +46,10 @@ bool create_message(Message&, Handler, void*);
 bool retire_message(Message&);
 
 // Control plane, BSP process/boot context, no locks or preemption exclusions.
-// Calls preserve IF and exclude local scheduling across the whole transaction.
+// Immutable remappers preserve IF and exclude local scheduling. Mutable
+// create/migrate/retire require IF set and serialize with a control mutex; only
+// the final IOAPIC register commit masks interrupts. Failures leave routes masked.
+// Mask/unmask remain bounded, nonblocking operations that preserve incoming IF.
 // Owners must establish source quiescence before device teardown. A boot-owned
 // level source may instead suspend delivery while retaining all hardware state
 // and callback context; that is not evidence of device/DMA quiescence.

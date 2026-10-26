@@ -111,10 +111,11 @@ bool initialize_laboratory_interrupts(Engine* engines, size_t count, const Takeo
         }
     }
     if (!irq::install_remapper(
-            [](void* p, uint32_t dest, uint8_t vector, bool level, uint64_t& entry) {
-                return static_cast<Engine*>(p)->ioapic_entry(dest, vector, level, entry);
+            [](void* p, unsigned pin, uint32_t dest, uint8_t vector, bool level,
+               irq::PreparedRoute& entry) {
+                return static_cast<Engine*>(p)->prepare_ioapic(pin, dest, vector, level, entry);
             },
-            ioapic)) {
+            ioapic, ioapic->vendor() == Vendor::amd)) {
         console::write("iommu: interrupt transition failed\n");
         return false;
     }
@@ -132,7 +133,10 @@ bool initialize_laboratory_interrupts(Engine* engines, size_t count, const Takeo
     if (!acpi::resume_runtime_delivery()) {
         return false;
     }
-    console::write("iommu: interrupt remapping active; CFIS=0 compatibility blocking requested\n");
+    console::write(
+        ioapic->vendor() == Vendor::intel
+            ? "iommu: interrupt remapping active; CFIS=0 compatibility blocking requested\n"
+            : "iommu: AMD interrupt remapping active; default-deny per-source tables\n");
     return true;
 }
 
@@ -174,7 +178,7 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
         s.address[0] = units[i]->message_address(i);
         s.address[1] = 0;
         s.data = reinterpret_cast<volatile uint16_t*>(bytes + cap + 12);
-        *s.data = 0;
+        *s.data = units[i]->message_data(i);
         *s.control = (*s.control & ~0x71u) | 1;
         s.registers[0x60 / 4] = 1;
         if (!wait(s, 1) || !s.event.readable()) {
@@ -196,15 +200,16 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
     // Wrong table index cannot redirect A's message to B's handler.
     // A shared engine rejects the foreign SID; separate tables reject the absent entry.
     a.address[0] = engine.message_address(1);
+    *a.data = engine.message_data(1);
     a.registers[0x60 / 4] = 1;
-    if (!rejected(engine, scope.requester, units[0] == units[1] ? 0x26 : 0x22) ||
+    if (!rejected(engine, scope.requester,
+                  engine.vendor() == Vendor::amd ? 2 : (units[0] == units[1] ? 0x26 : 0x22)) ||
         __atomic_load_n(&b.deliveries, __ATOMIC_RELAXED) != 1 ||
         __atomic_load_n(&a.deliveries, __ATOMIC_RELAXED) != 2) {
         return false;
     }
     a.registers[0x64 / 4] = ~0u;
     {
-        x86::IrqGuard restore_interrupts;
         if (!irq::external_self_test() || !irq::migration_self_test({1}) ||
             !irq::finish_self_tests()) {
             console::write("iommu: remapped IOAPIC test failed\n");
@@ -232,12 +237,12 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
             __atomic_load_n(&a.deliveries, __ATOMIC_RELAXED));
         return false;
     }
-    if (!rejected(engine, scope.requester, 0x25) ||
+    if (!rejected(engine, scope.requester, engine.vendor() == Vendor::amd ? 2 : 0x25) ||
         __atomic_load_n(&a.deliveries, __ATOMIC_RELAXED) != 2) {
         return false;
     }
     a.registers[0x64 / 4] = ~0u;
-    *a.data = 0;
+    *a.data = engine.message_data(0);
     a.address[0] = engine.message_address(0);
     a.registers[0x60 / 4] = 1;
     if (!wait(a, 3)) {
@@ -270,6 +275,13 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
             *command |= 4u;
             *s.control |= 1;
             s.registers[0x60 / 4] = 1;
+        }
+        if (engine.vendor() == Vendor::amd) {
+            // AMD's event ring holds 255 records; overflow needs real rejected
+            // requests beyond that capacity, rather than Intel's two-record case.
+            for (unsigned i = 0; i < 256; ++i) {
+                sources[i & 1].registers[0x60 / 4] = 1;
+            }
         }
         for (auto& s : sources) {
             *s.control &= ~1u;

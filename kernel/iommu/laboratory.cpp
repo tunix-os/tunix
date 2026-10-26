@@ -61,7 +61,7 @@ bool handoff_platform(void* context, const Scope&) {
     return work.config.read(work.config.context, {0, 0, 0, 0}, 0, 4, host) && host == 0x29c08086;
 }
 
-bool handoff_function(void* context, size_t i, const pci::Function& f, const Scope&) {
+bool handoff_function(void* context, size_t i, const pci::Function& f, const Scope& scope) {
     auto& work = *static_cast<Work*>(context);
     const auto& inventory = *work.inventory;
     const bool chipset = f.vendor == 0x8086 &&
@@ -70,7 +70,23 @@ bool handoff_function(void* context, size_t i, const pci::Function& f, const Sco
     const bool display = f.vendor == 0x1234 && f.device_id == 0x1111;
     const bool unit = f.vendor == 0x1022 && f.device_id == 0x1419;
     const bool sata = f.vendor == 0x8086 && f.device_id == 0x2922;
-    if (sata) {
+    if (unit) {
+        // OVMF can leave the emulated IOMMU PCI command's BME bit set even
+        // though its engine is stopped. Verify the stopped state before this
+        // fixture retires BME; never overwrite an active firmware engine.
+        if (scope.vendor != Vendor::amd || !scope.registers) {
+            return false;
+        }
+        auto mapping = memory::map_device({scope.registers}, 1);
+        if (!mapping.base) {
+            return false;
+        }
+        const auto* registers = static_cast<volatile uint64_t*>(mapping.base);
+        const bool stopped = registers[0x18 / 8] == 0;
+        if (!memory::unmap_device(mapping) || !stopped) {
+            return false;
+        }
+    } else if (sata) {
         // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
         // is a bounded handoff check, not a storage driver or reset claim.
         const uint64_t base = f.bars[5] & ~15u;
@@ -111,7 +127,7 @@ bool handoff_function(void* context, size_t i, const pci::Function& f, const Sco
                                    {requester, requester + 1}, i + 2)) {
         return false;
     }
-    if (!unit && !command(*work.ecam, f, false))
+    if (!command(*work.ecam, f, false))
         return false;
     return true;
 }
@@ -233,7 +249,7 @@ bool run(Work& work) {
                                           &inventory.functions[targets[1]]};
         for (unsigned i = 0; i < 2; ++i) {
             const auto* provider = device::reviewed_provider(*functions[i]);
-            if (!provider || units[i]->vendor() != Vendor::intel) {
+            if (!provider) {
                 return false;
             }
             devices[i] =
@@ -248,7 +264,7 @@ bool run(Work& work) {
             return false;
         }
         console::write(
-            "nic: reviewed fixture handoff with default-deny VT-d and IRQ remapping ready\n");
+            "nic: reviewed fixture handoff with default-deny DMA and IRQ remapping ready\n");
         return true;
     }
     for (unsigned i = 0; i < 3; ++i) {
@@ -270,9 +286,8 @@ bool run(Work& work) {
             return false;
         }
         // Default denial is exercised with a real bus master before attachment.
-        if (engine.vendor() == Vendor::intel &&
-            (!command(*work.ecam, f, true) || !transfer(i, 0x1000, true, 1) || !fault(i, 0x1000) ||
-             !command(*work.ecam, f, false))) {
+        if (!command(*work.ecam, f, true) || !transfer(i, 0x1000, true, 1) || !fault(i, 0x1000) ||
+            !command(*work.ecam, f, false)) {
             return false;
         }
         if (!units[i]->attach(domains[i], scopes[i].requester)) {
@@ -339,7 +354,7 @@ bool run(Work& work) {
             return false;
         }
     }
-    if (engine.vendor() == Vendor::intel) {
+    {
         Engine::Completion first, later;
         Engine inactive;
         auto& foreign = units[0] == units[1] ? inactive : *units[1];
@@ -356,9 +371,7 @@ bool run(Work& work) {
     for (unsigned i = 0; i < 2; ++i) {
         // Quiescent EDU has completed its last request. Keep BME set briefly
         // after blocking to prove the withdrawn context denies actual DMA.
-        if ((engine.vendor() != Vendor::intel && !units[i]->block(domains[i])) ||
-            (engine.vendor() == Vendor::intel &&
-             (!transfer(i, 0x1000, true, 1) || !fault(i, 0x1000))) ||
+        if (!transfer(i, 0x1000, true, 1) || !fault(i, 0x1000) ||
             !command(*work.ecam, inventory.functions[targets[i]], false)) {
             return false;
         }
@@ -370,7 +383,7 @@ bool run(Work& work) {
     // failure path. General release/reuse belongs to the retirement stage.
     console::write(
         "iommu: DMA permissions/unmapped/foreign/retired faults verified; canaries intact\n");
-    if (TUNIX_IOMMU_INTERRUPT_LAB && engine.vendor() == Vendor::intel) {
+    if (TUNIX_IOMMU_INTERRUPT_LAB) {
         const pci::Function* functions[] = {&inventory.functions[targets[0]],
                                             &inventory.functions[targets[1]]};
         if (!test_interrupts(engines, engine_count, takeover, units, scopes, *work.ecam, functions,

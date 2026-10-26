@@ -124,10 +124,11 @@ microcode and virtualization can make waits return immediately.
 
 ## Current host and validation
 
-The N100 has four cores, one LLC and no SMT. Use two guest vCPUs for performance
+The earlier N100 has four cores, one LLC and no SMT. Use two guest vCPUs for performance
 checks, with sequential VMs and no concurrent build/stress work. The maintained
-v11.1.2-based QEMU fork supports this host's PCID/WAITPKG profiles; MWAITX
-passthrough still requires reimplementation and a supporting AMD host.
+v11.1.2-based QEMU fork retains its PCID/WAITPKG support and now includes guarded
+native MWAITX passthrough. The current 9950X host exercises no-PCID and MWAITX;
+see [AMD validation](amd-validation.md) for qualification and topology.
 
 `features.cpp` enables PCID independently of INVPCID, using the same KPTI tags
 and shootdown path for pthread syscalls as for other userspace. Kernel idle uses
@@ -151,7 +152,9 @@ common-TSC/CPL3 runs; it never forces unsupported features.
 
 ### Follow-up: rebenchmark AUTO on the MWAITX system
 
-The backend asymmetry is intentional and remains an open benchmarking task:
+The backend asymmetry is intentional. The [9950X comparison](amd-validation.md#results-and-policy-decision)
+retains it: event handoffs improved, but lock and service results depended on workload
+and placement. The protocol below remains useful for future repeated measurements:
 
 | Operation in AUTO | Qualified WAITPKG backend | Qualified MWAITX backend |
 | --- | --- | --- |
@@ -164,10 +167,10 @@ not establish the best MWAITX lock policy. Earlier AMD mutex/RW results were mix
 and measurements are
 retained in [historical notes](historical_notes.md#amd-mwaitx-experiment).
 
-When the MWAITX host is available again:
+AMD comparison protocol (retain it when repeating on a new host):
 
-- Reimplement the required passthrough support in the maintained QEMU fork,
-  enable cpu-pm, and require actual MWAITX qualification on that host.
+- Use the maintained fork's guarded native passthrough, enable cpu-pm, and
+  require actual MWAITX qualification on the host.
 - Repeat pinned comparisons of current AUTO, forced PAUSE, immediate parking
   and forced MWAITX, retaining raw samples, image/emulator hashes and verified
   affinity. Use two guest vCPUs initially, distinct host cores and separate

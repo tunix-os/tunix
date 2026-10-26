@@ -3,6 +3,8 @@
 #include <kernel/iommu_takeover.hpp>
 #include <kernel/iommu_queue.hpp>
 #include <kernel/virtual_memory.hpp>
+#include <kernel/wait.hpp>
+#include <kernel/irq.hpp>
 
 namespace kernel::iommu {
 // Initial laboratory control plane: externally serialized table/queue owner.
@@ -48,6 +50,7 @@ public:
     bool configure_fault_interrupt(uint8_t vector, uint32_t destination);
     void mask_fault_interrupt(); // Constant MMIO only; permitted from its hard IRQ.
     bool unmask_fault_interrupt();
+    bool fault_pending() const;
     bool map(Domain&, uint64_t iova, uint64_t physical, bool read, bool write,
              Completion* = nullptr);
     bool unmap(Domain&, uint64_t iova);
@@ -61,15 +64,26 @@ public:
     QueueSpace admission(unsigned descriptors, bool retirement = false);
     // Optional overflow reporting requires whole-unit containment by the caller.
     bool faults(Fault*, size_t capacity, size_t& count, bool* overflow = nullptr);
-    // One trusted IOAPIC gets immutable destination/vector entries.
+    // One trusted IOAPIC gets an immutable Intel bank or mutable AMD entries.
     // PCI messages use separate entries with full requester-ID validation.
     // A PCI-only unit has no IOAPIC scope and must not receive fabricated entries.
     bool enable_interrupts(const uint16_t* ioapic_requester);
     bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector,
                    Completion* = nullptr);
     bool remove_interrupt(unsigned slot, Completion* = nullptr);
+    // Refresh cached interrupt translations without changing a live entry.
+    bool invalidate_interrupts(uint16_t requester, Completion* = nullptr);
     bool ioapic_entry(uint32_t destination, uint8_t vector, bool level, uint64_t&) const;
     uint32_t message_address(unsigned slot) const;
+    uint16_t message_data(unsigned slot) const;
+    bool prepare_ioapic(unsigned pin, uint32_t destination, uint8_t vector, bool level,
+                        irq::PreparedRoute&);
+
+    // Shared by device batches and sleepable IRQ preparation. Submit while
+    // held, then release before waiting on the owned completion token.
+    thread::Mutex& submission_mutex() {
+        return submission_;
+    }
 
     bool healthy() const {
         return ready_ && !__atomic_load_n(&uncertain_, __ATOMIC_ACQUIRE);
@@ -95,6 +109,9 @@ private:
     TakeoverPlan* takeover_ = nullptr;
     size_t unit_ = 0;
     uint64_t interrupts_ = 0;
+    thread::Mutex submission_;
+    uint64_t amd_interrupts_[8]{}, message_entries_[64]{};
+    uint16_t ioapic_requester_ = 0;
     unsigned message_base_ = 0;
     bool ioapic_owned_ = false;
     bool interrupt_ready_ = false;

@@ -1,14 +1,15 @@
-"""Host coordination for tunix's opt-in live VT-d queue-pressure test."""
+"""Host coordination for tunix's opt-in live IOMMU queue-pressure test."""
 import json
 import re
 import socket
 
 
 class QueueFixture:
-    def __init__(self, qmp, qtest, output, commands, multi_unit=False):
+    def __init__(self, qmp, qtest, output, commands, multi_unit=False, vendor="intel"):
         self.qmp, self.qtest, self.output, self.commands = qmp, qtest, output, commands
         self.rounds = []
         self.multi_unit = multi_unit
+        self.offsets = (0x2000, 0x2008) if vendor == "amd" else (0x80, 0x88)
 
     def consumer(self, stalled):
         path = '/machine/peripheral/vi' + ('/tunix-secondary' if self.multi_unit else '')
@@ -29,7 +30,7 @@ class QueueFixture:
             connection.settimeout(3)
             connection.connect(str(self.qtest))
             with connection.makefile('rwb') as stream:
-                for offset in (0x80, 0x88):
+                for offset in self.offsets:
                     stream.write(f'readq {base + offset:#x}\n'.encode())
                     stream.flush()
                     response = stream.readline().decode().split()

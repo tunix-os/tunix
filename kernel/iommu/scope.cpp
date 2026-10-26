@@ -265,6 +265,56 @@ ScopeError resolve(const acpi::IoFirmware& fw, const pci::Inventory& inv, pci::C
 namespace kernel::iommu {
 ScopeError resolve_ioapic(const acpi::IoFirmware& firmware, const Scope& unit, uint8_t id,
                           uint16_t& requester) {
+    if (unit.vendor == Vendor::amd) {
+        const auto& ivrs = firmware.ivrs;
+        if (!ivrs.understood || ivrs.length < 48) {
+            return ScopeError::unsupported;
+        }
+        bool found = false, owned = false;
+        uint8_t seen = 0;
+        uint16_t source = 0, owner_id = 0, segment = 0;
+        uint64_t registers = 0;
+        for (size_t r = 0; r < ivrs.count; ++r) {
+            const auto& record = ivrs.records[r];
+            if (record.type != 0x10 && record.type != 0x11) {
+                return ScopeError::unsupported;
+            }
+            const auto* p = ivrs.bytes + record.offset;
+            for (size_t s = record.type == 0x10 ? 24 : 40; s < record.length;) {
+                const auto* e = p + s;
+                const auto length = size_t(4) << (e[0] >> 6);
+                if (length > record.length - s) {
+                    return ScopeError::topology;
+                }
+                s += length;
+                if (e[0] != 0x48 || e[7] != 1 || e[4] != id) {
+                    continue;
+                }
+                if (e[3]) {
+                    return ScopeError::unsupported;
+                }
+                const uint8_t kind = record.type == 0x10 ? 1 : 2;
+                if (found &&
+                    ((seen & kind) || source != get(e + 5, 2) || registers != get(p + 8, 8) ||
+                     owner_id != get(p + 4, 2) || segment != get(p + 16, 2))) {
+                    return ScopeError::ambiguous;
+                }
+                found = true;
+                seen |= kind;
+                source = get(e + 5, 2);
+                registers = get(p + 8, 8);
+                owner_id = get(p + 4, 2);
+                segment = get(p + 16, 2);
+                owned = registers == unit.registers && owner_id == unit.unit_id &&
+                        segment == unit.segment;
+            }
+        }
+        if (!found || !owned) {
+            return ScopeError::absent;
+        }
+        requester = source;
+        return ScopeError::none;
+    }
     const auto& table = firmware.dmar;
     if (unit.vendor != Vendor::intel || !table.understood || table.length < 48 ||
         !(table.bytes[37] & 1)) {

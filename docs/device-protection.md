@@ -6,11 +6,11 @@ requests no native control. `ACPI_RUNTIME=0` retains discovery-only operation.
 Default `make run` uses the `pc` machine without an emulated IOMMU; IOMMU engine
 activation and device grants remain explicit laboratory opt-ins.
 
-D0–D6 are qualified for the bounded Intel VT-d/Q35 laboratory profile. Generic
+D0–D6 are qualified for the bounded Intel VT-d and AMD-Vi Q35 laboratory profiles. Generic
 catalog/resource/acquisition/takeover mechanisms (P1–P4) are implemented, but
 general userspace authority, physical handoff providers and physical qualification
-remain gates. AMD-Vi is partial and unqualified, with completion deferred to
-another system. `include/tunix/device.h` defines the laboratory version-3 ABI.
+remain gates. [AMD validation](amd-validation.md) records the backend fixes,
+BIOS/OVMF coverage and remaining physical/multi-engine limits. `include/tunix/device.h` defines the laboratory version-3 ABI.
 The design below specifies the intended general v1 design, including requirements
 beyond that laboratory ABI; implementation sections state its actual limits.
 This plan owns architecture, implementation status and acceptance gates; the
@@ -31,7 +31,7 @@ Build kernel-enforced device ownership around a group-scoped grant. Keep PCI
 configuration, address translation, interrupt routing and revocation in the kernel;
 let the userspace driver manage approved registers and queues within that boundary.
 Read-only discovery precedes protected acquisition and DMA activation. Both
-backends remain an eventual requirement; shared ownership contracts do not imply
+backends have independent implementations; shared ownership contracts do not imply
 shared register or invalidation protocols. The opt-in runtime adapter uses D0's
 pure helpers. Network protocols and scheduler/wait optimizations remain outside
 this milestone.
@@ -40,8 +40,8 @@ this milestone.
 
 | Decision | Scope and status | Reason |
 | --- | --- | --- |
-| Platform | Q35 with virtual Intel VT-d and AMD-Vi, BIOS and OVMF; later physical qualification of both | Reproducible fault tests on the N100 without assigning a host device |
-| IOMMU | Intel legacy-format translation and AMD device/I/O page tables, separate completion protocols; interrupt remapping in D4 | VT-d laboratory qualified; AMD completion deferred; capability-gated independently of CPU model |
+| Platform | Q35 with virtual Intel VT-d and AMD-Vi, BIOS and OVMF; later physical qualification of both | Reproducible fault tests without assigning a host device |
+| IOMMU | Intel legacy-format translation and AMD device/I/O page tables, separate completion protocols; interrupt remapping in D4 | Both laboratory backends qualified; capability-gated independently of CPU model |
 | DMA memory | Dedicated, zeroed, fixed-size objects; mappings frozen during an active grant | Avoid arbitrary-address pinning, COW hazards and live IOVA reuse |
 | Interrupts | Kernel-programmed, source-validated MSI first | Avoid initial PCI INTx routing/sharing and MSI-X table exposure |
 | Device test | QEMU EDU for register access, DMA and interrupts | Exercise protection before adding network-stack complexity |
@@ -380,8 +380,9 @@ must remain separate. The [kernel's architecture guide](https://docs.kernel.org/
 identifies the firmware models and AMD specification 48882; pin an accessible
 vendor specification revision before implementing registers.
 
-AMD-Vi completion, functional qualification and interrupt remapping are deferred
-to another system; physical qualification remains separate. AMD IOMMU emulation does not
+AMD-Vi implements ordered completion tokens and interrupt remapping using the
+user-approved sleepable prepare/commit API. The current QEMU qualification is
+recorded in [AMD validation](amd-validation.md); physical qualification remains separate. AMD IOMMU emulation does not
 establish AMD MWAITX execution,
 physical isolation-group correctness or real-device reset behavior. MWAITX passthrough is an
 independent emulator/CPU feature.
@@ -620,8 +621,8 @@ gaps. The ordered work below the table closes those gaps before physical grants.
 | D0 | Detailed contracts, checked byte/range helpers and executable lifecycle with simulated publication/completion | Host malformed-input, overflow, rollback, generation and state-transition tests; integration lock/lifetime rules recorded |
 | D1 | Implemented MCFG/DMAR/IVRS parsing and general read-only PCI inventory | BIOS/OVMF discovery matches QMP; no config writes; nonzero bus, bridges, multifunction and malformed capability coverage |
 | D2 | Implemented resource claims, exclusive BAR probing and uACPI integration; physical handoff still gated | Conflicts rejected; save/restore verified; real root resources/ownership resolved before physical assignment |
-| D3 | VT-d laboratory qualified; AMD-Vi completion deferred | Each backend independently: allowed DMA succeeds; unmapped/wrong-permission/foreign-domain DMA faults and canaries remain intact |
-| D4 | VT-d MSI/IOAPIC remapping qualified; AMD remapper deferred | Source forgery rejected, ordinary timer/keyboard routes still work, overflow/storm tests remain bounded |
+| D3 | VT-d and AMD-Vi laboratory qualified | Each backend independently: allowed DMA succeeds; unmapped/wrong-permission/foreign-domain DMA faults and canaries remain intact |
+| D4 | VT-d and AMD-Vi MSI/IOAPIC remapping qualified | Source forgery rejected, ordinary timer/keyboard routes still work, overflow/storm tests remain bounded |
 | D5 | Grant/ticket, dedicated arenas, revocable user MMIO and userspace EDU service | Owner checks, fork/exec/exit rules, failed-copyout rollback, DMA and IRQ functionality under confinement |
 | D6 | Revoke, drain, reset/quarantine and admission accounting | Death during DMA, delayed completion, stale mappings, invalidation timeout, failed reset and exact safe reclamation |
 | D7 | Physical Intel and AMD qualification | Both implemented backends pass machine-specific gates; unavailable features explicitly refuse assignment |
@@ -673,10 +674,10 @@ Use the pinned maintained QEMU fork and sequential two-vCPU KVM runs. The Intel 
 ```
 
 Test 48-bit address width and caching-mode separately. Use the normal GRUB disk
-and OVMF runner for UEFI, never direct kernel boot. The deferred AMD profile uses
+and OVMF runner for UEFI, never direct kernel boot. The AMD profile uses
 `-device amd-iommu,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off` with the
-corresponding backend. Intel has laboratory qualification; the AMD profile retains the failing
-qualification reproducer. Neither establishes physical isolation. The local
+corresponding backend. Both backends have laboratory qualification; retain the AMD fault-field and
+permission regression tests in the maintained fork. Neither establishes physical isolation. The local
 [QEMU options](../qemu/qemu-options.hx) require split/off irqchip for these remapping
 profiles; actual `-device ...,help` output takes precedence over stale defaults.
 
@@ -948,8 +949,8 @@ Remaining physical-platform gates are explicit:
 - Native hotplug, power/suspend/wake policy and native PCI service ownership. The
   current `_OSC` exchange is query-only with zero requested control.
 - General physical driver assignment and proven firmware relinquishment. Unmapping
-  an AML region never releases its boot-long reservation. AMD-Vi completion and
-  qualification remain deferred to the separate system as requested.
+  an AML region never releases its boot-long reservation. Emulated AMD-Vi coverage
+  does not establish physical handoff or hardware qualification.
 
 ## Implemented general management (P1–P4)
 
@@ -1074,8 +1075,8 @@ The only active platform/device handoff provider remains the explicit emulator
 fixture. Its chipset/AHCI checks are confined to `kernel/iommu/laboratory.cpp`;
 they are not physical-hardware ownership procedures. General physical providers,
 firmware-managed DMA handoff and reserved-region policy still require review and
-qualification. AMD-Vi completion remains deferred to the other system; Intel is
-the exercised DMA/remapping backend here.
+qualification. Both Intel and AMD emulated DMA/remapping backends are exercised;
+only Intel currently has the two-engine emulator fixture.
 
 The resource tree has 4,096 nodes and 2,048 exclusion slots; the acquisition
 fixture retains at most eight records. Exhaustion refuses acquisition without
@@ -1178,11 +1179,11 @@ limits are exposed through this fixed-profile ABI.
 
 ## D5: implemented userspace laboratory adapter
 
-`IOMMU_USER_LAB=1` requires the D4 Intel laboratory profile and remains disabled
+`IOMMU_USER_LAB=1` requires a D4-qualified laboratory profile and remains disabled
 by default. It hands init descriptor 3, a one-use bootstrap ticket for a manager
 scoped to the two already-qualified EDU requesters. It exposes no pathname, raw
 physical mapping, arbitrary PCI configuration, or physical-platform assignment.
-AMD-Vi and physical qualification remain deferred.
+Physical qualification remains deferred; the AMD laboratory profile is explicit.
 
 Catalog IDs select candidate EDU devices, but every lease consumes the generic
 catalog group gate described above. Independent leases require genuinely separate
@@ -1246,7 +1247,10 @@ without resetting a word still observed by another waiter. Tokens bind their
 engine, cannot be copied and are consumed by successful wait; sequence exhaustion
 fails rather than recycling an outstanding identity. This ordering follows
 [VT-d 4.0 sections 6.5.2.8 and 6.5.2.11](https://cdrdv2-public.intel.com/671081/vt-directed-io-spec.pdf).
-Deferred AMD completions remain unqualified and are rejected.
+AMD COMPLETION_WAIT uses coherent store/fence bits (AMD 3.10 Table 34) and the
+same owned-token contract. Both backends submit under the engine-owned mutex
+and wait outside it. AMD fault intake rechecks the producer after unmasking,
+closing the race where masked event interrupts do not automatically retrigger.
 
 Normal setup checks capacity for its whole batch before publication and leaves
 sixteen queue slots reserved for the two grants' five-descriptor containment
@@ -1340,8 +1344,8 @@ checks, not physical hardware or performance evidence.
 
 ## D6: retirement and quarantine coverage
 
-D6 is complete for the Intel/Q35 laboratory scope. It does **not** qualify a
-physical reset sequence, AMD-Vi, arbitrary devices, or recovery from quarantine.
+D6 is qualified for the Intel and AMD Q35 laboratory profiles. It does **not**
+qualify a physical reset sequence, arbitrary devices, or recovery from quarantine.
 EDU has no qualified FLR: after acknowledged CPU mapping retirement its provider
 fences and reads the side-effect-free identity register before observing idle or
 sanitizing its whole internal DMA buffer. This orders an earlier posted doorbell
@@ -1487,7 +1491,7 @@ remain separate authority extensions. No grant may bypass unresolved catalog obl
 policies and manager scopes require review when adding providers; the fixed EDU
 ABI remains laboratory-only even though it now uses the common admission path.
 
-UINTR/FRED, physical qualification, AMD backend completion, hotplug, arbitrary BAR
+UINTR/FRED, physical qualification, hotplug, arbitrary BAR
 relocation and advanced PCIe translation facilities retain their separate gates.
 
 ### Host coverage and two-engine guest qualification
@@ -1548,7 +1552,7 @@ completion still requires platform fail-stop, even when another unit is healthy.
 
 These results qualify the bounded single-segment Intel fixture. Multi-segment
 runtime, cross-unit refusal propagation under real advanced-capability topologies,
-physical handoff and AMD-Vi remain unqualified. Broader manager delegation,
+physical handoff and multi-engine AMD-Vi remain unqualified. Broader manager delegation,
 physical providers and less-conservative capability admission remain future
 work. The kernel-first [service-role implementation](service-identity.md) now
 launches an authenticated EDU instance with a restricted operating handle and

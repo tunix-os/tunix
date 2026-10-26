@@ -26,7 +26,7 @@ struct Grant;
 
 struct Controller {
     iommu::Engine* engine = nullptr;
-    thread::Mutex submission, faults;
+    thread::Mutex faults;
     bool failed = false, work_pending = false, faults_pending = false;
     thread::WaitQueue work_queue;
     irq::Message fault_message;
@@ -486,7 +486,7 @@ void cleanup(Grant& g) {
         master(d, false);
         iommu::Engine::Completion completion;
         {
-            Lock unit(c.submission);
+            Lock unit(c.engine->submission_mutex());
             if (c.engine->admission(5, true) != iommu::QueueSpace::ready) {
                 uncertain(); // Reserved containment capacity must remain available.
             }
@@ -607,6 +607,11 @@ void worker(void* context) {
             if (!__atomic_load_n(&c.failed, __ATOMIC_ACQUIRE) &&
                 !c.engine->unmask_fault_interrupt()) {
                 uncertain();
+            }
+            // AMD event interrupts need not retrigger on unmask. Recheck the
+            // producer after rearming to close the drain/unmask race.
+            if (!__atomic_load_n(&c.failed, __ATOMIC_ACQUIRE) && c.engine->fault_pending()) {
+                fault_interrupt(&c);
             }
         }
         user::Process* dead = nullptr;
@@ -915,7 +920,7 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
         Lock control(g->control);
         {
             Lock groups(group_control);
-            Lock unit(c.submission);
+            Lock unit(c.engine->submission_mutex());
             const auto error =
                 group_claims.acquire(g->authority, devices[index].record, edu::policy.limits,
                                      admission_provider, g->lifecycle, g->group);
@@ -941,7 +946,7 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
             result = pub.copy(request, transfer);
             if (!result) {
                 Lock groups(group_control);
-                Lock unit(c.submission);
+                Lock unit(c.engine->submission_mutex());
                 if (group_claims.revalidate(g->authority, admission_provider, g->group) !=
                     AdmissionError::none) {
                     result = -TU_EIO;
@@ -1100,7 +1105,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         if (c.pressure_generation == g.generation) {
             bool available;
             {
-                Lock unit(c.submission);
+                Lock unit(c.engine->submission_mutex());
                 available = c.engine->admission(12) == iommu::QueueSpace::ready;
             }
             // Retry after the host resumes the actual queue. The diagnostic
@@ -1110,22 +1115,22 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
                 if (!c.engine->wait(c.pressure_completion)) {
                     uncertain();
                 }
-                Lock unit(c.submission);
+                Lock unit(c.engine->submission_mutex());
                 c.pressure_pending = false;
             }
         } else {
-            Lock unit(c.submission);
+            Lock unit(c.engine->submission_mutex());
             if (c.pressure_pending || c.pressure_round == 3 || !c.engine->healthy()) {
                 uncertain();
             }
             c.pressure_generation = g.generation;
             ++c.pressure_round;
-            // A real global IEC plus fenced wait costs two descriptors. Slot 7
-            // is permanently unused by this two-device provider. No active
-            // device table or DMA mapping is changed to manufacture pressure.
+            // A real interrupt-cache invalidation plus fenced wait costs two
+            // descriptors on both backends. Refresh this requester's cached
+            // translations without altering any active interrupt or DMA mapping.
             for (unsigned i = 0; i < 119; ++i) {
                 if (c.engine->admission(2) != iommu::QueueSpace::ready ||
-                    !c.engine->remove_interrupt(7, &c.pressure_completion)) {
+                    !c.engine->invalidate_interrupts(d.domain->requester, &c.pressure_completion)) {
                     uncertain();
                 }
             }
@@ -1142,7 +1147,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
 #endif
     {
         Lock groups(group_control);
-        Lock unit(c.submission);
+        Lock unit(c.engine->submission_mutex());
         if (group_claims.revalidate(g.authority, admission_provider, g.group) !=
             AdmissionError::none) {
             revoke(g);
@@ -1195,7 +1200,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     for (;;) {
         bool submitted = false;
         {
-            Lock unit(c.submission);
+            Lock unit(c.engine->submission_mutex());
             const auto space = c.engine->admission(2);
             if (space == iommu::QueueSpace::invalid) {
                 uncertain();
@@ -1228,7 +1233,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     }
     d.address[0] = c.engine->message_address(g.device);
     d.address[1] = 0;
-    *d.data = 0;
+    *d.data = c.engine->message_data(g.device);
     *d.msi &= ~0x71u;
     // No fallible user copy after any hardware publication. A cancellation
     // transfers the admitted transaction to the preallocated cleanup record.
@@ -1437,8 +1442,7 @@ bool initialize_lab(iommu::Engine* const units[2], iommu::Domain* domains, const
     runtime_ecam = ecam;
     for (unsigned i = 0; i < 2; ++i) {
         auto& d = devices[i];
-        if (!units[i] || units[i]->vendor() != iommu::Vendor::intel ||
-            !units[i]->interrupt_remapping_active()) {
+        if (!units[i] || !units[i]->interrupt_remapping_active()) {
             return false;
         }
         unsigned c = 0;
@@ -1576,7 +1580,7 @@ long service_grant(user::Process& p, uint64_t policy) {
         Lock control(g->control);
         {
             Lock groups(group_control);
-            Lock unit(c.submission);
+            Lock unit(c.engine->submission_mutex());
             const auto error =
                 group_claims.acquire(g->authority, d.record, d.provider->policy->limits, provider,
                                      g->lifecycle, g->group);
@@ -1594,7 +1598,7 @@ long service_grant(user::Process& p, uint64_t policy) {
         }
         if (!result) {
             Lock groups(group_control);
-            Lock unit(c.submission);
+            Lock unit(c.engine->submission_mutex());
             if (group_claims.revalidate(g->authority, provider, g->group) != AdmissionError::none) {
                 result = -TU_EIO;
             } else {

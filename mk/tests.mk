@@ -320,8 +320,10 @@ $(BUILD_DIR)/tests/user_wait_test: tests/user_wait_test.cpp userspace/libc/wait_
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread $^ -o "$@"
 
 # Native CPL3 MWAITX qualification, including QMP KVM exit-count evidence.
-.PHONY: test-mwaitx
-test-mwaitx: check-qemu
+.PHONY: test-mwaitx test-qemu-mwaitx
+test-qemu-mwaitx: check-qemu
+	$(PYTHON) qemu/tests/tunix-mwaitx.py "$(QEMU)"
+test-mwaitx: test-qemu-mwaitx
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/mwaitx-test" BASH=0 SELF_TESTS=1
 	$(PYTHON) tools/mwaitx_test.py --disk "$(BUILD_DIR)/mwaitx-test/images/tunix.img" \
 	  --cpus "$(USER_TEST_CPUS)" --output "$(BUILD_DIR)/mwaitx-results-$(USER_TEST_CPUS)"
@@ -776,38 +778,38 @@ test-iommu-uefi: check-qemu
 .PHONY: test-iommu-interrupts test-iommu-interrupts-uefi
 test-iommu-interrupts: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-interrupts" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --trace --disk "$(BUILD_DIR)/iommu-interrupts/images/tunix.img" --output "$(BUILD_DIR)/iommu-interrupts/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --vendor "$(IOMMU_TEST_VENDOR)" --interrupts --trace --disk "$(BUILD_DIR)/iommu-interrupts/images/tunix.img" --output "$(BUILD_DIR)/iommu-interrupts/results"
 test-iommu-interrupts-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-interrupts" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --trace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/iommu-interrupts/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu-interrupts/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --vendor "$(IOMMU_TEST_VENDOR)" --interrupts --trace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/iommu-interrupts/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu-interrupts/results"
 
 .PHONY: test-iommu-overflow test-iommu-overflow-uefi
 test-iommu-overflow: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-overflow" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_FAULT_OVERFLOW=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --fault-overflow --disk "$(BUILD_DIR)/iommu-overflow/images/tunix.img" --output "$(BUILD_DIR)/iommu-overflow/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --fault-overflow --disk "$(BUILD_DIR)/iommu-overflow/images/tunix.img" --output "$(BUILD_DIR)/iommu-overflow/results"
 test-iommu-overflow-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/iommu-overflow" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_FAULT_OVERFLOW=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --fault-overflow --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/iommu-overflow/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu-overflow/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --fault-overflow --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/iommu-overflow/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu-overflow/results"
 
 .PHONY: test-device-userspace test-device-userspace-uefi
 test-device-userspace: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/device-user" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --vendor "$(IOMMU_TEST_VENDOR)" --interrupts --userspace --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
 test-device-userspace-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/device-user" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --vendor "$(IOMMU_TEST_VENDOR)" --interrupts --userspace --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
 
 .PHONY: test-device-groups test-device-groups-uefi
 test-device-groups: test-device-userspace
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --group-denial --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --group-denial --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
 test-device-groups-uefi: test-device-userspace-uefi
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --group-denial --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --group-denial --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
 
 .PHONY: test-device-multifunction test-device-multifunction-uefi
 test-device-multifunction: test-device-userspace
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multifunction --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multifunction --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
 test-device-multifunction-uefi: test-device-userspace-uefi
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multifunction --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multifunction --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
 
 .PHONY: test-pci-group-fixture
 test: test-pci-group-fixture test-iommu-queue-runner
@@ -822,38 +824,38 @@ test-iommu-queue-runner:
 device-queue-images: check-qemu
 	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/device-queue" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 IOMMU_QUEUE_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-device-queue: device-queue-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --queue-pressure --timeout 180 --disk "$(BUILD_DIR)/device-queue/images/tunix.img" --output "$(BUILD_DIR)/device-queue/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --queue-pressure --timeout 180 --disk "$(BUILD_DIR)/device-queue/images/tunix.img" --output "$(BUILD_DIR)/device-queue/results"
 test-device-queue-uefi: device-queue-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --queue-pressure --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-queue/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-queue/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --queue-pressure --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-queue/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-queue/results"
 
 .PHONY: device-retirement-images test-device-retirement test-device-retirement-uefi test-device-invalidation-timeout test-device-invalidation-timeout-uefi
 device-retirement-images: check-qemu
 	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/device-retirement" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 IOMMU_RETIRE_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-device-retirement: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement quarantine --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement quarantine --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
 test-device-retirement-uefi: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement quarantine --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement quarantine --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
 .PHONY: test-service-device-quarantine test-service-device-quarantine-uefi
 test-service-device-quarantine: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --service-quarantine --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/service-device-quarantine/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --service-quarantine --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/service-device-quarantine/results"
 test-service-device-quarantine-uefi: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --service-quarantine --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/service-device-quarantine/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --service-quarantine --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/service-device-quarantine/results"
 test-device-invalidation-timeout: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement timeout --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement timeout --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
 test-device-invalidation-timeout-uefi: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement timeout --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement timeout --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
 
 .PHONY: test-device-readback test-device-readback-uefi
 test-device-readback: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement readback --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement readback --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
 test-device-readback-uefi: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement readback --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement readback --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
 
 .PHONY: test-device-unit-containment test-device-unit-containment-uefi
 test-device-unit-containment: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement overflow --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement overflow --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
 test-device-unit-containment-uefi: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement overflow --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --interrupts --userspace --retirement overflow --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
 
 .PHONY: test-acpi-runtime test-acpi-runtime-uefi
 test-acpi-runtime: check-qemu
@@ -972,10 +974,10 @@ test-service-images-uefi: service-image-build
 NIC_TEST_FLAGS := ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 NIC_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-nic: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/nic" $(NIC_TEST_FLAGS)
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --disk "$(BUILD_DIR)/nic/images/tunix.img" --output "$(BUILD_DIR)/nic/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --vendor "$(IOMMU_TEST_VENDOR)" --disk "$(BUILD_DIR)/nic/images/tunix.img" --output "$(BUILD_DIR)/nic/results"
 test-nic-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/nic" $(NIC_TEST_FLAGS)
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/nic/images/tunix-uefi.img" --output "$(BUILD_DIR)/nic/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --vendor "$(IOMMU_TEST_VENDOR)" --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/nic/images/tunix-uefi.img" --output "$(BUILD_DIR)/nic/results"
 
 .PHONY: test-nic-protocol
 test-nic-protocol: $(BUILD_DIR)/tests/nic_protocol_test

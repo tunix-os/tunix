@@ -31,8 +31,9 @@ The script rejects missing/duplicate samples, wrong workload geometry, malformed
 latencies, absent mixed-load progress and unexpected steady-state record-byte
 counts. A host test exercises these rejection paths. Unavailable hardware cannot
 produce a successful comparison. Supporting AMD uses
-`SERVICE_BENCH_REQUIRE_BACKEND=mwaitx USER_TEST_CPU_PM=1`; the maintained N100 QEMU fork
-supplies no MWAITX execution evidence.
+`SERVICE_BENCH_REQUIRE_BACKEND=mwaitx USER_TEST_CPU_PM=1`; the maintained fork supplies guarded native MWAITX passthrough. On the 9950X
+set helpers to `0,8,16,24`; see [AMD validation](amd-validation.md) for placement
+and measured results.
 
 Output contains raw serial, affinity reports, metadata and parsed results JSON.
 Metadata records source hashes (including uncommitted sources), source diff, kernel

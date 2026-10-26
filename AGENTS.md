@@ -39,43 +39,35 @@ work. A reduced native
 Bash runs by default with `make run` (`BASH=0` selects keytest). Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
-## Current development host (2026-10-18)
+## Current development host (2026-10-26)
 
-The development host is an Intel N100 with four cores, no SMT and one LLC.
-Run directly on the host. Guest performance checks must use fewer than four
-vCPUs, normally two, with sequential VM runs and no concurrent build/stress
-workloads. Spare cores reduce but do not eliminate host interference. Functional
-coverage may use four or more vCPUs when its purpose requires it; do not treat
-oversubscribed functional runs as performance evidence. Benchmark defaults are
-now two CPUs (`QEMU_CPUS`, `USER_TEST_CPUS`, `SCHED_COMPARE_CPUS` overrides).
-For synchronization comparisons, pin vCPUs to host CPUs 1/2 and QEMU helpers
-to 0/3 using `SYNC_BENCH_VCPU_CPUS=1,2 SYNC_BENCH_HELPER_CPUS=0,3`; add
-`SYNC_BENCH_REQUIRE_BACKEND=waitpkg` for WAITPKG comparisons. Retain
-verified affinity reports. Pinning prevents vCPU migration, not unrelated host
-execution or interrupts on those cores. Reject WAITPKG performance comparisons
-when common-TSC/CPL3 qualification fails. Split-LLC and SMT benchmark profiles
-require a different host.
+The current host is an AMD Ryzen 9 9950X (Zen 5), 16 cores/32 threads,
+two LLCs, with native MWAITX, INVPCID, AVX-512 and CET but no PCID.
+Run directly on the host. Performance VMs use two vCPUs and run sequentially,
+without concurrent builds or stress. Verify topology on each new computer.
+On this host, same-LLC placement is vCPUs 1/2, split-LLC is 1/9, and SMT
+siblings are 1/17. Helpers use 0,8,16,24, avoiding the vCPUs and their siblings.
+Preserve affinity reports. Pinning prevents migration, not unrelated host work.
+Functional coverage may use more CPUs; that is not performance evidence.
 
-Maintain the `qemu/` submodule on the fork's `tunix_dev_patches` branch, based on
-v11.1.2. The user explicitly superseded the earlier vanilla-only requirement.
-Commit and validate patches in the fork, publish the referenced commit, then
-update the superproject gitlink so fresh clones can retrieve it. Preserve unrelated
-fork changes; do not reset initialized checkouts or track an untested moving tip.
-The historical unpublished MWAITX passthrough patch will be reimplemented later.
-The N100 has no MWAITX. Active PCID passed the KVM
-TLB/shootdown and userspace/Bash suites; WAITPKG passed CPL3 qualification and is
-selected by libc AUTO on this Intel host;
-see docs/synchronization.md for selection and validation evidence.
+Maintain `qemu/` on the fork's `tunix_dev_patches` branch, based on v11.1.2.
+Validate and publish the referenced fork commit before updating the superproject
+gitlink. Preserve existing patches and never track an untested moving tip.
+Native MWAITX exposure requires host support, KVM's MWAIT exit-disable capability,
+`cpu-pm=on` and `migratable=off`; migration is blocked even with invtsc masked.
+`make test-qemu-mwaitx` checks exposure/refusal; `make test-mwaitx` checks actual
+CPL3 timing, monitored stores and VM-exit behavior. CPUID alone is insufficient.
 
-While developing the kernel/userspace architecture, include explicit service
-hardware-wait coverage: `make -j2 test-service-execution SERVICE_TEST_WAIT=waitpkg`
-on this host, alongside AUTO and fallback checks. The required profile must pass
-common-TSC/CPL3 qualification and record service-worker hardware attempts with no
-PAUSE fallback; merely exposing host CPUID is insufficient. On a supporting AMD
-host use `SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` with a compatible QEMU.
-Keep two guest CPUs for hardware-wait profiles: one-CPU guests intentionally park.
-Use the maintained N100 QEMU fork and its pinned commit. These are functional checks, not
-performance comparisons; retain the affinity rules above for benchmarks.
+Architecture changes require explicit service hardware execution:
+`make -j2 test-service-execution SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1`,
+alongside AUTO and masked fallback. Keep two guest CPUs: one-CPU guests park.
+Required-backend runs must pass common-TSC/CPL3 qualification and record actual
+hardware-helper attempts with no PAUSE fallback. Benchmarks need the same gates
+plus verified affinity. Set `SERVICE_BENCH_REQUIRE_BACKEND=mwaitx
+USER_TEST_CPU_PM=1 SERVICE_BENCH_HELPER_CPUS=0,8,16,24` on this host.
+The earlier Intel N100 evidence covers active PCID/WAITPKG, four cores, one LLC,
+no SMT and vCPU/helper placement 1,2/0,3; those are historical host-specific results.
+See `docs/amd-validation.md` and `docs/synchronization.md`.
 
 ## Collaboration and execution
 
@@ -140,7 +132,7 @@ make run
 
 `make qemu-build` is a required setup step. `tools/build-qemu.sh` builds the
 `qemu/` checkout with GTK/KVM/TCG support and no system install. Preserve the
-maintained `tunix_dev_patches` checkout on the N100. Fresh setups initialize the
+maintained `tunix_dev_patches` checkout. Fresh setups initialize the
 published commit pinned by the superproject; preserve existing local patches.
 It defaults to eight build jobs (`QEMU_BUILD_JOBS` overrides this).
 `make clean` with the default BUILD_DIR also deletes this tool; rebuild it afterward.
@@ -152,10 +144,10 @@ GRUB modules are installed somewhere other than `/usr/lib/grub/i386-pc`.
 
 `make run` (alias `make qemu`), `make run-headless`, and `make debug` default to
 `-cpu host,migratable=off -accel kvm`. They intentionally do not silently fall back to TCG.
-Interactive targets default to `QEMU_WAIT=waitpkg` with `cpu-pm=off`;
+Interactive targets default to `QEMU_WAIT=auto`: native AMD MWAITX with
+`cpu-pm=on`, otherwise the WAITPKG profile with `cpu-pm=off`;
 `QEMU_WAIT=none` masks user wait extensions. Masks for the fork-only `mwaitx`
-property are emitted only when QEMU recognizes it. The historical `mwaitx` profile
-retains `cpu-pm=on`, but needs the unavailable AMD patch and actual host support.
+property are emitted only when QEMU recognizes it. The explicit `mwaitx` profile requires the maintained fork and actual host support.
 No profile forces unsupported features; libc AUTO uses qualified hardware waits.
 Test/benchmark opt-ins are independent. Interactive QEMU defaults to four CPUs
 and 4096 MiB RAM; benchmark targets default to two CPUs. Use `QEMU_CPUS=4` for functional SMP and
@@ -404,16 +396,19 @@ the two documented vendor patches; review `third_party/uacpi/README.tunix.md`
 when updating uACPI. Ordinary table maps remain copies except live FACS.
 DataTableRegion remains denied. The EFI memory-map tag is parsed for cache and
 protection policy; do not create UC aliases of firmware pages selected as WB.
-Optional service-test pinning uses `SERVICE_TEST_VCPU_CPUS=1,2
-SERVICE_TEST_HELPER_CPUS=0,3`, with late-helper repinning before service execution;
+Optional service-test pinning on the 9950X uses `SERVICE_TEST_VCPU_CPUS=1,2
+SERVICE_TEST_HELPER_CPUS=0,8,16,24`, with late-helper repinning before service execution;
 `SERVICE_TEST_AFFINITY_REPORT` selects the retained report path.
 The user approved proceeding through D6 with VT-d tested on 2026-10-22.
-AMD-Vi completion/qualification and its D4 remapper are deferred to another
-system. Preserve the partial AMD backend and QEMU fault-field reproducer; its
-emulation bugs are independent of host CPU vendor. `IOMMU_LAB=1` requires the
-D2 profile. `test-iommu`/`test-iommu-uefi` default to Intel;
-`IOMMU_TEST_VENDOR=amd` explicitly runs the currently failing AMD qualification.
-`IOMMU_INTERRUPT_LAB=1` enables VT-d MSI/IOAPIC remapping qualification.
+AMD-Vi now implements ordered completions and sleepable interrupt-table
+preparation with directed IOAPIC EOI. Preserve the QEMU regression tests; emulator
+correctness is independent of host CPU vendor. See docs/amd-validation.md for
+coverage. Mutable IOAPIC preparation requires an IF-enabled, BSP-pinned ordinary
+thread: submit under the engine mutex, wait outside it, then commit with interrupts
+briefly masked. Failed preparation leaves the route masked. `IOMMU_LAB=1`
+requires the D2 profile. `test-iommu`/`test-iommu-uefi` default to Intel;
+`IOMMU_TEST_VENDOR=amd` selects AMD DMA, IRQ, device lifecycle and NIC profiles.
+`IOMMU_INTERRUPT_LAB=1` enables MSI/IOAPIC remapping qualification for either backend.
 `test-iommu-interrupts`/`test-iommu-interrupts-uefi` require the fork's CFI/CFIS fix;
 vanilla v11.1.2 incorrectly passes compatibility MSI through with CFIS=0.
 `test-iommu-overflow`/`test-iommu-overflow-uefi` require bounded fail-stop containment
@@ -766,11 +761,10 @@ When returning to the MWAITX host, follow the open benchmarking checklist in
 extending the WAITPKG mutex/RW exception to MWAITX.
 WAITPKG is the normal AUTO backend on the N100; explicit diagnostic modes remain
 available. Qualification establishes legal execution, not a universal speedup.
-The historical AMD host executed MWAITX natively and through an unpublished QEMU
-patch with cpu-pm=on. CPL3 waits, store/timer behavior and KVM exit rates passed
-at 4/16 CPUs without a KVM patch. `make test-mwaitx` requires that QEMU patch and
-a supporting AMD host; vanilla QEMU on the N100 cannot reproduce it. Never force
-unsupported feature bits to turn unavailable guest coverage into a pass.
+The maintained fork now exposes native MWAITX under guarded cpu-pm/migration
+conditions. `make test-mwaitx` checks real CPL3 waits, store/timer behavior and
+KVM exit rates on the current AMD host. Never force unsupported feature bits to
+turn unavailable guest coverage into a pass. See `docs/amd-validation.md`.
 `make test-sync` aliases userspace regressions; `make benchmark-userspace` retains
 samples/metadata under BUILD_DIR; `make test-user-waits` tests production helpers
 in a native host harness. Keep benchmark counters under PERF_TESTS and libc

@@ -6,6 +6,7 @@
 #include <kernel/x86_io.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/wait.hpp>
 
 namespace kernel::irq {
 namespace {
@@ -24,6 +25,8 @@ Route routes[64];
 size_t route_count;
 Remap remap;
 void* remap_context;
+bool remap_sleepable;
+thread::Mutex control_mutex;
 
 // Routing changes belong to the BSP control plane and may perform RPCs.
 // Hard IRQs, deferred callbacks, and caller-held atomic exclusions are rejected.
@@ -31,6 +34,53 @@ bool control_context() {
     const auto& cpu = x86::current_cpu();
     return !cpu.id.value && !cpu.interrupt_depth && !cpu.draining_work && !preempt::depth();
 }
+
+// Boot and immutable-format operations retain their original IF-preserving
+// exclusion. Mutable remappers serialize in sleepable, BSP-pinned context.
+class Control {
+public:
+    Control() : saved_(x86::irq_save()) {
+        valid_ = control_context();
+        if (!remap_sleepable) {
+            return;
+        }
+        x86::irq_restore(saved_);
+        restored_ = true;
+        valid_ = valid_ && preempt::can_block() && thread::affinity(*thread::current()) == 1;
+        if (valid_) {
+            valid_ = locked_ = control_mutex.lock();
+        }
+    }
+
+    ~Control() {
+        if (locked_) {
+            control_mutex.unlock();
+        }
+        if (!restored_) {
+            x86::irq_restore(saved_);
+        }
+    }
+
+    explicit operator bool() const {
+        return valid_;
+    }
+
+private:
+    x86::IrqState saved_;
+    bool valid_ = false, locked_ = false, restored_ = false;
+};
+
+struct Changing {
+    explicit Changing(Route& r) : route(r) {
+        route.changing = true;
+    }
+
+    ~Changing() {
+        route.changing = false;
+    }
+
+    Route& route;
+};
 
 uint32_t read(Controller& c, uint32_t reg) {
     c.registers[0] = reg;
@@ -52,7 +102,8 @@ Controller* controller(acpi::Gsi gsi) {
 
 void entry(x86::InterruptFrame& frame) {
     auto* route = static_cast<Route*>(x86::current_cpu().irq_routes[frame.vector]);
-    if (!route || !route->handler)
+    if (!route || !route->handler || route->cpu.value != x86::current_cpu().id.value ||
+        route->vector != frame.vector)
         return;
     __atomic_add_fetch(&route->deliveries, uint64_t(1), __ATOMIC_RELAXED);
     route->handler(route->context);
@@ -64,8 +115,10 @@ bool program(Route& route, uint32_t destination, bool enabled) {
     auto* c = controller(route.gsi);
     if (!c || destination > 255)
         return false; // Current destination bank uses eight-bit APIC IDs.
-    uint64_t remapped = 0;
-    if (remap && !remap(remap_context, destination, route.vector, route.level, remapped)) {
+    route.prepared = false;
+    PreparedRoute prepared;
+    if (remap && !remap(remap_context, route.gsi.value - c->base, destination, route.vector,
+                        route.level, prepared)) {
         return false;
     }
     LockedIrq guard(window_lock);
@@ -74,14 +127,31 @@ bool program(Route& route, uint32_t destination, bool enabled) {
     write(*c, reg, old | (1u << 16));
     if (old & (1u << 14))
         return false; // Level delivery still outstanding.
-    write(*c, reg + 1, remap ? remapped >> 32 : destination << 24);
-    const uint32_t value = route.vector | (route.level ? 1u << 15 : 0) |
-                           (route.low ? 1u << 13 : 0) | (enabled ? 0 : 1u << 16);
+    write(*c, reg + 1, remap ? prepared.entry >> 32 : destination << 24);
+    const uint32_t value = (remap ? uint32_t(prepared.entry) : route.vector) |
+                           (route.level ? 1u << 15 : 0) | (route.low ? 1u << 13 : 0) |
+                           (enabled ? 0 : 1u << 16);
     write(*c, reg, value);
     (void)read(*c, reg);
     route.enabled = enabled;
+    route.directed_eoi = prepared.directed_eoi;
+    route.eoi_vector = prepared.eoi_vector;
+    route.prepared = true;
     return true;
 }
+
+} // namespace
+
+void finish_eoi(uint8_t vector) {
+    const auto& cpu = x86::current_cpu();
+    if (cpu.handlers[vector] != entry) {
+        return; // Message vectors have a different object layout.
+    }
+    auto* route = static_cast<Route*>(cpu.irq_routes[vector]);
+    if (route && route->level && route->directed_eoi) {
+        auto* c = controller(route->gsi);
+        c->registers[0x40 / 4] = route->eoi_vector;
+    }
 }
 
 bool remapping_quiescent() {
@@ -109,13 +179,37 @@ bool remapping_quiescent() {
     return true;
 }
 
-bool install_remapper(Remap formatter, void* context) {
+bool install_remapper(Remap formatter, void* context, bool sleepable) {
     x86::IrqGuard guard;
     if (!formatter || !remapping_quiescent()) {
         return false;
     }
+    if (sleepable) {
+        // AMD's table index differs from the delivered vector. Directed EOI
+        // avoids clearing another pin whose index matches that vector.
+        if ((read(controllers[0], 1) & 255) < 0x20) {
+            return false;
+        }
+        for (unsigned i = 0; i < smp::online_count(); ++i) {
+            bool supported = false;
+            if (!smp::call(
+                    {i}, [](void* p) { *static_cast<bool*>(p) = apic::read(0x30) & (1u << 24); },
+                    &supported) ||
+                !supported) {
+                return false;
+            }
+        }
+        for (unsigned i = 0; i < smp::online_count(); ++i) {
+            if (!smp::call(
+                    {i}, [](void*) { apic::write(0xf0, apic::read(0xf0) | (1u << 12)); },
+                    nullptr)) {
+                debug::panic("irq", "directed EOI transition incomplete");
+            }
+        }
+    }
     remap_context = context;
     remap = formatter;
+    remap_sleepable = sleepable;
     return true;
 }
 
@@ -207,8 +301,8 @@ bool initialize() {
 }
 
 Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* context) {
-    x86::IrqGuard guard;
-    if (!control_context())
+    Control guard;
+    if (!guard)
         return nullptr;
     auto& cpu = x86::current_cpu();
     if (cpu.id.value || !handler || !controller(gsi) || route_count == 64 ||
@@ -219,6 +313,7 @@ Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* contex
             auto& route = routes[i];
             if (route.handler || route.enabled || !route.vectors[0])
                 return nullptr;
+            Changing transaction(route);
             route.cpu = {0};
             route.vector = route.vectors[0];
             route.level = level;
@@ -244,13 +339,18 @@ Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* contex
         return nullptr;
     auto& route = routes[route_count];
     route = {gsi, cpu.id, uint8_t(vector), level, low, false, handler, context, 0};
-    if (!program(route, cpu.apic_id.value, false))
-        return nullptr;
+    // Reserve before sleepable preparation: another BSP thread may allocate
+    // an MSI vector while this thread waits for the IOMMU completion.
     cpu.vector_used[vector] = true;
     cpu.irq_routes[vector] = &route;
     cpu.handlers[vector] = entry;
     route.vectors[cpu.id.value] = vector;
     ++route_count;
+    if (!program(route, cpu.apic_id.value, false)) {
+        route.handler = nullptr;
+        route.context = nullptr;
+        return nullptr; // Stable masked tombstone; no vector or route reuse race.
+    }
     return &route;
 }
 
@@ -290,7 +390,7 @@ bool unmask(Route& route) {
         return false;
     // Migration supplies the destination through the controller high word.
     auto* c = controller(route.gsi);
-    if (!c || !route.handler)
+    if (!c || !route.handler || route.changing || !route.prepared)
         return false;
     LockedIrq guard(window_lock);
     asm volatile("mfence" : : : "memory");
@@ -304,14 +404,15 @@ bool unmask(Route& route) {
 // Keep the source masked while draining the old target and installing the
 // new target. Reserved old vectors absorb late deliveries without a stale handler.
 bool migrate(Route& route, x86::CpuId target) {
-    x86::IrqGuard exclusion; // Entire control transaction, including RPC gaps.
-    if (!control_context())
+    Control exclusion;
+    if (!exclusion)
         return false;
     if (x86::current_cpu().id.value || target.value >= smp::online_count() ||
         x86::cpu_at(target).apic_id.value > 255 || !mask(route))
         return false;
     if (target.value == route.cpu.value)
         return true;
+    Changing transaction(route);
     const auto old_cpu = route.cpu;
 
     struct Change {
@@ -327,8 +428,7 @@ bool migrate(Route& route, x86::CpuId target) {
             [](void* p) {
                 auto& change = *static_cast<Change*>(p);
                 change.ok = !apic::pending(change.vector);
-                if (change.ok)
-                    x86::current_cpu().irq_routes[change.vector] = nullptr;
+                // Keep a stable EOI-only route for a late old-vector delivery.
             },
             &old) ||
         !old.ok)
@@ -377,7 +477,7 @@ bool migrate(Route& route, x86::CpuId target) {
         target,
         [](void* p) {
             auto& c = *static_cast<Change*>(p);
-            x86::current_cpu().irq_routes[c.vector] = nullptr;
+            x86::current_cpu().irq_routes[c.vector] = c.route;
         },
         &next);
     route.cpu = old_cpu;
@@ -395,11 +495,12 @@ bool migrate(Route& route, x86::CpuId target) {
 // Retirement removes handler ownership only after pending delivery drains.
 // The vector reservation survives so late interrupts still receive proper EOI.
 bool retire(Route& route) {
-    x86::IrqGuard exclusion;
-    if (!control_context())
+    Control exclusion;
+    if (!exclusion)
         return false;
     if (x86::current_cpu().id.value || !mask(route))
         return false;
+    Changing transaction(route);
 
     struct Retire {
         Route* route;
@@ -412,7 +513,7 @@ bool retire(Route& route) {
                    auto& r = *static_cast<Retire*>(p);
                    r.ok = !apic::pending(r.route->vector);
                    if (r.ok) {
-                       x86::current_cpu().irq_routes[r.route->vector] = nullptr;
+                       // Tombstones retain directed-EOI metadata, never a freed object.
                        r.route->handler = nullptr;
                        r.route->context = nullptr;
                    }
@@ -474,6 +575,7 @@ bool fire() {
 }
 
 bool delivery(unsigned expected = 1) {
+    x86::IrqGuard restore;
     const auto count = __atomic_load_n(&test_route->deliveries, __ATOMIC_ACQUIRE);
     if (!unmask(*test_route))
         return false;

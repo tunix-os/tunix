@@ -182,6 +182,44 @@ int main() {
     e[1] = 10; // Unsupported multihop IOAPIC path cannot become local absence.
     assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::topology);
 
+    // AMD special-device entries name the IOAPIC requester explicitly. A
+    // consistent legacy/extended pair is one owner; duplicates are ambiguous.
+    reset();
+    ivrs();
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::none);
+    amd.records[0].length = 56;
+    amd.length = 104;
+    auto* special = amd.bytes + 96;
+    special[0] = 0x48;
+    special[4] = 3;
+    put(special + 5, 0x14, 2);
+    special[7] = 1;
+    source = 0xdead;
+    assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::absent);
+    assert(source == 0xdead);
+    assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::none);
+    assert(source == 0x14);
+    amd.records[1] = {104, 40, 0x10};
+    std::memcpy(amd.bytes + 104, amd.bytes + 48, 24);
+    std::memcpy(amd.bytes + 128, amd.bytes + 88, 16);
+    amd.count = 2;
+    amd.length = 144;
+    assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::none);
+    amd.bytes[141] ^= 1;
+    assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::ambiguous);
+    assert(source == 0x14);
+    amd.bytes[141] ^= 1;
+    amd.records[1] = {104, 56, 0x11};
+    std::memcpy(amd.bytes + 104, amd.bytes + 48, 56);
+    amd.length = 160;
+    assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::ambiguous);
+    amd.count = 1;
+    special[3] = 1;
+    assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::unsupported);
+    special[3] = 0;
+    amd.records[0].length = 52;
+    assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::topology);
+
     device::Event event;
     using iommu::QueueSpace;
     for (unsigned head = 0; head < 4096; head += 16) {

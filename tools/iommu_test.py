@@ -81,7 +81,7 @@ def run(args, vendor):
     with tempfile.TemporaryDirectory(prefix='tunix-iommu-') as work:
         qmp = Path(work) / 'qmp.sock'
         qtest = Path(work) / 'qtest.sock'
-        queue = QueueFixture(qmp, qtest, args.output / f'{label}.queue.json', qmp_commands, args.multi_unit) if args.queue_pressure else None
+        queue = QueueFixture(qmp, qtest, args.output / f'{label}.queue.json', qmp_commands, args.multi_unit, vendor) if args.queue_pressure else None
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
                    '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', args.memory,
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
@@ -94,7 +94,7 @@ def run(args, vendor):
                    '-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2',
                    '-device', 'pcie-pci-bridge,id=bridge2,bus=rp2',
                    '-device', 'edu,id=edu1,bus=bridge2,addr=1',
-                   '-device', 'intel-iommu,id=vi,intremap=on' if vendor == 'intel' else 'amd-iommu,dma-remap=on',
+                   '-device', 'intel-iommu,id=vi,intremap=on' if vendor == 'intel' else 'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off',
                    *uefi.flags(args, work)]
         if args.multi_unit:
             model = 'intel-iommu,id=vi,intremap=on'
@@ -233,7 +233,8 @@ def run(args, vendor):
                         raise RuntimeError(f'{label}: guest device test failed, see {serial}')
                     if args.fault_overflow and 'laboratory isolation failed; hardware/backing retained' in text:
                         required = ['iommu: MSI source validation, compatibility rejection, coalescing and IOAPIC migration verified',
-                                    'iommu: VT-d fault-status=0x3',
+                                    ('iommu: VT-d fault-status=0x3' if vendor == 'intel' else
+                                     'iommu: AMD-Vi event-log overflow status='),
                                     'iommu: fault overflow contained; all EDU bus masters disabled; backing retained']
                         if not all(marker in text for marker in required) or 'keytest: ready>' in text:
                             raise RuntimeError(f'{label}: incomplete overflow containment evidence')
@@ -308,7 +309,7 @@ def run(args, vendor):
                                'iommu: DMA permissions/unmapped/foreign/retired faults verified; canaries intact']:
                     if marker not in text:
                         raise RuntimeError(f'{label}: missing evidence {marker}')
-                if vendor == 'intel' and 'iommu: ordered completion tokens and engine binding verified' not in text:
+                if 'iommu: ordered completion tokens and engine binding verified' not in text:
                     raise RuntimeError(f'{label}: missing completion ownership evidence')
                 if args.userspace:
                     role_marker = ('service-device: sibling group excludes concurrent role grant' if args.multifunction
@@ -415,8 +416,6 @@ def main():
         parser.error('--retirement requires --interrupts --userspace and excludes --fault-overflow')
     if args.fault_overflow and not args.interrupts:
         parser.error('--fault-overflow requires --interrupts')
-    if args.interrupts and args.vendor != 'intel':
-        parser.error('interrupt remapping qualification currently requires Intel')
     for vendor in ['intel', 'amd'] if args.vendor == 'both' else [args.vendor]:
         run(args, vendor)
 

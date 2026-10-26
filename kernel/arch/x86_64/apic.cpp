@@ -1,4 +1,5 @@
 #include <kernel/apic.hpp>
+#include <kernel/irq.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/x86_io.hpp>
@@ -183,6 +184,7 @@ bool dispatch(x86::InterruptFrame& frame) {
     if (cpu.x2apic_mode)
         asm volatile("mfence; lfence" : : : "memory");
     write(0xb0, 0);
+    irq::finish_eoi(vector);
     return true;
 }
 

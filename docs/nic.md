@@ -25,7 +25,7 @@ not enumerate or grant NIC bindings.
 The reviewed provider matches `8086:10d3`, class `020000`, revision 0. All four
 assigned BAR extents are reserved before quiescence or probing. Generic firmware
 root/bridge ownership, complete acquisition tokens, isolation groups, live ACS
-checks and whole-unit VT-d handoff still gate activation. The provider checks MSI-X
+checks and whole-unit IOMMU handoff still gate activation. The provider checks MSI-X
 is disabled and uses one remapped MSI notification. It does not infer authority
 from a PCI ID alone.
 
@@ -80,7 +80,8 @@ make -j2 test-nic-uefi
 ```
 
 These explicit `NIC_LAB=1` profiles boot through BIOS or OVMF GRUB with live ACPI,
-one EDU and one e1000e, full VT-d translation and interrupt remapping. Q35 is the
+one EDU and one e1000e, full DMA translation and interrupt remapping.
+`IOMMU_TEST_VENDOR=amd` selects AMD-Vi; the default remains Intel VT-d. Q35 is the
 known test fixture, not a production discovery assumption. The runner uses a
 connected local socket and QEMU's length-prefixed raw Ethernet transport; it opens
 no TAP, user networking backend, host NIC or external network. Experimental
@@ -95,7 +96,8 @@ decoder under ASan/UBSan and is part of `make test`.
 This qualifies the QEMU model and tunix lifecycle, **not physical NIC takeover**.
 Physical PHY/NVM differences, reset timing, management/sideband ownership, firmware
 handoff and PCIe posted-write/completion behavior need hardware qualification before
-physical assignment. AMD-Vi remains deferred. Normal boot does not activate a NIC.
+physical assignment. Both emulated backends passed BIOS/UEFI traffic and restart
+checks; see [AMD validation](amd-validation.md). Normal boot does not activate a NIC.
 
 Register semantics follow Intel's original [82574 datasheet, 317694](https://www.versalogic.com/wp-content/themes/vsl-new/assets/resources/support/leopard/Intel_82574_GbE_Controller_Datasheet.pdf)
 (sections 3.1.3.10, 4.6 and 10.2; manufacturer-hosted copy) and the maintained

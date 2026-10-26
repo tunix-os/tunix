@@ -18,7 +18,7 @@ import uefi
 
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    label = 'uefi' if args.uefi else 'bios'
+    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     frames = []
@@ -39,7 +39,9 @@ def run(args):
                    '-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2',
                    '-device', 'e1000e,id=nic0,bus=rp2,addr=0,romfile=,mac=52:54:00:12:34:56,netdev=wire',
                    '-netdev', f'socket,id=wire,fd={guest.fileno()}',
-                   '-device', 'intel-iommu,id=vi,intremap=on', *uefi.flags(args, work)]
+                   '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
+                               'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
+                   *uefi.flags(args, work)]
         with (args.output / (label + '.stderr')).open('w') as error:
             process = subprocess.Popen(command, pass_fds=(guest.fileno(),), stderr=error, stdout=error)
             guest.close()
@@ -79,7 +81,7 @@ def run(args):
                     if 'FAILED' in text or 'PANIC' in text:
                         raise RuntimeError('guest failure; see serial')
                     if 'nic-test: raw TX/RX ring wrap, identity, graceful/forced restart passed' in text:
-                        required = ['nic: reviewed fixture handoff with default-deny VT-d and IRQ remapping ready',
+                        required = ['nic: reviewed fixture handoff with default-deny DMA and IRQ remapping ready',
                                     'service-image: Ed25519/SHA-512 verified nic-driver; identity only',
                                     'runtime retained profile=hardware',
                                     'iommu: whole-unit handoff epoch=']
@@ -102,6 +104,7 @@ def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--vendor', choices=['intel', 'amd'], default='intel')
     parser.add_argument('--disk', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     uefi.arguments(parser)

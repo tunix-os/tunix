@@ -43,11 +43,13 @@ variable-sized pci-testdev acquisition fixture retains its discovery-only profil
 `make -j2 test-acpi-hardware` (also `-uefi`) validates generic adapters with Q35 and
 i440FX golden fixtures. `test-acpi-storm` exercises bounded SCI containment.
 `IOMMU_LAB=1` adds
-kernel-owned VT-d DMA isolation tests; `IOMMU_INTERRUPT_LAB=1` adds strict MSI,
+kernel-owned Intel/AMD DMA isolation tests; `IOMMU_INTERRUPT_LAB=1` adds strict MSI,
 IOAPIC and compatibility-interrupt isolation tests with the maintained QEMU fork.
 `IOMMU_USER_LAB=1` adds scoped userspace EDU grants and a confined DMA/IRQ service
-with copied/shared requests, revocation, quarantine and retained-resource accounting. AMD-Vi completion is deferred. See the
-[device-protection stages](docs/device-protection.md) for limits and tests.
+with copied/shared requests, revocation, quarantine and retained-resource accounting.
+AMD-Vi supports ordered completions and interrupt remapping; see
+[AMD validation](docs/amd-validation.md) and the
+[device-protection stages](docs/device-protection.md) for coverage and limits.
 
 Build-approved service identity uses Ed25519 signatures and SHA-512 ELF digests.
 The kernel verifies embedded init, EDU and NIC driver images before userspace starts;
@@ -76,13 +78,11 @@ make run
 `make run`, `make run-headless`, and `make debug` default to **`-cpu host,migratable=off -accel kvm`**.
 KVM must be available and accessible; these targets do not silently fall back.
 The guest must satisfy the CPUID feature contract even when launched with host
-features. Interactive launches default to `QEMU_WAIT=waitpkg`, exposing available
-WAITPKG with `cpu-pm=off` on the Intel N100 development host.
-`make run QEMU_WAIT=none` masks user wait extensions. The historical
-`QEMU_WAIT=mwaitx` profile uses `cpu-pm=on` and needs the unpublished AMD
-passthrough patch for MWAITX execution. Masks for its custom `mwaitx` property
-are added only when the emulator recognizes it. Profiles never force unsupported
-features on. Migration remains disabled.
+features. Interactive launches default to `QEMU_WAIT=auto`: MWAITX with
+`cpu-pm=on` when the host and maintained fork support it, otherwise WAITPKG with
+`cpu-pm=off`. `QEMU_WAIT=none` masks user waits; explicit `mwaitx` and `waitpkg`
+profiles remain available. Profiles never force unsupported CPU features.
+Native MWAITX also requires KVM exit-disable support and blocks migration.
 Libc AUTO prefers execution-qualified MWAITX, then WAITPKG, with PAUSE/futex
 fallback. WAITPKG-backed mutex/RW acquisition uses PAUSE/futex following pinned
 N100 comparisons; event waits retain hardware waits. All waits are bounded;
@@ -98,7 +98,7 @@ VT-d compatibility-interrupt correction required by D4. The superproject pins a
 tested, published fork commit; `git submodule update --init -- qemu` retrieves it.
 Update the fork deliberately, validate it, push its commit, and then record the
 new superproject gitlink. Do not use an untested moving branch as a test dependency.
-The historical unpublished MWAITX passthrough patch will be reimplemented later.
+The fork also includes guarded MWAITX passthrough and AMD-Vi correctness fixes.
 The first build needs network access for QEMU's build dependencies.
 Set `QEMU_BUILD_JOBS=4 make qemu-build` to limit parallelism (default: 8).
 Repeated invocations reuse compiled objects. When migrating from the old tarball
@@ -155,19 +155,15 @@ hobby VMs do not need migration between hosts; expose that feature with
 `QEMU_CPU=host,migratable=off`. Native monitor waits additionally need the QEMU
 `-overcommit cpu-pm=on` opt-in (`QEMU_FLAGS='-overcommit cpu-pm=on'`). The dedicated
 KVM tests set these options and verify the selected paths through serial markers.
-The historical AMD QEMU patch exposed actual host MWAITX support under this opt-in;
-`make test-mwaitx` requires that patch and a supporting host. It is unavailable
-on this N100 with the maintained QEMU fork.
-See [historical MWAITX experiment](docs/historical_notes.md#amd-mwaitx-experiment).
-`test-kvm-monitor` requires at least two CPUs and native monitor support;
-`KVM_TEST_CPUS` defaults to 4, and `KVM_TEST_CPU` to `host,migratable=off`.
+`make test-qemu-mwaitx` checks guarded exposure and migration refusal;
+`make test-mwaitx` requires real CPL3 execution, bounded timing, store wakeups and
+native VM-exit behavior on a supporting AMD host. `test-kvm-monitor` checks the
+kernel wait paths; mask `monitor` explicitly to exercise MONITORX.
 
-Guest performance checks on the four-core N100 must use fewer than four vCPUs;
-use two by default and run VMs sequentially. Kernel, userspace, IPC and scheduler
-benchmark defaults are two vCPUs; functional test defaults remain four. Override
-with `QEMU_CPUS=2`, `USER_TEST_CPUS=2` or `SCHED_COMPARE_CPUS=2` as appropriate.
-Spare cores reduce host interference without eliminating it. The N100 has one LLC
-and no SMT, so the historical split-LLC/SMT comparison profiles are unavailable.
+The current Ryzen 9 9950X host has two LLCs and SMT. Performance checks use two
+vCPUs, sequential runs and no concurrent build/stress. See
+[AMD validation](docs/amd-validation.md) for verified placement and reproduction.
+The earlier N100 results apply to that four-core, single-LLC, non-SMT host only.
 `make test` excludes the CPU-intensive 16-thread queued-spinlock stress test;
 run `make test-queued-spinlock` explicitly when that coverage is needed.
 

@@ -26,21 +26,24 @@ GDB_PORT ?= 1234
 
 # Interactive native-wait profile. Only mask unwanted features: host/KVM
 # enumeration and libc's CPL3 probe still decide whether execution is usable.
-QEMU_WAIT ?= waitpkg
-# Vanilla QEMU has no mwaitx CPU property. The historical AMD fork added it;
-# only pass its mask when the selected local binary recognizes that property.
+QEMU_WAIT ?= auto
+# Select a native launch profile; the emulator and libc still qualify execution.
+# Keep old/local binaries usable during bootstrap without unknown properties.
 QEMU_MWAITX_MASK := $(shell "$(QEMU)" -cpu help 2>/dev/null | grep -qw mwaitx && printf ',mwaitx=off')
-ifeq ($(QEMU_WAIT),mwaitx)
+QEMU_HOST_MWAITX := $(shell grep -m1 '^flags' /proc/cpuinfo 2>/dev/null | grep -qw mwaitx && printf yes)
+QEMU_NATIVE_WAIT := $(if $(and $(QEMU_MWAITX_MASK),$(QEMU_HOST_MWAITX)),mwaitx,waitpkg)
+QEMU_WAIT_PROFILE := $(if $(filter auto,$(QEMU_WAIT)),$(QEMU_NATIVE_WAIT),$(QEMU_WAIT))
+ifeq ($(QEMU_WAIT_PROFILE),mwaitx)
 QEMU_WAIT_CPU := ,waitpkg=off
 QEMU_WAIT_FLAGS := -overcommit cpu-pm=on
-else ifeq ($(QEMU_WAIT),waitpkg)
+else ifeq ($(QEMU_WAIT_PROFILE),waitpkg)
 QEMU_WAIT_CPU := $(QEMU_MWAITX_MASK)
 QEMU_WAIT_FLAGS := -overcommit cpu-pm=off
-else ifeq ($(QEMU_WAIT),none)
+else ifeq ($(QEMU_WAIT_PROFILE),none)
 QEMU_WAIT_CPU := $(QEMU_MWAITX_MASK),waitpkg=off
 QEMU_WAIT_FLAGS := -overcommit cpu-pm=off
 else
-$(error QEMU_WAIT must be mwaitx, waitpkg, or none)
+$(error QEMU_WAIT must be auto, mwaitx, waitpkg, or none)
 endif
 
 # No guest network is needed for bring-up. Serial remains available whether
