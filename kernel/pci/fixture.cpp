@@ -30,6 +30,17 @@ bool write(void* context, Address a, uint16_t offset, unsigned width, uint32_t v
 
 }
 
+bool acquire_boot_resources(const Inventory& inventory) {
+    const auto& io = acpi::platform().io;
+    if (!io.ecam_count || !platform_resources().ready()) {
+        return false;
+    }
+    EcamTransport transport{io.ecam, io.ecam_count};
+    const Config config{&transport, EcamTransport::read, 4096};
+    const bool acquired = acquire_fixture_resources({config, write}, inventory, io.ecam[0], false);
+    return transport.release() && acquired;
+}
+
 bool run_resource_laboratory(const Inventory& inventory) {
     if (platform_discovery().state != DiscoveryState::complete) {
         return false;
@@ -38,14 +49,13 @@ bool run_resource_laboratory(const Inventory& inventory) {
     if (!io.ecam_count || !inventory.count || !platform_resources().ready())
         return false;
     // The transport routes each BDF through copied MCFG allocations. Only the
-    // explicit IOMMU laboratory still requires its single-unit fixture topology.
+    // acquisition path uses the same segment-aware configuration transport.
     EcamTransport transport{io.ecam, io.ecam_count};
     const Config config{&transport, EcamTransport::read, 4096};
     if (!acquire_fixture_resources({config, write}, inventory, io.ecam[0])) {
         debug::panic("pci-resource", "laboratory acquisition failed; resources retained");
     }
-    if (TUNIX_IOMMU_LAB &&
-        (io.ecam_count != 1 || !iommu::test_q35(config, inventory, io.ecam[0]))) {
+    if (TUNIX_IOMMU_LAB && !iommu::test_q35(config, inventory, io)) {
         debug::panic("iommu", "laboratory isolation failed; hardware/backing retained");
     }
     if (!transport.release()) {

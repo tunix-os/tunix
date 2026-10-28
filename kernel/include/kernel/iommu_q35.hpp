@@ -6,7 +6,8 @@ namespace kernel::iommu {
 struct Q35Handoff {
     pci::Config config;
     const pci::Inventory* inventory;
-    const acpi::Ecam* ecam;
+    const acpi::IoFirmware* io;
+    const TakeoverPlan* plan;
     bool laboratory;
 };
 

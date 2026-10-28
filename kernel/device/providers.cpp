@@ -73,7 +73,7 @@ const Provider edu_provider{&edu::policy, 1u << 20,     1,           edu_quiesce
 }
 
 const Provider* reviewed_provider(const pci::Function& function) {
-    if (TUNIX_NIC_LAB && matches(nic::policy, function)) {
+    if ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && matches(nic::policy, function)) {
         return &e1000e_provider();
     }
     return matches(edu::policy, function) ? &edu_provider : nullptr;

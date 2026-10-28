@@ -1,4 +1,5 @@
 #include <kernel/device_runtime.hpp>
+#include <kernel/pci_intx_test.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/iommu_laboratory.hpp>
 #include <kernel/iommu.hpp>
@@ -29,13 +30,15 @@ uint64_t backing[3];
 struct Work {
     pci::Config config;
     const pci::Inventory* inventory;
-    const acpi::Ecam* ecam;
+    const acpi::IoFirmware* io;
     bool success;
 };
 
-bool command(const acpi::Ecam& ecam, const pci::Function& f, bool master) {
+bool command(const acpi::IoFirmware& io, const pci::Function& f, bool master) {
+    const auto* ecam = pci::ecam_for_bus(io.ecam, io.ecam_count, f.address.segment, f.address.bus);
     uint64_t physical;
-    if (!pci::ecam_address(ecam, f.address, 4, 2, physical) || (master && !q35_target(f))) {
+    if (!ecam || !pci::ecam_address(*ecam, f.address, 4, 2, physical) ||
+        (master && !q35_target(f))) {
         return false;
     }
     auto mapping = memory::map_device({physical & ~4095ull}, 1);
@@ -122,7 +125,7 @@ bool run(Work& work) {
     }
     // Complete every whole-unit handoff before enabling any engine. Firmware
     // unit order and aperture addresses do not determine device ownership.
-    Q35Handoff handoff{work.config, &inventory, work.ecam, true};
+    Q35Handoff handoff{work.config, &inventory, work.io, &takeover, true};
     for (size_t u = 0; u < takeover.count(); ++u) {
         if (!takeover.quiesce(u, {&handoff, q35_handoff_platform, q35_handoff_function})) {
             console::printf("iommu: handoff failed scope=%u function=%u\n",
@@ -156,8 +159,8 @@ bool run(Work& work) {
     auto& engine = *units[0];
     if (units[0] != units[1]) {
         Domain refused{};
-        if (units[0]->attach(refused, scopes[1].requester) || refused.tables || refused.id ||
-            units[1]->attach(refused, scopes[0].requester) || refused.tables || refused.id ||
+        if (units[0]->attach(refused, scopes[1]) || refused.tables || refused.id ||
+            units[1]->attach(refused, scopes[0]) || refused.tables || refused.id ||
             !units[0]->healthy() || !units[1]->healthy()) {
             return false;
         }
@@ -173,13 +176,13 @@ bool run(Work& work) {
             }
             devices[i] =
                 memory::map_device({functions[i]->bars[0] & ~15ull}, provider->kernel_pages);
-            if (!devices[i].base || !units[i]->attach(domains[i], scopes[i].requester) ||
+            if (!devices[i].base || !units[i]->attach(domains[i], scopes[i]) ||
                 !units[i]->block(domains[i])) {
                 return false;
             }
         }
         if (!initialize_laboratory_interrupts(engines, engine_count, takeover, units, scopes) ||
-            !device::initialize_lab(units, domains, *work.ecam, functions, devices)) {
+            !device::initialize_lab(units, domains, *work.io, functions, devices)) {
             return false;
         }
         console::write(
@@ -205,11 +208,11 @@ bool run(Work& work) {
             return false;
         }
         // Default denial is exercised with a real bus master before attachment.
-        if (!command(*work.ecam, f, true) || !transfer(i, 0x1000, true, 1) || !fault(i, 0x1000) ||
-            !command(*work.ecam, f, false)) {
+        if (!command(*work.io, f, true) || !transfer(i, 0x1000, true, 1) || !fault(i, 0x1000) ||
+            !command(*work.io, f, false)) {
             return false;
         }
-        if (!units[i]->attach(domains[i], scopes[i].requester)) {
+        if (!units[i]->attach(domains[i], scopes[i])) {
             console::write("iommu: attach failed\n");
             return false;
         }
@@ -221,7 +224,7 @@ bool run(Work& work) {
         return false;
     }
     for (unsigned i = 0; i < 2; ++i) {
-        if (!command(*work.ecam, inventory.functions[targets[i]], true)) {
+        if (!command(*work.io, inventory.functions[targets[i]], true)) {
             return false;
         }
     }
@@ -291,7 +294,7 @@ bool run(Work& work) {
         // Quiescent EDU has completed its last request. Keep BME set briefly
         // after blocking to prove the withdrawn context denies actual DMA.
         if (!transfer(i, 0x1000, true, 1) || !fault(i, 0x1000) ||
-            !command(*work.ecam, inventory.functions[targets[i]], false)) {
+            !command(*work.io, inventory.functions[targets[i]], false)) {
             return false;
         }
     }
@@ -305,10 +308,12 @@ bool run(Work& work) {
     if (TUNIX_IOMMU_INTERRUPT_LAB) {
         const pci::Function* functions[] = {&inventory.functions[targets[0]],
                                             &inventory.functions[targets[1]]};
-        if (!test_interrupts(engines, engine_count, takeover, units, scopes, *work.ecam, functions,
+        if (!test_interrupts(engines, engine_count, takeover, units, scopes, *work.io, functions,
                              devices) ||
+            (TUNIX_PCI_INTX_TEST &&
+             !pci::test_shared_intx(work.config, inventory, functions, devices)) ||
             (TUNIX_IOMMU_USER_LAB &&
-             !device::initialize_lab(units, domains, *work.ecam, functions, devices))) {
+             !device::initialize_lab(units, domains, *work.io, functions, devices))) {
             return false;
         }
     }
@@ -345,8 +350,8 @@ bool laboratory_interrupts_active() {
     return true;
 }
 
-bool test_q35(pci::Config config, const pci::Inventory& inventory, const acpi::Ecam& ecam) {
-    Work work{config, &inventory, &ecam, false};
+bool test_q35(pci::Config config, const pci::Inventory& inventory, const acpi::IoFirmware& io) {
+    Work work{config, &inventory, &io, false};
     auto* task = thread::create(worker, &work, x86::current_cpu().id);
     if (!task) {
         return false;

@@ -9,7 +9,7 @@ extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start
     tunix_child_end[], tunix_keytest_start[], tunix_keytest_end[], tunix_ldso_start[],
     tunix_ldso_end[], tunix_testso_start[], tunix_testso_end[], tunix_service_demo_start[],
     tunix_service_demo_end[], tunix_edu_driver_start[], tunix_edu_driver_end[],
-    tunix_nic_driver_start[], tunix_nic_driver_end[];
+    tunix_nic_driver_start[], tunix_nic_driver_end[], tunix_nic_info_start[], tunix_nic_info_end[];
 
 #if TUNIX_BASH
 extern "C" const uint8_t tunix_bash_start[], tunix_bash_end[];
@@ -44,8 +44,8 @@ struct Dentry {
 namespace {
 // Namespace and mounts are published once, before init starts. Lookup needs no
 // global lock. Future mutable directories must serialize lookup and pin paths.
-constinit Node nodes[17 + TUNIX_BASH]{};
-constinit Dentry dentries[17 + TUNIX_BASH]{};
+constinit Node nodes[18 + TUNIX_BASH]{};
+constinit Dentry dentries[18 + TUNIX_BASH]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 
@@ -390,6 +390,12 @@ bool initialize() {
                   size_t(tunix_nic_driver_end - tunix_nic_driver_start),
                   &regular_ops};
     dentries[nic] = {"nic-driver", &dentries[1], &nodes[nic]};
+    constexpr unsigned info = 17 + TUNIX_BASH;
+    nodes[info] = {&root_mount,          27,
+                   TU_S_IFREG | 0555,    0,
+                   tunix_nic_info_start, size_t(tunix_nic_info_end - tunix_nic_info_start),
+                   &regular_ops};
+    dentries[info] = {"nic-info", &dentries[1], &nodes[info]};
     initialized = true;
     return true;
 }

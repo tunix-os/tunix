@@ -12,7 +12,7 @@
 #include <string.h>
 #include <poll.h>
 
-#if TUNIX_NIC_LAB
+#if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
 namespace {
 using namespace raw_nic;
 
@@ -147,6 +147,7 @@ extern "C" void nic_tests() {
         client.traffic(8);
     }
     check(!supervisor.stop(), "final stop");
+#if TUNIX_NIC_LAB
     bool empty = false;
     for (unsigned attempt = 0; attempt < 5000; ++attempt) {
         tunix_device_request r{};
@@ -162,6 +163,7 @@ extern "C" void nic_tests() {
         nanosleep(&delay, nullptr);
     }
     check(empty, "NIC grants and all 32-KiB arenas reclaimed");
+#endif
     puts("nic-test: raw TX/RX ring wrap, identity, graceful/forced restart passed");
 }
 #endif

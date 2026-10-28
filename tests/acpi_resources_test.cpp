@@ -83,6 +83,23 @@ int main() {
     invalid.io.decode_type = UACPI_DECODE_16;
     assert(append_root_resource(root, invalid));
     assert(!root.windows[2].producer && root.windows[2].range.end == 0x308);
+    uacpi_resource legacy{};
+    legacy.type = UACPI_RESOURCE_TYPE_MEMORY24;
+    legacy.memory24 = {1, 0xa000, 0xa000, 0x100, 0x100};
+    assert(append_root_resource(root, legacy));
+    assert(root.windows[root.window_count - 1].range.begin == 0xa00000 &&
+           root.windows[root.window_count - 1].range.end == 0xa10000);
+    legacy.memory24.maximum++;
+    rejected(legacy);
+    legacy.memory24 = {1, 0xffff, 0xffff, 0, 2};
+    rejected(legacy);
+    legacy.type = UACPI_RESOURCE_TYPE_MEMORY32;
+    legacy.memory32 = {0, 0xff000000, 0xff000000, 4096, 8192};
+    assert(append_root_resource(root, legacy));
+    assert(root.windows[root.window_count - 1].range.end == 0xff002000 &&
+           !root.windows[root.window_count - 1].producer);
+    legacy.memory32 = {1, UINT32_MAX, UINT32_MAX, 0, 2};
+    rejected(legacy);
     auto empty = descriptor(UACPI_RANGE_MEMORY, 0, 0);
     const auto count = root.window_count;
     assert(append_root_resource(root, empty) && root.window_count == count);

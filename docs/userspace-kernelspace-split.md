@@ -80,8 +80,9 @@ rules, and corruption handling remain necessary despite avoiding IPC crossings.
 The [device-protection proposal](device-protection.md) expands this boundary into
 PCI discovery, Intel/AMD IOMMU backends, grant and DMA lifetime rules, and staged
 validation gates. Generic discovery/resource/acquisition/takeover mechanisms
-and a bounded VT-d/EDU descriptor ABI are implemented. General userspace policy
-and physical qualification remain gates; AMD-Vi completion is deferred. The
+and bounded VT-d/AMD-Vi EDU/NIC grants are implemented, with signed roles and
+compiled kernel permission profiles. Broader delegation and physical
+qualification remain gates. The
 [D0 contract](device-contract.md) defines the broader lifecycle and integration
 requirements; its pure helpers alone confer no hardware authority.
 

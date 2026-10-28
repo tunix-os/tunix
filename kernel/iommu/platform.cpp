@@ -1,5 +1,9 @@
 #include <kernel/iommu_platform.hpp>
 #include <kernel/iommu_q35.hpp>
+#include <kernel/device_runtime.hpp>
+#include <kernel/device_provider.hpp>
+#include <kernel/nic_policy.hpp>
+#include <kernel/pci_laboratory.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/fw_cfg.hpp>
@@ -11,6 +15,9 @@ namespace {
 constexpr size_t max_units = 2;
 constinit Engine engines[max_units];
 constinit TakeoverPlan takeover;
+constinit Domain domains[2];
+constinit memory::DeviceMapping device_mmio[2];
+size_t bindings;
 constinit pci::EcamTransport transport{nullptr, 0};
 size_t count;
 bool success;
@@ -53,7 +60,12 @@ void initialize(void*) {
     transport = {io.ecam, io.ecam_count};
     const pci::Config config{&transport, pci::EcamTransport::read, 4096};
     const auto& inventory = pci::platform_inventory();
-    Q35Handoff handoff{config, &inventory, &io.ecam[0], false};
+    // Admission above proves the bounded virtual platform. Claim complete
+    // reviewed extents before quiescing/probing any candidate.
+    if (!pci::acquire_boot_resources(inventory)) {
+        return;
+    }
+    Q35Handoff handoff{config, &inventory, &io, &takeover, false};
     if (!takeover.prepare(io, pci::platform_discovery(), pci::platform_catalog(), config) ||
         !takeover.count() || takeover.count() > max_units) {
         return;
@@ -76,10 +88,52 @@ void initialize(void*) {
         }
     }
     count = takeover.count();
+    Engine* owners[2]{};
+    const pci::Function* functions[2]{};
+    for (size_t i = 0; i < inventory.count; ++i) {
+        const auto& f = inventory.functions[i];
+        if (!device::matches(device::nic::policy, f)) {
+            continue;
+        }
+        Scope source;
+        const auto* provider = device::reviewed_provider(f);
+        if (bindings == 2 || !provider ||
+            resolve(io, inventory, config, i, source) != ScopeError::none) {
+            return;
+        }
+        for (size_t u = 0; u < count; ++u) {
+            const auto& scope = takeover.unit(u)->scope;
+            if (scope.registers == source.registers && scope.segment == source.segment &&
+                scope.vendor == source.vendor && takeover.covers(u, source.requester)) {
+                if (owners[bindings]) {
+                    return;
+                }
+                owners[bindings] = &engines[u];
+            }
+        }
+        auto* engine = owners[bindings];
+        if (!engine || !engine->attach(domains[bindings], source) ||
+            !engine->block(domains[bindings])) {
+            return;
+        }
+        device_mmio[bindings] = memory::map_device({f.bars[0] & ~15ull}, provider->kernel_pages);
+        if (!device_mmio[bindings].base) {
+            return;
+        }
+        functions[bindings++] = &f;
+    }
+    // AMD interrupt tables are provisioned for the boot-enrolled DMA domains.
+    // Complete enrollment before making any remapped IRQ source visible.
     if (!initialize_interrupts(engines, count, takeover)) {
         return;
     }
+    if (bindings && !device::initialize(owners, domains, io, functions, device_mmio, bindings)) {
+        return;
+    }
     for (size_t i = 0; i < count; ++i) {
+        if (device::owns_engine(engines[i])) {
+            continue; // Grant runtime owns attributed faults and containment.
+        }
         auto& state = intake[i];
         state.engine = &engines[i];
         if (!irq::create_message(state.message, fault_irq, &state) ||
@@ -94,8 +148,9 @@ void initialize(void*) {
     }
     success = transport.release();
     if (success) {
-        KLOG(info, "iommu", "normal runtime ready units=%u DMA=default-deny IRQ=remapped grants=0",
-             uint64_t(count));
+        KLOG(info, "iommu",
+             "normal runtime ready units=%u DMA=default-deny IRQ=remapped grants=0 bindings=%u",
+             uint64_t(count), uint64_t(bindings));
     }
 }
 }

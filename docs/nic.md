@@ -97,7 +97,8 @@ This qualifies the QEMU model and tunix lifecycle, **not physical NIC takeover**
 Physical PHY/NVM differences, reset timing, management/sideband ownership, firmware
 handoff and PCIe posted-write/completion behavior need hardware qualification before
 physical assignment. Both emulated backends passed BIOS/UEFI traffic and restart
-checks; see [AMD validation](amd-validation.md). Normal boot does not activate a NIC.
+checks; see [AMD validation](amd-validation.md). Normal boot now acquires reviewed virtual NICs and starts the signed service
+without EDU or laboratory transaction code. Physical NICs remain gated.
 
 Register semantics follow Intel's original [82574 datasheet, 317694](https://www.versalogic.com/wp-content/themes/vsl-new/assets/resources/support/leopard/Intel_82574_GbE_Controller_Datasheet.pdf)
 (sections 3.1.3.10, 4.6 and 10.2; manufacturer-hosted copy) and the maintained
@@ -111,3 +112,30 @@ explicit manager fixture; ordinary controlled services use normal admission even
 in that diagnostic image. Pinned service checks covered required WAITPKG on
 BIOS/OVMF, AUTO and WAITPKG-masked fallback; raw records are retained in
 `build/nic-regression`. These are functional results, not performance measurements.
+
+
+## Normal startup
+
+`make run` and `make run-uefi` now include one e1000e behind an ACS-enabled port
+when IOMMU emulation is enabled. The launcher stops the VM before firmware, sets
+and verifies ACS through the explicit Q35 fixture, then resumes it. Readbacks go
+to `BUILD_DIR/normal-nic-acs.json`. The default backend is an isolated virtual hub:
+no TAP, NAT or host interface. `QEMU_NIC=0` omits it. Debug targets retain the
+initial stop after setup. Missing/refused hardware leaves ordinary boot usable.
+
+The kernel consumes the same reviewed acquisition, group and whole-unit handoff
+proofs in the normal boot path. DMA domains enroll before AMD interrupt-source
+tables are published. The shared grant runtime owns attributed fault intake and
+retirement; engines without grant bindings retain fail-stop fault handling.
+Normal userspace receives no legacy manager descriptor. Init retains supervision,
+launches only the verified NIC role, and handles its death without an automatic
+restart loop. The shell inherits a private connection directory at FD 3, named
+by `TUNIX_ETHERNET_FD`; it receives no device or publication authority. Run
+`nic-info` to query MAC/frame size through that connection. The tool validates
+kernel peer identity, service incarnation and reply framing with a bounded wait.
+
+`test-nic-boot` and its UEFI variant exercise 40 real TX/RX frames and graceful/
+forced replacement through normal boot-owned engines, then require normal service
+startup and the interactive prompt. `test-nic-production` and its UEFI variant
+boot with all lab/test modes disabled and execute `nic-info` from Bash through
+PS/2 input. Use `IOMMU_TEST_VENDOR=amd` or `intel` and run VMs sequentially.

@@ -19,7 +19,7 @@ def find_extended(read32, capability):
     raise RuntimeError('fixture capability absent')
 
 
-def configure(path, enabled):
+def configure(path, enabled, multi_segment=False, ports=(2, 3)):
     """Before vCPUs start, set/read back ACS on the two known fixture root ports.
 
     Temporarily map the known Q35 ECAM aperture and restore PCIEXBAR/CF8 afterward.
@@ -61,8 +61,8 @@ def configure(path, enabled):
                     raise RuntimeError('unexpected preboot fixture PCIEXBAR')
                 base = original
                 command(f'outl 0xcfc {base | 1}')
-                for device in (2, 3):
-                    address = base + (device << 15)
+                for device in ports:
+                    address = (0x50000000 if multi_segment and device == 3 else base) + (device << 15)
                     read = lambda offset: command(f'readl {address + offset}')
                     if (read(0x0c) >> 16) & 0x7f != 1:
                         raise RuntimeError('fixture root port is not a bridge')
@@ -76,6 +76,20 @@ def configure(path, enabled):
                     after = command(f'readw {address + offset + 6}')
                     if after != desired:
                         raise RuntimeError('fixture ACS readback mismatch')
+                    if multi_segment and device == 3:
+                        # Assign this hidden root's bridge and endpoint before
+                        # firmware runs. CF8 still addresses segment zero only.
+                        command(f'writel {address + 0x18} 0x00010100')
+                        command(f'writel {address + 0x20} 0x40004000')
+                        command(f'writel {address + 0x24} 0x0000fff0')
+                        command(f'writew {address + 4} 2')
+                        endpoint = 0x50100000
+                        if command(f'readl {endpoint}') != 0x11e81234:
+                            raise RuntimeError('segment one EDU not independently decoded')
+                        command(f'writel {endpoint + 0x10} 0x40000000')
+                        command(f'writew {endpoint + 4} 2')
+                        if command(f'readl {endpoint + 0x10}') != 0x40000000:
+                            raise RuntimeError('segment one BAR assignment failed')
                     observations.append({'device': device, 'offset': offset,
                                          'supported': supported, 'before': before, 'after': after})
             finally:

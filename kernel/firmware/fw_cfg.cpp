@@ -1,7 +1,9 @@
+#include <stddef.h>
 #include <kernel/fw_cfg.hpp>
 
 namespace kernel::firmware {
-bool q35_iommu_profile(FwCfg io) {
+namespace {
+bool profile(FwCfg io, const char* name, size_t name_bytes, const char* expected, size_t bytes) {
     if (!io.select || !io.read) {
         return false;
     }
@@ -19,8 +21,6 @@ bool q35_iommu_profile(FwCfg io) {
         }
         return value;
     };
-    constexpr char name[] = "opt/tunix/iommu";
-    constexpr char profile[] = "q35-isolated-v1";
     // FW_CFG_FILE_DIR is a big-endian count followed by 64-byte records:
     // size, selector, reserved, and a 56-byte NUL-terminated filename.
     io.select(io.context, 0x19);
@@ -35,15 +35,14 @@ bool q35_iommu_profile(FwCfg io) {
         bool matches = true;
         for (unsigned j = 0; j < 56; ++j) {
             const auto byte = io.read(io.context);
-            if (j < sizeof(name) && byte != name[j]) {
+            if (j < name_bytes && byte != name[j]) {
                 matches = false;
             }
         }
         if (!matches) {
             continue;
         }
-        if (selected || size != sizeof(profile) - 1 || reserved || selector < 0x20 ||
-            selector >= 0x4000) {
+        if (selected || size != bytes || reserved || selector < 0x20 || selector >= 0x4000) {
             return false;
         }
         selected = selector;
@@ -52,11 +51,22 @@ bool q35_iommu_profile(FwCfg io) {
         return false;
     }
     io.select(io.context, selected);
-    for (unsigned i = 0; i < sizeof(profile) - 1; ++i) {
-        if (io.read(io.context) != profile[i]) {
+    for (unsigned i = 0; i < bytes; ++i) {
+        if (io.read(io.context) != expected[i]) {
             return false;
         }
     }
     return true;
+}
+}
+
+bool q35_iommu_profile(FwCfg io) {
+    constexpr char name[] = "opt/tunix/iommu", value[] = "q35-isolated-v1";
+    return profile(io, name, sizeof(name), value, sizeof(value) - 1);
+}
+
+bool q35_allocation_profile(FwCfg io) {
+    constexpr char name[] = "opt/tunix/pci-allocation", value[] = "segment1-edu-v1";
+    return profile(io, name, sizeof(name), value, sizeof(value) - 1);
 }
 }

@@ -80,6 +80,25 @@ bool append_root_resource(NamespaceRoot& root, const uacpi_resource& descriptor)
         ok = window(root, UACPI_RANGE_IO, descriptor.fixed_io.address, descriptor.fixed_io.length,
                     false, 0);
         break;
+    case UACPI_RESOURCE_TYPE_MEMORY24: {
+        // The native uACPI descriptor preserves the AML encoding: memory24
+        // addresses and length are in 256-byte units, unlike memory32.
+        const auto& memory = descriptor.memory24;
+        const auto begin = uint64_t(memory.minimum) << 8;
+        const auto bytes = uint64_t(memory.length) << 8;
+        ok = memory.write_status <= 1 && memory.minimum == memory.maximum &&
+             begin + bytes <= (1ull << 24) &&
+             window(root, UACPI_RANGE_MEMORY, begin, bytes, false, memory.write_status);
+        break;
+    }
+    case UACPI_RESOURCE_TYPE_MEMORY32: {
+        const auto& memory = descriptor.memory32;
+        ok = memory.write_status <= 1 && memory.minimum == memory.maximum &&
+             uint64_t(memory.minimum) + memory.length <= (1ull << 32) &&
+             window(root, UACPI_RANGE_MEMORY, memory.minimum, memory.length, false,
+                    memory.write_status);
+        break;
+    }
     case UACPI_RESOURCE_TYPE_FIXED_MEMORY32:
         ok =
             descriptor.fixed_memory32.write_status <= 1 &&

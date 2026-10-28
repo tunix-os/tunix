@@ -1,5 +1,7 @@
 #include <kernel/iommu_q35.hpp>
 #include <kernel/device_provider.hpp>
+#include <kernel/nic_policy.hpp>
+#include <kernel/pci_laboratory.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/console.hpp>
@@ -16,9 +18,10 @@ bool claim_controller(const pci::Inventory& inventory, size_t i, uint64_t base, 
                                           token);
 }
 
-bool stop_bus_master(const acpi::Ecam& ecam, const pci::Function& f) {
+bool stop_bus_master(const acpi::IoFirmware& io, const pci::Function& f) {
+    const auto* ecam = pci::ecam_for_bus(io.ecam, io.ecam_count, f.address.segment, f.address.bus);
     uint64_t physical;
-    if (!pci::ecam_address(ecam, f.address, 4, 2, physical)) {
+    if (!ecam || !pci::ecam_address(*ecam, f.address, 4, 2, physical)) {
         return false;
     }
     auto mapping = memory::map_device({physical & ~4095ull}, 1);
@@ -46,7 +49,8 @@ bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
             f.vendor == 0x8086 && (f.device_id == 0x29c0 || f.device_id == 0x2918 ||
                                    f.device_id == 0x2930 || f.device_id == 0x2922);
         if (!chipset && (f.header & 0x7f) != 1 && !(f.vendor == 0x1234 && f.device_id == 0x1111) &&
-            !(f.vendor == 0x1022 && f.device_id == 0x1419) && !(laboratory && q35_target(f))) {
+            !(f.vendor == 0x1022 && f.device_id == 0x1419) &&
+            !((laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) {
             return false;
         }
     }
@@ -77,7 +81,29 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         if (scope.vendor != Vendor::amd || !scope.registers) {
             return false;
         }
-        auto mapping = memory::map_device({scope.registers}, 1);
+        // The unit's PCI function can itself be a requester owned by another
+        // engine. Resolve its control bank by firmware unit identity, not by
+        // the requester scope passed to this whole-unit handoff callback.
+        const uint16_t identity =
+            (uint16_t(f.address.bus) << 8) | (uint16_t(f.address.device) << 3) | f.address.function;
+        uint64_t registers_address = 0;
+        if (!work.plan) {
+            return false;
+        }
+        for (size_t n = 0; n < work.plan->count(); ++n) {
+            const auto& unit_scope = work.plan->unit(n)->scope;
+            if (unit_scope.vendor == Vendor::amd && unit_scope.segment == f.address.segment &&
+                unit_scope.unit_id == identity) {
+                if (registers_address) {
+                    return false;
+                }
+                registers_address = unit_scope.registers;
+            }
+        }
+        if (!registers_address) {
+            return false;
+        }
+        auto mapping = memory::map_device({registers_address}, 1);
         if (!mapping.base) {
             return false;
         }
@@ -110,9 +136,14 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         if (!memory::unmap_device(mapping) || !idle) {
             return false;
         }
-    } else if (!chipset && !bridge && !display && !unit && !(work.laboratory && q35_target(f))) {
+    } else if (!chipset && !bridge && !display && !unit &&
+               !((work.laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) {
         console::printf("iommu: unsupported handoff device=%x:%x\n", uint64_t(f.vendor),
                         uint64_t(f.device_id));
+        return false;
+    }
+    if (device::matches(device::nic::policy, f) &&
+        !pci::fixture_acquisition(pci::platform_catalog().epoch, i + 1)) {
         return false;
     }
     // The reviewed Q35 chipset retains firmware configuration leases;
@@ -122,12 +153,13 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
     // grantable. Reusing the acquisition owner preserves prior EDU claims.
     const uint64_t requester =
         (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
-    if ((bridge || (work.laboratory && q35_target(f))) &&
+    if ((bridge ||
+         ((work.laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) &&
         !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
                                    {requester, requester + 1}, i + 2)) {
         return false;
     }
-    if (!stop_bus_master(*work.ecam, f))
+    if (!stop_bus_master(*work.io, f))
         return false;
     return true;
 }

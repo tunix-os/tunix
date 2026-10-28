@@ -48,6 +48,13 @@ def require_runtime_evidence(args, text, label):
                                 'iommu: cross-unit requester attachment refused before publication',
                                 'iommu: cross-unit MSI and non-owner IOAPIC routes refused'])):
         raise RuntimeError(f'{label}: missing two-engine handoff/completion evidence')
+    if args.multi_segment:
+        for marker in ('0000:01:00.0 device [1234:11e8]',
+                       '0001:01:00.0 device [1234:11e8]',
+                       'segment=1 buses=0..15 access=ECAM discovery=complete',
+                       'iommu: resolved sources=0x100,0x100'):
+            if marker not in text:
+                raise RuntimeError(f'{label}: missing independent segment evidence {marker}')
     if not args.require_acpi_runtime:
         return
     required = ['runtime retained profile=hardware',
@@ -69,6 +76,10 @@ def run(args, vendor):
         label += '-group-denial'
     if args.queue_pressure:
         label += '-queue-pressure'
+    if args.multi_segment:
+        label += '-segments'
+    if args.intx:
+        label += '-intx'
     if args.multi_unit:
         label += '-multi-unit'
     if args.multifunction:
@@ -96,12 +107,19 @@ def run(args, vendor):
                    '-device', 'edu,id=edu1,bus=bridge2,addr=1',
                    '-device', 'intel-iommu,id=vi,intremap=on' if vendor == 'intel' else 'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off',
                    *uefi.flags(args, work)]
+        if args.intx:
+            command = [part.replace('addr=2,chassis=1', 'addr=4,chassis=1')
+                       .replace('addr=3,chassis=2', 'addr=8,chassis=2') for part in command]
         if args.multi_unit:
-            model = 'intel-iommu,id=vi,intremap=on'
+            model = ('intel-iommu,id=vi,intremap=on' if vendor == 'intel' else
+                     'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off')
             index = command.index(model)
             del command[index - 1:index + 1]
             index = command.index('-device')
-            command[index:index] = ['-device', model + ',tunix-split-devfn=24']
+            command[index:index] = ['-device', model + ',tunix-split-devfn=24' + (',tunix-secondary-segment=on' if args.multi_segment else '')]
+        if args.multi_segment:
+            command += ['-debugcon', f'file:{(args.output / (label + ".firmware.log")).resolve()}', '-global', 'isa-debugcon.iobase=0x402']
+            command = [part.replace('id=rp2,bus=pcie.0', 'id=rp2,bus=tunix-pcie.1') for part in command]
         if args.userspace:
             # Direct endpoints behind ACS-capable ports avoid conventional-bridge
             # alias groups. Configure only this explicit preboot emulator fixture.
@@ -125,7 +143,7 @@ def run(args, vendor):
             process = subprocess.Popen(command, stdout=log, stderr=log)
             try:
                 if args.userspace:
-                    evidence = pci_group_fixture.configure(qtest, not args.group_denial)
+                    evidence = pci_group_fixture.configure(qtest, not args.group_denial, args.multi_segment)
                     (args.output / f'{label}.groups.json').write_text(json.dumps(evidence, indent=2) + '\n')
                     qmp_commands(qmp, [('cont', {})])
                 injected = False
@@ -339,6 +357,8 @@ def run(args, vendor):
                                    'device-user: grant-owned arena and single-FD setup rollback passed']:
                         if marker not in text:
                             raise RuntimeError(f'{label}: missing userspace evidence {marker}')
+                if args.intx and 'pci-intx: shared remapped delivery, peer removal, stale tokens and rebind passed' not in text:
+                    raise RuntimeError(f'{label}: missing shared INTx evidence')
                 if args.require_high and 'iommu: DMA backing above 4 GiB verified' not in text:
                     raise RuntimeError(f'{label}: high backing not exercised')
                 if args.interrupts:
@@ -391,21 +411,27 @@ def main():
     parser.add_argument('--userspace', action='store_true')
     parser.add_argument('--service-quarantine', action='store_true')
     parser.add_argument('--queue-pressure', action='store_true')
+    parser.add_argument('--multi-segment', action='store_true')
     parser.add_argument('--multi-unit', action='store_true')
     parser.add_argument('--multifunction', action='store_true')
     parser.add_argument('--group-denial', action='store_true')
     parser.add_argument('--trace', action='store_true')
+    parser.add_argument('--intx', action='store_true')
     parser.add_argument('--interrupts', action='store_true')
     parser.add_argument('--require-acpi-runtime', action='store_true')
     parser.add_argument('--fault-overflow', action='store_true')
     parser.add_argument('--timeout', type=float, default=90)
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.multi_segment:
+        args.multi_unit = True
+        if not args.userspace or not args.interrupts:
+            parser.error('--multi-segment requires --userspace --interrupts')
     if args.service_quarantine and (not args.userspace or not args.interrupts or args.retirement or
                                     args.group_denial or args.multifunction or args.queue_pressure or args.fault_overflow):
         parser.error('--service-quarantine requires --userspace --interrupts and excludes other injections')
-    if args.multi_unit and (args.vendor != 'intel' or args.multifunction or args.fault_overflow):
-        parser.error('--multi-unit requires Intel and separate ports, excludes fatal overflow')
+    if args.multi_unit and (args.vendor == 'both' or args.multifunction or args.fault_overflow):
+        parser.error('--multi-unit requires one vendor and separate ports, excludes fatal overflow')
     if args.multifunction and (not args.userspace or not args.interrupts or args.queue_pressure or args.retirement or args.group_denial or args.fault_overflow):
         parser.error('--multifunction requires --userspace --interrupts and excludes injections')
     if args.queue_pressure and (not args.userspace or not args.interrupts or args.retirement or args.group_denial or args.fault_overflow):

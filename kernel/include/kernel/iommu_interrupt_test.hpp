@@ -5,5 +5,6 @@ namespace kernel::iommu {
 bool initialize_laboratory_interrupts(Engine*, size_t, const TakeoverPlan&, Engine* const[2],
                                       const Scope*);
 bool test_interrupts(Engine*, size_t, const TakeoverPlan&, Engine* const[2], const Scope*,
-                     const acpi::Ecam&, const pci::Function* const[2], memory::DeviceMapping*);
+                     const acpi::IoFirmware&, const pci::Function* const[2],
+                     memory::DeviceMapping*);
 }

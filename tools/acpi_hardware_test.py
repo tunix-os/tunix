@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Golden AML fixtures for the generic ACPI hardware adapters."""
 import argparse
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -83,12 +84,16 @@ def run(args, machine, case):
                    '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
                    '-device', 'pci-testdev,addr=4', '-acpitable', f'file={table}',
                    *uefi.flags(args, work)]
-        process = subprocess.Popen(command, stdout=log, stderr=log)
+        (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2) + '\n')
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         try:
             deadline = time.monotonic() + args.timeout
             while time.monotonic() < deadline:
                 output = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
-                if '[panic]' in output or 'keytest: ready>' in output:
+                panic = output.find('[panic]')
+                # Serial records arrive incrementally. A panic prefix alone is
+                # not the complete expected refusal message.
+                if (panic >= 0 and '\n' in output[panic:]) or 'keytest: ready>' in output:
                     break
                 if process.poll() is not None:
                     raise RuntimeError(f'{label}: emulator exited; see {log.name}')
@@ -155,6 +160,18 @@ def run(args, machine, case):
                         '[panic] acpi: initialization failed; firmware state retained' not in output):
                     raise RuntimeError(f'{label}: missing region rejection/fail-stop evidence; see {serial}')
             print(f'PASS {label}', flush=True)
+        except Exception:
+            # Preserve firmware/early-entry context as well as serial output.
+            # A timeout before the kernel banner otherwise leaves no diagnosis.
+            if process.poll() is None:
+                try:
+                    state = qmp_commands(qmp, [('screendump', {'filename': str((args.output / (label + '.failure.png')).resolve()), 'format': 'png'}), ('query-status', {}),
+                        ('human-monitor-command', {'command-line': 'info registers'}),
+                        ('human-monitor-command', {'command-line': 'x /12i $pc'})])
+                    (args.output / (label + '.failure.json')).write_text(json.dumps(state, indent=2) + '\n')
+                except Exception as error:
+                    (args.output / (label + '.failure.json')).write_text(json.dumps({'capture_error': str(error)}) + '\n')
+            raise
         finally:
             if process.poll() is None:
                 process.terminate()

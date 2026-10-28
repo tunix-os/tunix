@@ -82,5 +82,17 @@ int main() {
     f.files[0x19][3] = 0;
     assert(!f.accepted());
     assert(!kernel::firmware::q35_iommu_profile({nullptr, nullptr, nullptr}));
+    f = valid();
+    auto& allocation_directory = f.files[0x19];
+    std::memset(allocation_directory.data() + 12, 0, 56);
+    std::memcpy(allocation_directory.data() + 12, "opt/tunix/pci-allocation",
+                sizeof("opt/tunix/pci-allocation"));
+    const char allocation[] = "segment1-edu-v1";
+    static_assert(sizeof(allocation) == sizeof("q35-isolated-v1"));
+    f.files[0x31] = Bytes(allocation, allocation + sizeof(allocation) - 1);
+    assert(!f.accepted());
+    assert(kernel::firmware::q35_allocation_profile({&f, Fixture::select, Fixture::read}));
+    f.files[0x31].back() = '2';
+    assert(!kernel::firmware::q35_allocation_profile({&f, Fixture::select, Fixture::read}));
     std::puts("PASS: bounded fw_cfg profile, byte order, duplication and refusal");
 }

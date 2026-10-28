@@ -11,4 +11,5 @@ struct FwCfg {
 // Explicit launch assertion, not hardware attestation. Bounded read-only file
 // protocol; rejects duplicates, wrong sizes, selectors and profile versions.
 bool q35_iommu_profile(FwCfg);
+bool q35_allocation_profile(FwCfg);
 }

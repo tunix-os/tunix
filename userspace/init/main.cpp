@@ -4,6 +4,8 @@ extern "C" void service_launch_tests();
 #include <tunix.h>
 #include <tunix/futex_hash.hpp>
 #include <tunix/service.h>
+#include <stdio.h>
+#include "../services/supervisor.hpp"
 extern "C" void pthread_tests();
 extern "C" void sync_tests();
 extern "C" void atfork_tests();
@@ -204,7 +206,7 @@ void recover_fault(int signo, siginfo_t* info, void* pointer) {
 }
 
 void signal_tests() {
-    struct sigaction action {};
+    struct sigaction action{};
 
     action.sa_handler = handler;
     action.sa_flags = SA_RESTART;
@@ -497,8 +499,7 @@ void futex_tests() {
     // Interrupt a parked waiter, then verify automatic syscall restarts preserve
     // an absolute deadline rather than extending it after every signal.
     for (unsigned restart = 0; restart < 2; ++restart) {
-        struct sigaction action {
-        }, previous{};
+        struct sigaction action{}, previous{};
 
         action.sa_handler = futex_handler;
         action.sa_flags = restart ? SA_RESTART : 0;
@@ -609,7 +610,7 @@ void pkru_tests() {
         _exit(pkru_read() == (1u << 30) ? 0 : 1);
     check(WEXITSTATUS(collect(pid)) == 0, "fork PKRU inheritance");
 
-    struct sigaction action {};
+    struct sigaction action{};
 
     action.sa_handler = pkru_handler;
     action.sa_flags = SA_NODEFER;
@@ -975,7 +976,7 @@ extern "C" int main(int argc, char** argv, char**) {
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
-#if TUNIX_NIC_LAB
+#if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
     nic_tests();
 #elif TUNIX_IOMMU_USER_LAB
     device_tests();
@@ -1057,15 +1058,35 @@ extern "C" int main(int argc, char** argv, char**) {
     check(WIFEXITED(demo_status) && !WEXITSTATUS(demo_status), "service demo exit status");
     print("init: service demo exited cleanly\n");
 #endif
+    // Init retains the supervisor and its private connection directory. A
+    // missing/refused device is optional; a failed launch does not stop the shell.
+    service::Supervisor nic(TU_ROLE_NIC);
+    bool nic_running = false;
+#if !TUNIX_IOMMU_USER_LAB
+    nic_running = !nic.start(5000);
+    if (nic_running) {
+        print("init: signed NIC service ready; private ethernet directory available\n");
+    } else if (errno != ENODEV) {
+        printf("init: NIC startup failed errno=%d; no automatic restart\n", errno);
+    }
+#endif
     const auto interactive_child = fork();
     check(interactive_child >= 0, "interactive process fork");
     if (!interactive_child) {
+        // Give the interactive child only connection authority. Operating,
+        // publication and supervision descriptors retain mandatory CLOEXEC.
+        if (nic_running) {
+            check(dup2(nic.scope(), 3) == 3 && fcntl(3, F_SETFD, 0) == 0,
+                  "NIC connection directory inheritance");
+        }
 #if TUNIX_BASH
         char name[] = "/bin/bash";
         char profile[] = "--noprofile", rc[] = "--norc", interactive[] = "-i";
         char path[] = "PATH=/bin", home[] = "HOME=/", term[] = "TERM=dumb";
         char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0";
-        char* environment[] = {path, home, term, prompt, zone, nullptr};
+        char ethernet[] = "TUNIX_ETHERNET_FD=3";
+        char* environment[] = {path,   home, term, prompt, zone, nic_running ? ethernet : nullptr,
+                               nullptr};
         char* arguments[] = {name, profile, rc, interactive, nullptr};
         execve(name, arguments, environment);
 #else
@@ -1080,6 +1101,10 @@ extern "C" int main(int argc, char** argv, char**) {
         int status;
         pid_t child;
         while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
+            if (nic.collected(child, status)) {
+                nic_running = false;
+                print("init: NIC service exited; no automatic restart\n");
+            }
 #if TUNIX_BASH
             if (child == interactive_child) {
                 print(WIFEXITED(status) && WEXITSTATUS(status) == 0

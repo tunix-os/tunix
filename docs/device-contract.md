@@ -1,9 +1,9 @@
 # Device protection: D0 contract
 
-Status: D0 design and executable policy foundation, with a D5/D6 Intel/Q35 adapter
+Status: D0 design and executable policy foundation, with D5/D6 Intel VT-d and AMD-Vi Q35 adapters
 qualified within its bounded laboratory scope. The [implementation plan](device-protection.md) records
-hardware references, current limits and D0-D8 gates. AMD-Vi completion and physical
-qualification remain deferred. D0's pure helpers themselves provide no hardware
+hardware references, current limits and D0-D8 gates. Physical
+qualification remains deferred. D0's pure helpers themselves provide no hardware
 authority. `include/tunix/device.h` defines the laboratory descriptor ABI; it does
 not freeze the general v1 interface specified here. The opt-in adapter's fixed
 manifest, group-admission integration, serialization and admission accounting are
@@ -389,15 +389,15 @@ queue descriptor or drain bit leaks into the user protocol or common lifecycle.
 | Faults | Intel fault reporting and bounded recovery | AMD event reporting and bounded recovery |
 
 Both backends must prove the common postconditions using their own specification;
-one may not emulate an unsupported guarantee with a successful no-op. VT-d has D3–D6 laboratory
-qualification. AMD-Vi completion/qualification is
-deferred to another system; emulated IOMMU behavior is independent of host CPU
-vendor. Keep AMD code and failing emulator
-evidence explicitly unqualified; never substitute an Intel result for AMD coverage.
-D4's AMD interrupt-remapping path is likewise deferred. D7 qualifies real machines
-separately. The abstract completion state machine in
-D0 is not an implemented or validated Intel/AMD register sequence. Pin vendor
-manual revisions when implementing the corresponding backend.
+one may not emulate an unsupported guarantee with a successful no-op. Both VT-d
+and AMD-Vi have D3–D6 laboratory qualification, including their independent
+completion and MSI/IOAPIC remapping protocols. Emulated IOMMU behavior is
+independent of host CPU vendor; an Intel result never substitutes for AMD
+coverage. See [AMD qualification](amd-validation.md) and the current
+[coverage matrix](device-protection.md#host-coverage-and-two-engine-guest-qualification).
+D7 qualifies real machines separately. The abstract D0 state machine alone is
+not evidence for a backend register sequence; retain backend-specific tests and
+pinned vendor manual revisions.
 
 Command queue space is bounded and admission-controlled. Full means backpressure,
 not engine poisoning. Reserve containment capacity and completion storage before

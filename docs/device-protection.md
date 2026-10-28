@@ -76,17 +76,20 @@ for the boot lifetime. It completes a whole-unit plan and quiesces every
 requester through the shared Q35 provider before enabling translation. The
 provider verifies idle AHCI and a stopped AMD engine where present, retains
 resource/configuration claims, and clears bus mastering with readback. It accepts
-the reviewed chipset/display/bridge inventory; adding EDU or a NIC to a normal
-launch requires a future acquisition policy and currently refuses activation.
-No identity DMA map or userspace grant is installed. The ordinary kernel uses
-its embedded filesystem and PS/2 input, so it needs no PCI DMA.
+the reviewed chipset/display/bridge inventory and up to two acquired e1000e
+bindings. EDU remains laboratory-only. Normal NIC acquisition reserves complete
+extents and verifies quiescence before takeover. Domains enroll before interrupt
+initialization; AMD tables cannot admit a requester after that boundary. Init can
+then launch the signed NIC role through the same group/lifecycle/grant policy as
+the laboratory. There is no identity DMA map or legacy manager FD. See
+[normal NIC startup](nic.md) for the capability-scoped Bash client and launch flags.
 
 Common interrupt initialization pauses SCI delivery, retires disposable test
 routes, installs remapping and resumes SCI. AMD route preparation remains
 sleepable; commit masks interrupts briefly. Per-unit fault IRQs mask their source
-and wake an ordinary pinned worker. With no authorized DMA clients, unexpected
-traffic or fault overflow is fatal: translation, ownership and backing remain
-intact. Failures after selecting takeover stop boot; there is no partial hardware
+and wake an ordinary pinned worker. Bound engines use device-runtime fault intake
+and its attributed retirement/containment policy; engines without bindings retain
+fatal intake. Translation, ownership and backing remain intact on uncertain faults. Failures after selecting takeover stop boot; there is no partial hardware
 rollback. General device attachment and physical handoff remain separate work.
 
 The normal platform summary reports:
@@ -1002,12 +1005,14 @@ Remaining physical-platform gates are explicit:
 - Qualification on physical Intel and AMD firmware, including real SMM/global-lock
   contention, ACPI-mode handoff and device reset/teardown behavior. QEMU checks do
   not establish these motherboard-specific properties.
-- EC-dependent operation regions, DataTableRegion live views and other unsupported
-  region spaces; low-memory firmware mappings remain excluded by the current
-  borrowed-memory policy.
-- Additional resource semantics (translated/subtractive/dynamic windows, broader
-  descriptor support), unconfigured bridge allocation, PCI INTx `_PRT`/link-device
-  routing and shared IRQ policy. Unknown cases fail instead of using Q35 values.
+- Physical EC/SMM contention, multiple/MMIO controllers and package-form EC GPEs;
+  DataTableRegion live views and other unsupported region spaces. The bounded
+  port-I/O EC implementation and firmware lifetime rules are documented in
+  [ACPI/PCI runtime](acpi-pci-runtime.md).
+- Translated/subtractive/dynamic windows, general physical bridge allocation and
+  dynamic IRQ-link reassignment. Fixed Memory24/32, reviewed virtual boot
+  allocation and assigned PCI INTx links/shared kernel handlers are implemented;
+  unknown cases still fail without inferring Q35 values.
 - Native hotplug, power/suspend/wake policy and native PCI service ownership. The
   current `_OSC` exchange is query-only with zero requested control.
 - General physical driver assignment and proven firmware relinquishment. Unmapping
@@ -1111,7 +1116,7 @@ reason and cannot invoke handoff providers or be consumed. Independently complet
 segments remain eligible. This does not admit dormant advanced capabilities or
 infer that an unsupported facility is disabled. Multi-unit/segment refusal and
 alias closure have sanitizer host coverage. Active VM qualification covers one or
-two VT-d engines in a single segment; cross-segment refusal remains synthetic coverage.
+two VT-d or AMD-Vi engines in a single segment; cross-segment refusal remains synthetic coverage.
 
 Each unit needs trusted platform evidence covering firmware/SMM/non-PCI sources
 and device-specific handoff for **every** member, including aliases and devices
@@ -1138,7 +1143,7 @@ profile. Normal boot and laboratory adapters share `kernel/iommu/q35.cpp`;
 they are not physical-hardware ownership procedures. General physical providers,
 firmware-managed DMA handoff and reserved-region policy still require review and
 qualification. Both Intel and AMD emulated DMA/remapping backends are exercised;
-only Intel currently has the two-engine emulator fixture.
+both backends now have two-engine emulator fixtures.
 
 The resource tree has 4,096 nodes and 2,048 exclusion slots; the acquisition
 fixture retains at most eight records. Exhaustion refuses acquisition without
@@ -1566,18 +1571,18 @@ group ownership, DMA/IRQ, completion and retirement. Broader manager delegation,
 physical handoff procedures and disabled advanced-capability admission remain
 separate implementation work, not conclusions inferred from the synthetic tests.
 
-Active two-unit VT-d execution uses the maintained QEMU fork's explicit
+Active two-unit VT-d and AMD-Vi execution uses the maintained QEMU fork's explicit
 `tunix-split-devfn=24` fixture. It creates independent register apertures, tables,
 caches, queues and faults, routes one root-port subtree to the secondary engine,
-and emits matching DMAR scopes. The default engine retains INCLUDE_ALL and sole
-IOAPIC ownership. Only the host fixture knows these addresses/port identities;
+and emits matching DMAR or IVRS scopes. VT-d retains INCLUDE_ALL on the primary;
+AMD emits disjoint per-unit requester scopes. Only the primary owns the IOAPIC. Only the host fixture knows these addresses/port identities;
 tunix uses its normal discovery, takeover and requester-resolution paths.
 The fixture rejects migration, host assignment and ATS/PASID/scalable profiles;
-see `qemu/README.tunix.md`. Arbitrary additional `-device intel-iommu` instances
+see `qemu/README.tunix.md`. Arbitrary additional top-level IOMMU instances
 remain rejected. This is functional emulator qualification, not physical hardware
-or multi-segment qualification.
+qualification of arbitrary physical topologies.
 
-`tools/iommu_test.py --multi-unit --interrupts --userspace` runs the two-engine
+`tools/iommu_test.py --vendor amd --multi-unit --interrupts --userspace` runs the two-engine
 BIOS/OVMF guest path. It requires both whole-unit handoffs, real DMA isolation and
 MSI delivery, wrong-index rejection, compatibility-message blocking, IOAPIC
 migration, and a completion token rejected by the other **live** engine before
@@ -1587,7 +1592,7 @@ for the other unit's requester before publication, and rejects IOAPIC routes on
 the PCI-only unit.
 
 The following targets run sequential two-vCPU KVM tests; each has a `-uefi`
-variant using OVMF:
+variant using OVMF. `IOMMU_TEST_VENDOR=amd` selects AMD-Vi; Intel is the default:
 
 - `test-device-multi-unit`: ordinary one-unit regression followed by two-unit
   discovery, DMA/MSI isolation, completion ownership and userspace execution.
@@ -1603,7 +1608,7 @@ variant using OVMF:
   DMA/IRQ, retires, and accepts a fresh grant. New leases on the failed engine
   are rejected while the manager and OS remain usable.
 
-The queue host runner retains both engines' IQH/IQT observations and rejects
+The queue host runner retains both engines' hardware head/tail observations and rejects
 missing peer progress, incomplete rounds or inconsistent occupancy. It changes
 only the emulator's host fixture controls; tunix performs the real admission,
 submission, completion, fault intake and retirement. Queue-pressure hooks remain
@@ -1612,9 +1617,9 @@ not include these test workloads. The ordinary queue/overflow profiles keep
 same-unit reserved-capacity and unit-wide closure coverage. A stalled invalidation
 completion still requires platform fail-stop, even when another unit is healthy.
 
-These results qualify the bounded single-segment Intel fixture. Multi-segment
+These results qualify the bounded single-segment Intel and AMD fixtures. Multi-segment
 runtime, cross-unit refusal propagation under real advanced-capability topologies,
-physical handoff and multi-engine AMD-Vi remain unqualified. Broader manager delegation,
+and physical handoff remain unqualified. Broader manager delegation,
 physical providers and less-conservative capability admission remain future
 work. The kernel-first [service-role implementation](service-identity.md) now
 launches an authenticated EDU instance with a restricted operating handle and
@@ -1632,3 +1637,24 @@ userspace owns actual descriptor processing and raw Ethernet I/O. The legacy EDU
 manager remains an EDU-only test path. See [the NIC contract](nic.md) for reviewed
 MMIO boundaries, signed role budgets, isolated BIOS/OVMF tests and physical gates.
 No ARP/IP or higher network layers are part of this implementation.
+
+
+### Bounded live PCI-segment coverage
+
+The fork's `tunix-secondary-segment=on` profile creates an independent ECAM root
+and routes segment 1 to the secondary engine. MCFG, `_SEG` and DMAR/IVRS agree;
+segment zero retains the IOAPIC. Both segments contain `01:00.0`, and the guest
+uses the complete ECAM catalog for acquisition, command/MSI registers and live
+path validation. Resolved-source attachment/MSI APIs check segment and engine
+identity before publication; raw requester IDs remain local to an engine.
+
+Run `test-device-segments`, `test-device-segment-queue` and
+`test-device-segment-overflow`, plus their `-uefi` variants, sequentially with
+`IOMMU_TEST_VENDOR=amd` or `intel`. These exercise real equal-IOVA DMA, private
+translations, MSI, independent queue recovery and secondary-only quarantine
+while the primary continues and regrants. The runner requires both complete roots
+and equal BDF evidence, and retains preboot ACS/BAR readbacks. The host fixture
+assigns the hidden root's bridge/EDU BARs before firmware runs; this is not a
+kernel resource-allocation implementation. RAM is bounded to 1 GiB and the new
+root supports remapped MSI only. Physical handoff, arbitrary segments and groups
+spanning multiple engines remain unqualified.

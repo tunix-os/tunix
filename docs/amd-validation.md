@@ -114,9 +114,21 @@ make -j2 test-nic-uefi IOMMU_TEST_VENDOR=amd
 ```
 
 Intel DMA/device/NIC regressions also run on this AMD host: emulated IOMMU vendor
-is independent of host CPU vendor. The two-engine fixture remains Intel-only;
-AMD multi-engine runtime, physical firmware handoff, real isolation groups and
-physical-device reset/DMA qualification remain separate gates. No host device was
+is independent of host CPU vendor. The two-engine fixture now also supports AMD-Vi. BIOS/OVMF multi-unit execution,
+three rounds of independent queue pressure/recovery, and secondary-only overflow
+containment passed. The emulator qtest verifies distinct DMA translations at the
+same IOVAs, independent completion streams and fault status. The kernel checks
+each AMD unit's stopped control bank by firmware unit identity, independently of
+the IOMMU that owns that unit's PCI requester. Evidence is retained under
+`build/platform-next/` and the existing device-user/queue/retirement result paths.
+Use `IOMMU_TEST_VENDOR=amd` with each `test-device-multi-*` target and its `-uefi`
+variant. The bounded two-segment fixture additionally passes both emulated vendors
+through BIOS/OVMF userspace DMA/IRQ, queue pressure and overflow containment;
+`build/platform-next/segments-results.json` records the sequential matrix.
+`test-device-segments`, `test-device-segment-queue` and
+`test-device-segment-overflow` expose those profiles. Both segments use BDF
+01:00.0 with actual independent ECAM and DMA routing. Physical firmware handoff,
+real isolation groups and physical-device reset/DMA qualification remain separate gates. No host device was
 assigned and no host network interface was used.
 
 ## Pinned performance protocol

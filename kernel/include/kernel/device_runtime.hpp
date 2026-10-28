@@ -6,7 +6,10 @@ struct Process;
 }
 
 namespace kernel::device {
-bool initialize_lab(iommu::Engine* const[2], iommu::Domain*, const acpi::Ecam&,
+bool initialize(iommu::Engine* const*, iommu::Domain*, const acpi::IoFirmware&,
+                const pci::Function* const*, const memory::DeviceMapping*, size_t count);
+bool owns_engine(const iommu::Engine&);
+bool initialize_lab(iommu::Engine* const[2], iommu::Domain*, const acpi::IoFirmware&,
                     const pci::Function* const[2], const memory::DeviceMapping*);
 bool bootstrap(user::Process&);
 // Trusted controlled-launch adapter. Publishes only an operating FD into an

@@ -14,6 +14,11 @@ int main() {
     assert(!budget.accept(109, 10, 2));
     assert(!budget.accept(111, 0, 2));
     assert(!budget.accept(111, 10, 0));
+    OwnershipLedger bus_ownership;
+    assert(bus_ownership.reserve({SpaceKind::bus, 1}, {1, 16}, 10));
+    assert(!bus_ownership.reserve({SpaceKind::bus, 1}, {15, 20}, 11));
+    assert(bus_ownership.reserve({SpaceKind::bus, 2}, {1, 16}, 11));
+    assert(!bus_ownership.reserve({SpaceKind::bus, 1}, {255, 257}, 10));
     OwnershipLedger ownership;
     const Space mem{SpaceKind::memory, 0}, cfg{SpaceKind::configuration, 3};
     assert(ownership.reserve(mem, {0x1000, 0x2000}, 0));
@@ -27,7 +32,7 @@ int main() {
     assert(!ownership.reserve(cfg, {256, 257}, 7));
     assert(ownership.reserve({SpaceKind::configuration, 4}, {256, 257}, 7));
     assert(!ownership.reserve({SpaceKind::io, 0}, {65535, 65537}, 0));
-    assert(!ownership.reserve({SpaceKind::bus, 0}, {0, 1}, 0));
+    assert(!ownership.reserve({SpaceKind(99), 0}, {0, 1}, 0));
     assert(!ownership.reserve(mem, {5, 5}, 0));
     Resource copied[2];
     size_t copied_count;

@@ -64,3 +64,10 @@ tunix_service_nic_record_start:
 .incbin TUNIX_SERVICE_NIC_RECORD
 tunix_service_nic_record_end:
 .section .note.GNU-stack,"",@progbits
+
+.section .rodata.user_images,"a"
+.balign 16
+.global tunix_nic_info_start, tunix_nic_info_end
+tunix_nic_info_start:
+.incbin TUNIX_NIC_INFO_ELF
+tunix_nic_info_end:

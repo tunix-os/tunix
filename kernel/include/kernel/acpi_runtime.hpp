@@ -5,6 +5,9 @@
 namespace kernel::acpi {
 // Kernel callers only, ordinary thread context. The copied namespace inventory
 // remains separate from this boot-owned interpreter. No userspace AML API.
+// Bracket compound AML queries against remapper pause. Pair only successful entry.
+bool begin_evaluation();
+void end_evaluation();
 bool evaluate_integer(const char* path, uint64_t& value);
 bool runtime_ready();
 bool runtime_self_test();

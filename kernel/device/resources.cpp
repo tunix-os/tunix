@@ -130,8 +130,9 @@ namespace kernel::device {
 bool OwnershipLedger::reserve(Space space, Range range, uint64_t owner) {
     if (range.begin >= range.end ||
         (space.kind != SpaceKind::memory && space.kind != SpaceKind::io &&
-         space.kind != SpaceKind::configuration) ||
-        (space.kind != SpaceKind::configuration && space.segment) ||
+         space.kind != SpaceKind::configuration && space.kind != SpaceKind::bus) ||
+        (space.kind != SpaceKind::configuration && space.kind != SpaceKind::bus && space.segment) ||
+        (space.kind == SpaceKind::bus && range.end > 256) ||
         (space.kind != SpaceKind::memory && range.end > 65536)) {
         return false;
     }

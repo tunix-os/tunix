@@ -1,4 +1,5 @@
 #include <kernel/pci_transport.hpp>
+#include <kernel/pci_allocation.hpp>
 #include <kernel/pci_catalog.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/acpi.hpp>
@@ -141,6 +142,9 @@ bool discover_platform() {
     if (!configuration_routes_valid()) {
         return false;
     }
+    if (!allocate_boot_resources()) {
+        debug::panic("pci-allocate", "reviewed boot allocation refused; claims retained");
+    }
     Root roots[acpi::NamespaceRoots::capacity];
     for (size_t i = 0; i < namespace_roots.count; ++i) {
         const auto& r = namespace_roots.roots[i];
@@ -161,6 +165,9 @@ bool discover_platform() {
     if (!prepare_platform_resources(config)) {
         KLOG(warning, "pci", "resource tree unavailable nodes=%u; acquisition disabled",
              uint64_t(platform_resources().count()));
+    }
+    if (!claim_boot_allocations()) {
+        debug::panic("pci-allocate", "final catalog/resource publication failed; claims retained");
     }
     if (!transport.ecam.release()) {
         debug::panic("pci", "ECAM mapping retirement failed");

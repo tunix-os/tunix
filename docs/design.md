@@ -42,8 +42,9 @@ root/bridge resource trees, provider-based exclusive acquisition, and whole-unit
 IOMMU takeover plans. No chipset identity/address is embedded in those mechanisms.
 Normal Q35 BIOS/UEFI launches use a reviewed KVM/fw_cfg handoff profile and
 boot-owned IOMMU engines with default-deny DMA, remapped keyboard/SCI, and
-fatal fault intake that retains backing. This grants no device authority; explicit
-laboratory adapters retain acquisition and userspace grant tests. The normal
+fault intake that retains backing. Reviewed e1000e acquisition connects these
+engines to controlled signed NIC launch; default interactive targets supply one
+isolated virtual NIC. Explicit laboratory adapters retain broader device tests. The normal
 runtime and labs share vendor IRQ transition and Q35 handoff code.
 Unknown ownership, reserved DMA requirements and incomplete discovery refuse
 activation. Trusted providers supply device-specific quiescence and complete
@@ -69,14 +70,17 @@ state. Physical device grants remain gated. D3 tests kernel-owned VT-d DMA isola
 under QEMU. D4 adds MSI/source validation, IOAPIC remapping and bounded fail-stop
 fault containment. AMD-Vi supports ordered completion tokens and sleepable IRQ preparation;
 see [AMD validation](amd-validation.md) for emulator qualification and limits.
-EC-dependent firmware, translated/subtractive resource allocation, PCI INTx links,
-native hotplug/power management and physical qualification remain future work.
+Port-I/O EC operation regions, fixed Memory24/32 descriptors, assigned PCI INTx
+links/shared kernel handlers, and opt-in reviewed virtual bridge/BAR allocation
+are implemented; see [ACPI/PCI runtime](acpi-pci-runtime.md) for bounded contracts.
+Translated/subtractive resource allocation, native hotplug/power management and
+physical qualification remain future work.
 See the current ACPI lifecycle and physical gates in the same plan. The [D0 device
 contract](device-contract.md) records ownership/protocol rules with tested pure
 lifecycle/bounds helpers. D5 adds opt-in laboratory EDU grants, revocable CPU
 regions, dedicated DMA arenas and a confined userspace service. D6 qualifies
 owner loss, late DMA, stale CPU access, quarantine, retained charges and fatal
-invalidation timeout. Default boots provide no new device authority.
+invalidation timeout. Normal device authority is limited to the reviewed NIC launch policy.
 [The service execution contract](service-execution.md) defines the implemented software
 milestone and its protocol/coverage contracts. Its copied-control reference dispatcher
 and fixed worker pool have guest regression coverage. The bounded copied client

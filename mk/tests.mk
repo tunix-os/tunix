@@ -918,17 +918,17 @@ $(BUILD_DIR)/tests/iommu_takeover_test: tests/iommu_takeover_test.cpp kernel/iom
 
 .PHONY: test-device-multi-unit test-device-multi-unit-uefi test-device-multi-queue test-device-multi-queue-uefi test-device-multi-overflow test-device-multi-overflow-uefi
 test-device-multi-unit: test-device-userspace
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multi-unit --disk "$(BUILD_DIR)/device-user/images/tunix.img" --output "$(BUILD_DIR)/device-user/results"
 test-device-multi-unit-uefi: test-device-userspace-uefi
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multi-unit --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-user/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-user/results"
 test-device-multi-queue: device-queue-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --queue-pressure --timeout 180 --disk "$(BUILD_DIR)/device-queue/images/tunix.img" --output "$(BUILD_DIR)/device-queue/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multi-unit --queue-pressure --timeout 180 --disk "$(BUILD_DIR)/device-queue/images/tunix.img" --output "$(BUILD_DIR)/device-queue/results"
 test-device-multi-queue-uefi: device-queue-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --queue-pressure --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-queue/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-queue/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multi-unit --queue-pressure --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-queue/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-queue/results"
 test-device-multi-overflow: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --retirement overflow --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multi-unit --retirement overflow --timeout 180 --disk "$(BUILD_DIR)/device-retirement/images/tunix.img" --output "$(BUILD_DIR)/device-retirement/results"
 test-device-multi-overflow-uefi: device-retirement-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --require-acpi-runtime --interrupts --userspace --multi-unit --retirement overflow --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multi-unit --retirement overflow --timeout 180 --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --disk "$(BUILD_DIR)/device-retirement/images/tunix-uefi.img" --output "$(BUILD_DIR)/device-retirement/results"
 
 SERVICE_CRYPTO_TEST_OBJS := $(BUILD_DIR)/tests/monocypher.o $(BUILD_DIR)/tests/monocypher-ed25519.o
 $(SERVICE_CRYPTO_TEST_OBJS): $(BUILD_DIR)/tests/%.o: third_party/monocypher/%.c third_party/monocypher/monocypher.h third_party/monocypher/monocypher-ed25519.h
@@ -1006,3 +1006,73 @@ test-iommu-boot-uefi: check-qemu
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_boot_test.py --vendor "$(IOMMU_TEST_VENDOR)" --uefi \
 	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --disk "$(BUILD_DIR)/iommu-boot/images/tunix-uefi.img" --output "$(BUILD_DIR)/iommu-boot/results"
+
+# Independent ECAM roots and equal BDFs in segments 0/1. Both IOMMU vendors
+# share these fixtures; use IOMMU_TEST_VENDOR=amd or intel, one VM at a time.
+.PHONY: device-segment-images test-device-segments test-device-segments-uefi test-device-segment-queue test-device-segment-queue-uefi test-device-segment-overflow test-device-segment-overflow-uefi
+device-segment-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/device-user" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 IOMMU_USER_LAB=1 LOG_LEVEL=3 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-device-segments test-device-segments-uefi: device-segment-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multi-segment $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/device-user/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/device-user/results"
+test-device-segment-queue test-device-segment-queue-uefi: device-queue-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multi-segment --queue-pressure --timeout 180 $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/device-queue/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/device-queue/results"
+test-device-segment-overflow test-device-segment-overflow-uefi: device-retirement-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --vendor "$(IOMMU_TEST_VENDOR)" --require-acpi-runtime --interrupts --userspace --multi-segment --retirement overflow --timeout 180 $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/device-retirement/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/device-retirement/results"
+
+.PHONY: normal-nic-images test-nic-boot test-nic-boot-uefi
+normal-nic-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/nic-boot" IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 NIC_LAB=0 NIC_BOOT_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-nic-boot test-nic-boot-uefi: normal-nic-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-boot/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-boot/results"
+
+.PHONY: normal-nic-production-images test-nic-production test-nic-production-uefi
+normal-nic-production-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/nic-production" IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 NIC_LAB=0 NIC_BOOT_TEST=0 BASH=1 SELF_TESTS=0 SCHED_DEBUG=0
+test-nic-production test-nic-production-uefi: normal-nic-production-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --interactive --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-production/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-production/results"
+
+.PHONY: test-acpi-ec-protocol
+test: test-acpi-ec-protocol
+test-acpi-ec-protocol: $(BUILD_DIR)/tests/acpi_ec_test $(BUILD_DIR)/kernel/firmware/ec_protocol.o
+	"$(BUILD_DIR)/tests/acpi_ec_test"
+$(BUILD_DIR)/tests/acpi_ec_test: tests/acpi_ec_test.cpp kernel/firmware/ec_protocol.cpp kernel/include/kernel/acpi_ec.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/acpi_ec_test.cpp kernel/firmware/ec_protocol.cpp -o "$@"
+
+.PHONY: test-pci-intx-policy test-acpi-ec test-acpi-ec-uefi acpi-ec-images
+test: test-pci-intx-policy
+test-pci-intx-policy: $(BUILD_DIR)/tests/pci_intx_test
+	$<
+$(BUILD_DIR)/tests/pci_intx_test: tests/pci_intx_test.cpp kernel/pci/intx_policy.cpp kernel/irq/shared_handlers.cpp kernel/firmware/pci_intx_resources.cpp kernel/include/kernel/pci_intx.hpp kernel/include/kernel/irq_shared.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include -Ithird_party/uacpi/include tests/pci_intx_test.cpp kernel/pci/intx_policy.cpp kernel/irq/shared_handlers.cpp kernel/firmware/pci_intx_resources.cpp -o "$@"
+acpi-ec-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/ec" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=3
+test-acpi-ec test-acpi-ec-uefi: acpi-ec-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/acpi_ec_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/ec/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ec/results"
+
+.PHONY: pci-intx-images test-pci-intx test-pci-intx-uefi
+pci-intx-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-intx" PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 IOMMU_INTERRUPT_LAB=1 PCI_INTX_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0 BASH=0 LOG_LEVEL=3
+test-pci-intx test-pci-intx-uefi: pci-intx-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --intx --interrupts --require-acpi-runtime --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/pci-intx/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/pci-intx/results"
+
+.PHONY: test-pci-allocation
+test: test-pci-allocation
+test-pci-allocation: $(BUILD_DIR)/tests/pci_allocation_test $(BUILD_DIR)/kernel/pci/allocation.o
+	"$(BUILD_DIR)/tests/pci_allocation_test"
+$(BUILD_DIR)/tests/pci_allocation_test: tests/pci_allocation_test.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp kernel/include/kernel/pci_allocation.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/pci_allocation_test.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp -o "$@"
+
+.PHONY: test-pci-allocation-io pci-allocation-images test-pci-boot-allocation test-pci-boot-allocation-uefi
+test: test-pci-allocation-io
+test-pci-allocation-io: $(BUILD_DIR)/tests/pci_allocation_io_test $(BUILD_DIR)/kernel/pci/allocation_io.o
+	"$(BUILD_DIR)/tests/pci_allocation_io_test"
+$(BUILD_DIR)/tests/pci_allocation_io_test: tests/pci_allocation_io_test.cpp kernel/pci/allocation_io.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp kernel/include/kernel/pci_allocation.hpp kernel/include/kernel/pci_allocation_io.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/pci_allocation_io_test.cpp kernel/pci/allocation_io.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp -o "$@"
+pci-allocation-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-allocation" PCI_BOOT_ALLOCATE=1 IOMMU_BOOT=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=3
+test-pci-boot-allocation test-pci-boot-allocation-uefi: pci-allocation-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_allocation_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/pci-allocation/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/pci-allocation/results"

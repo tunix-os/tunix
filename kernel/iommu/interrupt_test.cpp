@@ -93,8 +93,8 @@ bool initialize_laboratory_interrupts(Engine* engines, size_t count, const Takeo
                            acpi::platform().io_apics[0].id, source) == ScopeError::none;
         auto* pci_only = first_owns ? &engines[1] : &engines[0];
         if (pci_only->ioapic_entry(x86::current_cpu().apic_id.value, 0x40, false, entry) ||
-            units[0]->interrupt(7, scopes[1].requester, x86::current_cpu().apic_id.value, 0x40) ||
-            units[1]->interrupt(7, scopes[0].requester, x86::current_cpu().apic_id.value, 0x40) ||
+            units[0]->interrupt(7, scopes[1], x86::current_cpu().apic_id.value, 0x40) ||
+            units[1]->interrupt(7, scopes[0], x86::current_cpu().apic_id.value, 0x40) ||
             !units[0]->healthy() || !units[1]->healthy()) {
             return false;
         }
@@ -104,7 +104,7 @@ bool initialize_laboratory_interrupts(Engine* engines, size_t count, const Takeo
 }
 
 bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
-                     Engine* const units[2], const Scope* scopes, const acpi::Ecam& ecam,
+                     Engine* const units[2], const Scope* scopes, const acpi::IoFirmware& io,
                      const pci::Function* const functions[2], memory::DeviceMapping* devices) {
     if (!initialize_laboratory_interrupts(engines, count, plan, units, scopes)) {
         return false;
@@ -116,7 +116,9 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
         const auto& f = *functions[i];
         uint64_t physical;
         const auto cap = f.capabilities[pci::msi];
-        if (!cap || cap > 0xf0 || !pci::ecam_address(ecam, f.address, 0, 4, physical)) {
+        const auto* ecam =
+            pci::ecam_for_bus(io.ecam, io.ecam_count, f.address.segment, f.address.bus);
+        if (!ecam || !cap || cap > 0xf0 || !pci::ecam_address(*ecam, f.address, 0, 4, physical)) {
             return false;
         }
         s.config = memory::map_device({physical}, 1);
@@ -134,7 +136,7 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
         s.address = reinterpret_cast<volatile uint32_t*>(bytes + cap + 4);
         s.registers = static_cast<volatile uint32_t*>(devices[i].base);
         if (!irq::create_message(s.message, notify, &s) ||
-            !units[i]->interrupt(i, scopes[i].requester, x86::current_cpu().apic_id.value,
+            !units[i]->interrupt(i, scopes[i], x86::current_cpu().apic_id.value,
                                  s.message.vector)) {
             return false;
         }

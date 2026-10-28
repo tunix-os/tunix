@@ -69,7 +69,7 @@ bool quiesce_edu(void*, ConfigWriter io, const Function& f) {
 }
 
 bool describe_nic(void*, const Function& f, Bar* bars, size_t& count) {
-    if (!TUNIX_NIC_LAB || !device::matches(device::nic::policy, f)) {
+    if (!(TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) || !device::matches(device::nic::policy, f)) {
         return false;
     }
     // Complete e1000e model extents, not a physical-firmware handoff claim.
@@ -110,7 +110,8 @@ bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
 }
 
 bool acquire_fixture(ConfigWriter io, const Function& f, size_t index, Acquisition& acquisition) {
-    if (f.vendor == 0x1234 || (TUNIX_NIC_LAB && device::matches(device::nic::policy, f))) {
+    if (f.vendor == 0x1234 ||
+        ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && device::matches(device::nic::policy, f))) {
         const AcquisitionProvider provider =
             f.vendor == 0x1234 ? AcquisitionProvider{nullptr, describe_edu, quiesce_edu}
                                : AcquisitionProvider{nullptr, describe_nic, quiesce_nic};
@@ -160,8 +161,8 @@ const DeviceAcquisition* fixture_acquisition(uint64_t epoch, uint64_t record) {
     return nullptr;
 }
 
-bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory,
-                               const acpi::Ecam& ecam) {
+bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory, const acpi::Ecam& ecam,
+                               bool laboratory) {
     if (!platform_resources().ready() || probe_count) {
         return false;
     }
@@ -172,18 +173,20 @@ bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory,
     };
     const auto& framebuffer = memory::boot_information().framebuffer();
     const uint64_t display = framebuffer.bytes ? framebuffer.address : 0xb8000;
-    if (!rejects({SpaceKind::memory, 0}, {0x200000, 0x201000}, root_parent) ||
-        !rejects({SpaceKind::memory, 0}, {ecam.base, ecam.base + 4096}, root_parent) ||
-        !rejects({SpaceKind::memory, 0}, {display, display + 1}, root_parent)) {
+    if (laboratory &&
+        (!rejects({SpaceKind::memory, 0}, {0x200000, 0x201000}, root_parent) ||
+         !rejects({SpaceKind::memory, 0}, {ecam.base, ecam.base + 4096}, root_parent) ||
+         !rejects({SpaceKind::memory, 0}, {display, display + 1}, root_parent))) {
         return false;
     }
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
         // Only explicitly reviewed emulator handoff providers may quiesce/probe.
         // All other devices remain firmware/kernel-owned and read-only.
-        if (!((f.vendor == 0x1234 && f.device_id == 0x11e8) ||
+        if ((!laboratory && !device::matches(device::nic::policy, f)) ||
+            !((f.vendor == 0x1234 && f.device_id == 0x11e8) ||
               (f.vendor == 0x1b36 && f.device_id == 5) ||
-              (TUNIX_NIC_LAB && device::matches(device::nic::policy, f)))) {
+              ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && device::matches(device::nic::policy, f)))) {
             continue;
         }
         if (probe_count == 8) {
@@ -233,14 +236,19 @@ bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory,
             return false;
         }
     }
-    if (!probe_count) {
+    if (!probe_count && laboratory) {
         return false;
     }
-    console::write("pci: fixture quiescence verified; no DMA or IRQ activation\n");
-    console::write("pci: resource conflicts RAM/ECAM/display/BAR rejected\n");
-    console::printf(
-        "pci: fixture resources claimed=%u devices=%u BAR save/restore verified BME=off\n",
-        uint64_t(platform_resources().count()), uint64_t(probe_count));
+    if (laboratory) {
+        console::write("pci: fixture quiescence verified; no DMA or IRQ activation\n");
+        console::write("pci: resource conflicts RAM/ECAM/display/BAR rejected\n");
+        console::printf(
+            "pci: fixture resources claimed=%u devices=%u BAR save/restore verified BME=off\n",
+            uint64_t(platform_resources().count()), uint64_t(probe_count));
+    } else {
+        KLOG(info, "pci", "reviewed boot resources acquired=%u; DMA remains disabled",
+             uint64_t(probe_count));
+    }
     return true;
 }
 }

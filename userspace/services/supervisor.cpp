@@ -13,10 +13,12 @@ uint64_t now() {
     clock_gettime(CLOCK_MONOTONIC, &value);
     return uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
 }
+
 void tick() {
     const timespec delay{0, 1000000};
     nanosleep(&delay, nullptr);
 }
+
 int fail(int error) {
     errno = error;
     return -1;
@@ -41,6 +43,16 @@ Supervisor::~Supervisor() {
     }
 }
 
+bool Supervisor::collected(int pid, int status) {
+    if (pid <= 0 || pid != launch_.pid) {
+        return false;
+    }
+    status_ = status;
+    launch_.pid = -1;
+    close_pipes();
+    return true;
+}
+
 int Supervisor::reap() {
     if (launch_.pid < 0) {
         return 1;
@@ -52,8 +64,7 @@ int Supervisor::reap() {
     if (!pid) {
         return 0;
     }
-    launch_.pid = -1;
-    close_pipes();
+    collected(pid, status_);
     return 1;
 }
 

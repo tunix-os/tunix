@@ -44,7 +44,15 @@ public:
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
     bool initialize(TakeoverPlan&, size_t unit);
+    // Boot enrollment must finish before enable_interrupts provisions source tables.
     bool attach(Domain&, uint16_t requester);
+
+    // Firmware-resolved cross-unit callers retain segment and engine identity.
+    // A numeric requester ID alone is local to its engine, not globally unique.
+    bool attach(Domain& domain, const Scope& source) {
+        return matches(source) && attach(domain, source.requester);
+    }
+
     // Caller proved the old device generation quiescent and CPU/IRQ/DMA retirement.
     bool prepare(Domain&, Completion* = nullptr);
     bool configure_fault_interrupt(uint8_t vector, uint32_t destination);
@@ -70,6 +78,13 @@ public:
     bool enable_interrupts(const uint16_t* ioapic_requester);
     bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector,
                    Completion* = nullptr);
+
+    bool interrupt(unsigned slot, const Scope& source, uint32_t destination, uint8_t vector,
+                   Completion* completion = nullptr) {
+        return matches(source) &&
+               interrupt(slot, source.requester, destination, vector, completion);
+    }
+
     bool remove_interrupt(unsigned slot, Completion* = nullptr);
     // Refresh cached interrupt translations without changing a live entry.
     bool invalidate_interrupts(uint16_t requester, Completion* = nullptr);
@@ -105,6 +120,11 @@ public:
     }
 
 private:
+    bool matches(const Scope& source) const {
+        return source.segment == scope_.segment && source.vendor == scope_.vendor &&
+               source.registers == scope_.registers && source.unit_id == scope_.unit_id;
+    }
+
     Scope scope_{};
     TakeoverPlan* takeover_ = nullptr;
     size_t unit_ = 0;

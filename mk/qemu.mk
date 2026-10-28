@@ -70,20 +70,31 @@ else
 QEMU_MACHINE_FLAGS := $(QEMU_MACHINE)
 endif
 
-# No guest network is needed for bring-up. Serial remains available whether
-# a graphical display is open or the guest is launched headlessly.
-QEMU_COMMON := -machine $(QEMU_MACHINE_FLAGS) $(QEMU_IOMMU_FLAGS) -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
+# One reviewed NIC on an isolated virtual hub. This has no host networking
+# backend. The launch wrapper enables and reads back the port's ACS before boot.
+QEMU_NIC ?= $(if $(filter none,$(QEMU_IOMMU_PROFILE)),0,1)
+ifeq ($(QEMU_NIC),1)
+ifeq ($(QEMU_IOMMU_PROFILE),none)
+$(error QEMU_NIC=1 requires a protected IOMMU profile)
+endif
+QEMU_NIC_FLAGS := -device pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2,hotplug=off -device e1000e,id=nic0,bus=rp2,addr=0,romfile=,mac=52:54:00:12:34:56,netdev=wire -netdev hubport,id=wire,hubid=0
+QEMU_NIC_SETUP := --nic --report "$(BUILD_DIR)/normal-nic-acs.json"
+else ifneq ($(QEMU_NIC),0)
+$(error QEMU_NIC must be 0 or 1)
+endif
+
+QEMU_COMMON := -machine $(QEMU_MACHINE_FLAGS) $(QEMU_IOMMU_FLAGS) $(QEMU_NIC_FLAGS) -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
 QEMU_DISK := -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot c
 
 .PHONY: run qemu run-headless debug smoke
 run qemu: disk
-	"$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -serial mon:stdio $(QEMU_FLAGS)
+	$(PYTHON) tools/run_qemu.py $(QEMU_NIC_SETUP) $(if $(filter debug,$@),--hold) -- "$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -serial mon:stdio $(QEMU_FLAGS)
 
 run-headless: disk
-	"$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio $(QEMU_FLAGS)
+	$(PYTHON) tools/run_qemu.py $(QEMU_NIC_SETUP) $(if $(filter debug,$@),--hold) -- "$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio $(QEMU_FLAGS)
 
 debug: disk
-	"$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio \
+	$(PYTHON) tools/run_qemu.py $(QEMU_NIC_SETUP) $(if $(filter debug,$@),--hold) -- "$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio \
 	  -S -gdb tcp:127.0.0.1:$(GDB_PORT) $(QEMU_FLAGS)
 
 smoke: disk
@@ -97,7 +108,7 @@ OVMF_VARS ?= /usr/share/OVMF/OVMF_VARS_4M.fd
 run-uefi run-uefi-headless debug-uefi: check-qemu disk-uefi
 
 run-uefi run-uefi-headless debug-uefi:
-	$(PYTHON) tools/run_uefi.py --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
+	$(PYTHON) tools/run_qemu.py --uefi $(QEMU_NIC_SETUP) $(if $(filter debug-uefi,$@),--hold) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
 	  "$(QEMU)" $(QEMU_COMMON) -drive file=$(UEFI_IMAGE),format=raw,if=ide,index=0 -boot c \
 	  -serial mon:stdio $(if $(filter run-uefi-headless debug-uefi,$@),-display none) \
 	  $(if $(filter debug-uefi,$@),-S -gdb tcp:127.0.0.1:$(GDB_PORT)) $(QEMU_FLAGS)

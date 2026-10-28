@@ -1,5 +1,6 @@
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/acpi_runtime.hpp>
+#include <kernel/acpi_ec.hpp>
 #include <kernel/acpi.hpp>
 #if TUNIX_ACPI_NAMESPACE
 #include <kernel/virtual_memory.hpp>
@@ -387,14 +388,21 @@ void discover_worker(void*) {
     }
 #endif
     if (status == UACPI_STATUS_OK && !failure()) {
-        status = uacpi_namespace_load();
+        if (!acpi::initialize_early_ec()) {
+            fail();
+        } else {
+            status = uacpi_namespace_load();
+        }
     }
 #if TUNIX_ACPI_HARDWARE
     if (status == UACPI_STATUS_OK && !failure()) {
-        if (!acpi::initialize_runtime_events()) {
+        if (!acpi::initialize_runtime_events() || !acpi::initialize_namespace_ec()) {
             fail();
         } else {
             status = uacpi_namespace_initialize();
+            if (status == UACPI_STATUS_OK) {
+                status = uacpi_set_interrupt_model(UACPI_INTERRUPT_MODEL_IOAPIC);
+            }
         }
     }
     if (status == UACPI_STATUS_OK && !failure()) {
@@ -757,22 +765,26 @@ bool runtime_ready() {
     return __atomic_load_n(&live, __ATOMIC_ACQUIRE);
 }
 
-bool evaluate_integer(const char* path, uint64_t& value) {
-    if (!runtime_ready() || !thread::current() || !path) {
+bool begin_evaluation() {
+    if (!runtime_ready() || !thread::current())
         return false;
-    }
-    {
-        LockedIrq guard(evaluation_lock);
-        if (admission_closed) {
-            return false;
-        }
-        ++evaluations;
-    }
+    LockedIrq guard(evaluation_lock);
+    if (admission_closed)
+        return false;
+    ++evaluations;
+    return true;
+}
+
+void end_evaluation() {
+    LockedIrq guard(evaluation_lock);
+    --evaluations;
+}
+
+bool evaluate_integer(const char* path, uint64_t& value) {
+    if (!path || !begin_evaluation())
+        return false;
     const bool ok = uacpi_eval_simple_integer(nullptr, path, &value) == UACPI_STATUS_OK;
-    {
-        LockedIrq guard(evaluation_lock);
-        --evaluations;
-    }
+    end_evaluation();
     return ok;
 }
 
@@ -889,6 +901,12 @@ namespace kernel::acpi {
 bool runtime_ready() {
     return false;
 }
+
+bool begin_evaluation() {
+    return false;
+}
+
+void end_evaluation() {}
 
 bool evaluate_integer(const char*, uint64_t&) {
     return false;

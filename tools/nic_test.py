@@ -22,6 +22,7 @@ def run(args):
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     frames = []
+    info_sent = False
     with tempfile.TemporaryDirectory(prefix='tunix-nic-') as work:
         # A connected stream uses QEMU's four-byte network-order length framing.
         host, guest = socket.socketpair()
@@ -42,11 +43,18 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
+        if args.normal:
+            for device in ('pcie-root-port,id=rp1,bus=pcie.0,addr=2,chassis=1',
+                           'pcie-pci-bridge,id=bridge1,bus=rp1',
+                           'edu,id=edu0,bus=bridge1,addr=1'):
+                index = command.index(device)
+                del command[index - 1:index + 1]
+            command += ['-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1']
         with (args.output / (label + '.stderr')).open('w') as error:
             process = subprocess.Popen(command, pass_fds=(guest.fileno(),), stderr=error, stdout=error)
             guest.close()
             try:
-                evidence = pci_group_fixture.configure(qtest, True)
+                evidence = pci_group_fixture.configure(qtest, True, ports=(3,) if args.normal else (2, 3))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2) + '\n')
                 qmp_commands(qmp, [('cont', {})])
                 pending = bytearray()
@@ -78,14 +86,31 @@ def run(args):
                         frames.append({'tx': frame.hex(), 'rx': response.hex()})
                         host.sendall(struct.pack('!I', size) + response)
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
-                    if 'FAILED' in text or 'PANIC' in text:
+                    if 'FAILED' in text or 'PANIC' in text or '[panic]' in text:
                         raise RuntimeError('guest failure; see serial')
-                    if 'nic-test: raw TX/RX ring wrap, identity, graceful/forced restart passed' in text:
+                    if args.interactive:
+                        if not info_sent and 'tunix$ ' in text:
+                            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})
+                                               for key in ['n', 'i', 'c', 'minus', 'i', 'n', 'f', 'o', 'ret']])
+                            info_sent = True
+                        if 'ethernet: 52:54:00:12:34:56 max-frame=1514' in text:
+                            if frames or 'init: signed NIC service ready' not in text or 'bindings=1' not in text:
+                                raise RuntimeError('unexpected production traffic or missing startup evidence')
+                            print(f'nic: {label} production Bash capability client passed')
+                            return
+                        continue
+                    if ('nic-test: raw TX/RX ring wrap, identity, graceful/forced restart passed' in text and
+                            (not args.normal or ('init: signed NIC service ready' in text and
+                                                 'keytest: ready>' in text))):
                         required = ['nic: reviewed fixture handoff with default-deny DMA and IRQ remapping ready',
                                     'service-image: Ed25519/SHA-512 verified nic-driver; identity only',
                                     'runtime retained profile=hardware',
                                     'iommu: whole-unit handoff epoch=']
-                        if any(marker not in text for marker in required) or text.count('pci: provider acquired epoch=') != 2:
+                        if args.normal:
+                            required = ['normal runtime ready units=1 DMA=default-deny IRQ=remapped grants=0 bindings=1',
+                                        'service-image: Ed25519/SHA-512 verified nic-driver; identity only',
+                                        'runtime retained profile=hardware']
+                        if any(marker not in text for marker in required) or text.count('pci: provider acquired epoch=') != (1 if args.normal else 2):
                             raise RuntimeError('missing live ownership/remapping evidence')
                         if len(frames) != 40:
                             raise RuntimeError(f'expected 40 real frames, got {len(frames)}')
@@ -108,4 +133,9 @@ if __name__ == '__main__':
     parser.add_argument('--disk', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     uefi.arguments(parser)
-    run(parser.parse_args())
+    parser.add_argument('--normal', action='store_true')
+    parser.add_argument('--interactive', action='store_true')
+    args = parser.parse_args()
+    if args.interactive and not args.normal:
+        parser.error('--interactive requires --normal')
+    run(args)

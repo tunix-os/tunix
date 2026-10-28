@@ -261,8 +261,8 @@ bool Engine::invalidate(const Domain& domain, Completion* completion) {
 }
 
 bool Engine::attach(Domain& domain, uint16_t requester) {
-    if (!healthy() || !takeover_ || !takeover_->covers(unit_, requester) || domain.id ||
-        domain_count_ == 8) {
+    if (!healthy() || interrupt_ready_ || !takeover_ || !takeover_->covers(unit_, requester) ||
+        domain.id || domain_count_ == 8) {
         return false;
     }
     for (size_t i = 0; i < domain_count_; ++i) {

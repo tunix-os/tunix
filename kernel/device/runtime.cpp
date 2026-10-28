@@ -96,9 +96,26 @@ struct Handle {
     uint64_t record = 0; // Immutable manager view: zero is the bootstrap's candidate set.
 };
 
-Device devices[2];
+Device device_storage[2];
+
+struct DeviceRange {
+    size_t count = 0;
+
+    Device* begin() {
+        return device_storage;
+    }
+
+    Device* end() {
+        return device_storage + count;
+    }
+
+    Device& operator[](size_t index) {
+        return device_storage[index];
+    }
+} devices;
+
 GroupClaims group_claims;
-acpi::Ecam runtime_ecam;
+const acpi::IoFirmware* runtime_io;
 Controller controllers[2]; // At most one distinct engine per eligible EDU binding.
 unsigned controller_count;
 thread::Mutex group_control; // One externally serialized index for the complete catalog.
@@ -281,7 +298,7 @@ bool review_member(void* context, uint64_t record, const pci::Function& f,
             return false;
         }
     }
-    pci::EcamTransport transport{&runtime_ecam, 1};
+    pci::EcamTransport transport{runtime_io->ecam, runtime_io->ecam_count};
     const bool path = pci::verify_catalog_path(pci::platform_catalog(), pci::platform_inventory(),
                                                {&transport, pci::EcamTransport::read, 4096},
                                                authority.epoch, record);
@@ -315,7 +332,7 @@ bool master(Device& d, bool enable) {
     return true;
 }
 
-[[noreturn]] void uncertain() {
+[[noreturn]] void uncertain(unsigned line = __builtin_LINE()) {
     // No backing is released after an unacknowledged translation transaction.
     for (unsigned i = 0; i < controller_count; ++i) {
         __atomic_store_n(&controllers[i].failed, true, __ATOMIC_RELEASE);
@@ -329,7 +346,9 @@ bool master(Device& d, bool enable) {
         console::Record report;
         report.printf("device: containment stop DMA bytes=%u; bus masters disabled\n",
                       __atomic_load_n(&arena_bytes, __ATOMIC_ACQUIRE));
-        report.printf("[panic] device: IOMMU containment uncertain; all backing retained\n");
+        report.printf(
+            "[panic] device: IOMMU containment uncertain; all backing retained (runtime.cpp:%u)\n",
+            uint64_t(line));
     }
     // NMI is unconditionally fatal in Tunix. Stop peers even if they mask normal
     // interrupts; no RPC acknowledgement, locks, or cleanup can precede this halt.
@@ -803,7 +822,7 @@ long select(user::Process& p, const tunix_device_request& request, vfs::File& in
     if (request.policy != edu::policy.id) {
         return -TU_ENOTSUP;
     }
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < devices.count; ++i) {
         if (devices[i].provider->policy == &edu::policy && devices[i].record == request.id) {
             return __atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE) ? -TU_EPERM
                                                                                      : long(i);
@@ -1431,16 +1450,18 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
 }
 } // namespace
 
-bool initialize_lab(iommu::Engine* const units[2], iommu::Domain* domains, const acpi::Ecam& ecam,
-                    const pci::Function* const functions[2], const memory::DeviceMapping* mmio) {
-    if (!TUNIX_IOMMU_USER_LAB || initialized) {
+bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi::IoFirmware& io,
+                const pci::Function* const* functions, const memory::DeviceMapping* mmio,
+                size_t count) {
+    if (initialized || !count || count > 2) {
         return false;
     }
     if (!group_claims.initialize(pci::platform_discovery(), pci::platform_catalog())) {
         return false;
     }
-    runtime_ecam = ecam;
-    for (unsigned i = 0; i < 2; ++i) {
+    runtime_io = &io;
+    devices.count = count;
+    for (unsigned i = 0; i < devices.count; ++i) {
         auto& d = devices[i];
         if (!units[i] || !units[i]->interrupt_remapping_active()) {
             return false;
@@ -1462,13 +1483,15 @@ bool initialize_lab(iommu::Engine* const units[2], iommu::Domain* domains, const
                 d.record = n + 1;
             }
         }
+        const auto* ecam =
+            pci::ecam_for_bus(io.ecam, io.ecam_count, f.address.segment, f.address.bus);
         uint64_t address;
         d.provider = reviewed_provider(f);
-        if (!d.record || !d.provider || !valid_policy(*d.provider->policy) ||
+        if (!ecam || !d.record || !d.provider || !valid_policy(*d.provider->policy) ||
             d.provider->policy->region_count != 1 || d.provider->policy->regions[0].bar ||
             !d.provider->policy->regions[0].writable ||
             d.provider->policy->limits.dma_bytes % 4096 || arena_pages(d) > 8 ||
-            !pci::ecam_address(ecam, f.address, 0, 4, address) || domains[i].attached) {
+            !pci::ecam_address(*ecam, f.address, 0, 4, address) || domains[i].attached) {
             return false;
         }
         d.domain = &domains[i];
@@ -1505,8 +1528,26 @@ bool initialize_lab(iommu::Engine* const units[2], iommu::Domain* domains, const
     initialized = true;
     console::printf("device: catalog group gate ready epoch=%u groups=%u\n",
                     pci::platform_catalog().epoch, uint64_t(pci::platform_catalog().groups));
-    console::printf("device: scoped EDU manager bootstrap ready; runtime fault IRQ active\n");
+    console::printf("device: reviewed bindings=%u runtime fault IRQ active\n", uint64_t(count));
+    if (TUNIX_IOMMU_USER_LAB) {
+        console::printf("device: scoped EDU manager bootstrap ready; runtime fault IRQ active\n");
+    }
     return true;
+}
+
+bool initialize_lab(iommu::Engine* const units[2], iommu::Domain* domains,
+                    const acpi::IoFirmware& io, const pci::Function* const functions[2],
+                    const memory::DeviceMapping* mmio) {
+    return TUNIX_IOMMU_USER_LAB && initialize(units, domains, io, functions, mmio, 2);
+}
+
+bool owns_engine(const iommu::Engine& engine) {
+    for (unsigned i = 0; i < controller_count; ++i) {
+        if (controllers[i].engine == &engine) {
+            return initialized;
+        }
+    }
+    return false;
 }
 
 bool bootstrap(user::Process& p) {
@@ -1526,7 +1567,7 @@ bool bootstrap(user::Process& p) {
 }
 
 long service_grant(user::Process& p, uint64_t policy) {
-    if (!initialized || !TUNIX_IOMMU_USER_LAB) {
+    if (!initialized) {
         return -TU_ENODEV; // Physical handoff remains a separate qualification gate.
     }
     bool available = false;
@@ -1544,7 +1585,7 @@ long service_grant(user::Process& p, uint64_t policy) {
     {
         LockedIrq guard(catalog_lock);
         if (!dying(p) && retained < retained_limit && generation != UINT64_MAX) {
-            for (unsigned i = 0; i < 2; ++i) {
+            for (unsigned i = 0; i < devices.count; ++i) {
                 if (devices[i].provider->policy->id == policy && !devices[i].grant &&
                     !__atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE)) {
                     g = new (storage) Grant(++generation, i);

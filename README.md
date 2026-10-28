@@ -51,6 +51,11 @@ AMD-Vi supports ordered completions and interrupt remapping; see
 [AMD validation](docs/amd-validation.md) and the
 [device-protection stages](docs/device-protection.md) for coverage and limits.
 
+The [ACPI/PCI runtime](docs/acpi-pci-runtime.md) also supports a bounded port-I/O
+embedded controller, assigned PCI INTx link resolution/shared kernel handlers,
+and opt-in bridge/BAR allocation through a reviewed virtual-platform provider.
+Physical assignment and native `_OSC` hotplug/power ownership remain gated.
+
 Build-approved service identity uses Ed25519 signatures and SHA-512 ELF digests.
 The kernel verifies embedded init, EDU and NIC driver images before userspace starts;
 this establishes identity without adding permissions. Compiled role ceilings are
@@ -93,7 +98,10 @@ Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
 Normal BIOS/UEFI launches use Q35 with a split IRQ chip and `QEMU_IOMMU=auto`
 (AMD-Vi on AMD hosts, VT-d otherwise). The default `IOMMU_BOOT=1` kernel
 initializes the reviewed virtual platform with default-deny DMA and remapped
-interrupts, without adding device grants or test devices. Use `QEMU_IOMMU=amd`
+interrupts. Interactive targets add one reviewed e1000e NIC and start its confined,
+signed userspace service; `nic-info` uses the inherited connection directory.
+The virtual hub has no host network backend. `QEMU_NIC=0` omits the NIC.
+Use `QEMU_IOMMU=amd`
 or `intel` to select a backend, `QEMU_IOMMU=none` to omit the virtual unit, or
 `IOMMU_BOOT=0` to retain discovery without activation. Physical handoff remains
 gated. See [normal IOMMU boot](docs/device-protection.md#normal-virtual-platform-runtime)

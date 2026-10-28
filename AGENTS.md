@@ -177,7 +177,8 @@ mode and `QEMU_IOMMU=auto` (AMD-Vi on AMD hosts, VT-d otherwise). Explicit
 activation while preserving discovery; `QEMU_MACHINE=pc QEMU_IOMMU=none` selects
 the older machine. The fw_cfg `opt/tunix/iommu=q35-isolated-v1` launch assertion
 selects only the reviewed virtual platform, after KVM CPUID identification.
-No physical provider or default device grant is authorized. Unsupported ownership
+No physical provider is authorized; normal reviewed NIC grants follow the controlled
+signed-service policy described below. Unsupported ownership
 or missing launch proof refuses activation; selected takeover failures stop.
 Normal runtime keeps requesters blocked, remaps keyboard/SCI, and retains protection
 and backing on unexpected fault/overflow. Labs bypass normal activation and share
@@ -342,15 +343,21 @@ refused units: unsupported capabilities close their segment and group-connected
 units after complete routing/aperture checks; providers cannot run on them.
 Ambiguous routing and unresolved firmware obligations still reject the whole plan.
 Multi-unit/segment planning has host
-coverage; active BIOS/OVMF qualification includes one or two VT-d engines in one
+coverage; active BIOS/OVMF qualification includes one or two VT-d or AMD-Vi engines in one
 segment. The two-engine QEMU fixture is opt-in (`tunix-split-devfn=24`); tunix
 binds units through firmware scopes. Only the owning engine installs the IOAPIC
 bank; PCI-only units require no fabricated IOAPIC requester. Run
 `test-device-multi-unit`, `test-device-multi-queue`, `test-device-multi-overflow`
-and their `-uefi` variants sequentially. Queue tests retain both units' IQH/IQT
+and their `-uefi` variants sequentially; `IOMMU_TEST_VENDOR=amd` selects AMD.
+Queue tests retain both units' hardware head/tail
 readbacks; overflow must quarantine only the secondary's 8-KiB arena while the
 primary completes DMA/IRQ and regrant. Preserve single-unit regressions. These
-are bounded emulator fixtures, not multi-segment or physical qualification. General
+are bounded emulator fixtures, not physical qualification. The additional
+`test-device-segments`, `test-device-segment-queue`, `test-device-segment-overflow`
+and UEFI variants exercise two actual PCI segments on both emulated vendors.
+The fork's `tunix-secondary-segment=on` creates a distinct ECAM root; host qtest
+assigns its windows/BARs before boot. Require equal BDFs in both complete roots,
+real DMA/MSI and retained readbacks. See docs/device-protection.md for bounds. General
 physical handoff providers and userspace capability policies are still separate gates.
 
 
@@ -1090,3 +1097,45 @@ stack is authorized in this stage. Physical takeover and AMD-Vi are still gated.
 Provider hooks must preserve EDU retirement/quarantine/queue behavior; run the
 existing EDU regressions when changing them. Keep explicit WAITPKG/AUTO/fallback
 service coverage alongside NIC tests.
+
+
+## Normal reviewed NIC startup (2026-10-26)
+
+Normal Q35 boot can acquire reviewed e1000e bindings and initialize the shared
+grant runtime with one or two devices, independently of EDU laboratories.
+Enroll all DMA domains before enabling interrupt remapping; AMD source tables
+are provisioned at that boundary, and late enrollment is rejected. Init starts
+the signed NIC role when eligible, retains supervision, and passes only its
+connection directory to Bash as TUNIX_ETHERNET_FD=3. `nic-info` validates the
+kernel peer and queries MAC/frame size. No automatic restart loop is installed.
+Normal boot exposes no legacy device-manager FD. Missing/refused NICs remain
+optional. Physical handoff remains unqualified.
+
+`make run`, `run-headless`, `run-uefi` and debug targets default to QEMU_NIC=1
+when IOMMU emulation is enabled. The shared tools/run_qemu.py wrapper programs
+and reads back the reviewed root port's ACS before firmware runs, retains
+BUILD_DIR/normal-nic-acs.json, and preserves the GDB stop for debug targets.
+The default NIC uses an isolated virtual hub, with no host network backend.
+QEMU_NIC=0 disables it. `test-nic-boot` and `test-nic-production`, with UEFI
+variants and IOMMU_TEST_VENDOR=amd/intel, test normal engines with real traffic/
+replacement and the production Bash client respectively. Existing `test-nic`
+continues to qualify the explicit mixed EDU/NIC laboratory.
+
+
+## EC, PCI INTx and boot allocation (2026-10-28)
+
+Read `docs/acpi-pci-runtime.md` before modifying these paths. Port-I/O EC handlers
+install before AML load when ECDT is present and before `_INI` otherwise. EC
+transactions have a bounded deadline and retain failed state; `_Qxx` work must
+participate in uACPI drain/remapper pause. The initial adapter admits one EC.
+Assigned `_PRT` links and bridge swizzling feed BSP-owned shared kernel IRQ lines;
+source quiescence precedes subscriber disable/remove. No arbitrary userspace
+shared-line authority or `_SRS` reassignment is implemented.
+`PCI_BOOT_ALLOCATE=1` is explicit: generic placement/programming, reviewed reset
+segment-one QEMU provider only. Claims precede configuration writes; readback
+failure retains them. Publish the final catalog only after successful allocation.
+Unknown physical devices remain read-only. Native `_OSC` control, hotplug,
+power management and suspend/wake are excluded.
+Run `test-acpi-ec[-uefi]`, `test-pci-intx[-uefi]`, and
+`test-pci-boot-allocation[-uefi]` with both IOMMU_TEST_VENDOR values sequentially.
+Host protocol/policy/allocation tests are in `make test`; retain qtest evidence.
