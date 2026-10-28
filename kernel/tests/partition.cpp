@@ -25,7 +25,43 @@ void self_test() {
     auto* state = new (storage) State{};
     for (unsigned disk = 0; disk < 2; ++disk) {
         ReadOnlyView whole, first, alias, second;
+        const auto& device = *block::device(disk);
+        auto* backing = cache::block_object(device);
+        require(backing);
+        constexpr uint64_t scratch_lba = 16384, scratch_page = scratch_lba / 8;
+        cache::Lease page;
+        require(!cache::acquire(*backing, scratch_page, page) && !page.data()[0]);
+        require(whole.open_disk(device) == -TU_EBUSY); // Existing page owner.
+        page.writable()[0] = 0;
+        page.reset();
+        require(whole.open_disk(device) == -TU_EBUSY); // Dirty data is never discarded.
+        require(!cache::flush(*backing));
+
+        // Change the physical sector after caching it. Admission must invalidate
+        // the clean old page, and cannot race a retained mutation completion.
+        for (auto& byte : state->bytes)
+            byte = 0;
+        state->bytes[0] = 0x5a;
+        block::Io write;
+        require(block::submit(device, {block::Operation::write, scratch_lba, 1, 512}, state->bytes,
+                              write) == block::Error::none);
+        require(block::wait(write) == block::Error::none);
+        require(whole.open_disk(device) == -TU_EAGAIN);
+        require(block::release(write));
         require(!whole.open_disk(*block::device(disk)));
+        require(!whole.read(scratch_lba * 512, state->bytes, 1) && state->bytes[0] == 0x5a);
+        block::Io refused;
+        require(block::submit(device, {block::Operation::write, scratch_lba, 1, 512}, state->bytes,
+                              refused) == block::Error::busy);
+        require(
+            block::submit(device,
+                          {block::Operation::write, scratch_lba, 1, 512, block::Service::writeback},
+                          state->bytes, refused) == block::Error::busy);
+        require(block::submit(device, {block::Operation::flush, 0, 0, 0}, nullptr, refused) ==
+                block::Error::busy);
+        require(!cache::acquire(*backing, scratch_page, page) && !page.writable());
+        page.reset();
+        require(cache::flush(*backing) == -TU_EROFS && !backing->failure);
         require(discover(whole.reader(), state->workspace, state->catalog) == Error::none);
         const auto& catalog = state->catalog;
         require(catalog.count == 2 && catalog.format == (disk ? Format::mbr : Format::gpt));
@@ -51,11 +87,33 @@ void self_test() {
         require(!first.read(1, state->bytes, sizeof(state->bytes)));
         require(!alias.read(1, state->bytes, sizeof(state->bytes)));
         require(cache::statistics().resident == before); // No duplicate partition pages.
+        first.reset();
+        second.reset();
+        require(block::submit(device, {block::Operation::flush, 0, 0, 0}, nullptr, refused) ==
+                block::Error::busy); // The final slice still owns admission.
+        alias.reset();
+
+        // Last-owner release permits writes again. Restore the disposable sector
+        // and fence it; the host still requires byte-for-byte unchanged media.
+        for (auto& byte : state->bytes)
+            byte = 0;
+        require(block::submit(device, {block::Operation::write, scratch_lba, 1, 512}, state->bytes,
+                              write) == block::Error::none);
+        require(block::wait(write) == block::Error::none && block::release(write));
+        require(block::submit(device, {block::Operation::flush, 0, 0, 0}, nullptr, write) ==
+                block::Error::none);
+        require(block::wait(write) == block::Error::none && block::release(write));
+        require(!whole.open_disk(device));
+        require(!whole.read(scratch_lba * 512, state->bytes, 1) && !state->bytes[0]);
+        whole.reset();
+        cache::release(backing);
     }
     state->~State();
     require(memory::deallocate(state));
     console::write(
         "partition-test: GPT/MBR discovery, unaligned slices, shared cache and bounds passed\n");
+    console::write(
+        "partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed\n");
 #endif
 }
 }

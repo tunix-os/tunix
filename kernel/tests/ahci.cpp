@@ -96,6 +96,7 @@ void test() {
                     "ahci-test: queue saturation and queued cancellation released staging safely\n");
             }
             require(block::wait(write, nullptr, 0) == block::Error::uncertain);
+            require(!block::acquire_read(device)); // Retained mutation forbids a filesystem epoch.
             require(!block::release(write));
             if (mode == 2) {
                 require(clock::now() - began >= 1900000000ull);

@@ -185,7 +185,8 @@ uint8_t* Lease::writable() {
     if (!entry_)
         return nullptr;
     auto& entry = *static_cast<Entry*>(entry_);
-    if (!entry.object->writable || !entry.object->write || failure(*entry.object))
+    if (!entry.object->writable || !entry.object->write || failure(*entry.object) ||
+        __atomic_load_n(&entry.object->frozen, __ATOMIC_ACQUIRE))
         return nullptr;
     if (entry.version == UINT64_MAX) {
         fail(*entry.object, -TU_EOVERFLOW);
@@ -219,6 +220,8 @@ long flush(Object& object) {
 
     if (const auto error = failure(object))
         return error;
+    if (__atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE))
+        return -TU_EROFS;
     Entry* written[capacity]{};
     uint64_t versions[capacity]{};
     unsigned count = 0;
@@ -273,6 +276,85 @@ long flush(Object& object) {
         unpin(entry);
     }
     return error < 0 ? error : error ? -TU_EIO : 0;
+}
+
+long freeze(Object& object) {
+    // Admission never waits behind writeback, which may itself need a page held
+    // by the caller or another filesystem preparation. Retry from thread context.
+    if (!object.writeback.try_lock())
+        return -TU_EBUSY;
+
+    struct Unlock {
+        thread::Mutex& mutex;
+
+        ~Unlock() {
+            mutex.unlock();
+        }
+    } unlock{object.writeback};
+
+    if (const auto error = failure(object))
+        return error;
+    const auto owners = __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE);
+    if (owners == UINT32_MAX)
+        return -TU_EAGAIN;
+    if (owners) {
+        LockedIrq guard(index_lock);
+        __atomic_store_n(&object.frozen, owners + 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (!!object.begin_read != !!object.end_read)
+        return -TU_ENOTSUP;
+    if (object.begin_read) {
+        const auto error = object.begin_read(object.context);
+        if (error)
+            return error;
+    }
+
+    unsigned retired = 0;
+    long error = 0;
+    {
+        LockedIrq guard(index_lock);
+        // First check the entire identity; never partially invalidate on failure.
+        for (const auto& entry : entries)
+            if (entry.object == &object && (entry.pins || dirty(entry))) {
+                error = -TU_EBUSY;
+                break;
+            }
+        if (const auto failed = failure(object))
+            error = failed; // A retiring page owner may have failed since admission began.
+        if (!error) {
+            __atomic_store_n(&object.frozen, 1u, __ATOMIC_RELEASE);
+            for (auto& entry : entries) {
+                if (entry.object != &object)
+                    continue;
+                remove(entry);
+                entry.object = nullptr;
+                entry.initialized = false;
+                ++retired;
+            }
+        }
+    }
+    // Drop cached references and roll back admission outside the index lock.
+    for (unsigned i = 0; i < retired; ++i)
+        release(&object);
+    if (error && object.end_read)
+        object.end_read(object.context);
+    return error;
+}
+
+void thaw(Object& object) {
+    if (!object.writeback.lock())
+        debug::panic("cache", "invalid read lease release context");
+    const auto owners = __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE);
+    if (!owners)
+        debug::panic("cache", "read lease underflow");
+    {
+        LockedIrq guard(index_lock);
+        __atomic_store_n(&object.frozen, owners - 1, __ATOMIC_RELEASE);
+    }
+    if (owners == 1 && object.end_read)
+        object.end_read(object.context);
+    object.writeback.unlock();
 }
 
 size_t reclaim(size_t maximum) {

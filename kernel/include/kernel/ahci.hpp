@@ -14,18 +14,8 @@ void contain(iommu::Engine* = nullptr); // Bounded MMIO, IRQ-safe, retains all D
 size_t disks();
 bool geometry(unsigned disk, block::Geometry&);
 
-// Kernel buffers only. Submission copies writes into owned staging. Requests
-// survive caller cancellation; release requires a terminal result. Reads copy
-// from staging only on success, never expose the DMA arena to a caller.
-struct Handle {
-    unsigned disk = 0;
-    block::Ticket ticket{};
-};
-
-block::Error submit(unsigned disk, const block::Request&, const void* write_data, Handle&);
-bool cancel(Handle);
-block::Error wait(Handle, void* read_data, size_t capacity);
-bool release(Handle);
+// Runtime I/O goes through block_device.hpp, including its media admission gate.
+// The transport's submission/lifetime entrypoints are private to the driver.
 
 struct Statistics {
     uint64_t interrupts, submissions, retained_pages;

@@ -11,6 +11,8 @@ void ReadOnlyView::reset() {
     backing_ = nullptr;
     extent_ = {};
     sector_bytes_ = 0;
+    if (old)
+        cache::thaw(*old);
     cache::release(old);
 }
 
@@ -24,6 +26,11 @@ long ReadOnlyView::open_disk(const block::Device& device) {
     auto* backing = cache::block_object(device);
     if (!backing)
         return -TU_ENOMEM;
+    const auto error = cache::freeze(*backing);
+    if (error) {
+        cache::release(backing);
+        return error;
+    }
     extent_ = {0, g.sectors * g.sector_bytes};
     sector_bytes_ = g.sector_bytes;
     backing_ = backing;
@@ -39,6 +46,9 @@ long ReadOnlyView::slice(const Entry& entry, ReadOnlyView& output) const {
     uint64_t absolute;
     if (!translate(extent_, relative.offset, relative.bytes, absolute))
         return -TU_EINVAL;
+    const auto error = cache::freeze(*backing_);
+    if (error)
+        return error;
     cache::retain(*backing_);
     output.extent_ = {absolute, relative.bytes};
     output.sector_bytes_ = sector_bytes_;

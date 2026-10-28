@@ -62,6 +62,16 @@ ordinary staging or makes the reserved slot/buffer reusable;
 stale or double releases fail. A full queue returns `busy` without publication.
 An uncertain request cannot be released or retried under the same identity.
 
+The registered block API also owns physical-medium admission. Each device has
+one atomic `MediaGate`, on its own cache line. Read leases exclude all write and
+flush submissions, including the reserved writeback class; rejected requests
+return `busy` before the backend is called. Mutations acquire a charge before
+calling the backend and retain it through queued/active/completed states until
+successful request release. Failed submission rolls the charge back; cancellation
+or observing completion alone does not. Quarantined requests therefore continue
+blocking read admission. Read requests remain available. AHCI's direct transport
+entrypoints are private: runtime clients use the common block API.
+
 ## Error and containment policy
 
 Commands have a two-second deadline. ATA errors, failed flushes, timeouts and
@@ -89,8 +99,9 @@ of a physical drive's power-loss behavior.
 ## Partition discovery and read-only views
 
 `partition.hpp` supplies a bounded, allocation-free parser over a checked byte
-reader. The caller supplies scratch storage and keeps the medium stable during
-discovery. Only a complete successful scan replaces the output catalog; errors
+reader. The caller supplies scratch storage. A production `ReadOnlyView` enforces
+stable media during discovery; other reader providers must supply equivalent
+stability. Only a complete successful scan replaces the output catalog; errors
 leave the prior result intact. A catalog is descriptive and grants no device or
 mount authority. Normal boot does not automatically scan or mount data disks.
 
@@ -112,7 +123,16 @@ The layout follows the [UEFI partition format](https://uefi.org/specs/UEFI/2.10_
 with the stricter admission bounds above.
 
 `partition_view.hpp` provides kernel-only `ReadOnlyView` objects over a registered
-device. Each slice owns the physical disk's shared metadata-cache identity and
+device. Admission returns EBUSY if the cache's writeback mutex is occupied; it
+does not wait behind an in-progress flush. The first view takes a media read lease
+under that mutex,
+refuses pinned/dirty/failed cache state, and invalidates all clean pages for that
+identity before publishing a frozen cache epoch. This removes stale pages left
+by earlier raw writes. Admission failure releases the media lease and preserves
+existing pages; it neither drains I/O nor silently flushes or discards dirty data.
+Callers can explicitly finish/release requests or flush dirty data and retry.
+
+Each slice owns the physical disk's shared metadata-cache identity and
 uses absolute byte offsets. Unaligned starts/ends never create a second cache
 identity or expose bytes outside the slice. Slices survive parent-view closure;
 an empty read at EOF succeeds, while crossing EOF fails before copying. Reads
@@ -122,10 +142,19 @@ adapter requires capacity divisible by 4 KiB; partition extents need not be.
 Opening/closing the same view concurrently is unsupported; immutable views may
 serve concurrent reads while their owner retains them.
 
+Further views/slices increment the frozen-owner count and share the same stable
+epoch without invalidating pages again. Cached writable pointers are denied while
+frozen; `cache::flush` returns EROFS without recording a sticky failure. Closing
+the last owner thaws the cache and releases media admission. All file/inode/cache
+backing derived from a future mounted filesystem must retain its owning view until
+final reclamation. The gate currently covers the entire disk, so even disjoint
+partition writes are excluded. Multiple read-only views may coexist.
+
 These views expose no writes, raw userspace handles or filesystem mounts. They do
-not yet implement raw-write exclusion or mount claims: trusted callers must keep
-external writes and table changes quiescent while discovering/using them. That
-gate must be enforced by filesystem admission before disks become user-visible.
+enforce raw block/cache write exclusion for their lifetime. Writable-mount and
+overlapping-partition claims, mount policy, external media replacement and hotplug
+remain separate future work. Hardware ownership/IOMMU isolation must already be
+established; a software read lease cannot constrain an external host writer.
 
 `make test-partition` runs the production parser with ASan/UBSan and kernel flags,
 using independent Python/zlib fixtures, malformed tables, checksummed semantic
@@ -140,6 +169,13 @@ GPT disk and an MBR disk through actual DMA/IRQ and the shared cache, checking
 unaligned slices, parent closure, aliases and EOF rejection. The host compares
 every byte afterward. Two KVM CPUs, a live NIC service and keyboard/SCI progress
 are required. Live sectors are 512 bytes; 4-KiB sectors retain host coverage only.
+The admission fixture also writes/restores a scratch sector outside partitions,
+proves stale-cache invalidation, dirty/pinned refusal, completed-request retention,
+ordinary/reserved mutation rejection and protection through last-slice closure.
+The host still requires byte-for-byte original contents at the end. Failure-mode
+AHCI tests require retained uncertain mutations to reject read admission.
+`test-media-gate` exercises concurrent reader/mutation exclusion under sanitizers;
+`test-block-device` checks the integrated backend call and request-charge lifecycle.
 Evidence is under `BUILD_DIR/partition/results`; util-linux reports are under
 `BUILD_DIR/partition/tools`. No FAT32/ext2 parser or filesystem mount is included
 in this checkpoint.
@@ -149,7 +185,7 @@ in this checkpoint.
 Run host helpers under ASan/UBSan and compile them with kernel flags:
 
 ```sh
-make -j2 test-block test-block-device test-ahci-protocol test-fw-cfg
+make -j2 test-block test-block-device test-media-gate test-ahci-protocol test-fw-cfg
 ```
 
 These are included in `make test`. Run VM targets sequentially:

@@ -39,6 +39,23 @@ struct Request {
 
 Error validate(const Geometry&, const Request&);
 
+// One atomic admission word per physical medium. Read leases exclude mutating
+// requests, including their software submission and retained completion windows.
+// Counters are bounded; neither admission waits for I/O or implies DMA retirement.
+class MediaGate {
+public:
+    constexpr MediaGate() = default;
+    MediaGate(const MediaGate&) = delete;
+    MediaGate& operator=(const MediaGate&) = delete;
+    bool acquire_read();
+    bool release_read();
+    bool begin_mutation();
+    bool end_mutation();
+
+private:
+    uint64_t state_ = 0; // High 32 bits: readers; low 32 bits: mutations.
+};
+
 // Caller serializes this object. No IRQ callback, allocation or hardware access.
 // Publication is irreversible until the driver supplies completion/containment
 // proof. A software timeout is not such proof, and uncertain writes are not retried.

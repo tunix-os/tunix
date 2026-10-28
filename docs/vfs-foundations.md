@@ -134,11 +134,22 @@ access/writeback; uncertain writes are never replayed automatically. Failed read
 publish no lease and may be retried. Recovery/reset and error-reporting semantics
 for filesystem fsync are later work.
 
+`cache::freeze` adds a stable read epoch to a backing identity. It returns EBUSY
+instead of waiting behind a writeback owner. Under the writeback mutex it acquires
+the optional backend media barrier, rejects pinned/dirty/failed
+state, and invalidates all clean pages before admitting the first owner. Further
+owners share the epoch; `thaw` releases the barrier only for the last owner.
+Writable leases and flush are refused while frozen. Backend callbacks run outside
+the index lock, and failed admission preserves pages and rolls back the barrier.
+An owner must retain its object reference through thaw. Backends without barrier
+callbacks must provide their own external-content stability.
+
 The block adapter returns one shared, boot-owned metadata identity per registered
 device. It copies whole 4-KiB pages through the kernel block API and propagates
-ATA cache flush. Device sector counts must be page-aligned. Partition views,
-raw-write exclusion and metadata-versus-file-data alias rules belong to the next
-mount/filesystem stages; this adapter grants no userspace raw disk authority.
+ATA cache flush. Its freeze callbacks acquire/release physical-media read leases;
+`ReadOnlyView` and its slices hold frozen owners. Device sector counts must be
+page-aligned. Writable filesystem mount claims and metadata-versus-file-data alias
+rules remain integration work; this adapter grants no userspace raw disk authority.
 
 ## Validation
 

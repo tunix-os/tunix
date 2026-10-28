@@ -1226,10 +1226,30 @@ GPT extensions are refused. Discovery grants no mount/device authority.
 `ReadOnlyView` pins the parent disk cache, translates all slices to absolute
 offsets, and bounds byte reads before copying. Slices survive parent closure.
 Whole-device capacity must currently be 4-KiB aligned; partitions need not be.
-Trusted callers must keep external writes/table changes quiescent; filesystem
-admission still needs enforced raw-write exclusion before user-visible mounts.
+Views now enforce raw-write exclusion: `cache::freeze` serializes with writeback,
+acquires the block media read lease, refuses pinned/dirty/failed cache state, and
+invalidates clean pages before first publication. Further owners share the epoch;
+last-owner thaw releases admission. Keep derived inode/file/cache backing's view
+alive until final reclamation. All partitions share the physical-disk gate;
+read-only aliases are allowed, while writable-mount/overlap claims remain future.
+The gate cannot constrain external host writers or replace hardware isolation.
+
+`MediaGate` lives in the registered block layer. Write/flush admission is charged
+before the backend callback and released only after successful request release;
+completed, cancelled and quarantined requests remain charged until then. Failed
+submission rolls back. Every service class uses this gate; rejected mutations
+return busy before backend publication. Direct AHCI transport I/O is private.
+No admission/index spinlock spans backend work. Freeze returns EBUSY instead of
+waiting for the writeback mutex; freeze/thaw invoke backend barriers under that
+mutex and outside the index lock. Frozen cache flush returns EROFS without a
+sticky error. No automatic dirty drain occurs.
 
 `test-partition` is an ASan/UBSan production-parser test in `make test`.
+`test-media-gate` covers atomic reader/mutation contention; `test-block-device`
+covers charge retention, rollback and quarantined mutation refusal. SELF_TESTS
+also exercises frozen cache identities. The partition I/O fixture requires
+dirty/pinned admission refusal, stale-cache invalidation and last-slice exclusion;
+ordinary AHCI failure profiles require uncertain writes to block read admission.
 `test-partition-tools` optionally checks util-linux interoperability and requires
 `sfdisk`. Run `test-partition-io` and `test-partition-io-uefi` sequentially on both
 IOMMU vendors; the explicit AHCI `partitions` profile validates real cached reads

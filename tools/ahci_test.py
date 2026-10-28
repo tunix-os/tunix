@@ -145,7 +145,9 @@ def run(args):
                                    'ahci-test: shared metadata cache and real SATA writeback/flush passed' in text)
                     reserve_ready = (args.production or args.profile != 'normal' or
                                      'ahci-test: reserved writeback completed with normal slots full and staging allocation denied' in text)
-                    if marker in text and 'keytest: ready>' in text and nic_ready and cache_ready and reserve_ready:
+                    media_ready = (args.profile != 'partitions' or
+                                   'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text)
+                    if marker in text and 'keytest: ready>' in text and nic_ready and cache_ready and reserve_ready and media_ready:
                         if not exercised_input:
                             qmp_commands(qmp, [('system_powerdown', {})])
                             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})

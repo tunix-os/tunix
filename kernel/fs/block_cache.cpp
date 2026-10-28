@@ -1,5 +1,6 @@
 #include <kernel/block_cache.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/debug.hpp>
 #include <new>
 
 namespace kernel::cache {
@@ -81,6 +82,13 @@ Object* block_object(const block::Device& device) {
                  }},
                 &device};
     backing->object.context = backing;
+    backing->object.begin_read = [](void* p) -> long {
+        return block::acquire_read(*static_cast<Backing*>(p)->device) ? 0 : -TU_EAGAIN;
+    };
+    backing->object.end_read = [](void* p) {
+        if (!block::release_read(*static_cast<Backing*>(p)->device))
+            debug::panic("block-cache", "media read lease ownership lost");
+    };
     objects[index] = &backing->object; // Boot-long device identity; aliases share one cache.
     retain(backing->object);
     return &backing->object;

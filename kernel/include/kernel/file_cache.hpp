@@ -26,6 +26,11 @@ struct Object {
     unsigned references = 1;
     long failure = 0;
     thread::Mutex writeback{}; // One flush transaction per backing identity.
+    // Optional backend media barrier, paired on the first/last frozen owner.
+    // Admission runs under writeback serialization, outside the index lock.
+    long (*begin_read)(void*) = nullptr;
+    void (*end_read)(void*) = nullptr;
+    unsigned frozen = 0; // Atomic snapshots; writers hold writeback + index lock.
 };
 
 void retain(Object&);
@@ -61,6 +66,12 @@ private:
 // be held by callers, and an output lease must be empty.
 long acquire(Object&, uint64_t page, Lease&);
 long flush(Object&);
+// Admission returns EBUSY rather than waiting for a concurrent writeback owner.
+// First admission excludes backend mutations, refuses pinned/dirty/failed pages,
+// and invalidates clean cached data. Further owners share that stable epoch.
+// Caller owns a reference and must balance each success before releasing it.
+long freeze(Object&);
+void thaw(Object&);
 size_t reclaim(size_t maximum = capacity);
 
 struct Statistics {

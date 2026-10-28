@@ -1150,3 +1150,11 @@ test-partition-io test-partition-io-uefi: ahci-images
 test-partition-tools: $(BUILD_DIR)/tests/partition_test
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/partition_interop_test.py \
 	  --test "$(BUILD_DIR)/tests/partition_test" --output "$(BUILD_DIR)/partition/tools"
+
+.PHONY: test-media-gate
+test: test-media-gate
+test-media-gate: $(BUILD_DIR)/tests/media_gate_test $(BUILD_DIR)/kernel/block/request.o
+	"$(BUILD_DIR)/tests/media_gate_test"
+$(BUILD_DIR)/tests/media_gate_test: tests/media_gate_test.cpp kernel/block/request.cpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/media_gate_test.cpp kernel/block/request.cpp -o "$@"

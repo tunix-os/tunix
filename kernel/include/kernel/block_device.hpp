@@ -24,6 +24,11 @@ struct Device {
 struct Io {
     const Device* device = nullptr;
     Ticket ticket{};
+
+private:
+    bool mutation_ = false;
+    friend Error submit(const Device&, const Request&, const void*, Io&);
+    friend bool release(Io);
 };
 
 // Single boot writer. Device identities are never reused, even after failure.
@@ -35,4 +40,10 @@ Error submit(const Device&, const Request&, const void* write_data, Io&);
 bool cancel(Io);
 Error wait(Io, void* read_data = nullptr, size_t capacity = 0);
 bool release(Io);
+
+// Trusted cache/filesystem admission. These leases pin the entire medium against
+// writes/flushes; they do not acquire a DMA grant or partition ownership. Balance
+// only successful acquisitions. Mutation charges survive until request release.
+bool acquire_read(const Device&);
+bool release_read(const Device&);
 }

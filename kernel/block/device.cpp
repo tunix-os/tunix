@@ -3,6 +3,12 @@
 namespace kernel::block {
 namespace {
 constinit Device devices[max_devices]{};
+
+struct alignas(64) Admission {
+    MediaGate gate;
+};
+
+constinit Admission admission[max_devices]{};
 size_t count;
 
 bool registered(const Device* object) {
@@ -40,10 +46,19 @@ Error submit(const Device& device, const Request& request, const void* data, Io&
         return error;
     if (request.operation == Operation::write && !data)
         return Error::invalid;
+    auto& gate = admission[&device - devices].gate;
+    const bool mutation = request.operation != Operation::read;
+    if (mutation && !gate.begin_mutation())
+        return Error::busy;
     Ticket ticket;
     const auto result = device.operations.submit(device.context, request, data, ticket);
-    if (result == Error::none)
-        output = {&device, ticket};
+    if (result == Error::none) {
+        output.device = &device;
+        output.ticket = ticket;
+        output.mutation_ = mutation;
+    } else if (mutation) {
+        gate.end_mutation(); // Failed submission never acquired a live handle.
+    }
     return result;
 }
 
@@ -58,6 +73,16 @@ Error wait(Io io, void* output, size_t capacity) {
 }
 
 bool release(Io io) {
-    return registered(io.device) && io.device->operations.release(io.device->context, io.ticket);
+    if (!registered(io.device) || !io.device->operations.release(io.device->context, io.ticket))
+        return false;
+    return !io.mutation_ || admission[io.device - devices].gate.end_mutation();
+}
+
+bool acquire_read(const Device& device) {
+    return registered(&device) && admission[&device - devices].gate.acquire_read();
+}
+
+bool release_read(const Device& device) {
+    return registered(&device) && admission[&device - devices].gate.release_read();
 }
 }

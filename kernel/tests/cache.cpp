@@ -89,6 +89,7 @@ void self_test() {
         &job, {smp::online_count() > 1 ? 1u : 0u});
     require(worker);
     require(backing.entered.wait() == thread::WaitResult::ready);
+    require(freeze(object) == -TU_EBUSY); // Admission never waits for writeback.
     require(!acquire(object, 0, page));
     page.writable()[0] = 13;
     page.reset();
@@ -128,6 +129,26 @@ void self_test() {
     require(!flush(object) && reclaim() == capacity - metadata_reserve);
     require(object.references == 1 && metadata.references == 1);
 
+    require(!acquire(object, 0, page));
+    require(freeze(object) == -TU_EBUSY);
+    page.reset();
+    const auto reads_before = backing.reads;
+    backing.value = 29; // Simulate an external write before the stable epoch.
+    require(!freeze(object) && !freeze(object));
+    require(!acquire(object, 0, page) && page.data()[0] == 29 && !page.writable());
+    require(backing.reads == reads_before + 1);
+    page.reset();
+    require(flush(object) == -TU_EROFS && !object.failure);
+    thaw(object);
+    require(!acquire(object, 0, page) && !page.writable());
+    page.reset();
+    thaw(object);
+    require(!acquire(object, 0, page) && page.writable());
+    page.reset();
+    require(freeze(object) == -TU_EBUSY);
+    require(!flush(object));
+    require(reclaim() == 1 && object.references == 1);
+
     // Fence failure retains dirty bytes and refuses both eviction and replay.
     require(!acquire(failed, 0, page));
     page.writable()[0] = 99;
@@ -136,6 +157,7 @@ void self_test() {
     require(flush(failed) == -TU_EIO && statistics().dirty == 1);
     require(!reclaim() && flush(failed) == -TU_EIO && failed_backing.writes == 1);
     require(acquire(failed, 0, page) == -TU_EIO);
+    require(freeze(failed) == -TU_EIO);
     console::write(
         "vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed\n");
 }

@@ -145,8 +145,8 @@ views are implemented. All slices share the parent disk's cache identity; no
 partition-relative duplicate cache is created. Parser publication is all-or-none,
 and hybrid/extended MBRs, damaged GPT redundancy and unsupported extensions are
 explicit refusals. Read [the partition contracts](storage.md#partition-discovery-and-read-only-views)
-before integrating filesystem admission, especially stable-media/raw-write
-exclusion and the current whole-device 4-KiB capacity requirement.
+before integrating filesystems, especially enforced stable-media admission and
+the current whole-device 4-KiB capacity requirement.
 
 Host sanitizers and kernel GPR compilation, independently generated util-linux
 tables, and real AHCI partition reads on AMD-Vi/VT-d with BIOS/OVMF passed. The
@@ -155,7 +155,24 @@ suite and ordinary AHCI write/flush regression also passed. Local evidence is in
 `build/partition/results.json`, per-profile logs/readbacks/hashes,
 `build/partition/tools/interop.json` and `build/partition/final-host.log`.
 
-Next: filesystem admission and read-only FAT32/ext2 validation/integration,
+Next: filesystem mount policy and read-only FAT32/ext2 validation/integration,
 including coherent inode identity, confined symlinks and modes/ACL authorization.
 No filesystem parser, disk mount, disk executable or persistent write API is
 claimed by this checkpoint.
+
+### Enforced stable-media admission
+
+Read-only views now enforce their own storage stability. The physical block
+registry excludes write/flush submissions while a media read lease exists, and
+keeps mutation charges until actual request release. Cache freeze serializes
+against writeback, refuses pinned/dirty/failed state and invalidates clean stale
+pages before the first view is published. All slices share that epoch; the final
+owner releases admission. Raw AHCI submission is private to its registered backend.
+Read-only aliases are supported; writable-mount/overlap claims remain a later gate.
+
+Validation includes sanitizer host contention and request-lifetime tests, kernel
+cache freeze/thaw tests, real AHCI stale-cache/dirty/pinned/last-slice cases and
+uncertain-write refusal across the four vendor/firmware profiles. Evidence is in
+`build/media-admission/results.json` and its logs, `build/media-userspace.log`,
+and the AHCI/partition runners' retained hardware and image records. Inspect the
+manifest before treating an interrupted matrix as complete.

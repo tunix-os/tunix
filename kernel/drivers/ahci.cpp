@@ -13,6 +13,18 @@
 #include <new>
 
 namespace kernel::ahci {
+// Only the registered block backend can reach these transport entrypoints.
+// Exposing them to callers would bypass the common media read-lease gate.
+struct Handle {
+    unsigned disk = 0;
+    block::Ticket ticket{};
+};
+
+static block::Error submit(unsigned, const block::Request&, const void*, Handle&);
+static bool cancel(Handle);
+static block::Error wait(Handle, void*, size_t);
+static bool release(Handle);
+
 namespace {
 constexpr size_t port_limit = 6, dma_pages = 17, data_bytes = 65536;
 constexpr uint64_t timeout_ns = 2000000000ull;

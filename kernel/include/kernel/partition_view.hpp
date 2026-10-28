@@ -5,7 +5,9 @@
 namespace kernel::partition {
 // Kernel-only read access, not a mounted filesystem or a device grant. Copies of
 // slices share the physical disk's cache identity; no partition-relative aliases.
-// Freeze external writes/table changes while discovering and using these views.
+// Each view owns a cache freeze; the first owner excludes raw block mutations,
+// refuses dirty/pinned/failed state, and invalidates clean pre-admission pages.
+// The physical-medium gate remains held until the last view/slice is closed.
 class ReadOnlyView {
 public:
     ReadOnlyView() = default;

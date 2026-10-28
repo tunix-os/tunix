@@ -84,3 +84,45 @@ bool Lifecycle::release(uint64_t generation) {
     return true;
 }
 }
+
+namespace kernel::block {
+bool MediaGate::acquire_read() {
+    auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
+    do {
+        if (uint32_t(old) || (old >> 32) == UINT32_MAX)
+            return false;
+    } while (!__atomic_compare_exchange_n(&state_, &old, old + (uint64_t(1) << 32), false,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool MediaGate::release_read() {
+    auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
+    do {
+        if (!(old >> 32))
+            return false;
+    } while (!__atomic_compare_exchange_n(&state_, &old, old - (uint64_t(1) << 32), false,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool MediaGate::begin_mutation() {
+    auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
+    do {
+        if ((old >> 32) || uint32_t(old) == UINT32_MAX)
+            return false;
+    } while (!__atomic_compare_exchange_n(&state_, &old, old + 1, false, __ATOMIC_ACQ_REL,
+                                          __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool MediaGate::end_mutation() {
+    auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
+    do {
+        if (!uint32_t(old))
+            return false;
+    } while (!__atomic_compare_exchange_n(&state_, &old, old - 1, false, __ATOMIC_ACQ_REL,
+                                          __ATOMIC_ACQUIRE));
+    return true;
+}
+}

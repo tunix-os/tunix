@@ -6,6 +6,7 @@ using namespace kernel::block;
 struct Backend {
     Queue queue{{8, 512, 2, true, true}};
     unsigned calls = 0;
+    const Device* disk = nullptr;
 };
 
 int main() {
@@ -14,6 +15,8 @@ int main() {
         [](void* p, const Request& r, const void*, Ticket& ticket) {
             auto& b = *static_cast<Backend*>(p);
             ++b.calls;
+            if (r.operation != Operation::read)
+                assert(!acquire_read(*b.disk)); // Charge precedes even backend entry.
             return b.queue.submit(r, ticket) ? Error::none : Error::busy;
         },
         [](void* p, Ticket t) { return static_cast<Backend*>(p)->queue.cancel(t); },
@@ -27,6 +30,7 @@ int main() {
         [](void* p, Ticket t) { return static_cast<Backend*>(p)->queue.release(t); }};
     assert(!register_device({8, 512, 2, true, true}, &backend, {}));
     const auto* disk = register_device({8, 512, 2, true, true}, &backend, operations);
+    backend.disk = disk;
     assert(disk && device_count() == 1 && device(0) == disk && !device(1));
     Io io;
     assert(submit(*disk, {Operation::read, 8, 1, 512}, nullptr, io) == Error::range);
@@ -44,6 +48,40 @@ int main() {
     assert(!cancel(io));
     assert(backend.queue.finish(ticket, Error::io));
     assert(wait(io) == Error::io && release(io));
+    // The charge starts before backend submission and outlives completion.
+    assert(submit(*disk, {Operation::flush, 0, 0, 0}, nullptr, io) == Error::none);
+    assert(!acquire_read(*disk));
+    assert(backend.queue.start(ticket, request) && backend.queue.finish(ticket, Error::none));
+    assert(!acquire_read(*disk));
+    const auto completed = io;
+    assert(release(io) && !release(completed));
+    assert(acquire_read(*disk) && acquire_read(*disk));
+    const auto calls = backend.calls;
+    assert(submit(*disk, {Operation::flush, 0, 0, 0}, nullptr, io) == Error::busy);
+    unsigned char source[512]{};
+    assert(submit(*disk, {Operation::write, 0, 1, 512}, source, io) == Error::busy);
+    assert(backend.calls == calls); // Refusal happens before any backend call.
+    assert(release_read(*disk));
+    assert(submit(*disk, {Operation::flush, 0, 0, 0}, nullptr, io) == Error::busy);
+    assert(release_read(*disk) && !release_read(*disk));
+    assert(submit(*disk, {Operation::write, 0, 1, 512}, source, io) == Error::none);
+    assert(cancel(io) && !acquire_read(*disk));
+    assert(release(io) && acquire_read(*disk) && release_read(*disk));
+
+    // Backend exhaustion must roll back every unpublished mutation charge.
+    Io held[Queue::ordinary_capacity];
+    for (auto& pending : held)
+        assert(submit(*disk, {Operation::read, 0, 1, 512}, nullptr, pending) == Error::none);
+    assert(submit(*disk, {Operation::flush, 0, 0, 0}, nullptr, io) == Error::busy);
+    assert(acquire_read(*disk));
+    for (auto pending : held)
+        assert(cancel(pending) && release(pending));
+    assert(release_read(*disk));
+
+    // Quarantined active writes cannot become a read-only filesystem snapshot.
+    assert(submit(*disk, {Operation::write, 0, 1, 512}, source, io) == Error::none);
+    assert(backend.queue.start(ticket, request) && backend.queue.quarantine(ticket));
+    assert(!release(io) && !acquire_read(*disk));
     Device forged = *disk;
     assert(submit(forged, {Operation::flush, 0, 0, 0}, nullptr, io) == Error::invalid);
     for (unsigned i = 1; i < 16; ++i)

@@ -20,7 +20,8 @@ An opt-in [kernel block/AHCI backend](storage.md) now supports isolated virtual
 data disks, asynchronous reads/writes and cache flush. Owning VFS paths and
 [bounded namespace/cache foundations](vfs-foundations.md) are implemented,
 including kernel link/unlink/rename and reserved writeback resources. Disk
-partition discovery and read-only MBR/GPT views are implemented; FAT32/ext2
+partition discovery and read-only MBR/GPT views with enforced media write exclusion
+are implemented; FAT32/ext2
 integration and public mutation syscalls remain future work.
 
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
