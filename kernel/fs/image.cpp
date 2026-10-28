@@ -1,0 +1,260 @@
+#include <kernel/vfs_image.hpp>
+#include <kernel/vfs.hpp>
+#include <kernel/vfs_nodes.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/task_resources.hpp>
+#include <kernel/debug.hpp>
+#include <new>
+
+namespace kernel::vfs {
+struct ImageStorage {
+    unsigned references = 1;
+    Path source;
+    task_resource::Ticket charge;
+    uint8_t* data = nullptr;
+    size_t bytes = 0;
+    uint32_t uid = 0;
+    ImageStorage* next = nullptr;
+};
+
+namespace {
+struct Charge {
+    uint32_t uid = 0;
+    size_t objects = 0, bytes = 0;
+} charges[64];
+
+SpinLock image_lock;
+size_t objects = 0, bytes = 0, pending = 0;
+ImageStorage* head = nullptr;
+ImageStorage* tail = nullptr;
+thread::WaitQueue changed;
+bool images_ready = false;
+
+bool admit(uint32_t uid, size_t size) {
+    LockedIrq guard(image_lock);
+    if (objects == 64 || size > 64 * 1024 * 1024 - bytes)
+        return false;
+    Charge* empty = nullptr;
+    for (auto& charge : charges) {
+        if (charge.objects && charge.uid == uid) {
+            if (charge.objects == 16 || size > 32 * 1024 * 1024 - charge.bytes)
+                return false;
+            ++charge.objects;
+            charge.bytes += size;
+            ++objects;
+            bytes += size;
+            return true;
+        }
+        if (!charge.objects)
+            empty = &charge;
+    }
+    if (!empty)
+        return false;
+    *empty = {uid, 1, size};
+    ++objects;
+    bytes += size;
+    return true;
+}
+
+void uncharge(uint32_t uid, size_t size) {
+    LockedIrq guard(image_lock);
+    for (auto& charge : charges)
+        if (charge.objects && charge.uid == uid) {
+            --charge.objects;
+            charge.bytes -= size;
+            --objects;
+            bytes -= size;
+            return;
+        }
+    debug::panic("image", "missing snapshot charge");
+}
+
+void retain(ImageStorage* s) {
+    if (!s)
+        return;
+    const auto previous = __atomic_fetch_add(&s->references, 1u, __ATOMIC_RELAXED);
+    if (!previous || previous == UINT32_MAX)
+        debug::panic("image", "invalid snapshot reference");
+}
+
+void release(ImageStorage* s) {
+    if (!s)
+        return;
+    const auto previous = __atomic_fetch_sub(&s->references, 1u, __ATOMIC_ACQ_REL);
+    if (!previous)
+        debug::panic("image", "snapshot reference underflow");
+    if (previous != 1)
+        return;
+    // VM release paths may hold topology/domain locks. Queue only; source-path
+    // destruction and cache/media retirement happen in an ordinary thread.
+    s->charge.retire();
+    {
+        LockedIrq guard(image_lock);
+        if (tail)
+            tail->next = s;
+        else
+            head = s;
+        tail = s;
+        ++pending;
+    }
+    changed.wake_all();
+}
+
+void reclaim(void*) {
+    for (;;) {
+        ImageStorage* s = nullptr;
+        {
+            LockedIrq guard(image_lock);
+            if (head) {
+                s = head;
+                head = s->next;
+                if (!head)
+                    tail = nullptr;
+            }
+        }
+        if (!s) {
+            changed.wait(
+                [](void*) {
+                    LockedIrq guard(image_lock);
+                    return head != nullptr;
+                },
+                nullptr);
+            continue;
+        }
+        const auto uid = s->uid;
+        const auto size = s->bytes;
+        {
+            // Accounting survives both the source lease and the storage itself.
+            auto charge = static_cast<task_resource::Ticket&&>(s->charge);
+            memory::deallocate(s->data);
+            s->~ImageStorage();
+            memory::deallocate(s);
+        }
+        uncharge(uid, size);
+        {
+            LockedIrq guard(image_lock);
+            --pending;
+        }
+        changed.wake_all();
+    }
+}
+}
+
+bool initialize_images() {
+    if (images_ready)
+        return true;
+    if (!thread::create(reclaim, nullptr))
+        return false;
+    images_ready = true; // VFS has a single boot-time initializer.
+    return true;
+}
+
+Image::Image(const Image& other)
+    : data_(other.data_), bytes_(other.bytes_), storage_(other.storage_) {
+    retain(storage_);
+}
+
+Image::Image(Image&& other) {
+    swap(other);
+}
+
+Image& Image::operator=(const Image& other) {
+    Image replacement(other);
+    swap(replacement);
+    return *this;
+}
+
+Image& Image::operator=(Image&& other) {
+    Image replacement(static_cast<Image&&>(other));
+    swap(replacement);
+    return *this;
+}
+
+Image::~Image() {
+    release(storage_);
+}
+
+void Image::reset() {
+    Image old;
+    swap(old);
+}
+
+void Image::swap(Image& other) {
+    auto* data = data_;
+    data_ = other.data_;
+    other.data_ = data;
+    auto size = bytes_;
+    bytes_ = other.bytes_;
+    other.bytes_ = size;
+    auto* storage = storage_;
+    storage_ = other.storage_;
+    other.storage_ = storage;
+}
+
+long snapshot(const Path& source, uint32_t uid, Image& output) {
+    if (!images_ready || !source || !source->node->mount->filesystem->image_read)
+        return -TU_EACCES;
+    const auto& node = *source->node;
+    if ((node.mode & TU_S_IFMT) != TU_S_IFREG)
+        return -TU_EACCES;
+    const size_t size = node.bytes;
+    if (!size)
+        return -TU_ENOEXEC;
+    if (size > image_limit)
+        return -TU_EFBIG;
+    if (!admit(uid, size))
+        return -TU_EAGAIN;
+    auto* memory = kernel::memory::allocate(sizeof(ImageStorage), alignof(ImageStorage));
+    if (!memory) {
+        uncharge(uid, size);
+        return -TU_ENOMEM;
+    }
+    auto* s = new (memory) ImageStorage;
+    if (task_resource::reserve(s->charge, task_resource::Kind::backing, task_resource::Origin::user,
+                               size + sizeof(ImageStorage)) != task_resource::Error::none) {
+        s->~ImageStorage();
+        kernel::memory::deallocate(s);
+        uncharge(uid, size);
+        return -TU_ENOMEM;
+    }
+    s->charge.commit();
+    s->source = source;
+    s->uid = uid;
+    s->bytes = size;
+    s->data = static_cast<uint8_t*>(kernel::memory::allocate(size, 16));
+    Image candidate;
+    candidate.storage_ = s;
+    candidate.data_ = s->data;
+    candidate.bytes_ = size;
+    if (!s->data)
+        return -TU_ENOMEM;
+    for (size_t offset = 0; offset < size;) {
+        if (thread::interruption_pending())
+            return -TU_EINTR;
+        const auto amount = size - offset < 4096 ? size - offset : 4096;
+        const auto error =
+            node.mount->filesystem->image_read(node, offset, s->data + offset, amount);
+        if (error)
+            return error;
+        offset += amount;
+        thread::reschedule_if_needed();
+    }
+    output = static_cast<Image&&>(candidate);
+    return 0;
+}
+
+ImageStatistics image_statistics() {
+    LockedIrq guard(image_lock);
+    return {objects, bytes, pending};
+}
+
+void drain_images() {
+    changed.wait(
+        [](void*) {
+            LockedIrq guard(image_lock);
+            return pending == 0;
+        },
+        nullptr);
+}
+}

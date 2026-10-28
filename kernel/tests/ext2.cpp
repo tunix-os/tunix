@@ -3,6 +3,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/console.hpp>
 #include <new>
+#include <kernel/user_memory.hpp>
 
 namespace kernel::ext2 {
 void boot_test() {
@@ -11,6 +12,40 @@ void boot_test() {
         if (!ok)
             debug::panic("ext2-test", "mount/lifetime contract");
     };
+
+    {
+        // Exercise a real partially filled snapshot, with no production failpoint.
+        // Initial owner pins keep these synthetic immutable objects on this stack
+        // until every queued destructor has completed.
+        vfs::Filesystem backend{};
+        backend.image_read = [](const vfs::Node&, uint64_t offset, void* out,
+                                size_t bytes) -> long {
+            if (offset)
+                return -TU_EIO;
+            auto* data = static_cast<uint8_t*>(out);
+            for (size_t i = 0; i < bytes; ++i)
+                data[i] = 0x5a;
+            return 0;
+        };
+        vfs::Mount mount{};
+        mount.filesystem = &backend;
+        vfs::Node node{};
+        node.mount = &mount;
+        node.mode = TU_S_IFREG | 0755;
+        node.bytes = 8192;
+        vfs::Dentry entry{};
+        entry.node = &node;
+        vfs::Path source(&entry);
+        const uint8_t sentinel[] = {1, 2};
+        vfs::Image output(sentinel, sentinel + sizeof(sentinel));
+        require(vfs::snapshot(source, 1001, output) == -TU_EIO && output.data() == sentinel);
+        vfs::drain_images();
+        require(!vfs::image_statistics().objects && entry.references == 2);
+        node.bytes = vfs::image_limit + 1;
+        require(vfs::snapshot(source, 1001, output) == -TU_EFBIG);
+        node.bytes = 0;
+        require(vfs::snapshot(source, 1001, output) == -TU_ENOEXEC);
+    }
 
     struct Scratch {
         partition::Workspace workspace;
@@ -32,6 +67,9 @@ void boot_test() {
     auto* files = vfs::create_files();
     require(files);
     vfs::File* retained = nullptr;
+    auto* space = user::create_space();
+    require(space);
+    user::Space* child = nullptr;
     {
         Filesystem fs;
         require(!fs.open(whole, scratch->catalog.entries[0]) && !fs.attach(covered));
@@ -41,6 +79,26 @@ void boot_test() {
         const auto fd = vfs::open(*files, vfs::root(), "/mnt/hello", TU_O_RDONLY);
         require(fd >= 0 && !vfs::get(*files, fd, TU_RIGHT_READ, retained));
         require(!vfs::close(*files, fd));
+        vfs::Path payload;
+        require(!vfs::resolve(vfs::root(), "/mnt/payload", payload));
+        vfs::Image image;
+        require(!vfs::snapshot(payload, 1001, image));
+        require(user::map_image(*space, 0x10000000, 0x102000, user::read | user::write, image, 0,
+                                image.size(), 0));
+        image.reset();
+        require(user::protect(*space, 0x10001000, 4096, user::read));
+        child = user::fork_space(*space);
+        require(child);
+        require(user::unmap(*space, 0x10000000, 0x102000));
+        user::release_space(*space);
+        // Per-UID admission is bounded; rejected snapshots leave output intact.
+        vfs::Image held[16];
+        for (auto& item : held)
+            require(!vfs::snapshot(a, 1002, item));
+        require(vfs::snapshot(a, 1002, held[0]) == -TU_EAGAIN && held[0].size() == 25);
+        for (auto& item : held)
+            item.reset();
+        vfs::drain_images();
         fs.reset();
     }
     whole.reset();
@@ -61,6 +119,16 @@ void boot_test() {
     vfs::put(retained);
     vfs::release(files);
     require(block::submit(*disk, {block::Operation::flush, 0, 0, 0}, nullptr, flush) ==
+            block::Error::busy);
+    // Fault previously untouched bytes after detach, parent teardown and split.
+    uint8_t byte = 0;
+    constexpr size_t offset = 1024 * 1024 + 111;
+    require(user::copy_from(*child, &byte, 0x10000000 + offset, 1) &&
+            byte == uint8_t(offset * 13 + offset / 257));
+    user::release_space(*child);
+    vfs::drain_images();
+    require(!vfs::image_statistics().objects && !vfs::image_statistics().bytes);
+    require(block::submit(*disk, {block::Operation::flush, 0, 0, 0}, nullptr, flush) ==
             block::Error::none);
     require(block::wait(flush) == block::Error::none && block::release(flush));
     require(!whole.open_disk(*disk));
@@ -68,8 +136,19 @@ void boot_test() {
     require(backing);
     auto* fs = new (backing) Filesystem;
     require(!fs->open(whole, scratch->catalog.entries[0]) && !fs->attach(covered));
+#if TUNIX_DISK_EXEC_TEST
+    // Test-only second mount supplies the native linker's fixed /lib namespace.
+    vfs::Path library;
+    require(!vfs::resolve(vfs::root(), "/lib", library));
+    auto* library_backing = kernel::memory::allocate(sizeof(Filesystem), alignof(Filesystem));
+    require(library_backing);
+    auto* library_fs = new (library_backing) Filesystem;
+    require(!library_fs->open(whole, scratch->catalog.entries[0]) && !library_fs->attach(library));
+#endif
     scratch->~Scratch();
     kernel::memory::deallocate(scratch);
+    console::write(
+        "image-test: lazy fork/split backing, detached media, budgets and reclamation passed\n");
     console::write("ext2-test: hard-link identity and retained media lifetime passed\n");
 #endif
 }

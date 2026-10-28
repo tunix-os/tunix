@@ -268,8 +268,14 @@ long readlink(const vfs::Node& node, char* out, size_t capacity) {
     return long(disk.size);
 }
 
-const vfs::Filesystem operations{"ext2", lookup,    enumerate, true,
-                                 false,  authorize, metadata,  readlink};
+// The mount retains a frozen media epoch. This explicit callback admits image
+// snapshots only while that immutable backing and its source path remain pinned.
+long image_read(const vfs::Node& node, uint64_t offset, void* out, size_t bytes) {
+    return state(node).volume.read(inode(node), offset, out, bytes);
+}
+
+const vfs::Filesystem operations{"ext2",    lookup,   enumerate, true,      false,
+                                 authorize, metadata, readlink,  image_read};
 }
 
 Filesystem::~Filesystem() {

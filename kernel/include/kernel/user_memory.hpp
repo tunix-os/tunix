@@ -2,6 +2,7 @@
 #include <kernel/virtual_memory.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/user_regions.hpp>
+#include <kernel/vfs_image.hpp>
 
 namespace kernel::user {
 constexpr uintptr_t bottom = 0x10000;
@@ -58,9 +59,9 @@ Space* fork_space(Space& parent);
 void retain_space(Space& space);
 void release_space(Space& space); // Last reference requires all CPUs off this root.
 uint64_t layout_random();         // Fast non-cryptographic layout entropy; no security guarantee.
-// File bytes must belong to a permanent immutable image (currently embedded VFS).
+// Every lazy region retains the immutable image through split/fork/unmap.
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
-               const uint8_t* data, size_t file_bytes, size_t page_offset);
+               const vfs::Image&, size_t file_offset, size_t file_bytes, size_t page_offset);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
 struct SharedObject;

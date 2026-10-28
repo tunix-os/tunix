@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/spinlock.hpp>
 #include <kernel/vfs_path.hpp>
+#include <kernel/vfs_image.hpp>
 #include <kernel/wait.hpp>
 #include <tunix/abi.h>
 #include <kernel/credentials.hpp>
@@ -27,6 +28,11 @@ struct Filesystem {
     // May block under the resolver's topology read lease. Return the exact
     // target length (without NUL) or a negative errno; never truncate.
     long (*readlink)(const Node&, char*, size_t) = nullptr;
+    // Zero on a complete read, negative errno on failure.
+    // Explicit executable-image admission. Metadata and bytes stay immutable
+    // while the owning Path is pinned. Writable backends need an execution lease
+    // before implementing this contract; ordinary read() alone is insufficient.
+    long (*image_read)(const Node&, uint64_t, void*, size_t) = nullptr;
 };
 
 // Backends see kernel staging buffers and a checked transfer adapter, never a
@@ -107,7 +113,7 @@ bool permitted(const Node& node, const security::Credentials& credentials, unsig
 long path(Dentry& node, char* output, size_t capacity);
 bool directory(const Node& node);
 bool directory(const Dentry& entry);
-long image(const Path& base, const char* path, const uint8_t*& data, size_t& bytes,
+long image(const Path& base, const char* path, Image&,
            const security::Credentials* credentials = nullptr);
 void stat(const Node& node, tunix_stat& output);
 void stat(const Dentry& entry, tunix_stat& output);

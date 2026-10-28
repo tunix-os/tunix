@@ -91,10 +91,7 @@ void enqueue_process(Process& p, unsigned cpu) {
     queue.events.wake_one();
 }
 
-struct Image {
-    const uint8_t* begin;
-    const uint8_t* end;
-};
+using Image = vfs::Image;
 
 template <class T> T* object() {
     auto* storage = memory::allocate(sizeof(T), alignof(T));
@@ -437,10 +434,10 @@ struct Loaded {
 };
 
 bool load_object(Space& space, const Image& image, Loaded& result, bool interpreter) {
-    const auto bytes = size_t(image.end - image.begin);
+    const auto bytes = size_t(image.size());
     if (bytes < sizeof(Elf))
         return false;
-    const auto& elf = *reinterpret_cast<const Elf*>(image.begin);
+    const auto& elf = *reinterpret_cast<const Elf*>(image.data());
     if (elf.ident[0] != 0x7f || elf.ident[1] != 'E' || elf.ident[2] != 'L' || elf.ident[3] != 'F' ||
         elf.ident[4] != 2 || elf.ident[5] != 1 || elf.ident[6] != 1 ||
         (elf.type != 2 && elf.type != 3) || elf.machine != 62 || elf.version != 1 ||
@@ -448,7 +445,8 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
         elf.phnum > 32 || elf.phoff > bytes ||
         size_t(elf.phnum) * sizeof(Segment) > bytes - elf.phoff)
         return false;
-    if (!tunix::elf::shadow_stack_property(image.begin, bytes, elf.phoff, elf.phnum, elf.phentsize))
+    if (!tunix::elf::shadow_stack_property(image.data(), bytes, elf.phoff, elf.phnum,
+                                           elf.phentsize))
         return false;
     result.elf = &elf;
     result.bias = elf.type == 3 ? 0x2000000000ull + ((layout_random() & 0xffff) << 21) : 0;
@@ -456,7 +454,7 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
         uintptr_t span = 0;
         for (unsigned i = 0; i < elf.phnum; ++i) {
             const auto& p =
-                *reinterpret_cast<const Segment*>(image.begin + elf.phoff + i * sizeof(Segment));
+                *reinterpret_cast<const Segment*>(image.data() + elf.phoff + i * sizeof(Segment));
             if (p.type != 1)
                 continue;
             if (p.address > (1ull << 30) || p.memory_bytes > (1ull << 30) - p.address)
@@ -475,17 +473,17 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
     }
     for (unsigned i = 0; i < elf.phnum; ++i) {
         const auto& segment =
-            *reinterpret_cast<const Segment*>(image.begin + elf.phoff + i * sizeof(Segment));
+            *reinterpret_cast<const Segment*>(image.data() + elf.phoff + i * sizeof(Segment));
         if (segment.offset > bytes || segment.file_bytes > bytes - segment.offset ||
             segment.file_bytes > segment.memory_bytes)
             return false;
         if (segment.type == 3) {
             if (interpreter || result.interpreter[0] || segment.file_bytes < 2 ||
                 segment.file_bytes > sizeof(result.interpreter) ||
-                image.begin[segment.offset + segment.file_bytes - 1])
+                image.data()[segment.offset + segment.file_bytes - 1])
                 return false;
             for (size_t j = 0; j < segment.file_bytes; ++j)
-                result.interpreter[j] = image.begin[segment.offset + j];
+                result.interpreter[j] = image.data()[segment.offset + j];
             if (result.interpreter[0] != '/')
                 return false;
         } else if (segment.type == 7) {
@@ -518,7 +516,7 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
         if (!map_image(space, base, end - base,
                        read | ((segment.flags & 2) ? unsigned(write) : 0u) |
                            ((segment.flags & 1) ? unsigned(execute) : 0u),
-                       image.begin + segment.offset, segment.file_bytes, address - base))
+                       image, segment.offset, segment.file_bytes, address - base))
             return false;
         const auto phbytes = size_t(elf.phnum) * sizeof(Segment);
         if (elf.phoff >= segment.offset && elf.phoff - segment.offset <= segment.file_bytes &&
@@ -602,16 +600,23 @@ bool relocate_static(Space& space, const Loaded& object) {
 
 Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             const security::Credentials* authority = nullptr,
-            service_image::Role required_role = service_image::Role::none) {
+            service_image::Role required_role = service_image::Role::none,
+            long* load_error = nullptr) {
+    if (load_error)
+        *load_error = -TU_ENOEXEC;
     service_image::Role identity;
-    if (!service_image::identify(image.begin, image.end - image.begin, identity) ||
+    if (!service_image::identify(image.data(), image.size(), identity) ||
         (required_role != service_image::Role::none && identity != required_role)) {
         return nullptr;
     }
     auto* space = create_space();
-    if (!space)
+    if (!space) {
+        if (load_error)
+            *load_error = -TU_ENOMEM;
         return nullptr;
+    }
     Loaded main, interpreter;
+    Image interpreter_image;
     uintptr_t entry = 0;
     if (!load_object(*space, image, main, false))
         goto fail;
@@ -624,10 +629,15 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     space->image_base = main.bias;
     entry = main.entry;
     if (main.interpreter[0]) {
-        const uint8_t* data;
-        size_t bytes;
-        if (!main.phdr || vfs::image(vfs::root(), main.interpreter, data, bytes, authority) ||
-            !load_object(*space, {data, data + bytes}, interpreter, true) ||
+        if (!main.phdr)
+            goto fail;
+        const auto error = vfs::image(vfs::root(), main.interpreter, interpreter_image, authority);
+        if (error) {
+            if (load_error)
+                *load_error = error;
+            goto fail;
+        }
+        if (!load_object(*space, interpreter_image, interpreter, true) ||
             !relocate_static(*space, interpreter))
             goto fail;
         entry = interpreter.entry;
@@ -1360,13 +1370,10 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     const auto path_error = string(*p.space, path, name, sizeof(name));
     if (path_error)
         return path_error;
-    const uint8_t* data;
-    size_t bytes;
-    const auto lookup_error =
-        vfs::image(current_directory(p), name, data, bytes, &authority);
+    Image image;
+    const auto lookup_error = vfs::image(current_directory(p), name, image, &authority);
     if (lookup_error)
         return lookup_error;
-    const Image image{data, data + bytes};
     auto* args = object<Arguments>();
     if (!args)
         return -TU_ENOMEM;
@@ -1377,12 +1384,13 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     }
     x86::InterruptFrame replacement;
     uintptr_t tls;
-    auto* space = load(image, replacement, tls, &authority);
+    long load_error;
+    auto* space = load(image, replacement, tls, &authority, service_image::Role::none, &load_error);
     if (!space || !initial_stack(*space, replacement, *args)) {
         if (space)
             release_space(*space);
         memory::deallocate(args);
-        return -TU_ENOEXEC;
+        return space ? -TU_ENOMEM : load_error;
     }
     memory::deallocate(args);
     Files* replacement_files = nullptr;
@@ -1742,7 +1750,8 @@ bool start() {
                    fat32::boot_test();
                    ext2::boot_test();
                    if (!service_image::initialize())
-                       debug::panic("service-image", "build authentication failed before userspace");
+                       debug::panic("service-image",
+                                    "build authentication failed before userspace");
                    if (TUNIX_SELF_TESTS) {
 #if TUNIX_SELF_TESTS
                        if (!loader_self_test())
@@ -1774,8 +1783,8 @@ bool start() {
                            debug::panic("service", "init instance reservation failed");
                        }
                    }
-                   p->space = load({data, data + bytes}, frame, tls, nullptr,
-                                   service_image::Role::init);
+                   p->space =
+                       load({data, data + bytes}, frame, tls, nullptr, service_image::Role::init);
                    Arguments args;
                    const char* name = "/bin/init";
                    for (unsigned i = 0; name[i]; ++i)

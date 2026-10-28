@@ -2,6 +2,7 @@
 """Create disposable ext2 images with standard tools, without mounting them."""
 import argparse
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -10,11 +11,13 @@ PAYLOAD = bytes((i * 13 + i // 257) & 255 for i in range(1024 * 1024 + 123))
 
 
 def run(*args):
-    result = subprocess.run(args, check=True, capture_output=True)
+    result = subprocess.run(args, capture_output=True)
+    if result.returncode:
+        raise RuntimeError(f"{args}: {result.stderr.decode(errors='replace')}")
     return result.stdout + result.stderr
 
 
-def volume(directory, block=1024, inode_bytes=256):
+def volume(directory, block=1024, inode_bytes=256, executables=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     root = directory / 'root'
@@ -44,6 +47,26 @@ def volume(directory, block=1024, inode_bytes=256):
     os.chmod(root / 'acl', 0o600)
     run('setfacl', '-m', 'u:1001:r--,g:3001:r--,m::r--,o::---', str(root / 'acl'))
     run('setfacl', '-m', 'd:u::rwx,d:g::r-x,d:o::---', str(root / 'sub'))
+    if executables:
+        executables = Path(executables)
+        for source, dest in [('disk-static.elf', 'disk-static'), ('disk-dynamic.elf', 'disk-dynamic'),
+                             ('ld.so', 'ld-disk.so'), ('ld.so', 'ld-tunix.so'),
+                             ('libdisk.so', 'libdisk.so'), ('libtest.so', 'libtest.so')]:
+            shutil.copyfile(executables / source, root / dest)
+            os.chmod(root / dest, 0o644 if dest.startswith('lib') else 0o755)
+        shutil.copyfile(root / 'disk-static', root / 'denied')
+        os.chmod(root / 'denied', 0o644)
+        shutil.copyfile(root / 'disk-static', root / 'execute-only')
+        os.chmod(root / 'execute-only', 0o711)  # Host mkfs must still read the source.
+        shutil.copyfile(root / 'disk-static', root / 'set-id')
+        os.chmod(root / 'set-id', 0o6755)
+        shutil.copyfile(root / 'disk-static', root / 'acl-exec')
+        os.chmod(root / 'acl-exec', 0o700)
+        run('setfacl', '-m', 'u:1001:--x,m::--x', str(root / 'acl-exec'))
+        dynamic = (root / 'disk-dynamic').read_bytes()
+        assert dynamic.count(b'/mnt/ld-disk.so') == 1
+        (root / 'bad-interp').write_bytes(dynamic.replace(b'/mnt/ld-disk.so', b'/mnt/no-disk.so'))
+        os.chmod(root / 'bad-interp', 0o755)
     path = directory / 'ext2.raw'
     with path.open('wb') as f: f.truncate(64 * 1024 * 1024)
     log = run('mke2fs', '-q', '-F', '-t', 'ext2', '-b', str(block), '-I', str(inode_bytes),
@@ -53,6 +76,8 @@ def volume(directory, block=1024, inode_bytes=256):
                 'set_inode_field /search uid 2000', 'set_inode_field /search gid 3000',
                 'set_inode_field /hello uid 70000', 'set_inode_field /hello gid 80000',
                 'ln /hello /hard', 'set_inode_field /hello links_count 2']
+    if executables:
+        commands += ['set_inode_field /execute-only mode 0100111']
     # A sparse inode reaches triple indirection without filling a multi-GB file.
     commands += ['write /dev/null sparse', 'set_inode_field /sparse mode 0100644']
     logical = 12 + block // 4 + (block // 4) ** 2
@@ -69,8 +94,8 @@ def volume(directory, block=1024, inode_bytes=256):
     return path
 
 
-def disk(directory):
-    data = volume(directory).read_bytes()
+def disk(directory, executables=None):
+    data = volume(directory, executables=executables).read_bytes()
     prefix = bytearray(2048 * 512)
     prefix[510:512] = b'\x55\xaa'
     prefix[450] = 0x83

@@ -62,11 +62,11 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/services/supervisor.o
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '$(USER_FLAGS) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
+	@printf '%s\n' '$(USER_FLAGS) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
-	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_EXT2_TEST=$(EXT2_TEST) -DTUNIX_FAT32_TEST=$(FAT32_TEST) -DTUNIX_NIC_BOOT_TEST=$(NIC_BOOT_TEST) -DTUNIX_NIC_LAB=$(NIC_LAB) -DTUNIX_IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) -DTUNIX_IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) -DTUNIX_IOMMU_USER_LAB=$(IOMMU_USER_LAB) -DTUNIX_BASH=$(BASH) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
+	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_DISK_EXEC_TEST=$(DISK_EXEC_TEST) -DTUNIX_EXT2_TEST=$(EXT2_TEST) -DTUNIX_FAT32_TEST=$(FAT32_TEST) -DTUNIX_NIC_BOOT_TEST=$(NIC_BOOT_TEST) -DTUNIX_NIC_LAB=$(NIC_LAB) -DTUNIX_IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) -DTUNIX_IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) -DTUNIX_IOMMU_USER_LAB=$(IOMMU_USER_LAB) -DTUNIX_BASH=$(BASH) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
@@ -181,3 +181,16 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/nic.o
 $(BUILD_DIR)/userspace/nic-info.elf: $(BUILD_DIR)/userspace/tools/nic_info.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/nic_info.d
+
+# Disk fixtures are deliberately absent from USER_ELFS and the embedded root.
+.PHONY: disk-exec-programs
+disk-exec-programs: $(BUILD_DIR)/userspace/disk-static.elf $(BUILD_DIR)/userspace/disk-dynamic.elf $(BUILD_DIR)/userspace/libdisk.so $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libtest.so
+$(BUILD_DIR)/userspace/disk-static.elf: $(BUILD_DIR)/userspace/tests/disk_static.o $(USER_COMMON)
+	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+$(BUILD_DIR)/userspace/tests/disk_shared.o: userspace/tests/disk_shared.cpp $(BUILD_DIR)/userspace/flags
+	@mkdir -p "$(@D)"
+	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
+$(BUILD_DIR)/userspace/libdisk.so: $(BUILD_DIR)/userspace/tests/disk_shared.o
+	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libdisk.so -o "$@" "$<"
+$(BUILD_DIR)/userspace/disk-dynamic.elf: $(BUILD_DIR)/userspace/tests/disk_dynamic.o $(USER_COMMON) $(BUILD_DIR)/userspace/libdisk.so
+	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /mnt/ld-disk.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ldisk

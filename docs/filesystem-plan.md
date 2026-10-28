@@ -194,7 +194,7 @@ failed copyout, rewind, alias identity and unchanged disks. Read [FAT32 contract
 and validation](fat32.md) for bounds, corruption policy and commands.
 
 The following ext2 checkpoint completes read-only modes/ACL enforcement and
-confined symlinks for the bounded initial profile. Disk executable snapshots remain Step 4. No writable mount,
+confined symlinks for the bounded initial profile. Disk executable snapshots are recorded in the Step 4 checkpoint below. No writable mount,
 persistent metadata mutation, privileged disk exec or physical storage support is
 claimed here. Local validation is retained under `build/fat32/checkpoint` and
 `build/fat32/results`; inspect return codes before treating a matrix as complete.
@@ -220,8 +220,8 @@ expansion. Read [ext2 contracts](ext2.md) before changing formats or authority.
 Normal boot remains embedded, with no automatic disk mount or execution. ext2
 and FAT32 currently refuse nested mount covers because their dentries are not
 interned. No writable namespace, ordinary unmount API or ACL-management syscalls
-are introduced. The next planned gate is Step 4: owning immutable executable
-snapshots, stable main/interpreter/DSO reads and execution/write exclusion.
+are introduced. Step 4 below adds owning immutable executable snapshots, stable
+main/interpreter/DSO reads and execution/write exclusion.
 Privileged set-ID execution remains Step 7 and grants no authenticated service role.
 
 Local host/VM evidence is under `build/ext2/checkpoint` and `build/ext2/results`.
@@ -236,3 +236,34 @@ UEFI/framebuffer keyboard regressions; required MWAITX/AUTO/masked services.
 Required MWAITX recorded actual hardware attempts and zero PAUSE fallback.
 Completed reports are `build/ext2/checkpoint/results.json`, `final.json` and
 `debug.json`, with separate affinity reports and per-profile serial/hash evidence.
+
+
+## Step 4 checkpoint
+
+Owning `vfs::Image` snapshots now support static and dynamic ext2 executables,
+interpreters and native DSO reads. Embedded signed images preserve exact identity;
+disk copies acquire no service role or set-ID transition. Snapshot source paths
+retain the frozen media epoch across detach, VM split and COW fork, with final
+cleanup on an ordinary reclaimer thread. Full-file snapshots are bounded by
+per-image, per-UID, global and task backing budgets. Main/interpreter execution
+uses search/execute permissions and cached ACLs; native DSO snapshot opens use
+read permission and explicit backend admission. FAT32 stays noexec.
+
+See [disk execution](disk-exec.md) for lifetime/locking, limits and tests.
+`test-disk-exec` and `-uefi` build disk-only static/dynamic programs, a disk
+interpreter and DSO; the test-only `/lib` mount is explicit. Normal boot remains
+embedded. The next implementation gate is writable ext2 (Step 5), followed by
+ACL mutation/inheritance and privileged execution; current read-only contracts
+must not be silently relaxed. Evidence is retained in
+`build/disk-exec/checkpoint` and `build/disk-exec/results`; consult completed
+return codes and serial markers rather than assuming every planned run passed.
+
+Validated on 2026-10-28: all four AMD-Vi/VT-d BIOS/OVMF disk-exec profiles in
+both production and SELF_TESTS=1/SCHED_DEBUG=1 builds; eight ext2/FAT32 regression
+profiles; full host/GPR and standard-tool ext2 checks; four-vCPU userspace;
+Bash and UEFI/keyboard; pinned two-vCPU required MWAITX, AUTO and masked fallback
+services. Required MWAITX and AUTO recorded hardware-helper attempts with zero
+PAUSE fallbacks; the masked run recorded no hardware attempts. Retained manifests
+are `checkpoint/matrix.json`, `checkpoint/regressions.json` and
+`checkpoint/final.json`. The final runner also hashes disk executable inputs and
+checks that disk-only programs/DSO are absent from the raw BIOS boot image.

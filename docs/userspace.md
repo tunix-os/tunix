@@ -24,10 +24,11 @@ and embeds the static `/bin/bash`; see [the native shell profile](bash-port.md).
 The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel and embedded
 payloads from the raw-sector BIOS image
 or the UEFI image's FAT32 ESP. Image creation needs no mount or host disk
-installation; tunix still needs no disk filesystem. The executable catalog
-uses the immutable embedded filesystem backend. `execve` resolves bundled
-executables through the kernel VFS, including relative paths. Persistent filesystems
-remain future work. See [the IPC contract](ipc.md) for credentials, confinement,
+installation; normal boot still needs no disk filesystem. `execve` resolves embedded
+or explicitly mounted read-only ext2 executables through the kernel VFS, including
+relative paths. [Owned disk image snapshots](disk-exec.md) preserve lazy VM, fork,
+interpreter and native DSO lifetimes. Writable filesystems and privileged set-ID
+transitions remain future work. See [the IPC contract](ipc.md) for credentials, confinement,
 channels/pipes, UNIX socket pairs, scoped services, descriptor passing, shared
 backing/seals, SPSC rings and the implemented POSIX/SysV compatibility subsets.
 

@@ -1,0 +1,42 @@
+#include <tunix.h>
+#include <string.h>
+#include <tunix/service.h>
+
+// This ELF is installed only in the ext2 fixture, never in the kernel image.
+namespace {
+__thread int local = 73;
+alignas(4096) volatile unsigned char zero[128 * 1024];
+const unsigned char initialized[64 * 1024] = {19, 27, 42};
+}
+
+extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc != 2 || strcmp(argv[1], "disk-test") || !envp[0] || strcmp(envp[0], "DISK=1"))
+        return 10;
+    if (tunix_service_role() != TU_ROLE_NONE)
+        return 18;
+    uid_t real, effective, saved;
+    if (getresuid(&real, &effective, &saved) || real != effective || real != saved ||
+        getgid() != getegid() || local != 73)
+        return 11; // Set-ID transitions remain deferred even for valid disk ELFs.
+    if (fcntl(200, F_GETFD) < 0 || fcntl(201, F_GETFD) != -1 || errno != EBADF)
+        return 12;
+    const auto child = fork();
+    if (child < 0)
+        return 13;
+    if (!child) {
+        for (unsigned i = 0; i < sizeof(zero); i += 4096) {
+            if (zero[i] || initialized[i % sizeof(initialized)] != (i == 0 || i == 65536 ? 19 : 0))
+                _exit(14);
+            zero[i] = 57;
+        }
+        local = 29;
+        _exit(0);
+    }
+    int status;
+    if (waitpid(child, &status, 0) != child || status || local != 73)
+        return 15;
+    for (unsigned i = 0; i < sizeof(zero); i += 4096)
+        if (zero[i])
+            return 16;
+    return 0;
+}

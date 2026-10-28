@@ -139,6 +139,25 @@ long tty_ioctl(File&, uint64_t command, Transfer& transfer, uint64_t argument) {
     return terminal::ioctl(command, transfer, argument);
 }
 
+long image_read(File& file, Transfer& transfer, size_t bytes) {
+    auto& image = *static_cast<Image*>(file.context);
+    int64_t position;
+    if (!position_begin(file, position))
+        return -TU_EINTR;
+    const auto available =
+        uint64_t(position) < image.size() ? image.size() - uint64_t(position) : 0;
+    const auto count = bytes < available ? bytes : available;
+    const bool copied = !count || transfer.out(transfer.context, 0, image.data() + position, count);
+    position_end(file, copied ? position + int64_t(count) : position);
+    return copied ? long(count) : -TU_EFAULT;
+}
+
+const Operations image_ops{image_read, nullptr, nullptr, [](File& file) {
+                               auto* image = static_cast<Image*>(file.context);
+                               image->~Image();
+                               memory::deallocate(image);
+                           }};
+
 const Operations regular_ops{regular_read, nullptr, nullptr, nullptr};
 const Operations directory_ops{};
 const Operations null_ops{null_read, discard, nullptr, nullptr};
@@ -394,6 +413,8 @@ bool initialize() {
                    &regular_ops};
     dentries[info] = {"nic-info", &dentries[1], &nodes[info]};
     directory_node(18 + TUNIX_BASH, "mnt", 0, root_mount, 28);
+    if (!initialize_images())
+        return false;
     initialized = true;
     return true;
 }
@@ -559,24 +580,22 @@ long path(Dentry& node, char* output, size_t capacity) {
     return long(bytes);
 }
 
-long image(const Path& base, const char* name, const uint8_t*& data, size_t& bytes,
+long image(const Path& base, const char* name, Image& output,
            const security::Credentials* credentials) {
     Path entry;
     const auto error = resolve(base, name, entry, credentials);
     if (error)
         return error;
     auto* node = entry->node;
-    if ((node->mode & TU_S_IFMT) != TU_S_IFREG || !(node->mode & 0111))
+    if ((node->mode & TU_S_IFMT) != TU_S_IFREG || !(node->mode & 0111) ||
+        (credentials && !permitted(*node, *credentials, 1)))
         return -TU_EACCES;
-    // Immutable embedded backend only. A future remote image reader must stage
-    // executable bytes into owning storage before retiring any service handle.
-    if (credentials && !permitted(*node, *credentials, 1))
-        return -TU_EACCES;
-    if (node->mount->filesystem != &embedded_fs)
-        return -TU_ENOTSUP; // Mutable image snapshots are a separate loader milestone.
-    data = node->data;
-    bytes = node->bytes;
-    return 0;
+    if (node->mount->filesystem == &embedded_fs) {
+        // Exact embedded addresses preserve build-authenticated role identity.
+        output = Image(node->data, node->data + node->bytes);
+        return 0;
+    }
+    return snapshot(entry, credentials ? credentials->user.effective : 0, output);
 }
 
 void stat(const Node& node, tunix_stat& output) {
@@ -941,8 +960,12 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
 long open(Files& files, const Path& base, const char* name, unsigned flags,
           const security::Credentials* credentials, bool confined) {
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
-                                 TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC | TU_O_NOFOLLOW;
+                                 TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
+                                 TU_O_NOFOLLOW | TU_O_IMAGE;
     if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
+        return -TU_EINVAL;
+    if ((flags & TU_O_IMAGE) && (flags & (TU_O_ACCMODE | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
+                                          TU_O_APPEND | TU_O_DIRECTORY)))
         return -TU_EINVAL;
     Path node;
     const bool exclusive = (flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL);
@@ -971,6 +994,27 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     auto* file = new_file(*node, flags);
     if (!file)
         return -TU_ENOMEM;
+    if (flags & TU_O_IMAGE) {
+        auto* owned = make<Image>();
+        if (!owned) {
+            put(file);
+            return -TU_ENOMEM;
+        }
+        long error = 0;
+        if (node->node->mount->filesystem == &embedded_fs &&
+            (node->node->mode & TU_S_IFMT) == TU_S_IFREG)
+            *owned = Image(node->node->data, node->node->data + node->node->bytes);
+        else
+            error = snapshot(node, credentials ? credentials->user.effective : 0, *owned);
+        if (error) {
+            owned->~Image();
+            memory::deallocate(owned);
+            put(file);
+            return error;
+        }
+        file->operations = &image_ops;
+        file->context = owned;
+    }
     const auto fd = install(files, file, flags & TU_O_CLOEXEC);
     if (fd < 0)
         put(file);

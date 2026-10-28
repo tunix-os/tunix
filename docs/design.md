@@ -25,7 +25,8 @@ partition discovery and read-only MBR/GPT views with enforced media write exclus
 are implemented. A [read-only FAT32 backend](fat32.md) now provides disk files through
 the VFS, including long names and fragmented reads. Normal boot retains the
 embedded root. [Read-only ext2](ext2.md) now adds native ownership/modes, access ACLs,
-hard links and confined symlinks. Disk executables and public mutation syscalls
+hard links and confined symlinks. [Disk executable snapshots](disk-exec.md) support
+static/dynamic programs with stable main/interpreter/DSO bytes. Public mutation syscalls
 remain future work.
 
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).

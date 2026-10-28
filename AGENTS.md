@@ -1319,8 +1319,8 @@ The common resolver supports at most 40 symlink expansions and 4095 expanded byt
 Capability-directory paths reject absolute and `..` components at every expansion,
 not just on the original syscall string. O_NOFOLLOW and AT_SYMLINK_NOFOLLOW have
 real link behavior now. Disk readlink/creation syscalls remain absent. The loader
-still requires embedded image backing: stored execute/set-ID bits confer no disk
-execution or service authority before the later executable/credential stages.
+accepts owning ext2 image snapshots with execute/ACL checks. Stored set-ID bits
+confer no elevation or service authority before the privileged-exec stage.
 
 ext2 retains at most 1024 interned inodes, 1024 geometry groups and 16-MiB
 directories. Like FAT32, it refuses nested mount covers pending stable dentry
@@ -1334,5 +1334,34 @@ e2fsprogs/acl and checks production parsing against standard-tool images.
 and disposable disks. Run AMD-Vi/VT-d BIOS/UEFI sequentially and retain disk hashes,
 serial/readbacks and host reports. Include common VFS/userspace, FAT32, Bash,
 UEFI/keyboard and required MWAITX/AUTO/masked service regressions. Evidence is in
-`build/ext2/checkpoint` and `build/ext2/results`. Next is Step 4's owning disk
+`build/ext2/checkpoint` and `build/ext2/results`. Step 4 now supplies owning disk
 executable snapshots; writable ext2/ACL mutation/set-ID transitions remain later.
+
+
+## Disk executable snapshots (2026-10-28)
+
+Read `docs/disk-exec.md` before changing image admission or VM backing.
+`vfs::Image` preserves permanent embedded addresses, or owns bounded immutable
+ext2 bytes plus the source Path/media lease. Lazy VM backings retain the image
+through split/fork/unmap. Last release queues an ordinary reclaimer thread:
+never destroy the source/cache epoch under VM locks or from IRQ/deferred work.
+Charges survive final backing reclamation. Limits are 16 MiB/image,
+64 objects/64 MiB globally and 16 objects/32 MiB per effective UID, plus task
+backing accounting. Image copying errors leave the caller's output unchanged.
+
+`Filesystem::image_read` is explicit stable-byte AND stable-metadata admission;
+future writable backends need execution/write exclusion before opting in.
+Main/interpreter lookup requires execute/search including ACLs, not file read.
+Native ld.so uses read-only `O_TUNIX_IMAGE` snapshot descriptors for DSOs, then
+owns private copies. FAT32 stays noexec; ordinary disk exec grants neither an
+authenticated role nor set-ID elevation. Controlled service launch remains
+compiled-embedded only. No automatic disk root/mount policy is added.
+
+Run `test-disk-exec` and `-uefi` sequentially with AMD/Intel IOMMUs. The explicit
+DISK_EXEC_TEST=1/EXT2_TEST=1 fixture mounts ext2 at /mnt and /lib and builds
+programs absent from USER_ELFS. Require static/dynamic/TLS/COW/permission/rollback,
+partial-copy/quota/reclaim and detached-media markers, plus NIC/keyboard/SCI and
+unchanged hashes. Retain `build/disk-exec/results` and `checkpoint` evidence.
+Run host/GPR, ext2/FAT32, userspace, Bash/UEFI and required MWAITX/AUTO/masked
+service regressions. Next is Step 5 writable ext2; preserve read-only admission
+until mutation, cache coherence, execution leases and durability are qualified.

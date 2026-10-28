@@ -25,6 +25,8 @@ FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
 def expected_marker(args):
     if args.production:
         return 'ahci: kernel controller ready disks=2'
+    if args.profile == 'exec':
+        return 'userspace: disk static/dynamic exec, TLS, COW, permissions and rollback passed'
     if args.profile == 'ext2':
         return 'userspace: ext2 disk files, ACL permissions and confined symlinks passed'
     if args.profile == 'fat32':
@@ -83,6 +85,14 @@ def readback(qmp, qtest):
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nic' if args.nic else '') + ('-production' if args.production else '')
+    executable_hashes = {}
+    if args.profile == 'exec':
+        boot_bytes = args.disk.read_bytes() if not args.uefi else None
+        for name in ['disk-static.elf', 'disk-dynamic.elf', 'libdisk.so', 'ld.so']:
+            payload = (args.executables / name).read_bytes()
+            executable_hashes[name] = hashlib.sha256(payload).hexdigest()
+            if boot_bytes is not None and name != 'ld.so':
+                assert payload not in boot_bytes, f'{name} unexpectedly embedded in BIOS image'
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-ahci-') as work:
@@ -97,8 +107,8 @@ def run(args):
                 path.write_bytes(partition_fixture.image(gpt=(n == 0)))
             if args.profile == 'fat32':
                 path.write_bytes(fat32_fixture.disk(work / f'fat{n}'))
-            if args.profile == 'ext2':
-                path.write_bytes(ext2_fixture.disk(work / f'ext{n}'))
+            if args.profile in ('ext2', 'exec'):
+                path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None))
             data.append(path)
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
@@ -120,7 +130,7 @@ def run(args):
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', 'e1000e,id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
         if args.profile not in ('normal', 'group-denied'):
-            command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={args.profile}']
+            command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={"ext2" if args.profile == "exec" else args.profile}']
         for n, path in enumerate(data):
             if n == 0 and args.profile in ('io-error', 'timeout', 'flush-error'):
                 command += ['-blockdev', json.dumps({'driver': 'file', 'node-name': 'file0', 'filename': str(path)}),
@@ -158,7 +168,9 @@ def run(args):
                                      'ahci-test: reserved writeback completed with normal slots full and staging allocation denied' in text)
                     media_ready = (args.profile != 'partitions' or
                                    'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text)
-                    if marker in text and 'keytest: ready>' in text and nic_ready and cache_ready and reserve_ready and media_ready:
+                    images_ready = (args.profile not in ('ext2', 'exec') or
+                                    'image-test: lazy fork/split backing, detached media, budgets and reclamation passed' in text)
+                    if marker in text and 'keytest: ready>' in text and nic_ready and cache_ready and reserve_ready and media_ready and images_ready:
                         if not exercised_input:
                             qmp_commands(qmp, [('system_powerdown', {})])
                             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})
@@ -172,12 +184,12 @@ def run(args):
                 qmp_commands(qmp, [('stop', {})])
                 hardware = readback(qmp, qtest)
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
-                assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'ext2')), 'incorrect hardware BME'
+                assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'ext2', 'exec')), 'incorrect hardware BME'
                 # Kill without graceful QEMU shutdown to avoid relying on its final flush.
                 process.kill()
                 process.wait(timeout=10)
                 for n, path in enumerate(data):
-                    if args.profile in ('fat32', 'ext2'):
+                    if args.profile in ('fat32', 'ext2', 'exec'):
                         assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n], 'filesystem read changed disk'
                         continue
                     if args.profile == 'partitions':
@@ -194,6 +206,7 @@ def run(args):
                         assert not any(f.read()), 'write escaped requested extent'
                 (args.output / (label + '.hashes.json')).write_text(json.dumps({
                     'kernel_image': hashlib.sha256(args.disk.read_bytes()).hexdigest(),
+                    'executables': executable_hashes,
                     'data_before': original_hashes,
                     'data': [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]}, indent=2))
                 if args.profile == 'normal' and not args.production:
@@ -201,6 +214,8 @@ def run(args):
                     assert trace.count('cmd 0xea') >= 2, 'ATA FLUSH CACHE EXT not observed'
                 if args.production:
                     detail = 'production driver, keyboard and SCI startup; disks unchanged'
+                elif args.profile == 'exec':
+                    detail = 'disk-only static/dynamic execution, image lifetimes and unchanged disk hashes'
                 elif args.profile in ('fat32', 'ext2'):
                     detail = 'userspace filesystem reads, VFS lifetime and unchanged disk hashes'
                 elif args.profile == 'partitions':
@@ -227,11 +242,14 @@ if __name__ == '__main__':
     parser.add_argument('--disk', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
-    parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'ext2'], default='normal')
+    parser.add_argument('--executables', type=Path)
+    parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'ext2', 'exec'], default='normal')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.profile == 'exec' and not args.executables:
+        parser.error('exec requires --executables')
     if args.production and args.profile != 'normal':
         parser.error('--production requires --profile normal')
     run(args)

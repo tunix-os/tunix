@@ -329,6 +329,7 @@ enum {
     TU_O_DIRECTORY = 0x10000,
     TU_O_NOFOLLOW = 0x20000,
     TU_O_CLOEXEC = 0x80000,
+    TU_O_IMAGE = 0x1000000, /* Tunix immutable loader snapshot; read-only. */
     TU_F_DUPFD = 0,
     TU_F_GETFD = 1,
     TU_F_SETFD = 2,

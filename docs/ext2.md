@@ -8,7 +8,8 @@ uses the embedded root; the explicit storage fixture mounts a disposable ext2
 partition at `/mnt`.
 
 This completes Step 3 for the bounded virtual-provider profile in the
-[filesystem plan](filesystem-plan.md). Disk executable snapshots are next.
+[filesystem plan](filesystem-plan.md). [Step 4 disk executable snapshots](disk-exec.md)
+now support static/dynamic programs and native dependencies.
 Writable files, ACL mutation/inheritance, privileged execution, ordinary userspace
 mount/unmount and physical storage qualification remain separate milestones.
 
@@ -128,9 +129,9 @@ offset reservation; dup/fork serialize offsets without holding the position
 mutex across I/O or checked user copies. Readdir uses physical byte cookies and
 copies records before advancing the public offset.
 
-Mode/set-ID bits are reported but do not authorize disk execution yet. The loader
-still accepts only embedded immutable image backing. Ordinary read-only opens
-and stat must not be mistaken for an executable snapshot or privilege transition.
+Mode/ACL checks authorize disk execution through owning immutable snapshots.
+Set-ID bits remain metadata only; they do not elevate credentials or grant roles.
+Ordinary read-only opens and stat must not be mistaken for an executable snapshot or privilege transition.
 
 ## Validation
 
@@ -157,7 +158,7 @@ The live targets build EXT2_TEST=1/AHCI_BOOT=1/AHCI_TEST=1, SELF_TESTS=0,
 SCHED_DEBUG=0 and BASH=0 images. They exercise retained-file/media lifetime,
 userspace reads/seek/readdir, duplicate offsets, hard-link identity, imported
 ownership, ACL-based search/open/access/chdir, real/effective IDs, confined link
-refusal and the disk-exec gate. NIC, keyboard/SCI and unchanged disk hashes remain
+refusal, malformed-exec rollback and image/media lifetime. NIC, keyboard/SCI and unchanged disk hashes remain
 required. These are emulator functional checks, not hardware or performance
 qualification. Evidence is retained under `build/ext2/results` and
 `build/ext2/checkpoint`; inspect completed return codes before interpreting a run.

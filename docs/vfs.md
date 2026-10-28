@@ -65,8 +65,10 @@ return errors, and no descriptor-table spinlock spans a backend call. They do
 not yet implement remote services. Trusted kernel APIs now provide bounded
 mutable namespaces, directory revisions, link/unlink/rename and mount publication.
 Normal root/devfs remain immutable; disk transaction integration is still pending.
-Exec obtains a permanent immutable image view from the embedded backend after
-VFS lookup; future mutable executable backing will need explicit ownership.
+Exec obtains an owning immutable `vfs::Image` after VFS permission checks.
+Embedded spans remain permanent; ext2 snapshots retain source/media ownership
+through lazy VM and fork lifetimes. See [disk execution](disk-exec.md) for the
+image callback, reclaimer, quotas and native `O_TUNIX_IMAGE` dependency opens.
 
 Explicit kernel mounts support [read-only FAT32](fat32.md) and
 [ext2 with modes, ACLs and symlinks](ext2.md). There are no

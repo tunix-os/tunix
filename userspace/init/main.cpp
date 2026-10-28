@@ -1074,7 +1074,8 @@ static void fat32_tests() {
     check(fd >= 0, "disk fragmented file");
     const off_t offsets[] = {8192, 123, 250000};
     for (off_t offset : offsets) {
-        check(lseek(fd, offset, SEEK_SET) == offset && read(fd, bytes, sizeof(bytes)) == sizeof(bytes),
+        check(lseek(fd, offset, SEEK_SET) == offset &&
+                  read(fd, bytes, sizeof(bytes)) == sizeof(bytes),
               "disk fragmented seek/read");
         for (unsigned i = 0; i < sizeof(bytes); ++i)
             check(uint8_t(bytes[i]) == uint8_t((offset + i) * 17 + (offset + i) / 251),
@@ -1084,6 +1085,8 @@ static void fat32_tests() {
     check(open("/mnt/HELLO.TXT", O_WRONLY) == -1 && errno == EROFS, "disk write refusal");
     char* args[] = {const_cast<char*>("/mnt/HELLO.TXT"), nullptr};
     check(execve(args[0], args, nullptr) == -1 && errno == EACCES, "disk noexec");
+    check(open("/mnt/hello.txt", O_RDONLY | O_TUNIX_IMAGE) == -1 && errno == EACCES,
+          "FAT dependency snapshot denied");
     auto* directory = opendir("/mnt");
     check(directory, "disk directory");
     unsigned names = 0;
@@ -1112,6 +1115,63 @@ static void fat32_tests() {
     check(close(fd) == 0 && close(duplicate) == 0, "disk shared close");
     print(
         "userspace: FAT32 disk files, names, readonly policy and concurrent dup offsets passed\n");
+}
+#endif
+
+#if TUNIX_DISK_EXEC_TEST
+static void disk_exec_tests() {
+    int fd = open("/mnt/hello", O_RDONLY);
+    check(fd >= 0 && dup2(fd, 200) == 200 && dup2(fd, 201) == 201 &&
+              !fcntl(201, F_SETFD, FD_CLOEXEC) && !close(fd),
+          "disk exec descriptor setup");
+    const char* programs[] = {"/mnt/disk-static", "/mnt/disk-dynamic", "/mnt/execute-only",
+                              "/mnt/set-id", "/mnt/acl-exec"};
+    for (const char* program : programs) {
+        const auto child = fork();
+        check(child >= 0, "disk exec fork");
+        if (!child) {
+            check(!setgid(1001) && !setuid(1001), "disk exec credentials");
+            char* args[] = {const_cast<char*>(program), const_cast<char*>("disk-test"), nullptr};
+            char* env[] = {const_cast<char*>("DISK=1"), nullptr};
+            execve(program, args, env);
+            check(false, "disk exec admission");
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && !status, program);
+    }
+    const char* rejected[] = {"/mnt/denied", "/mnt/bad-interp", "/mnt/program"};
+    for (const char* program : rejected) {
+        char* args[] = {const_cast<char*>(program), nullptr};
+        const int expected = !strcmp(program, "/mnt/denied")       ? int(EACCES)
+                             : !strcmp(program, "/mnt/bad-interp") ? int(ENOENT)
+                                                                   : int(ENOEXEC);
+        check(execve(program, args, nullptr) == -1 && errno == expected, "disk exec rollback");
+        check(fcntl(201, F_GETFD) == FD_CLOEXEC && getuid() == 0, "failed exec preserves state");
+    }
+    const auto child = fork();
+    check(child >= 0, "ACL exec refusal fork");
+    if (!child) {
+        check(!setuid(1002), "ACL exec refusal credentials");
+        char* args[] = {const_cast<char*>("/mnt/acl-exec"), nullptr};
+        check(execve(args[0], args, nullptr) == -1 && errno == EACCES, "ACL execution denial");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && !status, "ACL exec refusal");
+    // Snapshot descriptors keep normal open-description offsets across dup.
+    fd = open("/lib/libdisk.so", O_RDONLY | O_TUNIX_IMAGE);
+    unsigned char bytes[4];
+    check(fd >= 0 && read(fd, bytes, 2) == 2 && bytes[0] == 0x7f && bytes[1] == 'E',
+          "DSO snapshot read");
+    int duplicate = dup(fd);
+    check(duplicate >= 0 && read(duplicate, bytes, 2) == 2 && bytes[0] == 'L' && bytes[1] == 'F' &&
+              !close(duplicate) && !close(fd),
+          "DSO snapshot dup offset");
+    check(open("/mnt/hello", O_TUNIX_IMAGE | O_WRONLY) == -1 && errno == EINVAL,
+          "snapshot write refusal");
+    close(200);
+    close(201);
+    print("userspace: disk static/dynamic exec, TLS, COW, permissions and rollback passed\n");
 }
 #endif
 
@@ -1144,8 +1204,8 @@ static void ext2_tests() {
           "ext2 exclusive creation does not follow links");
     check(open("/mnt/hello", O_WRONLY) == -1 && errno == EROFS, "ext2 readonly");
     char* program_args[] = {const_cast<char*>("/mnt/program"), nullptr};
-    check(execve(program_args[0], program_args, nullptr) == -1 && errno == ENOTSUP,
-          "ext2 disk execution remains gated");
+    check(execve(program_args[0], program_args, nullptr) == -1 && errno == ENOEXEC,
+          "ext2 malformed executable rollback");
     int fd = open("/mnt/payload", O_RDONLY);
     check(fd >= 0, "ext2 payload");
     const off_t offsets[] = {0, 11000, 275000, 123, 1000000};
@@ -1261,6 +1321,9 @@ extern "C" int main(int argc, char** argv, char**) {
 #endif
 #if TUNIX_EXT2_TEST
     ext2_tests();
+#endif
+#if TUNIX_DISK_EXEC_TEST
+    disk_exec_tests();
 #endif
 #if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
     nic_tests();

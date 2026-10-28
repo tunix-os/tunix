@@ -236,7 +236,14 @@ void needed(const char* name) {
     require(object_count < 16, "dependency limit");
     char path[128] = "/lib/";
     memcpy(path + 5, name, length + 1);
-    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    // Native dependencies require a stable executable-source snapshot. Host
+    // parser tests use host files and do not implement the Tunix open extension.
+#ifdef TUNIX_LDSO_TEST
+    constexpr unsigned image_flag = 0;
+#else
+    constexpr unsigned image_flag = O_TUNIX_IMAGE;
+#endif
+    const int fd = open(path, O_RDONLY | O_CLOEXEC | image_flag);
     require(fd >= 0, "dependency open");
     struct stat status;
     require(!fstat(fd, &status) && status.st_size >= int64_t(sizeof(Elf)) &&

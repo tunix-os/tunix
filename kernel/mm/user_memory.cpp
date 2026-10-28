@@ -29,11 +29,12 @@ struct SharedObject {
     } domains[32];
 };
 
-// Zero-fill or permanent immutable image origin, shared by slices and fork.
+// Zero-fill or owned immutable image origin, shared by slices and fork.
 // Resident frame ownership is independent and remains in reference-counted PTEs.
 struct Backing {
     unsigned references = 1;
     size_t bytes;
+    vfs::Image image{};
     const uint8_t* data = nullptr;
     size_t file_bytes = 0;
     size_t page_offset = 0;
@@ -140,6 +141,7 @@ void release_backing(Backing& backing) {
             }
             release_shared(*backing.shared);
         }
+        backing.~Backing();
         memory::deallocate(&backing);
     }
 }
@@ -943,7 +945,10 @@ bool revoke_device(Space& space, uintptr_t address, void* owner) {
 }
 
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
-               const uint8_t* data, size_t file_bytes, size_t page_offset) {
+               const vfs::Image& image, size_t file_offset, size_t file_bytes, size_t page_offset) {
+    if (!image.data() || file_offset > image.size() || file_bytes > image.size() - file_offset)
+        return false;
+    const auto* data = image.data() + file_offset;
     if (!page_range(address, bytes) || !permissions_valid(permissions) || page_offset > bytes ||
         file_bytes > bytes - page_offset || (!data && file_bytes))
         return false;
@@ -951,6 +956,7 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
     if (!map_locked(space, address, bytes, permissions, true))
         return false;
     auto& backing = *space.regions.find(address)->backing;
+    backing.image = image;
     backing.data = data;
     backing.file_bytes = file_bytes;
     backing.page_offset = page_offset;
