@@ -28,3 +28,7 @@
 
 /* Supported POSIX positional formatted-output arguments. */
 #define NL_ARGMAX 9
+
+/* Native filesystem ABI bounds. */
+#define PATH_MAX 4096
+#define NAME_MAX 255

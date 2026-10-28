@@ -30,8 +30,10 @@ The bundled `/bin/service-demo [copied|shared|both]` exercises the reference ser
 progress/latency; see [service measurements](docs/service-benchmark.md).
 
 An opt-in [kernel block/AHCI backend](docs/storage.md) now supports isolated virtual
-data disks, asynchronous reads/writes and cache flush. Filesystem integration
-remains the next storage milestone.
+data disks, asynchronous reads/writes and cache flush. Owning VFS paths and
+[bounded namespace/cache foundations](docs/vfs-foundations.md) are in place,
+including kernel link/unlink/rename and reserved writeback resources. Disk
+filesystem integration and public mutation syscalls remain future work.
 
 Device-protection work is in progress. Normal boot uses `PCI_DISCOVERY=auto`
 and a persistent uACPI runtime: ACPI-mode/namespace initialization, controlled

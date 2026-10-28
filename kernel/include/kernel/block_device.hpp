@@ -2,6 +2,8 @@
 #include <kernel/block.hpp>
 
 namespace kernel::block {
+constexpr size_t max_devices = 16;
+
 // Boot-owned devices, no hotplug or raw userspace authority. Backends own staging
 // and DMA pins; a submitted write is a snapshot of the kernel source buffer.
 // Tickets cannot be released while a backend still needs their backing. A wait

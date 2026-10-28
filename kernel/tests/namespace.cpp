@@ -1,0 +1,259 @@
+#include <kernel/vfs_namespace.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/console.hpp>
+#include <kernel/smp.hpp>
+
+#if TUNIX_SELF_TESTS
+namespace kernel::vfs {
+namespace {
+void require(bool okay, unsigned line = __builtin_LINE()) {
+    if (!okay) {
+        KLOG(error, "namespace-test", "line=%u", uint64_t(line));
+        debug::panic("namespace-test", "mutation/lifetime regression");
+    }
+}
+
+const Operations contents{
+    [](File& file, Transfer& transfer, size_t bytes) -> long {
+        return !bytes ? 0 : transfer.out(transfer.context, 0, file.node->data, 1) ? 1 : -TU_EFAULT;
+    },
+    nullptr, nullptr, nullptr};
+const uint8_t a_data = 'a', b_data = 'b';
+
+Path make_directory(const Path& root, const Path& parent, const char* name, uint64_t inode) {
+    auto* node = namespace_inode(root, inode, TU_S_IFDIR | 0755, nullptr);
+    require(node);
+    Path result;
+    require(!namespace_link(parent, name, *node, &result));
+    release(node);
+    return result;
+}
+
+bool equal(const char* a, const char* b) {
+    while (*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+}
+
+void namespace_mutation_test() {
+    const auto before = namespace_statistics();
+    {
+        auto root = namespace_root(71);
+        auto other = namespace_root(72);
+        require(root && other);
+        Path cover;
+        require(!resolve(vfs::root(), "/lib", cover));
+        MountBinding binding;
+        require(!binding.attach(cover, root));
+        auto a = make_directory(root, root, "a", 2);
+        auto b = make_directory(root, root, "b", 3);
+        auto child = make_directory(root, a, "child", 4);
+        char visible[TU_PATH_MAX];
+        require(path(*child, visible, sizeof(visible)) > 0 && equal(visible, "/lib/a/child"));
+        auto* node = namespace_inode(root, 5, TU_S_IFREG | 0444, &contents, &a_data, 1);
+        auto* target = namespace_inode(root, 6, TU_S_IFREG | 0444, &contents, &b_data, 1);
+        require(node && target);
+        require(!namespace_inode(root, 7, 0120000 | 0777, &contents)); // No symlink admission yet.
+        auto revision = namespace_revision(a);
+        require(!namespace_link(a, "file", *node));
+        require(!namespace_current(a, revision));
+        require(namespace_link(a, "stale", *node, nullptr, revision) == -TU_EAGAIN);
+        require(!namespace_link(b, "alias", *node));
+        require(!namespace_link(b, "target", *target));
+        tunix_stat metadata;
+        stat(*node, metadata);
+        require(metadata.st_nlink == 2);
+        auto* files = create_files();
+        require(files);
+        const auto old_fd = open(*files, b, "target", TU_O_RDONLY);
+        const auto file_fd = open(*files, a, "file", TU_O_RDONLY);
+        require(old_fd >= 0 && file_fd >= 0);
+        require(namespace_rename(root, "a", child, "cycle") == -TU_EINVAL);
+        require(namespace_rename(root, "a", other, "cross") == -TU_EXDEV);
+        require(namespace_rename(root, "a", root, "b") == -TU_ENOTEMPTY);
+        require(namespace_rename(a, "file", root, "b") == -TU_EISDIR);
+        require(namespace_unlink(root, "a", true) == -TU_ENOTEMPTY);
+        require(namespace_unlink(root, "a") == -TU_EISDIR);
+        require(namespace_unlink(a, "file", true) == -TU_ENOTDIR);
+        require(!namespace_rename(a, "file", b, "target"));
+        stat(*target, metadata);
+        require(metadata.st_nlink == 0);
+        File* held;
+        require(!get(*files, old_fd, TU_RIGHT_READ, held));
+        uint8_t byte = 0;
+        Transfer transfer{&byte,
+                          [](void* p, size_t, const void* data, size_t n) {
+                              *static_cast<uint8_t*>(p) = *static_cast<const uint8_t*>(data);
+                              return n == 1;
+                          },
+                          nullptr};
+        require(read(*held, transfer, 1) == 1 && byte == 'b');
+        put(held);
+        require(!namespace_unlink(b, "target"));
+        require(!namespace_unlink(b, "alias"));
+        stat(*node, metadata);
+        require(metadata.st_nlink == 0);
+        require(!get(*files, file_fd, TU_RIGHT_READ, held));
+        require(!close(*files, file_fd));
+        require(read(*held, transfer, 1) == 1 && byte == 'a');
+        put(held);
+        require(!close(*files, old_fd));
+
+        // Directory snapshots survive rename during checked copyout. The copy
+        // hook can take the topology writer because entries() released its read lease.
+        require(!namespace_link(a, "snapshot", *node));
+        const auto dir_fd = open(*files, a, ".", TU_O_RDONLY | TU_O_DIRECTORY);
+        require(dir_fd >= 0 && !get(*files, dir_fd, TU_RIGHT_READDIR, held));
+
+        struct Snapshot {
+            Path directory;
+            tunix_dirent record{};
+            bool renamed = false;
+        } snapshot{a};
+
+        Transfer record{&snapshot,
+                        [](void* p, size_t, const void* data, size_t n) {
+                            auto& state = *static_cast<Snapshot*>(p);
+                            require(n == sizeof(tunix_dirent));
+                            state.record = *static_cast<const tunix_dirent*>(data);
+                            if (equal(state.record.d_name, "snapshot")) {
+                                require(!namespace_rename(state.directory, "snapshot",
+                                                          state.directory, "renamed"));
+                                state.renamed = true;
+                            }
+                            return true;
+                        },
+                        nullptr};
+        for (unsigned i = 0; i < 4 && !snapshot.renamed; ++i)
+            require(entries(*held, record, sizeof(tunix_dirent)) == sizeof(tunix_dirent));
+        require(snapshot.renamed && equal(snapshot.record.d_name, "snapshot"));
+        require(!seek(*held, 0, TU_SEEK_SET));
+        Transfer fail{nullptr, [](void*, size_t, const void*, size_t) { return false; }, nullptr};
+        require(entries(*held, fail, sizeof(tunix_dirent)) == -TU_EFAULT && held->position == 0);
+        put(held);
+        require(!close(*files, dir_fd));
+        require(!namespace_unlink(a, "renamed"));
+
+        struct Race {
+            Path root, directory;
+            Files* files;
+            bool failed = false;
+            unsigned successes = 0;
+            thread::Completion observed{};
+        } race{root, a, files};
+
+        require(!namespace_link(a, "race", *node));
+        auto* reader = thread::create(
+            [](void* p) {
+                auto& race = *static_cast<Race*>(p);
+                for (unsigned i = 0; i < 1000; ++i) {
+                    const auto fd = open(*race.files, race.root, "a/race", TU_O_RDONLY);
+                    if (fd == -TU_ENOENT)
+                        continue;
+                    if (fd < 0) {
+                        race.failed = true;
+                        break;
+                    }
+                    File* file;
+                    if (get(*race.files, fd, TU_RIGHT_STAT, file)) {
+                        race.failed = true;
+                        break;
+                    }
+                    tunix_stat status;
+                    stat(*file, status);
+                    if (status.st_ino != 5 || status.st_nlink > 1)
+                        race.failed = true;
+                    put(file);
+                    if (close(*race.files, fd))
+                        race.failed = true;
+                    ++race.successes;
+                    race.observed.signal();
+                }
+            },
+            &race, {smp::online_count() > 1 ? 1u : 0u});
+        require(reader);
+        require(race.observed.wait() == thread::WaitResult::ready);
+        require(!namespace_unlink(a, "race"));
+        for (unsigned i = 0; i < 500; ++i) {
+            require(!namespace_link(a, "race", *node));
+            thread::yield();
+            require(!namespace_rename(a, "race", a, "raced"));
+            require(!namespace_unlink(a, "raced"));
+        }
+        require(!namespace_link(a, "race", *node));
+        require(thread::join(*reader) == thread::WaitResult::ready && !race.failed &&
+                race.successes);
+        require(thread::reap(*reader));
+        require(!namespace_unlink(a, "race"));
+        release(files);
+        release(node);
+        release(target);
+
+        struct Walking {
+            Path child, a, b;
+            bool failed = false;
+        } walking{child, a, b};
+
+        auto* walker = thread::create(
+            [](void* p) {
+                auto& state = *static_cast<Walking*>(p);
+                for (unsigned i = 0; i < 1000; ++i) {
+                    char name[128];
+                    const auto count = path(*state.child, name, sizeof(name));
+                    if (count <= 0 ||
+                        (!equal(name, "/lib/a/child") && !equal(name, "/lib/b/moved")))
+                        state.failed = true;
+                    Path parent;
+                    if (resolve(state.child, "..", parent) ||
+                        (parent.get() != state.a.get() && parent.get() != state.b.get()))
+                        state.failed = true;
+                }
+            },
+            &walking, {smp::online_count() > 1 ? 1u : 0u});
+        require(walker);
+        for (unsigned i = 0; i < 250; ++i) {
+            require(!namespace_rename(a, "child", b, "moved"));
+            thread::yield();
+            require(!namespace_rename(b, "moved", a, "child"));
+        }
+        require(thread::join(*walker) == thread::WaitResult::ready && !walking.failed);
+        require(thread::reap(*walker));
+        require(!namespace_rename(a, "child", b, "moved"));
+        require(path(*child, visible, sizeof(visible)) > 0 && equal(visible, "/lib/b/moved"));
+        binding.detach();
+        require(path(*child, visible, sizeof(visible)) == -TU_ENOENT);
+        Path original_library;
+        require(!resolve(vfs::root(), "/lib/ld-tunix.so", original_library));
+        Path parent;
+        require(!resolve(child, "..", parent) && parent.get() == b.get());
+        require(!namespace_unlink(b, "moved", true));
+        char name[64];
+        require(path(*child, name, sizeof(name)) == -TU_ENOENT);
+        require(!namespace_unlink(root, "a", true));
+        require(!namespace_unlink(root, "b", true));
+    }
+    {
+        auto x = namespace_root(73), y = namespace_root(74);
+        auto xs = make_directory(x, x, "slot", 2);
+        auto ys = make_directory(y, y, "slot", 2);
+        MountBinding first, second;
+        require(!first.attach(ys, x));
+        require(second.attach(xs, y) == -TU_EINVAL);
+        first.detach();
+        // The detached mount still owns its cover until final reclamation.
+        // Closing that ownership cycle is forbidden even without a walk cycle.
+        require(second.attach(xs, y) == -TU_EINVAL);
+        require(!namespace_unlink(x, "slot", true));
+        require(!namespace_unlink(y, "slot", true));
+    }
+    const auto after = namespace_statistics();
+    require(before.mounts == after.mounts && before.inodes == after.inodes &&
+            before.dentries == after.dentries);
+    console::write(
+        "vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed\n");
+}
+}
+#endif

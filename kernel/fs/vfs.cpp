@@ -1,4 +1,6 @@
 #include <kernel/vfs.hpp>
+#include <kernel/vfs_nodes.hpp>
+#include <kernel/vfs_namespace.hpp>
 #include <kernel/terminal.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
@@ -16,34 +18,10 @@ extern "C" const uint8_t tunix_bash_start[], tunix_bash_end[];
 #endif
 
 namespace kernel::vfs {
-struct Mount {
-    Dentry* root;
-    Dentry* covered;
-    uint64_t device;
-    const Filesystem* filesystem;
-};
-
-struct Node {
-    Mount* mount;
-    uint64_t inode;
-    uint32_t mode;
-    uint64_t device;
-    const uint8_t* data;
-    size_t bytes;
-    const Operations* operations;
-    uint32_t uid = 0, gid = 0;
-};
-
-struct Dentry {
-    const char* name;
-    Dentry* parent;
-    Node* node;
-    Mount* mounted = nullptr;
-};
 
 namespace {
-// Namespace and mounts are published once, before init starts. Lookup needs no
-// global lock. Future mutable directories must serialize lookup and pin paths.
+// Bootstrap nodes are published once, before init starts. Their table is
+// immutable; the common topology lease still protects temporary mount covers.
 constinit Node nodes[18 + TUNIX_BASH]{};
 constinit Dentry dentries[18 + TUNIX_BASH]{};
 Mount root_mount{}, dev_mount{};
@@ -184,24 +162,25 @@ Dentry* follow_mount(Dentry* entry) {
 
 Dentry* parent_of(Dentry& entry) {
     const auto& mount = *entry.node->mount;
-    return mount.root == &entry && mount.covered ? mount.covered->parent : entry.parent;
+    return mount.root == &entry && mount.covered && mount.attached ? mount.covered->parent
+                                                                   : entry.parent;
 }
 
-long immutable_lookup(Dentry& directory, const char* name, Dentry*& result) {
+long immutable_lookup(Dentry& directory, const char* name, Path& result) {
     for (auto& entry : dentries)
         if (entry.name && &entry != &directory && entry.parent == &directory &&
             equal(entry.name, name)) {
-            result = &entry;
+            result = Path(&entry);
             return 0;
         }
     return -TU_ENOENT;
 }
 
-long immutable_entry(Dentry& directory, int64_t index, Dentry*& result, const char*& name) {
+long immutable_entry_path(Dentry& directory, int64_t index, Path& result, const char*& name) {
     if (index < 0)
         return -TU_EINVAL;
     if (index < 2) {
-        result = index ? parent_of(directory) : &directory;
+        result = Path(index ? parent_of(directory) : &directory);
         name = index ? ".." : ".";
         return 1;
     }
@@ -209,12 +188,28 @@ long immutable_entry(Dentry& directory, int64_t index, Dentry*& result, const ch
     for (auto& entry : dentries)
         if (entry.name && &entry != &directory && entry.parent == &directory) {
             if (!index--) {
-                result = follow_mount(&entry);
+                result = Path(follow_mount(&entry));
                 name = entry.name;
                 return 1;
             }
         }
     return 0;
+}
+
+long immutable_entry(Dentry& directory, int64_t index, tunix_dirent& output) {
+    Path child;
+    const char* name;
+    const auto result = immutable_entry_path(directory, index, child, name);
+    if (result <= 0)
+        return result;
+    output = {};
+    output.d_ino = child->node->inode;
+    output.d_off = index + 1;
+    output.d_reclen = sizeof(output);
+    output.d_type = (child->node->mode & TU_S_IFMT) >> 12;
+    for (unsigned i = 0; name[i] && i < sizeof(output.d_name) - 1; ++i)
+        output.d_name[i] = name[i];
+    return 1;
 }
 
 const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry};
@@ -234,7 +229,7 @@ const Device devices[] = {{"console", 5, 1, &tty_ops},
 File* new_file(Dentry& entry, unsigned flags) {
     auto* file = make<File>();
     if (file) {
-        file->entry = &entry;
+        file->entry = Path(&entry);
         file->node = entry.node;
         file->operations = entry.node->operations;
         file->flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND);
@@ -400,8 +395,8 @@ bool initialize() {
     return true;
 }
 
-Dentry* root() {
-    return initialized ? &dentries[0] : nullptr;
+Path root() {
+    return Path(initialized ? &dentries[0] : nullptr);
 }
 
 bool directory(const Node& node) {
@@ -413,14 +408,22 @@ bool directory(const Dentry& entry) {
 }
 
 bool permitted(const Node& node, const security::Credentials& credentials, unsigned access) {
-    return credentials.allows(node.mode, node.uid, node.gid, access);
+    tunix_stat metadata;
+    stat(node, metadata);
+    return credentials.allows(metadata.st_mode, metadata.st_uid, metadata.st_gid, access);
 }
 
-long resolve(Dentry* base, const char* name, Dentry*& result,
+long resolve(const Path& base, const char* name, Path& result,
              const security::Credentials* credentials) {
+    NamespaceRead topology;
     if (!name || !*name)
         return -TU_ENOENT;
-    auto* node = *name == '/' ? root() : base;
+    size_t total = 0;
+    while (total < TU_PATH_MAX && name[total])
+        ++total;
+    if (total == TU_PATH_MAX)
+        return -TU_ENAMETOOLONG;
+    auto node = *name == '/' ? root() : base;
     if (!node)
         return -TU_ENOENT;
     while (*name) {
@@ -432,7 +435,7 @@ long resolve(Dentry* base, const char* name, Dentry*& result,
             ++name;
         if (!*name)
             break;
-        char component[64];
+        char component[TU_NAME_MAX + 1];
         unsigned used = 0;
         while (*name && *name != '/') {
             if (used == sizeof(component) - 1)
@@ -443,49 +446,63 @@ long resolve(Dentry* base, const char* name, Dentry*& result,
         if (equal(component, "."))
             continue;
         if (equal(component, "..")) {
-            node = parent_of(*node);
+            node = Path(parent_of(*node));
             continue;
         }
-        Dentry* child = nullptr;
+        Path child;
         const auto error = node->node->mount->filesystem->lookup(*node, component, child);
         if (error)
             return error;
-        node = follow_mount(child);
+        if (!child)
+            return -TU_EIO;
+        node = Path(follow_mount(child.get()));
+        const auto type = node->node->mode & TU_S_IFMT;
+        if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFCHR)
+            return -TU_ENOTSUP; // No symlink following before confined traversal exists.
     }
     result = node;
     return 0;
 }
 
 long path(Dentry& node, char* output, size_t capacity) {
-    const Dentry* parts[16];
-    unsigned count = 0;
-    size_t bytes = 1;
-    for (auto* part = &node; part != root(); part = parent_of(*part)) {
-        if (count == 16)
-            return -TU_ENAMETOOLONG;
-        parts[count++] = part;
-        bytes += length(part->name) + 1;
-    }
-    if (!count)
-        ++bytes;
-    if (bytes > capacity)
+    NamespaceRead topology;
+    if (!output || !capacity)
         return -TU_ERANGE;
-    size_t offset = 0;
-    if (!count)
-        output[offset++] = '/';
-    while (count) {
-        output[offset++] = '/';
-        auto* text = parts[--count]->name;
-        while (*text)
-            output[offset++] = *text++;
+    const auto limit = capacity < TU_PATH_MAX ? capacity : TU_PATH_MAX;
+    size_t cursor = limit - 1;
+    output[cursor] = 0;
+    auto root_path = root();
+    for (auto* part = &node; part != root_path.get(); part = parent_of(*part)) {
+        if (!__atomic_load_n(&part->linked, __ATOMIC_ACQUIRE))
+            return -TU_ENOENT;
+        const auto& mount = *part->node->mount;
+        const auto* visible_name = mount.root == part && mount.covered && mount.attached
+                                       ? mount.covered->name
+                                       : part->name;
+        const auto count = length(visible_name);
+        if (!parent_of(*part) || parent_of(*part) == part)
+            return -TU_ENOENT; // A detached filesystem root has no global path.
+        if (count + 1 > cursor)
+            return capacity < TU_PATH_MAX ? -TU_ERANGE : -TU_ENAMETOOLONG;
+        cursor -= count;
+        for (size_t i = 0; i < count; ++i)
+            output[cursor + i] = visible_name[i];
+        output[--cursor] = '/';
     }
-    output[offset] = 0;
-    return long(offset + 1);
+    if (cursor == limit - 1) {
+        if (!cursor)
+            return -TU_ERANGE;
+        output[--cursor] = '/';
+    }
+    const auto bytes = limit - cursor;
+    for (size_t i = 0; i < bytes; ++i)
+        output[i] = output[cursor + i];
+    return long(bytes);
 }
 
-long image(Dentry* base, const char* name, const uint8_t*& data, size_t& bytes,
+long image(const Path& base, const char* name, const uint8_t*& data, size_t& bytes,
            const security::Credentials* credentials) {
-    Dentry* entry;
+    Path entry;
     const auto error = resolve(base, name, entry, credentials);
     if (error)
         return error;
@@ -496,23 +513,29 @@ long image(Dentry* base, const char* name, const uint8_t*& data, size_t& bytes,
     // executable bytes into owning storage before retiring any service handle.
     if (credentials && !permitted(*node, *credentials, 1))
         return -TU_EACCES;
+    if (node->mount->filesystem != &embedded_fs)
+        return -TU_ENOTSUP; // Mutable image snapshots are a separate loader milestone.
     data = node->data;
     bytes = node->bytes;
     return 0;
 }
 
 void stat(const Node& node, tunix_stat& output) {
+    if (node.metadata_lock && !node.metadata_lock->lock())
+        debug::panic("vfs", "invalid inode snapshot context");
     output = {};
     output.st_dev = node.mount->device;
     output.st_ino = node.inode;
     output.st_mode = node.mode;
     output.st_uid = node.uid;
     output.st_gid = node.gid;
-    output.st_nlink = directory(node) ? 2 : 1;
+    output.st_nlink = node.metadata_lock ? node.links : directory(node) ? 2 : 1;
     output.st_rdev = node.device;
     output.st_size = int64_t(node.bytes);
     output.st_blksize = 4096;
     output.st_blocks = int64_t((node.bytes + 511) / 512);
+    if (node.metadata_lock)
+        node.metadata_lock->unlock();
 }
 
 void stat(const Dentry& entry, tunix_stat& output) {
@@ -568,6 +591,7 @@ void put(File* file) {
     }
     if (file->operations->release)
         file->operations->release(*file);
+    file->~File();
     memory::deallocate(file);
 }
 
@@ -853,13 +877,13 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
     return 0;
 }
 
-long open(Files& files, Dentry* base, const char* name, unsigned flags,
+long open(Files& files, const Path& base, const char* name, unsigned flags,
           const security::Credentials* credentials) {
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC;
     if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
         return -TU_EINVAL;
-    Dentry* node;
+    Path node;
     const auto error = resolve(base, name, node, credentials);
     if (error)
         return error == -TU_ENOENT && (flags & TU_O_CREAT) ? -TU_EROFS : error;
@@ -1060,9 +1084,11 @@ long seek(File& file, int64_t offset, int origin) {
         return -TU_EINVAL;
     if (!lock(file.position_lock))
         return -TU_EINTR;
+    tunix_stat metadata;
+    stat(*file.node, metadata);
     const int64_t base = origin == TU_SEEK_SET   ? 0
                          : origin == TU_SEEK_CUR ? file.position
-                         : origin == TU_SEEK_END ? int64_t(file.node->bytes)
+                         : origin == TU_SEEK_END ? metadata.st_size
                                                  : -1;
     int64_t position;
     const bool valid =
@@ -1082,26 +1108,28 @@ long entries(File& file, Transfer& transfer, size_t bytes) {
         return -TU_EINTR;
     size_t done = 0;
     while (bytes - done >= sizeof(tunix_dirent)) {
-        Dentry* child;
-        const char* name;
-        const auto result =
-            file.node->mount->filesystem->entry(*file.entry, file.position, child, name);
+        tunix_dirent entry{};
+        long result;
+        {
+            NamespaceRead topology;
+            result = file.node->mount->filesystem->entry(*file.entry, file.position, entry);
+        }
         if (result <= 0) {
             file.position_lock.unlock();
             return done ? long(done) : result;
         }
-        tunix_dirent entry{};
-        entry.d_ino = child->node->inode;
-        entry.d_off = file.position + 1;
-        entry.d_reclen = sizeof(entry);
-        entry.d_type = uint8_t((child->node->mode & TU_S_IFMT) >> 12);
-        for (unsigned i = 0; name[i] && i < sizeof(entry.d_name) - 1; ++i)
-            entry.d_name[i] = name[i];
+        bool terminated = false;
+        for (auto c : entry.d_name)
+            terminated |= c == 0;
+        if (!terminated || entry.d_reclen != sizeof(entry) || entry.d_off <= file.position) {
+            file.position_lock.unlock();
+            return done ? long(done) : -TU_EIO;
+        }
         if (!transfer.out(transfer.context, done, &entry, sizeof(entry))) {
             file.position_lock.unlock();
             return done ? long(done) : -TU_EFAULT;
         }
-        ++file.position;
+        file.position = entry.d_off;
         done += sizeof(entry);
     }
     file.position_lock.unlock();

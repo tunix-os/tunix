@@ -142,6 +142,8 @@ enum tunix_errno {
     TU_EACCES = 13,
     TU_EFAULT = 14,
     TU_EBUSY = 16,
+    TU_EXDEV = 18,
+    TU_ENOTEMPTY = 39,
     TU_ENODEV = 19,
     TU_ENOTDIR = 20,
     TU_EISDIR = 21,
@@ -351,13 +353,19 @@ struct tunix_stat {
     struct tunix_timespec st_atim, st_mtim, st_ctim;
 };
 
+/* Native filesystem ABI v2: rebuild applications using fixed directory records.
+ * PATH_MAX includes the terminating NUL; NAME_MAX excludes it. */
+#define TU_FS_ABI_VERSION 2
+#define TU_PATH_MAX 4096
+#define TU_NAME_MAX 255
+
 /* Fixed-size records make checked directory copying atomic per entry. */
 struct tunix_dirent {
     uint64_t d_ino;
     int64_t d_off;
     uint16_t d_reclen;
     uint8_t d_type, reserved[5];
-    char d_name[64];
+    char d_name[TU_NAME_MAX + 1];
 };
 
 enum {

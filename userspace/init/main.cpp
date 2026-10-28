@@ -5,6 +5,7 @@ extern "C" void service_launch_tests();
 #include <tunix/futex_hash.hpp>
 #include <tunix/service.h>
 #include <stdio.h>
+#include <string.h>
 #include "../services/supervisor.hpp"
 extern "C" void pthread_tests();
 extern "C" void sync_tests();
@@ -833,6 +834,12 @@ int vfs_exec_child(void*) {
     return exec_thread(nullptr);
 }
 
+int cwd_racer(void*) {
+    for (unsigned i = 0; i < 256; ++i)
+        check(chdir(i & 1 ? "/" : "/dev") == 0, "concurrent cwd writer");
+    return 0;
+}
+
 void vfs_tests() {
     // Shared-table coverage runs as an ordinary process. Authorized role
     // instances deliberately forbid CLONE_FILES into a separate process.
@@ -930,6 +937,48 @@ void vfs_tests() {
     rewinddir(directory);
     check(readdir(directory)->d_name[0] == '.', "directory rewind");
     check(closedir(directory) == 0, "closedir");
+    // Boundary paths use repeated separators to exercise the syscall copy and
+    // native ABI limit independently of directory depth or backend contents.
+    char long_path[TU_PATH_MAX + 1];
+    for (unsigned i = 0; i < TU_PATH_MAX - 9; ++i)
+        long_path[i] = '/';
+    memcpy(long_path + TU_PATH_MAX - 9, "dev/null", 9);
+    other = open(long_path, O_RDONLY);
+    check(other >= 0 && close(other) == 0, "4095-byte pathname");
+    for (unsigned i = 0; i < TU_PATH_MAX; ++i)
+        long_path[i] = '/';
+    long_path[TU_PATH_MAX] = 0;
+    check(open(long_path, O_RDONLY) == -1 && errno == ENAMETOOLONG, "4096-byte pathname refusal");
+    long_path[TU_NAME_MAX] = 0;
+    memset(long_path, 'n', TU_NAME_MAX);
+    check(open(long_path, O_RDONLY) == -1 && errno == ENOENT, "255-byte component accepted");
+    long_path[TU_NAME_MAX] = 'n';
+    long_path[TU_NAME_MAX + 1] = 0;
+    check(open(long_path, O_RDONLY) == -1 && errno == ENAMETOOLONG, "256-byte component refusal");
+    static_assert(sizeof(dirent::d_name) == TU_NAME_MAX + 1);
+    for (unsigned i = 0; i < TU_PATH_MAX - 10; ++i)
+        long_path[i] = '/';
+    memcpy(long_path + TU_PATH_MAX - 10, "bin/child", 10);
+    child = fork();
+    check(child >= 0, "long exec fork");
+    if (!child) {
+        char name[] = "/bin/child", argument[] = "test", environment[] = "TUNIX_TEST=1";
+        char* arguments[] = {name, argument, nullptr};
+        char* environments[] = {environment, nullptr};
+        execve(long_path, arguments, environments);
+        _exit(99);
+    }
+    check(WEXITSTATUS(collect(child)) == 42, "4095-byte exec pathname");
+    TestThread changing_cwd;
+    changing_cwd.start(cwd_racer, nullptr);
+    for (unsigned i = 0; i < 256; ++i) {
+        check(getcwd(cwd, sizeof(cwd)) == cwd && (!strcmp(cwd, "/") || !strcmp(cwd, "/dev")),
+              "owning cwd snapshot");
+        const int fd = open("/dev/null", O_RDONLY);
+        check(fd >= 0 && !close(fd), "path lookup during cwd changes");
+    }
+    changing_cwd.join();
+    check(chdir("/") == 0, "cwd restored after concurrent writers");
     int descriptors[253];
     for (auto& descriptor : descriptors) {
         descriptor = open("/dev/null", O_RDONLY);

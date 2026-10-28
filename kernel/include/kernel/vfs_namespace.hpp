@@ -1,0 +1,59 @@
+#pragma once
+#include <kernel/vfs.hpp>
+#include <kernel/vfs_nodes.hpp>
+
+namespace kernel::vfs {
+// Read-side topology leases coexist with disjoint directory mutations. Rename
+// takes the writer lease; it cannot change ancestry during a resolver/getcwd walk.
+// No upgrade/recursion. Backend lookup/entry callbacks inherit the caller's lease.
+class NamespaceRead {
+public:
+    NamespaceRead();
+    ~NamespaceRead();
+    NamespaceRead(const NamespaceRead&) = delete;
+
+private:
+    unsigned token_;
+};
+
+// Kernel mount publication only. This is not a userspace unmount operation:
+// detach preserves existing pins, and the filesystem owner still retires children
+// and cache/backing. A mount has one publication lifetime and no bind aliases.
+class MountBinding {
+public:
+    MountBinding() = default;
+    ~MountBinding();
+    MountBinding(const MountBinding&) = delete;
+    long attach(const Path& covered, const Path& root);
+    void detach();
+
+private:
+    Path root_;
+};
+
+// Trusted in-memory namespace operations, not userspace mutation authority.
+// Writable disk backends will need preparation/commit integration; these calls
+// alone do not form an on-disk metadata transaction.
+// This initial manager caches complete directories (at most 4096 children).
+// The caller interns inode numbers and owns operations/data backing through the
+// inode's final release. namespace_inode returns one owned Node reference.
+// Membership owns children and children own ancestry: retire every child before
+// dropping a filesystem root. Detaching a MountBinding does not do this for you.
+Path namespace_root(uint64_t device);
+Node* namespace_inode(const Path& filesystem_root, uint64_t inode, uint32_t mode, const Operations*,
+                      const uint8_t* data = nullptr, size_t bytes = 0);
+long namespace_link(const Path& directory, const char* name, Node&, Path* result = nullptr,
+                    uint64_t expected_revision = 0);
+long namespace_unlink(const Path& directory, const char* name, bool remove_directory = false);
+long namespace_rename(const Path& source, const char* old_name, const Path& destination,
+                      const char* new_name);
+uint64_t namespace_revision(const Path& directory);
+bool namespace_current(const Path& directory, uint64_t revision);
+
+struct NamespaceStatistics {
+    uint64_t mounts, inodes, dentries;
+};
+
+NamespaceStatistics namespace_statistics();
+void namespace_mutation_test();
+}

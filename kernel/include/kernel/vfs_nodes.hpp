@@ -1,0 +1,64 @@
+#pragma once
+#include <kernel/vfs_path.hpp>
+#include <stddef.h>
+#include <tunix/abi.h>
+
+namespace kernel::thread {
+class Mutex;
+}
+
+namespace kernel::vfs {
+struct Directory;
+struct Filesystem;
+struct Operations;
+
+// Type, mount and operation identity stay immutable. Dynamic metadata uses
+// metadata_lock; names/ancestry use NamespaceRead and the rename writer lease.
+// Bootstrap objects keep their initial owner forever. Dynamic backends install
+// destroy callbacks and take ownership pins on every non-null dependency before
+// publication: dentry -> parent/inode, inode -> mount, mount -> covered path.
+// root/mounted are topology edges, not extra references. A mount publisher must
+// retain its root until detachment; it cannot drop that pin while visible.
+// A root's self-parent is the sole non-owning ancestry edge. Destroy callbacks
+// reclaim only the object itself; release() retires the saved dependency pins.
+struct Mount {
+    Dentry* root;
+    Dentry* covered;
+    uint64_t device;
+    const Filesystem* filesystem;
+    unsigned references = 1;
+    void (*destroy)(Mount*) = nullptr;
+    bool attached = true; // Topology-protected; detached roots cannot escape via covered.
+};
+
+struct Node {
+    Mount* mount;
+    uint64_t inode;
+    uint32_t mode;
+    uint64_t device;
+    const uint8_t* data;
+    size_t bytes;
+    const Operations* operations;
+    uint32_t uid = 0, gid = 0;
+    unsigned references = 1;
+    void (*destroy)(Node*) = nullptr;
+    thread::Mutex* metadata_lock = nullptr;
+    Directory* children = nullptr;
+    uint64_t links = 0; // Dynamic link count; bootstrap stat uses its fixed convention.
+};
+
+struct Dentry {
+    const char* name;
+    Dentry* parent;
+    Node* node;
+    Mount* mounted = nullptr;
+    unsigned references = 1;
+    void (*destroy)(Dentry*) = nullptr;
+    Dentry* directory_next = nullptr;
+    Dentry* hash_next = nullptr;
+    uint64_t cookie = 0;
+    bool linked = true;
+    char* mutable_name = nullptr; // Private inline storage in managed dentries.
+};
+
+}

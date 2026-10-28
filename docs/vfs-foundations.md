@@ -1,0 +1,164 @@
+# VFS ownership and cache foundations
+
+These are the Step 2 foundations from [the filesystem plan](filesystem-plan.md):
+owning paths, a bounded mutable namespace manager, kernel mount publication and
+a shared cache with reserved block I/O resources. Normal boot still uses the
+immutable embedded root/devfs. The new mutation and mount APIs are trusted kernel
+interfaces; public mutation syscalls and persistent disk filesystems come later.
+
+## Owning paths
+
+`vfs::Path` owns a dentry. A dynamic dentry owns its parent and inode, an inode
+owns its mount, and a mount owns its covered path. A root's self-parent is not a
+reference. The mount publisher must pin the mounted root while it is visible;
+`Mount::root` and `Dentry::mounted` are borrowed topology edges. This layout does
+not yet support bind mounts. Bootstrap objects retain their initial owners for
+the boot lifetime.
+
+Backend destroy callbacks free the object itself; the common release code drops
+its saved dependencies afterward. Detached ancestry is reclaimed iteratively,
+so a deep final cwd release cannot exhaust the kernel stack. Atomic reference
+counts require an existing owner or a publication lock when acquiring a pin.
+They do not validate arbitrary pointers or protect names against rename.
+
+Lookup returns owning paths; enumeration returns a copied `tunix_dirent`, never
+a borrowed name. Backends must acquire lookup pins while holding their directory
+publication lock, with an empty output path. Open-file descriptions own their paths; operation pins therefore survive
+both directory removal and descriptor close. Final `File` destruction releases
+that ownership after the backend release callback. Descriptor-table locks still
+cover only slot/pin transactions, never backend calls or final reclamation.
+
+A process holds cwd under a separate short spinlock. Reads and fork copy an
+owning snapshot under that lock; chdir/fchdir swap the new owner under the lock
+and release the displaced path afterward. Exit drops cwd after tasks retire,
+while failed creation and final destruction also clean it up. `CLONE_FILES`
+continues to share descriptor tables without sharing cwd between processes.
+
+Unknown node types are rejected; symlink following waits for an explicit
+confined-traversal design with the disk backends. The managed inode factory
+accepts only regular files and directories, so callers cannot bypass that gate.
+Disk exec remains gated: `vfs::image` accepts only the permanent embedded backend,
+until the loader acquires coherent owning image snapshots in Step 4.
+
+## Namespace synchronization and publication
+
+`vfs_namespace.hpp` supplies link, unlink/rmdir, rename, revision validation and
+kernel mount publication. A writer-preferring topology rwlock protects complete
+resolver/getcwd walks. Lookups, enumeration and ordinary link/unlink hold its
+read side and a sleeping per-directory mutex; disjoint directories can mutate
+concurrently. Rename and mount attach/detach take the writer side. No recursion
+or lock upgrade is allowed; backend lookup/entry callbacks inherit the walker's
+lease. Inode metadata has a separate sleeping mutex. Descriptor-table locks never
+span these operations. Data I/O does not hold the topology lease.
+
+The manager represents complete directories, with at most 4096 children each,
+64 hash buckets and an ordered cookie list. Each change advances a directory
+revision. A prepared link may require the observed revision and fail with EAGAIN
+if stale; no negative lookup cache is retained. This is not an on-disk transaction:
+future disk backends must integrate prepare/commit and coherent inode identity.
+Callers intern inode numbers and retain operation/data backing for the inode's
+lifetime. Namespace owners explicitly retire children before dropping roots;
+membership and ancestry pins otherwise keep the tree alive.
+
+Rename atomically replaces the destination and changes ancestry. Directory hard
+links, ancestry cycles, cross-mount moves, nonempty directory replacement and
+mutation of active mountpoints are rejected. Open files retain removed inodes;
+stat exposes zero links after the final unlink. Directory enumeration snapshots
+the complete record while locked, drops topology/directory locks before user
+copyout and advances the cookie only after successful copying. Cookies may have
+holes; renamed entries receive new cookies. Concurrent mutation can therefore
+change what a continuing enumeration sees, without exposing borrowed storage.
+
+`MountBinding` owns the root before publishing the cover edge. It accepts only
+managed roots and gives each mount one publication lifetime. It rejects mount
+stacking, bind aliases and cycles, including ownership cycles through detached
+covers. Detach removes the visible edge while retaining existing path pins;
+`..` clamps at the detached root and getcwd fails with ENOENT. The mount keeps
+its former cover alive until final reclamation. This is not ordinary userspace
+unmount admission: busy checks, child retirement and cache/backing teardown still
+belong to the filesystem owner and future mount policy.
+
+## Native pathname ABI
+
+`TU_FS_ABI_VERSION=2` expands `tunix_dirent::d_name` to 256 bytes. `TU_NAME_MAX`
+is 255 bytes excluding NUL, and `TU_PATH_MAX` is 4096 including NUL. Native libc
+uses the same record and publishes `NAME_MAX=255` and `PATH_MAX=4096`. Rebuild
+native applications; this changes a fixed record layout, not just a libc macro.
+Old undersized getdents buffers fail with EINVAL. There is no compatibility
+translation for old binaries.
+
+Ordinary file syscalls and exec pathnames accept up to 4095 bytes. Components
+are checked in the resolver itself. `getcwd` constructs the result backward in
+bounded caller storage instead of imposing a separate depth-16 pointer array.
+The ELF interpreter field remains limited to 127 bytes pending loader work.
+
+## Shared cache
+
+`kernel/include/kernel/file_cache.hpp` defines a backend object and a move-only
+page lease. A backend object is an immutable identity with an owned I/O context;
+it must not rely on a borrowed inode pointer. Cache entries pin this object until
+eviction. Backend reads fill a complete 4096-byte page, including holes/tails.
+File-data and filesystem-metadata objects use the same cache mechanism.
+Embedded immutable files continue reading their permanent bytes directly.
+
+The initial pool contains 128 pages (512 KiB), indexed by a 64-bucket hash table.
+A short IRQ-safe index lock protects identity and pins. Per-page sleeping mutexes
+serialize contents; I/O and backend destruction occur outside the index lock.
+Miss replacement scans a bounded clock-hand order. There is no background
+writeback yet. Clean unpinned pages can be reclaimed explicitly; dirty, pinned or
+failed objects cannot be discarded.
+
+Ordinary file data may occupy at most 120 entries. Eight slots remain available
+for metadata. Exhaustion returns EAGAIN instead of initiating hidden writeback
+under a lock. AHCI additionally reserves two request slots and two boot-allocated
+4-KiB staging buffers per port for `block::Service::writeback`. Ordinary traffic
+has 32 separate slots and cannot consume those resources. Cache reads, writes
+and flushes use this reserve; reserved transfers cannot exceed one page. Both
+classes retain one FIFO and one active command, so flush cannot overtake writes.
+The block metadata identity must be created before allocation pressure. Reserved
+submission then allocates no staging memory; exhausted reserved slots return
+retryable EAGAIN. These bounds provide capacity, not a latency guarantee or an
+automatic retry/recovery worker.
+
+A lease owns one page lock. Drop it before acquiring another page, calling flush
+or reclaim, or releasing related namespace locks. `writable()` checks write
+support and marks the page dirty before exposing a mutable pointer. Each such
+admission advances a version. A flush serializes on the backing object, writes
+dirty pages and retains their pins/dirty state until the backend durability fence
+succeeds. It clears only unchanged versions; concurrent newer writes remain dirty.
+Neither a page write nor QEMU termination alone substitutes for a device flush.
+
+Backend EAGAIN explicitly means no publication and allows a later explicit retry.
+Other write/fence errors become sticky, retain dirty data and reject further
+access/writeback; uncertain writes are never replayed automatically. Failed reads
+publish no lease and may be retried. Recovery/reset and error-reporting semantics
+for filesystem fsync are later work.
+
+The block adapter returns one shared, boot-owned metadata identity per registered
+device. It copies whole 4-KiB pages through the kernel block API and propagates
+ATA cache flush. Device sector counts must be page-aligned. Partition views,
+raw-write exclusion and metadata-versus-file-data alias rules belong to the next
+mount/filesystem stages; this adapter grants no userspace raw disk authority.
+
+## Validation
+
+`make test-vfs-path` runs the production reference implementation with ASan/UBSan:
+concurrent pins, copy/move/self-assignment, last-owner reclamation and 20,000
+levels of detached ancestry. It is part of `make test`.
+
+SELF_TESTS builds run real kernel fixtures for open/unlink and descriptor-close
+lifetime, hard links, replacement rename, revision invalidation, mount cycles,
+concurrent lookup/mutation and getcwd/rename, copied enumeration during mutation,
+failed-copy cookie preservation and exact namespace reclamation. They also cover
+cache hits, pin-protected reclaim, retryable reads, concurrent dirty
+versions, full dirty-data pressure, metadata-reserve progress and failed-flush
+retention. The last fixture intentionally retains one dirty page for the rest
+of the test boot; production builds contain no such injection.
+
+Userspace tests exercise existing descriptor/fork/exec/confinement behavior,
+255/256-byte components, 4095/4096-byte paths, long exec paths and concurrent cwd
+changes. BIOS/UEFI and Bash tests cover the updated directory ABI. Normal AHCI
+test profiles additionally verify shared metadata identity and real cache
+read/write/flush with all 32 ordinary slots occupied and ordinary staging
+allocation denied. Both IOMMU vendors and BIOS/UEFI use disposable disks. Preserve required MWAITX, AUTO and masked
+service checks when changing process/descriptor ownership.

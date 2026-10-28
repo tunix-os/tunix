@@ -16,8 +16,8 @@ only with its stated validation; helpers alone do not qualify live hardware.
 2. Mutable VFS: owning inode/dentry/mount/path/cwd references, directory and inode
    mutation locking, open-unlink lifetime, namespace invalidation, unified file
    data cache, metadata buffers, bounded reclaim and writeback reserves. Expand
-   pathname/dirent limits, with a deliberate native ABI update. Symlink traversal
-   must preserve capability-mode confinement beneath delegated directories.
+   pathname/dirent limits, with a deliberate native ABI update. Reject symlinks
+   until confined traversal is integrated with Step 3's disk backends.
 3. GPT/MBR partition views and read-only FAT32/ext2. Check every on-disk extent
    and feature. FAT: short/long names, Unicode/case policy, active/mirrored FATs,
    chain-loop checks. ext2: 1/2/4-KiB blocks, direct/indirect maps, sparse files,
@@ -78,8 +78,7 @@ The bounded kernel block/AHCI implementation is complete for the reviewed virtua
 provider. See [the storage contract](storage.md) for API ownership, DMA lifetime,
 fault attribution, test commands and limits. `AHCI_BOOT=1` is explicit; ordinary
 boot retains its current disks. The driver owns only an additional isolated Q35
-controller, never the chipset/boot controller. FAT32/ext2 and mutable VFS work
-have not started.
+controller, never the chipset/boot controller. FAT32/ext2 have not started; the Step 2 checkpoint below records VFS progress.
 
 Implemented: checked block geometry/lifecycle/FIFO, immutable device registry,
 owned request buffers, per-port workers, shared remapped INTx, isolated DMA,
@@ -104,9 +103,36 @@ recorded real hardware attempts with zero PAUSE fallback. The full host suite,
 focused final storage tests and GPR audits passed. No physical or performance
 qualification is claimed.
 
-Next is Step 2: mutable VFS ownership, namespace locking and cache foundations.
-Keep filesystem authority, exec image backing and disk durability gates from the
-plan above; storage transport success alone does not satisfy them.
+## Step 2 checkpoint
+
+Complete for the bounded kernel interfaces. This implements owning inode/dentry/mount/path/cwd
+references through actual lookup/open/fork/exec/exit paths; a bounded shared cache
+with hashed identity, page locks, dirty versions, metadata-slot reserve and sticky
+writeback errors; and a real AHCI metadata-cache adapter. The native directory
+record/path limits are deliberately updated together. Managed namespaces now
+have per-directory/inode locks, rename serialization, link/unlink lifetime,
+revision validation and copied enumeration records. Kernel mount publication
+preserves detached paths and rejects topology/ownership cycles. Two reserved
+AHCI slots with preallocated page buffers permit cache I/O despite ordinary
+request-slot exhaustion and denied staging allocation. See
+[VFS foundations](vfs-foundations.md) for ownership, bounds and validation.
+
+Normal boot still uses immutable embedded root/devfs. The manager holds complete
+directories (4096 children maximum), and its APIs are trusted kernel operations,
+not disk metadata transactions or userspace mutation authority. Step 3 must
+integrate disk inode identities and confined symlink traversal; unsupported node
+types remain rejected meanwhile. Public mutation/permission operations,
+writeback policy and ordinary busy-unmount admission belong to later stages.
+No disk filesystem, partition parser or disk executable support is claimed here.
+
+Validated on 2026-10-28: full host suite/GPR audit, userspace lifecycle/path tests,
+UEFI and framebuffer keyboard tests, Bash, four AMD-Vi/VT-d BIOS/UEFI AHCI cache
+profiles, and required MWAITX/AUTO/masked service execution all passed. Local
+results for the namespace/reserve checkpoint are retained in
+`build/namespace-results/results.json` and its logs; `userspace-final.log` covers
+the additional detached-cover cycle regression. The earlier ownership/cache
+checkpoint remains in `build/vfs-results`. Next is Step 3's partition views and
+read-only filesystem integration.
 
 Protocol references:
 - [Intel AHCI 1.3.1](https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/serial-ata-ahci-spec-rev1-3-1.pdf)

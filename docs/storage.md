@@ -36,8 +36,12 @@ identities are never reused. Callers own their handles and must not release a
 handle concurrently with another operation on that handle. Requests validate
 sector arithmetic, device bounds, transfer size and flush support before dispatch.
 
-Each port has 32 generation-tagged FIFO slots and a 64-KiB transfer limit. Flush
-cannot overtake preceding work. Submission snapshots writes into owned staging;
+Each port has 32 ordinary generation-tagged slots with a 64-KiB transfer limit,
+plus two dedicated writeback slots with a 4-KiB limit. Both classes share one
+FIFO; flush cannot overtake preceding work. Ordinary submission allocates staging;
+writeback submission uses two boot-allocated page buffers, permanently bound to
+the reserved slot IDs. These buffers are CPU staging, separate from the DMA arena.
+Submission snapshots writes into owned staging;
 reads copy into the caller's buffer only after successful completion. A caller
 may release its original write buffer after submit returns. Waiting and memory
 allocation occur in ordinary thread context. No descriptor/VFS locks are involved.
@@ -53,7 +57,8 @@ cache-flush command are the only runtime commands. The codec supports 512- and
 logical sectors, so 4096-byte logical sectors have host coverage only.
 
 Queued cancellation produces a terminal result without hardware publication.
-Active cancellation is refused. Completed/cancelled requests release staging;
+Active cancellation is refused. Releasing completed/cancelled requests frees
+ordinary staging or makes the reserved slot/buffer reusable;
 stale or double releases fail. A full queue returns `busy` without publication.
 An uncertain request cannot be released or retried under the same identity.
 
@@ -111,6 +116,10 @@ It checks real IRQs, reads/writes, bounds, queued flush ordering, concurrent
 producers, write-buffer snapshots, queue exhaustion/cancellation, retained uncertain
 backing, BME readback,
 late completion, untouched disk extents, keyboard/SCI progress and NIC admission.
+The normal profile also fills all 32 ordinary slots with retained completed
+requests, denies ordinary staging allocation and requires real shared-cache
+read/write/flush to complete through the reserved slots. Host queue tests verify
+that reserved requests retain FIFO order and reject transfers over 4 KiB.
 Unit overflow closes NIC admission too; group refusal stops before DMA activation.
 The successful profile checks command traces for actual ATA flushes, then kills
 QEMU without graceful shutdown and verifies data. No host block device, loop

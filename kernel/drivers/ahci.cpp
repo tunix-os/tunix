@@ -48,6 +48,11 @@ struct Port {
     thread::Completion interrupt;
     uint64_t wake_sequence = 0, progress = 0, irqs = 0, issued = 0;
     Pending pending[block::Queue::capacity]{};
+    // Private staging, not DMA-mapped. Bound permanently to reserved slot IDs.
+    memory::PageAllocation reserve[block::Queue::reserve]{};
+#if TUNIX_AHCI_TEST
+    bool deny_staging = false;
+#endif
 };
 
 struct Controller {
@@ -415,6 +420,11 @@ bool start() {
                 if (!c.engine->wait(mapped))
                     return startup_failed(__LINE__);
             }
+            for (auto& staging : port.reserve) {
+                staging = memory::allocate_pages(1);
+                if (!staging.base)
+                    return startup_failed(__LINE__);
+            }
             port.regs[0] = port.iova;
             port.regs[1] = 0;
             port.regs[2] = port.iova + 1024;
@@ -562,6 +572,26 @@ block::Error submit(unsigned disk, const block::Request& request, const void* so
         return error;
     if (request.operation == block::Operation::write && !source)
         return block::Error::invalid;
+    if (request.service == block::Service::writeback) {
+        Lock lock(port.mutex);
+        block::Ticket ticket;
+        if (failed())
+            return block::Error::uncertain;
+        if (!port.queue->submit(request, ticket))
+            return block::Error::busy;
+        auto staging = port.reserve[ticket.slot - block::Queue::ordinary_capacity];
+        if (request.operation == block::Operation::write)
+            copy(staging.base, source, request.bytes);
+        port.pending[ticket.slot] = {staging, request, ticket.generation};
+        output = {disk, ticket};
+        __atomic_add_fetch(&port.wake_sequence, uint64_t(1), __ATOMIC_RELEASE);
+        port.changed.wake_all();
+        return block::Error::none;
+    }
+#if TUNIX_AHCI_TEST
+    if (request.bytes && __atomic_load_n(&port.deny_staging, __ATOMIC_ACQUIRE))
+        return block::Error::no_memory;
+#endif
     auto staging = request.bytes ? memory::allocate_pages((request.bytes + 4095) / 4096)
                                  : memory::PageAllocation{};
     if (request.bytes && !staging.base)
@@ -645,7 +675,8 @@ bool release(Handle handle) {
         staging = port.pending[handle.ticket.slot].staging;
         port.pending[handle.ticket.slot] = {};
     }
-    return !staging.base || memory::free_pages(staging);
+    return handle.ticket.slot >= block::Queue::ordinary_capacity || !staging.base ||
+           memory::free_pages(staging);
 }
 
 bool statistics(unsigned disk, Statistics& out) {
@@ -661,6 +692,11 @@ bool statistics(unsigned disk, Statistics& out) {
     return true;
 }
 #if TUNIX_AHCI_TEST
+void deny_staging(unsigned disk, bool deny) {
+    if (disk < disks())
+        __atomic_store_n(&controller->disks[disk]->deny_staging, deny, __ATOMIC_RELEASE);
+}
+
 bool inject_unmapped(unsigned disk, bool data) {
     if (disk >= disks())
         return false;

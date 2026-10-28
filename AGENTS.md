@@ -105,7 +105,7 @@ See `docs/amd-validation.md` and `docs/synchronization.md`.
 | `kernel/console.cpp`, `kernel/debug.cpp` | Scoped foreground colors, shared kernel formatter and serialized printf/log records |
 | `kernel/tests/` | Boot self-tests and opt-in performance measurements |
 | `kernel/sys/` | Syscall dispatch, checked user buffers, console descriptors |
-| `kernel/fs/` | Kernel VFS, embedded root/devfs, file/descriptor ownership |
+| `kernel/fs/` | Kernel VFS, owning paths, embedded root/devfs, shared cache and file/descriptor ownership |
 | `kernel/ipc/` | Bounded copied transports, UNIX stream/sequenced-packet pairs and readiness |
 | `include/tunix/` | Shared process, signal and IRQ ABI |
 | `userspace/` | Static init/libc, native Bash tests, future services |
@@ -719,9 +719,10 @@ select compatible KVM CPUs and SMP, as for test-userspace. A SELF_TESTS=0 image 
 
 Keep file descriptions shared across dup/fork and fd flags separate. CLONE_FILES
 shares tables; exec unshares before CLOEXEC. Pin descriptions under the short
-table lock, then invoke/release backends after unlocking. No global VFS lock
-spans lookup/device calls. Namespace nodes/dentries/mounts are currently permanent
-and immutable; mutable filesystems must add owning path references and locking.
+table lock, then invoke/release backends after unlocking. A topology read lease
+spans pathname walks and backend lookup/enumeration; data/device operations hold
+no topology lease. Root/devfs are permanent and immutable; managed namespaces
+use owning paths and mutation locks described in the foundations section below.
 Cwd is independently inherited; CLONE_FS is unsupported. Read `docs/vfs.md` before
 extending the interface, rather than assuming full POSIX/Linux binary compatibility.
 
@@ -732,7 +733,7 @@ IRQ chains, ACPI source overrides, bounded controller polling and IRQ-core EOI.
 Terminal waits hold no file/terminal mutex while sleeping; signals/termination
 wake readers, and checked EFAULT copies must not consume queued input.
 Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control, ISIG, USB/mouse,
-LED updates, extra layouts, mutable namespaces, disk filesystems,
+LED updates, extra layouts, public namespace mutation syscalls, disk filesystems,
 pathname IPC integration and actual userspace filesystem/device backends remain deferred.
 
 ## VM/isolation/loader validation additions
@@ -1162,6 +1163,54 @@ real DMA/INTx/flush, injected errors/timeouts/faults and group refusal. Retain
 runner readbacks/hashes. Include production (`AHCI_TEST=0`) and debug boots,
 NIC/unit-containment regressions and explicit MWAITX/AUTO/masked service coverage
 for shared ownership/fault changes. Live logical sectors are 512 bytes; 4096-byte
-logical sectors have host-only coverage. NCQ, recovery, physical storage, mutable
-VFS, filesystems and disk executables remain later work. Do not enable data disks
+logical sectors have host-only coverage. NCQ, recovery, physical storage, disk
+filesystems and disk executables remain later work. Do not enable data disks
 or overwrite persistent images implicitly in ordinary build/run targets.
+
+## VFS namespace/cache foundations (2026-10-28)
+
+Read `docs/vfs-foundations.md` and the Step 2 checkpoint in
+`docs/filesystem-plan.md`. Lookup, open descriptions and cwd now hold `vfs::Path`;
+copy under the publisher's lock and reclaim displaced references after unlocking.
+Dynamic dentries pin ancestry/inodes, inodes pin mounts; destroy callbacks free
+only their object. Bootstrap owners remain boot-long. Process exit/failure cleanup
+must release cwd, and File destruction must run its Path destructor.
+
+`vfs_namespace.hpp` provides trusted kernel link/unlink/rename, revision checks
+and MountBinding publication. Topology readers span walks; rename and attach/detach
+take the writer lease. No recursion/upgrade; callbacks inherit the walker's lease.
+Ordinary mutations share topology and lock individual directories; inode metadata
+has a separate mutex. Enumeration copies full records under locks, then drops
+namespace locks before user copyout and advances cookies only after success.
+Complete managed directories have a 4096-child limit and 64 hash buckets. No
+negative cache is retained. Callers intern inode identities and retain ops/data
+backing; explicitly retire children before dropping roots. MountBinding permits
+one publication lifetime, preserves detached path pins, and rejects cycles through
+both attached and detached cover ownership. It is not a userspace busy-unmount
+policy or disk metadata transaction. Root/devfs remain immutable in normal boot.
+
+Native filesystem ABI v2 uses 255-byte names, 4095-byte pathnames and 256-byte
+`dirent.d_name`; rebuild libc/apps together. Exec pathname copying uses the same
+limit, while PT_INTERP remains 127 bytes. Unsupported node types fail closed;
+mutable disk image snapshots and confined symlink following are still pending.
+
+The 128-page shared cache pins backend identities, hashes lookups and performs I/O
+outside the index lock. Leases hold one page mutex; release before flush or
+acquiring another page. Flush retains pins/dirty versions through the durability
+fence. Only explicitly unpublished EAGAIN is retryable; other write/fence errors
+retain dirty backing and forbid replay. Eight metadata slots are reserved. AHCI
+has 32 ordinary request slots plus two writeback slots with boot-allocated 4-KiB
+staging; both classes retain one FIFO. Block-cache reads/writes/flush use reserved
+submission without runtime staging allocation. Prepare the shared per-device
+metadata identity before memory pressure. Exhausted reserves return EAGAIN;
+there is no background retry or raw userspace disk access.
+`test-vfs-path` is a sanitizer host test in `make test`. SELF_TESTS covers dynamic
+namespace reclamation, concurrent lookup/mutation and getcwd/rename, copied
+enumeration, mount-cycle rejection and cache concurrency/pressure/failure.
+Userspace tests cover long paths/exec and cwd races. Normal `test-ahci` profiles
+require real cache read/write/flush with all ordinary slots occupied and ordinary
+staging allocation denied. Include both IOMMU vendors, BIOS/UEFI/Bash and
+MWAITX/AUTO/masked service regressions. Results for this checkpoint are in
+`build/namespace-results`. Step 2's bounded kernel foundations are complete;
+partition views and read-only disk filesystems are next. Public mutation syscalls,
+disk transactions and unmount policy remain later filesystem integration work.

@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/spinlock.hpp>
+#include <kernel/vfs_path.hpp>
 #include <kernel/wait.hpp>
 #include <tunix/abi.h>
 #include <kernel/credentials.hpp>
@@ -13,8 +14,9 @@ struct Dentry;
 // adapters can provide these operations without changing pathname semantics.
 struct Filesystem {
     const char* name;
-    long (*lookup)(Dentry&, const char*, Dentry*&);
-    long (*entry)(Dentry&, int64_t, Dentry*&, const char*&);
+    long (*lookup)(Dentry&, const char*, Path&);
+    // Copy name, inode and next cookie under the backend directory lock.
+    long (*entry)(Dentry&, int64_t, tunix_dirent&);
 };
 struct File;
 
@@ -52,7 +54,7 @@ struct File {
     }
 
     Node* node = nullptr;
-    Dentry* entry = nullptr;
+    Path entry;
     const Operations* operations = nullptr;
     thread::Mutex position_lock;
     thread::Mutex flags_lock; // Serializes flag changes with checked attribute snapshots.
@@ -80,17 +82,20 @@ struct Files {
     unsigned capacity = initial_descriptors; // Grows under lock, never shrinks.
 };
 
-// The bootstrap namespace is immutable: nodes/mounts have permanent lifetime.
-// Mutable filesystems must introduce owning path references before reclamation.
+// Every successful lookup returns an owning path. Backends must pin results
+// while holding their directory lock; callers never receive an unowned lookup.
 bool initialize();
-Dentry* root();
-long resolve(Dentry* base, const char* path, Dentry*& result,
+#if TUNIX_SELF_TESTS
+void namespace_self_test();
+#endif
+Path root();
+long resolve(const Path& base, const char* path, Path& result,
              const security::Credentials* credentials = nullptr);
 bool permitted(const Node& node, const security::Credentials& credentials, unsigned access);
 long path(Dentry& node, char* output, size_t capacity);
 bool directory(const Node& node);
 bool directory(const Dentry& entry);
-long image(Dentry* base, const char* path, const uint8_t*& data, size_t& bytes,
+long image(const Path& base, const char* path, const uint8_t*& data, size_t& bytes,
            const security::Credentials* credentials = nullptr);
 void stat(const Node& node, tunix_stat& output);
 void stat(const Dentry& entry, tunix_stat& output);
@@ -131,7 +136,7 @@ void stat(File& file, tunix_stat& output);
 long rights_get(Files& files, int descriptor, uint64_t& result);
 long rights_limit(Files& files, int descriptor, uint64_t rights);
 void put(File* file);
-long open(Files& files, Dentry* base, const char* path, unsigned flags,
+long open(Files& files, const Path& base, const char* path, unsigned flags,
           const security::Credentials* credentials = nullptr);
 long close(Files& files, int descriptor);
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec);

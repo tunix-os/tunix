@@ -49,9 +49,12 @@ absolute/relative names, repeated slashes, `.`, `..`, trailing slashes, and moun
 crossing. `..` at the devfs root returns to `/`; `..` at `/` stays there.
 
 The root and devfs are explicitly initialized before init. Directory entries,
-nodes and mounts have permanent lifetime and immutable metadata in this first
-version. Child lookup/enumeration scan the small bootstrap table; there is no
-namespace-wide runtime lock. `Filesystem` lookup/enumeration operations and
+nodes and mounts keep boot-long initial owners and immutable metadata. Owning
+paths now protect lookup results, open files and cwd; dynamic objects use explicit
+reclamation callbacks. See [VFS foundations](vfs-foundations.md). Child lookup/enumeration scan the small bootstrap table. A shared topology lease
+protects walks against rename/mount changes; managed directories have individual
+mutation locks. Enumeration returns copied records and releases namespace locks
+before user copyout. `Filesystem` lookup/enumeration operations and
 file `Operations` are separate backend interfaces. A bootstrap device registry
 associates names and major/minor identifiers with character-device operations.
 
@@ -59,13 +62,15 @@ Future userspace device adapters need IPC, authenticated service handles,
 cancellation and server-death handling. Filesystems and the page cache remain
 kernel-owned under the [hybrid architecture](userspace-kernelspace-split.md). The interfaces can block and
 return errors, and no descriptor-table spinlock spans a backend call. They do
-not yet implement remote services. Mutable namespaces will additionally need
-owning path/node references, directory mutation locks and cache invalidation.
+not yet implement remote services. Trusted kernel APIs now provide bounded
+mutable namespaces, directory revisions, link/unlink/rename and mount publication.
+Normal root/devfs remain immutable; disk transaction integration is still pending.
 Exec obtains a permanent immutable image view from the embedded backend after
 VFS lookup; future mutable executable backing will need explicit ownership.
 
-There are no disk filesystems, writable files, creation/unlink/rename, symlinks,
-user mount/unmount calls or page cache. A separate opt-in [kernel block/AHCI
+There are no disk filesystems, writable regular files, public creation/unlink/rename,
+symlinks or user mount/unmount calls. A bounded shared cache exists for upcoming file-data
+and metadata backends; embedded reads still use permanent bytes directly. A separate opt-in [kernel block/AHCI
 backend](storage.md) exists but is not yet connected to the VFS. Immutable nodes are root-owned
 with fixed modes; process credentials now enforce search/open/execute permissions.
 Console/tty nodes are 0600, while null/zero are 0666. Account databases and mutable
@@ -101,10 +106,11 @@ terminal input, rather than receiving duplicate keystrokes.
 Checked transfer adapters keep raw user pointers out of backends. A failed
 terminal copy leaves its staged input available; failed directory copying does
 not advance that entry's cookie. Character devices reject lseek with ESPIPE.
-Unsupported creation/truncation fails with EROFS. Pathnames are limited to 1023
-bytes (exec currently 127), components to 63 bytes, and tables to 256 descriptors
+Unsupported creation/truncation fails with EROFS. Pathnames (including exec) are limited to 4095
+bytes, components to 255 bytes, and tables to 256 descriptors
 (32 inline slots, doubling on demand).
 Tunix's fixed-width stat, dirent and termios layouts are not Linux binary ABI.
+Filesystem ABI v2 expands the fixed directory record; rebuild native applications.
 
 ## Descriptor authority
 

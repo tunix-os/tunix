@@ -13,7 +13,10 @@ Queue::Slot* Queue::get(Ticket ticket) {
 bool Queue::submit(const Request& request, Ticket& ticket) {
     if (stopped_ || order_ == UINT64_MAX || validate(geometry_, request) != Error::none)
         return false;
-    for (unsigned i = 0; i < capacity; ++i) {
+    const bool reserved = request.service == Service::writeback;
+    const auto begin = reserved ? ordinary_capacity : 0;
+    const auto end = reserved ? capacity : ordinary_capacity;
+    for (unsigned i = begin; i < end; ++i) {
         auto& slot = slots_[i];
         if (slot.life.enqueue(slot.generation)) {
             slot.request = request;

@@ -1,5 +1,6 @@
 #include <kernel/ahci.hpp>
 #include <kernel/block_device.hpp>
+#include <kernel/block_cache.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/console.hpp>
 #include <kernel/heap.hpp>
@@ -71,7 +72,7 @@ void test() {
                 } while (!active.commands);
                 require(!block::cancel(write));
 
-                block::Io queued[block::Queue::capacity - 1];
+                block::Io queued[block::Queue::ordinary_capacity - 1];
                 for (auto& io : queued)
                     require(block::submit(device, {block::Operation::read, 0, 1, 512}, nullptr,
                                           io) == block::Error::none);
@@ -79,8 +80,8 @@ void test() {
                 require(block::submit(device, {block::Operation::read, 0, 1, 512}, nullptr,
                                       extra) == block::Error::busy);
                 // Leave one queued read for controller containment to cancel.
-                abandoned = queued[block::Queue::capacity - 2];
-                for (unsigned n = 0; n < block::Queue::capacity - 2; ++n) {
+                abandoned = queued[block::Queue::ordinary_capacity - 2];
+                for (unsigned n = 0; n < block::Queue::ordinary_capacity - 2; ++n) {
                     const auto io = queued[n];
                     require(block::cancel(io));
                     require(block::wait(io) == block::Error::cancelled && block::release(io));
@@ -164,6 +165,39 @@ void test() {
         require(statistics(disk, stats) && stats.interrupts >= 4 && !stats.failed &&
                 stats.bus_master);
     }
+    auto* cached = cache::block_object(*block::device(0));
+    auto* alias = cache::block_object(*block::device(0));
+    require(cached && alias == cached);
+    block::Io held[block::Queue::ordinary_capacity];
+    for (auto& io : held) {
+        require(block::submit(*block::device(0), {block::Operation::read, 0, 1, 512}, nullptr,
+                              io) == block::Error::none);
+        require(block::wait(io, buffer, 65536) == block::Error::none);
+    }
+    block::Io refused;
+    require(block::submit(*block::device(0), {block::Operation::read, 0, 1, 512}, nullptr,
+                          refused) == block::Error::busy);
+#if TUNIX_AHCI_TEST
+    deny_staging(0, true);
+    require(block::submit(*block::device(0), {block::Operation::read, 0, 1, 512}, nullptr,
+                          refused) == block::Error::no_memory);
+#endif
+    cache::Lease page;
+    require(!cache::acquire(*cached, 16, page));
+    require(page.data()[0] == 0xa5);
+    require(page.writable()); // Rewrite identical bytes through real block writeback.
+    page.reset();
+    require(!cache::flush(*cached) && cache::reclaim() == 1);
+#if TUNIX_AHCI_TEST
+    deny_staging(0, false);
+#endif
+    for (auto io : held)
+        require(block::release(io));
+    console::write(
+        "ahci-test: reserved writeback completed with normal slots full and staging allocation denied\n");
+    cache::release(alias);
+    cache::release(cached);
+    console::write("ahci-test: shared metadata cache and real SATA writeback/flush passed\n");
     require(memory::deallocate(buffer));
     console::write("ahci-test: real reads/writes, queued flush, two ports and bounds passed\n");
 }

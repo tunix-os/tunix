@@ -124,7 +124,8 @@ struct Process {
     tunix_siginfo info[65]{};
     Actions* actions = nullptr;
     Files* files = nullptr;
-    vfs::Dentry* cwd = nullptr; // Permanent bootstrap node, independently inherited.
+    SpinLock cwd_lock; // Pin/swap only; final path release occurs after unlocking.
+    vfs::Path cwd;
     SpinLock authority_lock;
     security::Credentials credentials;
     unsigned creation_mask = 0022;
@@ -132,6 +133,20 @@ struct Process {
     uint64_t capabilities = 0;    // Explicit device authority, independent of UID.
     thread::WaitQueue events;
 };
+
+// Threads share cwd, while fork takes an independent owning snapshot.
+inline vfs::Path current_directory(Process& process) {
+    LockedIrq guard(process.cwd_lock);
+    return process.cwd;
+}
+
+inline void set_directory(Process& process, const vfs::Path& path) {
+    vfs::Path replacement(path);
+    {
+        LockedIrq guard(process.cwd_lock);
+        process.cwd.swap(replacement);
+    }
+}
 
 // Queue lifetime extends through deregistration under tasks_lock. Signal/exit
 // wakeups hold that same lock, so no pointer can outlive its blocked operation.

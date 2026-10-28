@@ -17,8 +17,10 @@ NUMA placement and SMT capacity weighting remain deferred. Performance-only sche
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
 An opt-in [kernel block/AHCI backend](storage.md) now supports isolated virtual
-data disks, asynchronous reads/writes and cache flush. Filesystem integration
-remains the next storage milestone.
+data disks, asynchronous reads/writes and cache flush. Owning VFS paths and
+[bounded namespace/cache foundations](vfs-foundations.md) are implemented,
+including kernel link/unlink/rename and reserved writeback resources. Disk
+filesystem integration and public mutation syscalls remain future work.
 
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
 The initial service authority uses compiled kernel role policy, with

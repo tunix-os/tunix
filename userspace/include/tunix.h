@@ -190,7 +190,7 @@ struct dirent {
     int64_t d_off;
     uint16_t d_reclen;
     uint8_t d_type, reserved[5];
-    char d_name[64];
+    char d_name[TU_NAME_MAX + 1];
 };
 typedef struct tunix_directory DIR;
 

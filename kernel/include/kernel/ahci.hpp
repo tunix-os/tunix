@@ -35,6 +35,7 @@ struct Statistics {
 
 bool statistics(unsigned disk, Statistics&);
 #if TUNIX_AHCI_TEST
+void deny_staging(unsigned disk, bool deny);
 bool inject_unmapped(unsigned disk, bool data);
 #endif
 void test();

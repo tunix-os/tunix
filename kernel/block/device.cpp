@@ -2,7 +2,7 @@
 
 namespace kernel::block {
 namespace {
-constinit Device devices[16]{};
+constinit Device devices[max_devices]{};
 size_t count;
 
 bool registered(const Device* object) {
@@ -15,7 +15,7 @@ bool registered(const Device* object) {
 
 const Device* register_device(Geometry geometry, void* context, Operations operations) {
     const auto index = device_count();
-    if (index == 16 || !operations.submit || !operations.cancel || !operations.wait ||
+    if (index == max_devices || !operations.submit || !operations.cancel || !operations.wait ||
         !operations.release ||
         validate(geometry, {Operation::read, 0, 1, geometry.sector_bytes}) != Error::none)
         return nullptr;

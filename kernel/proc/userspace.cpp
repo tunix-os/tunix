@@ -1,6 +1,8 @@
 #include <kernel/device_runtime.hpp>
 #include <kernel/service_image.hpp>
 #include "user_internal.hpp"
+#include <kernel/file_cache.hpp>
+#include <kernel/vfs_namespace.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/console.hpp>
@@ -113,6 +115,7 @@ void destroy_process_storage(Process* process) {
     }
     auto charge = static_cast<task_resource::Ticket&&>(process->charge);
     auto* account = process->resource_owner;
+    process->cwd.reset();
     memory::deallocate(process);
     release_user_process(account);
 }
@@ -223,7 +226,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             p->capability_mode = parent->capability_mode;
             p->capabilities = parent->capabilities;
         }
-        p->cwd = __atomic_load_n(&parent->cwd, __ATOMIC_ACQUIRE);
+        p->cwd = current_directory(*parent);
         if (flags & TU_CLONE_SIGHAND) {
             release_actions(p->actions);
             p->actions = parent->actions;
@@ -901,6 +904,7 @@ void reap_task(Task& task) {
     auto* files = p.files;
     p.files = nullptr;
     release_files(files);
+    set_directory(p, {});
     release_owned_space(*p.space);
     p.space = nullptr;
     reparent_children(p);
@@ -1350,14 +1354,14 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     if (capability_mode(p))
         return -TU_EPERM; // Descriptor-based exec is a later explicit capability API.
     const auto authority = credentials(p);
-    char name[128];
+    char name[TU_PATH_MAX];
     const auto path_error = string(*p.space, path, name, sizeof(name));
     if (path_error)
         return path_error;
     const uint8_t* data;
     size_t bytes;
     const auto lookup_error =
-        vfs::image(__atomic_load_n(&p.cwd, __ATOMIC_ACQUIRE), name, data, bytes, &authority);
+        vfs::image(current_directory(p), name, data, bytes, &authority);
     if (lookup_error)
         return lookup_error;
     const Image image{data, data + bytes};
@@ -1728,6 +1732,11 @@ bool start() {
                    terminal::initialize();
                    if (!vfs::initialize())
                        debug::panic("vfs", "namespace initialization failed");
+#if TUNIX_SELF_TESTS
+                   vfs::namespace_self_test();
+                   vfs::namespace_mutation_test();
+                   cache::self_test();
+#endif
                    if (!service_image::initialize())
                        debug::panic("service-image", "build authentication failed before userspace");
                    if (TUNIX_SELF_TESTS) {

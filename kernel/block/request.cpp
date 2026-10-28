@@ -2,6 +2,9 @@
 
 namespace kernel::block {
 Error validate(const Geometry& geometry, const Request& request) {
+    if ((request.service != Service::ordinary && request.service != Service::writeback) ||
+        (request.service == Service::writeback && request.bytes > Queue::reserve_bytes))
+        return Error::invalid;
     if (!geometry.sectors || !geometry.max_sectors ||
         (geometry.sector_bytes != 512 && geometry.sector_bytes != 4096))
         return Error::invalid;

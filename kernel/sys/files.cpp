@@ -57,9 +57,9 @@ bool confined_path(const char* name) {
     return true;
 }
 
-long base_directory(Process& process, int fd, const char* name, vfs::Dentry*& base) {
+long base_directory(Process& process, int fd, const char* name, vfs::Path& base) {
     if (*name == '/' || fd == TU_AT_FDCWD) {
-        base = __atomic_load_n(&process.cwd, __ATOMIC_ACQUIRE);
+        base = current_directory(process);
         return 0;
     }
     Pin pin{};
@@ -68,7 +68,7 @@ long base_directory(Process& process, int fd, const char* name, vfs::Dentry*& ba
         return error;
     if (!pin.file->node || !vfs::directory(*pin.file->node))
         return -TU_ENOTDIR;
-    base = pin.file->entry; // Immortal bootstrap node; pin need not span lookup.
+    base = pin.file->entry; // Own the path before the descriptor pin is released.
     return 0;
 }
 }
@@ -93,7 +93,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
             return -TU_EINVAL;
         }
         const int dirfd = at ? int(a) : TU_AT_FDCWD;
-        char name[1024];
+        char name[TU_PATH_MAX];
         const auto error = pathname(*process.space, at ? b : a, name, sizeof(name));
         if (error)
             return error;
@@ -104,7 +104,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
             authority.user.effective = authority.user.real;
             authority.group.effective = authority.group.real;
         }
-        vfs::Dentry* base;
+        vfs::Path base;
         const auto base_error = base_directory(process, dirfd, name, base);
         if (base_error)
             return base_error;
@@ -112,7 +112,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
             return vfs::open(files, base, name, unsigned(at ? c : b), &authority);
         if (operation == TU_FSTATAT && (d & ~uint64_t(TU_AT_SYMLINK_NOFOLLOW)))
             return -TU_EINVAL;
-        vfs::Dentry* node;
+        vfs::Path node;
         const auto lookup_error = vfs::resolve(base, name, node, &authority);
         if (lookup_error)
             return lookup_error;
@@ -124,7 +124,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
             vfs::stat(*node, metadata);
             if (!authority.allows(metadata.st_mode, metadata.st_uid, metadata.st_gid, 1))
                 return -TU_EACCES;
-            __atomic_store_n(&process.cwd, node, __ATOMIC_RELEASE);
+            set_directory(process, node);
             return 0;
         }
         tunix_stat status;
@@ -143,9 +143,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         return copy_to(*process.space, at ? c : b, &status, sizeof(status)) ? 0 : -TU_EFAULT;
     }
     if (operation == TU_GETCWD) {
-        char name[1024];
-        const auto result =
-            vfs::path(*__atomic_load_n(&process.cwd, __ATOMIC_ACQUIRE), name, sizeof(name));
+        char name[TU_PATH_MAX];
+        const auto result = vfs::path(*current_directory(process), name, sizeof(name));
         if (result < 0)
             return result;
         if (uint64_t(result) > b)
@@ -220,7 +219,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
             return -TU_ENOTDIR;
         if (!vfs::permitted(*pin.file->node, credentials(process), 1))
             return -TU_EACCES;
-        __atomic_store_n(&process.cwd, pin.file->entry, __ATOMIC_RELEASE);
+        set_directory(process, pin.file->entry);
         return 0;
     case TU_FSTAT: {
         tunix_stat status;

@@ -14,6 +14,9 @@ test-userspace test-user-irqs:
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
 	  --require 'tunix: userspace process and IRQ tests passed' \
+	  --require 'vfs: open/unlink, close-during-I/O and namespace reclamation passed' \
+	  --require 'vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed' \
+	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
 	  --require 'userspace: libc UTC calendar/formatting passed' \
 	  --require 'userspace: libc path access/real IDs/confinement passed' \
 	  --require 'userspace: libc account/sleep/terminal/abort passed' \
@@ -1118,3 +1121,11 @@ test-ahci test-ahci-uefi: ahci-images
 	    $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	    --disk "$(BUILD_DIR)/ahci/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ahci/results"; \
 	done
+
+.PHONY: test-vfs-path
+test: test-vfs-path
+test-vfs-path: $(BUILD_DIR)/tests/vfs_path_test $(BUILD_DIR)/kernel/fs/path.o
+	$(BUILD_DIR)/tests/vfs_path_test
+$(BUILD_DIR)/tests/vfs_path_test: tests/vfs_path_test.cpp kernel/fs/path.cpp kernel/include/kernel/vfs_path.hpp kernel/include/kernel/vfs_nodes.hpp kernel/include/kernel/vfs.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/vfs_path_test.cpp kernel/fs/path.cpp -o "$@"

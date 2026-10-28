@@ -52,9 +52,9 @@ int main() {
         previous = token;
     }
     Queue queue({1000, 512, 32, true, true});
-    Ticket tickets[Queue::capacity], active;
+    Ticket tickets[Queue::ordinary_capacity], active;
     Request next{};
-    for (unsigned i = 0; i < Queue::capacity; ++i)
+    for (unsigned i = 0; i < Queue::ordinary_capacity; ++i)
         assert(queue.submit(i == 1 ? Request{Operation::flush, 0, 0, 0}
                                    : Request{Operation::write, i, 1, 512},
                             tickets[i]));
@@ -83,5 +83,22 @@ int main() {
     assert(!queue.start(active, next));
     assert(!queue.submit({Operation::read, 0, 1, 512}, active));
     assert(queue.cancel(reused) && queue.release(reused));
+    Queue reserved({1000, 512, 32, true, true});
+    for (unsigned i = 0; i < Queue::ordinary_capacity; ++i)
+        assert(reserved.submit({Operation::read, i, 1, 512}, tickets[i]));
+    Ticket metadata, fence;
+    assert(!reserved.submit({Operation::read, 0, 1, 512}, active));
+    assert(reserved.submit({Operation::write, 100, 8, 4096, Service::writeback}, metadata));
+    assert(reserved.submit({Operation::flush, 0, 0, 0, Service::writeback}, fence));
+    assert(!reserved.submit({Operation::flush, 0, 0, 0, Service::writeback}, active));
+    for (unsigned i = 0; i < Queue::ordinary_capacity; ++i) {
+        assert(reserved.start(active, next) && active.slot == tickets[i].slot);
+        assert(reserved.finish(active, Error::none)); // Hold completed normal slots.
+    }
+    assert(reserved.start(active, next) && active.slot == metadata.slot);
+    assert(reserved.finish(active, Error::none) && reserved.release(active));
+    assert(reserved.start(active, next) && next.operation == Operation::flush);
+    assert(reserved.finish(active, Error::none) && reserved.release(active));
+    assert(validate(disk, {Operation::read, 0, 2, 8192, Service::writeback}) == Error::invalid);
     puts("PASS: block bounds, cancellation, stale completion and retained uncertain DMA");
 }

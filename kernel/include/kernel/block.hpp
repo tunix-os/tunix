@@ -4,6 +4,8 @@
 
 namespace kernel::block {
 enum class Operation : uint8_t { read, write, flush };
+// Kernel-only progress class; no priority reordering or userspace authority.
+enum class Service : uint8_t { ordinary, writeback };
 enum class Error : uint8_t {
     none,
     invalid,
@@ -32,6 +34,7 @@ struct Request {
     uint64_t lba;
     uint32_t sectors;
     uint64_t bytes;
+    Service service = Service::ordinary;
 };
 
 Error validate(const Geometry&, const Request&);
@@ -80,7 +83,9 @@ struct Ticket {
 // One active command makes flush a fence for all earlier submitted requests.
 class Queue {
 public:
-    static constexpr unsigned capacity = 32;
+    static constexpr unsigned ordinary_capacity = 32, reserve = 2;
+    static constexpr unsigned capacity = ordinary_capacity + reserve;
+    static constexpr size_t reserve_bytes = 4096;
 
     explicit constexpr Queue(Geometry geometry) : geometry_(geometry) {}
 
