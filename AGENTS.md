@@ -1214,3 +1214,25 @@ MWAITX/AUTO/masked service regressions. Results for this checkpoint are in
 `build/namespace-results`. Step 2's bounded kernel foundations are complete;
 partition views and read-only disk filesystems are next. Public mutation syscalls,
 disk transactions and unmount policy remain later filesystem integration work.
+
+## Partition discovery and views
+
+Read the partition section in `docs/storage.md` before extending Step 3.
+`partition.hpp` parses bounded primary MBR/GPT catalogs through checked byte
+readers. Supply Workspace outside small kernel stacks; output changes only on
+complete success. GPT requires both headers/arrays to validate and agree; no
+repair or protective-MBR fallback is performed. Extended/hybrid MBR and unsupported
+GPT extensions are refused. Discovery grants no mount/device authority.
+`ReadOnlyView` pins the parent disk cache, translates all slices to absolute
+offsets, and bounds byte reads before copying. Slices survive parent closure.
+Whole-device capacity must currently be 4-KiB aligned; partitions need not be.
+Trusted callers must keep external writes/table changes quiescent; filesystem
+admission still needs enforced raw-write exclusion before user-visible mounts.
+
+`test-partition` is an ASan/UBSan production-parser test in `make test`.
+`test-partition-tools` optionally checks util-linux interoperability and requires
+`sfdisk`. Run `test-partition-io` and `test-partition-io-uefi` sequentially on both
+IOMMU vendors; the explicit AHCI `partitions` profile validates real cached reads
+and unchanged disks with a live NIC and keyboard/SCI. Retain `build/partition`
+evidence. Four-KiB logical sectors are host-only coverage. FAT32/ext2 parsing,
+filesystem mounts and permissions/ACL integration remain the next Step 3 work.

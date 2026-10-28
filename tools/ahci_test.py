@@ -12,6 +12,7 @@ import time
 from smoke import LOCAL_QEMU, SGR
 from iommu_test import qmp_commands
 import pci_group_fixture
+import partition_fixture
 import uefi
 
 
@@ -22,6 +23,8 @@ FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
 def expected_marker(args):
     if args.production:
         return 'ahci: kernel controller ready disks=2'
+    if args.profile == 'partitions':
+        return 'partition-test: GPT/MBR discovery, unaligned slices, shared cache and bounds passed'
     if args.profile == 'normal':
         return 'ahci-test: real reads/writes, queued flush, two ports and bounds passed'
     if args.profile == 'group-denied':
@@ -84,6 +87,8 @@ def run(args):
             with path.open('wb') as f:
                 f.truncate(16 * 1024 * 1024)
                 f.write(bytes((i * 17 + n * 31) & 255 for i in range(65536)))
+            if args.profile == 'partitions':
+                path.write_bytes(partition_fixture.image(gpt=(n == 0)))
             data.append(path)
         qmp, qtest = work / 'qmp', work / 'qtest'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
@@ -154,11 +159,14 @@ def run(args):
                 qmp_commands(qmp, [('stop', {})])
                 hardware = readback(qmp, qtest)
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
-                assert bool(hardware['pci_command'] & 4) == (args.profile == 'normal'), 'incorrect hardware BME'
+                assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions')), 'incorrect hardware BME'
                 # Kill without graceful QEMU shutdown to avoid relying on its final flush.
                 process.kill()
                 process.wait(timeout=10)
                 for n, path in enumerate(data):
+                    if args.profile == 'partitions':
+                        assert path.read_bytes() == partition_fixture.image(gpt=(n == 0)), 'partition read changed disk'
+                        continue
                     with path.open('rb') as f:
                         expected = bytes((i * 17 + n * 31) & 255 for i in range(65536))
                         assert f.read(65536) == expected, 'input disk region changed'
@@ -176,6 +184,8 @@ def run(args):
                     assert trace.count('cmd 0xea') >= 2, 'ATA FLUSH CACHE EXT not observed'
                 if args.production:
                     detail = 'production driver, keyboard and SCI startup; disks unchanged'
+                elif args.profile == 'partitions':
+                    detail = 'GPT/MBR discovery and cached partition reads; disks unchanged'
                 elif args.profile == 'group-denied':
                     detail = 'whole-group refusal with host-verified BME=0'
                 elif args.profile == 'normal':
@@ -198,7 +208,7 @@ if __name__ == '__main__':
     parser.add_argument('--disk', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
-    parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied'], default='normal')
+    parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions'], default='normal')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)

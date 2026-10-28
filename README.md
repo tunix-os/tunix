@@ -33,7 +33,8 @@ An opt-in [kernel block/AHCI backend](docs/storage.md) now supports isolated vir
 data disks, asynchronous reads/writes and cache flush. Owning VFS paths and
 [bounded namespace/cache foundations](docs/vfs-foundations.md) are in place,
 including kernel link/unlink/rename and reserved writeback resources. Disk
-filesystem integration and public mutation syscalls remain future work.
+partition discovery and read-only MBR/GPT views are implemented; FAT32/ext2
+integration and public mutation syscalls remain future work.
 
 Device-protection work is in progress. Normal boot uses `PCI_DISCOVERY=auto`
 and a persistent uACPI runtime: ACPI-mode/namespace initialization, controlled

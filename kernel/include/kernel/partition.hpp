@@ -1,0 +1,51 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+namespace kernel::partition {
+constexpr unsigned capacity = 128;
+enum class Format { mbr, gpt };
+enum class Error { none, invalid, absent, unsupported, corrupt, range, io };
+
+// Checked byte transport. The caller keeps geometry and media contents stable
+// throughout discovery; neither a table nor a GUID grants device authority.
+struct Reader {
+    void* context;
+    uint64_t sectors;
+    uint32_t sector_bytes;
+    bool (*read)(void*, uint64_t byte_offset, void*, size_t);
+};
+
+struct Entry {
+    uint64_t first, sectors;
+    uint64_t attributes;
+    uint32_t number; // Original one-based on-disk slot; holes are preserved.
+    uint8_t mbr_type;
+    uint8_t type_guid[16], unique_guid[16]; // Exact on-disk byte order.
+};
+
+struct Catalog {
+    Format format;
+    unsigned count;
+    uint8_t disk_guid[16];
+    Entry entries[capacity];
+};
+
+// Caller-owned scratch, not a large kernel stack allocation. Discovery builds
+// here and publishes output only after every entry and both GPT copies validate.
+struct Workspace {
+    Catalog candidate;
+    uint8_t primary[4096], backup[4096];
+};
+
+Error discover(const Reader&, Workspace&, Catalog& output);
+
+// Checked byte extent shared by cached views and host tests. Output is unchanged
+// on failure. An empty read is allowed exactly at EOF, never beyond it.
+struct Extent {
+    uint64_t offset, bytes;
+};
+
+Error extent(const Reader&, const Entry&, Extent& output);
+bool translate(const Extent&, uint64_t offset, size_t bytes, uint64_t& absolute);
+}

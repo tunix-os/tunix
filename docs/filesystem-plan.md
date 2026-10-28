@@ -137,3 +137,25 @@ read-only filesystem integration.
 Protocol references:
 - [Intel AHCI 1.3.1](https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/serial-ata-ahci-spec-rev1-3-1.pdf)
 - [ATA identify field definitions](https://github.com/torvalds/linux/blob/master/include/linux/ata.h)
+
+## Step 3 checkpoint: partition discovery and views
+
+In progress. Checked primary MBR/GPT discovery and owning read-only partition
+views are implemented. All slices share the parent disk's cache identity; no
+partition-relative duplicate cache is created. Parser publication is all-or-none,
+and hybrid/extended MBRs, damaged GPT redundancy and unsupported extensions are
+explicit refusals. Read [the partition contracts](storage.md#partition-discovery-and-read-only-views)
+before integrating filesystem admission, especially stable-media/raw-write
+exclusion and the current whole-device 4-KiB capacity requirement.
+
+Host sanitizers and kernel GPR compilation, independently generated util-linux
+tables, and real AHCI partition reads on AMD-Vi/VT-d with BIOS/OVMF passed. The
+live runner requires unchanged disks, NIC and keyboard/SCI progress. The full host
+suite and ordinary AHCI write/flush regression also passed. Local evidence is in
+`build/partition/results.json`, per-profile logs/readbacks/hashes,
+`build/partition/tools/interop.json` and `build/partition/final-host.log`.
+
+Next: filesystem admission and read-only FAT32/ext2 validation/integration,
+including coherent inode identity, confined symlinks and modes/ACL authorization.
+No filesystem parser, disk mount, disk executable or persistent write API is
+claimed by this checkpoint.

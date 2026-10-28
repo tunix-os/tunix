@@ -86,7 +86,65 @@ complete. Emulator tests verify that command was issued and that written bytes
 survive abrupt QEMU termination. This is functional host-file evidence, not proof
 of a physical drive's power-loss behavior.
 
-## Validation
+## Partition discovery and read-only views
+
+`partition.hpp` supplies a bounded, allocation-free parser over a checked byte
+reader. The caller supplies scratch storage and keeps the medium stable during
+discovery. Only a complete successful scan replaces the output catalog; errors
+leave the prior result intact. A catalog is descriptive and grants no device or
+mount authority. Normal boot does not automatically scan or mount data disks.
+
+The supported profile is four primary MBR entries or GPT 1.0 with 92-byte headers,
+128-byte entries and at most 128 slots. Logical sectors may be 512 or 4096 bytes.
+GPT requires a protective MBR, both CRC-checked headers, matching disk identity
+and usable ranges, identical CRC-checked entry arrays, unique nonzero partition
+identities and nonoverlapping in-range extents. Both table areas reserve at least
+16 KiB. Original one-based slot numbers survive holes. GUID bytes and attributes
+are retained; partition labels are not exposed. MBR CHS fields are ignored.
+All nonempty MBR records must have a type, a nonzero bounded extent and a valid
+active flag. Empty entries must be all zero in this initial strict profile.
+
+Hybrid MBRs, extended MBR chains, GPT extensions/larger arrays and damaged or
+disagreeing GPT copies are refused. Discovery does not repair a disk or silently
+fall back from a protective MBR to legacy partitions. Missing signatures report
+an absent table; whole-disk filesystem probing requires a separate explicit choice.
+The layout follows the [UEFI partition format](https://uefi.org/specs/UEFI/2.10_A/05_GUID_Partition_Table_Format.html),
+with the stricter admission bounds above.
+
+`partition_view.hpp` provides kernel-only `ReadOnlyView` objects over a registered
+device. Each slice owns the physical disk's shared metadata-cache identity and
+uses absolute byte offsets. Unaligned starts/ends never create a second cache
+identity or expose bytes outside the slice. Slices survive parent-view closure;
+an empty read at EOF succeeds, while crossing EOF fails before copying. Reads
+hold one page lease at a time. An I/O failure may leave a copied prefix, so a
+parser must publish only on complete success. The current whole-device cache
+adapter requires capacity divisible by 4 KiB; partition extents need not be.
+Opening/closing the same view concurrently is unsupported; immutable views may
+serve concurrent reads while their owner retains them.
+
+These views expose no writes, raw userspace handles or filesystem mounts. They do
+not yet implement raw-write exclusion or mount claims: trusted callers must keep
+external writes and table changes quiescent while discovering/using them. That
+gate must be enforced by filesystem admission before disks become user-visible.
+
+`make test-partition` runs the production parser with ASan/UBSan and kernel flags,
+using independent Python/zlib fixtures, malformed tables, checksummed semantic
+errors, failed reads, output rollback and range arithmetic. It is part of `make test`.
+`make test-partition-tools` additionally requires util-linux `sfdisk`; it verifies
+the generated fixtures and feeds util-linux-generated MBR/GPT tables back through
+the production parser at both sector sizes. It operates only on temporary files.
+
+Run `test-partition-io` and `test-partition-io-uefi` sequentially for both
+`IOMMU_TEST_VENDOR=amd` and `intel`. The AHCI test profile `partitions` reads a
+GPT disk and an MBR disk through actual DMA/IRQ and the shared cache, checking
+unaligned slices, parent closure, aliases and EOF rejection. The host compares
+every byte afterward. Two KVM CPUs, a live NIC service and keyboard/SCI progress
+are required. Live sectors are 512 bytes; 4-KiB sectors retain host coverage only.
+Evidence is under `BUILD_DIR/partition/results`; util-linux reports are under
+`BUILD_DIR/partition/tools`. No FAT32/ext2 parser or filesystem mount is included
+in this checkpoint.
+
+## Block transport validation
 
 Run host helpers under ASan/UBSan and compile them with kernel flags:
 

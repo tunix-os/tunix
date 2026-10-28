@@ -5,6 +5,7 @@
 namespace kernel::cache {
 // Returns a counted reference to one boot-owned metadata-cache identity per
 // registered device. Repeated calls share pages instead of creating aliases.
-// The initial adapter accepts whole 4-KiB pages; partition views come next.
+// The adapter accepts whole 4-KiB pages. ReadOnlyView slices translate to this
+// parent identity, including when partition boundaries are not page aligned.
 Object* block_object(const block::Device&);
 }

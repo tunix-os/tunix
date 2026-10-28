@@ -1129,3 +1129,24 @@ test-vfs-path: $(BUILD_DIR)/tests/vfs_path_test $(BUILD_DIR)/kernel/fs/path.o
 $(BUILD_DIR)/tests/vfs_path_test: tests/vfs_path_test.cpp kernel/fs/path.cpp kernel/include/kernel/vfs_path.hpp kernel/include/kernel/vfs_nodes.hpp kernel/include/kernel/vfs.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/vfs_path_test.cpp kernel/fs/path.cpp -o "$@"
+
+.PHONY: test-partition
+test: test-partition
+test-partition: $(BUILD_DIR)/tests/partition_test $(BUILD_DIR)/kernel/block/partition.o $(BUILD_DIR)/kernel/fs/partition_view.o
+	$(PYTHON) tools/partition_fixture.py "$(BUILD_DIR)/tests/partitions"
+	"$(BUILD_DIR)/tests/partition_test" "$(BUILD_DIR)/tests/partitions"
+$(BUILD_DIR)/tests/partition_test: tests/partition_test.cpp kernel/block/partition.cpp kernel/include/kernel/partition.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/partition_test.cpp kernel/block/partition.cpp -o "$@"
+
+.PHONY: test-partition-io test-partition-io-uefi
+test-partition-io test-partition-io-uefi: ahci-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile partitions --nic \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --disk "$(BUILD_DIR)/ahci/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/partition/results"
+
+# Optional independent interoperability check; requires util-linux sfdisk.
+.PHONY: test-partition-tools
+test-partition-tools: $(BUILD_DIR)/tests/partition_test
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/partition_interop_test.py \
+	  --test "$(BUILD_DIR)/tests/partition_test" --output "$(BUILD_DIR)/partition/tools"

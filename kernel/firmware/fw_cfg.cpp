@@ -82,6 +82,8 @@ unsigned ahci_test_mode(FwCfg io) {
         return 4;
     if (profile(io, name, sizeof(name), "flush-error", 11))
         return 5;
+    if (profile(io, name, sizeof(name), "partitions", 10))
+        return 6;
     return 0;
 }
 

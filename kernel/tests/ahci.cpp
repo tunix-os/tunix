@@ -1,6 +1,7 @@
 #include <kernel/ahci.hpp>
 #include <kernel/block_device.hpp>
 #include <kernel/block_cache.hpp>
+#include <kernel/partition_view.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/console.hpp>
 #include <kernel/heap.hpp>
@@ -25,6 +26,10 @@ void test() {
         },
         [](void*) { return x86::in8(0x511); }};
     const auto mode = firmware::ahci_test_mode(fw);
+    if (mode == 6) {
+        partition::self_test();
+        return;
+    }
     auto* buffer = static_cast<uint8_t*>(memory::allocate(65536));
     require(buffer != nullptr);
     for (unsigned disk = 0; disk < disks(); ++disk) {
