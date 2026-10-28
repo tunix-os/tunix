@@ -38,7 +38,8 @@ const Device* device(size_t index) {
     return index < device_count() ? devices + index : nullptr;
 }
 
-Error submit(const Device& device, const Request& request, const void* data, Io& output) {
+Error submit(const Device& device, const Request& request, const void* data, Io& output,
+             const WriteOwner* owner) {
     if (!registered(&device))
         return Error::invalid;
     const auto error = validate(device.geometry, request);
@@ -48,7 +49,12 @@ Error submit(const Device& device, const Request& request, const void* data, Io&
         return Error::invalid;
     auto& gate = admission[&device - devices].gate;
     const bool mutation = request.operation != Operation::read;
-    if (mutation && !gate.begin_mutation())
+    const auto epoch = owner ? owner->epoch_ : 0;
+    if (owner && (owner->device_ != &device || !epoch))
+        return Error::invalid;
+    if (!(owner      ? gate.begin_owned(epoch)
+          : mutation ? gate.begin_mutation()
+                     : gate.begin_read_io()))
         return Error::busy;
     Ticket ticket;
     const auto result = device.operations.submit(device.context, request, data, ticket);
@@ -56,8 +62,15 @@ Error submit(const Device& device, const Request& request, const void* data, Io&
         output.device = &device;
         output.ticket = ticket;
         output.mutation_ = mutation;
-    } else if (mutation) {
-        gate.end_mutation(); // Failed submission never acquired a live handle.
+        output.owner_epoch_ = epoch;
+    } else {
+        // Failed submission never acquired a live handle.
+        if (owner)
+            gate.end_owned(epoch);
+        else if (mutation)
+            gate.end_mutation();
+        else
+            gate.end_read_io();
     }
     return result;
 }
@@ -75,7 +88,10 @@ Error wait(Io io, void* output, size_t capacity) {
 bool release(Io io) {
     if (!registered(io.device) || !io.device->operations.release(io.device->context, io.ticket))
         return false;
-    return !io.mutation_ || admission[io.device - devices].gate.end_mutation();
+    auto& gate = admission[io.device - devices].gate;
+    return io.owner_epoch_ ? gate.end_owned(io.owner_epoch_)
+           : io.mutation_  ? gate.end_mutation()
+                           : gate.end_read_io();
 }
 
 bool acquire_read(const Device& device) {
@@ -84,5 +100,27 @@ bool acquire_read(const Device& device) {
 
 bool release_read(const Device& device) {
     return registered(&device) && admission[&device - devices].gate.release_read();
+}
+}
+
+namespace kernel::block {
+bool acquire_write(const Device& device, WriteOwner& owner) {
+    if (owner.epoch_ || !registered(&device) || !device.geometry.writable || !device.geometry.flush)
+        return false;
+    uint64_t epoch;
+    if (!admission[&device - devices].gate.acquire_write(epoch))
+        return false;
+    owner.device_ = &device;
+    owner.epoch_ = epoch;
+    return true;
+}
+
+bool release_write(WriteOwner& owner) {
+    if (!registered(owner.device_) || !owner.epoch_ ||
+        !admission[owner.device_ - devices].gate.release_write(owner.epoch_))
+        return false;
+    owner.device_ = nullptr;
+    owner.epoch_ = 0;
+    return true;
 }
 }

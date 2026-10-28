@@ -93,7 +93,10 @@ enum {
     EIO = TU_EIO,
     E2BIG = TU_E2BIG,
     EEXIST = TU_EEXIST,
+    ETXTBSY = TU_ETXTBSY,
     EFBIG = TU_EFBIG,
+    EMLINK = TU_EMLINK,
+    ENOTEMPTY = TU_ENOTEMPTY,
     EIDRM = TU_EIDRM,
     ENOMSG = TU_ENOMSG,
     ENOTSUP = TU_ENOTSUP,
@@ -213,6 +216,10 @@ enum {
     F_DUPFD = TU_F_DUPFD,
     F_DUPFD_CLOEXEC = TU_F_DUPFD_CLOEXEC,
     AT_FDCWD = TU_AT_FDCWD,
+    AT_REMOVEDIR = TU_AT_REMOVEDIR,
+    AT_SYMLINK_FOLLOW = TU_AT_SYMLINK_FOLLOW,
+    UTIME_NOW = TU_UTIME_NOW,
+    UTIME_OMIT = TU_UTIME_OMIT,
     AT_SYMLINK_NOFOLLOW = TU_AT_SYMLINK_NOFOLLOW,
     SEEK_SET = TU_SEEK_SET,
     SEEK_CUR = TU_SEEK_CUR,
@@ -278,6 +285,35 @@ enum {
 #define st_ctime st_ctim.tv_sec
 int open(const char*, int, ...);
 int openat(int, const char*, int, ...);
+ssize_t pread(int, void*, size_t, off_t);
+ssize_t pwrite(int, const void*, size_t, off_t);
+int fsync(int);
+int fdatasync(int);
+int mkdirat(int, const char*, mode_t);
+int mkdir(const char*, mode_t);
+int unlinkat(int, const char*, int);
+int unlink(const char*);
+int rmdir(const char*);
+int renameat(int, const char*, int, const char*);
+int rename(const char*, const char*);
+int linkat(int, const char*, int, const char*, int);
+int link(const char*, const char*);
+int symlinkat(const char*, int, const char*);
+int symlink(const char*, const char*);
+ssize_t readlinkat(int, const char*, char*, size_t);
+ssize_t readlink(const char*, char*, size_t);
+int fchmod(int, mode_t);
+int fchmodat(int, const char*, mode_t, int);
+int chmod(const char*, mode_t);
+int fchown(int, uid_t, gid_t);
+int fchownat(int, const char*, uid_t, gid_t, int);
+int chown(const char*, uid_t, gid_t);
+int lchown(const char*, uid_t, gid_t);
+int futimens(int, const struct timespec[2]);
+int utimensat(int, const char*, const struct timespec[2], int);
+int creat(const char*, mode_t);
+int truncate(const char*, off_t);
+int remove(const char*);
 int stat(const char*, struct stat*);
 int fstat(int, struct stat*);
 int fstatat(int, const char*, struct stat*, int);

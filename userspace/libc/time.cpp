@@ -17,8 +17,17 @@ bool utc() {
 }
 
 extern "C" {
+time_t time(time_t* output) {
+    timespec value;
+    if (clock_gettime(CLOCK_REALTIME, &value))
+        return -1;
+    if (output)
+        *output = value.tv_sec;
+    return value.tv_sec;
+}
+
 struct tm* gmtime_r(const time_t* seconds, struct tm* result) {
-    struct tm converted {};
+    struct tm converted{};
 
     if (__tunix_secs_to_tm(*seconds, &converted)) {
         errno = EOVERFLOW;
@@ -44,7 +53,7 @@ struct tm* localtime(const time_t* seconds) {
 time_t timegm(struct tm* value) {
     const time_t seconds = __tunix_tm_to_secs(value);
 
-    struct tm converted {};
+    struct tm converted{};
 
     if (!gmtime_r(&seconds, &converted)) {
         return -1;

@@ -51,9 +51,20 @@ public:
     bool release_read();
     bool begin_mutation();
     bool end_mutation();
+    bool begin_read_io();
+    bool end_read_io();
+    // Exclusive owners exclude every external request and frozen read epoch.
+    // Epochs never repeat; release requires all owned requests to be reclaimed.
+    bool acquire_write(uint64_t& epoch);
+    bool release_write(uint64_t epoch);
+    bool begin_owned(uint64_t epoch);
+    bool end_owned(uint64_t epoch);
 
 private:
-    uint64_t state_ = 0; // High 32 bits: readers; low 32 bits: mutations.
+    // Shared: 16-bit mutation, read-I/O and frozen-reader counters.
+    // Exclusive: bit 63, 47-bit epoch, 16-bit owned-I/O counter.
+    uint64_t state_ = 0;
+    uint64_t generation_ = 0;
 };
 
 // Caller serializes this object. No IRQ callback, allocation or hardware access.

@@ -8,6 +8,9 @@ constexpr uint32_t chain_limit = 1u << 20, directory_slots = 65536;
 struct Entry {
     uint64_t identity = 0; // Physical short-entry byte offset + 2; root is 1.
     uint32_t cluster = 0, size = 0;
+    uint32_t directory_cluster = 0, short_slot = 0;
+    unsigned name_slots = 1;
+    bool linked = true; // Transient owner state; an unlinked open file retains its chain.
     uint8_t attributes = 0;
     char name[name_limit + 1]{}, alias[40]{};
 
@@ -54,6 +57,7 @@ public:
     static bool equal_name(const char*, const char*);
 
 private:
+    friend class Mutator;
     partition::Reader reader_{};
     uint64_t bytes_ = 0, fat_ = 0, data_ = 0, fat_bytes_ = 0;
     uint32_t clusters_ = 0, cluster_bytes_ = 0, root_ = 0;

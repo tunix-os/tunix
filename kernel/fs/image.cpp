@@ -16,6 +16,12 @@ struct ImageStorage {
     size_t bytes = 0;
     uint32_t uid = 0;
     ImageStorage* next = nullptr;
+    bool image_lease = false;
+
+    ~ImageStorage() {
+        if (image_lease)
+            source->node->mount->filesystem->image_end(*source->node);
+    }
 };
 
 namespace {
@@ -151,7 +157,8 @@ bool initialize_images() {
 }
 
 Image::Image(const Image& other)
-    : data_(other.data_), bytes_(other.bytes_), storage_(other.storage_) {
+    : data_(other.data_), bytes_(other.bytes_), storage_(other.storage_),
+      metadata_(other.metadata_) {
     retain(storage_);
 }
 
@@ -187,18 +194,49 @@ void Image::swap(Image& other) {
     auto size = bytes_;
     bytes_ = other.bytes_;
     other.bytes_ = size;
+    auto metadata = metadata_;
+    metadata_ = other.metadata_;
+    other.metadata_ = metadata;
     auto* storage = storage_;
     storage_ = other.storage_;
     other.storage_ = storage;
 }
 
-long snapshot(const Path& source, uint32_t uid, Image& output) {
+long snapshot(const Path& source, uint32_t uid, Image& output,
+              const security::Credentials* authority, unsigned access) {
     if (!images_ready || !source || !source->node->mount->filesystem->image_read)
         return -TU_EACCES;
     const auto& node = *source->node;
-    if ((node.mode & TU_S_IFMT) != TU_S_IFREG)
+    const auto& fs = *node.mount->filesystem;
+    ImageMetadata metadata;
+
+    struct SourceLease {
+        const Node& node;
+        bool held = false;
+
+        ~SourceLease() {
+            if (held)
+                node.mount->filesystem->image_end(node);
+        }
+    } lease{node};
+
+    if (!!fs.image_begin != !!fs.image_end)
+        return -TU_ENOTSUP;
+    if (fs.image_begin) {
+        if (auto error = fs.image_begin(node, authority, access, metadata))
+            return error;
+        lease.held = true;
+    } else {
+        tunix_stat status;
+        stat(node, status);
+        if (authority && !permitted(node, *authority, access))
+            return -TU_EACCES;
+        metadata = {uint64_t(status.st_size), status.st_mode, status.st_uid, status.st_gid,
+                    node.mount->nosuid};
+    }
+    if ((metadata.mode & TU_S_IFMT) != TU_S_IFREG || ((access & 1) && !(metadata.mode & 0111)))
         return -TU_EACCES;
-    const size_t size = node.bytes;
+    const size_t size = metadata.bytes;
     if (!size)
         return -TU_ENOEXEC;
     if (size > image_limit)
@@ -220,6 +258,8 @@ long snapshot(const Path& source, uint32_t uid, Image& output) {
     }
     s->charge.commit();
     s->source = source;
+    s->image_lease = lease.held;
+    lease.held = false;
     s->uid = uid;
     s->bytes = size;
     s->data = static_cast<uint8_t*>(kernel::memory::allocate(size, 16));
@@ -227,6 +267,7 @@ long snapshot(const Path& source, uint32_t uid, Image& output) {
     candidate.storage_ = s;
     candidate.data_ = s->data;
     candidate.bytes_ = size;
+    candidate.metadata_ = metadata;
     if (!s->data)
         return -TU_ENOMEM;
     for (size_t offset = 0; offset < size;) {

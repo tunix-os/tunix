@@ -32,9 +32,12 @@ void self_test() {
         cache::Lease page;
         require(!cache::acquire(*backing, scratch_page, page) && !page.data()[0]);
         require(whole.open_disk(device) == -TU_EBUSY); // Existing page owner.
+        WritableView writer, competitor;
+        require(writer.open_disk(device) == -TU_EBUSY);
         page.writable()[0] = 0;
         page.reset();
         require(whole.open_disk(device) == -TU_EBUSY); // Dirty data is never discarded.
+        require(writer.open_disk(device) == -TU_EBUSY);
         require(!cache::flush(*backing));
 
         // Change the physical sector after caching it. Admission must invalidate
@@ -105,11 +108,44 @@ void self_test() {
         require(block::wait(write) == block::Error::none && block::release(write));
         require(!whole.open_disk(device));
         require(!whole.read(scratch_lba * 512, state->bytes, 1) && !state->bytes[0]);
+        require(writer.open_disk(device) == -TU_EBUSY); // No readonly-to-writer upgrade gap.
         whole.reset();
+        require(!writer.open_disk(device));
+        require(competitor.open_disk(device) == -TU_EBUSY && whole.open_disk(device) == -TU_EBUSY);
+        require(cache::acquire(*backing, 0, page) == -TU_EBUSY);
+        require(cache::flush(*backing) == -TU_EBUSY);
+        require(block::submit(device, {block::Operation::read, 0, 1, 512}, nullptr, refused) ==
+                block::Error::busy);
+        require(block::submit(device, {block::Operation::flush, 0, 0, 0}, nullptr, refused) ==
+                block::Error::busy);
+        require(discover(writer.reader(), state->workspace, state->catalog) == Error::none);
+        require(!writer.select(state->catalog.entries[0]));
+        require(writer.select(state->catalog.entries[0]) == -TU_EINVAL);
+        for (unsigned i = 0; i < sizeof(state->bytes); ++i)
+            state->bytes[i] = uint8_t(0xa6 ^ i);
+        require(writer.write(17 * 512, state->bytes, 1) == -TU_EINVAL);
+        require(!writer.write(17 * 512, nullptr, 0));
+        require(!writer.write(1, state->bytes, sizeof(state->bytes)) && !writer.flush());
+        require(!writer.close());
+        require(!whole.open_disk(device) && !whole.slice(state->catalog.entries[0], first));
+        require(!first.read(1, state->bytes, sizeof(state->bytes)));
+        for (unsigned i = 0; i < sizeof(state->bytes); ++i)
+            require(state->bytes[i] == uint8_t(0xa6 ^ i));
+        require(!first.read(0, state->bytes, 1) && !state->bytes[0]);
+        require(!first.read(17 * 512 - 1, state->bytes, 1) &&
+                state->bytes[0] == uint8_t((17 * 512 - 1) * 17));
+        whole.reset();
+        first.reset();
+        require(!writer.open_disk(device) && !writer.select(state->catalog.entries[0]));
+        for (unsigned i = 0; i < sizeof(state->bytes); ++i)
+            state->bytes[i] = uint8_t((i + 1) * 17);
+        require(!writer.write(1, state->bytes, sizeof(state->bytes)) && !writer.close());
         cache::release(backing);
     }
     state->~State();
     require(memory::deallocate(state));
+    console::write(
+        "partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed\n");
     console::write(
         "partition-test: GPT/MBR discovery, unaligned slices, shared cache and bounds passed\n");
     console::write(

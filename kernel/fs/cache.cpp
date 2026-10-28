@@ -1,5 +1,7 @@
 #include <kernel/file_cache.hpp>
 #include <kernel/spinlock.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/clock.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/debug.hpp>
 #include <tunix/abi.h>
@@ -88,7 +90,7 @@ void release(Object* object) {
     }
 }
 
-long acquire(Object& object, uint64_t page, Lease& output) {
+long acquire(Object& object, uint64_t page, Lease& output, uint64_t owner) {
     if (output || !object.read || page > UINT64_MAX / page_size)
         return -TU_EINVAL;
     if (const auto error = failure(object))
@@ -97,6 +99,8 @@ long acquire(Object& object, uint64_t page, Lease& output) {
     Object* retired = nullptr;
     {
         LockedIrq guard(index_lock);
+        if (object.exclusive != owner)
+            return -TU_EBUSY;
         for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next) {
             if (entry->object == &object && entry->page == page) {
                 if (entry->pins == UINT32_MAX)
@@ -206,7 +210,7 @@ void Lease::reset() {
     unpin(entry);
 }
 
-long flush(Object& object) {
+long flush(Object& object, uint64_t owner) {
     if (!object.writeback.lock())
         return -TU_EINTR;
 
@@ -218,6 +222,8 @@ long flush(Object& object) {
         }
     } unlock{object.writeback};
 
+    if (__atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner)
+        return -TU_EBUSY;
     if (const auto error = failure(object))
         return error;
     if (__atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE))
@@ -292,6 +298,8 @@ long freeze(Object& object) {
         }
     } unlock{object.writeback};
 
+    if (__atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE))
+        return -TU_EBUSY;
     if (const auto error = failure(object))
         return error;
     const auto owners = __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE);
@@ -357,6 +365,109 @@ void thaw(Object& object) {
     object.writeback.unlock();
 }
 
+// The caller holds writeback. Cache pins make admission transactional: no page
+// content owner can survive a successful epoch transition.
+namespace {
+long retire_clean(Object& object, uint64_t publish, bool releasing) {
+    unsigned retired = 0;
+    {
+        LockedIrq guard(index_lock);
+        if (const auto error = failure(object))
+            return error;
+        for (const auto& entry : entries)
+            if (entry.object == &object && (entry.pins || dirty(entry)))
+                return -TU_EBUSY;
+        if (!releasing)
+            __atomic_store_n(&object.exclusive, publish, __ATOMIC_RELEASE);
+        for (auto& entry : entries) {
+            if (entry.object != &object)
+                continue;
+            remove(entry);
+            entry.object = nullptr;
+            entry.initialized = false;
+            ++retired;
+        }
+    }
+    while (retired--)
+        release(&object);
+    return 0;
+}
+}
+
+long claim(Object& object, uint64_t& owner) {
+    if (!object.writeback.try_lock())
+        return -TU_EBUSY;
+
+    struct Unlock {
+        thread::Mutex& m;
+
+        ~Unlock() {
+            m.unlock();
+        }
+    } unlock{object.writeback};
+
+    if (object.exclusive || object.frozen)
+        return -TU_EBUSY;
+    if (!object.writable || !object.begin_write || !object.end_write)
+        return -TU_ENOTSUP;
+    {
+        LockedIrq guard(index_lock);
+        if (const auto error = failure(object))
+            return error;
+        for (const auto& entry : entries)
+            if (entry.object == &object && (entry.pins || dirty(entry)))
+                return -TU_EBUSY;
+        // Close cache admission BEFORE changing the backend owner. No callback
+        // can race rollback or accidentally submit through a provisional owner.
+        __atomic_store_n(&object.exclusive, UINT64_MAX, __ATOMIC_RELEASE);
+    }
+    uint64_t epoch = 0;
+    auto error = object.begin_write(object.context, epoch);
+    if (!error) {
+        if (!epoch || epoch == UINT64_MAX)
+            debug::panic("cache", "invalid write owner epoch");
+        error = retire_clean(object, epoch, false);
+        if (error && !object.end_write(object.context))
+            debug::panic("cache", "write admission rollback");
+    }
+    if (error) {
+        LockedIrq guard(index_lock);
+        __atomic_store_n(&object.exclusive, uint64_t(0), __ATOMIC_RELEASE);
+        return error;
+    }
+    owner = epoch;
+    return 0;
+}
+
+long unclaim(Object& object, uint64_t owner) {
+    if (!object.writeback.try_lock())
+        return -TU_EBUSY;
+
+    struct Unlock {
+        thread::Mutex& m;
+
+        ~Unlock() {
+            m.unlock();
+        }
+    } unlock{object.writeback};
+
+    if (!owner || owner != object.exclusive)
+        return -TU_EINVAL;
+    if (auto error = retire_clean(object, owner, true))
+        return error;
+    if (!object.end_write(object.context))
+        return -TU_EBUSY;
+    {
+        LockedIrq guard(index_lock);
+        __atomic_store_n(&object.exclusive, uint64_t(0), __ATOMIC_RELEASE);
+    }
+    return 0;
+}
+
+void poison(Object& object, long error) {
+    fail(object, error);
+}
+
 size_t reclaim(size_t maximum) {
     size_t count = 0;
     for (auto& entry : entries) {
@@ -391,4 +502,51 @@ Statistics statistics() {
     }
     return result;
 }
+
+bool writeback_step() {
+    static unsigned cursor;
+    Object* selected = nullptr;
+    uint64_t owner = 0;
+    {
+        LockedIrq guard(index_lock);
+        for (unsigned i = 0; i < capacity; ++i) {
+            auto& entry = entries[cursor++ % capacity];
+            if (!entry.object || !dirty(entry) || failure(*entry.object))
+                continue;
+            owner = __atomic_load_n(&entry.object->exclusive, __ATOMIC_ACQUIRE);
+            if (owner == UINT64_MAX || __atomic_load_n(&entry.object->frozen, __ATOMIC_ACQUIRE))
+                continue;
+            selected = entry.object;
+            retain(*selected);
+            break;
+        }
+    }
+    if (!selected)
+        return false;
+    // Epoch revalidation and backend serialization occur inside flush. A stale
+    // selection cannot cross a freeze/claim transition or authorize raw access.
+    (void)flush(*selected, owner);
+    release(selected);
+    return true;
+}
+
+bool start_writeback() {
+    static bool started;
+    if (started)
+        return false;
+    auto* worker = thread::create(
+        [](void*) {
+            for (;;) {
+                (void)writeback_step();
+                thread::sleep_until(clock::now() + 10000000);
+            }
+        },
+        nullptr);
+    if (!worker)
+        return false;
+    thread::release(*worker);
+    started = true;
+    return true;
+}
+
 }

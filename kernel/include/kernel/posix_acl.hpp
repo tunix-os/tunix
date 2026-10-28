@@ -19,6 +19,12 @@ struct PosixAcl {
     // ext2 uses version 1 with short base entries and full named entries, unlike
     // the generic Linux userspace xattr representation (version 2).
     static long decode_ext2(const void*, size_t, PosixAcl&);
+    bool valid() const;
+    long encode_ext2(void*, size_t) const;
+    uint32_t mode(uint32_t original) const;
+    void chmod(uint32_t mode);
+    void inherit(uint32_t requested_mode);
+    static PosixAcl from_mode(uint32_t);
     bool matches_mode(uint32_t mode) const;
     bool allows(const Credentials&, uint32_t mode, uint32_t uid, uint32_t gid,
                 unsigned requested) const;

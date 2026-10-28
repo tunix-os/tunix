@@ -128,6 +128,8 @@ bool initialize() {
     reference_origin = previous = raw_reference();
     extended = 0;
 
+    initialize_realtime();
+
     uint64_t samples[3];
     for (auto& frequency : samples) {
         const auto start = reference_now(), cycles = tsc();

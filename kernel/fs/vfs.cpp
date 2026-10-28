@@ -1,6 +1,7 @@
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs_namespace.hpp>
+#include <kernel/vfs_mutation.hpp>
 #include <kernel/terminal.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
@@ -26,6 +27,7 @@ constinit Node nodes[19 + TUNIX_BASH]{};
 constinit Dentry dentries[19 + TUNIX_BASH]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
+Dentry* runtime_root;
 
 bool equal(const char* a, const char* b) {
     while (*a && *a == *b) {
@@ -152,13 +154,38 @@ long image_read(File& file, Transfer& transfer, size_t bytes) {
     return copied ? long(count) : -TU_EFAULT;
 }
 
-const Operations image_ops{image_read, nullptr, nullptr, [](File& file) {
-                               auto* image = static_cast<Image*>(file.context);
-                               image->~Image();
-                               memory::deallocate(image);
-                           }};
+long memory_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offset) {
+    const auto available = offset < file.node->bytes ? file.node->bytes - offset : 0;
+    const auto count = bytes < available ? bytes : available;
+    return !count || transfer.out(transfer.context, 0, file.node->data + offset, count)
+               ? long(count)
+               : -TU_EFAULT;
+}
 
-const Operations regular_ops{regular_read, nullptr, nullptr, nullptr};
+long image_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offset) {
+    auto& image = *static_cast<Image*>(file.context);
+    const auto available = offset < image.size() ? image.size() - offset : 0;
+    const auto count = bytes < available ? bytes : available;
+    return !count || transfer.out(transfer.context, 0, image.data() + offset, count) ? long(count)
+                                                                                     : -TU_EFAULT;
+}
+
+const Operations image_ops{.read = image_read,
+                           .write = nullptr,
+                           .ioctl = nullptr,
+                           .release =
+                               [](File& file) {
+                                   auto* image = static_cast<Image*>(file.context);
+                                   image->~Image();
+                                   memory::deallocate(image);
+                               },
+                           .read_at = image_read_at};
+
+const Operations regular_ops{.read = regular_read,
+                             .write = nullptr,
+                             .ioctl = nullptr,
+                             .release = nullptr,
+                             .read_at = memory_read_at};
 const Operations directory_ops{};
 const Operations null_ops{null_read, discard, nullptr, nullptr};
 const Operations zero_ops{zero_read, discard, nullptr, nullptr};
@@ -246,17 +273,6 @@ const Device devices[] = {{"console", 5, 1, &tty_ops},
                           {"tty0", 4, 0, &tty_ops},
                           {"null", 1, 3, &null_ops},
                           {"zero", 1, 5, &zero_ops}};
-
-File* new_file(Dentry& entry, unsigned flags) {
-    auto* file = make<File>();
-    if (file) {
-        file->entry = Path(&entry);
-        file->node = entry.node;
-        file->operations = entry.node->operations;
-        file->flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND);
-    }
-    return file;
-}
 
 // Prepare storage outside the IRQ-masked table lock. Readers retain file pins,
 // never slot pointers, so the displaced array can be freed after publication.
@@ -420,7 +436,36 @@ bool initialize() {
 }
 
 Path root() {
-    return Path(initialized ? &dentries[0] : nullptr);
+    return Path(initialized ? (runtime_root ? runtime_root : &dentries[0]) : nullptr);
+}
+
+long publish_boot_root(const Path& new_root) {
+    if (!initialized || runtime_root || !new_root || !directory(*new_root))
+        return -TU_EINVAL;
+    NamespaceWrite topology;
+    auto& mount = *new_root->node->mount;
+    if (mount.attached || mount.root != new_root.get() || !mount.filesystem->mountpoints)
+        return -TU_EBUSY;
+    Path dev, recovery;
+    if (auto e = mount.filesystem->lookup(*new_root, "dev", dev))
+        return e;
+    if (auto e = mount.filesystem->lookup(*new_root, "recovery", recovery))
+        return e;
+    if (!directory(*dev) || !directory(*recovery) || dev->mounted || recovery->mounted)
+        return -TU_ENOTDIR;
+    // All allocations and fallible lookups precede this boot-only publication.
+    // The bootstrap trees and selected root have boot-long owners.
+    retain(*dev);
+    retain(*recovery);
+    retain(*new_root);
+    dentries[10].mounted = nullptr;
+    dev_mount.covered = dev.get();
+    dev->mounted = &dev_mount;
+    root_mount.covered = recovery.get();
+    recovery->mounted = &root_mount;
+    mount.attached = true;
+    runtime_root = new_root.get();
+    return 0;
 }
 
 bool directory(const Node& node) {
@@ -442,6 +487,12 @@ bool permitted(const Node& node, const security::Credentials& credentials, unsig
 long resolve(const Path& base, const char* name, Path& result,
              const security::Credentials* credentials, bool confined, bool follow_final) {
     NamespaceRead topology;
+    return resolve_locked(base, name, result, credentials, confined, follow_final);
+}
+
+long resolve_locked(const Path& base, const char* name, Path& result,
+                    const security::Credentials* credentials, bool confined, bool follow_final,
+                    Path* missing_parent, char* leaf, bool secure) {
     if (!name || !*name)
         return -TU_ENOENT;
     size_t total = 0;
@@ -451,6 +502,15 @@ long resolve(const Path& base, const char* name, Path& result,
         return -TU_ENAMETOOLONG;
     if (confined && *name == '/')
         return -TU_EPERM;
+    if (secure && *name != '/')
+        return -TU_EACCES;
+    auto trusted = [](const Node& node) {
+        tunix_stat status;
+        stat(node, status);
+        // The group-class mode bits represent the ACL mask, so this also
+        // excludes effective write access from named users/groups.
+        return status.st_uid == 0 && !(status.st_mode & 0022);
+    };
 
     // Allocate expansion buffers only on the first link. Alternating buffers
     // keep unread suffixes stable while composing the next bounded pathname.
@@ -467,6 +527,8 @@ long resolve(const Path& base, const char* name, Path& result,
     if (!node)
         return -TU_ENOENT;
     while (*name) {
+        if (secure && !trusted(*node->node))
+            return -TU_EACCES;
         if (!directory(*node))
             return -TU_ENOTDIR;
         if (credentials && !permitted(*node->node, *credentials, 1))
@@ -486,6 +548,8 @@ long resolve(const Path& base, const char* name, Path& result,
         if (equal(component, "."))
             continue;
         if (equal(component, "..")) {
+            if (secure)
+                return -TU_EACCES;
             if (confined)
                 return -TU_EPERM;
             node = Path(parent_of(*node));
@@ -493,12 +557,20 @@ long resolve(const Path& base, const char* name, Path& result,
         }
         Path child;
         const auto error = node->node->mount->filesystem->lookup(*node, component, child);
-        if (error)
+        if (error) {
+            if (error == -TU_ENOENT && !*name && missing_parent && leaf) {
+                *missing_parent = node;
+                for (unsigned i = 0; (leaf[i] = component[i]); ++i) {
+                }
+            }
             return error;
+        }
         if (!child)
             return -TU_EIO;
         child = Path(follow_mount(child.get()));
         const auto type = child->node->mode & TU_S_IFMT;
+        if (secure && (!trusted(*child->node) || type == TU_S_IFLNK))
+            return -TU_EACCES;
         if (type == TU_S_IFLNK && (follow_final || *name)) {
             if (++links > 40)
                 return -TU_ELOOP;
@@ -581,21 +653,27 @@ long path(Dentry& node, char* output, size_t capacity) {
 }
 
 long image(const Path& base, const char* name, Image& output,
-           const security::Credentials* credentials) {
+           const security::Credentials* credentials, bool secure) {
+    NamespaceRead topology;
     Path entry;
-    const auto error = resolve(base, name, entry, credentials);
+    const auto error =
+        resolve_locked(base, name, entry, credentials, false, true, nullptr, nullptr, secure);
     if (error)
         return error;
     auto* node = entry->node;
-    if ((node->mode & TU_S_IFMT) != TU_S_IFREG || !(node->mode & 0111) ||
-        (credentials && !permitted(*node, *credentials, 1)))
-        return -TU_EACCES;
     if (node->mount->filesystem == &embedded_fs) {
+        tunix_stat status;
+        stat(*node, status);
+        if ((status.st_mode & TU_S_IFMT) != TU_S_IFREG || !(status.st_mode & 0111) ||
+            (credentials && !permitted(*node, *credentials, 1)))
+            return -TU_EACCES;
         // Exact embedded addresses preserve build-authenticated role identity.
-        output = Image(node->data, node->data + node->bytes);
+        output = Image(node->data, node->data + node->bytes,
+                       {uint64_t(status.st_size), status.st_mode, status.st_uid, status.st_gid,
+                        node->mount->nosuid});
         return 0;
     }
-    return snapshot(entry, credentials ? credentials->user.effective : 0, output);
+    return snapshot(entry, credentials ? credentials->user.effective : 0, output, credentials, 1);
 }
 
 void stat(const Node& node, tunix_stat& output) {
@@ -958,7 +1036,8 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
 }
 
 long open(Files& files, const Path& base, const char* name, unsigned flags,
-          const security::Credentials* credentials, bool confined) {
+          const security::Credentials* credentials, bool confined, unsigned creation_mode,
+          unsigned mask, bool secure) {
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
                                  TU_O_NOFOLLOW | TU_O_IMAGE;
@@ -967,58 +1046,102 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     if ((flags & TU_O_IMAGE) && (flags & (TU_O_ACCMODE | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
                                           TU_O_APPEND | TU_O_DIRECTORY)))
         return -TU_EINVAL;
-    Path node;
-    const bool exclusive = (flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL);
-    const auto error =
-        resolve(base, name, node, credentials, confined, !exclusive && !(flags & TU_O_NOFOLLOW));
-    if (error)
-        return error == -TU_ENOENT && (flags & TU_O_CREAT) ? -TU_EROFS : error;
-    // Existing device nodes need no namespace mutation for fopen("w").
-    // Exclusive creation still fails, and immutable regular data cannot truncate.
-    if (exclusive)
-        return -TU_EEXIST;
-    if ((node->node->mode & TU_S_IFMT) == TU_S_IFLNK)
-        return -TU_ELOOP;
-    if ((flags & TU_O_DIRECTORY) && !directory(*node))
-        return -TU_ENOTDIR;
-    if (directory(*node) &&
-        ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & (TU_O_CREAT | TU_O_TRUNC))))
-        return -TU_EISDIR;
-    if ((node->node->mode & TU_S_IFMT) == TU_S_IFREG &&
-        ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & TU_O_TRUNC)))
-        return -TU_EROFS;
-    const auto mode = flags & TU_O_ACCMODE;
-    const unsigned access = mode == TU_O_RDONLY ? 4 : mode == TU_O_WRONLY ? 2 : 6;
-    if (credentials && !permitted(*node->node, *credentials, access))
-        return -TU_EACCES;
-    auto* file = new_file(*node, flags);
-    if (!file)
+    if ((flags & TU_O_TRUNC) && (flags & TU_O_ACCMODE) == TU_O_RDONLY)
+        return -TU_EINVAL;
+    if ((flags & (TU_O_CREAT | TU_O_DIRECTORY)) == (TU_O_CREAT | TU_O_DIRECTORY))
+        return -TU_EINVAL;
+    // Reserve memory and the descriptor before any visible creation/truncation.
+    Reservation reservation;
+    if (auto error = reserve_descriptors(files, 1, reservation))
+        return error;
+    auto* file = make<File>();
+    if (!file) {
+        cancel_descriptors(files, reservation);
         return -TU_ENOMEM;
-    if (flags & TU_O_IMAGE) {
-        auto* owned = make<Image>();
-        if (!owned) {
-            put(file);
-            return -TU_ENOMEM;
-        }
-        long error = 0;
-        if (node->node->mount->filesystem == &embedded_fs &&
-            (node->node->mode & TU_S_IFMT) == TU_S_IFREG)
-            *owned = Image(node->node->data, node->node->data + node->node->bytes);
-        else
-            error = snapshot(node, credentials ? credentials->user.effective : 0, *owned);
-        if (error) {
-            owned->~Image();
-            memory::deallocate(owned);
-            put(file);
-            return error;
-        }
-        file->operations = &image_ops;
-        file->context = owned;
     }
-    const auto fd = install(files, file, flags & TU_O_CLOEXEC);
-    if (fd < 0)
-        put(file);
-    return fd;
+    file->operations = &directory_ops;
+    file->flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND);
+    const security::Credentials trusted{};
+    const auto& authority = credentials ? *credentials : trusted;
+    auto prepare = [&]() -> long {
+        Path node, parent;
+        char leaf[TU_NAME_MAX + 1];
+        bool created = false;
+        const bool exclusive = (flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL);
+        auto error = resolve_locked(
+            base, name, node, credentials, confined, !exclusive && !(flags & TU_O_NOFOLLOW),
+            flags & TU_O_CREAT ? &parent : nullptr, leaf, secure && (flags & TU_O_IMAGE));
+        if (error) {
+            if (error != -TU_ENOENT || !(flags & TU_O_CREAT) || !parent)
+                return error;
+            error = create_node_locked(parent, leaf, TU_S_IFREG | (creation_mode & 07777), mask,
+                                       nullptr, authority, node);
+            if (error)
+                return error;
+            created = true;
+        }
+        if (exclusive && !created)
+            return -TU_EEXIST;
+        if ((node->node->mode & TU_S_IFMT) == TU_S_IFLNK)
+            return -TU_ELOOP;
+        if ((flags & TU_O_DIRECTORY) && !directory(*node))
+            return -TU_ENOTDIR;
+        if (directory(*node) &&
+            ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & (TU_O_CREAT | TU_O_TRUNC))))
+            return -TU_EISDIR;
+        if ((node->node->mode & TU_S_IFMT) == TU_S_IFREG && node->node->mount->read_only &&
+            ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & TU_O_TRUNC)))
+            return -TU_EROFS;
+        const auto mode = flags & TU_O_ACCMODE;
+        const unsigned access = mode == TU_O_RDONLY ? 4 : mode == TU_O_WRONLY ? 2 : 6;
+        // O_CREAT succeeds with its requested access even if the new mode removes it.
+        if (!created && credentials && !permitted(*node->node, authority, access))
+            return -TU_EACCES;
+        file->entry = node;
+        file->node = node->node;
+        file->operations = node->node->operations;
+        if (file->operations->open)
+            if (auto error = file->operations->open(*file, flags))
+                return error;
+        if ((flags & TU_O_TRUNC) && (node->node->mode & TU_S_IFMT) == TU_S_IFREG)
+            if (auto error = truncate(*file, 0))
+                return error;
+        if (flags & TU_O_IMAGE) {
+            auto* owned = make<Image>();
+            if (!owned)
+                return -TU_ENOMEM;
+            long error = 0;
+            if (node->node->mount->filesystem == &embedded_fs &&
+                (node->node->mode & TU_S_IFMT) == TU_S_IFREG)
+                *owned = Image(node->node->data, node->node->data + node->node->bytes);
+            else
+                error = snapshot(node, authority.user.effective, *owned, credentials, 4);
+            if (error) {
+                owned->~Image();
+                memory::deallocate(owned);
+                return error;
+            }
+            file->operations = &image_ops;
+            file->context = owned;
+        }
+        return 0;
+    };
+    long error;
+    if (flags & TU_O_CREAT) {
+        NamespaceWrite topology;
+        error = prepare();
+    } else {
+        NamespaceRead topology;
+        error = prepare();
+    }
+    const auto fd = reservation.slots[0];
+    Descriptor description{file, TU_RIGHT_ALL, bool(flags & TU_O_CLOEXEC)};
+    if (!error && !commit_descriptors(files, reservation, &description))
+        error = -TU_EIO;
+    if (reservation.count)
+        cancel_descriptors(files, reservation);
+    put(file);
+    return error ? error : fd;
 }
 
 long close(Files& files, int fd) {

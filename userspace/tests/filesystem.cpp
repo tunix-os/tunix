@@ -1,0 +1,430 @@
+#include <tunix.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <pthread.h>
+#include <sys/acl.h>
+#include <sys/prctl.h>
+#include <tunix/capability.h>
+
+#if TUNIX_EXT2_WRITE_TEST || TUNIX_FAT32_WRITE_TEST
+namespace {
+struct NamespaceRace {
+    bool done = false, writer_failed = false, reader_failed = false;
+    unsigned reads = 0;
+};
+
+void* namespace_reader(void* pointer) {
+    auto& test = *static_cast<NamespaceRace*>(pointer);
+    do {
+        const char* names[]{"/mnt/race-a", "/mnt/race-b"};
+        for (const char* name : names) {
+            int fd = open(name, O_RDONLY);
+            if (fd < 0) {
+                if (errno != ENOENT)
+                    test.reader_failed = true;
+                continue;
+            }
+            char byte;
+            if (read(fd, &byte, 1) != 1 || byte != 'R' || close(fd))
+                test.reader_failed = true;
+            ++test.reads;
+        }
+    } while (!__atomic_load_n(&test.done, __ATOMIC_ACQUIRE));
+    return nullptr;
+}
+
+void* namespace_writer(void* pointer) {
+    auto& test = *static_cast<NamespaceRace*>(pointer);
+    for (unsigned i = 0; i < 24; ++i) {
+        if (rename("/mnt/race-a", "/mnt/race-b") || rename("/mnt/race-b", "/mnt/race-a"))
+            test.writer_failed = true;
+        const int fd = open("/mnt/race-transient", O_CREAT | O_EXCL | O_RDWR, 0600);
+        if (fd < 0 || unlink("/mnt/race-transient") || write(fd, "U", 1) != 1 || close(fd))
+            test.writer_failed = true;
+    }
+    __atomic_store_n(&test.done, true, __ATOMIC_RELEASE);
+    return nullptr;
+}
+
+bool namespace_race() {
+    int fd = open("/mnt/race-a", O_CREAT | O_EXCL | O_WRONLY, 0644);
+    if (fd < 0 || write(fd, "R", 1) != 1 || close(fd))
+        return false;
+    NamespaceRace test;
+    pthread_t reader, writer;
+    if (pthread_create(&reader, nullptr, namespace_reader, &test))
+        return false;
+    if (pthread_create(&writer, nullptr, namespace_writer, &test)) {
+        __atomic_store_n(&test.done, true, __ATOMIC_RELEASE);
+        pthread_join(reader, nullptr);
+        return false;
+    }
+    const bool joined = !pthread_join(writer, nullptr) && !pthread_join(reader, nullptr);
+    return joined && !test.writer_failed && !test.reader_failed && test.reads &&
+           !unlink("/mnt/race-a");
+}
+}
+#endif
+
+#if TUNIX_EXT2_WRITE_TEST
+namespace {
+void check(bool ok, unsigned line) {
+    if (!ok) {
+        printf("filesystem-test: failed line=%u errno=%d\n", line, errno);
+        _exit(90);
+    }
+}
+
+#define REQUIRE(x) check(bool(x), __LINE__)
+
+struct Appender {
+    int fd;
+    unsigned id;
+    bool failed = false;
+};
+
+void* append(void* pointer) {
+    auto& a = *static_cast<Appender*>(pointer);
+    for (unsigned i = 0; i < 24; ++i) {
+        const uint32_t record[2]{a.id, i};
+        if (write(a.fd, record, sizeof(record)) != sizeof(record)) {
+            a.failed = true;
+            break;
+        }
+        const auto position = lseek(a.fd, 0, SEEK_CUR);
+        if (position < 8 || position % 8) {
+            a.failed = true;
+            break;
+        }
+    }
+    return nullptr;
+}
+}
+
+extern "C" void filesystem_tests() {
+    timespec now;
+    REQUIRE(!clock_gettime(CLOCK_REALTIME, &now) && now.tv_sec > 1700000000);
+    REQUIRE(time(nullptr) >= now.tv_sec);
+    const mode_t previous = umask(0027);
+    REQUIRE(!mkdir("/mnt/work", 0777));
+    struct stat status;
+    REQUIRE(!stat("/mnt/work", &status) && (status.st_mode & 0777) == 0750 &&
+            status.st_mtime >= now.tv_sec);
+    int fd = open("/mnt/work/file", O_CREAT | O_EXCL | O_RDWR, 0666);
+    REQUIRE(fd >= 0 && !fstat(fd, &status) && (status.st_mode & 0777) == 0640);
+    REQUIRE(open("/mnt/work/file", O_CREAT | O_EXCL | O_WRONLY, 0600) == -1 && errno == EEXIST);
+    REQUIRE(write(fd, "hello", 5) == 5);
+    REQUIRE(pwrite(fd, "!", 1, 8192) == 1 && lseek(fd, 0, SEEK_CUR) == 5);
+    char bytes[32]{};
+    REQUIRE(pread(fd, bytes, 5, 0) == 5 && !memcmp(bytes, "hello", 5));
+    REQUIRE(pread(fd, bytes, 32, 5000) == 32);
+    for (auto c : bytes)
+        REQUIRE(!c);
+    REQUIRE(!ftruncate(fd, 3) && !ftruncate(fd, 100));
+    REQUIRE(pread(fd, bytes, 10, 0) == 10 && !memcmp(bytes, "hel", 3));
+    for (unsigned i = 3; i < 10; ++i)
+        REQUIRE(!bytes[i]);
+    REQUIRE(!fchmod(fd, 06750) && !fchown(fd, 70001, 80001));
+    REQUIRE(!fstat(fd, &status) && status.st_uid == 70001 && status.st_gid == 80001 &&
+            !(status.st_mode & 06000));
+    const timespec times[2]{{1234567890, 0}, {1234567891, 999}};
+    REQUIRE(!utimensat(AT_FDCWD, "/mnt/work/file", times, 0));
+    REQUIRE(!futimens(fd, times));
+    REQUIRE(!fstat(fd, &status) && status.st_atime == 1234567890 && status.st_mtime == 1234567891);
+    REQUIRE(!link("/mnt/work/file", "/mnt/work/hard") && !fstat(fd, &status) &&
+            status.st_nlink == 2);
+    REQUIRE(!unlink("/mnt/work/file") && !unlink("/mnt/work/hard"));
+    REQUIRE(!fstat(fd, &status) && status.st_nlink == 0);
+    REQUIRE(pwrite(fd, "open", 4, 0) == 4 && pread(fd, bytes, 4, 0) == 4 &&
+            !memcmp(bytes, "open", 4));
+    REQUIRE(!fsync(fd) && !close(fd));
+    REQUIRE(!symlink("created", "/mnt/work/dangling"));
+    fd = open("/mnt/work/dangling", O_CREAT | O_RDWR, 0600);
+    REQUIRE(fd >= 0 && !close(fd) && !stat("/mnt/work/created", &status));
+    REQUIRE(readlink("/mnt/work/dangling", bytes, 3) == 3 && !memcmp(bytes, "cre", 3));
+    REQUIRE(!mkdir("/mnt/work/old", 0700) && !chdir("/mnt/work/old"));
+    REQUIRE(!rename("/mnt/work/old", "/mnt/work/new"));
+    char cwd[128];
+    REQUIRE(getcwd(cwd, sizeof(cwd)) && !strcmp(cwd, "/mnt/work/new"));
+    REQUIRE(!chdir("/") && !rmdir("/mnt/work/new"));
+    REQUIRE(rmdir("/mnt/work") == -1 && errno == ENOTEMPTY);
+    REQUIRE(!unlink("/mnt/work/dangling") && !unlink("/mnt/work/created"));
+    fd = open("/mnt/work/image", O_CREAT | O_RDWR, 0700);
+    REQUIRE(fd >= 0 && write(fd, "snapshot", 8) == 8);
+    REQUIRE(open("/mnt/work/image", O_TUNIX_IMAGE) == -1 && errno == ETXTBSY);
+    REQUIRE(!close(fd));
+    const int image = open("/mnt/work/image", O_TUNIX_IMAGE);
+    REQUIRE(image >= 0);
+    REQUIRE(open("/mnt/work/image", O_WRONLY) == -1 && errno == ETXTBSY);
+    REQUIRE(read(image, bytes, 8) == 8 && !memcmp(bytes, "snapshot", 8));
+    REQUIRE(!unlink("/mnt/work/image") && !close(image));
+    Appender a{open("/mnt/work/append", O_CREAT | O_WRONLY | O_APPEND, 0600), 1};
+    Appender b{open("/mnt/work/append", O_WRONLY | O_APPEND), 2};
+    REQUIRE(a.fd >= 0 && b.fd >= 0);
+    pthread_t first, second;
+    REQUIRE(!pthread_create(&first, nullptr, append, &a) &&
+            !pthread_create(&second, nullptr, append, &b));
+    REQUIRE(!pthread_join(first, nullptr) && !pthread_join(second, nullptr) && !a.failed &&
+            !b.failed);
+    REQUIRE(!close(a.fd) && !close(b.fd));
+    fd = open("/mnt/work/append", O_RDONLY);
+    unsigned seen[2]{};
+    uint32_t record[2];
+    for (unsigned i = 0; i < 48; ++i) {
+        REQUIRE(read(fd, record, sizeof(record)) == sizeof(record) && record[0] >= 1 &&
+                record[0] <= 2);
+        REQUIRE(record[1] == seen[record[0] - 1]++);
+    }
+    REQUIRE(read(fd, bytes, 1) == 0 && !close(fd));
+    REQUIRE(seen[0] == 24 && seen[1] == 24);
+    REQUIRE(!chmod("/mnt/work", 0755) && !mkdir("/mnt/work/inherit", 0755));
+    REQUIRE(!chown("/mnt/work/inherit", 0, 3001) && !chmod("/mnt/work/inherit", 02755));
+    auto defaults = acl_from_text("u::rwx,u:1001:rwx,g::r-x,m::rwx,o::---");
+    REQUIRE(defaults && !acl_valid(defaults));
+    REQUIRE(!acl_set_file("/mnt/work/inherit", ACL_TYPE_DEFAULT, defaults));
+    umask(0777);
+    fd = open("/mnt/work/inherit/file", O_CREAT | O_RDWR, 0666);
+    REQUIRE(fd >= 0 && write(fd, "ACL", 3) == 3 && !fstat(fd, &status));
+    REQUIRE((status.st_mode & 0777) == 0660 && status.st_gid == 3001);
+    auto inherited = acl_get_fd(fd);
+    REQUIRE(inherited && !acl_valid(inherited));
+    auto* text = acl_to_text(inherited, nullptr);
+    REQUIRE(text && strstr(text, "user:1001:rwx") && strstr(text, "mask::rw-"));
+    acl_free(text);
+    acl_free(inherited);
+    REQUIRE(!fchmod(fd, 0640));
+    REQUIRE(!mkdir("/mnt/work/inherit/sub", 0777));
+    REQUIRE(!stat("/mnt/work/inherit/sub", &status) && (status.st_mode & 02777) == 02770);
+    inherited = acl_get_file("/mnt/work/inherit/sub", ACL_TYPE_DEFAULT);
+    REQUIRE(inherited && !acl_valid(inherited));
+    acl_free(inherited);
+    REQUIRE(!acl_delete_def_file("/mnt/work/inherit"));
+    inherited = acl_get_file("/mnt/work/inherit", ACL_TYPE_DEFAULT);
+    REQUIRE(inherited);
+    acl_entry_t empty;
+    REQUIRE(acl_get_entry(inherited, ACL_FIRST_ENTRY, &empty) == 0);
+    acl_free(inherited);
+    acl_free(defaults);
+    umask(0);
+    REQUIRE(!mkdir("/mnt/work/sticky", 01777));
+    int protected_fd = open("/mnt/work/sticky/root", O_CREAT | O_RDWR, 0600);
+    REQUIRE(protected_fd >= 0);
+    auto child = fork();
+    REQUIRE(child >= 0);
+    if (!child) {
+        REQUIRE(!setgroups(0, nullptr) && !setgid(1001) && !setuid(1001));
+        const int readable = open("/mnt/work/inherit/file", O_RDONLY);
+        REQUIRE(readable >= 0 && read(readable, bytes, 3) == 3 && !close(readable));
+        REQUIRE(open("/mnt/work/inherit/file", O_WRONLY) == -1 && errno == EACCES);
+        REQUIRE(chmod("/mnt/work/inherit/file", 0666) == -1 && errno == EPERM);
+        REQUIRE(unlink("/mnt/work/sticky/root") == -1 && errno == EPERM);
+        REQUIRE(rename("/mnt/work/sticky/root", "/mnt/work/sticky/stolen") == -1 && errno == EPERM);
+        REQUIRE(write(protected_fd, "fd", 2) ==
+                2); // The inherited description retains its admitted access.
+        _exit(0);
+    }
+    int status_code;
+    REQUIRE(waitpid(child, &status_code, 0) == child && WIFEXITED(status_code) &&
+            WEXITSTATUS(status_code) == 0);
+    REQUIRE(!close(fd) && !close(protected_fd));
+    child = fork();
+    REQUIRE(child >= 0);
+    if (!child) {
+        int descriptors[256], count = 0;
+        while (count < 256) {
+            const int next = open("/dev/null", O_RDONLY);
+            if (next < 0)
+                break;
+            descriptors[count++] = next;
+        }
+        REQUIRE(errno == EMFILE && count < 256);
+        REQUIRE(open("/mnt/work/no-fd", O_CREAT | O_WRONLY, 0600) == -1 && errno == EMFILE);
+        REQUIRE(open("/mnt/work/inherit/file", O_WRONLY | O_TRUNC) == -1 && errno == EMFILE);
+        for (int i = 0; i < count; ++i)
+            close(descriptors[i]);
+        _exit(0);
+    }
+    REQUIRE(waitpid(child, &status_code, 0) == child && WIFEXITED(status_code) &&
+            WEXITSTATUS(status_code) == 0);
+    REQUIRE(stat("/mnt/work/no-fd", &status) == -1 && errno == ENOENT);
+    REQUIRE(!stat("/mnt/work/inherit/file", &status) && status.st_size == 3);
+    child = fork();
+    REQUIRE(child >= 0);
+    if (!child) {
+        const int directory = open("/mnt/work", O_RDONLY | O_DIRECTORY);
+        REQUIRE(directory >= 0 &&
+                !tunix_fd_rights_limit(directory, TU_RIGHT_LOOKUP | TU_RIGHT_CREATE));
+        REQUIRE(!tunix_cap_enter());
+        const int created = openat(directory, "confined", O_CREAT | O_WRONLY, 0600);
+        REQUIRE(created >= 0 && write(created, "scoped", 6) == 6 && !close(created));
+        REQUIRE(unlinkat(directory, "confined", 0) == -1 && errno == EPERM);
+        REQUIRE(mkdirat(directory, "../escape", 0700) == -1 && errno == EPERM);
+        REQUIRE(open("/mnt/work/confined", O_RDONLY) == -1 && errno == EPERM);
+        _exit(0);
+    }
+    REQUIRE(waitpid(child, &status_code, 0) == child && WIFEXITED(status_code) &&
+            WEXITSTATUS(status_code) == 0);
+    for (unsigned tool = 0; tool < 2; ++tool) {
+        child = fork();
+        REQUIRE(child >= 0);
+        if (!child) {
+            const char* get[]{"getfacl", "/mnt/work/inherit/file", nullptr};
+            const char* set[]{"setfacl", "--set", "u::rw-,u:1001:r--,g::---,m::r--,o::---",
+                              "/mnt/work/inherit/file", nullptr};
+            execve(tool ? "/mnt/setfacl" : "/mnt/getfacl",
+                   const_cast<char* const*>(tool ? set : get), nullptr);
+            _exit(91);
+        }
+        REQUIRE(waitpid(child, &status_code, 0) == child && WIFEXITED(status_code) &&
+                WEXITSTATUS(status_code) == 0);
+    }
+    puts(
+        "userspace: ext2 ACL inheritance, chmod masks, tools, sticky permissions and capability mutation passed");
+    fd = open("/mnt/work/persist", O_CREAT | O_WRONLY, 0644);
+    REQUIRE(fd >= 0 && write(fd, "persistent userspace bytes\n", 27) == 27 && !fdatasync(fd) &&
+            !close(fd));
+    REQUIRE(namespace_race());
+    for (unsigned variant = 0; variant < 3; ++variant) {
+        child = fork();
+        REQUIRE(child >= 0);
+        if (!child) {
+            const gid_t supplementary = 3001;
+            REQUIRE(!setgroups(1, &supplementary) && !setgid(2001) && !setuid(1001));
+            if (variant == 2) {
+                REQUIRE(!prctl(PR_SET_NO_NEW_PRIVS, 1ul) && prctl(PR_GET_NO_NEW_PRIVS) == 1);
+                REQUIRE(prctl(PR_SET_NO_NEW_PRIVS, 0ul) == -1 && errno == EINVAL);
+                const auto inherited = fork();
+                REQUIRE(inherited >= 0);
+                if (inherited) {
+                    int result;
+                    REQUIRE(waitpid(inherited, &result, 0) == inherited && WIFEXITED(result));
+                    _exit(WEXITSTATUS(result));
+                }
+                REQUIRE(prctl(PR_GET_NO_NEW_PRIVS) == 1);
+            }
+            const bool privileged = TUNIX_PRIV_EXEC_TEST && variant != 2;
+            if (privileged) {
+                close(0);
+                close(1);
+                close(2);
+            }
+            const char* mode = variant == 2 ? "nnp" : privileged ? "privileged" : "nosuid";
+            const char* program =
+                variant == 1 ? "/mnt/privileged-dynamic" : "/mnt/privileged-static";
+            char* args[]{const_cast<char*>(program), const_cast<char*>(mode), nullptr};
+            char* env[]{const_cast<char*>("SAFE=kept"), const_cast<char*>("LD_PRELOAD=/evil"),
+                        const_cast<char*>("IFS=evil"), nullptr};
+            execve(program, args, env);
+            _exit(91);
+        }
+        REQUIRE(waitpid(child, &status_code, 0) == child);
+        if (status_code)
+            printf("privileged-test: variant=%u status=%d\n", variant, status_code);
+        REQUIRE(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+    }
+#if TUNIX_PRIV_EXEC_TEST
+    auto await_mode = [&](const char* name, mode_t mode) {
+        for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+            if (!chmod(name, mode))
+                return;
+            REQUIRE(errno == ETXTBSY);
+            const timespec delay{0, 1000000};
+            nanosleep(&delay, nullptr);
+        }
+        REQUIRE(false);
+    };
+    auto denied_exec = [&](const char* name, int expected) {
+        auto pid = fork();
+        REQUIRE(pid >= 0);
+        if (!pid) {
+            REQUIRE(!setgid(2001) && !setuid(1001));
+            int preserved = open("/dev/null", O_RDONLY | O_CLOEXEC);
+            REQUIRE(preserved >= 0);
+            char* args[]{const_cast<char*>(name), nullptr};
+            REQUIRE(execve(name, args, nullptr) == -1 && errno == expected);
+            uid_t r, e, s;
+            REQUIRE(!getresuid(&r, &e, &s) && r == 1001 && e == 1001 && s == 1001);
+            REQUIRE(fcntl(preserved, F_GETFD) == FD_CLOEXEC);
+            _exit(0);
+        }
+        int result;
+        REQUIRE(waitpid(pid, &result, 0) == pid && !result);
+    };
+    await_mode("/mnt/ld-priv.so", 0777);
+    denied_exec("/mnt/privileged-dynamic", EACCES);
+    await_mode("/mnt/ld-priv.so", 0755);
+    denied_exec("/mnt/privileged-link", EACCES);
+    await_mode("/mnt/privileged-static", 06755);
+    const int writer = open("/mnt/privileged-static", O_WRONLY);
+    REQUIRE(writer >= 0);
+    denied_exec("/mnt/privileged-static", ETXTBSY);
+    REQUIRE(!close(writer));
+    REQUIRE(!chown("/mnt/program", 0, 4001) && !chmod("/mnt/program", 06755));
+    denied_exec("/mnt/program", ENOEXEC);
+    puts("userspace: privileged exec rollback, writer exclusion and unsafe interpreters refused");
+#endif
+#if TUNIX_PRIV_EXEC_TEST
+    puts(
+        "userspace: privileged static/dynamic exec, saved IDs, secure environment and no_new_privs passed");
+#else
+    puts("userspace: nosuid static/dynamic exec and inherited no_new_privs passed");
+#endif
+    umask(previous);
+    puts(
+        "userspace: writable ext2 namespace, metadata, sparse I/O, append and image leases passed");
+}
+#endif
+
+#if TUNIX_FAT32_WRITE_TEST
+namespace {
+void fat_check(bool ok, unsigned line) {
+    if (!ok) {
+        printf("fat32-write: failed line=%u errno=%d\n", line, errno);
+        _exit(91);
+    }
+}
+
+#define FAT_CHECK(x) fat_check(bool(x), __LINE__)
+}
+
+extern "C" void fat32_write_tests() {
+    FAT_CHECK(!mkdir("/mnt/work", 0755));
+    int fd = open("/mnt/work/Unicode ☃ file.txt", O_CREAT | O_EXCL | O_RDWR, 0600);
+    FAT_CHECK(fd >= 0);
+    constexpr char data[] = "persistent FAT32 bytes\n";
+    FAT_CHECK(pwrite(fd, data, sizeof(data) - 1, 4097) == sizeof(data) - 1);
+    char bytes[64];
+    FAT_CHECK(pread(fd, bytes, sizeof(bytes), 0) == sizeof(bytes));
+    for (auto c : bytes)
+        FAT_CHECK(!c);
+    FAT_CHECK(!ftruncate(fd, 0));
+    FAT_CHECK(write(fd, data, sizeof(data) - 1) == sizeof(data) - 1);
+    struct stat before, after;
+    FAT_CHECK(!fstat(fd, &before));
+    FAT_CHECK(!rename("/mnt/work/Unicode ☃ file.txt", "/mnt/work/persist.txt"));
+    FAT_CHECK(!stat("/mnt/work/PERSIST.TXT", &after) && before.st_ino == after.st_ino);
+    FAT_CHECK(!fsync(fd) && !close(fd));
+    fd = open("/mnt/work/unlinked", O_CREAT | O_RDWR, 0666);
+    FAT_CHECK(fd >= 0 && write(fd, data, sizeof(data) - 1) == sizeof(data) - 1);
+    FAT_CHECK(!fstat(fd, &before) && !unlink("/mnt/work/unlinked"));
+    int next = open("/mnt/work/reused", O_CREAT | O_RDWR, 0666);
+    FAT_CHECK(next >= 0 && !fstat(next, &after) && after.st_ino != before.st_ino);
+    FAT_CHECK(pread(fd, bytes, sizeof(data) - 1, 0) == sizeof(data) - 1);
+    FAT_CHECK(!memcmp(bytes, data, sizeof(data) - 1));
+    FAT_CHECK(!close(fd) && !close(next) && !unlink("/mnt/work/reused"));
+    FAT_CHECK(!mkdir("/mnt/work/dir", 0755) && !chdir("/mnt/work/dir"));
+    FAT_CHECK(!rename("/mnt/work", "/mnt/moved"));
+    char cwd[64];
+    FAT_CHECK(getcwd(cwd, sizeof(cwd)) && !strcmp(cwd, "/mnt/moved/dir"));
+    FAT_CHECK(!chdir("/") && !rmdir("/mnt/moved/dir"));
+    FAT_CHECK(!rename("/mnt/moved", "/mnt/work"));
+    FAT_CHECK(link("/mnt/work/persist.txt", "/mnt/alias") == -1 && errno == ENOTSUP);
+    FAT_CHECK(symlink("persist.txt", "/mnt/sym") == -1 && errno == ENOTSUP);
+    FAT_CHECK(chmod("/mnt/work/persist.txt", 0600) == -1 && errno == ENOTSUP);
+    int directory = open("/mnt/work", O_RDONLY | O_DIRECTORY);
+    FAT_CHECK(directory >= 0 && !fsync(directory) && !close(directory));
+    FAT_CHECK(namespace_race());
+    printf("userspace: writable FAT32 names, identity, lifetime and persistence passed\n");
+}
+#endif

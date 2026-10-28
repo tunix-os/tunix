@@ -1,43 +1,95 @@
 #include <kernel/fat32_vfs.hpp>
 #include <kernel/fat32.hpp>
+#include <kernel/fat32_mutation.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/clock.hpp>
 #include <new>
 
 namespace kernel::fat32 {
 namespace {
-constexpr unsigned inode_limit = 1024;
-
-struct Inode {
+struct CachedInode {
     vfs::Node node{};
-    Entry entry;
-    Inode* next = nullptr;
+    Entry disk;
+    thread::Mutex metadata;
+
+    CachedInode* next = nullptr;
 };
 
 struct Dentry {
     vfs::Dentry entry{};
     char name[256]{};
+    Dentry* next = nullptr;
 };
 }
 
 struct State {
-    vfs::Mount mount{}; // Must be first; final mount retirement owns this object.
+    // Final mount retirement owns both geometry and the stable media lease.
+    vfs::Mount mount{};
     partition::ReadOnlyView view;
-    Volume volume;
+    Volume readonly_volume;
+    partition::WritableView writer;
+    Mutator mutator;
+    MutationWorkspace* mutation_workspace = nullptr;
+    thread::RwLock io;
+    bool writable = false;
+
+    const Volume& volume() const {
+        return writable ? mutator.volume() : readonly_volume;
+    }
+
+    ~State() {
+        if (writable) {
+            if (auto error = mutator.close())
+                writer.poison(error);
+        }
+        memory::deallocate(mutation_workspace);
+    }
+
     thread::Mutex mutex;
-    Inode* buckets[64]{};
-    unsigned count = 0;
+    CachedInode* buckets[64]{};
+    unsigned count = 0, entry_count = 0;
+    uint64_t next_inode = 2, revision = 0;
+    Policy policy{};
+    Dentry* entries = nullptr;
     bool closing = false;
 };
 
 namespace {
+struct Shared {
+    thread::RwLock& lock;
+    unsigned token;
+
+    explicit Shared(thread::RwLock& l) : lock(l) {
+        if (!lock.lock_shared(token))
+            debug::panic("fat32", "invalid read context");
+    }
+
+    ~Shared() {
+        lock.unlock_shared(token);
+    }
+};
+
+struct Exclusive {
+    thread::RwLock& lock;
+
+    explicit Exclusive(thread::RwLock& l) : lock(l) {
+        if (!lock.lock())
+            debug::panic("fat32", "invalid mutation context");
+    }
+
+    ~Exclusive() {
+        lock.unlock();
+    }
+};
+
 uint64_t next_device = 0x10000;
 
 struct Lock {
     thread::Mutex& mutex;
 
     Lock(thread::Mutex& m) : mutex(m) {
-        if (!mutex.lock())
+        if (!m.lock())
             debug::panic("fat32", "invalid inode context");
     }
 
@@ -47,85 +99,226 @@ struct Lock {
 };
 
 template <class T> T* allocate() {
-    void* p = memory::allocate(sizeof(T), alignof(T));
+    auto* p = memory::allocate(sizeof(T), alignof(T));
     return p ? new (p) T{} : nullptr;
+}
+
+const Entry& inode(const vfs::Node& node) {
+    return reinterpret_cast<const CachedInode*>(&node)->disk;
 }
 
 State& state(const vfs::Node& node) {
     return *reinterpret_cast<State*>(node.mount);
 }
 
-Inode& inode(const vfs::Node& node) {
-    return *reinterpret_cast<Inode*>(const_cast<vfs::Node*>(&node));
-}
-
 long read(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
     int64_t offset;
     if (!vfs::position_begin(file, offset))
         return -TU_EINTR;
-    auto* cursor = static_cast<Volume::ReadCursor*>(file.context);
-    if (!cursor) {
-        cursor = allocate<Volume::ReadCursor>();
-        if (!cursor) {
-            vfs::position_end(file, offset);
-            return -TU_ENOMEM;
-        }
-        file.context = cursor;
-    }
-    const auto& info = inode(*file.node).entry;
-    const auto available = uint64_t(offset) < info.size ? info.size - uint64_t(offset) : 0;
+    Shared guard(state(*file.node).io);
+    const auto& disk = inode(*file.node);
+    const auto available = uint64_t(offset) < disk.size ? disk.size - uint64_t(offset) : 0;
     const auto total = bytes < available ? bytes : available;
     size_t done = 0;
     long error = 0;
     uint8_t buffer[4096];
     while (done < total) {
-        const auto count = total - done < sizeof(buffer) ? total - done : sizeof(buffer);
-        error = state(*file.node).volume.read(info, uint64_t(offset) + done, buffer, count, cursor);
+        const auto amount = total - done < sizeof(buffer) ? total - done : sizeof(buffer);
+        error = state(*file.node).volume().read(disk, uint64_t(offset) + done, buffer, amount);
         if (error)
             break;
-        if (!transfer.out(transfer.context, done, buffer, count)) {
+        if (!transfer.out(transfer.context, done, buffer, amount)) {
             error = -TU_EFAULT;
             break;
         }
-        done += count;
+        done += amount;
     }
     vfs::position_end(file, offset + int64_t(done));
     return done ? long(done) : error;
 }
 
-const vfs::Operations file_operations{read, nullptr, nullptr, [](vfs::File& file) {
-                                          if (auto* cursor =
-                                                  static_cast<Volume::ReadCursor*>(file.context)) {
-                                              cursor->~ReadCursor();
-                                              memory::deallocate(cursor);
-                                          }
-                                      }};
+uint32_t timestamp() {
+    // Monotonic seconds are not wall time. RTC-backed realtime is shared with libc.
+    uint64_t now;
+    if (!clock::realtime(now))
+        debug::panic("fat32", "lost admitted wall clock");
+    // fat32's on-disk timestamps are unsigned 32-bit seconds.
+    return now / 1000000000 > UINT32_MAX ? UINT32_MAX : uint32_t(now / 1000000000);
+}
 
-struct DirectoryCursor {
-    Volume::Cursor cursor;
-    int64_t expected = -1;
-};
+CachedInode& cached(const vfs::Node& node) {
+    return *reinterpret_cast<CachedInode*>(const_cast<vfs::Node*>(&node));
+}
 
-const vfs::Operations directory_operations{
-    nullptr, nullptr, nullptr, [](vfs::File& file) {
-        if (auto* cursor = static_cast<DirectoryCursor*>(file.context)) {
-            cursor->~DirectoryCursor();
-            memory::deallocate(cursor);
+void publish(CachedInode& node, const Entry& disk) {
+    Lock guard(node.metadata);
+    node.disk = disk;
+}
+
+long sync_file(vfs::File& file) {
+    auto& s = state(*file.node);
+    Exclusive guard(s.io);
+    return s.mutator.sync();
+}
+
+long truncate_file(vfs::File& file, uint64_t size) {
+    if (size > UINT32_MAX)
+        return -TU_EFBIG;
+    auto& s = state(*file.node);
+    Exclusive guard(s.io);
+    auto& node = cached(*file.node);
+    Entry changed = node.disk;
+    const auto error = s.mutator.truncate(changed, size, timestamp());
+    // A large shrink may finish several valid edits before an I/O error.
+    publish(node, changed);
+    return error ? error : s.mutator.sync();
+}
+
+long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset,
+                    int64_t* final) {
+    auto& s = state(*file.node);
+    Exclusive guard(s.io);
+    auto& node = cached(*file.node);
+    if (offset == UINT64_MAX)
+        offset = node.disk.size; // Append reservation spans this entire call.
+    if (offset > INT64_MAX || bytes > INT64_MAX - offset)
+        return -TU_EFBIG;
+    uint8_t buffer[4096];
+    size_t done = 0;
+    long error = 0;
+    while (done < bytes) {
+        const auto amount = bytes - done < sizeof(buffer) ? bytes - done : sizeof(buffer);
+        if (!transfer.in(transfer.context, done, buffer, amount)) {
+            error = -TU_EFAULT;
+            break;
         }
-    }};
+        Entry changed = node.disk;
+        error = s.mutator.write(changed, offset + done, buffer, amount, timestamp());
+        publish(node, changed);
+        if (error < 0)
+            break;
+        done += size_t(error);
+        // Initial synchronous policy bounds dirty-cache use; background writeback
+        // is a separate durability stage, not an unbounded implicit retry here.
+        error = s.mutator.sync();
+        if (error)
+            break;
+    }
+    if (final && done)
+        *final = int64_t(offset + done);
+    return done ? long(done) : error;
+}
 
-// The kernel mount owner holds one cache reference per inode while published.
-// Individual paths own their own pins; reset drops cache owners outside the lock.
-long intern(State& s, const Entry& entry, vfs::Node*& output) {
-    const auto bucket = entry.identity % 64;
+long write_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset) {
+    if (offset > INT64_MAX)
+        return -TU_EINVAL;
+    return write_transfer(file, transfer, bytes, offset, nullptr);
+}
+
+long write(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
+    int64_t offset;
+    if (!vfs::position_begin(file, offset))
+        return -TU_EINTR;
+    const bool append = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_APPEND;
+    const auto result =
+        write_transfer(file, transfer, bytes, append ? UINT64_MAX : uint64_t(offset), &offset);
+    vfs::position_end(file, offset);
+    return result;
+}
+
+long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset) {
+    Shared guard(state(*file.node).io);
+    const auto& disk = inode(*file.node);
+    const auto available = offset < disk.size ? disk.size - offset : 0;
+    const auto total = bytes < available ? bytes : size_t(available);
+    size_t done = 0;
+    uint8_t buffer[4096];
+    while (done < total) {
+        const auto amount = total - done < sizeof(buffer) ? total - done : sizeof(buffer);
+        const auto error = state(*file.node).volume().read(disk, offset + done, buffer, amount);
+        if (error)
+            return done ? long(done) : error;
+        if (!transfer.out(transfer.context, done, buffer, amount))
+            return done ? long(done) : -TU_EFAULT;
+        done += amount;
+    }
+    return long(done);
+}
+
+const vfs::Operations regular{
+    .read = read, .write = nullptr, .ioctl = nullptr, .release = nullptr, .read_at = read_at};
+const vfs::Operations mutable_regular{.read = read,
+                                      .write = write,
+                                      .ioctl = nullptr,
+                                      .release = nullptr,
+                                      .truncate = truncate_file,
+                                      .sync = sync_file,
+                                      .read_at = read_at,
+                                      .write_at = write_at};
+void release_directory(vfs::File&);
+const vfs::Operations directory{nullptr, nullptr, nullptr, release_directory};
+const vfs::Operations mutable_directory{.read = nullptr,
+                                        .write = nullptr,
+                                        .ioctl = nullptr,
+                                        .release = release_directory,
+                                        .sync = sync_file};
+
+uint32_t mode(State& s, const Entry& disk) {
+    unsigned permissions =
+        disk.directory() ? 0777 & ~s.policy.directory_mask : 0666 & ~s.policy.file_mask;
+    if (!s.writable || (disk.attributes & 1))
+        permissions &= ~0222;
+    return (disk.directory() ? TU_S_IFDIR : TU_S_IFREG) | permissions;
+}
+
+void initialize_inode(State& s, CachedInode& object, const Entry& disk) {
+    object.disk = disk;
+    object.node = {&s.mount,
+                   disk.identity,
+                   mode(s, disk),
+                   0,
+                   nullptr,
+                   size_t(disk.size),
+                   !disk.directory() ? (s.writable ? &mutable_regular : &regular)
+                                     : (s.writable ? &mutable_directory : &directory)};
+    object.node.metadata_lock = &object.metadata;
+    object.node.uid = s.policy.uid;
+    object.node.gid = s.policy.gid;
+    object.node.destroy = [](vfs::Node* p) {
+        auto* object = reinterpret_cast<CachedInode*>(p);
+        auto& s = state(*p);
+        if (s.writable && !object->disk.linked) {
+            Exclusive io(s.io);
+            auto error = s.mutator.drop(object->disk);
+            if (!error)
+                error = s.mutator.sync();
+            if (error)
+                s.writer.poison(error);
+        }
+        object->~CachedInode();
+        memory::deallocate(object);
+    };
+}
+
+void cache_inode(State& s, CachedInode& object) {
+    const auto bucket = object.disk.identity % 64;
+    if (s.writable)
+        object.node.inode = object.disk.identity == 1 ? 1 : s.next_inode++;
+    vfs::retain(s.mount);
+    object.next = s.buckets[bucket];
+    s.buckets[bucket] = &object;
+    ++s.count;
+}
+
+long intern(State& s, const Entry& disk, vfs::Node*& output) {
+    const auto bucket = disk.identity % 64;
     auto find = [&]() {
-        for (auto* item = s.buckets[bucket]; item; item = item->next) {
-            if (item->entry.identity == entry.identity) {
-                vfs::retain(item->node);
-                output = &item->node;
+        for (auto* p = s.buckets[bucket]; p; p = p->next)
+            if (p->disk.identity == disk.identity) {
+                vfs::retain(p->node);
+                output = &p->node;
                 return true;
             }
-        }
         return false;
     };
     {
@@ -135,24 +328,10 @@ long intern(State& s, const Entry& entry, vfs::Node*& output) {
         if (find())
             return 0;
     }
-
-    // Allocate outside the index lock, then recheck for concurrent publication.
-    auto* prepared = allocate<Inode>();
+    auto* prepared = allocate<CachedInode>();
     if (!prepared)
         return -TU_ENOMEM;
-    prepared->entry = entry;
-    prepared->node = {&s.mount,
-                      entry.identity,
-                      uint32_t((entry.directory() ? TU_S_IFDIR | 0555 : TU_S_IFREG | 0444)),
-                      0,
-                      nullptr,
-                      entry.size,
-                      entry.directory() ? &directory_operations : &file_operations};
-    prepared->node.destroy = [](vfs::Node* node) {
-        auto* object = reinterpret_cast<Inode*>(node);
-        object->~Inode();
-        memory::deallocate(object);
-    };
+    initialize_inode(s, *prepared, disk);
     long error = 0;
     bool published = false;
     {
@@ -160,13 +339,10 @@ long intern(State& s, const Entry& entry, vfs::Node*& output) {
         if (s.closing)
             error = -TU_ENOENT;
         else if (!find()) {
-            if (s.count == inode_limit)
+            if (s.count == 1024)
                 error = -TU_ENOSPC;
             else {
-                vfs::retain(s.mount);
-                prepared->next = s.buckets[bucket];
-                s.buckets[bucket] = prepared;
-                ++s.count;
+                cache_inode(s, *prepared);
                 vfs::retain(prepared->node);
                 output = &prepared->node;
                 published = true;
@@ -174,55 +350,125 @@ long intern(State& s, const Entry& entry, vfs::Node*& output) {
         }
     }
     if (!published) {
-        prepared->~Inode();
+        prepared->~CachedInode();
         memory::deallocate(prepared);
     }
     return error;
 }
 
-long make_path(State& s, const Entry& info, vfs::Dentry* parent, vfs::Path& output) {
-    auto* prepared = allocate<Dentry>();
-    if (!prepared)
-        return -TU_ENOMEM;
-    vfs::Node* node;
-    const auto error = intern(s, info, node);
-    if (error) {
-        prepared->~Dentry();
-        memory::deallocate(prepared);
-        return error;
+void initialize_entry(Dentry& d, const char* name, vfs::Dentry* parent, vfs::Node& node) {
+    for (unsigned i = 0; (d.name[i] = name[i]); ++i) {
     }
-    for (unsigned i = 0; (prepared->name[i] = info.name[i]); ++i) {
-    }
-    prepared->entry.name = prepared->name;
-    prepared->entry.node = node; // Consume intern's returned reference.
-    prepared->entry.parent = parent ? parent : &prepared->entry;
+    d.entry.name = d.name;
+    d.entry.mutable_name = d.name;
+    d.entry.node = &node;
+    d.entry.parent = parent ? parent : &d.entry;
     if (parent)
         vfs::retain(*parent);
-    prepared->entry.destroy = [](vfs::Dentry* entry) {
-        auto* object = reinterpret_cast<Dentry*>(entry);
+    d.entry.destroy = [](vfs::Dentry* p) {
+        auto* object = reinterpret_cast<Dentry*>(p);
         object->~Dentry();
         memory::deallocate(object);
     };
-    output = vfs::Path::adopt(&prepared->entry);
+}
+
+void cache_entry(State& s, Dentry& d) {
+    vfs::retain(d.entry);
+    d.next = s.entries;
+    s.entries = &d;
+    ++s.entry_count;
+}
+
+long make_path(State& s, const Entry& disk, const char* name, vfs::Dentry* parent, vfs::Path& out) {
+    auto* d = allocate<Dentry>();
+    if (!d)
+        return -TU_ENOMEM;
+    vfs::Node* node;
+    if (auto error = intern(s, disk, node)) {
+        memory::deallocate(d);
+        return error;
+    }
+    initialize_entry(*d, name, parent, *node);
+    auto prepared = vfs::Path::adopt(&d->entry);
+    if (s.writable && parent) {
+        Lock lock(s.mutex);
+        for (auto* p = s.entries; p; p = p->next)
+            if (p->entry.parent == parent && p->entry.node == node) {
+                out = vfs::Path(&p->entry);
+                return 0;
+            }
+        if (s.closing)
+            return -TU_ENOENT;
+        if (s.entry_count == 4096)
+            return -TU_ENOSPC;
+        cache_entry(s, *d);
+    }
+    out = static_cast<vfs::Path&&>(prepared);
     return 0;
 }
 
-long lookup(vfs::Dentry& parent, const char* name, vfs::Path& output) {
+// Called under the mount writer; the returned pins must retire after unlocking.
+void uncache(State& s, vfs::Dentry& d, vfs::Path& retired, vfs::Node*& orphan) {
+    Lock lock(s.mutex);
+    auto** at = &s.entries;
+    while (*at && &(*at)->entry != &d)
+        at = &(*at)->next;
+    if (!*at)
+        debug::panic("fat32", "lost writable dentry");
+    *at = (*at)->next;
+    --s.entry_count;
+    d.linked = false;
+    retired = vfs::Path::adopt(&d);
+    auto& node = cached(*d.node);
+    if (!node.disk.linked) {
+        auto** index = &s.buckets[node.disk.identity % 64];
+        while (*index && *index != &node)
+            index = &(*index)->next;
+        if (!*index)
+            debug::panic("fat32", "lost orphan inode");
+        *index = node.next;
+        --s.count;
+        orphan = &node.node;
+    }
+}
+
+struct Retired {
+    vfs::Path entry;
+    vfs::Node* node = nullptr;
+
+    ~Retired() {
+        vfs::release(node);
+    }
+};
+
+long lookup(vfs::Dentry& parent, const char* name, vfs::Path& out) {
     auto& s = state(*parent.node);
-    Entry found;
-    if (auto error = s.volume.lookup(inode(*parent.node).entry, name, found))
-        return error;
-    // FAT has no directory hard links. Reject ancestor cycles even if the
-    // attacker gives the entry a fresh physical slot (and therefore inode ID).
-    if (found.directory()) {
+    Shared io(s.io);
+    Entry disk;
+    if (auto e = s.volume().lookup(inode(*parent.node), name, disk))
+        return e;
+    if (disk.directory())
         for (auto* p = &parent;; p = p->parent) {
-            if (inode(*p->node).entry.cluster == found.cluster)
+            if (inode(*p->node).cluster == disk.cluster)
                 return -TU_EIO;
-            if (p->parent == p)
+            if (p == p->parent)
                 break;
         }
+    return make_path(s, disk, disk.name, &parent, out);
+}
+
+struct DirectoryCursor {
+    Volume::Cursor cursor;
+    int64_t expected = -1;
+    uint64_t revision = 0;
+};
+
+void release_directory(vfs::File& file) {
+    auto* cursor = static_cast<DirectoryCursor*>(file.context);
+    if (cursor) {
+        cursor->~DirectoryCursor();
+        memory::deallocate(cursor);
     }
-    return make_path(s, found, &parent, output);
 }
 
 long enumerate(vfs::File& file, int64_t cookie, tunix_dirent& output) {
@@ -247,6 +493,7 @@ long enumerate(vfs::File& file, int64_t cookie, tunix_dirent& output) {
         return 1;
     }
     auto& s = state(*parent.node);
+    Shared io(s.io);
     auto* saved = static_cast<DirectoryCursor*>(file.context);
     if (!saved) {
         saved = allocate<DirectoryCursor>();
@@ -254,15 +501,16 @@ long enumerate(vfs::File& file, int64_t cookie, tunix_dirent& output) {
             return -TU_ENOMEM;
         file.context = saved;
     }
-    if (saved->expected != cookie) {
-        if (auto error = s.volume.begin(inode(*parent.node).entry, saved->cursor))
+    if (saved->expected != cookie || saved->revision != s.revision) {
+        if (auto error = s.volume().begin(inode(*parent.node), saved->cursor))
             return error;
     }
+    saved->revision = s.revision;
     auto& cursor = saved->cursor;
     saved->expected = cookie;
     Entry entry;
     for (;;) {
-        auto result = s.volume.next(cursor, entry);
+        auto result = s.volume().next(cursor, entry);
         if (result < 0) {
             saved->expected = -1;
             return result;
@@ -271,7 +519,15 @@ long enumerate(vfs::File& file, int64_t cookie, tunix_dirent& output) {
             return result;
         if (cursor.cookie + 2 <= uint64_t(cookie))
             continue;
-        output.d_ino = entry.identity;
+        if (s.writable) {
+            entry.directory_cluster = inode(*parent.node).cluster;
+            vfs::Node* node;
+            if (auto e = intern(s, entry, node))
+                return e;
+            output.d_ino = node->inode;
+            vfs::release(node);
+        } else
+            output.d_ino = entry.identity;
         output.d_off = int64_t(cursor.cookie + 2);
         saved->expected = output.d_off;
         output.d_type = (entry.directory() ? TU_S_IFDIR : TU_S_IFREG) >> 12;
@@ -281,7 +537,124 @@ long enumerate(vfs::File& file, int64_t cookie, tunix_dirent& output) {
     }
 }
 
-const vfs::Filesystem operations{"fat32", lookup, enumerate, true};
+void metadata(const vfs::Node& node, tunix_stat& out) {
+    const auto& disk = inode(node);
+    auto& s = state(node);
+    out.st_mode = mode(s, disk);
+    out.st_uid = s.policy.uid;
+    out.st_gid = s.policy.gid;
+    out.st_size = disk.size;
+    out.st_nlink = disk.linked ? 1 : 0;
+    out.st_blksize = s.volume().cluster_bytes();
+    out.st_blocks =
+        (uint64_t(disk.size) + out.st_blksize - 1) / out.st_blksize * (out.st_blksize / 512);
+}
+
+long create(vfs::Dentry& parent, const char* name, uint32_t mode, uint32_t uid, uint32_t gid,
+            unsigned mask, const char* target, vfs::Path& out) {
+    (void)uid;
+    (void)gid;
+    (void)mask;
+    if (target || ((mode & TU_S_IFMT) != TU_S_IFREG && (mode & TU_S_IFMT) != TU_S_IFDIR))
+        return -TU_ENOTSUP;
+    auto& s = state(*parent.node);
+    auto* node = allocate<CachedInode>();
+    auto* d = allocate<Dentry>();
+    if (!node || !d) {
+        memory::deallocate(node);
+        memory::deallocate(d);
+        return -TU_ENOMEM;
+    }
+    Exclusive io(s.io);
+    long error;
+    {
+        Lock index(s.mutex);
+        error = s.closing ? -TU_ENOENT : s.count == 1024 || s.entry_count == 4096 ? -TU_ENOSPC : 0;
+    }
+    Entry p = inode(*parent.node), made;
+    if (!error && !p.linked)
+        error = -TU_ENOENT;
+    if (!error)
+        error = s.mutator.create(p, name, (mode & TU_S_IFMT) == TU_S_IFDIR, timestamp(), made);
+    if (error) {
+        memory::deallocate(node);
+        memory::deallocate(d);
+        return error;
+    }
+    initialize_inode(s, *node, made);
+    vfs::retain(node->node); // Dentry pin, separate from the inode-cache pin.
+    initialize_entry(*d, name, &parent, node->node);
+    {
+        Lock index(s.mutex);
+        cache_inode(s, *node);
+        cache_entry(s, *d);
+    }
+    publish(cached(*parent.node), p);
+    out = vfs::Path::adopt(&d->entry);
+    ++s.revision;
+    return s.mutator.sync();
+}
+
+long remove(vfs::Dentry& parent, vfs::Dentry& target, bool directory) {
+    auto& s = state(*parent.node);
+    Retired retired; // Destruction follows the writer unlock.
+    Exclusive io(s.io);
+    Entry p = inode(*parent.node), node = inode(*target.node);
+    if (auto error = s.mutator.unlink(p, node, directory, timestamp()))
+        return error;
+    publish(cached(*parent.node), p);
+    publish(cached(*target.node), node);
+    uncache(s, target, retired.entry, retired.node);
+    ++s.revision;
+    return s.mutator.sync();
+}
+
+long rename(vfs::Dentry& source, vfs::Dentry& destination, const char* name,
+            vfs::Dentry* replacement) {
+    auto& s = state(*source.node);
+    Retired retired;
+    vfs::Path old_parent(source.parent);
+    Exclusive io(s.io);
+    Entry from = inode(*source.parent->node), to = inode(*destination.node);
+    Entry node = inode(*source.node), victim;
+    if (auto e = s.mutator.rename(from, node, to, name, victim, timestamp()))
+        return e;
+    // Retire the victim using its old slot before rehashing a reused source slot.
+    if (replacement && replacement->node != source.node) {
+        publish(cached(*replacement->node), victim);
+        uncache(s, *replacement, retired.entry, retired.node);
+    }
+    auto& object = cached(*source.node);
+    {
+        Lock index(s.mutex);
+        auto** at = &s.buckets[object.disk.identity % 64];
+        while (*at && *at != &object)
+            at = &(*at)->next;
+        if (!*at)
+            debug::panic("fat32", "lost renamed inode");
+        *at = object.next;
+        publish(object, node);
+        object.next = s.buckets[node.identity % 64];
+        s.buckets[node.identity % 64] = &object;
+    }
+    vfs::retain(destination);
+    auto* previous = source.parent;
+    source.parent = &destination;
+    for (unsigned i = 0; (source.mutable_name[i] = name[i]); ++i) {
+    }
+    vfs::release(previous);
+    ++s.revision;
+    return 0;
+}
+
+const vfs::Mutations mutations{create, remove, nullptr, rename, nullptr};
+const vfs::Filesystem operations{.name = "fat32",
+                                 .lookup = lookup,
+                                 .entry = enumerate,
+                                 .mountable = true,
+                                 .mountpoints = false,
+                                 .metadata = metadata,
+                                 .mutations = &mutations};
 }
 
 Filesystem::~Filesystem() {
@@ -304,10 +677,77 @@ long Filesystem::open(const partition::ReadOnlyView& disk, const partition::Entr
     };
     auto error = disk.slice(entry, s->view);
     if (!error)
-        error = s->volume.open(s->view.reader());
+        error = s->readonly_volume.open(s->view.reader());
     state_ = s; // Rollback and successful teardown use the same owner path.
     if (!error)
-        error = make_path(*s, s->volume.root(), nullptr, root_);
+        error = make_path(*s, s->volume().root(), "", nullptr, root_);
+    if (error) {
+        reset();
+        return error;
+    }
+    s->mount.root = root_.get();
+    return 0;
+}
+
+long Filesystem::open_writable(const block::Device& device, unsigned number, const Policy& policy) {
+    uint64_t wall;
+    if (!clock::realtime(wall) || wall / 1000000000 > UINT32_MAX)
+        return -TU_EOVERFLOW;
+    if (state_)
+        return -TU_EBUSY;
+    auto* s = allocate<State>();
+    if (!s)
+        return -TU_ENOMEM;
+    s->mount.attached = false;
+    s->policy = policy;
+    s->mount.nosuid = true;
+    s->mount.read_only = false;
+    s->mount.filesystem = &operations;
+    s->mount.device = __atomic_fetch_add(&next_device, uint64_t(1), __ATOMIC_RELAXED);
+    s->mount.destroy = [](vfs::Mount* p) {
+        auto* s = reinterpret_cast<State*>(p);
+        s->~State();
+        memory::deallocate(s);
+    };
+    state_ = s;
+
+    struct Discovery {
+        partition::Workspace workspace;
+        partition::Catalog catalog;
+    };
+
+    auto* discovery = allocate<Discovery>();
+    long error = discovery ? s->writer.open_disk(device) : -TU_ENOMEM;
+    if (!error && partition::discover(s->writer.reader(), discovery->workspace,
+                                      discovery->catalog) != partition::Error::none)
+        error = -TU_EINVAL;
+    if (!error) {
+        const partition::Entry* selected = nullptr;
+        for (unsigned i = 0; i < discovery->catalog.count; ++i)
+            if (discovery->catalog.entries[i].number == number)
+                selected = &discovery->catalog.entries[i];
+        error = selected ? s->writer.select(*selected) : -TU_ENOENT;
+    }
+    memory::deallocate(discovery);
+    if (!error) {
+        s->mutation_workspace = allocate<MutationWorkspace>();
+        if (!s->mutation_workspace)
+            error = -TU_ENOMEM;
+    }
+    if (!error)
+        error = s->mutator.open(
+            {s->writer.reader(), &s->writer,
+             [](void* p, uint64_t offset, const void* data, size_t bytes) {
+                 return static_cast<partition::WritableView*>(p)->write(offset, data, bytes);
+             },
+             [](void* p) { return static_cast<partition::WritableView*>(p)->flush(); },
+             [](void* p, long error) { static_cast<partition::WritableView*>(p)->poison(error); }},
+            *s->mutation_workspace);
+    if (!error)
+        s->writable = true;
+    Entry root = s->volume().root();
+    if (!error)
+        error = make_path(*s, root, "", nullptr, root_);
     if (error) {
         reset();
         return error;
@@ -320,24 +760,78 @@ long Filesystem::attach(const vfs::Path& covered) {
     return state_ ? binding_.attach(covered, root_) : -TU_EINVAL;
 }
 
+long Filesystem::close() {
+    if (!state_)
+        return 0;
+    auto error = binding_.detach_if(
+        [](void* context, unsigned binding) -> long {
+            auto& s = *static_cast<State*>(context);
+            Exclusive io(s.io);
+            Lock index(s.mutex);
+            // Cache ownership is known exactly while topology and I/O are excluded.
+            // An orphan inode, open FD/image, cwd, or nested mount contributes an
+            // additional pin. Never detach first and discover a busy mount afterward.
+            if (__atomic_load_n(&s.mount.references, __ATOMIC_ACQUIRE) != s.count + 1)
+                return -TU_EBUSY;
+            auto references = [&](vfs::Dentry& d, unsigned owners) {
+                if (d.mounted)
+                    return false;
+                for (auto* e = s.entries; e; e = e->next)
+                    if (e->entry.parent == &d)
+                        ++owners;
+                return __atomic_load_n(&d.references, __ATOMIC_ACQUIRE) == owners;
+            };
+            if (!references(*s.mount.root, 1 + binding))
+                return -TU_EBUSY;
+            for (auto* d = s.entries; d; d = d->next)
+                if (!references(d->entry, 1))
+                    return -TU_EBUSY;
+            for (auto* bucket : s.buckets)
+                for (auto* n = bucket; n; n = n->next) {
+                    unsigned owners = 1 + unsigned(s.mount.root->node == &n->node);
+                    for (auto* d = s.entries; d; d = d->next)
+                        owners += d->entry.node == &n->node;
+                    if (__atomic_load_n(&n->node.references, __ATOMIC_ACQUIRE) != owners)
+                        return -TU_EBUSY;
+                }
+            if (s.writable)
+                if (auto e = s.mutator.close())
+                    return e;
+            // Keep media ownership until normal final object reclamation below.
+            s.closing = true;
+            return 0;
+        },
+        state_);
+    if (!error)
+        reset();
+    return error;
+}
+
 void Filesystem::reset() {
     if (!state_)
         return;
     binding_.detach();
     auto* s = state_;
     state_ = nullptr;
-    Inode* retired = nullptr;
+    CachedInode* retired = nullptr;
+    Dentry* entries;
     {
         Lock lock(s->mutex);
         s->closing = true;
-        for (auto*& bucket : s->buckets) {
+        entries = s->entries;
+        s->entries = nullptr;
+        for (auto*& bucket : s->buckets)
             while (bucket) {
                 auto* item = bucket;
                 bucket = item->next;
                 item->next = retired;
                 retired = item;
             }
-        }
+    }
+    while (entries) {
+        auto* item = entries;
+        entries = item->next;
+        vfs::release(&item->entry);
     }
     while (retired) {
         auto* item = retired;
@@ -345,6 +839,6 @@ void Filesystem::reset() {
         vfs::release(&item->node);
     }
     root_.reset();
-    vfs::release(&s->mount); // Surviving paths keep the read-only media view alive.
+    vfs::release(&s->mount);
 }
 }

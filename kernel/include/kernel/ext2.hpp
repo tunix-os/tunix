@@ -17,12 +17,13 @@ struct Workspace {
 
 struct Inode {
     uint32_t number = 0, uid = 0, gid = 0, sectors = 0, atime = 0, mtime = 0, ctime = 0;
+    uint32_t flags = 0, xattr = 0;
     uint16_t mode = 0, links = 0;
     uint64_t size = 0;
     uint32_t blocks[15]{};
     char inline_link[60]{};
     bool fast_link = false;
-    security::PosixAcl access;
+    security::PosixAcl access, defaults;
 };
 
 struct Entry {
@@ -47,6 +48,7 @@ public:
     }
 
 private:
+    friend class Mutator;
     partition::Reader reader_{};
     const Group* groups_ = nullptr;
     uint64_t bytes_ = 0;

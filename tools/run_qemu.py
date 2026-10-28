@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Interactive QEMU with reviewed preboot ACS setup and disposable EFI variables."""
 import argparse
+import fcntl
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import subprocess
@@ -14,6 +16,7 @@ import uefi
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     uefi.arguments(parser)
+    parser.add_argument('--storage', type=Path, help='exclusive persistent root data image')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--hold', action='store_true', help='leave vCPUs stopped for GDB')
     parser.add_argument('--report', type=Path, default=Path('build/normal-nic/acs.json'))
@@ -22,18 +25,23 @@ def main():
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
         parser.error('provide the QEMU command after --')
-    with tempfile.TemporaryDirectory(prefix='tunix-run-') as work:
+    with ExitStack() as stack, tempfile.TemporaryDirectory(prefix='tunix-run-') as work:
+        if args.storage:
+            from root_image import regular
+            regular(args.storage)
+            lock=stack.enter_context(Path(str(args.storage)+'.lock').open('a'))
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         qmp, qtest = Path(work) / 'qmp', Path(work) / 'qtest'
         extra = uefi.flags(args, work)
-        if args.nic:
+        if args.nic or args.storage:
             extra += ['-S', '-qmp', f'unix:{qmp},server=on,wait=off',
                       '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null']
         process = subprocess.Popen([command[0], *extra, *command[1:]])
         try:
-            if args.nic:
+            if args.nic or args.storage:
                 with_qmp = Qmp(qmp, process)
                 try:
-                    evidence = pci_group_fixture.configure(qtest, True, ports=(3,))
+                    evidence = pci_group_fixture.configure(qtest, True, ports=tuple(([3] if args.nic else []) + ([5] if args.storage else [])))
                     args.report.parent.mkdir(parents=True, exist_ok=True)
                     args.report.write_text(json.dumps(evidence, indent=2) + '\n')
                     if not args.hold:

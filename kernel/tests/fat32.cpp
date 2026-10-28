@@ -98,11 +98,37 @@ void boot_test() {
     require(block::submit(*block::device(0), {block::Operation::flush, 0, 0, 0}, nullptr,
                           blocked) == block::Error::none);
     require(block::wait(blocked) == block::Error::none && block::release(blocked));
-    require(!whole.open_disk(*block::device(0)));
+#if TUNIX_FAT32_WRITE_TEST
+    {
+        Filesystem temporary;
+        require(!temporary.open_writable(*disk, 1) && !temporary.attach(covered));
+        vfs::Path held;
+        require(!vfs::resolve(vfs::root(), "/mnt/hello.txt", held));
+        require(temporary.close() == -TU_EBUSY);
+        held.reset();
+        auto* opened = vfs::create_files();
+        require(opened);
+        const auto descriptor = vfs::open(*opened, vfs::root(), "/mnt/hello.txt", TU_O_RDONLY);
+        require(descriptor >= 0 && temporary.close() == -TU_EBUSY);
+        require(!vfs::close(*opened, descriptor));
+        vfs::release(opened);
+        require(!temporary.close());
+        partition::ReadOnlyView checked;
+        require(!checked.open_disk(*disk));
+        Filesystem clean;
+        require(!clean.open(checked, scratch->catalog.entries[0]));
+    }
+    console::write("fat32-test: busy unmount and clean reopen passed\n");
+#endif
     auto* backing = kernel::memory::allocate(sizeof(Filesystem), alignof(Filesystem));
     require(backing);
     auto* persistent = new (backing) Filesystem; // Explicit boot owner for userspace qualification.
+#if TUNIX_FAT32_WRITE_TEST
+    require(!persistent->open_writable(*disk, 1) && !persistent->attach(covered));
+#else
+    require(!whole.open_disk(*disk));
     require(!persistent->open(whole, scratch->catalog.entries[0]) && !persistent->attach(covered));
+#endif
     scratch->~Scratch();
     kernel::memory::deallocate(scratch);
     console::write("fat32-test: mounted read-only disk and retained open-file lifetime passed\n");

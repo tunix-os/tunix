@@ -5,7 +5,7 @@
 namespace kernel::ext2 {
 struct State;
 
-// Trusted read-only mount owner. Externally serialize lifecycle operations;
+// Trusted kernel mount owner. Externally serialize lifecycle operations;
 // existing open files retain media admission after reset detaches the mount.
 class Filesystem {
 public:
@@ -14,7 +14,14 @@ public:
     Filesystem(const Filesystem&) = delete;
     Filesystem& operator=(const Filesystem&) = delete;
     long open(const partition::ReadOnlyView&, const partition::Entry&);
+    long open_writable(const block::Device&, unsigned partition, bool nosuid = true);
     long attach(const vfs::Path&);
+
+    vfs::Path root() const {
+        return root_;
+    }
+
+    long close(); // Ordinary clean unmount: EBUSY preserves the mount.
     void reset();
 
 private:

@@ -13,6 +13,38 @@ bool capability_mode(Process& p) {
 
 long credential_syscall(int operation, uint64_t a, uint64_t b, uint64_t c) {
     auto& p = *current_task()->process;
+    const bool changes = operation == TU_CAP_ENTER || operation == TU_SETUID ||
+                         operation == TU_SETGID || operation == TU_SETRESUID ||
+                         operation == TU_SETRESGID || operation == TU_SETGROUPS ||
+                         (operation == TU_PRCTL && a == TU_PR_SET_NO_NEW_PRIVS);
+
+    struct ImageLock {
+        Process& p;
+        bool held = false;
+
+        ~ImageLock() {
+            if (held)
+                p.image_lock.unlock();
+        }
+    } image{p};
+
+    if (changes) {
+        if (!vfs::lock(p.image_lock))
+            return -TU_EINTR;
+        image.held = true;
+    }
+    if (operation == TU_PRCTL) {
+        if (c || (a != TU_PR_SET_NO_NEW_PRIVS && a != TU_PR_GET_NO_NEW_PRIVS))
+            return -TU_EINVAL;
+        LockedIrq guard(p.authority_lock);
+        if (a == TU_PR_SET_NO_NEW_PRIVS) {
+            if (b != 1)
+                return -TU_EINVAL;
+            p.no_new_privileges = true;
+            return 0;
+        }
+        return b ? -TU_EINVAL : long(p.no_new_privileges);
+    }
     if (operation == TU_CAP_ENTER) {
         LockedIrq guard(p.authority_lock);
         p.capability_mode = true;

@@ -1,0 +1,77 @@
+#pragma once
+#include <kernel/ext2.hpp>
+
+namespace kernel::ext2 {
+// The caller owns an exclusive writable media epoch and serializes mutations.
+// write updates the coherent byte store; sync is its durability barrier. Once a
+// write fails, poison must retain admission/backing and prohibit further use.
+using Writer = partition::Writer;
+
+struct MutationWorkspace {
+    static constexpr unsigned capacity = 64;
+
+    struct Page {
+        uint32_t block;
+        bool dirty;
+        uint8_t data[4096];
+    } pages[capacity];
+
+    unsigned used = 0;
+    // Attribute reconstruction stays off the small kernel stack.
+    uint8_t attribute_old[4096], attribute_new[4096];
+};
+
+// Bounded prepared metadata edits. Pre-publication errors discard staging;
+// publication errors retain a failed filesystem, rather than inventing rollback.
+// An unclean marker is durable before any edits; clean close follows final sync.
+class Mutator {
+public:
+    long open(Writer, Workspace&, MutationWorkspace&);
+    long sync();
+    long close();
+
+    const Volume& volume() const {
+        return volume_;
+    }
+
+    long write(Inode&, uint64_t, const void*, size_t, uint32_t now, bool reserved = false);
+    long truncate(Inode&, uint64_t, uint32_t now);
+    long create(Inode& parent, const char*, uint16_t mode, uint32_t uid, uint32_t gid, uint32_t now,
+                Inode& output, const char* target = nullptr, unsigned umask = 0);
+    long link(Inode& parent, const char*, Inode& target, uint32_t now);
+    long unlink(Inode& parent, const char*, Inode& target, bool directory, uint32_t now);
+    long rename(Inode& from, const char*, Inode& to, const char*, Inode& source, Inode& replaced,
+                uint32_t now);
+    // Final inode owner only, after unlink and all live paths/FDs/images retire.
+    long drop(Inode&, uint32_t now);
+    long acl(Inode&, bool defaults, const security::PosixAcl&, uint32_t now);
+    long metadata(Inode&, uint16_t mode, uint32_t uid, uint32_t gid, uint32_t atime, uint32_t mtime,
+                  uint32_t now);
+
+private:
+    class Edit;
+    Volume volume_;
+    Writer writer_{};
+    MutationWorkspace* work_ = nullptr;
+    long failure_ = 0;
+    bool mounted_ = false, active_ = false;
+    long read(uint64_t, void*, size_t) const;
+    long stage(uint32_t, uint8_t*&, bool dirty = false);
+    long patch(uint64_t, const void*, size_t);
+    long commit();
+    long fail(long);
+    long counts(uint32_t group, int blocks, int inodes, int directories = 0);
+    long allocate_block(uint32_t group, uint32_t&, bool reserved);
+    long free_block(uint32_t);
+    long store(const Inode&);
+    long allocate_inode(const Inode& parent, Inode&);
+    long add_entry(Inode&, const char*, const Inode&);
+    long remove_entry(const Inode&, const char*, uint32_t expected);
+    long entry_offset(const Inode&, const char*, uint64_t&);
+    long directory_empty(const Inode&) const;
+    long release_attribute(uint32_t);
+    long store_acls(Inode&);
+    long ensure(Inode&, uint64_t logical, uint32_t&, bool reserved);
+    long trim(Inode&, uint32_t&, unsigned depth, uint64_t base, uint64_t keep, bool& changed);
+};
+}

@@ -1,0 +1,49 @@
+#include <sys/auxv.h>
+#include <sys/prctl.h>
+#include <errno.h>
+#include <stdarg.h>
+
+namespace {
+unsigned long values[32][2];
+unsigned count;
+}
+
+extern "C" {
+bool __tunix_secure;
+
+void __tunix_auxiliary_startup(const uintptr_t* input) {
+    for (; count < 32 && input[0]; input += 2) {
+        values[count][0] = input[0];
+        values[count++][1] = input[1];
+        if (input[0] == AT_SECURE)
+            __tunix_secure = input[1] != 0;
+    }
+}
+
+unsigned long getauxval(unsigned long tag) {
+    for (unsigned i = 0; i < count; ++i)
+        if (values[i][0] == tag)
+            return values[i][1];
+    errno = ENOENT;
+    return 0;
+}
+
+int prctl(int option, ...) {
+    uintptr_t value = 0;
+    if (option == PR_SET_NO_NEW_PRIVS) {
+        va_list args;
+        va_start(args, option);
+        value = va_arg(args, unsigned long);
+        va_end(args);
+    } else if (option != PR_GET_NO_NEW_PRIVS) {
+        errno = EINVAL;
+        return -1;
+    }
+    const auto result = tunix_syscall6(TU_PRCTL, option, value, 0, 0, 0, 0);
+    if (result < 0) {
+        errno = -result;
+        return -1;
+    }
+    return int(result);
+}
+}

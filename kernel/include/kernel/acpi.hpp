@@ -65,6 +65,7 @@ struct Platform {
     Gas pm_timer;
     uint32_t fadt_flags;
     uint16_t boot_architecture;
+    uint8_t rtc_century;
     bool legacy_pic, has_fadt, pm_timer_32bit, used_xsdt;
 };
 

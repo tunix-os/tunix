@@ -1,0 +1,21 @@
+#pragma once
+#include <kernel/vfs_namespace.hpp>
+
+namespace kernel::vfs {
+long create_node_locked(const Path& parent, const char* name, uint32_t mode, unsigned mask,
+                        const char* target, const security::Credentials&, Path&);
+long create_at(const Path&, const char*, uint32_t mode, unsigned mask, const char* target,
+               const security::Credentials&, bool confined);
+long remove_at(const Path&, const char*, bool directory, const security::Credentials&,
+               bool confined);
+long link_at(const Path&, const char*, const Path&, const char*, bool follow,
+             const security::Credentials&, bool confined);
+long rename_at(const Path&, const char*, const Path&, const char*, const security::Credentials&,
+               bool confined);
+long attributes_at(const Path&, const char*, const Attributes&, const security::Credentials&,
+                   bool confined, bool follow);
+long attributes_node(Node&, const Attributes&, const security::Credentials&);
+long truncate(File&, uint64_t);
+long sync(File&);
+long positioned(File&, Transfer&, size_t, uint64_t, bool write);
+}

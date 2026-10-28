@@ -1020,7 +1020,7 @@ void irq_tests() {
 #endif
 }
 
-#if TUNIX_FAT32_TEST || TUNIX_EXT2_TEST
+#if (TUNIX_FAT32_TEST && !TUNIX_FAT32_WRITE_TEST) || (TUNIX_EXT2_TEST && !TUNIX_EXT2_WRITE_TEST)
 #include <pthread.h>
 #include <dirent.h>
 static unsigned disk_seen[4096];
@@ -1049,7 +1049,7 @@ static void* disk_reader(void* p) {
 
 #endif
 
-#if TUNIX_FAT32_TEST
+#if TUNIX_FAT32_TEST && !TUNIX_FAT32_WRITE_TEST
 static void fat32_tests() {
     int fd = open("/mnt/hello.txt", O_RDONLY);
     check(fd >= 0, "disk hello open");
@@ -1175,7 +1175,7 @@ static void disk_exec_tests() {
 }
 #endif
 
-#if TUNIX_EXT2_TEST
+#if TUNIX_EXT2_TEST && !TUNIX_EXT2_WRITE_TEST
 #include <unistd.h>
 #include <fcntl.h>
 #include <tunix/capability.h>
@@ -1316,96 +1316,122 @@ extern "C" int main(int argc, char** argv, char**) {
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
-#if TUNIX_FAT32_TEST
+#if TUNIX_ROOT_DISK
+    struct stat disk_root;
+    const bool disk_root_active = !stat("/etc/tunix-root", &disk_root);
+    if (disk_root_active) {
+        auto child = fork();
+        check(child >= 0, "root demo fork");
+        if (!child) {
+            const char* args[]{"root-demo", nullptr};
+            execve("/bin/root-demo", const_cast<char* const*>(args), nullptr);
+            _exit(127);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+              "root demo");
+    }
+    if (!disk_root_active) {
+#endif
+#if TUNIX_FAT32_WRITE_TEST
+        extern void fat32_write_tests();
+        fat32_write_tests();
+#elif TUNIX_FAT32_TEST
     fat32_tests();
 #endif
-#if TUNIX_EXT2_TEST
+#if TUNIX_EXT2_WRITE_TEST
+        extern void filesystem_tests();
+        filesystem_tests();
+#elif TUNIX_EXT2_TEST
     ext2_tests();
 #endif
 #if TUNIX_DISK_EXEC_TEST
-    disk_exec_tests();
+        disk_exec_tests();
 #endif
 #if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
-    nic_tests();
+        nic_tests();
 #elif TUNIX_IOMMU_USER_LAB
     device_tests();
 #endif
 #if TUNIX_TASK_SCALE_COUNT
-    task_scale();
+        task_scale();
 #endif
 #if TUNIX_SELF_TESTS
-    check(write(1, reinterpret_cast<void*>(0xffff800000000000ull), 8) == -1 && errno == EFAULT,
-          "kernel pointer rejection");
-    check(tunix_syscall6(9999, 0, 0, 0, 0, 0, 0) == -ENOSYS, "unknown syscall");
-    libc_string_tests();
-    libc_allocation_tests();
-    libc_stdio_tests();
-    libc_format_tests();
-    libc_scan_tests();
-    libc_jump_tests();
-    libc_sort_tests();
-    libc_posix_tests();
-    libc_time_tests();
-    libc_environment_tests();
-    fork_tests();
-    service_launch_tests();
-    clone_tests();
-    futex_tests();
-    shadow_tests();
-    pkru_tests();
-    region_tests();
-    demand_tests();
-    signal_tests();
-    exec_tests();
-    lifecycle_tests();
-    irq_tests();
-    credential_tests();
-    capability_tests();
-    vfs_tests();
-    ipc_tests();
-    ipc_rights_tests();
-    service_tests();
-    service_execution_tests();
-    shared_memory_tests();
-    pshared_tests();
-    ring_tests();
-    sysv_semaphore_tests();
-    identity_tests();
-    resource_tests();
-    sysv_message_tests();
-    posix_queue_tests();
-    named_memory_tests();
-    sysv_memory_tests();
-    pthread_tests();
-    sync_tests();
-    atfork_tests();
-    wait_tests();
+        check(write(1, reinterpret_cast<void*>(0xffff800000000000ull), 8) == -1 && errno == EFAULT,
+              "kernel pointer rejection");
+        check(tunix_syscall6(9999, 0, 0, 0, 0, 0, 0) == -ENOSYS, "unknown syscall");
+        libc_string_tests();
+        libc_allocation_tests();
+        libc_stdio_tests();
+        libc_format_tests();
+        libc_scan_tests();
+        libc_jump_tests();
+        libc_sort_tests();
+        libc_posix_tests();
+        libc_time_tests();
+        libc_environment_tests();
+        fork_tests();
+        service_launch_tests();
+        clone_tests();
+        futex_tests();
+        shadow_tests();
+        pkru_tests();
+        region_tests();
+        demand_tests();
+        signal_tests();
+        exec_tests();
+        lifecycle_tests();
+        irq_tests();
+        credential_tests();
+        capability_tests();
+        vfs_tests();
+        ipc_tests();
+        ipc_rights_tests();
+        service_tests();
+        service_execution_tests();
+        shared_memory_tests();
+        pshared_tests();
+        ring_tests();
+        sysv_semaphore_tests();
+        identity_tests();
+        resource_tests();
+        sysv_message_tests();
+        posix_queue_tests();
+        named_memory_tests();
+        sysv_memory_tests();
+        pthread_tests();
+        sync_tests();
+        atfork_tests();
+        wait_tests();
 #if TUNIX_BASH
-    bash_tests();
+        bash_tests();
 #endif
-    print("tunix: userspace process and IRQ tests passed\n");
+        print("tunix: userspace process and IRQ tests passed\n");
 #endif
 #if TUNIX_PERF_TESTS
 #if TUNIX_SERVICE_BENCHMARK
-    service_benchmarks();
+        service_benchmarks();
 #elif TUNIX_IPC_BENCHMARK
-    ipc_benchmarks();
+        ipc_benchmarks();
 #else
-    sync_benchmarks();
+        sync_benchmarks();
 #endif
 #endif
 #if TUNIX_SERVICE_DEMO
-    const auto demo = fork();
-    check(demo >= 0, "service demo fork");
-    if (!demo) {
-        char name[] = "/bin/service-demo";
-        char* arguments[] = {name, nullptr};
-        execve(name, arguments, nullptr);
-        fail("service demo exec");
+        const auto demo = fork();
+        check(demo >= 0, "service demo fork");
+        if (!demo) {
+            char name[] = "/bin/service-demo";
+            char* arguments[] = {name, nullptr};
+            execve(name, arguments, nullptr);
+            fail("service demo exec");
+        }
+        const int demo_status = collect(demo);
+        check(WIFEXITED(demo_status) && !WEXITSTATUS(demo_status), "service demo exit status");
+        print("init: service demo exited cleanly\n");
+#endif
+#if TUNIX_ROOT_DISK
     }
-    const int demo_status = collect(demo);
-    check(WIFEXITED(demo_status) && !WEXITSTATUS(demo_status), "service demo exit status");
-    print("init: service demo exited cleanly\n");
 #endif
     // Init retains the supervisor and its private connection directory. A
     // missing/refused device is optional; a failed launch does not stop the shell.

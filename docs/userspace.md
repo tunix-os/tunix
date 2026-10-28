@@ -25,10 +25,10 @@ The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel an
 payloads from the raw-sector BIOS image
 or the UEFI image's FAT32 ESP. Image creation needs no mount or host disk
 installation; normal boot still needs no disk filesystem. `execve` resolves embedded
-or explicitly mounted read-only ext2 executables through the kernel VFS, including
+or explicitly mounted ext2 executables through the kernel VFS, including
 relative paths. [Owned disk image snapshots](disk-exec.md) preserve lazy VM, fork,
-interpreter and native DSO lifetimes. Writable filesystems and privileged set-ID
-transitions remain future work. See [the IPC contract](ipc.md) for credentials, confinement,
+interpreter and native DSO lifetimes. Writable filesystems and privileged set-ID transitions are now implemented;
+see [the current filesystem contract](writable-filesystems.md). See [the IPC contract](ipc.md) for credentials, confinement,
 channels/pipes, UNIX socket pairs, scoped services, descriptor passing, shared
 backing/seals, SPSC rings and the implemented POSIX/SysV compatibility subsets.
 
@@ -904,3 +904,16 @@ allocates that capacity, and a null buffer with size zero grows storage on ERANG
 The caller frees successful results. Failures free intermediate storage and retain
 the kernel error; a nonnull buffer with size zero still fails EINVAL. Native Bash
 uses this implementation rather than its directory-walking replacement.
+
+## Persistent filesystem ABI
+
+Writable ext2/FAT32 now use the common open/read/write/seek/stat/getdents path.
+The libc subset adds creat, pread/pwrite, fsync/fdatasync, truncate/ftruncate,
+mkdir/unlink/rmdir/rename/link/symlink/readlink and their implemented *at variants,
+chmod/chown/fchmod/fchown and utimensat/futimens. FAT lacks persistent POSIX
+metadata/links and returns ENOTSUP for unsupported operations.
+
+Ext2 access/default ACLs, bounded POSIX.1e-style libc tools, nosuid/no_new_privs,
+set-ID exec, auxv identity and secure_getenv are described in
+[writable filesystems](writable-filesystems.md), including locking, dirty-media
+refusal and limits. These APIs do not claim full POSIX or Linux compatibility.

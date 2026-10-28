@@ -27,7 +27,7 @@ USER_SORT_SOURCES := $(wildcard userspace/libc/upstream/musl/sort/*.c)
 USER_SORT_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_SORT_SOURCES))
 USER_TIME_SOURCES := $(wildcard userspace/libc/upstream/musl/time/*.c)
 USER_TIME_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_TIME_SOURCES))
-USER_COMMON += $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
+USER_COMMON += $(BUILD_DIR)/userspace/libc/auxiliary.o $(BUILD_DIR)/userspace/libc/acl.o $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
 $(BUILD_DIR)/userspace/libc/upstream/musl/%.o: userspace/libc/upstream/musl/%.c $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) $(USER_CFLAGS) -Wno-parentheses -Wno-sign-compare -nostdinc -isystem "$(shell $(CC) -print-file-name=include)" \
@@ -62,11 +62,11 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/services/supervisor.o
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '$(USER_FLAGS) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
+	@printf '%s\n' '$(USER_FLAGS) ROOT_DISK=$(ROOT_DISK) FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
-	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_DISK_EXEC_TEST=$(DISK_EXEC_TEST) -DTUNIX_EXT2_TEST=$(EXT2_TEST) -DTUNIX_FAT32_TEST=$(FAT32_TEST) -DTUNIX_NIC_BOOT_TEST=$(NIC_BOOT_TEST) -DTUNIX_NIC_LAB=$(NIC_LAB) -DTUNIX_IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) -DTUNIX_IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) -DTUNIX_IOMMU_USER_LAB=$(IOMMU_USER_LAB) -DTUNIX_BASH=$(BASH) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
+	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_ROOT_DISK=$(ROOT_DISK) -DTUNIX_FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) -DTUNIX_PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) -DTUNIX_EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) -DTUNIX_DISK_EXEC_TEST=$(DISK_EXEC_TEST) -DTUNIX_EXT2_TEST=$(EXT2_TEST) -DTUNIX_FAT32_TEST=$(FAT32_TEST) -DTUNIX_NIC_BOOT_TEST=$(NIC_BOOT_TEST) -DTUNIX_NIC_LAB=$(NIC_LAB) -DTUNIX_IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) -DTUNIX_IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) -DTUNIX_IOMMU_USER_LAB=$(IOMMU_USER_LAB) -DTUNIX_BASH=$(BASH) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
@@ -194,3 +194,30 @@ $(BUILD_DIR)/userspace/libdisk.so: $(BUILD_DIR)/userspace/tests/disk_shared.o
 	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libdisk.so -o "$@" "$<"
 $(BUILD_DIR)/userspace/disk-dynamic.elf: $(BUILD_DIR)/userspace/tests/disk_dynamic.o $(USER_COMMON) $(BUILD_DIR)/userspace/libdisk.so
 	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /mnt/ld-disk.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ldisk
+
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/filesystem.o
+-include $(BUILD_DIR)/userspace/tests/filesystem.d
+
+USER_ELFS += $(BUILD_DIR)/userspace/getfacl.elf $(BUILD_DIR)/userspace/setfacl.elf
+userspace: $(BUILD_DIR)/userspace/getfacl.elf $(BUILD_DIR)/userspace/setfacl.elf
+$(BUILD_DIR)/userspace/getfacl.elf: $(BUILD_DIR)/userspace/tools/getfacl.o $(USER_COMMON) userspace/linker.ld
+	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+$(BUILD_DIR)/userspace/setfacl.elf: $(BUILD_DIR)/userspace/tools/setfacl.o $(USER_COMMON) userspace/linker.ld
+	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+-include $(BUILD_DIR)/userspace/tools/getfacl.d $(BUILD_DIR)/userspace/tools/setfacl.d
+
+.PHONY: privileged-programs
+privileged-programs: $(BUILD_DIR)/userspace/privileged-static.elf $(BUILD_DIR)/userspace/privileged-dynamic.elf
+$(BUILD_DIR)/userspace/privileged-static.elf: $(BUILD_DIR)/userspace/tests/privileged.o $(USER_COMMON)
+	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $^
+$(BUILD_DIR)/userspace/tests/privileged_dynamic.o: userspace/tests/privileged.cpp $(BUILD_DIR)/userspace/flags
+	@mkdir -p "$(@D)"
+	$(CXX) $(USER_FLAGS) -DPRIVILEGED_DYNAMIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
+$(BUILD_DIR)/userspace/privileged-dynamic.elf: $(BUILD_DIR)/userspace/tests/privileged_dynamic.o $(USER_COMMON) $(BUILD_DIR)/userspace/libtest.so
+	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /mnt/ld-priv.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
+-include $(BUILD_DIR)/userspace/tests/privileged.d $(BUILD_DIR)/userspace/tests/privileged_dynamic.d
+
+.PHONY: root-programs
+root-programs: userspace $(BUILD_DIR)/userspace/root-demo.elf
+$(BUILD_DIR)/userspace/root-demo.elf: $(BUILD_DIR)/userspace/tools/root_demo.o $(USER_COMMON)
+	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)

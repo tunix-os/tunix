@@ -38,7 +38,7 @@ void replace_service_scope(vfs::File& retained, vfs::File& prepared);
 long service_query(int descriptor, uintptr_t output);
 vfs::File* shared_file(user::SharedObject& object, uint32_t uid, uint32_t gid, unsigned flags,
                        bool resizable, unsigned mode = 0600);
-long shared_resize(int descriptor, size_t bytes);
+long shared_resize(vfs::File&, size_t bytes);
 long named_memory_open(uintptr_t name, unsigned flags, unsigned mode, bool semaphore,
                        unsigned value);
 long named_memory_unlink(uintptr_t name, bool semaphore);

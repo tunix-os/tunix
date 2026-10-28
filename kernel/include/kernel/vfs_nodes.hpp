@@ -29,6 +29,8 @@ struct Mount {
     unsigned references = 1;
     void (*destroy)(Mount*) = nullptr;
     bool attached = true; // Topology-protected; detached roots cannot escape via covered.
+    bool read_only = true;
+    bool nosuid = true; // Privileged exec needs explicit mount policy, never stored bits alone.
 };
 
 struct Node {

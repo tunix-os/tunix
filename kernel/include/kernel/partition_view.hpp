@@ -26,5 +26,32 @@ private:
     uint32_t sector_bytes_ = 0;
 };
 
+// One externally serialized writer owns the entire physical medium. Discover
+// partitions through reader() before selecting an extent; no upgrade gap exists.
+// Close flushes and drops the owner only on success. Failed destruction poisons
+// and retains the cache/media owner permanently, never authorizing reuse.
+class WritableView {
+public:
+    WritableView() = default;
+    ~WritableView();
+    WritableView(const WritableView&) = delete;
+    WritableView& operator=(const WritableView&) = delete;
+    long open_disk(const block::Device&);
+    long select(const Entry&);
+    long read(uint64_t, void*, size_t) const;
+    long write(uint64_t, const void*, size_t);
+    long flush();
+    long close();
+    Reader reader() const;
+    void poison(long);
+
+private:
+    cache::Object* backing_ = nullptr;
+    Extent extent_{};
+    uint32_t sector_bytes_ = 0;
+    uint64_t owner_ = 0;
+    bool selected_ = false;
+};
+
 void self_test();
 }

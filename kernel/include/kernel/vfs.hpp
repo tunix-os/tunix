@@ -5,12 +5,39 @@
 #include <kernel/wait.hpp>
 #include <tunix/abi.h>
 #include <kernel/credentials.hpp>
+#include <kernel/posix_acl.hpp>
 #include <kernel/poll.hpp>
 
 namespace kernel::vfs {
 struct Node;
 struct Dentry;
 struct File;
+
+struct Attributes {
+    enum : unsigned {
+        mode_bit = 1,
+        owner_bit = 2,
+        times_bit = 4,
+        atime_omit = 8,
+        mtime_omit = 16,
+        times_now = 32
+    };
+
+    unsigned fields = 0;
+    uint32_t mode = 0, uid = UINT32_MAX, gid = UINT32_MAX;
+    uint32_t atime = 0, mtime = 0;
+};
+
+// Caller holds the topology writer. Backends prepare all objects before disk
+// publication and atomically update cached ancestry/metadata on success.
+struct Mutations {
+    long (*create)(Dentry&, const char*, uint32_t mode, uint32_t uid, uint32_t gid, unsigned mask,
+                   const char* symlink, Path&);
+    long (*remove)(Dentry&, Dentry&, bool directory);
+    long (*link)(Dentry&, const char*, Node&, Path&);
+    long (*rename)(Dentry&, Dentry&, const char*, Dentry* replacement);
+    long (*attributes)(Node&, const Attributes&);
+};
 
 // Namespace operations may block and return backend errors. Future service
 // adapters can provide these operations without changing pathname semantics.
@@ -33,6 +60,13 @@ struct Filesystem {
     // while the owning Path is pinned. Writable backends need an execution lease
     // before implementing this contract; ordinary read() alone is insufficient.
     long (*image_read)(const Node&, uint64_t, void*, size_t) = nullptr;
+    // Mutable sources atomically authorize/capture metadata and exclude writable
+    // open descriptions. Final end runs on the image reclaimer before Path release.
+    long (*image_begin)(const Node&, const security::Credentials*, unsigned,
+                        ImageMetadata&) = nullptr;
+    void (*image_end)(const Node&) = nullptr;
+    const Mutations* mutations = nullptr;
+    long (*acl)(Node&, bool defaults, security::PosixAcl&, bool set, bool clear_setgid) = nullptr;
 };
 
 // Backends see kernel staging buffers and a checked transfer adapter, never a
@@ -57,6 +91,11 @@ struct Operations {
     // File::slots' closing bit before unlocking; operation pins cannot reopen it.
     void (*close_last)(File&) = nullptr;
     bool mandatory_cloexec = false;
+    long (*open)(File&, unsigned) = nullptr;
+    long (*truncate)(File&, uint64_t) = nullptr;
+    long (*sync)(File&) = nullptr;
+    long (*read_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
+    long (*write_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
 };
 
 struct File {
@@ -114,7 +153,7 @@ long path(Dentry& node, char* output, size_t capacity);
 bool directory(const Node& node);
 bool directory(const Dentry& entry);
 long image(const Path& base, const char* path, Image&,
-           const security::Credentials* credentials = nullptr);
+           const security::Credentials* credentials = nullptr, bool secure = false);
 void stat(const Node& node, tunix_stat& output);
 void stat(const Dentry& entry, tunix_stat& output);
 
@@ -155,7 +194,8 @@ long rights_get(Files& files, int descriptor, uint64_t& result);
 long rights_limit(Files& files, int descriptor, uint64_t rights);
 void put(File* file);
 long open(Files& files, const Path& base, const char* path, unsigned flags,
-          const security::Credentials* credentials = nullptr, bool confined = false);
+          const security::Credentials* credentials = nullptr, bool confined = false,
+          unsigned mode = 0666, unsigned mask = 0022, bool secure = false);
 long close(Files& files, int descriptor);
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec);
 long fcntl(Files& files, int fd, int command, uint64_t value);

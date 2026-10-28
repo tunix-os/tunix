@@ -26,6 +26,9 @@ help:
 	  'make test-uefi        Validate OVMF boot through the userspace prompt' \
 	  'make test-keyboard-uefi  Validate PS/2 input and rendered framebuffer pixels' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
+	  'make run ROOT_DISK=1   Boot with a persistent separate ext2 root and recovery' \
+	  'make root-check / root-repair  Check or explicitly repair an offline root image' \
+	  'make root-reset       Explicitly replace root data with newly built programs' \
 	  'make run-headless     Boot raw disk in terminal (Ctrl-a x exits)' \
 	  'make debug            Boot raw disk paused with GDB server on :1234' \
 	  'make smoke            Verify memory and interrupt self-tests in QEMU' \

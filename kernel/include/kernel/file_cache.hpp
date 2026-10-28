@@ -30,7 +30,10 @@ struct Object {
     // Admission runs under writeback serialization, outside the index lock.
     long (*begin_read)(void*) = nullptr;
     void (*end_read)(void*) = nullptr;
-    unsigned frozen = 0; // Atomic snapshots; writers hold writeback + index lock.
+    long (*begin_write)(void*, uint64_t& epoch) = nullptr;
+    bool (*end_write)(void*) = nullptr;
+    uint64_t exclusive = 0; // Admission token; ordinary aliases cannot acquire/flush.
+    unsigned frozen = 0;    // Atomic snapshots; writers hold writeback + index lock.
 };
 
 void retain(Object&);
@@ -57,15 +60,20 @@ public:
     }
 
 private:
-    friend long acquire(Object&, uint64_t, Lease&);
+    friend long acquire(Object&, uint64_t, Lease&, uint64_t);
     void* entry_ = nullptr;
 };
 
 // Returns EAGAIN when all eligible slots are dirty/pinned/reserved. No hidden
 // writeback or allocation occurs under the index lock. Object pins must already
 // be held by callers, and an output lease must be empty.
-long acquire(Object&, uint64_t page, Lease&);
-long flush(Object&);
+long acquire(Object&, uint64_t page, Lease&, uint64_t owner = 0);
+long flush(Object&, uint64_t owner = 0);
+// Exclusive writable epoch: invalidate clean aliases, reject dirty/pinned/failed
+// state, and retain the backend owner until clean final release. No implicit flush.
+long claim(Object&, uint64_t& owner);
+long unclaim(Object&, uint64_t owner);
+void poison(Object&, long error);
 // Admission returns EBUSY rather than waiting for a concurrent writeback owner.
 // First admission excludes backend mutations, refuses pinned/dirty/failed pages,
 // and invalidates clean cached data. Further owners share that stable epoch.
@@ -79,5 +87,8 @@ struct Statistics {
 };
 
 Statistics statistics();
+// One bounded backing flush per step; worker starts after deterministic boot tests.
+bool writeback_step();
+bool start_writeback();
 void self_test();
 }

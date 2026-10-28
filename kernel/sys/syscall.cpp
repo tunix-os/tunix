@@ -56,10 +56,6 @@ long dispatch(x86::InterruptFrame& frame) {
         if (b > 1)
             return -TU_EINVAL;
         return ipc::named_memory_unlink(a, bool(b));
-    case TU_FTRUNCATE:
-        if (int64_t(b) < 0)
-            return -TU_EINVAL;
-        return ipc::shared_resize(int(a), b);
     case TU_UMASK: {
         auto& process = *current_task()->process;
         LockedIrq guard(process.authority_lock);
@@ -207,9 +203,14 @@ long dispatch(x86::InterruptFrame& frame) {
         task.clear_tid = a;
         return task.tid;
     case TU_CLOCK_GETTIME: {
-        if (a != TU_CLOCK_MONOTONIC)
+        uint64_t now;
+        if (a == TU_CLOCK_MONOTONIC)
+            now = clock::now();
+        else if (a == TU_CLOCK_REALTIME) {
+            if (!clock::realtime(now))
+                return -TU_EIO;
+        } else
             return -TU_EINVAL;
-        const auto now = clock::now();
         const tunix_timespec time{int64_t(now / 1000000000), int64_t(now % 1000000000)};
         return copy_to(*p.space, b, &time, sizeof(time)) ? 0 : -TU_EFAULT;
     }
@@ -218,6 +219,24 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_YIELD:
         thread::yield();
         return 0;
+    case TU_ACL_GET:
+    case TU_ACL_SET:
+    case TU_PREAD:
+    case TU_PWRITE:
+    case TU_FSYNC:
+    case TU_FDATASYNC:
+    case TU_FTRUNCATE:
+    case TU_MKDIRAT:
+    case TU_UNLINKAT:
+    case TU_RENAMEAT:
+    case TU_LINKAT:
+    case TU_SYMLINKAT:
+    case TU_READLINKAT:
+    case TU_FCHMOD:
+    case TU_FCHOWN:
+    case TU_FCHMODAT:
+    case TU_FCHOWNAT:
+    case TU_UTIMENSAT:
     case TU_ACCESS:
     case TU_FACCESSAT:
     case TU_OPEN:
@@ -239,7 +258,7 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_FD_RIGHTS_GET:
     case TU_FD_RIGHTS_LIMIT:
     case TU_FCNTL:
-        return file_syscall(int(frame.rax), a, b, c, d);
+        return file_syscall(int(frame.rax), a, b, c, d, e);
     case TU_MMAP:
         if (d == TU_MAP_SHARED && (c & ~3ull))
             return -TU_EINVAL;
@@ -261,6 +280,10 @@ long dispatch(x86::InterruptFrame& frame) {
         if (!b || b > top - bottom - 4095 || (a & 4095) || (c & ~7ull) || (c & 6) == 6)
             return -TU_EINVAL;
         return protect_checked(*p.space, a, (b + 4095) & ~uint64_t(4095), unsigned(c));
+    case TU_PRCTL:
+        if (d || e || frame.r9)
+            return -TU_EINVAL;
+        return credential_syscall(TU_PRCTL, a, b, c);
     case TU_ARCH_PRCTL:
         if (a == TU_ARCH_JUMP) {
             return jump_restore(frame, b, int(c));

@@ -20,9 +20,12 @@ struct Scale {
     }
 };
 
-bool initialize();       // BSP, IF clear; establishes a continuously running reference.
-bool initialize_local(); // Calibrate a CPU's LAPIC and qualify its TSC epoch.
-void finalize();         // BSP after AP admission: validate a common TSC epoch.
+bool initialize(); // BSP, IF clear; establishes a continuously running reference.
+// Boot-only UTC RTC capture; no runtime CMOS access or clock-setting API.
+void initialize_realtime();
+bool realtime(uint64_t& nanoseconds); // False when no valid wall-clock origin exists.
+bool initialize_local();              // Calibrate a CPU's LAPIC and qualify its TSC epoch.
+void finalize();                      // BSP after AP admission: validate a common TSC epoch.
 bool common_tsc();
 uint64_t common_tsc_frequency();
 

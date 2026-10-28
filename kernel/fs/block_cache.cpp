@@ -11,6 +11,7 @@ Object* objects[block::max_devices]{};
 struct Backing {
     Object object;
     const block::Device* device;
+    block::WriteOwner owner{};
 };
 
 long io(Backing& backing, uint64_t page, void* data, block::Operation operation) {
@@ -21,7 +22,8 @@ long io(Backing& backing, uint64_t page, void* data, block::Operation operation)
     block::Io request;
     auto error = block::submit(
         device, {operation, page * sectors, sectors, page_size, block::Service::writeback},
-        operation == block::Operation::write ? data : nullptr, request);
+        operation == block::Operation::write ? data : nullptr, request,
+        backing.owner.epoch() ? &backing.owner : nullptr);
     if (error != block::Error::none)
         return (error == block::Error::busy || error == block::Error::no_memory) ? -TU_EAGAIN
                                                                                  : -TU_EIO;
@@ -64,11 +66,12 @@ Object* block_object(const block::Device& device) {
                                block::Operation::write);
                  },
                  [](void* p) -> long {
-                     auto& device = *static_cast<Backing*>(p)->device;
+                     auto& backing = *static_cast<Backing*>(p);
+                     auto& device = *backing.device;
                      block::Io request;
                      const auto submitted = block::submit(
                          device, {block::Operation::flush, 0, 0, 0, block::Service::writeback},
-                         nullptr, request);
+                         nullptr, request, backing.owner.epoch() ? &backing.owner : nullptr);
                      if (submitted != block::Error::none)
                          return submitted == block::Error::busy ? -TU_EAGAIN : -TU_EIO;
                      const auto error = block::wait(request);
@@ -88,6 +91,16 @@ Object* block_object(const block::Device& device) {
     backing->object.end_read = [](void* p) {
         if (!block::release_read(*static_cast<Backing*>(p)->device))
             debug::panic("block-cache", "media read lease ownership lost");
+    };
+    backing->object.begin_write = [](void* p, uint64_t& epoch) -> long {
+        auto& b = *static_cast<Backing*>(p);
+        if (!block::acquire_write(*b.device, b.owner))
+            return -TU_EBUSY;
+        epoch = b.owner.epoch();
+        return 0;
+    };
+    backing->object.end_write = [](void* p) {
+        return block::release_write(static_cast<Backing*>(p)->owner);
     };
     objects[index] = &backing->object; // Boot-long device identity; aliases share one cache.
     retain(backing->object);

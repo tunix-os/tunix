@@ -72,6 +72,15 @@ extern "C" char* strerror(int error) {
     case ENOTTY:
         message = "Inappropriate ioctl for device";
         break;
+    case ETXTBSY:
+        message = "Text file busy";
+        break;
+    case EMLINK:
+        message = "Too many links";
+        break;
+    case ENOTEMPTY:
+        message = "Directory not empty";
+        break;
     case EFBIG:
         message = "File too large";
         break;

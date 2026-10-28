@@ -8,9 +8,11 @@
 namespace kernel::ext2 {
 void boot_test() {
 #if TUNIX_EXT2_TEST
-    auto require = [](bool ok) {
-        if (!ok)
+    auto require = [](bool ok, unsigned line = __builtin_LINE()) {
+        if (!ok) {
+            console::printf("ext2-test: failed line=%u\n", uint64_t(line));
             debug::panic("ext2-test", "mount/lifetime contract");
+        }
     };
 
     {
@@ -131,11 +133,47 @@ void boot_test() {
     require(block::submit(*disk, {block::Operation::flush, 0, 0, 0}, nullptr, flush) ==
             block::Error::none);
     require(block::wait(flush) == block::Error::none && block::release(flush));
+#if !TUNIX_EXT2_WRITE_TEST
     require(!whole.open_disk(*disk));
+#endif
+#if TUNIX_EXT2_WRITE_TEST
+    {
+        Filesystem temporary;
+        require(!temporary.open_writable(*disk, 1) && !temporary.attach(covered));
+        vfs::Path held;
+        require(!vfs::resolve(vfs::root(), "/mnt/hello", held));
+        require(temporary.close() == -TU_EBUSY);
+        held.reset();
+        auto* opened = vfs::create_files();
+        require(opened);
+        const auto descriptor = vfs::open(*opened, vfs::root(), "/mnt/hello", TU_O_RDONLY);
+        require(descriptor >= 0 && temporary.close() == -TU_EBUSY);
+        require(!vfs::close(*opened, descriptor));
+        vfs::release(opened);
+        require(!vfs::resolve(vfs::root(), "/mnt/hello", held));
+        vfs::Image retained_image;
+        require(!vfs::snapshot(held, 0, retained_image));
+        held.reset();
+        require(temporary.close() == -TU_EBUSY);
+        retained_image.reset();
+        vfs::drain_images();
+        require(!temporary.close());
+        partition::ReadOnlyView checked;
+        require(!checked.open_disk(*disk));
+        Filesystem clean;
+        require(!clean.open(checked, scratch->catalog.entries[0]));
+    }
+    console::write("ext2-test: busy unmount and clean reopen passed\n");
+#endif
     auto* backing = kernel::memory::allocate(sizeof(Filesystem), alignof(Filesystem));
     require(backing);
     auto* fs = new (backing) Filesystem;
+#if TUNIX_EXT2_WRITE_TEST
+    require(!fs->open_writable(*disk, scratch->catalog.entries[0].number, !TUNIX_PRIV_EXEC_TEST) &&
+            !fs->attach(covered));
+#else
     require(!fs->open(whole, scratch->catalog.entries[0]) && !fs->attach(covered));
+#endif
 #if TUNIX_DISK_EXEC_TEST
     // Test-only second mount supplies the native linker's fixed /lib namespace.
     vfs::Path library;

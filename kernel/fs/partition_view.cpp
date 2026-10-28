@@ -86,3 +86,125 @@ Reader ReadOnlyView::reader() const {
             }};
 }
 }
+
+namespace kernel::partition {
+WritableView::~WritableView() {
+    if (backing_ && close()) {
+        // A failed/uncertain writer is not a read-only mount. The boot-owned
+        // cache identity keeps the exclusive epoch and all dirty bytes retained.
+        cache::poison(*backing_, -TU_EIO);
+        cache::release(backing_);
+    }
+}
+
+long WritableView::open_disk(const block::Device& device) {
+    if (backing_)
+        return -TU_EBUSY;
+    const auto& g = device.geometry;
+    if (!g.writable)
+        return -TU_EROFS;
+    if (!g.flush || !g.sector_bytes || g.sectors > UINT64_MAX / g.sector_bytes ||
+        g.sectors * g.sector_bytes % cache::page_size)
+        return -TU_ENOTSUP;
+    auto* backing = cache::block_object(device);
+    if (!backing)
+        return -TU_ENOMEM;
+    uint64_t owner;
+    if (auto error = cache::claim(*backing, owner)) {
+        cache::release(backing);
+        return error;
+    }
+    backing_ = backing;
+    owner_ = owner;
+    extent_ = {0, g.sectors * g.sector_bytes};
+    sector_bytes_ = g.sector_bytes;
+    return 0;
+}
+
+long WritableView::select(const Entry& entry) {
+    if (!backing_ || selected_)
+        return -TU_EINVAL;
+    Extent relative;
+    if (extent(reader(), entry, relative) != Error::none)
+        return -TU_EINVAL;
+    extent_ = relative;
+    selected_ = true;
+    return 0;
+}
+
+long WritableView::read(uint64_t offset, void* output, size_t bytes) const {
+    uint64_t absolute;
+    if (!backing_ || (!output && bytes) || !translate(extent_, offset, bytes, absolute))
+        return -TU_EINVAL;
+    auto* target = static_cast<uint8_t*>(output);
+    while (bytes) {
+        cache::Lease page;
+        if (auto error = cache::acquire(*backing_, absolute / cache::page_size, page, owner_))
+            return error;
+        const size_t within = absolute % cache::page_size;
+        const auto amount = bytes < cache::page_size - within ? bytes : cache::page_size - within;
+        for (size_t i = 0; i < amount; ++i)
+            target[i] = page.data()[within + i];
+        target += amount;
+        absolute += amount;
+        bytes -= amount;
+    }
+    return 0;
+}
+
+long WritableView::write(uint64_t offset, const void* input, size_t bytes) {
+    uint64_t absolute;
+    if (!backing_ || (!input && bytes) || !translate(extent_, offset, bytes, absolute))
+        return -TU_EINVAL;
+    const auto* source = static_cast<const uint8_t*>(input);
+    while (bytes) {
+        cache::Lease page;
+        if (auto error = cache::acquire(*backing_, absolute / cache::page_size, page, owner_))
+            return error;
+        auto* data = page.writable();
+        if (!data)
+            return -TU_EROFS;
+        const size_t within = absolute % cache::page_size;
+        const auto amount = bytes < cache::page_size - within ? bytes : cache::page_size - within;
+        for (size_t i = 0; i < amount; ++i)
+            data[within + i] = source[i];
+        source += amount;
+        absolute += amount;
+        bytes -= amount;
+    }
+    return 0;
+}
+
+long WritableView::flush() {
+    return backing_ ? cache::flush(*backing_, owner_) : -TU_EINVAL;
+}
+
+long WritableView::close() {
+    if (!backing_)
+        return 0;
+    if (auto error = flush())
+        return error;
+    if (auto error = cache::unclaim(*backing_, owner_))
+        return error;
+    auto* old = backing_;
+    backing_ = nullptr;
+    owner_ = 0;
+    extent_ = {};
+    sector_bytes_ = 0;
+    selected_ = false;
+    cache::release(old);
+    return 0;
+}
+
+void WritableView::poison(long error) {
+    if (backing_)
+        cache::poison(*backing_, error);
+}
+
+Reader WritableView::reader() const {
+    return {const_cast<WritableView*>(this), sector_bytes_ ? extent_.bytes / sector_bytes_ : 0,
+            sector_bytes_, [](void* p, uint64_t offset, void* out, size_t bytes) {
+                return !static_cast<const WritableView*>(p)->read(offset, out, bytes);
+            }};
+}
+}

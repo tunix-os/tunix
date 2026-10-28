@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import socket
 import hashlib
+import re
 import tempfile
 import time
 
@@ -15,6 +16,7 @@ import pci_group_fixture
 import partition_fixture
 import fat32_fixture
 import ext2_fixture
+import root_image
 import uefi
 
 
@@ -23,8 +25,16 @@ FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
 
 
 def expected_marker(args):
+    if args.profile == 'root-recovery':
+        return 'using embedded recovery'
+    if args.profile == 'root':
+        return 'disk-root: disk executable, devfs, recovery and persistent write passed'
     if args.production:
         return 'ahci: kernel controller ready disks=2'
+    if args.profile == 'fat32-write':
+        return 'userspace: writable FAT32 names, identity, lifetime and persistence passed'
+    if args.profile == 'ext2-write':
+        return 'userspace: writable ext2 namespace, metadata, sparse I/O, append and image leases passed'
     if args.profile == 'exec':
         return 'userspace: disk static/dynamic exec, TLS, COW, permissions and rollback passed'
     if args.profile == 'ext2':
@@ -84,7 +94,7 @@ def readback(qmp, qtest):
 
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nic' if args.nic else '') + ('-production' if args.production else '')
+    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
     executable_hashes = {}
     if args.profile == 'exec':
         boot_bytes = args.disk.read_bytes() if not args.uefi else None
@@ -93,6 +103,11 @@ def run(args):
             executable_hashes[name] = hashlib.sha256(payload).hexdigest()
             if boot_bytes is not None and name != 'ld.so':
                 assert payload not in boot_bytes, f'{name} unexpectedly embedded in BIOS image'
+    if args.profile in ('root', 'root-recovery'):
+        payload = (args.executables / 'root-demo.elf').read_bytes()
+        executable_hashes['root-demo.elf'] = hashlib.sha256(payload).hexdigest()
+        if not args.uefi:
+            assert payload not in args.disk.read_bytes(), 'root demo unexpectedly embedded'
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-ahci-') as work:
@@ -105,10 +120,16 @@ def run(args):
                 f.write(bytes((i * 17 + n * 31) & 255 for i in range(65536)))
             if args.profile == 'partitions':
                 path.write_bytes(partition_fixture.image(gpt=(n == 0)))
-            if args.profile == 'fat32':
+            if args.profile in ('fat32', 'fat32-write'):
                 path.write_bytes(fat32_fixture.disk(work / f'fat{n}'))
-            if args.profile in ('ext2', 'exec'):
-                path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None))
+            if args.profile in ('ext2', 'exec', 'ext2-write'):
+                path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None, args.executables if args.profile == 'ext2-write' else None))
+            if args.profile in ('root', 'root-recovery'):
+                path.unlink()
+                if n == 0 and args.root_source:
+                    path.write_bytes(args.root_source.read_bytes())
+                else:
+                    root_image.create(path, args.executables)
             data.append(path)
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
@@ -129,9 +150,9 @@ def run(args):
         if args.nic:
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', 'e1000e,id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
-        if args.profile not in ('normal', 'group-denied'):
-            command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={"ext2" if args.profile == "exec" else args.profile}']
-        for n, path in enumerate(data):
+        if args.profile not in ('normal', 'group-denied', 'root', 'root-recovery'):
+            command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={"ext2" if args.profile in ("exec", "ext2-write") else "fat32" if args.profile == "fat32-write" else args.profile}']
+        for n, path in enumerate(data[:1] if args.one_disk else data):
             if n == 0 and args.profile in ('io-error', 'timeout', 'flush-error'):
                 command += ['-blockdev', json.dumps({'driver': 'file', 'node-name': 'file0', 'filename': str(path)}),
                             '-blockdev', json.dumps({'driver': 'blkdebug', 'node-name': 'debug0', 'image': 'file0',
@@ -167,16 +188,21 @@ def run(args):
                     reserve_ready = (args.production or args.profile != 'normal' or
                                      'ahci-test: reserved writeback completed with normal slots full and staging allocation denied' in text)
                     media_ready = (args.profile != 'partitions' or
-                                   'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text)
+                                   'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text and
+                                   'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text)
                     images_ready = (args.profile not in ('ext2', 'exec') or
                                     'image-test: lazy fork/split backing, detached media, budgets and reclamation passed' in text)
-                    if marker in text and 'keytest: ready>' in text and nic_ready and cache_ready and reserve_ready and media_ready and images_ready:
+                    if marker in text and ('tunix$ ' if args.shell else 'keytest: ready>') in text and nic_ready and cache_ready and reserve_ready and media_ready and images_ready:
                         if not exercised_input:
                             qmp_commands(qmp, [('system_powerdown', {})])
-                            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})
-                                               for key in ['s', 't', 'o', 'r', 'a', 'g', 'e', 'ret']])
+                            keys = (['spc' if c == ' ' else 'shift-dot' if c == '>' else 'slash' if c == '/' else c
+                                     for c in 'echo shellroot > /var/shellroot'] + ['ret'] if args.shell else
+                                    ['s', 't', 'o', 'r', 'a', 'g', 'e', 'ret'])
+                            for key in keys:
+                                qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
+                                time.sleep(.025)
                             exercised_input = True
-                        if 'keytest: received: storage' in text and 'fixed power-button event' in text:
+                        if (text.count('tunix$ ') >= 2 if args.shell else 'keytest: received: storage' in text) and 'fixed power-button event' in text:
                             break
                     time.sleep(.05)
                 else:
@@ -184,11 +210,49 @@ def run(args):
                 qmp_commands(qmp, [('stop', {})])
                 hardware = readback(qmp, qtest)
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
-                assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'ext2', 'exec')), 'incorrect hardware BME'
+                assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery')), 'incorrect hardware BME'
                 # Kill without graceful QEMU shutdown to avoid relying on its final flush.
                 process.kill()
                 process.wait(timeout=10)
                 for n, path in enumerate(data):
+                    if args.profile == 'root-recovery':
+                        assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n], 'recovery changed data disk'
+                        continue
+                    if args.profile == 'fat32-write':
+                        if n:
+                            assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n]
+                        else:
+                            raw = (args.output / (label + '.fat32.raw')).resolve()
+                            raw.write_bytes(path.read_bytes()[2048 * 512:])
+                            result = subprocess.run(['fsck.fat','-n',str(raw)],capture_output=True)
+                            (args.output / (label + '.fsck.txt')).write_bytes(result.stdout + result.stderr)
+                            # A mounted FAT is deliberately dirty; no allocation/namespace errors.
+                            report = result.stdout.decode()
+                            allowed = ('fsck.fat ', 'Dirty bit is set. Fs was not properly unmounted and some data may be corrupt.',
+                                       ' Automatically removing dirty bit.', 'Leaving filesystem unchanged.')
+                            assert result.returncode in (0,1) and all(not line or line.startswith(allowed) or
+                                re.fullmatch(re.escape(str(raw)) + r': [0-9]+ files, [0-9]+/[0-9]+ clusters',line)
+                                for line in report.splitlines()), report
+                            result = subprocess.run(['mtype','-i',str(raw),'::/work/persist.txt'],capture_output=True,check=True)
+                            assert result.stdout == b'persistent FAT32 bytes\n', repr(result.stdout)
+                        continue
+                    if args.profile in ('ext2-write', 'root'):
+                        if n:
+                            assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n]
+                        else:
+                            raw = (args.output / (label + '.ext2.raw')).resolve()
+                            raw.write_bytes(path.read_bytes()[2048 * 512:])
+                            if args.profile == 'root':
+                                (args.output / (label + '.data.img')).write_bytes(path.read_bytes())
+                            result = subprocess.run(['e2fsck','-fn',str(raw)],capture_output=True)
+                            (args.output / (label + '.fsck.txt')).write_bytes(result.stdout + result.stderr)
+                            assert result.returncode == 0, 'writable filesystem consistency failure'
+                            result = subprocess.run(['debugfs','-R','cat /var/persist' if args.profile == 'root' else 'cat /work/persist',str(raw)],capture_output=True,check=True)
+                            assert result.stdout == (b'disk root persistence\n' * args.root_count if args.profile == 'root' else b'persistent userspace bytes\n'), repr(result.stdout)
+                            if args.shell:
+                                result = subprocess.run(['debugfs','-R','cat /var/shellroot',str(raw)],capture_output=True,check=True)
+                                assert result.stdout == b'shellroot\n', repr(result.stdout)
+                        continue
                     if args.profile in ('fat32', 'ext2', 'exec'):
                         assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n], 'filesystem read changed disk'
                         continue
@@ -214,8 +278,12 @@ def run(args):
                     assert trace.count('cmd 0xea') >= 2, 'ATA FLUSH CACHE EXT not observed'
                 if args.production:
                     detail = 'production driver, keyboard and SCI startup; disks unchanged'
+                elif args.profile in ('ext2-write','root'):
+                    detail = 'userspace mutations, abrupt VM stop, persistent bytes and clean e2fsck'
                 elif args.profile == 'exec':
                     detail = 'disk-only static/dynamic execution, image lifetimes and unchanged disk hashes'
+                elif args.profile == 'fat32-write':
+                    detail = 'writable FAT32, independent fsck/mtools and persistent bytes'
                 elif args.profile in ('fat32', 'ext2'):
                     detail = 'userspace filesystem reads, VFS lifetime and unchanged disk hashes'
                 elif args.profile == 'partitions':
@@ -243,7 +311,11 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
     parser.add_argument('--executables', type=Path)
-    parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'ext2', 'exec'], default='normal')
+    parser.add_argument('--root-source', type=Path)
+    parser.add_argument('--root-count', type=int, default=1)
+    parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
+    parser.add_argument('--shell', action='store_true')
+    parser.add_argument('--one-disk', action='store_true')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
@@ -252,4 +324,6 @@ if __name__ == '__main__':
         parser.error('exec requires --executables')
     if args.production and args.profile != 'normal':
         parser.error('--production requires --profile normal')
+    if (args.shell or args.one_disk) and args.profile != 'root':
+        parser.error('--shell/--one-disk require root profile')
     run(args)

@@ -580,11 +580,149 @@ int fcntl(int fd, int op, ...) {
 }
 
 int open(const char* name, int flags, ...) {
-    return call(TU_OPEN, pointer(name), unsigned(flags));
+    unsigned mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, unsigned);
+        va_end(args);
+    }
+    return call(TU_OPEN, pointer(name), unsigned(flags), mode);
 }
 
 int openat(int fd, const char* name, int flags, ...) {
-    return call(TU_OPENAT, fd, pointer(name), unsigned(flags));
+    unsigned mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, unsigned);
+        va_end(args);
+    }
+    return call(TU_OPENAT, fd, pointer(name), unsigned(flags), mode);
+}
+
+ssize_t pread(int fd, void* buffer, size_t size, off_t offset) {
+    return call(TU_PREAD, fd, pointer(buffer), size, offset);
+}
+
+ssize_t pwrite(int fd, const void* buffer, size_t size, off_t offset) {
+    return call(TU_PWRITE, fd, pointer(buffer), size, offset);
+}
+
+int fsync(int fd) {
+    return call(TU_FSYNC, fd);
+}
+
+int fdatasync(int fd) {
+    return call(TU_FDATASYNC, fd);
+}
+
+int mkdirat(int fd, const char* name, mode_t mode) {
+    return call(TU_MKDIRAT, fd, pointer(name), mode);
+}
+
+int mkdir(const char* name, mode_t mode) {
+    return mkdirat(AT_FDCWD, name, mode);
+}
+
+int unlinkat(int fd, const char* name, int flags) {
+    return call(TU_UNLINKAT, fd, pointer(name), unsigned(flags));
+}
+
+int unlink(const char* name) {
+    return unlinkat(AT_FDCWD, name, 0);
+}
+
+int rmdir(const char* name) {
+    return unlinkat(AT_FDCWD, name, AT_REMOVEDIR);
+}
+
+int renameat(int fd, const char* name, int other, const char* target) {
+    return call(TU_RENAMEAT, fd, pointer(name), other, pointer(target));
+}
+
+int rename(const char* name, const char* target) {
+    return renameat(AT_FDCWD, name, AT_FDCWD, target);
+}
+
+int linkat(int fd, const char* name, int other, const char* target, int flags) {
+    return call(TU_LINKAT, fd, pointer(name), other, pointer(target), unsigned(flags));
+}
+
+int link(const char* name, const char* target) {
+    return linkat(AT_FDCWD, name, AT_FDCWD, target, 0);
+}
+
+int symlinkat(const char* target, int fd, const char* name) {
+    return call(TU_SYMLINKAT, pointer(target), fd, pointer(name));
+}
+
+int symlink(const char* target, const char* name) {
+    return symlinkat(target, AT_FDCWD, name);
+}
+
+ssize_t readlinkat(int fd, const char* name, char* buffer, size_t size) {
+    return call(TU_READLINKAT, fd, pointer(name), pointer(buffer), size);
+}
+
+ssize_t readlink(const char* name, char* buffer, size_t size) {
+    return readlinkat(AT_FDCWD, name, buffer, size);
+}
+
+int fchmod(int fd, mode_t mode) {
+    return call(TU_FCHMOD, fd, mode);
+}
+
+int fchmodat(int fd, const char* name, mode_t mode, int flags) {
+    return call(TU_FCHMODAT, fd, pointer(name), mode, unsigned(flags));
+}
+
+int chmod(const char* name, mode_t mode) {
+    return fchmodat(AT_FDCWD, name, mode, 0);
+}
+
+int fchown(int fd, uid_t uid, gid_t gid) {
+    return call(TU_FCHOWN, fd, uid, gid);
+}
+
+int fchownat(int fd, const char* name, uid_t uid, gid_t gid, int flags) {
+    return call(TU_FCHOWNAT, fd, pointer(name), uid, gid, unsigned(flags));
+}
+
+int chown(const char* name, uid_t uid, gid_t gid) {
+    return fchownat(AT_FDCWD, name, uid, gid, 0);
+}
+
+int lchown(const char* name, uid_t uid, gid_t gid) {
+    return fchownat(AT_FDCWD, name, uid, gid, AT_SYMLINK_NOFOLLOW);
+}
+
+int futimens(int fd, const timespec times[2]) {
+    return call(TU_UTIMENSAT, fd, 0, pointer(times), 0);
+}
+
+int utimensat(int fd, const char* name, const timespec times[2], int flags) {
+    return call(TU_UTIMENSAT, fd, pointer(name), pointer(times), unsigned(flags));
+}
+
+int creat(const char* name, mode_t mode) {
+    return open(name, O_WRONLY | O_CREAT | O_TRUNC, mode);
+}
+
+int truncate(const char* name, off_t size) {
+    const int fd = open(name, O_WRONLY);
+    if (fd < 0)
+        return -1;
+    const int result = ftruncate(fd, size), saved = errno;
+    close(fd);
+    errno = saved;
+    return result;
+}
+
+int remove(const char* name) {
+    if (!unlink(name))
+        return 0;
+    return errno == EISDIR ? rmdir(name) : -1;
 }
 
 int stat(const char* name, struct stat* result) {
@@ -756,8 +894,7 @@ int raise(int signo) {
 }
 
 void (*signal(int signo, void (*handler)(int)))(int) {
-    struct sigaction replacement {
-    }, previous{};
+    struct sigaction replacement{}, previous{};
 
     replacement.sa_handler = handler;
     replacement.sa_flags = SA_RESTART;

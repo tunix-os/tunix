@@ -267,3 +267,45 @@ PAUSE fallbacks; the masked run recorded no hardware attempts. Retained manifest
 are `checkpoint/matrix.json`, `checkpoint/regressions.json` and
 `checkpoint/final.json`. The final runner also hashes disk executable inputs and
 checks that disk-only programs/DSO are absent from the raw BIOS boot image.
+
+
+## Remaining implementation sequence (active)
+
+Continue through Steps 5–9 without a new approval gate unless a critical problem
+or a substantial unresolved design choice appears. First establish exclusive
+writable media/cache epochs, then ext2 mutation and VFS syscalls, ACL mutation and
+inheritance, secure privileged exec, writable FAT32/durability and explicit disk
+root/population tooling. Preserve earlier read-only, execution and service tests
+at each integration checkpoint. Writable admission conservatively owns the whole
+physical medium initially, excluding even disjoint alias mounts and raw requests;
+partition-range concurrent owners can follow after coherence is qualified.
+
+## Steps 5–9 implementation checkpoint
+
+Writable ext2, access/default ACL changes and inheritance, privileged static/dynamic
+exec, writable FAT32, clean busy-unmount, bounded background writeback and explicit
+ext2 disk-root tooling are implemented. Read [the current contract](writable-filesystems.md)
+for limits, ownership and commands; the earlier checkpoints above describe their
+then-read-only profiles. Default boot remains embedded; ROOT_DISK=1 opts in.
+
+Validated on 2026-10-28: host sanitizers and standard tools; 1/2/4-KiB ext2
+blocks and 128/256-byte inodes; native ACL/xattr COW; 512/4096-byte FAT sectors
+with active/mirrored tables; 16 production and 12 debug AMD/Intel BIOS/OVMF cases.
+Read-only FAT/ext2/disk-exec regressions, AHCI normal/partition/error/timeout/fault
+profiles, explicit fork-inherited no_new_privs, namespace races and open/image
+busy-unmount checks passed. Dirty-root refusal, offline repair and reboot
+persistence passed on all four vendor/firmware profiles. Single-data-disk Bash
+created a persistent file through real PS/2 input on all four profiles as well.
+
+Four-vCPU userspace, Bash, UEFI/framebuffer keyboard, and pinned two-vCPU
+MWAITX/AUTO/masked service regressions passed. Required MWAITX recorded 1652
+worker and 219 dispatcher hardware attempts with zero PAUSE fallback; AUTO also
+used hardware, while the masked profile recorded zero hardware attempts.
+These are functional emulator results, not performance or physical qualification.
+
+Evidence: build/filesystems-final/matrix.json, regressions.json, last-checks.json,
+service affinity reports, build/filesystems-host-final.log and the per-fixture
+serial/command/hash/fsck artifacts. Steps 5–9 have no remaining implementation
+gate for this bounded profile. Future work remains demand-paged file mmap, NVMe,
+journaling, disk-backed authenticated services, general mount/shutdown management
+and physical platform qualification; none is silently enabled.

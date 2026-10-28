@@ -52,6 +52,103 @@ long PosixAcl::decode_ext2(const void* data, size_t bytes, PosixAcl& output) {
     return 0;
 }
 
+bool PosixAcl::valid() const {
+    if (!count)
+        return true;
+    if (count < 3 || count > limit || entries[0].tag != owner || entries[count - 1].tag != other)
+        return false;
+    unsigned previous = 0;
+    uint32_t previous_id = 0;
+    bool named = false, masked = false, owning_group = false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& e = entries[i];
+        const bool identified = e.tag == user || e.tag == group;
+        if (e.permissions > 7 ||
+            (e.tag != owner && e.tag != user && e.tag != group_owner && e.tag != group &&
+             e.tag != mask && e.tag != other) ||
+            e.tag < previous || (e.tag == previous && !identified) ||
+            (identified ? e.id == UINT32_MAX || (e.tag == previous && e.id <= previous_id)
+                        : e.id != UINT32_MAX))
+            return false;
+        previous = e.tag;
+        previous_id = e.id;
+        named |= identified;
+        masked |= e.tag == mask;
+        owning_group |= e.tag == group_owner;
+    }
+    return owning_group && (!named || masked);
+}
+
+long PosixAcl::encode_ext2(void* output, size_t capacity) const {
+    if (!count || !valid())
+        return -TU_EINVAL;
+    size_t needed = 4;
+    for (unsigned i = 0; i < count; ++i)
+        needed += entries[i].tag == user || entries[i].tag == group ? 8 : 4;
+    if (!output)
+        return long(needed);
+    if (capacity < needed)
+        return -TU_ERANGE;
+    auto* out = static_cast<uint8_t*>(output);
+    auto word = [&](uint32_t v, unsigned bytes) {
+        for (unsigned i = 0; i < bytes; ++i)
+            *out++ = uint8_t(v >> (8 * i));
+    };
+    word(1, 4);
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& e = entries[i];
+        word(e.tag, 2);
+        word(e.permissions, 2);
+        if (e.tag == user || e.tag == group)
+            word(e.id, 4);
+    }
+    return long(needed);
+}
+
+uint32_t PosixAcl::mode(uint32_t original) const {
+    if (!count)
+        return original;
+    uint32_t projected = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& e = entries[i];
+        if (e.tag == owner)
+            projected |= e.permissions << 6;
+        if (e.tag == group_owner || e.tag == mask)
+            projected = (projected & ~070u) | (e.permissions << 3);
+        if (e.tag == other)
+            projected |= e.permissions;
+    }
+    return (original & ~0777u) | projected;
+}
+
+void PosixAcl::chmod(uint32_t mode) {
+    bool masked = false;
+    for (unsigned i = 0; i < count; ++i)
+        masked |= entries[i].tag == mask;
+    for (unsigned i = 0; i < count; ++i) {
+        auto& e = entries[i];
+        if (e.tag == owner)
+            e.permissions = (mode >> 6) & 7;
+        if (e.tag == mask || (e.tag == group_owner && !masked))
+            e.permissions = (mode >> 3) & 7;
+        if (e.tag == other)
+            e.permissions = mode & 7;
+    }
+}
+
+void PosixAcl::inherit(uint32_t requested) {
+    chmod(mode(0) & requested); // Named entries survive; the class mask bounds them.
+}
+
+PosixAcl PosixAcl::from_mode(uint32_t mode) {
+    PosixAcl result;
+    result.count = 3;
+    result.entries[0] = {UINT32_MAX, owner, uint16_t((mode >> 6) & 7)};
+    result.entries[1] = {UINT32_MAX, group_owner, uint16_t((mode >> 3) & 7)};
+    result.entries[2] = {UINT32_MAX, other, uint16_t(mode & 7)};
+    return result;
+}
+
 bool PosixAcl::matches_mode(uint32_t mode) const {
     if (!count)
         return true;

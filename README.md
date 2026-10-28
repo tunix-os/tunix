@@ -18,8 +18,8 @@ bounded dispatch protection and bounded LLC peer assistance.
 for validation, benchmark results and remaining LLC policy work. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
-rings and initial POSIX/SysV IPC subsets are implemented. Writable disk filesystems
-and pathname socket/FIFO integration remain future work. A [native Bash port](docs/bash-port.md)
+rings and initial POSIX/SysV IPC subsets are implemented. Writable ext2/FAT32 and an opt-in disk root are implemented;
+pathname socket/FIFO integration remains future work. A [native Bash port](docs/bash-port.md)
 runs statically against Tunix libc. `make run` builds and embeds it by default, then
 starts an interactive shell on the PS/2 terminal. `make test-bash` validates the
 reduced native profile; `make run BASH=0` selects the keyboard demo.
@@ -38,8 +38,8 @@ are implemented. A [read-only FAT32 backend](docs/fat32.md) now provides disk fi
 the VFS, including long names and fragmented reads. Normal boot retains the
 embedded root. [Read-only ext2](docs/ext2.md) now adds native ownership/modes, access ACLs,
 hard links and confined symlinks. [Disk executable snapshots](docs/disk-exec.md) support
-static/dynamic programs with stable main/interpreter/DSO bytes. Public mutation syscalls
-remain future work.
+static/dynamic programs with stable main/interpreter/DSO bytes. Public mutation syscalls, native ACL updates and privileged exec are implemented;
+see [writable filesystems](docs/writable-filesystems.md).
 
 Device-protection work is in progress. Normal boot uses `PCI_DISCOVERY=auto`
 and a persistent uACPI runtime: ACPI-mode/namespace initialization, controlled

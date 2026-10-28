@@ -78,6 +78,22 @@ int main() {
         assert(cancel(pending) && release(pending));
     assert(release_read(*disk));
 
+    WriteOwner owner, other;
+    assert(acquire_write(*disk, owner) && owner.epoch());
+    assert(!acquire_write(*disk, other) && !acquire_read(*disk));
+    assert(submit(*disk, {Operation::read, 0, 1, 512}, nullptr, io) == Error::busy);
+    assert(submit(*disk, {Operation::write, 0, 1, 512}, source, io) == Error::busy);
+    assert(submit(*disk, {Operation::read, 0, 1, 512}, nullptr, io, &owner) == Error::none);
+    assert(!release_write(owner) && cancel(io) && !release_write(owner));
+    assert(release(io) && release_write(owner) && !owner.epoch());
+    assert(submit(*disk, {Operation::read, 0, 1, 512}, nullptr, io, &owner) == Error::invalid);
+    assert(submit(*disk, {Operation::read, 0, 1, 512}, nullptr, io) == Error::none);
+    assert(!acquire_write(*disk, owner) && cancel(io) && !acquire_write(*disk, owner));
+    assert(release(io) && acquire_write(*disk, owner));
+    assert(submit(*disk, {Operation::write, 0, 1, 512}, source, io, &owner) == Error::none);
+    assert(backend.queue.start(ticket, request) && backend.queue.finish(ticket, Error::none));
+    assert(!release_write(owner) && release(io) && release_write(owner));
+
     // Quarantined active writes cannot become a read-only filesystem snapshot.
     assert(submit(*disk, {Operation::write, 0, 1, 512}, source, io) == Error::none);
     assert(backend.queue.start(ticket, request) && backend.queue.quarantine(ticket));

@@ -1,6 +1,9 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
+#include <kernel/vfs_mutation.hpp>
+#include <kernel/ipc.hpp>
+#include <kernel/clock.hpp>
 
 namespace kernel::user {
 namespace {
@@ -58,13 +61,14 @@ bool confined_path(const char* name) {
     return true;
 }
 
-long base_directory(Process& process, int fd, const char* name, vfs::Path& base) {
+long base_directory(Process& process, int fd, const char* name, vfs::Path& base,
+                    uint64_t rights = TU_RIGHT_LOOKUP) {
     if (*name == '/' || fd == TU_AT_FDCWD) {
         base = current_directory(process);
         return 0;
     }
     Pin pin{};
-    const auto error = vfs::get(*process.files, fd, TU_RIGHT_LOOKUP, pin.file);
+    const auto error = vfs::get(*process.files, fd, rights, pin.file);
     if (error)
         return error;
     if (!pin.file->node || !vfs::directory(*pin.file->node))
@@ -74,9 +78,200 @@ long base_directory(Process& process, int fd, const char* name, vfs::Path& base)
 }
 }
 
-long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
     auto& process = *current_task()->process;
     auto& files = *process.files;
+    const bool capability = capability_mode(process);
+    unsigned mask;
+    bool secure;
+    {
+        LockedIrq guard(process.authority_lock);
+        mask = process.creation_mask;
+        secure = process.secure_exec;
+    }
+    auto at_base = [&](int fd, uintptr_t pointer, char* name, vfs::Path& base,
+                       uint64_t rights) -> long {
+        if (auto error = pathname(*process.space, pointer, name, TU_PATH_MAX))
+            return error;
+        if (capability && (fd == TU_AT_FDCWD || !confined_path(name)))
+            return -TU_EPERM;
+        return base_directory(process, fd, name, base, TU_RIGHT_LOOKUP | rights);
+    };
+    if (operation == TU_ACL_GET || operation == TU_ACL_SET) {
+        if (e != sizeof(tunix_acl) || c > TU_ACL_DEFAULT)
+            return -TU_EINVAL;
+        const bool setting = operation == TU_ACL_SET;
+        tunix_acl wire{};
+        security::PosixAcl acl;
+        if (setting) {
+            if (!copy_from(*process.space, &wire, d, sizeof(wire)))
+                return -TU_EFAULT;
+            if (wire.count > TU_ACL_MAX || wire.reserved)
+                return -TU_EINVAL;
+            acl.count = wire.count;
+            for (unsigned i = 0; i < acl.count; ++i)
+                acl.entries[i] = {wire.entries[i].id, wire.entries[i].tag,
+                                  wire.entries[i].permissions};
+            if (!acl.valid())
+                return -TU_EINVAL;
+        }
+        auto authority = credentials(process);
+        vfs::Path node, base;
+        Pin pin{};
+        char name[TU_PATH_MAX];
+        const auto rights = setting ? TU_RIGHT_METADATA : TU_RIGHT_STAT;
+        if (b) {
+            if (auto error = at_base(int(a), b, name, base, rights))
+                return error;
+        } else {
+            if (auto error = vfs::get(files, int(a), rights, pin.file))
+                return error;
+            if (!pin.file->node)
+                return -TU_EINVAL;
+            node = pin.file->entry;
+        }
+        // Serialize ACL replacement with pathname authorization and writable opens.
+        vfs::NamespaceWrite topology;
+        if (b)
+            if (auto error = vfs::resolve_locked(base, name, node, &authority, capability, true))
+                return error;
+        auto& inode = *node->node;
+        if (!inode.mount->filesystem->acl)
+            return -TU_ENOTSUP;
+        tunix_stat status;
+        vfs::stat(inode, status);
+        if (setting) {
+            if (inode.mount->read_only)
+                return -TU_EROFS;
+            if (authority.user.effective && authority.user.effective != status.st_uid)
+                return -TU_EPERM;
+        }
+        if (auto error = inode.mount->filesystem->acl(inode, c == TU_ACL_DEFAULT, acl, setting,
+                                                      authority.user.effective &&
+                                                          !authority.member(status.st_gid)))
+            return error;
+        if (setting)
+            return 0;
+        wire.count = acl.count;
+        for (unsigned i = 0; i < acl.count; ++i)
+            wire.entries[i] = {acl.entries[i].id, acl.entries[i].tag, acl.entries[i].permissions};
+        return copy_to(*process.space, d, &wire, sizeof(wire)) ? 0 : -TU_EFAULT;
+    }
+    if (operation == TU_MKDIRAT || operation == TU_UNLINKAT || operation == TU_SYMLINKAT ||
+        operation == TU_READLINKAT || operation == TU_RENAMEAT || operation == TU_LINKAT ||
+        operation == TU_FCHMODAT || operation == TU_FCHOWNAT || operation == TU_UTIMENSAT) {
+        char name[TU_PATH_MAX], second[TU_PATH_MAX];
+        vfs::Path base, other;
+        auto authority = credentials(process);
+        if (operation == TU_SYMLINKAT) {
+            if (auto error = pathname(*process.space, a, second, sizeof(second)))
+                return error;
+            if (!*second)
+                return -TU_ENOENT;
+            if (auto error = at_base(int(b), c, name, base, TU_RIGHT_CREATE))
+                return error;
+            return vfs::create_at(base, name, TU_S_IFLNK | 0777, 0, second, authority, capability);
+        }
+        const auto rights = operation == TU_MKDIRAT      ? uint64_t(TU_RIGHT_CREATE)
+                            : operation == TU_UNLINKAT   ? uint64_t(TU_RIGHT_UNLINK)
+                            : operation == TU_RENAMEAT   ? TU_RIGHT_RENAME | TU_RIGHT_UNLINK
+                            : operation == TU_LINKAT     ? uint64_t(TU_RIGHT_LINK)
+                            : operation == TU_READLINKAT ? uint64_t(0)
+                                                         : uint64_t(TU_RIGHT_METADATA);
+        Pin timestamp_file{};
+        if (operation == TU_UTIMENSAT && !b) {
+            if (d)
+                return -TU_EINVAL;
+            if (auto error = vfs::get(files, int(a), TU_RIGHT_METADATA, timestamp_file.file))
+                return error;
+            if (!timestamp_file.file->node)
+                return -TU_EINVAL;
+        } else if (auto error = at_base(int(a), b, name, base, rights))
+            return error;
+        if (operation == TU_MKDIRAT)
+            return vfs::create_at(base, name, TU_S_IFDIR | (unsigned(c) & 07777), mask, nullptr,
+                                  authority, capability);
+        if (operation == TU_UNLINKAT) {
+            if (c & ~uint64_t(TU_AT_REMOVEDIR))
+                return -TU_EINVAL;
+            return vfs::remove_at(base, name, bool(c & TU_AT_REMOVEDIR), authority, capability);
+        }
+        if (operation == TU_LINKAT || operation == TU_RENAMEAT) {
+            if (operation == TU_LINKAT && (e & ~uint64_t(TU_AT_SYMLINK_FOLLOW)))
+                return -TU_EINVAL;
+            if (auto error = at_base(int(c), d, second, other,
+                                     TU_RIGHT_CREATE | (operation == TU_RENAMEAT
+                                                            ? TU_RIGHT_RENAME | TU_RIGHT_UNLINK
+                                                            : uint64_t(0))))
+                return error;
+            return operation == TU_LINKAT
+                       ? vfs::link_at(base, name, other, second, e & TU_AT_SYMLINK_FOLLOW,
+                                      authority, capability)
+                       : vfs::rename_at(base, name, other, second, authority, capability);
+        }
+        if (operation == TU_READLINKAT) {
+            if (!d || d > INT64_MAX)
+                return -TU_EINVAL;
+            vfs::Path node;
+            if (auto error = vfs::resolve(base, name, node, &authority, capability, false))
+                return error;
+            auto callback = node->node->mount->filesystem->readlink;
+            if ((node->node->mode & TU_S_IFMT) != TU_S_IFLNK || !callback)
+                return -TU_EINVAL;
+            const auto count = callback(*node->node, second, sizeof(second));
+            if (count < 0)
+                return count;
+            const auto amount = uint64_t(count) < d ? uint64_t(count) : d;
+            return copy_to(*process.space, c, second, amount) ? long(amount) : -TU_EFAULT;
+        }
+        vfs::Attributes value;
+        const auto flags = operation == TU_FCHOWNAT ? e : d;
+        if (flags & ~uint64_t(TU_AT_SYMLINK_NOFOLLOW))
+            return -TU_EINVAL;
+        if (operation == TU_FCHMODAT) {
+            value.fields = vfs::Attributes::mode_bit;
+            value.mode = unsigned(c);
+        } else if (operation == TU_FCHOWNAT) {
+            value.fields = vfs::Attributes::owner_bit;
+            value.uid = uint32_t(c);
+            value.gid = uint32_t(d);
+        } else {
+            tunix_timespec times[2]{{0, TU_UTIME_NOW}, {0, TU_UTIME_NOW}};
+            if (c && !copy_from(*process.space, times, c, sizeof(times)))
+                return -TU_EFAULT;
+            uint64_t now;
+            if (!clock::realtime(now))
+                return -TU_EIO;
+            if (now / 1000000000 > UINT32_MAX)
+                return -TU_EOVERFLOW;
+            value.fields = vfs::Attributes::times_bit;
+            for (unsigned i = 0; i < 2; ++i) {
+                const auto& t = times[i];
+                uint32_t seconds;
+                if (t.tv_nsec == TU_UTIME_OMIT) {
+                    value.fields |= i ? vfs::Attributes::mtime_omit : vfs::Attributes::atime_omit;
+                    seconds = 0;
+                } else if (t.tv_nsec == TU_UTIME_NOW)
+                    seconds = now / 1000000000;
+                else {
+                    if (t.tv_nsec < 0 || t.tv_nsec >= 1000000000)
+                        return -TU_EINVAL;
+                    if (t.tv_sec < 0 || uint64_t(t.tv_sec) > UINT32_MAX)
+                        return -TU_EOVERFLOW;
+                    seconds = uint32_t(t.tv_sec);
+                }
+                (i ? value.mtime : value.atime) = seconds;
+            }
+            if (times[0].tv_nsec == TU_UTIME_NOW && times[1].tv_nsec == TU_UTIME_NOW)
+                value.fields |= vfs::Attributes::times_now;
+        }
+        if (timestamp_file.file) {
+            vfs::NamespaceWrite topology;
+            return vfs::attributes_node(*timestamp_file.file->node, value, authority);
+        }
+        return vfs::attributes_at(base, name, value, authority, capability,
+                                  !(flags & TU_AT_SYMLINK_NOFOLLOW));
+    }
     const bool access_check = operation == TU_ACCESS || operation == TU_FACCESSAT;
     const bool path_operation = access_check || operation == TU_OPEN || operation == TU_OPENAT ||
                                 operation == TU_STAT || operation == TU_FSTATAT ||
@@ -106,11 +301,18 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
             authority.group.effective = authority.group.real;
         }
         vfs::Path base;
-        const auto base_error = base_directory(process, dirfd, name, base);
+        const auto open_flags = unsigned(at ? c : b);
+        const auto base_error =
+            base_directory(process, dirfd, name, base,
+                           TU_RIGHT_LOOKUP | ((operation == TU_OPEN || operation == TU_OPENAT) &&
+                                                      (open_flags & TU_O_CREAT)
+                                                  ? uint64_t(TU_RIGHT_CREATE)
+                                                  : uint64_t(0)));
         if (base_error)
             return base_error;
         if (operation == TU_OPEN || operation == TU_OPENAT)
-            return vfs::open(files, base, name, unsigned(at ? c : b), &authority, confined);
+            return vfs::open(files, base, name, open_flags, &authority, confined,
+                             unsigned(at ? d : c), mask, secure);
         if (operation == TU_FSTATAT && (d & ~uint64_t(TU_AT_SYMLINK_NOFOLLOW)))
             return -TU_EINVAL;
         vfs::Path node;
@@ -137,7 +339,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
                 return -TU_EACCES;
             }
             // Only character-device contents are writable in this namespace.
-            if ((mode & 2) && (status.st_mode & TU_S_IFMT) != TU_S_IFCHR) {
+            if ((mode & 2) && (status.st_mode & TU_S_IFMT) != TU_S_IFCHR &&
+                node->node->mount->read_only) {
                 return -TU_EROFS;
             }
             return 0;
@@ -175,6 +378,23 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
     }
     uint64_t required;
     switch (operation) {
+    case TU_PREAD:
+        required = TU_RIGHT_READ | TU_RIGHT_SEEK;
+        break;
+    case TU_PWRITE:
+        required = TU_RIGHT_WRITE | TU_RIGHT_SEEK;
+        break;
+    case TU_FTRUNCATE:
+        required = TU_RIGHT_WRITE;
+        break;
+    case TU_FSYNC:
+    case TU_FDATASYNC:
+        required = TU_RIGHT_SYNC;
+        break;
+    case TU_FCHMOD:
+    case TU_FCHOWN:
+        required = TU_RIGHT_METADATA;
+        break;
     case TU_READ:
         required = TU_RIGHT_READ;
         break;
@@ -206,6 +426,33 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
     Buffer buffer{*process.space, operation == TU_IOCTL ? c : b};
     vfs::Transfer transfer{&buffer, Buffer::out, Buffer::in};
     switch (operation) {
+    case TU_PREAD:
+    case TU_PWRITE:
+        return vfs::positioned(*pin.file, transfer, c, d, operation == TU_PWRITE);
+    case TU_FTRUNCATE:
+        if (int64_t(b) < 0)
+            return -TU_EINVAL;
+        return pin.file->node ? vfs::truncate(*pin.file, b) : ipc::shared_resize(*pin.file, b);
+    case TU_FSYNC:
+    case TU_FDATASYNC:
+        return vfs::sync(*pin.file);
+    case TU_FCHMOD:
+    case TU_FCHOWN: {
+        if (!pin.file->node)
+            return -TU_EINVAL;
+        auto authority = credentials(process);
+        vfs::Attributes value;
+        if (operation == TU_FCHMOD) {
+            value.fields = vfs::Attributes::mode_bit;
+            value.mode = unsigned(b);
+        } else {
+            value.fields = vfs::Attributes::owner_bit;
+            value.uid = uint32_t(b);
+            value.gid = uint32_t(c);
+        }
+        vfs::NamespaceWrite topology;
+        return vfs::attributes_node(*pin.file->node, value, authority);
+    }
     case TU_READ:
         return vfs::read(*pin.file, transfer, c);
     case TU_WRITE:

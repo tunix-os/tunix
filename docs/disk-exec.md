@@ -1,10 +1,15 @@
 # Executables from ext2
 
+Current writable mounts, ACL updates, privileged execution, durability and disk-root
+contracts are in [Writable filesystems](writable-filesystems.md). The reader and
+read-only fixture contracts below remain applicable to those explicit profiles.
+
+
 Static ELF64, static PIE, and native dynamic programs can execute from explicitly
-mounted read-only ext2. Normal boot still uses the embedded root and authenticated
+mounted ext2. Normal boot still uses the embedded root and authenticated
 init; the raw BIOS/EFI boot layouts are unchanged. Disk programs acquire no
-service role. Setuid/setgid bits remain metadata only until the privileged-exec
-stage implements credential transitions and secure interpreter/DSO resolution.
+service role. Setuid/setgid transitions now require explicit non-nosuid mounts and the
+secure execution policy described in the writable-filesystem contract.
 
 ## Image ownership
 

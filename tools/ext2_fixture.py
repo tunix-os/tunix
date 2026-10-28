@@ -17,7 +17,7 @@ def run(*args):
     return result.stdout + result.stderr
 
 
-def volume(directory, block=1024, inode_bytes=256, executables=None):
+def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     root = directory / 'root'
@@ -47,6 +47,19 @@ def volume(directory, block=1024, inode_bytes=256, executables=None):
     os.chmod(root / 'acl', 0o600)
     run('setfacl', '-m', 'u:1001:r--,g:3001:r--,m::r--,o::---', str(root / 'acl'))
     run('setfacl', '-m', 'd:u::rwx,d:g::r-x,d:o::---', str(root / 'sub'))
+    os.setxattr(root / 'acl', 'user.keep', b'unrelated attribute value ' * 8)
+    os.setxattr(root / 'sub', 'user.keep', b'inline metadata')
+    if tools:
+        for name in ('getfacl', 'setfacl', 'privileged-static', 'privileged-dynamic'):
+            shutil.copyfile(Path(tools) / (name + '.elf'), root / name)
+            os.chmod(root / name, 0o755)
+        shutil.copyfile(Path(tools) / 'ld.so', root / 'ld-priv.so')
+        os.chmod(root / 'ld-priv.so', 0o755)
+        dynamic = (root / 'privileged-dynamic').read_bytes()
+        assert dynamic.count(b'/mnt/ld-priv.so') == 1
+        (root / 'privileged-link').write_bytes(dynamic.replace(b'/mnt/ld-priv.so', b'/mnt/ld-link.so'))
+        os.chmod(root / 'privileged-link', 0o755)
+        (root / 'ld-link.so').symlink_to('ld-priv.so')
     if executables:
         executables = Path(executables)
         for source, dest in [('disk-static.elf', 'disk-static'), ('disk-dynamic.elf', 'disk-dynamic'),
@@ -76,6 +89,11 @@ def volume(directory, block=1024, inode_bytes=256, executables=None):
                 'set_inode_field /search uid 2000', 'set_inode_field /search gid 3000',
                 'set_inode_field /hello uid 70000', 'set_inode_field /hello gid 80000',
                 'ln /hello /hard', 'set_inode_field /hello links_count 2']
+    if tools:
+        for name in ('privileged-static','privileged-dynamic','privileged-link','ld-priv.so'):
+            commands += [f'set_inode_field /{name} uid 0', f'set_inode_field /{name} gid 4001',
+                         f'set_inode_field /{name} mode {"0100755" if name == "ld-priv.so" else "0106755"}']
+        commands += ['set_inode_field / uid 0']
     if executables:
         commands += ['set_inode_field /execute-only mode 0100111']
     # A sparse inode reaches triple indirection without filling a multi-GB file.
@@ -94,8 +112,8 @@ def volume(directory, block=1024, inode_bytes=256, executables=None):
     return path
 
 
-def disk(directory, executables=None):
-    data = volume(directory, executables=executables).read_bytes()
+def disk(directory, executables=None, tools=None):
+    data = volume(directory, executables=executables, tools=tools).read_bytes()
     prefix = bytearray(2048 * 512)
     prefix[510:512] = b'\x55\xaa'
     prefix[450] = 0x83

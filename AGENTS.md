@@ -1365,3 +1365,41 @@ unchanged hashes. Retain `build/disk-exec/results` and `checkpoint` evidence.
 Run host/GPR, ext2/FAT32, userspace, Bash/UEFI and required MWAITX/AUTO/masked
 service regressions. Next is Step 5 writable ext2; preserve read-only admission
 until mutation, cache coherence, execution leases and durability are qualified.
+
+## Writable filesystems and disk root (current)
+
+Read docs/writable-filesystems.md before changing current storage or exec policy.
+This supersedes the earlier read-only checkpoint's future-work statements. Kernel
+AHCI/block/VFS/ext2/FAT32 stay monolithic components. Writable mounts own a whole
+physical disk epoch; no raw or partition alias bypass. Topology writers serialize
+namespace mutation; per-mount reader/writer locks serialize data mutations. Cache
+writeback is bounded, uses owned epochs/reserves, and retains terminal failures.
+
+Writable ext2 implements namespace/data/metadata changes, native access/default
+ACLs and shared-xattr COW. Image leases exclude writable opens; privileged exec
+prepares credentials/secure paths/FDs before atomic commit. Disk images never
+acquire authenticated roles. FAT uses mount ownership/masks, no UNIX metadata,
+and remains nosuid/nodev/noexec. Ordinary clean close checks all external pins
+before detachment; reset remains lazy. Dirty/uncertain media is refused; no journal
+or automatic repair. Runtime rename atomicity is not power-loss atomicity.
+
+ROOT_DISK=1 adds a reviewed isolated AHCI disk and populates ROOT_IMAGE only when
+absent. Default build/data/root.img survives ordinary rebuilds, but make clean
+deletes build contents. root-reset explicitly destroys/repopulates; root-check and
+root-repair operate offline under the launcher's exclusive sidecar lock. No mounts,
+loop devices or host-disk writes. The disk supplies /, devfs /dev, embedded
+/recovery; initial authenticated init remains embedded. Refused root uses recovery.
+
+Validation: make test test-ext2-mutation test-fat32-mutation
+test-fat32-mutation-geometries; test-ext2-write, test-privileged-exec,
+test-fat32-write, test-disk-root, test-root-recovery, test-root-shell and their UEFI variants,
+sequential AMD/Intel IOMMU profiles, debug boots, readonly/AHCI regressions and
+required MWAITX/AUTO/masked service execution. Retain BUILD_DIR evidence and
+return codes. Local final matrix is build/filesystems-final/matrix.json.
+
+The completed filesystem qualification is recorded in matrix.json, regressions.json
+and last-checks.json under build/filesystems-final. It includes production/debug
+AMD/Intel BIOS/OVMF, dirty-root repair/reboot, single-data-disk Bash/PS2 writes,
+open-FD/image busy-unmount and namespace races. Required MWAITX and AUTO used
+hardware with zero PAUSE fallback; masked execution recorded no hardware attempts.
+These are host-local functional evidence, not physical/performance qualification.

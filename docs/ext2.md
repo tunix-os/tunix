@@ -1,4 +1,9 @@
-# Read-only ext2
+# ext2
+
+Current writable mounts, ACL updates, privileged execution, durability and disk-root
+contracts are in [Writable filesystems](writable-filesystems.md). The reader and
+read-only fixture contracts below remain applicable to those explicit profiles.
+
 
 Tunix now reads ext2 through kernel-owned partition views, the shared block cache,
 and AHCI. The backend exposes regular files, directories, hard links and symlinks
@@ -10,8 +15,8 @@ partition at `/mnt`.
 This completes Step 3 for the bounded virtual-provider profile in the
 [filesystem plan](filesystem-plan.md). [Step 4 disk executable snapshots](disk-exec.md)
 now support static/dynamic programs and native dependencies.
-Writable files, ACL mutation/inheritance, privileged execution, ordinary userspace
-mount/unmount and physical storage qualification remain separate milestones.
+Writable files, ACL mutation/inheritance and privileged execution are implemented.
+General userspace mount/unmount and physical qualification remain future work.
 
 ## Format admission
 
@@ -83,12 +88,12 @@ bits. Duplicate access/default ACLs across storage locations are refused.
 Malformed metadata never silently falls back to mode-only authorization.
 
 Default ACLs are validated on directories but do not control access to the
-containing directory. Their inheritance and mutation APIs belong to the writable
+containing directory. Their inheritance and mutation APIs are implemented in the writable
 stages. ACLs on symlinks and default ACLs on non-directories are refused. Xattr
 locations are bounded to 128 entries each; external values, multi-block xattrs
 and unknown ACL versions are unsupported. Other bounded xattrs confer no
-capabilities or authenticated service identity. Generic get/setxattr and libc
-ACL management APIs are not implemented yet.
+capabilities or authenticated service identity. Generic get/setxattr remains unsupported; bounded libc ACL management is
+implemented as described in the writable-filesystem contract.
 
 ## Namespace, symlinks and lifetime
 
@@ -100,9 +105,9 @@ identities beyond that bound return ENOSPC. Dentries own parent/inode pins.
 Directory ancestor cycles are refused. Dot entries come from VFS ancestry,
 not untrusted on-disk parent pointers.
 
-Dentries are currently recreated on lookup. Consequently ext2 cannot host nested
-mounts until stable dentry caching is implemented; MountBinding rejects that
-cover operation. The ext2 root can be mounted over an embedded/managed directory.
+Read-only mounts recreate dentries on lookup and refuse nested mount covers.
+Writable mounts cache stable dentries and support explicit kernel mount covers,
+including devfs and recovery on the disk root. The ext2 root can be mounted over an embedded/managed directory.
 Only regular files, directories and symlinks are admitted. Special disk nodes do
 not grant device access and are refused rather than dynamically instantiated.
 
@@ -130,7 +135,8 @@ mutex across I/O or checked user copies. Readdir uses physical byte cookies and
 copies records before advancing the public offset.
 
 Mode/ACL checks authorize disk execution through owning immutable snapshots.
-Set-ID bits remain metadata only; they do not elevate credentials or grant roles.
+Set-ID bits are suppressed on the default nosuid mounts. Explicit non-nosuid
+mounts use the secure privileged-exec contract; disk execution never grants roles.
 Ordinary read-only opens and stat must not be mistaken for an executable snapshot or privilege transition.
 
 ## Validation

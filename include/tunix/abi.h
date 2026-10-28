@@ -10,6 +10,8 @@ enum tunix_syscall {
     TU_SETRLIMIT = 160,
     TU_TASK_USAGE = 541,
     TU_SERVICE_CONTROL = 542,
+    TU_ACL_GET = 543,
+    TU_ACL_SET = 544,
     TU_READ = 0,
     TU_WRITE = 1,
     TU_OPEN = 2,
@@ -53,6 +55,21 @@ enum tunix_syscall {
     TU_NAMED_MEMORY_OPEN = 539,
     TU_NAMED_MEMORY_UNLINK = 540,
     TU_FTRUNCATE = 77,
+    TU_PREAD = 17,
+    TU_PWRITE = 18,
+    TU_FSYNC = 74,
+    TU_FDATASYNC = 75,
+    TU_MKDIRAT = 258,
+    TU_UNLINKAT = 263,
+    TU_RENAMEAT = 264,
+    TU_LINKAT = 265,
+    TU_SYMLINKAT = 266,
+    TU_READLINKAT = 267,
+    TU_FCHMOD = 91,
+    TU_FCHOWN = 93,
+    TU_FCHMODAT = 268,
+    TU_FCHOWNAT = 260,
+    TU_UTIMENSAT = 280,
     TU_SHMGET = 29,
     TU_SHMAT = 30,
     TU_SHMCTL = 31,
@@ -99,6 +116,7 @@ enum tunix_syscall {
     TU_GETPPID = 110,
     TU_GETPGRP = 111,
     TU_GETPGID = 121,
+    TU_PRCTL = 157,
     TU_ARCH_PRCTL = 158,
     TU_GETTID = 186,
     TU_FUTEX = 202,
@@ -130,7 +148,9 @@ enum tunix_errno {
     TU_EINTR = 4,
     TU_EIO = 5,
     TU_EEXIST = 17,
+    TU_ETXTBSY = 26,
     TU_EFBIG = 27,
+    TU_EMLINK = 31,
     TU_EIDRM = 43,
     TU_ENOMSG = 42,
     TU_E2BIG = 7,
@@ -201,6 +221,8 @@ enum {
     TU_FUTEX_WAIT64 = 258,
     TU_FUTEX_WAIT64_MONOTONIC = 259
 };
+
+enum { TU_UTIME_NOW = 1073741823, TU_UTIME_OMIT = 1073741822 };
 
 enum { TU_CLOCK_REALTIME = 0, TU_CLOCK_MONOTONIC = 1 };
 
@@ -337,6 +359,8 @@ enum {
     TU_F_SETFL = 4,
     TU_F_DUPFD_CLOEXEC = 1030,
     TU_AT_FDCWD = -100,
+    TU_AT_REMOVEDIR = 0x200,
+    TU_AT_SYMLINK_FOLLOW = 0x400,
     TU_AT_SYMLINK_NOFOLLOW = 0x100,
     TU_AT_EACCESS = 0x200,
     TU_SEEK_SET = 0,
@@ -425,7 +449,13 @@ enum tunix_fd_right {
     TU_RIGHT_MAP_READ = 1ull << 12,
     TU_RIGHT_MAP_WRITE = 1ull << 13,
     TU_RIGHT_SEAL = 1ull << 14,
-    TU_RIGHT_ALL = (1ull << 15) - 1
+    TU_RIGHT_CREATE = 1ull << 15,
+    TU_RIGHT_UNLINK = 1ull << 16,
+    TU_RIGHT_LINK = 1ull << 17,
+    TU_RIGHT_RENAME = 1ull << 18,
+    TU_RIGHT_METADATA = 1ull << 19,
+    TU_RIGHT_SYNC = 1ull << 20,
+    TU_RIGHT_ALL = (1ull << 21) - 1
 };
 
 struct tunix_iovec {
@@ -488,3 +518,18 @@ enum tunix_poll_event {
 struct tunix_mq_attr {
     int64_t mq_flags, mq_maxmsg, mq_msgsize, mq_curmsgs;
 };
+
+/* Native bounded ACL transport; semantics follow the POSIX.1e draft model. */
+enum { TU_ACL_ACCESS = 0, TU_ACL_DEFAULT = 1, TU_ACL_MAX = 64 };
+
+struct tunix_acl_entry {
+    uint32_t id;
+    uint16_t tag, permissions;
+};
+
+struct tunix_acl {
+    uint32_t count, reserved;
+    struct tunix_acl_entry entries[TU_ACL_MAX];
+};
+
+enum { TU_PR_SET_NO_NEW_PRIVS = 38, TU_PR_GET_NO_NEW_PRIVS = 39 };

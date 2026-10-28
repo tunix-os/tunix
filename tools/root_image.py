@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Create/check a regular-file ext2 data image without mounts or loop devices."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import stat
+import struct
+import subprocess
+import tempfile
+
+FIRST = 2048 * 512
+SIZE = 128 * 1024 * 1024
+
+
+def regular(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('image must be a regular file, not a symlink or device')
+
+
+def command(*args):
+    return subprocess.run(args, check=True, capture_output=True)
+
+
+def create(path, programs):
+    """Caller holds the image lock. Existing data is never replaced implicitly."""
+    path = Path(path)
+    if path.exists():
+        regular(path)
+        print(f'Preserving existing root image: {path}')
+        return
+    programs = Path(programs)
+    with tempfile.TemporaryDirectory(prefix='root-image-', dir=path.parent) as tmp:
+        tmp = Path(tmp)
+        tree = tmp / 'tree'
+        for name in ('bin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'mnt', 'recovery'):
+            (tree / name).mkdir(parents=True)
+            (tree / name).chmod(0o755)
+        (tree / 'tmp').chmod(0o1777)
+        for name in ('init','child','keytest','service-demo','edu-driver','nic-driver','nic-info',
+                     'getfacl','setfacl','root-demo'):
+            shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
+            (tree / 'bin' / name).chmod(0o755)
+        if (programs / 'bash.elf').exists():
+            shutil.copyfile(programs / 'bash.elf', tree / 'bin/bash')
+            (tree / 'bin/bash').chmod(0o755)
+        for source, dest in [('ld.so','ld-tunix.so'), ('libtest.so','libtest.so')]:
+            shutil.copyfile(programs / source, tree / 'lib' / dest)
+            (tree / 'lib' / dest).chmod(0o755)
+        (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
+        tree.chmod(0o755)
+        raw = tmp / 'volume'
+        with raw.open('wb') as out:
+            out.truncate(SIZE)
+        command('mke2fs','-q','-F','-t','ext2','-b','4096','-I','256','-m','0',
+                '-O','none,filetype,ext_attr,sparse_super,large_file','-d',str(tree),str(raw))
+        paths = ['/','/lost+found'] + ['/' + str(p.relative_to(tree)) for p in tree.rglob('*')]
+        batch = tmp / 'owners'
+        batch.write_text('\n'.join(f'set_inode_field {p} {field} 0' for p in paths for field in ('uid','gid'))+'\n')
+        command('debugfs','-w','-f',str(batch),str(raw))
+        command('e2fsck','-fn',str(raw))
+        header = bytearray(FIRST)
+        header[510:512] = b'\x55\xaa'
+        header[450] = 0x83
+        struct.pack_into('<II',header,454,FIRST//512,SIZE//512)
+        result = tmp / 'image'
+        with result.open('wb') as out, raw.open('rb') as data:
+            out.write(header)
+            shutil.copyfileobj(data,out)
+            out.flush()
+            os.fsync(out.fileno())
+        result.chmod(0o600)
+        # Hard-link publication refuses races; no overwrite of an existing image.
+        os.link(result,path)
+        print(f'Created ext2 root image: {path}')
+
+
+def check(path, repair=False):
+    regular(path)
+    with path.open('rb') as disk:
+        header=disk.read(512)
+        if len(header)!=512 or header[510:] != b'\x55\xaa' or header[450]!=0x83:
+            raise ValueError('unsupported root image partition table')
+        first,count=struct.unpack_from('<II',header,454)
+        if first!=FIRST//512 or count*512!=path.stat().st_size-FIRST:
+            raise ValueError('root partition bounds mismatch')
+        with tempfile.TemporaryDirectory(prefix='root-check-',dir=path.parent) as tmp:
+            raw=Path(tmp)/'volume'
+            disk.seek(FIRST)
+            with raw.open('wb') as out: shutil.copyfileobj(disk,out)
+            result=subprocess.run(['e2fsck','-fy' if repair else '-fn',str(raw)])
+            if result.returncode not in ((0,1) if repair else (0,)):
+                raise RuntimeError(f'filesystem check failed: {result.returncode}')
+            if repair:
+                with path.open('r+b') as out, raw.open('rb') as data:
+                    out.seek(FIRST)
+                    shutil.copyfileobj(data,out)
+                    out.flush()
+                    os.fsync(out.fileno())
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action',choices=('create','reset','check','repair'))
+    parser.add_argument('--image',type=Path,required=True)
+    parser.add_argument('--programs',type=Path)
+    args=parser.parse_args()
+    args.image.parent.mkdir(parents=True,exist_ok=True)
+    with (Path(str(args.image)+'.lock')).open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if args.action in ('create','reset'):
+            if args.programs is None: parser.error('--programs required')
+            if args.action=='reset' and args.image.exists():
+                regular(args.image)
+                args.image.unlink()
+            create(args.image,args.programs)
+        else: check(args.image,args.action=='repair')
+
+if __name__=='__main__':
+    main()

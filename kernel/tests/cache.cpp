@@ -10,7 +10,9 @@ namespace {
 struct Backing {
     unsigned reads = 0, writes = 0, flushes = 0;
     long read_error = 0, write_error = 0, flush_error = 0;
-    bool hold_flush = false;
+    bool hold_flush = false, hold_owner = false, refuse_release = false;
+    long owner_error = 0;
+    uint64_t generation = 0;
     uint8_t value = 7;
     thread::Completion entered, resume;
 };
@@ -43,6 +45,22 @@ long flush_pages(void* p) {
         backing.resume.wait();
     }
     return backing.flush_error;
+}
+
+long begin_owner(void* p, uint64_t& owner) {
+    auto& backing = *static_cast<Backing*>(p);
+    if (backing.hold_owner) {
+        backing.entered.signal();
+        backing.resume.wait();
+    }
+    if (backing.owner_error)
+        return backing.owner_error;
+    owner = ++backing.generation;
+    return 0;
+}
+
+bool end_owner(void* p) {
+    return !static_cast<Backing*>(p)->refuse_release;
 }
 
 void require(bool value) {
@@ -148,6 +166,57 @@ void self_test() {
     require(freeze(object) == -TU_EBUSY);
     require(!flush(object));
     require(reclaim() == 1 && object.references == 1);
+
+    {
+        Backing exclusive;
+        Object owned{Kind::data, true, &exclusive, read_page, write_page, flush_pages, nullptr};
+        owned.begin_write = begin_owner;
+        owned.end_write = end_owner;
+        uint64_t epoch = 0;
+        require(!acquire(owned, 0, page) && claim(owned, epoch) == -TU_EBUSY && !epoch);
+        page.reset();
+        exclusive.owner_error = -TU_EAGAIN;
+        require(claim(owned, epoch) == -TU_EAGAIN && !owned.exclusive);
+        exclusive.owner_error = 0;
+        exclusive.hold_owner = true;
+
+        struct ClaimJob {
+            Object* object;
+            uint64_t epoch = 0;
+            long error = -1;
+        } claim_job{&owned};
+
+        auto* claimant = thread::create(
+            [](void* p) {
+                auto& job = *static_cast<ClaimJob*>(p);
+                job.error = claim(*job.object, job.epoch);
+            },
+            &claim_job, {smp::online_count() > 1 ? 1u : 0u});
+        require(claimant && exclusive.entered.wait() == thread::WaitResult::ready);
+        require(acquire(owned, 0, page) == -TU_EBUSY && freeze(owned) == -TU_EBUSY);
+        exclusive.resume.signal();
+        require(thread::join(*claimant) == thread::WaitResult::ready && thread::reap(*claimant));
+        require(!claim_job.error && claim_job.epoch && owned.exclusive == claim_job.epoch);
+        epoch = claim_job.epoch;
+        require(acquire(owned, 0, page) == -TU_EBUSY && flush(owned) == -TU_EBUSY);
+        require(!acquire(owned, 0, page, epoch) && unclaim(owned, epoch) == -TU_EBUSY);
+        page.writable()[0] = 42;
+        page.reset();
+        require(unclaim(owned, epoch) == -TU_EBUSY && !flush(owned, epoch));
+        exclusive.refuse_release = true;
+        require(unclaim(owned, epoch) == -TU_EBUSY && owned.exclusive == epoch);
+        exclusive.refuse_release = false;
+        require(!unclaim(owned, epoch) && !owned.exclusive);
+        exclusive.hold_owner = false;
+        uint64_t next = 0;
+        require(!claim(owned, next) && next != epoch);
+        require(acquire(owned, 0, page, epoch) == -TU_EBUSY && unclaim(owned, epoch) == -TU_EINVAL);
+        require(!acquire(owned, 0, page, next) && page.data()[0] == 42);
+        page.reset();
+        require(!unclaim(owned, next) && owned.references == 1);
+    }
+    console::write(
+        "vfs: exclusive cache admission, raced acquisition, stale epochs and retained ownership passed\n");
 
     // Fence failure retains dirty bytes and refuses both eviction and replay.
     require(!acquire(failed, 0, page));

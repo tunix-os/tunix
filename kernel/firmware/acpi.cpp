@@ -215,6 +215,7 @@ struct Parser {
         if (!read(address, bytes, sizeof(bytes)))
             return error;
         out.has_fadt = true;
+        out.rtc_century = bytes[8] >= 2 ? bytes[108] : 0;
         out.fadt_flags = u32(bytes + 112);
         out.boot_architecture = bytes[8] >= 2 ? u16(bytes + 109) : 0;
         out.pm_timer_32bit = out.fadt_flags & (1u << 8);

@@ -190,8 +190,10 @@ long attribute_entries(const uint8_t* data, unsigned length, unsigned entry_star
                     return -TU_EIO;
                 node.access = acl;
                 access = true;
-            } else
-                defaults = true; // Validate inheritance metadata now; no creation yet.
+            } else {
+                node.defaults = acl;
+                defaults = true;
+            }
         }
         offset += entry_length;
     }
@@ -242,6 +244,8 @@ long Volume::inode(uint32_t number, Inode& output) const {
     node.gid = u16(data + 24) | uint32_t(u16(data + 122)) << 16;
     if (node.uid == UINT32_MAX || node.gid == UINT32_MAX)
         return -TU_EIO;
+    node.flags = u32(data + 32);
+    node.xattr = u32(data + 104);
     node.links = u16(data + 26);
     node.size = u32(data + 4);
     node.sectors = u32(data + 28);

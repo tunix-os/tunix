@@ -1,19 +1,22 @@
 # Kernel block I/O and AHCI
 
+Current writable mounts, ACL updates, privileged execution, durability and disk-root
+contracts are in [Writable filesystems](writable-filesystems.md). The reader and
+read-only fixture contracts below remain applicable to those explicit profiles.
+
+
 The first storage milestone provides kernel block requests and a bounded AHCI
 backend. Explicit kernel mounts now expose [read-only FAT32](fat32.md) and
 [ext2](ext2.md) files
-through the VFS. Raw disk descriptors and disk executables are not implemented.
-The remaining writable filesystems, VFS, ACL mutation and privileged-exec work
-is recorded in [the filesystem plan](filesystem-plan.md).
+through the VFS. Raw userspace disk descriptors are not exposed. Writable filesystems, ACLs and
+privileged disk execution are implemented; see [the filesystem plan](filesystem-plan.md).
 
 ## Admission and boot
 
 `AHCI_BOOT=1` explicitly enables the reviewed virtual provider. It defaults to
 zero and requires normal IOMMU activation and live ACPI. The test launcher adds
 one independent QEMU `ich9-ahci` behind an isolated root port; the chipset's boot
-controller stays firmware-owned and blocked after takeover. Interactive launchers
-do not add a data controller automatically. No physical AHCI provider is qualified.
+controller stays firmware-owned and blocked after takeover. Interactive launchers add a data controller only with `ROOT_DISK=1`. No physical AHCI provider is qualified.
 
 The Q35 handoff reserves BAR5 and configuration ownership before programming the
 controller. The shared boot-long group registry admits only the complete singleton
@@ -153,9 +156,9 @@ final reclamation. The gate currently covers the entire disk, so even disjoint
 partition writes are excluded. Multiple read-only views may coexist.
 
 These views expose no writes, raw userspace handles or filesystem mounts. They do
-enforce raw block/cache write exclusion for their lifetime. Writable-mount and
-overlapping-partition claims, mount policy, external media replacement and hotplug
-remain separate future work. Hardware ownership/IOMMU isolation must already be
+enforce raw block/cache write exclusion for their lifetime. WritableView now supplies exclusive whole-medium writable admission and partition
+selection. Concurrent disjoint writable partitions, external media replacement and
+hotplug remain future work. Hardware ownership/IOMMU isolation must already be
 established; a software read lease cannot constrain an external host writer.
 
 `make test-partition` runs the production parser with ASan/UBSan and kernel flags,

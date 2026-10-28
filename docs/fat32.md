@@ -1,10 +1,15 @@
-# Read-only FAT32
+# FAT32
+
+Current writable mounts, ACL updates, privileged execution, durability and disk-root
+contracts are in [Writable filesystems](writable-filesystems.md). The reader and
+read-only fixture contracts below remain applicable to those explicit profiles.
+
 
 The kernel FAT32 backend reads stable partition views through the shared block
 cache and AHCI. It provides ordinary VFS open/read/seek/stat/getdents behavior.
 Normal boot still uses the embedded root/devfs; data disks and mounts require an
 explicit trusted kernel owner. The test fixture mounts one disposable volume at
-`/mnt`. ext2, disk executable snapshots and writable filesystems remain in the
+`/mnt`. See the implementation checkpoints in the
 [filesystem plan](filesystem-plan.md).
 
 ## Reader and format policy
@@ -56,11 +61,10 @@ All objects are owned by uid/gid 0. Directories use mode 0555; regular files use
 0444, regardless of the FAT read-only attribute. These are synthetic mount
 policy, not persistent UNIX permission bits. No special nodes, symlinks, set-ID
 metadata or ACLs are interpreted. Write opens return EROFS and executable access
-is denied. The loader's existing embedded-image admission remains in force.
-Future disk execution must preserve this FAT noexec/nosuid/nodev policy unless
-an explicit reviewed mount policy changes it.
+is denied. Disk executable admission deliberately excludes FAT32. Writable mounts preserve
+this noexec/nosuid/nodev policy.
 
-## Ownership and concurrency
+## Read-only view ownership and concurrency
 
 `fat32::Filesystem` opens a slice, builds the root and publishes it through
 `vfs::MountBinding`. Its owner externally serializes open/attach/reset. A mount
@@ -81,7 +85,8 @@ readable and keep raw-write exclusion until final reclamation. This is a trusted
 kernel teardown API, not userspace busy-unmount policy. Names and file metadata
 remain immutable for the admitted media epoch.
 
-Regular reads use 4-KiB stack staging and per-open cluster hints. Directory
+Regular reads use 4-KiB stack staging. The pure reader also supports trusted
+cluster hints; mutable callers must invalidate them after chain changes. Directory
 enumeration keeps a per-open disk cursor and 512-byte record buffer. Backward
 seeks or a failed-copy cookie mismatch restart traversal. Dup/fork share these
 cursors and the open-file offset. VFS reserves the offset, releases its short

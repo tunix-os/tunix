@@ -5,6 +5,7 @@
 
 extern "C" {
 char** environ;
+extern bool __tunix_secure;
 }
 
 namespace {
@@ -141,7 +142,27 @@ bool __tunix_c_locale_environment(int category) {
 }
 
 void __tunix_environment_startup(char** initial) {
+    if (__tunix_secure && initial) {
+        // Scrub loader/locale/shell control variables before any application
+        // constructor. The native loader already ignores environment search paths.
+        unsigned used = 0;
+        for (unsigned i = 0; initial[i]; ++i) {
+            const char* value = initial[i];
+            bool unsafe = !strncmp(value, "LD_", 3);
+            const char* names[] = {"IFS",     "ENV",     "BASH_ENV",     "GCONV_PATH",
+                                   "LOCPATH", "NLSPATH", "MALLOC_TRACE", "TZDIR"};
+            for (auto name : names)
+                unsafe |= match(value, name, strlen(name));
+            if (!unsafe)
+                initial[used++] = initial[i];
+        }
+        initial[used] = nullptr;
+    }
     environ = initial;
+}
+
+char* secure_getenv(const char* name) {
+    return __tunix_secure ? nullptr : getenv(name);
 }
 
 void __tunix_environment_prefork() {

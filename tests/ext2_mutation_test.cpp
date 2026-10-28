@@ -1,0 +1,198 @@
+#include <kernel/ext2_mutation.hpp>
+#include <cassert>
+#include <cstring>
+#include <fstream>
+#include <vector>
+#include <memory>
+#include <cstdio>
+using namespace kernel;
+
+struct Disk {
+    std::vector<uint8_t> bytes;
+    int remaining = -1;
+    bool poisoned = false;
+    unsigned syncs = 0;
+
+    ext2::Writer writer() {
+        return {{this, bytes.size() / 512, 512,
+                 [](void* p, uint64_t off, void* out, size_t n) {
+                     auto& d = *static_cast<Disk*>(p);
+                     if (off > d.bytes.size() || n > d.bytes.size() - off)
+                         return false;
+                     std::memcpy(out, d.bytes.data() + off, n);
+                     return true;
+                 }},
+                this,
+                [](void* p, uint64_t off, const void* in, size_t n) -> long {
+                    auto& d = *static_cast<Disk*>(p);
+                    if (d.remaining == 0)
+                        return -TU_EIO;
+                    if (d.remaining > 0)
+                        --d.remaining;
+                    if (off > d.bytes.size() || n > d.bytes.size() - off)
+                        return -TU_EIO;
+                    std::memcpy(d.bytes.data() + off, in, n);
+                    return 0;
+                },
+                [](void* p) -> long {
+                    ++static_cast<Disk*>(p)->syncs;
+                    return 0;
+                },
+                [](void* p, long) { static_cast<Disk*>(p)->poisoned = true; }};
+    }
+};
+
+int main(int argc, char** argv) {
+    assert(argc == 3);
+    std::ifstream input(argv[1], std::ios::binary);
+    Disk disk{{std::istreambuf_iterator<char>(input), {}}};
+    assert(disk.bytes.size() >= 64 * 1024 * 1024);
+    auto geometry = std::make_unique<ext2::Workspace>();
+    auto work = std::make_unique<ext2::MutationWorkspace>();
+    ext2::Mutator writer;
+    assert(!writer.open(disk.writer(), *geometry, *work) && disk.syncs == 1);
+    assert(disk.bytes[1024 + 58] == 0);
+    ext2::Inode root, file;
+    assert(!writer.volume().inode(2, root));
+    assert(!writer.volume().lookup(root, "empty", file));
+    const uint64_t block = writer.volume().block_bytes(), n = block / 4;
+    const uint64_t offsets[] = {0, 12 * block + 17, (12 + n) * block + 29,
+                                (12 + n + n * n) * block + 41};
+    const uint8_t pattern[7] = {1, 3, 5, 7, 9, 11, 13};
+    for (auto offset : offsets) {
+        assert(writer.write(file, offset, pattern, sizeof(pattern), 1234567890) == sizeof(pattern));
+        uint8_t result[7];
+        assert(!writer.volume().read(file, offset, result, sizeof(result)) &&
+               !std::memcmp(result, pattern, sizeof(result)));
+    }
+    uint8_t holes[37];
+    assert(!writer.volume().read(file, block + 37, holes, sizeof(holes)));
+    for (auto byte : holes)
+        assert(!byte);
+    assert(!writer.truncate(file, 3, 1234567891));
+    assert(file.size == 3 && file.sectors == block / 512);
+    assert(!writer.truncate(file, 100, 1234567892));
+    uint8_t zero[97];
+    assert(!writer.volume().read(file, 3, zero, sizeof(zero)));
+    for (auto byte : zero)
+        assert(!byte);
+    ext2::Inode directory, nested, fresh, victim, moved;
+    assert(
+        !writer.create(root, "created-dir", TU_S_IFDIR | 02750, 1001, 3001, 1234567892, directory));
+    assert(!writer.create(directory, "nested", TU_S_IFDIR | 0755, 1001, 3001, 1234567892, nested));
+    assert(
+        !writer.create(directory, "new-file", TU_S_IFREG | 0640, 70000, 80000, 1234567892, fresh));
+    assert(writer.write(fresh, 17, pattern, sizeof(pattern), 1234567892) == sizeof(pattern));
+    assert(!writer.link(directory, "alias", fresh, 1234567892) && fresh.links == 2);
+    const auto saved_bytes = disk.bytes;
+    ext2::Inode ignored;
+    assert(writer.create(directory, "alias", TU_S_IFREG | 0600, 1, 1, 0, ignored) == -TU_EEXIST);
+    assert(disk.bytes == saved_bytes); // Allocation preparation did not escape.
+    assert(!writer.unlink(directory, "new-file", fresh, false, 1234567892) && fresh.links == 1);
+    assert(!writer.create(nested, "victim", TU_S_IFREG | 0600, 0, 0, 1234567892, victim));
+    assert(!writer.rename(directory, "alias", nested, "victim", fresh, moved, 1234567892));
+    assert(moved.number == victim.number && !moved.links && !writer.drop(moved, 1234567892));
+    assert(writer.unlink(directory, "nested", nested, true, 1234567892) == -TU_ENOTEMPTY);
+    assert(writer.rename(root, "created-dir", nested, "cycle", directory, moved, 0) == -TU_EINVAL);
+    assert(!writer.rename(directory, "nested", root, "moved-dir", nested, moved, 1234567892));
+    ext2::Inode parent;
+    assert(!writer.volume().lookup(nested, "..", parent) && parent.number == root.number);
+    assert(!writer.unlink(nested, "victim", fresh, false, 1234567892) && !fresh.links);
+    assert(!writer.drop(fresh, 1234567892));
+    assert(!writer.unlink(root, "moved-dir", nested, true, 1234567892) &&
+           !writer.drop(nested, 1234567892));
+    assert(!writer.unlink(root, "created-dir", directory, true, 1234567892) &&
+           !writer.drop(directory, 1234567892));
+    assert(
+        !writer.create(root, "short-symlink", TU_S_IFLNK | 0777, 1, 2, 1234567892, fresh, "hello"));
+    assert(fresh.fast_link && fresh.size == 5);
+    char target[200];
+    std::memset(target, 'a', sizeof(target));
+    target[sizeof(target) - 1] = 0;
+    assert(
+        !writer.create(root, "long-symlink", TU_S_IFLNK | 0777, 1, 2, 1234567892, fresh, target));
+    char link[200]{};
+    assert(!writer.volume().read(fresh, 0, link, fresh.size) && !std::strcmp(target, link));
+    assert(!writer.metadata(file, TU_S_IFREG | 0640, 70000, 80000, 1234567892, 1234567892,
+                            1234567892));
+    for (unsigned i = 0; i < 80; ++i) {
+        char name[240];
+        std::memset(name, 'z', sizeof(name));
+        name[0] = 'A' + i / 26;
+        name[1] = 'a' + i % 26;
+        name[239] = 0;
+        assert(!writer.create(root, name, TU_S_IFREG | 0600, 0, 0, 1234567892, fresh));
+    }
+    ext2::Inode protected_file, inherited, inherited_directory;
+    assert(!writer.volume().lookup(root, "acl", protected_file));
+    auto acl = protected_file.access;
+    assert(acl.count > 3 && acl.valid());
+    acl.chmod(0670);
+    assert(!writer.acl(protected_file, false, acl, 1234567893));
+    assert(protected_file.xattr && (protected_file.mode & 0777) == 0670);
+    ext2::Inode reloaded;
+    assert(!writer.volume().inode(protected_file.number, reloaded) &&
+           reloaded.access.matches_mode(0670));
+    assert(!writer.metadata(protected_file, TU_S_IFREG | 0640, 2000, 3000, 0, 0, 1234567894));
+    assert(!writer.volume().inode(protected_file.number, reloaded) &&
+           reloaded.access.matches_mode(0640));
+    assert(!writer.volume().lookup(root, "sub", directory));
+    auto defaults = acl;
+    defaults.chmod(0750);
+    assert(!writer.acl(directory, true, defaults, 1234567894));
+    assert(!writer.create(directory, "inherit-file", TU_S_IFREG | 0666, 1001, 3001, 1234567894,
+                          inherited, nullptr, 0777));
+    assert((inherited.mode & 0777) == 0640 && inherited.access.count == defaults.count);
+    assert(!writer.create(directory, "inherit-dir", TU_S_IFDIR | 0777, 1001, 3001, 1234567894,
+                          inherited_directory, nullptr, 0777));
+    assert((inherited_directory.mode & 0777) == 0750 &&
+           inherited_directory.defaults.count == defaults.count);
+    assert(!writer.volume().inode(inherited_directory.number, reloaded) &&
+           reloaded.defaults.valid() && reloaded.defaults.count == defaults.count);
+    auto invalid = acl;
+    invalid.entries[0].permissions = 8;
+    const auto before_acl = disk.bytes;
+    assert(writer.acl(protected_file, false, invalid, 0) == -TU_EINVAL && disk.bytes == before_acl);
+    // Simulate a legal shared external block produced by another ext2 writer.
+    assert(!writer.create(root, "acl-shared", protected_file.mode, 2000, 3000, 0, fresh));
+    auto get32 = [&](size_t at) {
+        uint32_t v = 0;
+        for (unsigned i = 0; i < 4; ++i)
+            v |= uint32_t(disk.bytes[at + i]) << (8 * i);
+        return v;
+    };
+    auto put32 = [&](size_t at, uint32_t v) {
+        for (unsigned i = 0; i < 4; ++i)
+            disk.bytes[at + i] = uint8_t(v >> (8 * i));
+    };
+    const auto per_group = get32(1024 + 40);
+    const auto group = (fresh.number - 1) / per_group, index = (fresh.number - 1) % per_group;
+    const auto table = get32((block == 1024 ? 2 : 1) * block + group * 32 + 8);
+    const auto inode_bytes = uint16_t(disk.bytes[1024 + 88]) | uint16_t(disk.bytes[1024 + 89]) << 8;
+    const auto location = uint64_t(table) * block + uint64_t(index) * inode_bytes;
+    const auto shared = protected_file.xattr;
+    put32(location + 104, shared);
+    put32(location + 28, block / 512);
+    put32(uint64_t(shared) * block + 4, 2);
+    assert(!writer.volume().inode(fresh.number, fresh) && fresh.xattr == shared);
+    acl.chmod(0600);
+    assert(!writer.acl(protected_file, false, acl, 1234567895) && protected_file.xattr != shared);
+    assert(get32(uint64_t(shared) * block + 4) == 1);
+    assert(!writer.volume().inode(fresh.number, reloaded) && reloaded.access.matches_mode(0640));
+    assert(!writer.acl(protected_file, false, {}, 1234567895) && !protected_file.access.count);
+    assert(!writer.acl(directory, true, {}, 1234567895) && !directory.defaults.count);
+    assert(!writer.close() && !disk.poisoned && disk.bytes[1024 + 58] == 1);
+    std::ofstream output(argv[2], std::ios::binary);
+    output.write(reinterpret_cast<const char*>(disk.bytes.data()), disk.bytes.size());
+    output.close();
+    // Late publication failure must not masquerade as a successful rollback.
+    ext2::Mutator failed;
+    assert(!failed.open(disk.writer(), *geometry, *work));
+    const auto before = file;
+    disk.remaining = 1;
+    assert(failed.write(file, 12 * block, pattern, sizeof(pattern), 1234567893) == -TU_EIO);
+    assert(disk.poisoned && file.size == before.size && failed.close() == -TU_EIO);
+    assert(failed.write(file, 0, pattern, sizeof(pattern), 0) == -TU_EIO);
+    std::puts(
+        "PASS: ext2 allocation, direct/triple-indirect sparse writes, truncate and failed-publication containment");
+}

@@ -86,10 +86,16 @@ bool Lifecycle::release(uint64_t generation) {
 }
 
 namespace kernel::block {
+namespace {
+constexpr uint64_t exclusive = uint64_t(1) << 63, count_mask = 0xffff;
+constexpr uint64_t readers = count_mask << 32, reads = count_mask << 16;
+constexpr uint64_t epoch_limit = (uint64_t(1) << 47) - 1;
+}
+
 bool MediaGate::acquire_read() {
     auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
     do {
-        if (uint32_t(old) || (old >> 32) == UINT32_MAX)
+        if ((old & (exclusive | count_mask)) || (old & readers) == readers)
             return false;
     } while (!__atomic_compare_exchange_n(&state_, &old, old + (uint64_t(1) << 32), false,
                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
@@ -99,7 +105,7 @@ bool MediaGate::acquire_read() {
 bool MediaGate::release_read() {
     auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
     do {
-        if (!(old >> 32))
+        if ((old & exclusive) || !(old & readers))
             return false;
     } while (!__atomic_compare_exchange_n(&state_, &old, old - (uint64_t(1) << 32), false,
                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
@@ -109,7 +115,7 @@ bool MediaGate::release_read() {
 bool MediaGate::begin_mutation() {
     auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
     do {
-        if ((old >> 32) || uint32_t(old) == UINT32_MAX)
+        if ((old & (exclusive | readers)) || (old & count_mask) == count_mask)
             return false;
     } while (!__atomic_compare_exchange_n(&state_, &old, old + 1, false, __ATOMIC_ACQ_REL,
                                           __ATOMIC_ACQUIRE));
@@ -119,7 +125,75 @@ bool MediaGate::begin_mutation() {
 bool MediaGate::end_mutation() {
     auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
     do {
-        if (!uint32_t(old))
+        if ((old & exclusive) || !(old & count_mask))
+            return false;
+    } while (!__atomic_compare_exchange_n(&state_, &old, old - 1, false, __ATOMIC_ACQ_REL,
+                                          __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool MediaGate::begin_read_io() {
+    auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
+    do {
+        if ((old & exclusive) || (old & reads) == reads)
+            return false;
+    } while (!__atomic_compare_exchange_n(&state_, &old, old + (uint64_t(1) << 16), false,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool MediaGate::end_read_io() {
+    auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
+    do {
+        if ((old & exclusive) || !(old & reads))
+            return false;
+    } while (!__atomic_compare_exchange_n(&state_, &old, old - (uint64_t(1) << 16), false,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool MediaGate::acquire_write(uint64_t& epoch) {
+    auto generation = __atomic_load_n(&generation_, __ATOMIC_ACQUIRE);
+    do {
+        if (generation == epoch_limit)
+            return false;
+    } while (!__atomic_compare_exchange_n(&generation_, &generation, generation + 1, false,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    const auto next = generation + 1;
+    uint64_t empty = 0;
+    if (!__atomic_compare_exchange_n(&state_, &empty, exclusive | (next << 16), false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return false;
+    epoch = next;
+    return true;
+}
+
+bool MediaGate::release_write(uint64_t epoch) {
+    if (!epoch || epoch > epoch_limit)
+        return false;
+    auto expected = exclusive | (epoch << 16);
+    return __atomic_compare_exchange_n(&state_, &expected, uint64_t(0), false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_ACQUIRE);
+}
+
+bool MediaGate::begin_owned(uint64_t epoch) {
+    if (!epoch || epoch > epoch_limit)
+        return false;
+    auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
+    do {
+        if ((old & ~count_mask) != (exclusive | (epoch << 16)) || (old & count_mask) == count_mask)
+            return false;
+    } while (!__atomic_compare_exchange_n(&state_, &old, old + 1, false, __ATOMIC_ACQ_REL,
+                                          __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool MediaGate::end_owned(uint64_t epoch) {
+    if (!epoch || epoch > epoch_limit)
+        return false;
+    auto old = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
+    do {
+        if ((old & ~count_mask) != (exclusive | (epoch << 16)) || !(old & count_mask))
             return false;
     } while (!__atomic_compare_exchange_n(&state_, &old, old - 1, false, __ATOMIC_ACQ_REL,
                                           __ATOMIC_ACQUIRE));

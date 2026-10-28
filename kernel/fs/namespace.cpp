@@ -32,17 +32,6 @@ struct Lock {
     }
 };
 
-struct Writer {
-    Writer() {
-        if (!topology.lock())
-            debug::panic("namespace", "invalid rename context");
-    }
-
-    ~Writer() {
-        topology.unlock();
-    }
-};
-
 struct Inode {
     Node node{};
     thread::Mutex metadata;
@@ -227,6 +216,15 @@ Entry* make_entry(const char* name, Dentry* parent, Node& node) {
 }
 }
 
+NamespaceWrite::NamespaceWrite() {
+    if (!topology.lock())
+        debug::panic("namespace", "invalid mutation context");
+}
+
+NamespaceWrite::~NamespaceWrite() {
+    topology.unlock();
+}
+
 NamespaceRead::NamespaceRead() {
     if (!topology.lock_shared(token_))
         debug::panic("namespace", "invalid traversal context");
@@ -243,7 +241,7 @@ MountBinding::~MountBinding() {
 long MountBinding::attach(const Path& covered, const Path& root) {
     if (!covered || !root || !directory(*covered) || !directory(*root))
         return -TU_ENOTDIR;
-    Writer topology;
+    NamespaceWrite topology;
     auto& mount = *root->node->mount;
     if (root_ || covered->mounted || mount.covered || mount.attached || mount.root != root.get() ||
         covered->node->mount == &mount || covered->node->mount->root == covered.get() ||
@@ -269,11 +267,18 @@ long MountBinding::attach(const Path& covered, const Path& root) {
 }
 
 void MountBinding::detach() {
+    (void)detach_if(nullptr, nullptr);
+}
+
+long MountBinding::detach_if(long (*prepare)(void*, unsigned), void* context) {
     Path retired;
     {
-        Writer topology;
+        NamespaceWrite topology;
+        if (prepare)
+            if (auto error = prepare(context, root_ ? 1 : 0))
+                return error;
         if (!root_)
-            return;
+            return 0;
         auto& mount = *root_->node->mount;
         if (!mount.covered || mount.covered->mounted != &mount)
             debug::panic("namespace", "mount publication ownership lost");
@@ -281,7 +286,7 @@ void MountBinding::detach() {
         mount.attached = false;
         retired.swap(root_);
     }
-    // Mount keeps its covered reference until all surviving paths/inodes retire.
+    return 0;
 }
 
 static Node* make_inode(Mount& mount, uint64_t inode, uint32_t mode, const Operations* operations,
@@ -441,7 +446,7 @@ long namespace_rename(const Path& source, const char* old_name, const Path& dest
         return -TU_EXDEV;
     Path replaced, old_parent;
     {
-        Writer topology;
+        NamespaceWrite topology;
         auto& from = *source->node->children;
         auto& to = *destination->node->children;
         // Rename owns the topology writer; no other directory mutation can

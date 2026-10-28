@@ -56,6 +56,18 @@ int main() {
         out.count = 42;
         assert(PosixAcl::decode_ext2(data.data(), n, out) < 0 && out.count == 42);
     }
+    assert(acl.valid());
+    uint8_t encoded[516];
+    assert(acl.encode_ext2(encoded, sizeof(encoded)) == long(data.size()));
+    assert(Bytes(encoded, encoded + data.size()) == data);
+    auto changed = acl;
+    changed.chmod(0640);
+    assert(changed.matches_mode(0640) &&
+           changed.entries[3].permissions == acl.entries[3].permissions);
+    changed.inherit(0600);
+    assert(changed.matches_mode(0600) && changed.valid());
+    const auto basic = PosixAcl::from_mode(0751);
+    assert(basic.count == 3 && basic.valid() && basic.matches_mode(0751));
     auto bad = data;
     bad[6] = 8;
     assert(PosixAcl::decode_ext2(bad.data(), bad.size(), acl) < 0);

@@ -16,9 +16,26 @@ private:
     unsigned token_;
 };
 
+class NamespaceWrite {
+public:
+    NamespaceWrite();
+    ~NamespaceWrite();
+    NamespaceWrite(const NamespaceWrite&) = delete;
+};
+
+// Caller holds NamespaceRead or NamespaceWrite. Optional missing_parent/leaf
+// identify only a missing final component, including an expanded symlink target.
+long resolve_locked(const Path&, const char*, Path&, const security::Credentials*, bool confined,
+                    bool follow_final, Path* missing_parent = nullptr, char* leaf = nullptr,
+                    bool secure = false);
+
 // Kernel mount publication only. This is not a userspace unmount operation:
 // detach preserves existing pins, and the filesystem owner still retires children
 // and cache/backing. A mount has one publication lifetime and no bind aliases.
+// Boot-only publication before process creation. Keeps embedded recovery and devfs.
+long publish_boot_root(const Path&);
+void disk_root_boot();
+
 class MountBinding {
 public:
     MountBinding() = default;
@@ -26,6 +43,8 @@ public:
     MountBinding(const MountBinding&) = delete;
     long attach(const Path& covered, const Path& root);
     void detach();
+    // Preparation executes under topology exclusion; failure preserves publication.
+    long detach_if(long (*prepare)(void*, unsigned binding_pins), void*);
 
 private:
     Path root_;

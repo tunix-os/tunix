@@ -129,6 +129,7 @@ struct Process {
     SpinLock authority_lock;
     security::Credentials credentials;
     unsigned creation_mask = 0022;
+    bool no_new_privileges = false, secure_exec = false;
     bool capability_mode = false; // Irreversible, inherited by every child.
     uint64_t capabilities = 0;    // Explicit device authority, independent of UID.
     thread::WaitQueue events;
@@ -229,7 +230,7 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout);
 void futex_wake_address(Space& space, uintptr_t address);
 void wake_futex_waiters();
 bool futex_statistics(tunix_futex_stats&);
-long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
+long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c);
 void release_interrupts(int32_t pid);
 void wake_irq_waiters();

@@ -422,6 +422,8 @@ long Volume::next(Cursor& cursor, Entry& output) const {
         }
         Entry file;
         file.identity = physical + 2;
+        file.short_slot = uint32_t(cursor.cookie - 1);
+        file.name_slots = cursor.units ? cursor.units / 13 + 1 : 1;
         file.attributes = raw[11];
         file.cluster = uint32_t(u16(raw + 20)) << 16 | u16(raw + 26);
         file.size = u32(raw + 28);
@@ -483,6 +485,7 @@ long Volume::lookup(const Entry& directory, const char* name, Entry& output) con
     uint32_t count;
     if (auto error = validate(found, count))
         return error;
+    found.directory_cluster = directory.cluster;
     output = found;
     return 0;
 }

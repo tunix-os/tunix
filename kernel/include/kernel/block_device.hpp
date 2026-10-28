@@ -21,13 +21,16 @@ struct Device {
     Operations operations;
 };
 
+class WriteOwner;
+
 struct Io {
     const Device* device = nullptr;
     Ticket ticket{};
 
 private:
     bool mutation_ = false;
-    friend Error submit(const Device&, const Request&, const void*, Io&);
+    uint64_t owner_epoch_ = 0;
+    friend Error submit(const Device&, const Request&, const void*, Io&, const WriteOwner*);
     friend bool release(Io);
 };
 
@@ -36,7 +39,31 @@ private:
 const Device* register_device(Geometry, void*, Operations);
 size_t device_count();
 const Device* device(size_t);
-Error submit(const Device&, const Request&, const void* write_data, Io&);
+
+// Owner is trusted kernel authority, never a userspace token. Hold it through
+// final request/cache retirement. Close failure retains the original owner.
+class WriteOwner {
+public:
+    constexpr WriteOwner() = default;
+    WriteOwner(const WriteOwner&) = delete;
+    WriteOwner& operator=(const WriteOwner&) = delete;
+
+    uint64_t epoch() const {
+        return epoch_;
+    }
+
+private:
+    const Device* device_ = nullptr;
+    uint64_t epoch_ = 0;
+    friend bool acquire_write(const Device&, WriteOwner&);
+    friend bool release_write(WriteOwner&);
+    friend Error submit(const Device&, const Request&, const void*, Io&, const WriteOwner*);
+};
+
+bool acquire_write(const Device&, WriteOwner&);
+bool release_write(WriteOwner&);
+Error submit(const Device&, const Request&, const void* write_data, Io&,
+             const WriteOwner* = nullptr);
 bool cancel(Io);
 Error wait(Io, void* read_data = nullptr, size_t capacity = 0);
 bool release(Io);

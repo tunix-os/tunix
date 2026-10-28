@@ -1,0 +1,257 @@
+#include <kernel/vfs_mutation.hpp>
+
+namespace kernel::vfs {
+namespace {
+long parent(const Path& base, const char* name, const security::Credentials& credentials,
+            bool confined, Path& directory, char* leaf, bool& trailing) {
+    size_t length = 0;
+    while (length < TU_PATH_MAX && name[length])
+        ++length;
+    if (!length)
+        return -TU_ENOENT;
+    if (length == TU_PATH_MAX)
+        return -TU_ENAMETOOLONG;
+    trailing = name[length - 1] == '/';
+    while (length && name[length - 1] == '/')
+        --length;
+    if (!length)
+        return -TU_EBUSY;
+    size_t start = length;
+    while (start && name[start - 1] != '/')
+        --start;
+    if (length - start > TU_NAME_MAX)
+        return -TU_ENAMETOOLONG;
+    for (size_t i = start; i < length; ++i)
+        leaf[i - start] = name[i];
+    leaf[length - start] = 0;
+    if (leaf[0] == '.' && (!leaf[1] || (leaf[1] == '.' && !leaf[2])))
+        return -TU_EINVAL;
+    char path[TU_PATH_MAX];
+    if (!start) {
+        path[0] = '.';
+        path[1] = 0;
+    } else {
+        for (size_t i = 0; i < start; ++i)
+            path[i] = name[i];
+        path[start] = 0;
+    }
+    auto error = resolve_locked(base, path, directory, &credentials, confined, true);
+    if (error)
+        return error;
+    if (!vfs::directory(*directory))
+        return -TU_ENOTDIR;
+    if (!permitted(*directory->node, credentials, 1))
+        return -TU_EACCES;
+    return 0;
+}
+
+long writable(const Path& directory, const security::Credentials& credentials) {
+    if (directory->node->mount->read_only || !directory->node->mount->filesystem->mutations)
+        return -TU_EROFS;
+    if (!permitted(*directory->node, credentials, 3))
+        return -TU_EACCES;
+    tunix_stat status;
+    stat(*directory, status);
+    return status.st_nlink ? 0 : -TU_ENOENT;
+}
+
+long removable(const Path& directory, const Path& victim,
+               const security::Credentials& credentials) {
+    if (victim->mounted || victim.get() == victim->node->mount->root)
+        return -TU_EBUSY;
+    if (auto error = writable(directory, credentials))
+        return error;
+    tunix_stat p, v;
+    stat(*directory, p);
+    stat(*victim, v);
+    if ((p.st_mode & 01000) && credentials.user.effective &&
+        credentials.user.effective != p.st_uid && credentials.user.effective != v.st_uid)
+        return -TU_EPERM;
+    return 0;
+}
+}
+
+long create_node_locked(const Path& parent, const char* name, uint32_t mode, unsigned mask,
+                        const char* target, const security::Credentials& credentials, Path& out) {
+    if (auto error = writable(parent, credentials))
+        return error;
+    tunix_stat p;
+    stat(*parent, p);
+    uint32_t gid = p.st_mode & 02000 ? p.st_gid : credentials.group.effective;
+    if ((mode & TU_S_IFMT) == TU_S_IFDIR && (p.st_mode & 02000))
+        mode |= 02000;
+    if (credentials.user.effective && !credentials.member(gid) && (mode & TU_S_IFMT) != TU_S_IFDIR)
+        mode &= ~02000u;
+    if (!parent->node->mount->filesystem->mutations->create)
+        return -TU_ENOTSUP;
+    return parent->node->mount->filesystem->mutations->create(
+        *parent, name, mode, credentials.user.effective, gid, mask, target, out);
+}
+
+long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask, const char* target,
+               const security::Credentials& credentials, bool confined) {
+    NamespaceWrite topology;
+    Path p, existing, made;
+    char leaf[TU_NAME_MAX + 1];
+    bool trailing;
+    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing))
+        return error;
+    if (trailing && (mode & TU_S_IFMT) != TU_S_IFDIR)
+        return -TU_ENOENT;
+    const auto found = p->node->mount->filesystem->lookup(*p, leaf, existing);
+    if (!found)
+        return -TU_EEXIST;
+    if (found != -TU_ENOENT)
+        return found;
+    return create_node_locked(p, leaf, mode, mask, target, credentials, made);
+}
+
+long remove_at(const Path& base, const char* name, bool directory,
+               const security::Credentials& credentials, bool confined) {
+    NamespaceWrite topology;
+    Path p, victim;
+    char leaf[TU_NAME_MAX + 1];
+    bool trailing;
+    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing))
+        return error;
+    if (auto error = p->node->mount->filesystem->lookup(*p, leaf, victim))
+        return error;
+    if (trailing && !vfs::directory(*victim))
+        return -TU_ENOTDIR;
+    if (auto error = removable(p, victim, credentials))
+        return error;
+    auto operation = p->node->mount->filesystem->mutations->remove;
+    return operation ? operation(*p, *victim, directory) : -TU_ENOTSUP;
+}
+
+long link_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
+             bool follow, const security::Credentials& credentials, bool confined) {
+    NamespaceWrite topology;
+    Path source, p, victim, made;
+    char leaf[TU_NAME_MAX + 1];
+    bool trailing;
+    if (auto error = resolve_locked(base, name, source, &credentials, confined, follow))
+        return error;
+    if (vfs::directory(*source))
+        return -TU_EPERM;
+    if (auto error = parent(new_base, new_name, credentials, confined, p, leaf, trailing))
+        return error;
+    if (trailing)
+        return -TU_ENOENT;
+    if (source->node->mount != p->node->mount)
+        return -TU_EXDEV;
+    if (auto error = writable(p, credentials))
+        return error;
+    const auto found = p->node->mount->filesystem->lookup(*p, leaf, victim);
+    if (!found)
+        return -TU_EEXIST;
+    if (found != -TU_ENOENT)
+        return found;
+    // Protect privileged executables from unprivileged hard-link attacks.
+    tunix_stat status;
+    stat(*source, status);
+    if (credentials.user.effective && credentials.user.effective != status.st_uid &&
+        ((status.st_mode & 06000) || !permitted(*source->node, credentials, 6)))
+        return -TU_EPERM;
+    const auto operation = p->node->mount->filesystem->mutations->link;
+    return operation ? operation(*p, leaf, *source->node, made) : -TU_ENOTSUP;
+}
+
+long rename_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
+               const security::Credentials& credentials, bool confined) {
+    NamespaceWrite topology;
+    Path from, to, source, victim;
+    char old_leaf[TU_NAME_MAX + 1], new_leaf[TU_NAME_MAX + 1];
+    bool old_slash, new_slash;
+    if (auto error = parent(base, name, credentials, confined, from, old_leaf, old_slash))
+        return error;
+    if (auto error = parent(new_base, new_name, credentials, confined, to, new_leaf, new_slash))
+        return error;
+    if (from->node->mount != to->node->mount)
+        return -TU_EXDEV;
+    if (auto error = from->node->mount->filesystem->lookup(*from, old_leaf, source))
+        return error;
+    if ((old_slash || new_slash) && !vfs::directory(*source))
+        return -TU_ENOTDIR;
+    if (auto error = removable(from, source, credentials))
+        return error;
+    if (auto error = writable(to, credentials))
+        return error;
+    const auto found = to->node->mount->filesystem->lookup(*to, new_leaf, victim);
+    if (found && found != -TU_ENOENT)
+        return found;
+    if (victim)
+        if (auto error = removable(to, victim, credentials))
+            return error;
+    auto operation = from->node->mount->filesystem->mutations->rename;
+    return operation ? operation(*source, *to, new_leaf, victim.get()) : -TU_ENOTSUP;
+}
+
+long attributes_node(Node& node, const Attributes& value,
+                     const security::Credentials& credentials) {
+    if (node.mount->read_only || !node.mount->filesystem->mutations)
+        return -TU_EROFS;
+    tunix_stat status;
+    stat(node, status);
+    if ((value.fields & (Attributes::atime_omit | Attributes::mtime_omit)) ==
+        (Attributes::atime_omit | Attributes::mtime_omit))
+        return 0;
+    if (credentials.user.effective && credentials.user.effective != status.st_uid &&
+        !((value.fields & Attributes::times_now) && permitted(node, credentials, 2)))
+        return -TU_EPERM;
+    Attributes requested = value;
+    if (credentials.user.effective) {
+        if ((value.fields & Attributes::owner_bit) &&
+            ((value.uid != UINT32_MAX && value.uid != status.st_uid) ||
+             (value.gid != UINT32_MAX && !credentials.member(value.gid))))
+            return -TU_EPERM;
+        if ((value.fields & Attributes::mode_bit) && !credentials.member(status.st_gid))
+            requested.mode &= ~02000u;
+    }
+    const auto operation = node.mount->filesystem->mutations->attributes;
+    return operation ? operation(node, requested) : -TU_ENOTSUP;
+}
+
+long attributes_at(const Path& base, const char* name, const Attributes& value,
+                   const security::Credentials& credentials, bool confined, bool follow) {
+    NamespaceWrite topology;
+    Path node;
+    if (auto error = resolve_locked(base, name, node, &credentials, confined, follow))
+        return error;
+    return attributes_node(*node->node, value, credentials);
+}
+
+long truncate(File& file, uint64_t size) {
+    if (size > INT64_MAX)
+        return -TU_EINVAL;
+    if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_RDONLY)
+        return -TU_EBADF;
+    if (!file.node || (file.node->mode & TU_S_IFMT) != TU_S_IFREG)
+        return -TU_EINVAL;
+    return file.operations->truncate ? file.operations->truncate(file, size) : -TU_EROFS;
+}
+
+long sync(File& file) {
+    if (!file.node)
+        return -TU_EINVAL;
+    return file.operations->sync         ? file.operations->sync(file)
+           : file.node->mount->read_only ? 0
+                                         : -TU_EINVAL;
+}
+
+long positioned(File& file, Transfer& transfer, size_t size, uint64_t offset, bool writing) {
+    if (size > INT64_MAX || offset > INT64_MAX)
+        return -TU_EINVAL;
+    if (!file.node || (file.node->mode & TU_S_IFMT) == TU_S_IFCHR)
+        return -TU_ESPIPE;
+    if (directory(*file.node))
+        return -TU_EISDIR;
+    const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
+    if (mode == (writing ? TU_O_RDONLY : TU_O_WRONLY))
+        return -TU_EBADF;
+    if (!size)
+        return 0;
+    auto operation = writing ? file.operations->write_at : file.operations->read_at;
+    return operation ? operation(file, transfer, size, offset) : -TU_ENOTSUP;
+}
+}

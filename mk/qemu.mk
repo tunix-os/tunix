@@ -83,7 +83,24 @@ else ifneq ($(QEMU_NIC),0)
 $(error QEMU_NIC must be 0 or 1)
 endif
 
-QEMU_COMMON := -machine $(QEMU_MACHINE_FLAGS) $(QEMU_IOMMU_FLAGS) $(QEMU_NIC_FLAGS) -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
+ROOT_IMAGE ?= $(abspath build/data/root.img)
+ifeq ($(ROOT_DISK),1)
+ifeq ($(QEMU_IOMMU_PROFILE),none)
+$(error ROOT_DISK requires a protected Q35 IOMMU profile)
+endif
+QEMU_STORAGE_FLAGS := -device pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5,hotplug=off -device ich9-ahci,id=storage,bus=storageport,addr=0 -drive file=$(ROOT_IMAGE),format=raw,if=none,id=rootdata -device ide-hd,drive=rootdata,bus=storage.0
+QEMU_NIC_SETUP += --storage "$(ROOT_IMAGE)"
+run qemu run-headless debug run-uefi run-uefi-headless debug-uefi: root-image
+endif
+.PHONY: root-image root-reset root-check root-repair
+root-image: root-programs
+	$(PYTHON) tools/root_image.py create --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace"
+root-reset: root-programs
+	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace"
+root-check root-repair:
+	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
+
+QEMU_COMMON := -machine $(QEMU_MACHINE_FLAGS) $(QEMU_IOMMU_FLAGS) $(QEMU_NIC_FLAGS) $(QEMU_STORAGE_FLAGS) -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
 QEMU_DISK := -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot c
 
 .PHONY: run qemu run-headless debug smoke

@@ -447,11 +447,14 @@ void destructors(Control* c) {
 extern "C" void __tunix_environment_startup(char**) __attribute__((weak));
 extern "C" void __tunix_stdio_startup() __attribute__((weak));
 
+extern "C" void __tunix_auxiliary_startup(const uintptr_t*);
+
 extern "C" void __tunix_thread_startup(uintptr_t* stack) {
     auto* aux = stack + stack[0] + 2;
     auto** environment = reinterpret_cast<char**>(aux);
     while (*aux)
         ++aux;
+    __tunix_auxiliary_startup(aux + 1);
     for (++aux; *aux; aux += 2)
         if (*aux == tunix::tls::auxiliary)
             layout = reinterpret_cast<const tunix::tls::Layout*>(aux[1]);

@@ -3,6 +3,7 @@
 #include <kernel/device_runtime.hpp>
 #include <kernel/service_image.hpp>
 #include "user_internal.hpp"
+#include <kernel/exec_policy.hpp>
 #include <kernel/file_cache.hpp>
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/heap.hpp>
@@ -223,6 +224,8 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             p->resource_limits = parent->resource_limits;
             p->creation_mask = parent->creation_mask;
             p->capability_mode = parent->capability_mode;
+            p->no_new_privileges = parent->no_new_privileges;
+            p->secure_exec = parent->secure_exec;
             p->capabilities = parent->capabilities;
         }
         p->cwd = current_directory(*parent);
@@ -601,7 +604,7 @@ bool relocate_static(Space& space, const Loaded& object) {
 Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             const security::Credentials* authority = nullptr,
             service_image::Role required_role = service_image::Role::none,
-            long* load_error = nullptr) {
+            long* load_error = nullptr, bool secure = false) {
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
@@ -631,7 +634,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     if (main.interpreter[0]) {
         if (!main.phdr)
             goto fail;
-        const auto error = vfs::image(vfs::root(), main.interpreter, interpreter_image, authority);
+        const auto error =
+            vfs::image(vfs::root(), main.interpreter, interpreter_image, authority, secure);
         if (error) {
             if (load_error)
                 *load_error = error;
@@ -833,11 +837,12 @@ long arguments(Space& space, uintptr_t argv, uintptr_t envp, Arguments& result) 
     return 0;
 }
 
-bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& args) {
+bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& args,
+                   const security::Credentials& identity = {}, bool secure = false) {
     const auto strings = frame.rsp - args.used;
     if (!copy_to(space, strings, args.data, args.used))
         return false;
-    uint64_t words[86]{};
+    uint64_t words[96]{};
     unsigned n = 0;
     words[n++] = args.argc;
     for (unsigned i = 0; i < args.argc; ++i)
@@ -858,6 +863,16 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     words[n++] = space.image_phnum;
     words[n++] = 7;
     words[n++] = space.interpreter_base;
+    words[n++] = 11;
+    words[n++] = identity.user.real;
+    words[n++] = 12;
+    words[n++] = identity.user.effective;
+    words[n++] = 13;
+    words[n++] = identity.group.real;
+    words[n++] = 14;
+    words[n++] = identity.group.effective;
+    words[n++] = 23;
+    words[n++] = secure; // AT_SECURE is a kernel decision.
     words[n++] = tunix::tls::auxiliary;
     words[n++] = space.tls_layout;
     words[n++] = 0;
@@ -1374,6 +1389,10 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     const auto lookup_error = vfs::image(current_directory(p), name, image, &authority);
     if (lookup_error)
         return lookup_error;
+    security::ExecIdentity identity;
+    if (auto error =
+            security::exec_identity(authority, image.metadata(), p.no_new_privileges, identity))
+        return error;
     auto* args = object<Arguments>();
     if (!args)
         return -TU_ENOMEM;
@@ -1385,8 +1404,10 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     x86::InterruptFrame replacement;
     uintptr_t tls;
     long load_error;
-    auto* space = load(image, replacement, tls, &authority, service_image::Role::none, &load_error);
-    if (!space || !initial_stack(*space, replacement, *args)) {
+    auto* space = load(image, replacement, tls, &identity.credentials, service_image::Role::none,
+                       &load_error, identity.secure);
+    if (!space ||
+        !initial_stack(*space, replacement, *args, identity.credentials, identity.secure)) {
         if (space)
             release_space(*space);
         memory::deallocate(args);
@@ -1396,13 +1417,33 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     Files* replacement_files = nullptr;
     // An exec must unshare CLONE_FILES before close-on-exec, otherwise it
     // would close descriptors belonging to a separate process sharing the table.
-    if (__atomic_load_n(&p.files->references, __ATOMIC_ACQUIRE) > 1) {
+    if (identity.secure || __atomic_load_n(&p.files->references, __ATOMIC_ACQUIRE) > 1) {
         auto* files = vfs::copy_files(*p.files);
         if (!files) {
             release_space(*space);
             return -TU_ENOMEM;
         }
         replacement_files = files;
+    }
+    if (identity.secure) {
+        // Prepare a private table and fill closed standard slots before any
+        // irreversible exec step. User-controlled CLOEXEC cannot leave a hole.
+        vfs::close_exec(*replacement_files);
+        for (int fd = 0; fd < 3; ++fd) {
+            vfs::File* existing;
+            const auto found = vfs::get(*replacement_files, fd, 0, existing);
+            if (!found) {
+                vfs::put(existing);
+                continue;
+            }
+            const auto opened = vfs::open(*replacement_files, vfs::root(), "/dev/null",
+                                          fd ? TU_O_WRONLY : TU_O_RDONLY);
+            if (found != -TU_EBADF || opened != fd) {
+                release_files(replacement_files);
+                release_space(*space);
+                return opened < 0 ? opened : -TU_EIO;
+            }
+        }
     }
     {
         LockedIrq guard(p.tasks_lock);
@@ -1448,6 +1489,11 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     // Scheduling between p.space publication and CR3 replacement would pair
     // the new active-space mask with a saved old root/SSP.
     x86::disable_interrupts();
+    {
+        LockedIrq guard(p.authority_lock);
+        p.credentials = identity.credentials;
+        p.secure_exec = identity.secure;
+    }
     p.space = space;
     p.descriptor.root = space->root;
     task.thread->machine.cr3 = space->root;
@@ -1463,11 +1509,6 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     task.clear_tid = 0;
     task.signal_depth = 0;
     rekey_task(task); // Atomically retire the old directed-signal identity.
-    {
-        LockedIrq guard(p.authority_lock);
-        p.credentials.user.saved = p.credentials.user.effective;
-        p.credentials.group.saved = p.credentials.group.effective;
-    }
     {
         ActionGuard guard(p.actions->lock);
         for (auto& action : p.actions->entries)
@@ -1674,7 +1715,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     x86::InterruptFrame frame;
     uintptr_t tls;
     child->space = load({data, data + bytes}, frame, tls, &child->credentials, role);
-    const bool loaded = child->space && initial_stack(*child->space, frame, *args);
+    const bool loaded =
+        child->space && initial_stack(*child->space, frame, *args, child->credentials);
     memory::deallocate(args);
     if (!loaded) {
         remove_process(*child);
@@ -1749,6 +1791,9 @@ bool start() {
 #endif
                    fat32::boot_test();
                    ext2::boot_test();
+                   vfs::disk_root_boot();
+                   if (!cache::start_writeback())
+                       debug::panic("cache", "writeback worker unavailable");
                    if (!service_image::initialize())
                        debug::panic("service-image",
                                     "build authentication failed before userspace");

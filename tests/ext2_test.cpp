@@ -107,10 +107,19 @@ int main(int argc, char** argv) {
     disk.data = original;
     const auto acl_offset = inode_offset(acl.number);
     const auto external = u32(acl_offset + 104);
-    const auto header =
-        external ? uint64_t(external) * block : acl_offset + 128 + u16(acl_offset + 128);
-    const auto first = header + (external ? 32 : 4);
-    const auto value = (external ? header : first) + u16(first + 2);
+    auto acl_value = [&](uint64_t header, bool external_block) -> uint64_t {
+        const auto first = header + (external_block ? 32 : 4);
+        for (auto at = first; u32(at); at += (16 + unsigned(original[at]) + 3) & ~3u)
+            if (original[at + 1] == 2)
+                return (external_block ? header : first) + u16(at + 2);
+        return 0;
+    };
+    uint64_t value = 0;
+    if (inode_bytes > 128)
+        value = acl_value(acl_offset + 128 + u16(acl_offset + 128), false);
+    if (!value && external)
+        value = acl_value(uint64_t(external) * block, true);
+    assert(value);
     put(value, 99);
     assert(volume.inode(acl.number, rejected) == -TU_ENOTSUP);
     disk.data = original;

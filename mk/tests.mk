@@ -1207,3 +1207,89 @@ test-disk-exec test-disk-exec-uefi: disk-exec-images
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/disk-exec/userspace" \
 	  --disk "$(BUILD_DIR)/disk-exec/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/disk-exec/results"
+
+.PHONY: test-ext2-mutation
+test-ext2-mutation: test-ext2 $(BUILD_DIR)/tests/ext2_mutation_test $(BUILD_DIR)/kernel/fs/ext2_mutation.o
+	@set -e; for block in 1024 2048 4096 128; do \
+	  "$(BUILD_DIR)/tests/ext2_mutation_test" "$(BUILD_DIR)/tests/ext2/$$block/ext2.raw" "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
+	  e2fsck -fn "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
+	  $(PYTHON) tools/ext2_mutation_check.py "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
+	done
+$(BUILD_DIR)/tests/ext2_mutation_test: tests/ext2_mutation_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_mutation.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_mutation_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2.cpp kernel/fs/posix_acl.cpp -o "$@"
+
+.PHONY: test-rtc
+test: test-rtc
+test-rtc: $(BUILD_DIR)/tests/rtc_test
+	"$(BUILD_DIR)/tests/rtc_test"
+$(BUILD_DIR)/tests/rtc_test: tests/rtc_test.cpp kernel/include/kernel/rtc.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"
+
+.PHONY: ext2-write-images test-ext2-write test-ext2-write-uefi
+ext2-write-images: check-qemu
+	$(MAKE) disk disk-uefi userspace privileged-programs check-gpr BUILD_DIR="$(BUILD_DIR)/ext2-write" EXT2_WRITE_TEST=1 EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-ext2-write test-ext2-write-uefi: ext2-write-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write --nic \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --executables "$(BUILD_DIR)/ext2-write/userspace" --disk "$(BUILD_DIR)/ext2-write/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ext2-write/results"
+
+.PHONY: test-exec-policy
+test: test-exec-policy
+test-exec-policy: $(BUILD_DIR)/tests/exec_policy_test
+	"$(BUILD_DIR)/tests/exec_policy_test"
+$(BUILD_DIR)/tests/exec_policy_test: tests/exec_policy_test.cpp kernel/include/kernel/exec_policy.hpp kernel/include/kernel/credentials.hpp kernel/include/kernel/vfs_image.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude "$<" -o "$@"
+
+.PHONY: privileged-images test-privileged-exec test-privileged-exec-uefi
+privileged-images: check-qemu
+	$(MAKE) disk disk-uefi userspace privileged-programs check-gpr BUILD_DIR="$(BUILD_DIR)/privileged" PRIV_EXEC_TEST=1 EXT2_WRITE_TEST=1 EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-privileged-exec test-privileged-exec-uefi: privileged-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write --nic \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --executables "$(BUILD_DIR)/privileged/userspace" --disk "$(BUILD_DIR)/privileged/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/privileged/results"
+
+.PHONY: test-fat32-mutation fat32-write-images test-fat32-write test-fat32-write-uefi
+test-fat32-mutation: test-fat32 $(BUILD_DIR)/tests/fat32_mutation_test $(BUILD_DIR)/kernel/fs/fat32_mutation.o
+	"$(BUILD_DIR)/tests/fat32_mutation_test" "$(BUILD_DIR)/tests/fat32/fat32.raw" "$(BUILD_DIR)/tests/fat32/mutated.raw"
+	fsck.fat -n "$(BUILD_DIR)/tests/fat32/mutated.raw"
+$(BUILD_DIR)/tests/fat32_mutation_test: tests/fat32_mutation_test.cpp kernel/fs/fat32.cpp kernel/fs/fat32_mutation.cpp kernel/include/kernel/fat32_mutation.hpp kernel/include/kernel/fat32.hpp kernel/include/kernel/partition.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/fat32_mutation_test.cpp kernel/fs/fat32.cpp kernel/fs/fat32_mutation.cpp -o "$@"
+fat32-write-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/fat32-write" FAT32_WRITE_TEST=1 FAT32_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-fat32-write test-fat32-write-uefi: fat32-write-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile fat32-write --nic \
+	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --disk "$(BUILD_DIR)/fat32-write/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/fat32-write/results"
+
+.PHONY: root-test-images test-disk-root test-disk-root-uefi
+root-test-images: check-qemu
+	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/root-test" ROOT_DISK=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-disk-root test-disk-root-uefi: root-test-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic \
+	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --executables "$(BUILD_DIR)/root-test/userspace" --disk "$(BUILD_DIR)/root-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-test/results"
+
+.PHONY: test-fat32-mutation-geometries test-root-recovery test-root-recovery-uefi
+test-fat32-mutation-geometries: $(BUILD_DIR)/tests/fat32_mutation_test
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/fat32_mutation_check.py "$(BUILD_DIR)/tests/fat32_mutation_test" "$(BUILD_DIR)/tests/fat32-geometries"
+test-root-recovery test-root-recovery-uefi: root-test-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/root_recovery_test.py --vendor "$(IOMMU_TEST_VENDOR)" \
+	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --executables "$(BUILD_DIR)/root-test/userspace" --disk "$(BUILD_DIR)/root-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-test/recovery-$(IOMMU_TEST_VENDOR)$(if $(filter %-uefi,$@),-uefi)"
+
+.PHONY: test-root-image-tools
+test: test-root-image-tools
+test-root-image-tools:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/root_image_test.py
+
+.PHONY: root-shell-images test-root-shell test-root-shell-uefi
+root-shell-images: check-qemu
+	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/root-shell" ROOT_DISK=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=1 SELF_TESTS=0 SCHED_DEBUG=0
+test-root-shell test-root-shell-uefi: root-shell-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --shell --one-disk \
+	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --executables "$(BUILD_DIR)/root-shell/userspace" --disk "$(BUILD_DIR)/root-shell/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-shell/results"

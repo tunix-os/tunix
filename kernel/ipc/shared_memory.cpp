@@ -70,22 +70,14 @@ long shared_create(size_t bytes, unsigned flags) {
     return result;
 }
 
-long shared_resize(int descriptor, size_t bytes) {
-    vfs::File* file;
-    const auto error =
-        vfs::get(*user::current_task()->process->files, descriptor, TU_RIGHT_WRITE, file);
-    if (error)
-        return error;
-    long result = -TU_EINVAL;
-    if (file->operations == &operations) {
-        auto& shared = *static_cast<SharedFile*>(file->context);
-        if ((__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) != TU_O_RDWR)
-            result = -TU_EBADF;
-        else if (shared.resizable)
-            result = user::resize_shared(*shared.object, bytes);
-    }
-    vfs::put(file);
-    return result;
+long shared_resize(vfs::File& file, size_t bytes) {
+    // The syscall pins this exact description and checks WRITE authority once.
+    if (file.operations != &operations)
+        return -TU_EINVAL;
+    auto& shared = *static_cast<SharedFile*>(file.context);
+    if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) != TU_O_RDWR)
+        return -TU_EBADF;
+    return shared.resizable ? user::resize_shared(*shared.object, bytes) : -TU_EINVAL;
 }
 
 long shared_control(int descriptor, unsigned seals, bool add) {

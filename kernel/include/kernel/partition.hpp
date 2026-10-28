@@ -16,6 +16,15 @@ struct Reader {
     bool (*read)(void*, uint64_t byte_offset, void*, size_t);
 };
 
+// Kernel-only coherent mutable byte transport. The caller owns media admission.
+struct Writer {
+    Reader reader;
+    void* context;
+    long (*write)(void*, uint64_t, const void*, size_t);
+    long (*sync)(void*);
+    void (*poison)(void*, long);
+};
+
 struct Entry {
     uint64_t first, sectors;
     uint64_t attributes;
