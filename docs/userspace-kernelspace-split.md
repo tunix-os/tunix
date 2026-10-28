@@ -19,8 +19,10 @@ scoped services, shared backing, and process-shared futexes. Libc provides SPSC
 record rings and qualified bounded hardware waits followed by kernel parking.
 The PIT bootstrap IRQ API and opt-in VT-d/EDU grants are implemented; general
 physical PCI/MMIO/DMA assignment remains gated. The boot display and PS/2 input remain in-kernel.
-A unified disk page cache, persistent filesystem and block drivers, general physical PCI/IOMMU
-assignment, and network/GPU services are future work.
+An opt-in [kernel block/AHCI backend](storage.md) implements the initial storage
+transport, alongside the reviewed userspace NIC service. A unified disk page cache,
+persistent filesystems, general physical PCI/IOMMU assignment and GPU services
+remain future work.
 
 The table describes intended ownership as those facilities are implemented:
 

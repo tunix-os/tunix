@@ -129,3 +129,10 @@ private:
                           UnitIdentity&) const;
 };
 }
+
+namespace kernel::device {
+// Boot initialization precedes runtime admission. One shared registry for kernel
+// and userspace owners; kernel leases are boot-long, immutable after startup.
+GroupClaims& platform_group_claims();
+bool initialize_platform_group_claims();
+}

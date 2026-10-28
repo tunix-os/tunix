@@ -65,7 +65,8 @@ Exec obtains a permanent immutable image view from the embedded backend after
 VFS lookup; future mutable executable backing will need explicit ownership.
 
 There are no disk filesystems, writable files, creation/unlink/rename, symlinks,
-user mount/unmount calls, page cache or block I/O. Immutable nodes are root-owned
+user mount/unmount calls or page cache. A separate opt-in [kernel block/AHCI
+backend](storage.md) exists but is not yet connected to the VFS. Immutable nodes are root-owned
 with fixed modes; process credentials now enforce search/open/execute permissions.
 Console/tty nodes are 0600, while null/zero are 0666. Account databases and mutable
 ownership/mode APIs remain pending. Major/minor device IDs use `(major << 32) | minor` in tunix's

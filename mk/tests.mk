@@ -1076,3 +1076,45 @@ pci-allocation-images: check-qemu
 	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-allocation" PCI_BOOT_ALLOCATE=1 IOMMU_BOOT=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=3
 test-pci-boot-allocation test-pci-boot-allocation-uefi: pci-allocation-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/pci_allocation_test.py --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/pci-allocation/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/pci-allocation/results"
+
+# Storage protocol helpers are shared with the kernel; no disk or device access.
+.PHONY: test-block test-ahci-protocol
+test: test-block test-ahci-protocol
+
+test-block: $(BUILD_DIR)/tests/block_test $(BUILD_DIR)/kernel/block/request.o $(BUILD_DIR)/kernel/block/queue.o
+	$(BUILD_DIR)/tests/block_test
+
+test-ahci-protocol: $(BUILD_DIR)/tests/ahci_protocol_test $(BUILD_DIR)/kernel/drivers/ahci_protocol.o
+	$(BUILD_DIR)/tests/ahci_protocol_test
+
+$(BUILD_DIR)/tests/block_test: tests/block_test.cpp kernel/block/request.cpp kernel/block/queue.cpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_test.cpp kernel/block/request.cpp kernel/block/queue.cpp -o "$@"
+
+$(BUILD_DIR)/tests/ahci_protocol_test: tests/ahci_protocol_test.cpp kernel/drivers/ahci_protocol.cpp kernel/block/request.cpp kernel/include/kernel/ahci_protocol.hpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/ahci_protocol_test.cpp kernel/drivers/ahci_protocol.cpp kernel/block/request.cpp -o "$@"
+
+.PHONY: test-block-device ahci-images test-ahci test-ahci-uefi
+test: test-block-device
+test-block-device: $(BUILD_DIR)/tests/block_device_test $(BUILD_DIR)/kernel/block/device.o
+	$(BUILD_DIR)/tests/block_device_test
+$(BUILD_DIR)/tests/block_device_test: tests/block_device_test.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/block/queue.cpp kernel/include/kernel/block.hpp kernel/include/kernel/block_device.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_device_test.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/block/queue.cpp -o "$@"
+
+ahci-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/ahci" AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+# Profiles are sequential. Mixed ownership uses device-runtime fault intake;
+# storage-only profiles also qualify the platform consumer without NIC bindings.
+test-ahci test-ahci-uefi: ahci-images
+	@set -e; for profile in normal io-error timeout iommu-fault requester-fault flush-error group-denied; do \
+	  PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile "$$profile" --nic \
+	    $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	    --disk "$(BUILD_DIR)/ahci/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ahci/results"; \
+	done
+	@set -e; for profile in normal requester-fault iommu-fault; do \
+	  PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile "$$profile" \
+	    $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	    --disk "$(BUILD_DIR)/ahci/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ahci/results"; \
+	done

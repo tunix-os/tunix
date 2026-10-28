@@ -59,9 +59,24 @@ public:
     void mask_fault_interrupt(); // Constant MMIO only; permitted from its hard IRQ.
     bool unmask_fault_interrupt();
     bool fault_pending() const;
+
+    // One unit consumer brackets log removal through ownership attribution.
+    // Completion workers must not mistake a cleared hardware log for a resolved fault.
+    void begin_fault_intake() {
+        __atomic_store_n(&fault_intake_, true, __ATOMIC_RELEASE);
+    }
+
+    void end_fault_intake() {
+        __atomic_store_n(&fault_intake_, false, __ATOMIC_RELEASE);
+    }
+
+    bool fault_intake_active() const {
+        return __atomic_load_n(&fault_intake_, __ATOMIC_ACQUIRE);
+    }
+
     bool map(Domain&, uint64_t iova, uint64_t physical, bool read, bool write,
              Completion* = nullptr);
-    bool unmap(Domain&, uint64_t iova);
+    bool unmap(Domain&, uint64_t iova, Completion* = nullptr);
     bool block(Domain&, Completion* = nullptr);
     // Submission/table mutation remains externally serialized. Wait owns no
     // submission lock and can overlap unrelated domains and fault intake.
@@ -144,7 +159,7 @@ private:
     uint16_t requesters_[8]{};
     size_t domain_count_ = 0;
     uint64_t capability_ = 0;
-    bool ready_ = false, uncertain_ = false;
+    bool ready_ = false, uncertain_ = false, fault_intake_ = false;
     uint32_t read32(unsigned) const;
     uint64_t read64(unsigned) const;
     void write32(unsigned, uint32_t);

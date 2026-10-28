@@ -99,7 +99,8 @@ See `docs/amd-validation.md` and `docs/synchronization.md`.
 | `kernel/proc/` | Process ownership, EEVDF/FIFO schedulers, preemption, waits and synchronization |
 | `kernel/irq/` | Timer queues, deferred queues and CPU-affine workers |
 | `kernel/firmware/` | ACPI parsing and platform discovery |
-| `kernel/drivers/` | VGA/RGB display, COM1 serial and kernel PS/2 keyboard |
+| `kernel/drivers/` | VGA/RGB display, COM1 serial, PS/2 keyboard and opt-in kernel AHCI |
+| `kernel/block/` | Checked block requests, FIFO/lifetime policy and immutable device registry |
 | `kernel/tty/` | Canonical/noncanonical terminal input and termios subset |
 | `kernel/console.cpp`, `kernel/debug.cpp` | Scoped foreground colors, shared kernel formatter and serialized printf/log records |
 | `kernel/tests/` | Boot self-tests and opt-in performance measurements |
@@ -402,7 +403,8 @@ I/O, 32-bit and paired 64-bit BARs (including 8 GiB above 4 GiB) against QMP und
 no/Intel/AMD IOMMU firmware, with BIOS and OVMF. Namespace injection, full host,
 AUTO, required WAITPKG and masked-fallback service tests passed for D2.
 Real physical ACPI takeover/ownership remains a gate before physical assignment;
-AHCI/storage remains later work.
+Physical storage and filesystem integration remain later work; the opt-in
+kernel AHCI backend is described in `docs/storage.md`.
 `ACPI_RUNTIME` now defaults to `ACPI_NAMESPACE`; `ACPI_HARDWARE` defaults to
 `ACPI_RUNTIME`. Normal boot initializes full uACPI with boot-long ownership.
 `ACPI_RUNTIME=0` selects discovery-only operation; `ACPI_HARDWARE=0` with runtime
@@ -1139,3 +1141,27 @@ power management and suspend/wake are excluded.
 Run `test-acpi-ec[-uefi]`, `test-pci-intx[-uefi]`, and
 `test-pci-boot-allocation[-uefi]` with both IOMMU_TEST_VENDOR values sequentially.
 Host protocol/policy/allocation tests are in `make test`; retain qtest evidence.
+
+## Kernel storage and filesystem plan
+
+Read `docs/filesystem-plan.md` and `docs/storage.md` before storage work. The
+approved plan keeps AHCI, block I/O, VFS/cache and FAT32/ext2 in kernelspace,
+starts with AHCI/SATA, and includes ext2 ACLs and privileged setuid/setgid exec.
+The first step now has a working bounded kernel block/AHCI backend. `AHCI_BOOT=1`
+is opt-in and admits only one additional isolated Q35 controller, leaving the
+chipset boot controller untouched. It requires normal IOMMU and live ACPI.
+The boot-long group registry is shared with userspace device grants; AHCI claims
+are immutable after startup. Fault intake has one consumer per unit and contains
+both kernel and userspace owners on overflow. Never publish disk success before
+pending fault attribution completes, or reclaim DMA after a mere timeout/BME clear.
+
+`test-block`, `test-block-device`, `test-ahci-protocol` and `test-fw-cfg` are host
+sanitizer tests included in `make test`. Run `test-ahci` and `test-ahci-uefi`
+sequentially with `IOMMU_TEST_VENDOR=amd` and `intel`; they use disposable disks,
+real DMA/INTx/flush, injected errors/timeouts/faults and group refusal. Retain
+runner readbacks/hashes. Include production (`AHCI_TEST=0`) and debug boots,
+NIC/unit-containment regressions and explicit MWAITX/AUTO/masked service coverage
+for shared ownership/fault changes. Live logical sectors are 512 bytes; 4096-byte
+logical sectors have host-only coverage. NCQ, recovery, physical storage, mutable
+VFS, filesystems and disk executables remain later work. Do not enable data disks
+or overwrite persistent images implicitly in ordinary build/run targets.

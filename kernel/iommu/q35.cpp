@@ -1,4 +1,5 @@
 #include <kernel/iommu_q35.hpp>
+#include <kernel/ahci.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_policy.hpp>
 #include <kernel/pci_laboratory.hpp>
@@ -116,7 +117,10 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
         // is a bounded handoff check, not a storage driver or reset claim.
         const uint64_t base = f.bars[5] & ~15u;
-        if (!base || (base & 4095) || !claim_controller(inventory, i, base, 4096)) {
+        if (!base || (base & 4095) ||
+            !(TUNIX_AHCI_BOOT && f.parent != UINT16_MAX
+                  ? ahci::claim(i, base)
+                  : claim_controller(inventory, i, base, 4096))) {
             return false;
         }
         auto mapping = memory::map_device({base}, 1);
@@ -153,7 +157,7 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
     // grantable. Reusing the acquisition owner preserves prior EDU claims.
     const uint64_t requester =
         (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
-    if ((bridge ||
+    if ((bridge || (TUNIX_AHCI_BOOT && sata && f.parent != UINT16_MAX) ||
          ((work.laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) &&
         !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
                                    {requester, requester + 1}, i + 2)) {

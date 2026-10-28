@@ -1,0 +1,126 @@
+# Kernel block I/O and AHCI
+
+The first storage milestone provides kernel block requests and a bounded AHCI
+backend. It does not yet mount filesystems, expose raw disk descriptors, or load
+executables from disk. The remaining FAT32/ext2, VFS, ACL and privileged-exec work
+is recorded in [the filesystem plan](filesystem-plan.md).
+
+## Admission and boot
+
+`AHCI_BOOT=1` explicitly enables the reviewed virtual provider. It defaults to
+zero and requires normal IOMMU activation and live ACPI. The test launcher adds
+one independent QEMU `ich9-ahci` behind an isolated root port; the chipset's boot
+controller stays firmware-owned and blocked after takeover. Interactive launchers
+do not add a data controller automatically. No physical AHCI provider is qualified.
+
+The Q35 handoff reserves BAR5 and configuration ownership before programming the
+controller. The shared boot-long group registry admits only the complete singleton
+group, with catalog/path/ACS and unit coverage checks. Kernel ownership does not
+bypass userspace device isolation. The domain enrolls before interrupt remapping
+initializes, which is required by AMD-Vi's requester table construction. The driver
+resets only its separately owned controller, identifies ATA disks, and registers
+immutable block devices after activation succeeds. Initialization failure retains
+claims/backing and stops the selected boot path.
+
+Only one controller with at most six ports is supported. Each populated port has
+one kernel worker pinned to the BSP and one active, non-NCQ command. Multiple
+kernel threads, including other CPUs, can submit concurrently. Completion uses
+ACPI `_PRT` routing and remapped shared INTx. The hard handler only acknowledges
+status and signals sticky completions; it does not allocate, copy data or wait.
+
+## Request and memory contracts
+
+`kernel/include/kernel/block_device.hpp` defines the transport-independent
+registry and submit/cancel/wait/release API. Registration has a single boot writer;
+identities are never reused. Callers own their handles and must not release a
+handle concurrently with another operation on that handle. Requests validate
+sector arithmetic, device bounds, transfer size and flush support before dispatch.
+
+Each port has 32 generation-tagged FIFO slots and a 64-KiB transfer limit. Flush
+cannot overtake preceding work. Submission snapshots writes into owned staging;
+reads copy into the caller's buffer only after successful completion. A caller
+may release its original write buffer after submit returns. Waiting and memory
+allocation occur in ordinary thread context. No descriptor/VFS locks are involved.
+The initial driver copies through a fixed DMA arena; zero-copy and NCQ are later
+optimizations, not promises of this API.
+
+The arena has 17 boot-owned pages per populated port: one command/FIS page and
+16 data pages. Individually mapped physical pages form a contiguous IOVA window;
+physical contiguity is unnecessary. IDENTIFY, LBA48 FIS and PRDT encoding use the
+same checked helpers tested on the host. READ/WRITE DMA EXT and an advertised
+cache-flush command are the only runtime commands. The codec supports 512- and
+4096-byte logical sectors; the current QEMU IDE fixture accepts only 512-byte
+logical sectors, so 4096-byte logical sectors have host coverage only.
+
+Queued cancellation produces a terminal result without hardware publication.
+Active cancellation is refused. Completed/cancelled requests release staging;
+stale or double releases fail. A full queue returns `busy` without publication.
+An uncertain request cannot be released or retried under the same identity.
+
+## Error and containment policy
+
+Commands have a two-second deadline. ATA errors, failed flushes, timeouts and
+attributed IOMMU faults permanently close controller admission. Containment
+disables controller interrupts and clears bus mastering with readback. It retains
+all DMA backing and uncertain request staging; clearing BME alone does not prove
+that issued DMA has drained. There is no automatic reset, replay or recovery.
+Pending queued work is cancelled. A timed-out write remains uncertain even if
+hardware later completes it.
+
+A device completion alone is insufficient: rejected DMA can still be followed by
+a device completion interrupt. The worker waits for pending hardware fault records
+and the shared consumer's attribution interval before publishing success. There
+is one consumer per IOMMU unit, shared with existing userspace device services.
+Attributed AHCI faults contain storage while unrelated NIC service remains usable.
+Overflow contains every admitted owner on that unit and preserves translation,
+interrupt remapping and backing. Unknown requesters and malformed fault intake
+retain the existing fail-stop policy. Unrelated units are not reset.
+
+A successful flush means the device reported its advertised cache-flush command
+complete. Emulator tests verify that command was issued and that written bytes
+survive abrupt QEMU termination. This is functional host-file evidence, not proof
+of a physical drive's power-loss behavior.
+
+## Validation
+
+Run host helpers under ASan/UBSan and compile them with kernel flags:
+
+```sh
+make -j2 test-block test-block-device test-ahci-protocol test-fw-cfg
+```
+
+These are included in `make test`. Run VM targets sequentially:
+
+```sh
+make -j2 test-ahci IOMMU_TEST_VENDOR=amd
+make -j2 test-ahci-uefi IOMMU_TEST_VENDOR=amd
+make -j2 test-ahci IOMMU_TEST_VENDOR=intel
+make -j2 test-ahci-uefi IOMMU_TEST_VENDOR=intel
+```
+
+Each target builds a separate production image with `AHCI_TEST=1` and runs seven
+profiles with a NIC: normal, write error, delayed completion/timeout, data-page fault-log
+overflow, attributed command-page fault, flush error, and merged-group refusal.
+Normal I/O, attributed fault and overflow profiles then repeat without a NIC
+to qualify the separate platform fault consumer. The test-only fw_cfg selector
+does not authorize IOMMU takeover. Ordinary
+`AHCI_TEST=0` builds contain no injection entrypoint.
+
+The runner uses two disposable 16-MiB raw disks, an isolated NIC and two KVM CPUs.
+It checks real IRQs, reads/writes, bounds, queued flush ordering, concurrent
+producers, write-buffer snapshots, queue exhaustion/cancellation, retained uncertain
+backing, BME readback,
+late completion, untouched disk extents, keyboard/SCI progress and NIC admission.
+Unit overflow closes NIC admission too; group refusal stops before DMA activation.
+The successful profile checks command traces for actual ATA flushes, then kills
+QEMU without graceful shutdown and verifies data. No host block device, loop
+mount or privileged disk operation is used.
+
+Serial, command JSON, ACS/configuration/MMIO readbacks, traces and image/data
+hashes remain under `BUILD_DIR/ahci/results`. Temporary disks are deleted after
+the run. To qualify an `AHCI_TEST=0` image, invoke `tools/ahci_test.py --production`
+with its `--disk`, `--vendor` and optional `--uefi --nic`; it expects discovery,
+keyboard/SCI and unchanged data. Debug builds should also run the normal profile
+with `SELF_TESTS=1 SCHED_DEBUG=1`. Preserve existing NIC, unit-containment and
+required MWAITX/AUTO/masked-fallback service regressions when changing ownership
+or fault handling. None of these tests is a storage performance benchmark.

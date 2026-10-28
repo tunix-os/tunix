@@ -69,4 +69,20 @@ bool q35_allocation_profile(FwCfg io) {
     constexpr char name[] = "opt/tunix/pci-allocation", value[] = "segment1-edu-v1";
     return profile(io, name, sizeof(name), value, sizeof(value) - 1);
 }
+
+unsigned ahci_test_mode(FwCfg io) {
+    constexpr char name[] = "opt/tunix/ahci-test";
+    if (profile(io, name, sizeof(name), "io-error", 8))
+        return 1;
+    if (profile(io, name, sizeof(name), "timeout", 7))
+        return 2;
+    if (profile(io, name, sizeof(name), "iommu-fault", 11))
+        return 3;
+    if (profile(io, name, sizeof(name), "requester-fault", 15))
+        return 4;
+    if (profile(io, name, sizeof(name), "flush-error", 11))
+        return 5;
+    return 0;
+}
+
 }

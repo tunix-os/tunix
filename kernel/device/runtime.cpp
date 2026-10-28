@@ -1,4 +1,5 @@
 #include <kernel/device_runtime.hpp>
+#include <kernel/ahci.hpp>
 #include <kernel/device_contract.hpp>
 #include <kernel/device_event.hpp>
 #include <kernel/edu_policy.hpp>
@@ -114,7 +115,6 @@ struct DeviceRange {
     }
 } devices;
 
-GroupClaims group_claims;
 const acpi::IoFirmware* runtime_io;
 Controller controllers[2]; // At most one distinct engine per eligible EDU binding.
 unsigned controller_count;
@@ -333,6 +333,7 @@ bool master(Device& d, bool enable) {
 }
 
 [[noreturn]] void uncertain(unsigned line = __builtin_LINE()) {
+    ahci::contain();
     // No backing is released after an unacknowledged translation transaction.
     for (unsigned i = 0; i < controller_count; ++i) {
         __atomic_store_n(&controllers[i].failed, true, __ATOMIC_RELEASE);
@@ -392,6 +393,7 @@ void interrupt(void* context) {
 
 void fault_interrupt(void* context) {
     auto& c = *static_cast<Controller*>(context);
+    c.engine->begin_fault_intake();
     c.engine->mask_fault_interrupt();
     __atomic_store_n(&c.faults_pending, true, __ATOMIC_RELEASE);
     wake_worker(c);
@@ -424,6 +426,7 @@ void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
 }
 
 void drain_faults(Controller& c) { // c.faults held; membership still identifies the old generation.
+    c.engine->begin_fault_intake();
     iommu::Fault records[16];
     size_t count = 0;
     bool overflow = false;
@@ -435,7 +438,7 @@ void drain_faults(Controller& c) { // c.faults held; membership still identifies
     {
         LockedIrq guard(catalog_lock);
         for (size_t n = 0; n < count; ++n) {
-            bool found = false;
+            bool found = ahci::fault(*c.engine, records[n].requester);
             for (auto& d : devices) {
                 if (d.controller == &c && d.domain->requester == records[n].requester) {
                     found = true;
@@ -449,6 +452,7 @@ void drain_faults(Controller& c) { // c.faults held; membership still identifies
             }
         }
         if (overflow) {
+            ahci::contain(c.engine);
             first = !__atomic_exchange_n(&c.failed, true, __ATOMIC_ACQ_REL);
             // Keep translation/remapping enabled: other requesters remain blocked
             // by whole-unit handoff. Lost records cannot identify innocent grants.
@@ -465,6 +469,7 @@ void drain_faults(Controller& c) { // c.faults held; membership still identifies
             c.engine->mask_fault_interrupt();
         }
     }
+    c.engine->end_fault_intake();
     if (first) {
         console::printf(
             "device: fault-log overflow contained to unit; grants closed, translation retained\n");
@@ -486,7 +491,7 @@ void cleanup(Grant& g) {
     bool reusable = true, writes_retired = true;
     {
         Lock groups(group_control);
-        if (g.group.held() && !group_claims.close(g.group)) {
+        if (g.group.held() && !platform_group_claims().close(g.group)) {
             debug::panic("device", "group revocation ownership lost");
         }
     }
@@ -568,7 +573,7 @@ void cleanup(Grant& g) {
     if (reusable) {
         {
             Lock groups(group_control);
-            if (g.group.held() && !group_claims.release(g.group)) {
+            if (g.group.held() && !platform_group_claims().release(g.group)) {
                 debug::panic("device", "group released without reuse proof");
             }
         }
@@ -940,9 +945,9 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
         {
             Lock groups(group_control);
             Lock unit(c.engine->submission_mutex());
-            const auto error =
-                group_claims.acquire(g->authority, devices[index].record, edu::policy.limits,
-                                     admission_provider, g->lifecycle, g->group);
+            const auto error = platform_group_claims().acquire(
+                g->authority, devices[index].record, edu::policy.limits, admission_provider,
+                g->lifecycle, g->group);
             if (error != AdmissionError::none) {
                 if (!devices[index].denial_reported) {
                     devices[index].denial_reported = true;
@@ -966,8 +971,8 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
             if (!result) {
                 Lock groups(group_control);
                 Lock unit(c.engine->submission_mutex());
-                if (group_claims.revalidate(g->authority, admission_provider, g->group) !=
-                    AdmissionError::none) {
+                if (platform_group_claims().revalidate(g->authority, admission_provider,
+                                                       g->group) != AdmissionError::none) {
                     result = -TU_EIO;
                 }
                 LockedIrq guard(catalog_lock);
@@ -1167,7 +1172,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     {
         Lock groups(group_control);
         Lock unit(c.engine->submission_mutex());
-        if (group_claims.revalidate(g.authority, admission_provider, g.group) !=
+        if (platform_group_claims().revalidate(g.authority, admission_provider, g.group) !=
             AdmissionError::none) {
             revoke(g);
             return -TU_EIO;
@@ -1456,7 +1461,7 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
     if (initialized || !count || count > 2) {
         return false;
     }
-    if (!group_claims.initialize(pci::platform_discovery(), pci::platform_catalog())) {
+    if (!initialize_platform_group_claims()) {
         return false;
     }
     runtime_io = &io;
@@ -1623,8 +1628,8 @@ long service_grant(user::Process& p, uint64_t policy) {
             Lock groups(group_control);
             Lock unit(c.engine->submission_mutex());
             const auto error =
-                group_claims.acquire(g->authority, d.record, d.provider->policy->limits, provider,
-                                     g->lifecycle, g->group);
+                platform_group_claims().acquire(g->authority, d.record, d.provider->policy->limits,
+                                                provider, g->lifecycle, g->group);
             if (error != AdmissionError::none) {
                 result = error == AdmissionError::busy ? -TU_EBUSY : -TU_ENOTSUP;
             }
@@ -1640,7 +1645,8 @@ long service_grant(user::Process& p, uint64_t policy) {
         if (!result) {
             Lock groups(group_control);
             Lock unit(c.engine->submission_mutex());
-            if (group_claims.revalidate(g->authority, provider, g->group) != AdmissionError::none) {
+            if (platform_group_claims().revalidate(g->authority, provider, g->group) !=
+                AdmissionError::none) {
                 result = -TU_EIO;
             } else {
                 LockedIrq guard(catalog_lock);

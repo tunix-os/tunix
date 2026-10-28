@@ -1,0 +1,112 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+namespace kernel::block {
+enum class Operation : uint8_t { read, write, flush };
+enum class Error : uint8_t {
+    none,
+    invalid,
+    range,
+    read_only,
+    unsupported,
+    io,
+    cancelled,
+    uncertain,
+    busy,
+    no_memory
+};
+
+struct Geometry {
+    uint64_t sectors;
+    uint32_t sector_bytes;
+    uint32_t max_sectors;
+    bool writable;
+    bool flush;
+};
+
+// Byte count is checked against sectors before a driver maps any kernel buffer.
+// This is policy only: it does not pin memory or authorize DMA addresses.
+struct Request {
+    Operation operation;
+    uint64_t lba;
+    uint32_t sectors;
+    uint64_t bytes;
+};
+
+Error validate(const Geometry&, const Request&);
+
+// Caller serializes this object. No IRQ callback, allocation or hardware access.
+// Publication is irreversible until the driver supplies completion/containment
+// proof. A software timeout is not such proof, and uncertain writes are not retried.
+class Lifecycle {
+public:
+    constexpr Lifecycle() = default;
+    Lifecycle(const Lifecycle&) = delete;
+    Lifecycle& operator=(const Lifecycle&) = delete;
+    enum class State : uint8_t { idle, queued, active, quarantined, complete };
+    bool enqueue(uint64_t& generation);
+    bool publish(uint64_t generation);
+    bool cancel(uint64_t generation);
+    bool quarantine(uint64_t generation);
+    bool finish(uint64_t generation, Error result);
+    // Only after device DMA and pending completion delivery have been retired.
+    bool retire(uint64_t generation);
+    bool release(uint64_t generation);
+
+    State state() const {
+        return state_;
+    }
+
+    Error result() const {
+        return result_;
+    }
+
+private:
+    bool live(uint64_t generation) const;
+    uint64_t generation_ = 0;
+    State state_ = State::idle;
+    Error result_ = Error::none;
+};
+
+struct Ticket {
+    uint32_t slot = 0;
+    uint64_t generation = 0;
+};
+
+// Bounded per-device FIFO for the initial non-NCQ transport. The adapter holds
+// its own lock around calls and owns every request buffer separately until
+// release succeeds. No callbacks or hardware waits occur under that lock.
+// One active command makes flush a fence for all earlier submitted requests.
+class Queue {
+public:
+    static constexpr unsigned capacity = 32;
+
+    explicit constexpr Queue(Geometry geometry) : geometry_(geometry) {}
+
+    Queue(const Queue&) = delete;
+    Queue& operator=(const Queue&) = delete;
+
+    bool submit(const Request&, Ticket&);
+    bool start(Ticket&, Request&);
+    bool cancel(Ticket);
+    bool finish(Ticket, Error);
+    bool quarantine(Ticket);
+    bool retire(Ticket);
+    bool release(Ticket);
+    bool inspect(Ticket, Lifecycle::State&, Error&) const;
+
+private:
+    struct Slot {
+        Lifecycle life;
+        Request request{};
+        uint64_t generation = 0, order = 0;
+    };
+
+    Slot* get(Ticket);
+    Geometry geometry_;
+    Slot slots_[capacity]{};
+    uint64_t order_ = 0;
+    bool stopped_ = false;
+};
+}

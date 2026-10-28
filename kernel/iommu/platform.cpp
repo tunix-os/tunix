@@ -1,4 +1,5 @@
 #include <kernel/iommu_platform.hpp>
+#include <kernel/ahci.hpp>
 #include <kernel/iommu_q35.hpp>
 #include <kernel/device_runtime.hpp>
 #include <kernel/device_provider.hpp>
@@ -32,27 +33,42 @@ constinit FaultIntake intake[max_units]{};
 
 void fault_irq(void* p) {
     auto& state = *static_cast<FaultIntake*>(p);
+    state.engine->begin_fault_intake();
     state.engine->mask_fault_interrupt();
     state.event.signal();
 }
 
 void fault_worker(void* p) {
     auto& state = *static_cast<FaultIntake*>(p);
-    state.event.wait();
-    Fault records[16];
-    size_t faults = 0;
-    bool overflow = false;
-    const bool valid = state.engine->faults(records, 16, faults, &overflow);
-    for (size_t i = 0; i < faults; ++i) {
-        KLOG(error, "iommu", "blocked requester=%x address=%x reason=%u",
-             uint64_t(records[i].requester), records[i].address, uint64_t(records[i].reason));
+    for (;;) {
+        state.event.wait();
+        state.event.reset();
+        Fault records[16];
+        size_t count = 0;
+        bool overflow = false;
+        const bool valid = state.engine->faults(records, 16, count, &overflow);
+        bool owned = valid;
+        for (size_t i = 0; i < count; ++i) {
+            owned &= ahci::fault(*state.engine, records[i].requester);
+        }
+        if (!owned || (overflow && !ahci::owns_engine(*state.engine))) {
+            ahci::contain();
+            debug::panic("iommu", "unexpected platform traffic; protection and backing retained");
+        }
+        if (overflow) {
+            ahci::contain(state.engine);
+            state.engine->end_fault_intake();
+            KLOG(error, "iommu", "kernel unit overflow; DMA retained, engine stays protected");
+            return; // Lost fault ownership: keep unit fault source masked.
+        }
+        state.engine->end_fault_intake();
+        if (!state.engine->unmask_fault_interrupt()) {
+            ahci::contain();
+            debug::panic("iommu", "fault rearm failed; backing retained");
+        }
+        if (state.engine->fault_pending())
+            fault_irq(&state);
     }
-    KLOG(error, "iommu", "normal runtime fault valid=%u overflow=%u records=%u", uint64_t(valid),
-         uint64_t(overflow), uint64_t(faults));
-    // This initial runtime grants no DMA/MSI authority. Every requester was
-    // stopped before takeover. Unexpected traffic is a platform contract failure;
-    // keep translation, tables and ownership intact rather than resuming firmware.
-    debug::panic("iommu", "unexpected platform traffic; protection and backing retained");
 }
 
 void initialize(void*) {
@@ -122,6 +138,9 @@ void initialize(void*) {
         }
         functions[bindings++] = &f;
     }
+    if (TUNIX_AHCI_BOOT && !ahci::enroll(engines, count, takeover, config)) {
+        return;
+    }
     // AMD interrupt tables are provisioned for the boot-enrolled DMA domains.
     // Complete enrollment before making any remapped IRQ source visible.
     if (!initialize_interrupts(engines, count, takeover)) {
@@ -145,6 +164,13 @@ void initialize(void*) {
         if (engines[i].fault_pending()) {
             fault_irq(&state);
         }
+    }
+    if (TUNIX_AHCI_BOOT && !ahci::start()) {
+        ahci::contain();
+        return;
+    }
+    if (TUNIX_AHCI_TEST) {
+        ahci::test();
     }
     success = transport.release();
     if (success) {

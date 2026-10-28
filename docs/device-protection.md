@@ -84,12 +84,23 @@ then launch the signed NIC role through the same group/lifecycle/grant policy as
 the laboratory. There is no identity DMA map or legacy manager FD. See
 [normal NIC startup](nic.md) for the capability-scoped Bash client and launch flags.
 
+The explicit `AHCI_BOOT=1` extension admits one additional isolated kernel-owned
+Q35 AHCI controller through the same whole-group registry; the chipset boot
+controller remains blocked. Its domain enrolls before IRQ initialization. See
+[storage](storage.md) for request/DMA lifetime and the reviewed provider limits.
+Fault intake attributes kernel storage requesters alongside userspace devices;
+unit overflow contains both kinds of owner. Hardware fault status and a software
+intake flag bracket attribution so rejected storage DMA cannot be reported as a
+successful read or write. No competing fault consumer or raw userspace disk
+authority is introduced.
+
 Common interrupt initialization pauses SCI delivery, retires disposable test
 routes, installs remapping and resumes SCI. AMD route preparation remains
 sleepable; commit masks interrupts briefly. Per-unit fault IRQs mask their source
 and wake an ordinary pinned worker. Bound engines use device-runtime fault intake
-and its attributed retirement/containment policy; engines without bindings retain
-fatal intake. Translation, ownership and backing remain intact on uncertain faults. Failures after selecting takeover stop boot; there is no partial hardware
+and its attributed retirement/containment policy; storage-only engines use the
+platform consumer with the same kernel-owner attribution. Engines without an
+admitted driver retain fatal handling for unexpected traffic. Translation, ownership and backing remain intact on uncertain faults. Failures after selecting takeover stop boot; there is no partial hardware
 rollback. General device attachment and physical handoff remain separate work.
 
 The normal platform summary reports:

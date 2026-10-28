@@ -16,6 +16,10 @@ topology; placement now prefers idle physical cores and applies bounded LLC affi
 NUMA placement and SMT capacity weighting remain deferred. Performance-only scheduler diagnostics and
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
+An opt-in [kernel block/AHCI backend](storage.md) now supports isolated virtual
+data disks, asynchronous reads/writes and cache flush. Filesystem integration
+remains the next storage milestone.
+
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
 The initial service authority uses compiled kernel role policy, with
 build-signed executable identity and controlled launch. A userspace policy daemon

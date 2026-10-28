@@ -94,5 +94,18 @@ int main() {
     assert(kernel::firmware::q35_allocation_profile({&f, Fixture::select, Fixture::read}));
     f.files[0x31].back() = '2';
     assert(!kernel::firmware::q35_allocation_profile({&f, Fixture::select, Fixture::read}));
+    const char* modes[] = {"io-error", "timeout", "iommu-fault", "requester-fault", "flush-error"};
+    for (unsigned i = 0; i < 5; ++i) {
+        f = valid();
+        auto& dir = f.files[0x19];
+        std::memset(dir.data() + 12, 0, 56);
+        std::memcpy(dir.data() + 12, "opt/tunix/ahci-test", sizeof("opt/tunix/ahci-test"));
+        dir[7] = std::strlen(modes[i]);
+        f.files[0x31] = Bytes(modes[i], modes[i] + std::strlen(modes[i]));
+        assert(kernel::firmware::ahci_test_mode({&f, Fixture::select, Fixture::read}) == i + 1);
+        assert(!f.accepted()); // Test selection never authorizes platform takeover.
+        f.files[0x31].back() = 'X';
+        assert(!kernel::firmware::ahci_test_mode({&f, Fixture::select, Fixture::read}));
+    }
     std::puts("PASS: bounded fw_cfg profile, byte order, duplication and refusal");
 }

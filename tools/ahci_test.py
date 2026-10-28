@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Exercise isolated AHCI disks; never opens a host block device."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import socket
+import hashlib
+import tempfile
+import time
+
+from smoke import LOCAL_QEMU, SGR
+from iommu_test import qmp_commands
+import pci_group_fixture
+import uefi
+
+
+FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
+                 'requester-fault': 4, 'flush-error': 5}
+
+
+def expected_marker(args):
+    if args.production:
+        return 'ahci: kernel controller ready disks=2'
+    if args.profile == 'normal':
+        return 'ahci-test: real reads/writes, queued flush, two ports and bounds passed'
+    if args.profile == 'group-denied':
+        return 'ahci: initialization refused'
+    return f'ahci-test: failure mode={FAILURE_MODES[args.profile]} retained=17 BME=0'
+
+
+def readback(qmp, qtest):
+    buses = qmp_commands(qmp, [('query-pci', {})])[0]
+    found = []
+    def visit(bus):
+        for device in bus['devices']:
+            if device.get('qdev_id') == 'storage':
+                found.append((device['bus'], device))
+            bridge = device.get('pci_bridge')
+            if bridge and 'devices' in bridge:
+                visit({'number': bridge['bus']['number'], 'devices': bridge['devices']})
+    for bus in buses:
+        visit(bus)
+    if len(found) != 1:
+        raise RuntimeError('missing independent storage controller in QMP')
+    bus, device = found[0]
+    base = next(region['address'] for region in device['regions'] if region['bar'] == 5)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(3)
+        sock.connect(str(qtest))
+        with sock.makefile('rwb') as stream:
+            def command(text):
+                stream.write((text + '\n').encode())
+                stream.flush()
+                result = stream.readline().decode().split()
+                if not result or result[0] != 'OK':
+                    raise RuntimeError('qtest readback failed')
+                return int(result[1], 0) if len(result) == 2 else None
+            original = command('inl 0xcf8')
+            try:
+                selector = 0x80000004 | (bus << 16) | (device['slot'] << 11) | (device['function'] << 8)
+                command(f'outl 0xcf8 {selector}')
+                pci_command = command('inw 0xcfc')
+            finally:
+                command(f'outl 0xcf8 {original}')
+            return {'bus': bus, 'bar5': base, 'pci_command': pci_command,
+                    'ghc': command(f'readl {base + 4}'),
+                    'ports': [{'ci': command(f'readl {base + 0x138 + p * 0x80}'),
+                               'clb': command(f'readl {base + 0x100 + p * 0x80}'),
+                               'tfd': command(f'readl {base + 0x120 + p * 0x80}')}
+                              for p in range(2)]}
+
+
+def run(args):
+    args.output.mkdir(parents=True, exist_ok=True)
+    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nic' if args.nic else '') + ('-production' if args.production else '')
+    serial = (args.output / (label + '.serial')).resolve()
+    serial.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(prefix='tunix-ahci-') as work:
+        work = Path(work)
+        data = []
+        for n in range(2):
+            path = work / f'data{n}.raw'
+            with path.open('wb') as f:
+                f.truncate(16 * 1024 * 1024)
+                f.write(bytes((i * 17 + n * 31) & 255 for i in range(65536)))
+            data.append(path)
+        qmp, qtest = work / 'qmp', work / 'qtest'
+        command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
+                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', '1G',
+                   '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0,snapshot=on',
+                   '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
+                   '-qmp', f'unix:{qmp},server=on,wait=off',
+                   '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null', '-S',
+                   '-nic', 'none', '-no-reboot', '-no-shutdown',
+                   '-trace', f'enable=ide_bus_exec_cmd,file={(args.output / (label + ".trace")).resolve()}',
+                   '-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
+                   '-device', 'ich9-ahci,id=storage,bus=storageport,addr=0',
+                   '-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1',
+                   '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
+                               'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
+                   *uefi.flags(args, work)]
+        if args.nic:
+            command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
+                        '-device', 'e1000e,id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
+        if args.profile not in ('normal', 'group-denied'):
+            command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={args.profile}']
+        for n, path in enumerate(data):
+            if n == 0 and args.profile in ('io-error', 'timeout', 'flush-error'):
+                command += ['-blockdev', json.dumps({'driver': 'file', 'node-name': 'file0', 'filename': str(path)}),
+                            '-blockdev', json.dumps({'driver': 'blkdebug', 'node-name': 'debug0', 'image': 'file0',
+                             'inject-error': [{'event': 'flush_to_disk' if args.profile == 'flush-error' else 'write_aio', 'errno': 5, 'once': True,
+                                              'delay-ns': 3000000000 if args.profile == 'timeout' else 0}]}),
+                            '-blockdev', json.dumps({'driver': 'raw', 'node-name': 'data0', 'file': 'debug0'})]
+            else:
+                command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
+            command += ['-device', f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report']
+        (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2))
+        with (args.output / (label + '.stderr')).open('w') as error:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=error, stderr=error)
+            try:
+                evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
+                (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
+                qmp_commands(qmp, [('cont', {})])
+                deadline = time.monotonic() + 90
+                exercised_input = False
+                marker = expected_marker(args)
+                while time.monotonic() < deadline:
+                    text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if '[panic]' in text and '\n' in text[text.index('[panic]'):]:
+                        if args.profile == 'group-denied' and 'ahci: initialization refused' in text:
+                            break
+                        raise RuntimeError('guest panic; see serial')
+                    if process.poll() is not None:
+                        raise RuntimeError('QEMU exited; see stderr')
+                    # Overflow closes the entire unit, including NIC admission.
+                    nic_ready = (not args.nic or args.profile == 'iommu-fault' or
+                                 'init: signed NIC service ready' in text)
+                    if marker in text and 'keytest: ready>' in text and nic_ready:
+                        if not exercised_input:
+                            qmp_commands(qmp, [('system_powerdown', {})])
+                            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})
+                                               for key in ['s', 't', 'o', 'r', 'a', 'g', 'e', 'ret']])
+                            exercised_input = True
+                        if 'keytest: received: storage' in text and 'fixed power-button event' in text:
+                            break
+                    time.sleep(.05)
+                else:
+                    raise RuntimeError('AHCI timeout; see serial')
+                qmp_commands(qmp, [('stop', {})])
+                hardware = readback(qmp, qtest)
+                (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
+                assert bool(hardware['pci_command'] & 4) == (args.profile == 'normal'), 'incorrect hardware BME'
+                # Kill without graceful QEMU shutdown to avoid relying on its final flush.
+                process.kill()
+                process.wait(timeout=10)
+                for n, path in enumerate(data):
+                    with path.open('rb') as f:
+                        expected = bytes((i * 17 + n * 31) & 255 for i in range(65536))
+                        assert f.read(65536) == expected, 'input disk region changed'
+                        if (args.profile == 'normal' and not args.production) or (args.profile == 'flush-error' and n == 0):
+                            expected = bytes((0xa5 ^ i ^ n) & 255 for i in range(65536))
+                            assert f.read(65536) == expected, 'persisted disk content mismatch'
+                        elif args.profile == 'iommu-fault' and n == 0:
+                            f.read(65536)  # Device may write partial/poisoned data before containment.
+                        assert not any(f.read()), 'write escaped requested extent'
+                (args.output / (label + '.hashes.json')).write_text(json.dumps({
+                    'kernel_image': hashlib.sha256(args.disk.read_bytes()).hexdigest(),
+                    'data': [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]}, indent=2))
+                if args.profile == 'normal' and not args.production:
+                    trace = (args.output / (label + '.trace')).read_text()
+                    assert trace.count('cmd 0xea') >= 2, 'ATA FLUSH CACHE EXT not observed'
+                if args.production:
+                    detail = 'production driver, keyboard and SCI startup; disks unchanged'
+                elif args.profile == 'group-denied':
+                    detail = 'whole-group refusal with host-verified BME=0'
+                elif args.profile == 'normal':
+                    detail = 'real DMA/IRQ, FIFO flush and host-verified persistent bytes'
+                else:
+                    detail = 'failure containment, retained backing and OS progress'
+                print(f'PASS: AHCI {label} {detail}')
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--disk', required=True, type=Path)
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
+    parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied'], default='normal')
+    parser.add_argument('--nic', action='store_true')
+    parser.add_argument('--production', action='store_true')
+    uefi.arguments(parser)
+    args = parser.parse_args()
+    if args.production and args.profile != 'normal':
+        parser.error('--production requires --profile normal')
+    run(args)

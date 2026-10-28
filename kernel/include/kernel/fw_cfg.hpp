@@ -12,4 +12,5 @@ struct FwCfg {
 // protocol; rejects duplicates, wrong sizes, selectors and profile versions.
 bool q35_iommu_profile(FwCfg);
 bool q35_allocation_profile(FwCfg);
+unsigned ahci_test_mode(FwCfg);
 }

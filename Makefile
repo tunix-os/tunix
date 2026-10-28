@@ -30,6 +30,8 @@ help:
 	  'make debug            Boot raw disk paused with GDB server on :1234' \
 	  'make smoke            Verify memory and interrupt self-tests in QEMU' \
 	  'make test             Run host memory, ACPI, deferred-work tests with ASan/UBSan' \
+	  'make test-ahci         Check kernel SATA DMA, flush and containment (also -uefi)' \
+	  'make test-block        Check block request lifetime, queueing and cancellation' \
 	  'make test-queued-spinlock  Opt-in 16-thread host contention stress (CPU intensive)' \
 	  'make test-service-signing  Check Ed25519/SHA-512 records and build-key lifetime' \
 	  'make test-service-policy   Check compiled service-role ceilings and denial rules' \

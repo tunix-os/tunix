@@ -380,7 +380,10 @@ bool Engine::unmask_fault_interrupt() {
 }
 
 bool Engine::fault_pending() const {
-    return scope_.vendor == Vendor::amd && ((read64(0x2020) & 1) || read64(0x2018) != event_head_);
+    if (scope_.vendor == Vendor::intel) {
+        return read32(0x34) & 0x7f; // Pending records, overflow or command/log errors.
+    }
+    return (read64(0x2020) & 1) || read64(0x2018) != event_head_;
 }
 
 bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bool write,
@@ -399,7 +402,7 @@ bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bo
     return invalidate(domain, completion);
 }
 
-bool Engine::unmap(Domain& domain, uint64_t iova) {
+bool Engine::unmap(Domain& domain, uint64_t iova, Completion* completion) {
     if (!healthy() || !domain.attached || !iova || iova >= (1ull << 21) || (iova & 4095)) {
         return false;
     }
@@ -409,7 +412,7 @@ bool Engine::unmap(Domain& domain, uint64_t iova) {
     }
     *entry = 0;
     publish(entry, 8);
-    return invalidate(domain);
+    return invalidate(domain, completion);
 }
 
 bool Engine::block(Domain& domain, Completion* completion) {

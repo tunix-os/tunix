@@ -29,6 +29,10 @@ The bundled `/bin/service-demo [copied|shared|both]` exercises the reference ser
 `make -j2 benchmark-service` records pinned copied/shared baselines and mixed-client
 progress/latency; see [service measurements](docs/service-benchmark.md).
 
+An opt-in [kernel block/AHCI backend](docs/storage.md) now supports isolated virtual
+data disks, asynchronous reads/writes and cache flush. Filesystem integration
+remains the next storage milestone.
+
 Device-protection work is in progress. Normal boot uses `PCI_DISCOVERY=auto`
 and a persistent uACPI runtime: ACPI-mode/namespace initialization, controlled
 live regions, firmware reservations, conservative `_OSC` queries and SCI events.
