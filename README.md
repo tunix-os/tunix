@@ -36,7 +36,9 @@ including kernel link/unlink/rename and reserved writeback resources. Disk
 partition discovery and read-only MBR/GPT views with enforced media write exclusion
 are implemented. A [read-only FAT32 backend](docs/fat32.md) now provides disk files through
 the VFS, including long names and fragmented reads. Normal boot retains the
-embedded root; ext2, disk executables and public mutation syscalls remain future work.
+embedded root. [Read-only ext2](docs/ext2.md) now adds native ownership/modes, access ACLs,
+hard links and confined symlinks. Disk executables and public mutation syscalls
+remain future work.
 
 Device-protection work is in progress. Normal boot uses `PCI_DISCOVERY=auto`
 and a persistent uACPI runtime: ACPI-mode/namespace initialization, controlled

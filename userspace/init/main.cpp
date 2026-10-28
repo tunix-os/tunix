@@ -1020,7 +1020,7 @@ void irq_tests() {
 #endif
 }
 
-#if TUNIX_FAT32_TEST
+#if TUNIX_FAT32_TEST || TUNIX_EXT2_TEST
 #include <pthread.h>
 #include <dirent.h>
 static unsigned disk_seen[4096];
@@ -1047,6 +1047,9 @@ static void* disk_reader(void* p) {
     }
 }
 
+#endif
+
+#if TUNIX_FAT32_TEST
 static void fat32_tests() {
     int fd = open("/mnt/hello.txt", O_RDONLY);
     check(fd >= 0, "disk hello open");
@@ -1112,6 +1115,142 @@ static void fat32_tests() {
 }
 #endif
 
+#if TUNIX_EXT2_TEST
+#include <unistd.h>
+#include <fcntl.h>
+#include <tunix/capability.h>
+
+static void ext2_tests() {
+    char bytes[128]{};
+    const char* paths[] = {"/mnt/hello", "/mnt/hard", "/mnt/relative", "/mnt/absolute",
+                           "/mnt/longlink"};
+    for (auto path : paths) {
+        const int fd = open(path, O_RDONLY);
+        check(fd >= 0 && read(fd, bytes, sizeof(bytes)) == 25 &&
+                  !strcmp(bytes, "Hello from ext2 on disk!\n") && close(fd) == 0,
+              "ext2 file/link read");
+    }
+    struct stat a{}, b{};
+    check(stat("/mnt/hello", &a) == 0 && stat("/mnt/hard", &b) == 0 && a.st_ino == b.st_ino &&
+              a.st_nlink == 2 && a.st_uid == 70000 && a.st_gid == 80000,
+          "ext2 hard link stat");
+    check(fstatat(AT_FDCWD, "/mnt/relative", &a, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(a.st_mode) &&
+              a.st_size == 5,
+          "ext2 nofollow stat");
+    check(open("/mnt/relative", O_RDONLY | O_NOFOLLOW) == -1 && errno == ELOOP,
+          "ext2 nofollow open");
+    check(open("/mnt/loop", O_RDONLY) == -1 && errno == ELOOP, "ext2 loop bound");
+    check(open("/mnt/loop", O_RDONLY | O_CREAT | O_EXCL) == -1 && errno == EEXIST,
+          "ext2 exclusive creation does not follow links");
+    check(open("/mnt/hello", O_WRONLY) == -1 && errno == EROFS, "ext2 readonly");
+    char* program_args[] = {const_cast<char*>("/mnt/program"), nullptr};
+    check(execve(program_args[0], program_args, nullptr) == -1 && errno == ENOTSUP,
+          "ext2 disk execution remains gated");
+    int fd = open("/mnt/payload", O_RDONLY);
+    check(fd >= 0, "ext2 payload");
+    const off_t offsets[] = {0, 11000, 275000, 123, 1000000};
+    for (auto offset : offsets) {
+        check(lseek(fd, offset, SEEK_SET) == offset &&
+                  read(fd, bytes, sizeof(bytes)) == sizeof(bytes),
+              "ext2 indirect seek/read");
+        for (unsigned i = 0; i < sizeof(bytes); ++i)
+            check(uint8_t(bytes[i]) == uint8_t((offset + i) * 13 + (offset + i) / 257),
+                  "ext2 payload bytes");
+    }
+    check(close(fd) == 0, "ext2 payload close");
+    fd = open("/mnt/sparse", O_RDONLY);
+    check(fd >= 0 && fstat(fd, &a) == 0 && a.st_blocks * 512 < a.st_size, "ext2 sparse metadata");
+    check(lseek(fd, a.st_size - 128, SEEK_SET) == a.st_size - 128 && read(fd, bytes, 128) == 128,
+          "ext2 triple indirect");
+    for (char byte : bytes)
+        check(!byte, "ext2 sparse data");
+    check(close(fd) == 0, "ext2 sparse close");
+    auto* directory = opendir("/mnt");
+    check(directory, "ext2 opendir");
+    bool found = false;
+    while (auto* entry = readdir(directory))
+        if (!strcmp(entry->d_name, "acl"))
+            found = true;
+    check(found && closedir(directory) == 0, "ext2 enumeration");
+
+    // Kernel-owned ACL snapshots are shared by pathname search, open, access,
+    // chdir and fchdir. Existing descriptors retain their admitted rights.
+    const int inherited = open("/mnt/acl", O_RDONLY);
+    const int searchfd = open("/mnt/search", O_RDONLY | O_DIRECTORY);
+    check(inherited >= 0 && searchfd >= 0, "ext2 authority fixtures");
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        auto child = fork();
+        check(child >= 0, "ext2 credential fork");
+        if (!child) {
+            gid_t groups[] = {3001};
+            check(setgroups(scenario == 2 ? 1 : 0, groups) == 0 && setgid(4000) == 0,
+                  "ext2 group setup");
+            if (scenario == 3)
+                check(setresuid(1002, 1001, 0) == 0, "ext2 real/effective IDs");
+            else
+                check(setuid(scenario == 0 ? 1001 : 1002) == 0, "ext2 uid setup");
+            const bool allowed = scenario != 1;
+            const int file = open("/mnt/acl", O_RDONLY);
+            check(allowed ? file >= 0 : file == -1 && errno == EACCES, "ext2 ACL named user/group");
+            if (file >= 0)
+                close(file);
+            check(access("/mnt/acl", R_OK) == (scenario == 0 || scenario == 2 ? 0 : -1),
+                  "ext2 access real IDs");
+            check(faccessat(AT_FDCWD, "/mnt/acl", R_OK, AT_EACCESS) == (allowed ? 0 : -1),
+                  "ext2 effective access");
+            const bool search = scenario == 0 || scenario == 3;
+            check(chdir("/mnt/search") == (search ? 0 : -1), "ext2 ACL directory search");
+            check(fchdir(searchfd) == (search ? 0 : -1), "ext2 ACL fchdir");
+            const int nested = open("/mnt/search/file", O_RDONLY);
+            check(search ? nested >= 0 : nested == -1 && errno == EACCES, "ext2 traversal search");
+            if (nested >= 0)
+                close(nested);
+            check(lseek(inherited, 0, SEEK_SET) == 0 && read(inherited, bytes, sizeof(bytes)) > 0,
+                  "ext2 admitted FD rights");
+            _exit(0);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+              "ext2 credential child");
+    }
+    close(inherited);
+    close(searchfd);
+    const int base = open("/mnt", O_RDONLY | O_DIRECTORY);
+    check(base >= 0, "ext2 capability base");
+    auto child = fork();
+    check(child >= 0, "ext2 capability fork");
+    if (!child) {
+        check(!tunix_cap_enter(), "ext2 capability enter");
+        const int file = openat(base, "relative", O_RDONLY);
+        check(file >= 0 && close(file) == 0, "ext2 confined relative link");
+        check(openat(base, "absolute", O_RDONLY) == -1 && errno == EPERM,
+              "ext2 absolute link escape");
+        check(openat(base, "parent", O_RDONLY) == -1 && errno == EPERM, "ext2 parent link escape");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "ext2 capability child");
+    close(base);
+    fd = open("/mnt/records", O_RDONLY);
+    check(fd >= 0, "ext2 records");
+    const auto duplicate = dup(fd);
+    check(duplicate >= 0, "ext2 duplicate");
+    DiskReader readers[2]{{fd}, {duplicate}};
+    pthread_t workers[2];
+    for (unsigned i = 0; i < 2; ++i)
+        check(!pthread_create(&workers[i], nullptr, disk_reader, &readers[i]),
+              "ext2 concurrent reader");
+    for (unsigned i = 0; i < 2; ++i)
+        check(!pthread_join(workers[i], nullptr) && !readers[i].failed, "ext2 reader join");
+    for (auto count : disk_seen)
+        check(count == 1, "ext2 shared offset");
+    close(fd);
+    close(duplicate);
+    print("userspace: ext2 disk files, ACL permissions and confined symlinks passed\n");
+}
+#endif
+
 extern "C" int main(int argc, char** argv, char**) {
     check(argc == 1 && argv && getpid() == 1 && getppid() == 0 && gettid() == 1,
           "init identity/stack");
@@ -1119,6 +1258,9 @@ extern "C" int main(int argc, char** argv, char**) {
     print("Hello world from userspace (ring 3)!\n");
 #if TUNIX_FAT32_TEST
     fat32_tests();
+#endif
+#if TUNIX_EXT2_TEST
+    ext2_tests();
 #endif
 #if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
     nic_tests();

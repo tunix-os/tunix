@@ -1,0 +1,180 @@
+# Read-only ext2
+
+Tunix now reads ext2 through kernel-owned partition views, the shared block cache,
+and AHCI. The backend exposes regular files, directories, hard links and symlinks
+through the existing VFS. It imports uid/gid, mode, link count, allocated sectors
+and second-resolution timestamps, and enforces access ACLs. Normal boot still
+uses the embedded root; the explicit storage fixture mounts a disposable ext2
+partition at `/mnt`.
+
+This completes Step 3 for the bounded virtual-provider profile in the
+[filesystem plan](filesystem-plan.md). Disk executable snapshots are next.
+Writable files, ACL mutation/inheritance, privileged execution, ordinary userspace
+mount/unmount and physical storage qualification remain separate milestones.
+
+## Format admission
+
+`ext2::Volume` operates on stable `partition::Reader` bytes and caller-owned
+`Workspace`. The workspace must outlive the volume; open may overwrite it on
+failure and must not share it with a live volume. Publication occurs only after
+geometry, metadata extents and the root inode validate. Concurrent reads use
+independent local scratch. The VFS owner places the workspace on the heap.
+
+The initial profile accepts Linux-created revision 0/1 ext2 with 1-, 2- or 4-KiB
+blocks and 128- or 256-byte inodes. The only admitted optional feature bits are
+`ext_attr`, `filetype`, `sparse_super` and `large_file`. Unknown compatible bits
+are also refused deliberately. Journals/recovery, resize inodes, directory
+indexes, extents, metadata checksums, fragmentation, inline file data and other
+ext4 features are not supported. A clean superblock and empty orphan chain are
+required. This is stricter than general Linux read-only mounting.
+
+Use explicit formatting options rather than distribution defaults:
+
+```sh
+mke2fs -t ext2 -F -b 1024 -I 256 \
+  -O none,filetype,ext_attr,sparse_super,large_file IMAGE
+```
+
+The command is a format example, not an ordinary Tunix build step. Tests create
+throwaway images; normal builds never format a user's persistent image.
+
+Geometry is capped at 1024 block groups. Group metadata must fit in its own group,
+exclude primary/backup superblock and descriptor extents, avoid overlap, and be
+marked allocated. File maps cannot reference those structural metadata extents
+or unallocated blocks. Direct, single-, double- and triple-indirect reads check
+each visited pointer and reject cycles along that path. Holes return zeroes only
+for regular files; directory/symlink holes fail. Inode flags and sizes must fit
+the supported representation. Directories are limited to 16 MiB; record sizes,
+boundaries, names, inode references and type agreement are checked. Lookup scans
+the whole directory and refuses duplicate matching names.
+
+This reader is not fsck. It does not exhaustively walk unused indirect branches,
+prove global single ownership of all data blocks, or reconcile every free-space
+summary. Structural corruption encountered during lookup/read fails with an
+error. Offline e2fsck remains the repair tool. Stable views exclude Tunix raw
+mutation but do not protect against an external host writer changing an image.
+Live qualification uses 512-byte logical sectors; 4-KiB filesystem blocks are
+independent of a device's logical sector size.
+
+## Permissions and ACLs
+
+Published inode metadata is immutable for the admitted media epoch. The common
+VFS permission path calls the backend's cached authorization function for search,
+open, access/faccessat, chdir/fchdir and executable access. No ACL lookup requires
+I/O, allocation or a long-held descriptor lock after inode publication. Access
+uses real IDs unless AT_EACCESS is selected; open/search use effective IDs and
+supplementary groups. Already opened descriptors keep their admitted rights.
+
+`security::PosixAcl` implements the Linux-compatible POSIX.1e draft access model:
+owner first, then a matching named user, then matching groups, then other. The
+mask bounds named-user/group permissions. A matched but insufficient class does
+not fall through to other, and one matching group entry must grant the entire
+request; permissions from separate group entries are not combined. The existing
+root override remains, including the regular-file execute-bit requirement.
+
+The ext2 version-1 encoding is decoded from external xattr blocks and from the
+inode-body representation produced by current e2fsprogs. External block headers,
+reference counts, entry/value bounds and overlaps are validated. Identical shared
+value ranges are allowed; partial overlaps are not. ACLs are capped at 64 entries,
+with strict tag ordering, unique/sorted named IDs, permissions, required entries
+and masks. Access ACL owner/group-class/other permissions must agree with mode
+bits. Duplicate access/default ACLs across storage locations are refused.
+Malformed metadata never silently falls back to mode-only authorization.
+
+Default ACLs are validated on directories but do not control access to the
+containing directory. Their inheritance and mutation APIs belong to the writable
+stages. ACLs on symlinks and default ACLs on non-directories are refused. Xattr
+locations are bounded to 128 entries each; external values, multi-block xattrs
+and unknown ACL versions are unsupported. Other bounded xattrs confer no
+capabilities or authenticated service identity. Generic get/setxattr and libc
+ACL management APIs are not implemented yet.
+
+## Namespace, symlinks and lifetime
+
+Names are case-sensitive byte strings, with NUL and `/` forbidden within a
+component; no Unicode folding or normalization is performed. Inodes are interned
+by disk inode number in a 64-bucket cache, preserving hard-link identity. The
+cache retains at most 1024 inodes including root and has no eviction yet; new
+identities beyond that bound return ENOSPC. Dentries own parent/inode pins.
+Directory ancestor cycles are refused. Dot entries come from VFS ancestry,
+not untrusted on-disk parent pointers.
+
+Dentries are currently recreated on lookup. Consequently ext2 cannot host nested
+mounts until stable dentry caching is implemented; MountBinding rejects that
+cover operation. The ext2 root can be mounted over an embedded/managed directory.
+Only regular files, directories and symlinks are admitted. Special disk nodes do
+not grant device access and are refused rather than dynamically instantiated.
+
+Symlinks may store their targets inline or in ordinary blocks. The shared resolver
+allows at most 40 expansions and a 4095-byte expanded pathname. Relative targets
+start at the containing directory; absolute targets start at the VFS root.
+Each expanded component receives the normal search-permission check. O_NOFOLLOW
+rejects a final link with ELOOP; fstatat/faccessat support AT_SYMLINK_NOFOLLOW.
+Exclusive creation checks an existing final link without following it. There is
+no new readlink syscall or public symlink-creation API in this checkpoint.
+
+Capability-mode directory delegation retains its existing strict policy: both
+literal paths and every expanded target reject absolute paths and any `..`
+component with EPERM, including otherwise harmless internal parent traversal.
+Relative links without those components work through the delegated directory.
+The topology read lease prevents rename/mount changes throughout resolution;
+symlink buffers are heap-backed and allocated only when needed.
+
+`ext2::Filesystem` owns the slice, workspace and mount. Its lifecycle requires
+external serialization. Reset detaches, closes new inode publication and retires
+cache references outside the index lock. Existing files remain readable and keep
+media write exclusion until final reclamation. File reads use the shared VFS
+offset reservation; dup/fork serialize offsets without holding the position
+mutex across I/O or checked user copies. Readdir uses physical byte cookies and
+copies records before advancing the public offset.
+
+Mode/set-ID bits are reported but do not authorize disk execution yet. The loader
+still accepts only embedded immutable image backing. Ordinary read-only opens
+and stat must not be mistaken for an executable snapshot or privilege transition.
+
+## Validation
+
+Install `e2fsprogs acl` alongside the existing tools. Tests use ordinary temporary
+files, mke2fs/debugfs and offline e2fsck; no mounts, loop devices or host-disk writes.
+
+```sh
+make -j8 test test-ext2 check-gpr
+make -j8 test-ext2-io IOMMU_TEST_VENDOR=amd
+make -j8 test-ext2-io-uefi IOMMU_TEST_VENDOR=amd
+make -j8 test-ext2-io IOMMU_TEST_VENDOR=intel
+make -j8 test-ext2-io-uefi IOMMU_TEST_VENDOR=intel
+```
+
+Run VMs sequentially. `test-posix-acl` is a production-helper sanitizer test in
+`make test`. `test-ext2` is explicit because it requires external tools; it covers
+three block sizes, both inode sizes, inline/external ACLs, hard links, sparse and
+indirect reads, inline/block symlinks, high uid/gid bits, malformed superblocks,
+metadata references, pointer cycles, directory records, ACLs and read failures.
+Fixture source and output stay under BUILD_DIR. A fixture-only e2fsck repair
+reconciles debugfs-created sparse-file bookkeeping before a clean read-only check.
+
+The live targets build EXT2_TEST=1/AHCI_BOOT=1/AHCI_TEST=1, SELF_TESTS=0,
+SCHED_DEBUG=0 and BASH=0 images. They exercise retained-file/media lifetime,
+userspace reads/seek/readdir, duplicate offsets, hard-link identity, imported
+ownership, ACL-based search/open/access/chdir, real/effective IDs, confined link
+refusal and the disk-exec gate. NIC, keyboard/SCI and unchanged disk hashes remain
+required. These are emulator functional checks, not hardware or performance
+qualification. Evidence is retained under `build/ext2/results` and
+`build/ext2/checkpoint`; inspect completed return codes before interpreting a run.
+
+Format references: Linux's [superblock](https://www.kernel.org/doc/html/latest/filesystems/ext4/super.html),
+[inode](https://www.kernel.org/doc/html/latest/filesystems/ext4/inodes.html) and
+[xattr](https://www.kernel.org/doc/html/latest/filesystems/ext4/attributes.html)
+documentation describes the shared disk fields. The admitted feature set above
+is Tunix-specific; those references do not imply ext4 support. The Linux
+[ext2 ACL layout](https://github.com/torvalds/linux/blob/v6.17/fs/ext2/acl.h) and
+[ACL permission implementation](https://github.com/torvalds/linux/blob/v6.17/fs/posix_acl.c)
+provide interoperability references, not Tunix service or mount authority.
+
+Validated on 2026-10-28: full host suite/GPR audit; 1/2/4-KiB blocks and
+128/256-byte inode fixtures under sanitizers; four AMD-Vi/VT-d BIOS/UEFI
+production profiles; an AMD-Vi debug boot; four-CPU userspace, FAT32, Bash and
+UEFI/framebuffer keyboard regressions; required MWAITX/AUTO/masked services.
+Required MWAITX recorded actual hardware attempts and zero PAUSE fallback.
+Completed reports are `build/ext2/checkpoint/results.json`, `final.json` and
+`debug.json`, with separate affinity reports and per-profile serial/hash evidence.

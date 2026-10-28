@@ -169,6 +169,7 @@ enum tunix_errno {
     TU_ENOTSUP = 95,
     TU_EOVERFLOW = 75,
     TU_ENAMETOOLONG = 36,
+    TU_ELOOP = 40,
     TU_ETIMEDOUT = 110
 };
 
@@ -326,6 +327,7 @@ enum {
     TU_O_APPEND = 0x400,
     TU_O_NONBLOCK = 0x800,
     TU_O_DIRECTORY = 0x10000,
+    TU_O_NOFOLLOW = 0x20000,
     TU_O_CLOEXEC = 0x80000,
     TU_F_DUPFD = 0,
     TU_F_GETFD = 1,
@@ -342,7 +344,8 @@ enum {
     TU_S_IFMT = 0170000,
     TU_S_IFREG = 0100000,
     TU_S_IFDIR = 0040000,
-    TU_S_IFCHR = 0020000
+    TU_S_IFCHR = 0020000,
+    TU_S_IFLNK = 0120000
 };
 
 /* Fixed-width tunix layout, not a claim of Linux struct/binary compatibility. */

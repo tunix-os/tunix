@@ -21,7 +21,7 @@ behavior; keep these instructions updated when contracts or commands change.
 - Boot through BIOS or x86-64 UEFI GRUB using Multiboot2. BIOS uses raw sectors;
   the EFI image uses a FAT32 ESP read by firmware/GRUB. Tunix still needs no disk
   filesystem for normal boot. An opt-in read-only FAT32 kernel backend is available;
-  ext2 and writable disk filesystems remain future work.
+  read-only ext2 is also integrated, while writable disk filesystems remain future work.
 - Keep visible VGA text or UEFI RGB framebuffer output as well as COM1 serial/debug output. The kernel prints
   `Hello world from tunix (x86_64 kernel)!` during boot.
 
@@ -1164,7 +1164,7 @@ real DMA/INTx/flush, injected errors/timeouts/faults and group refusal. Retain
 runner readbacks/hashes. Include production (`AHCI_TEST=0`) and debug boots,
 NIC/unit-containment regressions and explicit MWAITX/AUTO/masked service coverage
 for shared ownership/fault changes. Live logical sectors are 512 bytes; 4096-byte
-logical sectors have host-only coverage. NCQ, recovery, physical storage, ext2, writable disk
+logical sectors have host-only coverage. NCQ, recovery, physical storage, writable disk
 filesystems and disk executables remain later work. Do not enable data disks
 or overwrite persistent images implicitly in ordinary build/run targets.
 
@@ -1256,7 +1256,7 @@ ordinary AHCI failure profiles require uncertain writes to block read admission.
 IOMMU vendors; the explicit AHCI `partitions` profile validates real cached reads
 and unchanged disks with a live NIC and keyboard/SCI. Retain `build/partition`
 evidence. Four-KiB logical sectors are host-only coverage. Read-only FAT32 is
-now integrated; ext2 and permissions/ACL integration remain the next Step 3 work.
+now integrated; the subsequent ext2 checkpoint adds permissions/ACL integration.
 
 ## Read-only FAT32 (2026-10-28)
 
@@ -1295,3 +1295,44 @@ whole-disk hashes. No host mounts, loop devices or persistent data images are us
 Keep full host/GPR, userspace/UEFI/keyboard/Bash and service MWAITX/AUTO/masked
 regressions when changing common VFS ownership/offset contracts. Local results
 are under `build/fat32/checkpoint` and `build/fat32/results`.
+
+
+## Read-only ext2 and ACLs (2026-10-28)
+
+Read `docs/ext2.md` and the Step 3 checkpoint before filesystem work. The kernel
+backend supports a strict plain-ext2 feature profile, 1/2/4-KiB blocks, 128/256-byte
+inodes, direct through triple-indirect maps, sparse regular files, hard links and
+inline/block symlinks. `Volume::open` borrows a caller-owned Workspace through
+final retirement; never reuse it for another open while the volume is live.
+Stable partition views pin the media epoch through the last surviving file.
+Root remains embedded in normal boot; mounts are explicit kernel operations.
+
+`PosixAcl` validates ext2 version-1 access/default encodings, both external and
+inode-body xattrs. Access ACLs must match inode mode projection; malformed metadata
+cannot fall back to mode checks. Default ACL inheritance/mutation and ACL-management
+syscalls remain later work. VFS `Filesystem::authorize` and `metadata` callbacks
+consume immutable state without I/O/allocations. Every pathname/search/access/open/
+chdir/fchdir check must use `vfs::permitted`, preserving real/effective ID selection.
+Descriptor rights already admitted survive credential changes.
+
+The common resolver supports at most 40 symlink expansions and 4095 expanded bytes.
+Capability-directory paths reject absolute and `..` components at every expansion,
+not just on the original syscall string. O_NOFOLLOW and AT_SYMLINK_NOFOLLOW have
+real link behavior now. Disk readlink/creation syscalls remain absent. The loader
+still requires embedded image backing: stored execute/set-ID bits confer no disk
+execution or service authority before the later executable/credential stages.
+
+ext2 retains at most 1024 interned inodes, 1024 geometry groups and 16-MiB
+directories. Like FAT32, it refuses nested mount covers pending stable dentry
+caching. Unknown features/types fail closed. This is not an exhaustive fsck or
+physical storage qualification. Read the documented format flags before creating
+fixtures; distribution-default mke2fs features may be unsupported.
+
+`test-posix-acl` is sanitizer coverage in `make test`. Explicit `test-ext2` needs
+e2fsprogs/acl and checks production parsing against standard-tool images.
+`test-ext2-io`/`-uefi` use a separate EXT2_TEST=1/AHCI_BOOT=1/AHCI_TEST=1 build
+and disposable disks. Run AMD-Vi/VT-d BIOS/UEFI sequentially and retain disk hashes,
+serial/readbacks and host reports. Include common VFS/userspace, FAT32, Bash,
+UEFI/keyboard and required MWAITX/AUTO/masked service regressions. Evidence is in
+`build/ext2/checkpoint` and `build/ext2/results`. Next is Step 4's owning disk
+executable snapshots; writable ext2/ACL mutation/set-ID transitions remain later.

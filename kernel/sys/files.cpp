@@ -1,5 +1,6 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/vfs.hpp>
+#include <kernel/vfs_nodes.hpp>
 
 namespace kernel::user {
 namespace {
@@ -40,8 +41,8 @@ long pathname(Space& space, uintptr_t address, char* output, size_t capacity) {
     return -TU_ENAMETOOLONG;
 }
 
-// No symlinks exist in the immutable namespace. Reject parent components rather
-// than normalizing them, so a delegated directory cannot escape through '..'.
+// Preserve the strict delegated-directory policy for literal paths. The VFS
+// applies the same absolute/parent-component rejection to every symlink target.
 bool confined_path(const char* name) {
     if (*name == '/')
         return false;
@@ -109,20 +110,21 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         if (base_error)
             return base_error;
         if (operation == TU_OPEN || operation == TU_OPENAT)
-            return vfs::open(files, base, name, unsigned(at ? c : b), &authority);
+            return vfs::open(files, base, name, unsigned(at ? c : b), &authority, confined);
         if (operation == TU_FSTATAT && (d & ~uint64_t(TU_AT_SYMLINK_NOFOLLOW)))
             return -TU_EINVAL;
         vfs::Path node;
-        const auto lookup_error = vfs::resolve(base, name, node, &authority);
+        const auto lookup_error =
+            vfs::resolve(base, name, node, &authority, confined,
+                         !((operation == TU_FSTATAT || operation == TU_FACCESSAT) &&
+                           (d & TU_AT_SYMLINK_NOFOLLOW)));
         if (lookup_error)
             return lookup_error;
         if (operation == TU_CHDIR) {
             if (!vfs::directory(*node))
                 return -TU_ENOTDIR;
-            // Dentry metadata is immutable; retrieve mode through stat.
-            tunix_stat metadata;
-            vfs::stat(*node, metadata);
-            if (!authority.allows(metadata.st_mode, metadata.st_uid, metadata.st_gid, 1))
+            // Share the backend's mode/ACL decision with pathname search.
+            if (!vfs::permitted(*node->node, authority, 1))
                 return -TU_EACCES;
             set_directory(process, node);
             return 0;
@@ -131,7 +133,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         vfs::stat(*node, status);
         if (access_check) {
             const unsigned mode = unsigned(at ? c : b);
-            if (!authority.allows(status.st_mode, status.st_uid, status.st_gid, mode)) {
+            if (!vfs::permitted(*node->node, authority, mode)) {
                 return -TU_EACCES;
             }
             // Only character-device contents are writable in this namespace.

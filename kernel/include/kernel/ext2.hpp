@@ -1,0 +1,61 @@
+#pragma once
+#include <kernel/partition.hpp>
+#include <kernel/posix_acl.hpp>
+
+namespace kernel::ext2 {
+constexpr unsigned group_limit = 1024;
+constexpr uint64_t directory_limit = 16 * 1024 * 1024;
+
+struct Group {
+    uint32_t block_bitmap, inode_bitmap, table, prefix_end;
+};
+
+struct Workspace {
+    Group groups[group_limit];
+    uint8_t scratch[4096]; // Open-time only; ordinary concurrent reads use local scratch.
+};
+
+struct Inode {
+    uint32_t number = 0, uid = 0, gid = 0, sectors = 0, atime = 0, mtime = 0, ctime = 0;
+    uint16_t mode = 0, links = 0;
+    uint64_t size = 0;
+    uint32_t blocks[15]{};
+    char inline_link[60]{};
+    bool fast_link = false;
+    security::PosixAcl access;
+};
+
+struct Entry {
+    uint32_t inode = 0;
+    uint8_t type = 0;
+    uint64_t next = 0;
+    char name[256]{};
+};
+
+// Stable read-only bytes and caller-owned geometry workspace must outlive Volume.
+// Publication is all-or-none; open failures may overwrite the scratch workspace.
+class Volume {
+public:
+    long open(partition::Reader, Workspace&);
+    long inode(uint32_t, Inode&) const;
+    long read(const Inode&, uint64_t offset, void*, size_t) const;
+    long next(const Inode& directory, uint64_t& cursor, Entry&) const;
+    long lookup(const Inode& directory, const char*, Inode&) const;
+
+    unsigned block_bytes() const {
+        return block_bytes_;
+    }
+
+private:
+    partition::Reader reader_{};
+    const Group* groups_ = nullptr;
+    uint64_t bytes_ = 0;
+    uint32_t block_bytes_ = 0, blocks_ = 0, inodes_ = 0, first_ = 0, per_group_ = 0,
+             inodes_per_group_ = 0, group_count_ = 0, inode_bytes_ = 0, table_blocks_ = 0,
+             incompat_ = 0, compat_ = 0, readonly_ = 0;
+    long bytes(uint64_t, void*, size_t) const;
+    long allocated(uint32_t block) const;
+    long map(const Inode&, uint64_t logical, uint32_t& physical) const;
+    long attributes(uint32_t block, Inode&, bool& defaults) const;
+};
+}

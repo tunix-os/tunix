@@ -1,9 +1,10 @@
 # Kernel block I/O and AHCI
 
 The first storage milestone provides kernel block requests and a bounded AHCI
-backend. Explicit kernel mounts now expose [read-only FAT32](fat32.md) files
+backend. Explicit kernel mounts now expose [read-only FAT32](fat32.md) and
+[ext2](ext2.md) files
 through the VFS. Raw disk descriptors and disk executables are not implemented.
-The remaining ext2, writable FAT32, VFS, ACL and privileged-exec work
+The remaining writable filesystems, VFS, ACL mutation and privileged-exec work
 is recorded in [the filesystem plan](filesystem-plan.md).
 
 ## Admission and boot
@@ -179,7 +180,7 @@ AHCI tests require retained uncertain mutations to reject read admission.
 `test-block-device` checks the integrated backend call and request-charge lifecycle.
 Evidence is under `BUILD_DIR/partition/results`; util-linux reports are under
 `BUILD_DIR/partition/tools`. The separate [FAT32 checkpoint](fat32.md) now uses
-these views; ext2 integration remains pending.
+these views, as does the subsequent [ext2 checkpoint](ext2.md).
 
 ## Block transport validation
 

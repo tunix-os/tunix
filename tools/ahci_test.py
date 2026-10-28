@@ -14,6 +14,7 @@ from iommu_test import qmp_commands
 import pci_group_fixture
 import partition_fixture
 import fat32_fixture
+import ext2_fixture
 import uefi
 
 
@@ -24,6 +25,8 @@ FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
 def expected_marker(args):
     if args.production:
         return 'ahci: kernel controller ready disks=2'
+    if args.profile == 'ext2':
+        return 'userspace: ext2 disk files, ACL permissions and confined symlinks passed'
     if args.profile == 'fat32':
         return 'userspace: FAT32 disk files, names, readonly policy and concurrent dup offsets passed'
     if args.profile == 'partitions':
@@ -94,6 +97,8 @@ def run(args):
                 path.write_bytes(partition_fixture.image(gpt=(n == 0)))
             if args.profile == 'fat32':
                 path.write_bytes(fat32_fixture.disk(work / f'fat{n}'))
+            if args.profile == 'ext2':
+                path.write_bytes(ext2_fixture.disk(work / f'ext{n}'))
             data.append(path)
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
@@ -167,13 +172,13 @@ def run(args):
                 qmp_commands(qmp, [('stop', {})])
                 hardware = readback(qmp, qtest)
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
-                assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32')), 'incorrect hardware BME'
+                assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'ext2')), 'incorrect hardware BME'
                 # Kill without graceful QEMU shutdown to avoid relying on its final flush.
                 process.kill()
                 process.wait(timeout=10)
                 for n, path in enumerate(data):
-                    if args.profile == 'fat32':
-                        assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n], 'FAT32 read changed disk'
+                    if args.profile in ('fat32', 'ext2'):
+                        assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n], 'filesystem read changed disk'
                         continue
                     if args.profile == 'partitions':
                         assert path.read_bytes() == partition_fixture.image(gpt=(n == 0)), 'partition read changed disk'
@@ -196,8 +201,8 @@ def run(args):
                     assert trace.count('cmd 0xea') >= 2, 'ATA FLUSH CACHE EXT not observed'
                 if args.production:
                     detail = 'production driver, keyboard and SCI startup; disks unchanged'
-                elif args.profile == 'fat32':
-                    detail = 'userspace FAT32 reads, VFS lifetime and unchanged disk hashes'
+                elif args.profile in ('fat32', 'ext2'):
+                    detail = 'userspace filesystem reads, VFS lifetime and unchanged disk hashes'
                 elif args.profile == 'partitions':
                     detail = 'GPT/MBR discovery and cached partition reads; disks unchanged'
                 elif args.profile == 'group-denied':
@@ -222,7 +227,7 @@ if __name__ == '__main__':
     parser.add_argument('--disk', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
-    parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32'], default='normal')
+    parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'ext2'], default='normal')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)

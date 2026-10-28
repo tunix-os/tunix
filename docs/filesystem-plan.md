@@ -193,8 +193,8 @@ at `/mnt` and checks real userspace reads, concurrent duplicated descriptors,
 failed copyout, rewind, alias identity and unchanged disks. Read [FAT32 contracts
 and validation](fat32.md) for bounds, corruption policy and commands.
 
-Step 3 remains incomplete until ext2 includes read-only modes/ACL enforcement and
-confined symlinks. Disk executable snapshots remain Step 4. No writable mount,
+The following ext2 checkpoint completes read-only modes/ACL enforcement and
+confined symlinks for the bounded initial profile. Disk executable snapshots remain Step 4. No writable mount,
 persistent metadata mutation, privileged disk exec or physical storage support is
 claimed here. Local validation is retained under `build/fat32/checkpoint` and
 `build/fat32/results`; inspect return codes before treating a matrix as complete.
@@ -204,3 +204,35 @@ vendor/firmware combinations, a debug FAT32 boot, userspace/UEFI/keyboard/Bash,
 AHCI/partition regressions and required MWAITX/AUTO/masked services. Required
 MWAITX used actual hardware with zero PAUSE fallback. See `docs/fat32.md` for
 evidence paths and the deliberately unsupported nested-mount policy.
+
+## Step 3 checkpoint: read-only ext2
+
+Implemented for the bounded virtual-provider profile. `ext2::Volume` validates
+plain ext2 geometry, allocation/metadata extents, inodes, directories and direct
+through triple-indirect maps. The kernel VFS backend supplies sparse reads,
+hard-link identity, imported uid/gid/mode/stat fields and short/block symlinks.
+Cached POSIX-style access ACLs participate in all pathname/search/open/access/
+chdir permission checks; malformed ACLs fail closed. Default ACLs are validated
+now, with inheritance/mutation still deferred. The shared resolver reapplies
+permissions and strict capability-directory confinement after each bounded link
+expansion. Read [ext2 contracts](ext2.md) before changing formats or authority.
+
+Normal boot remains embedded, with no automatic disk mount or execution. ext2
+and FAT32 currently refuse nested mount covers because their dentries are not
+interned. No writable namespace, ordinary unmount API or ACL-management syscalls
+are introduced. The next planned gate is Step 4: owning immutable executable
+snapshots, stable main/interpreter/DSO reads and execution/write exclusion.
+Privileged set-ID execution remains Step 7 and grants no authenticated service role.
+
+Local host/VM evidence is under `build/ext2/checkpoint` and `build/ext2/results`.
+Completed matrices must have successful return codes; retain their serial,
+commands, disk hashes and service affinity reports. No physical/performance
+qualification is implied.
+
+Validated on 2026-10-28: full host suite/GPR audit; 1/2/4-KiB blocks and
+128/256-byte inode fixtures under sanitizers; four AMD-Vi/VT-d BIOS/UEFI
+production profiles; an AMD-Vi debug boot; four-CPU userspace, FAT32, Bash and
+UEFI/framebuffer keyboard regressions; required MWAITX/AUTO/masked services.
+Required MWAITX recorded actual hardware attempts and zero PAUSE fallback.
+Completed reports are `build/ext2/checkpoint/results.json`, `final.json` and
+`debug.json`, with separate affinity reports and per-profile serial/hash evidence.

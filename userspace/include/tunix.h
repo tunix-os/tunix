@@ -205,6 +205,7 @@ enum {
     O_APPEND = TU_O_APPEND,
     O_NONBLOCK = TU_O_NONBLOCK,
     O_DIRECTORY = TU_O_DIRECTORY,
+    O_NOFOLLOW = TU_O_NOFOLLOW,
     O_CLOEXEC = TU_O_CLOEXEC,
     F_GETFL = TU_F_GETFL,
     F_SETFL = TU_F_SETFL,
@@ -219,6 +220,8 @@ enum {
     S_IFREG = TU_S_IFREG,
     S_IFDIR = TU_S_IFDIR,
     S_IFCHR = TU_S_IFCHR,
+    S_IFLNK = TU_S_IFLNK,
+    ELOOP = TU_ELOOP,
     DT_DIR = 4,
     DT_REG = 8,
     DT_CHR = 2,
@@ -268,6 +271,7 @@ enum {
 #define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
 #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
 #define S_ISCHR(m) (((m) & S_IFMT) == S_IFCHR)
+#define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
 #define st_atime st_atim.tv_sec
 #define st_mtime st_mtim.tv_sec
 #define st_ctime st_ctim.tv_sec

@@ -1174,3 +1174,27 @@ test-fat32-io test-fat32-io-uefi: fat32-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile fat32 --nic \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --disk "$(BUILD_DIR)/fat32/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/fat32/results"
+
+.PHONY: test-ext2
+test-ext2: $(BUILD_DIR)/tests/ext2_test $(BUILD_DIR)/kernel/fs/ext2.o $(BUILD_DIR)/kernel/fs/posix_acl.o
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ext2_fixture.py "$(BUILD_DIR)/tests/ext2"
+	@set -e; for block in 1024 2048 4096 128; do "$(BUILD_DIR)/tests/ext2_test" "$(BUILD_DIR)/tests/ext2/$$block/ext2.raw"; done
+$(BUILD_DIR)/tests/ext2_test: tests/ext2_test.cpp kernel/fs/ext2.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/posix_acl.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_test.cpp kernel/fs/ext2.cpp kernel/fs/posix_acl.cpp -o "$@"
+
+.PHONY: ext2-images test-ext2-io test-ext2-io-uefi
+ext2-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/ext2" EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-ext2-io test-ext2-io-uefi: ext2-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2 --nic \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --disk "$(BUILD_DIR)/ext2/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ext2/results"
+
+.PHONY: test-posix-acl
+test: test-posix-acl
+test-posix-acl: $(BUILD_DIR)/tests/posix_acl_test $(BUILD_DIR)/kernel/fs/posix_acl.o
+	"$(BUILD_DIR)/tests/posix_acl_test"
+$(BUILD_DIR)/tests/posix_acl_test: tests/posix_acl_test.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/posix_acl.hpp kernel/include/kernel/credentials.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/posix_acl_test.cpp kernel/fs/posix_acl.cpp -o "$@"

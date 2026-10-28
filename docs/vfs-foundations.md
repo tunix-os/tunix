@@ -5,7 +5,7 @@ owning paths, a bounded mutable namespace manager, kernel mount publication and
 a shared cache with reserved block I/O resources. Normal boot still uses the
 immutable embedded root/devfs. The new mutation and mount APIs are trusted kernel
 interfaces; public mutation syscalls come later. Step 3 now uses these interfaces
-for [read-only FAT32 mounts](fat32.md).
+for [read-only FAT32](fat32.md) and [ext2](ext2.md) mounts.
 
 ## Owning paths
 
@@ -35,9 +35,9 @@ and release the displaced path afterward. Exit drops cwd after tasks retire,
 while failed creation and final destruction also clean it up. `CLONE_FILES`
 continues to share descriptor tables without sharing cwd between processes.
 
-Unknown node types are rejected; symlink following waits for an explicit
-confined-traversal design with the disk backends. The managed inode factory
-accepts only regular files and directories, so callers cannot bypass that gate.
+Unknown node types are rejected. The shared resolver now provides bounded,
+confined traversal for ext2 disk symlinks. The in-memory managed inode factory
+still accepts only regular files and directories.
 Disk exec remains gated: `vfs::image` accepts only the permanent embedded backend,
 until the loader acquires coherent owning image snapshots in Step 4.
 
@@ -72,7 +72,7 @@ change what a continuing enumeration sees, without exposing borrowed storage.
 
 `MountBinding` owns the root before publishing the cover edge. It accepts only
 roots from backends that explicitly opt into kernel mount publication (currently
-managed namespaces and FAT32), and gives each mount one publication lifetime.
+managed namespaces, FAT32 and ext2), and gives each mount one publication lifetime.
 It rejects mount covers in backends without stable dentry identity (`Filesystem::mountpoints`),
 stacking, bind aliases and cycles, including ownership cycles through detached
 covers. Detach removes the visible edge while retaining existing path pins;

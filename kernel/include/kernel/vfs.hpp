@@ -18,8 +18,15 @@ struct Filesystem {
     long (*lookup)(Dentry&, const char*, Path&);
     // Copy name, inode and next cookie under the backend directory lock.
     long (*entry)(File&, int64_t, tunix_dirent&);
-    bool mountable = false; // Explicit kernel backend publication, never user authority.
+    bool mountable = false;   // Explicit kernel backend publication, never user authority.
     bool mountpoints = false; // Stable dentry identity required for cover edges.
+    // Published authorization/stat state must be coherent and cached. These
+    // callbacks cannot perform I/O or allocate; null retains the mode-only path.
+    bool (*authorize)(const Node&, const security::Credentials&, unsigned) = nullptr;
+    void (*metadata)(const Node&, tunix_stat&) = nullptr;
+    // May block under the resolver's topology read lease. Return the exact
+    // target length (without NUL) or a negative errno; never truncate.
+    long (*readlink)(const Node&, char*, size_t) = nullptr;
 };
 
 // Backends see kernel staging buffers and a checked transfer adapter, never a
@@ -94,7 +101,8 @@ void namespace_self_test();
 #endif
 Path root();
 long resolve(const Path& base, const char* path, Path& result,
-             const security::Credentials* credentials = nullptr);
+             const security::Credentials* credentials = nullptr, bool confined = false,
+             bool follow_final = true);
 bool permitted(const Node& node, const security::Credentials& credentials, unsigned access);
 long path(Dentry& node, char* output, size_t capacity);
 bool directory(const Node& node);
@@ -141,7 +149,7 @@ long rights_get(Files& files, int descriptor, uint64_t& result);
 long rights_limit(Files& files, int descriptor, uint64_t rights);
 void put(File* file);
 long open(Files& files, const Path& base, const char* path, unsigned flags,
-          const security::Credentials* credentials = nullptr);
+          const security::Credentials* credentials = nullptr, bool confined = false);
 long close(Files& files, int descriptor);
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec);
 long fcntl(Files& files, int fd, int command, uint64_t value);

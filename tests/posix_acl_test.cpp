@@ -1,0 +1,79 @@
+#include <kernel/posix_acl.hpp>
+#include <cassert>
+#include <cstdio>
+#include <vector>
+#include <random>
+using namespace kernel::security;
+using Bytes = std::vector<uint8_t>;
+
+void word(Bytes& out, uint32_t value, unsigned bytes) {
+    for (unsigned i = 0; i < bytes; ++i)
+        out.push_back(value >> (8 * i));
+}
+
+void entry(Bytes& out, unsigned tag, unsigned permission, uint32_t id = UINT32_MAX) {
+    word(out, tag, 2);
+    word(out, permission, 2);
+    if (tag == 2 || tag == 8)
+        word(out, id, 4);
+}
+
+int main() {
+    Bytes data;
+    word(data, 1, 4);
+    entry(data, 1, 6);
+    entry(data, 2, 0, 1001);
+    entry(data, 4, 4);
+    entry(data, 8, 2, 3001);
+    entry(data, 16, 6);
+    entry(data, 32, 7);
+    PosixAcl acl;
+    assert(!PosixAcl::decode_ext2(data.data(), data.size(), acl));
+    assert(acl.matches_mode(0667) && !acl.matches_mode(0647));
+    Credentials c;
+    c.user.effective = 2000;
+    c.group.effective = 3000;
+    // Owner and named user are decisive even when another class grants more.
+    assert(acl.allows(c, TU_S_IFREG | 0667, 2000, 3000, 6));
+    assert(!acl.allows(c, TU_S_IFREG | 0667, 2000, 3000, 1));
+    c.user.effective = 1001;
+    assert(!acl.allows(c, TU_S_IFREG | 0667, 2000, 3000, 4));
+    c.user.effective = 1002;
+    c.groups[0] = 3001;
+    c.group_count = 1;
+    assert(acl.allows(c, TU_S_IFREG | 0667, 2000, 3000, 4));
+    assert(acl.allows(c, TU_S_IFREG | 0667, 2000, 3000, 2));
+    assert(!acl.allows(c, TU_S_IFREG | 0667, 2000, 3000, 6)); // No union of group entries.
+    assert(!acl.allows(c, TU_S_IFREG | 0667, 2000, 3000, 1)); // No fallback to other.
+    c.group_count = 0;
+    c.group.effective = 4000;
+    assert(acl.allows(c, TU_S_IFREG | 0667, 2000, 3000, 7));
+    c.user.effective = 0;
+    assert(!acl.allows(c, TU_S_IFREG | 0600, 2000, 3000, 1));
+    assert(acl.allows(c, TU_S_IFDIR | 0600, 2000, 3000, 1));
+    for (size_t n = 0; n < data.size(); ++n) {
+        PosixAcl out;
+        out.count = 42;
+        assert(PosixAcl::decode_ext2(data.data(), n, out) < 0 && out.count == 42);
+    }
+    auto bad = data;
+    bad[6] = 8;
+    assert(PosixAcl::decode_ext2(bad.data(), bad.size(), acl) < 0);
+    bad = data;
+    bad.erase(bad.end() - 8, bad.end() - 4); // Named entries require mask.
+    assert(PosixAcl::decode_ext2(bad.data(), bad.size(), acl) < 0);
+    bad = data;
+    bad.insert(bad.begin() + 16, bad.begin() + 8, bad.begin() + 16);
+    assert(PosixAcl::decode_ext2(bad.data(), bad.size(), acl) < 0);
+    std::mt19937 random(413);
+    for (unsigned i = 0; i < 10000; ++i) {
+        Bytes fuzz(random() % 600);
+        for (auto& b : fuzz)
+            b = random();
+        PosixAcl out;
+        auto result = PosixAcl::decode_ext2(fuzz.data(), fuzz.size(), out);
+        if (!result)
+            assert(out.count >= 3 && out.count <= PosixAcl::limit);
+    }
+    puts("PASS: POSIX ACL precedence, masks, supplementary groups, root and strict decoding");
+}

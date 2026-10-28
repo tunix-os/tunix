@@ -68,9 +68,10 @@ Normal root/devfs remain immutable; disk transaction integration is still pendin
 Exec obtains a permanent immutable image view from the embedded backend after
 VFS lookup; future mutable executable backing will need explicit ownership.
 
-Explicit kernel mounts support [read-only FAT32](fat32.md). There are no
+Explicit kernel mounts support [read-only FAT32](fat32.md) and
+[ext2 with modes, ACLs and symlinks](ext2.md). There are no
 writable regular files, public creation/unlink/rename,
-symlinks or user mount/unmount calls. FAT32 uses the bounded shared block cache
+or user mount/unmount calls. FAT32/ext2 use the bounded shared block cache
 for file data and metadata over the opt-in [kernel block/AHCI backend](storage.md);
 embedded reads still use permanent bytes directly. Immutable nodes are root-owned
 with fixed modes; process credentials now enforce search/open/execute permissions.
@@ -279,8 +280,9 @@ mode checks. F_OK tests existence after authorized traversal.
 
 Capability mode rejects ambient access queries. faccessat may use a delegated
 directory with LOOKUP rights, but rejects absolute names, AT_FDCWD and parent
-escapes under the existing confinement policy. AT_SYMLINK_NOFOLLOW is accepted;
-there are no symlinks in this namespace. Unknown modes/flags are rejected. The
+escapes under the existing confinement policy. AT_SYMLINK_NOFOLLOW checks the
+link itself; followed targets receive the same confinement checks. Unknown
+modes/flags are rejected. The
 native TU_FACCESSAT operation accepts four arguments, including flags; this is
 not a claim of Linux syscall binary compatibility. Access queries do not grant
 access or replace the independent permission checks on open/exec.
@@ -288,3 +290,21 @@ access or replace the independent permission checks on open/exec.
 Guest coverage requires `userspace: libc path access/real IDs/confinement passed`.
 It exercises opposite real/effective UID decisions, root execute restrictions,
 read-only files, path/buffer/flag errors, delegated lookup and rights removal.
+
+
+## Disk authorization and symlink resolution
+
+Read-only ext2 adds cached backend authorization and metadata callbacks to the
+common Filesystem interface. Search, open, access/faccessat and chdir/fchdir use
+`vfs::permitted`; do not bypass it with a direct mode-only Credentials check.
+Callbacks consume immutable published metadata without I/O or allocation. Access
+still selects real IDs unless AT_EACCESS requests effective IDs. An existing open
+description keeps admitted access after credentials change.
+
+The shared resolver follows inline/block symlinks with at most 40 expansions and
+4095 expanded bytes. Search checks apply to each expanded component. O_NOFOLLOW
+refuses a final link; AT_SYMLINK_NOFOLLOW returns/checks the link itself. Strict
+capability-directory resolution rejects absolute and `..` components in both
+literal input and expanded targets. Keep this resolver policy even though the
+syscall layer also checks the original string. See `ext2.md` for format, cache,
+nested-mount, ACL and execution limits. Public readlink/symlink APIs remain later.

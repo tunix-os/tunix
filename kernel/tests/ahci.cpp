@@ -26,7 +26,7 @@ void test() {
         },
         [](void*) { return x86::in8(0x511); }};
     const auto mode = firmware::ahci_test_mode(fw);
-    if (mode == 7)
+    if (mode == 7 || mode == 8)
         return; // FAT32 VFS qualification runs after namespace initialization.
     if (mode == 6) {
         partition::self_test();

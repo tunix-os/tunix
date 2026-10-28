@@ -411,13 +411,15 @@ bool directory(const Dentry& entry) {
 }
 
 bool permitted(const Node& node, const security::Credentials& credentials, unsigned access) {
+    if (node.mount->filesystem->authorize)
+        return node.mount->filesystem->authorize(node, credentials, access);
     tunix_stat metadata;
     stat(node, metadata);
     return credentials.allows(metadata.st_mode, metadata.st_uid, metadata.st_gid, access);
 }
 
 long resolve(const Path& base, const char* name, Path& result,
-             const security::Credentials* credentials) {
+             const security::Credentials* credentials, bool confined, bool follow_final) {
     NamespaceRead topology;
     if (!name || !*name)
         return -TU_ENOENT;
@@ -426,6 +428,20 @@ long resolve(const Path& base, const char* name, Path& result,
         ++total;
     if (total == TU_PATH_MAX)
         return -TU_ENAMETOOLONG;
+    if (confined && *name == '/')
+        return -TU_EPERM;
+
+    // Allocate expansion buffers only on the first link. Alternating buffers
+    // keep unread suffixes stable while composing the next bounded pathname.
+    struct Expansion {
+        char* buffers = nullptr;
+
+        ~Expansion() {
+            memory::deallocate(buffers);
+        }
+    } expansion;
+
+    unsigned links = 0;
     auto node = *name == '/' ? root() : base;
     if (!node)
         return -TU_ENOENT;
@@ -449,6 +465,8 @@ long resolve(const Path& base, const char* name, Path& result,
         if (equal(component, "."))
             continue;
         if (equal(component, "..")) {
+            if (confined)
+                return -TU_EPERM;
             node = Path(parent_of(*node));
             continue;
         }
@@ -458,10 +476,48 @@ long resolve(const Path& base, const char* name, Path& result,
             return error;
         if (!child)
             return -TU_EIO;
-        node = Path(follow_mount(child.get()));
-        const auto type = node->node->mode & TU_S_IFMT;
-        if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFCHR)
-            return -TU_ENOTSUP; // No symlink following before confined traversal exists.
+        child = Path(follow_mount(child.get()));
+        const auto type = child->node->mode & TU_S_IFMT;
+        if (type == TU_S_IFLNK && (follow_final || *name)) {
+            if (++links > 40)
+                return -TU_ELOOP;
+            auto readlink = child->node->mount->filesystem->readlink;
+            if (!readlink)
+                return -TU_EIO;
+            if (!expansion.buffers) {
+                expansion.buffers = static_cast<char*>(memory::allocate(2 * TU_PATH_MAX, 1));
+                if (!expansion.buffers)
+                    return -TU_ENOMEM;
+            }
+            char* expanded = expansion.buffers + ((links & 1) ? 0 : TU_PATH_MAX);
+            const auto bytes = readlink(*child->node, expanded, TU_PATH_MAX - 1);
+            if (bytes < 0)
+                return bytes;
+            if (!bytes || bytes >= TU_PATH_MAX)
+                return -TU_EIO;
+            for (long i = 0; i < bytes; ++i)
+                if (!expanded[i])
+                    return -TU_EIO;
+            size_t used = size_t(bytes);
+            while (*name) {
+                if (used == TU_PATH_MAX - 1)
+                    return -TU_ENAMETOOLONG;
+                expanded[used++] = *name++;
+            }
+            expanded[used] = 0;
+            if (expanded[0] == '/') {
+                if (confined)
+                    return -TU_EPERM;
+                node = root();
+            }
+            // Relative targets start in the containing directory. The ordinary
+            // component loop applies search permissions and confinement again.
+            name = expanded;
+            continue;
+        }
+        if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFCHR && type != TU_S_IFLNK)
+            return -TU_ENOTSUP;
+        node = static_cast<Path&&>(child);
     }
     result = node;
     return 0;
@@ -537,6 +593,8 @@ void stat(const Node& node, tunix_stat& output) {
     output.st_size = int64_t(node.bytes);
     output.st_blksize = 4096;
     output.st_blocks = int64_t((node.bytes + 511) / 512);
+    if (node.mount->filesystem->metadata)
+        node.mount->filesystem->metadata(node, output);
     if (node.metadata_lock)
         node.metadata_lock->unlock();
 }
@@ -881,19 +939,23 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
 }
 
 long open(Files& files, const Path& base, const char* name, unsigned flags,
-          const security::Credentials* credentials) {
+          const security::Credentials* credentials, bool confined) {
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
-                                 TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC;
+                                 TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC | TU_O_NOFOLLOW;
     if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
         return -TU_EINVAL;
     Path node;
-    const auto error = resolve(base, name, node, credentials);
+    const bool exclusive = (flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL);
+    const auto error =
+        resolve(base, name, node, credentials, confined, !exclusive && !(flags & TU_O_NOFOLLOW));
     if (error)
         return error == -TU_ENOENT && (flags & TU_O_CREAT) ? -TU_EROFS : error;
     // Existing device nodes need no namespace mutation for fopen("w").
     // Exclusive creation still fails, and immutable regular data cannot truncate.
-    if ((flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL))
+    if (exclusive)
         return -TU_EEXIST;
+    if ((node->node->mode & TU_S_IFMT) == TU_S_IFLNK)
+        return -TU_ELOOP;
     if ((flags & TU_O_DIRECTORY) && !directory(*node))
         return -TU_ENOTDIR;
     if (directory(*node) &&

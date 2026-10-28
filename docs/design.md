@@ -5,7 +5,7 @@ firmware, driver, and IPC boundaries. Static init/libc, private user address
 spaces, COW fork/clone/exec/exit/wait, basic signals and driver-thread IRQ delivery
 are implemented. A kernel VFS with an embedded root/devfs and a kernel PS/2
 keyboard/terminal stack and a reduced static native Bash are implemented. Read-only
-FAT32 is available through explicit kernel mounts; writable disk filesystems remain
+FAT32/ext2 are available through explicit kernel mounts; writable disk filesystems remain
 future work. `BASH=1` selects the shell image and terminal launch. Channels,
 pipes, socket pairs, scoped services, shared backing/rings
 and the POSIX/SysV IPC subsets are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend
@@ -24,7 +24,9 @@ including kernel link/unlink/rename and reserved writeback resources. Disk
 partition discovery and read-only MBR/GPT views with enforced media write exclusion
 are implemented. A [read-only FAT32 backend](fat32.md) now provides disk files through
 the VFS, including long names and fragmented reads. Normal boot retains the
-embedded root; ext2, disk executables and public mutation syscalls remain future work.
+embedded root. [Read-only ext2](ext2.md) now adds native ownership/modes, access ACLs,
+hard links and confined symlinks. Disk executables and public mutation syscalls
+remain future work.
 
 The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
 The initial service authority uses compiled kernel role policy, with
