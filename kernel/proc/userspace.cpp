@@ -1,3 +1,4 @@
+#include <kernel/fat32_vfs.hpp>
 #include <kernel/device_runtime.hpp>
 #include <kernel/service_image.hpp>
 #include "user_internal.hpp"
@@ -1737,6 +1738,7 @@ bool start() {
                    vfs::namespace_mutation_test();
                    cache::self_test();
 #endif
+                   fat32::boot_test();
                    if (!service_image::initialize())
                        debug::panic("service-image", "build authentication failed before userspace");
                    if (TUNIX_SELF_TESTS) {

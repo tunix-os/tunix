@@ -1,0 +1,133 @@
+# Read-only FAT32
+
+The kernel FAT32 backend reads stable partition views through the shared block
+cache and AHCI. It provides ordinary VFS open/read/seek/stat/getdents behavior.
+Normal boot still uses the embedded root/devfs; data disks and mounts require an
+explicit trusted kernel owner. The test fixture mounts one disposable volume at
+`/mnt`. ext2, disk executable snapshots and writable filesystems remain in the
+[filesystem plan](filesystem-plan.md).
+
+## Reader and format policy
+
+`kernel/fs/fat32.cpp` is an allocation-free reader over `partition::Reader`.
+`open` checks geometry and the root chain before publishing immutable state.
+Callers own the stable backing and independent cursors. Lookup checks the entire
+directory for ambiguous long/short aliases and validates the selected chain
+before returning it. A caller using `read` directly must first validate its Entry;
+ReadCursor is a trusted per-volume hint, never imported from media/userspace.
+
+Supported geometry is FAT32 with 512- or 4096-byte logical sectors matching the
+reader, power-of-two clusters no larger than 32 KiB, and one or two FATs. The
+reader bounds all extents against the partition and volume. It checks backup BPB
+agreement when a backup is present, respects the active FAT, and compares mirrored
+entries as chains are traversed. Dirty/hard-error state, free/bad/reserved links,
+truncated chains, loops and unsupported version/reserved fields are refused.
+FSInfo hints are not used; only their advertised location is checked.
+
+This is not an fsck implementation: it does not scan every allocated cluster or
+detect all cross-linked files and lost allocation. It validates visited chains
+and namespace records. Read-only admission still requires a clean volume. The
+[stable-media contract](storage.md#partition-discovery-and-read-only-views)
+excludes Tunix raw mutation through the last filesystem reference; it cannot
+prevent an external host process from modifying an attached image.
+
+Bounds are explicit: at most 1,048,576 clusters per chain, 65,536 physical slots
+per scanned directory, and 255 UTF-8 bytes per exported name. Longer UTF-8 names
+fail with ENAMETOOLONG; a directory exceeding the slot budget fails with EOVERFLOW.
+These bounds can refuse otherwise valid larger volumes/files/directories.
+Four-KiB sectors have parser-level support; live FAT32 qualification currently
+uses 512-byte logical sectors only.
+
+The format reference is Microsoft's [FAT32 File System Specification 1.03](https://www.isdaman.com/alsos/protocols/fats/fatgen103.pdf).
+The limits and refusal policy above are Tunix choices, not general FAT requirements.
+
+## Names and synthetic metadata
+
+The approved initial matching policy preserves UTF-8 long names, folds only ASCII
+letters, and compares non-ASCII bytes exactly. No Unicode normalization or full
+case folding occurs. Legacy short names decode through fixed CP437, including
+NT lowercase flags. A long name and its short alias resolve to the same inode;
+readdir returns the long name when present. LFN sequence/checksum/padding and
+UTF-16 surrogate pairs are validated. Invalid sequences fail instead of silently
+falling back to an alias. Volume labels are skipped; VFS supplies `.` and `..`
+from pinned ancestry. Ancestor directory-cluster cycles are refused on lookup.
+
+All objects are owned by uid/gid 0. Directories use mode 0555; regular files use
+0444, regardless of the FAT read-only attribute. These are synthetic mount
+policy, not persistent UNIX permission bits. No special nodes, symlinks, set-ID
+metadata or ACLs are interpreted. Write opens return EROFS and executable access
+is denied. The loader's existing embedded-image admission remains in force.
+Future disk execution must preserve this FAT noexec/nosuid/nodev policy unless
+an explicit reviewed mount policy changes it.
+
+## Ownership and concurrency
+
+`fat32::Filesystem` opens a slice, builds the root and publishes it through
+`vfs::MountBinding`. Its owner externally serializes open/attach/reset. A mount
+interns inodes by physical short-entry offset (root uses a separate identity),
+so simultaneous alias lookups share Node identity. The cache has 64 buckets and
+at most 1024 retained inodes including root. It has no eviction yet: admitting a
+new inode past that bound returns ENOSPC. Existing cached inodes remain usable.
+Directory enumeration streams disk records and does not intern every entry.
+Dentries are not cached; consequently FAT directories cannot host nested mounts
+yet. MountBinding refuses such cover edges with EBUSY. Supporting them requires
+stable dentry identity so later lookup finds the published mount. The FAT root
+can still be mounted over an embedded/managed directory such as `/mnt`.
+
+Dentries own inode/parent references; inodes own the mount; the mount owns the
+read-only partition view. Reset detaches the mount, closes new inode publication,
+and drops cache references outside the index mutex. Files already open remain
+readable and keep raw-write exclusion until final reclamation. This is a trusted
+kernel teardown API, not userspace busy-unmount policy. Names and file metadata
+remain immutable for the admitted media epoch.
+
+Regular reads use 4-KiB stack staging and per-open cluster hints. Directory
+enumeration keeps a per-open disk cursor and 512-byte record buffer. Backward
+seeks or a failed-copy cookie mismatch restart traversal. Dup/fork share these
+cursors and the open-file offset. VFS reserves the offset, releases its short
+mutex before backend I/O and user copyout, then commits transferred bytes.
+Contenders wait interruptibly; every successful reservation must be released.
+Directory callbacks inherit the topology read lease and return a copied record;
+the common layer releases the lease before copying it to userspace.
+
+## Validation
+
+Install `dosfstools mtools` in addition to the existing build dependencies.
+All fixture paths are ordinary files under BUILD_DIR; no mounts, loop devices or
+host-disk writes are needed. Run VMs sequentially:
+
+```sh
+make -j8 test test-fat32 check-gpr
+make -j8 test-fat32-io IOMMU_TEST_VENDOR=amd
+make -j8 test-fat32-io-uefi IOMMU_TEST_VENDOR=amd
+make -j8 test-fat32-io IOMMU_TEST_VENDOR=intel
+make -j8 test-fat32-io-uefi IOMMU_TEST_VENDOR=intel
+```
+
+`test-fat32` is explicit rather than part of `make test`, because it requires
+external formatting tools. It compiles the production reader under ASan/UBSan
+and kernel flags. `tools/fat32_fixture.py` uses mkfs.fat/mtools, deliberately
+fragments a file, verifies its contents independently with mtype, and runs
+fsck.fat read-only. Cases include nested/empty files, CP437 and UTF-16 names,
+long directories, active/mirrored FATs, geometry corruption, invalid chains,
+ambiguous names, malformed LFN/surrogates, dirty media and read failures.
+
+The live targets build a separate `FAT32_TEST=1 AHCI_BOOT=1 AHCI_TEST=1` image
+with SELF_TESTS=0, SCHED_DEBUG=0 and BASH=0. Two KVM CPUs exercise real disk DMA,
+VFS alias identity, open-file survival through detach, last-reference media
+release, failed-copy offset rollback, fragmented seek/read, directory rewind,
+write/execute refusal, and concurrent reads through duplicated descriptors.
+The runner also requires NIC, keyboard and SCI progress and unchanged whole-disk
+hashes after abrupt VM termination. Retain command/readback/serial/hash evidence
+under `build/fat32/results`, plus the checkpoint logs/return codes under
+`build/fat32/checkpoint`. These are functional virtual-provider tests, not physical
+storage qualification or performance measurements.
+
+Validated on 2026-10-28: the full host suite/GPR audit; all four production
+AMD-Vi/VT-d BIOS/OVMF FAT32 profiles; an AMD-Vi debug FAT32 boot; four-CPU
+userspace, UEFI/framebuffer keyboard and Bash regressions; ordinary AHCI
+write/flush and partition I/O; and required MWAITX/AUTO/masked service execution.
+Required MWAITX recorded actual worker/dispatcher hardware attempts with zero
+PAUSE fallback. Affinity reports are retained per service profile. The final
+`review.json` matrix covers the nested-mount rejection and reserved-entry checks;
+`full-host.log`, `regressions.json` and `final.json` retain the other checks.

@@ -1158,3 +1158,19 @@ test-media-gate: $(BUILD_DIR)/tests/media_gate_test $(BUILD_DIR)/kernel/block/re
 $(BUILD_DIR)/tests/media_gate_test: tests/media_gate_test.cpp kernel/block/request.cpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/media_gate_test.cpp kernel/block/request.cpp -o "$@"
+
+.PHONY: test-fat32
+test-fat32: $(BUILD_DIR)/tests/fat32_test $(BUILD_DIR)/kernel/fs/fat32.o $(BUILD_DIR)/kernel/fs/fat32_vfs.o
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/fat32_fixture.py "$(BUILD_DIR)/tests/fat32"
+	"$(BUILD_DIR)/tests/fat32_test" "$(BUILD_DIR)/tests/fat32/fat32.raw"
+$(BUILD_DIR)/tests/fat32_test: tests/fat32_test.cpp kernel/fs/fat32.cpp kernel/include/kernel/fat32.hpp kernel/include/kernel/partition.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/fat32_test.cpp kernel/fs/fat32.cpp -o "$@"
+
+.PHONY: fat32-images test-fat32-io test-fat32-io-uefi
+fat32-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/fat32" FAT32_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-fat32-io test-fat32-io-uefi: fat32-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile fat32 --nic \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --disk "$(BUILD_DIR)/fat32/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/fat32/results"

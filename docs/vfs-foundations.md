@@ -4,7 +4,8 @@ These are the Step 2 foundations from [the filesystem plan](filesystem-plan.md):
 owning paths, a bounded mutable namespace manager, kernel mount publication and
 a shared cache with reserved block I/O resources. Normal boot still uses the
 immutable embedded root/devfs. The new mutation and mount APIs are trusted kernel
-interfaces; public mutation syscalls and persistent disk filesystems come later.
+interfaces; public mutation syscalls come later. Step 3 now uses these interfaces
+for [read-only FAT32 mounts](fat32.md).
 
 ## Owning paths
 
@@ -70,7 +71,9 @@ holes; renamed entries receive new cookies. Concurrent mutation can therefore
 change what a continuing enumeration sees, without exposing borrowed storage.
 
 `MountBinding` owns the root before publishing the cover edge. It accepts only
-managed roots and gives each mount one publication lifetime. It rejects mount
+roots from backends that explicitly opt into kernel mount publication (currently
+managed namespaces and FAT32), and gives each mount one publication lifetime.
+It rejects mount covers in backends without stable dentry identity (`Filesystem::mountpoints`),
 stacking, bind aliases and cycles, including ownership cycles through detached
 covers. Detach removes the visible edge while retaining existing path pins;
 `..` clamps at the detached root and getcwd fails with ENOENT. The mount keeps

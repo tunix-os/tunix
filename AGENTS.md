@@ -20,7 +20,8 @@ behavior; keep these instructions updated when contracts or commands change.
   remaining work, accounting gates and pinned benchmarks.
 - Boot through BIOS or x86-64 UEFI GRUB using Multiboot2. BIOS uses raw sectors;
   the EFI image uses a FAT32 ESP read by firmware/GRUB. Tunix still needs no disk
-  filesystem; implementing a kernel disk filesystem remains future work.
+  filesystem for normal boot. An opt-in read-only FAT32 kernel backend is available;
+  ext2 and writable disk filesystems remain future work.
 - Keep visible VGA text or UEFI RGB framebuffer output as well as COM1 serial/debug output. The kernel prints
   `Hello world from tunix (x86_64 kernel)!` during boot.
 
@@ -34,7 +35,7 @@ immutable embedded root, devfs and real open-file descriptions; PS/2 input feeds
 userspace typing demo. Copied channels, pipes, poll/select, UNIX socket pairs,
 descriptor transfer, scoped
 services, shared backing/rings and bounded POSIX/SysV IPC subsets are implemented;
-persistent filesystems and the extensions listed in docs/ipc.md remain future
+writable disk filesystems and the extensions listed in docs/ipc.md remain future
 work. A reduced native
 Bash runs by default with `make run` (`BASH=0` selects keytest). Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
@@ -1163,7 +1164,7 @@ real DMA/INTx/flush, injected errors/timeouts/faults and group refusal. Retain
 runner readbacks/hashes. Include production (`AHCI_TEST=0`) and debug boots,
 NIC/unit-containment regressions and explicit MWAITX/AUTO/masked service coverage
 for shared ownership/fault changes. Live logical sectors are 512 bytes; 4096-byte
-logical sectors have host-only coverage. NCQ, recovery, physical storage, disk
+logical sectors have host-only coverage. NCQ, recovery, physical storage, ext2, writable disk
 filesystems and disk executables remain later work. Do not enable data disks
 or overwrite persistent images implicitly in ordinary build/run targets.
 
@@ -1212,7 +1213,7 @@ require real cache read/write/flush with all ordinary slots occupied and ordinar
 staging allocation denied. Include both IOMMU vendors, BIOS/UEFI/Bash and
 MWAITX/AUTO/masked service regressions. Results for this checkpoint are in
 `build/namespace-results`. Step 2's bounded kernel foundations are complete;
-partition views and read-only disk filesystems are next. Public mutation syscalls,
+partition views and read-only FAT32 are now integrated below. Public mutation syscalls,
 disk transactions and unmount policy remain later filesystem integration work.
 
 ## Partition discovery and views
@@ -1254,5 +1255,43 @@ ordinary AHCI failure profiles require uncertain writes to block read admission.
 `sfdisk`. Run `test-partition-io` and `test-partition-io-uefi` sequentially on both
 IOMMU vendors; the explicit AHCI `partitions` profile validates real cached reads
 and unchanged disks with a live NIC and keyboard/SCI. Retain `build/partition`
-evidence. Four-KiB logical sectors are host-only coverage. FAT32/ext2 parsing,
-filesystem mounts and permissions/ACL integration remain the next Step 3 work.
+evidence. Four-KiB logical sectors are host-only coverage. Read-only FAT32 is
+now integrated; ext2 and permissions/ACL integration remain the next Step 3 work.
+
+## Read-only FAT32 (2026-10-28)
+
+Read `docs/fat32.md` before modifying the reader or mount backend. `fat32::Volume`
+is an allocation-free parser over stable partition bytes; `fat32::Filesystem`
+is the trusted mount owner. Preserve ASCII-only case-insensitive matching, exact
+non-ASCII matching and CP437 short-name decoding. Malformed/ambiguous names,
+dirty volumes and invalid chains fail closed. No raw disk changes, automatic
+mounts, disk execution or stored POSIX permissions/ACLs are implemented.
+
+FAT inodes are interned by physical directory-entry identity in 64 buckets with
+1024 retained cache entries per mount. Reset detaches and retires cache references
+outside the index lock. Surviving paths/files retain the mount's read-only view,
+and therefore raw-write exclusion, until final reclamation. The backend publishes
+only root-owned 0555 directories/0444 regular files. New lookups stop after reset;
+already opened files remain readable. The mount owner needs external serialization.
+
+VFS `Filesystem::entry` receives File for backend cursor state. Sequential FAT
+reads and enumeration use per-open hints; rewind/failed-copy retries revalidate
+the cursor against the public cookie. Offset operations use `position_begin/end`:
+reserve under a short mutex, release it before I/O/copyout, commit on every path,
+and wait interruptibly when busy. Keep descriptor, inode-index and file-position
+locks out of backend waits/user copies. MountBinding now accepts explicit
+`Filesystem::mountable` backends, with the existing cycle/lifetime checks.
+Covered directories must belong to a `Filesystem::mountpoints` backend with
+stable dentry identity. Embedded/devfs and managed namespaces qualify; FAT32
+currently rejects nested mounts until a stable dentry cache is implemented.
+
+`make test-fat32` requires dosfstools and mtools, builds with sanitizers/kernel
+flags, and checks standard-tool images, fragmented chains and malformed media.
+It is explicit, separate from `make test`. `test-fat32-io` and `-uefi` build a
+SELF_TESTS=0 FAT32_TEST=1 fixture; run AMD-Vi/VT-d sequentially. The runner creates
+disposable MBR/FAT32 disks, mounts `/mnt`, checks userspace reads/concurrent dup
+offsets/seek/names, retained-file lifetime, NIC and keyboard/SCI, and unchanged
+whole-disk hashes. No host mounts, loop devices or persistent data images are used.
+Keep full host/GPR, userspace/UEFI/keyboard/Bash and service MWAITX/AUTO/masked
+regressions when changing common VFS ownership/offset contracts. Local results
+are under `build/fat32/checkpoint` and `build/fat32/results`.

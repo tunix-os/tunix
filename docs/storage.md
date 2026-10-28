@@ -1,8 +1,9 @@
 # Kernel block I/O and AHCI
 
 The first storage milestone provides kernel block requests and a bounded AHCI
-backend. It does not yet mount filesystems, expose raw disk descriptors, or load
-executables from disk. The remaining FAT32/ext2, VFS, ACL and privileged-exec work
+backend. Explicit kernel mounts now expose [read-only FAT32](fat32.md) files
+through the VFS. Raw disk descriptors and disk executables are not implemented.
+The remaining ext2, writable FAT32, VFS, ACL and privileged-exec work
 is recorded in [the filesystem plan](filesystem-plan.md).
 
 ## Admission and boot
@@ -146,7 +147,7 @@ Further views/slices increment the frozen-owner count and share the same stable
 epoch without invalidating pages again. Cached writable pointers are denied while
 frozen; `cache::flush` returns EROFS without recording a sticky failure. Closing
 the last owner thaws the cache and releases media admission. All file/inode/cache
-backing derived from a future mounted filesystem must retain its owning view until
+backing derived from a mounted filesystem must retain its owning view until
 final reclamation. The gate currently covers the entire disk, so even disjoint
 partition writes are excluded. Multiple read-only views may coexist.
 
@@ -177,8 +178,8 @@ AHCI tests require retained uncertain mutations to reject read admission.
 `test-media-gate` exercises concurrent reader/mutation exclusion under sanitizers;
 `test-block-device` checks the integrated backend call and request-charge lifecycle.
 Evidence is under `BUILD_DIR/partition/results`; util-linux reports are under
-`BUILD_DIR/partition/tools`. No FAT32/ext2 parser or filesystem mount is included
-in this checkpoint.
+`BUILD_DIR/partition/tools`. The separate [FAT32 checkpoint](fat32.md) now uses
+these views; ext2 integration remains pending.
 
 ## Block transport validation
 

@@ -22,8 +22,8 @@ namespace kernel::vfs {
 namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
 // immutable; the common topology lease still protects temporary mount covers.
-constinit Node nodes[18 + TUNIX_BASH]{};
-constinit Dentry dentries[18 + TUNIX_BASH]{};
+constinit Node nodes[19 + TUNIX_BASH]{};
+constinit Dentry dentries[19 + TUNIX_BASH]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 
@@ -90,16 +90,17 @@ void retain_file(File& file) {
 }
 
 long regular_read(File& file, Transfer& transfer, size_t bytes) {
-    if (!lock(file.position_lock))
+    int64_t position;
+    if (!position_begin(file, position))
         return -TU_EINTR;
-    const auto offset = uint64_t(file.position);
+    const auto offset = uint64_t(position);
     const auto available = offset < file.node->bytes ? file.node->bytes - offset : 0;
     const auto count = bytes < available ? bytes : available;
     const bool copied =
         !count || transfer.out(transfer.context, 0, file.node->data + offset, count);
     if (copied)
-        file.position += int64_t(count);
-    file.position_lock.unlock();
+        position += int64_t(count);
+    position_end(file, position);
     return copied ? long(count) : -TU_EFAULT;
 }
 
@@ -196,7 +197,8 @@ long immutable_entry_path(Dentry& directory, int64_t index, Path& result, const 
     return 0;
 }
 
-long immutable_entry(Dentry& directory, int64_t index, tunix_dirent& output) {
+long immutable_entry(File& file, int64_t index, tunix_dirent& output) {
+    auto& directory = *file.entry;
     Path child;
     const char* name;
     const auto result = immutable_entry_path(directory, index, child, name);
@@ -212,8 +214,8 @@ long immutable_entry(Dentry& directory, int64_t index, tunix_dirent& output) {
     return 1;
 }
 
-const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry};
-const Filesystem dev_fs{"devfs", immutable_lookup, immutable_entry};
+const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry, false, true};
+const Filesystem dev_fs{"devfs", immutable_lookup, immutable_entry, false, true};
 
 struct Device {
     const char* name;
@@ -391,6 +393,7 @@ bool initialize() {
                    tunix_nic_info_start, size_t(tunix_nic_info_end - tunix_nic_info_start),
                    &regular_ops};
     dentries[info] = {"nic-info", &dentries[1], &nodes[info]};
+    directory_node(18 + TUNIX_BASH, "mnt", 0, root_mount, 28);
     initialized = true;
     return true;
 }
@@ -1077,25 +1080,56 @@ long ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t value) {
                                   : -TU_ENOTTY;
 }
 
+bool position_begin(File& file, int64_t& position) {
+    for (;;) {
+        if (!lock(file.position_lock))
+            return false;
+        if (!__atomic_load_n(&file.position_busy, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&file.position_busy, true, __ATOMIC_RELEASE);
+            position = file.position;
+            file.position_lock.unlock();
+            return true;
+        }
+        file.position_lock.unlock();
+        if (file.position_changed.wait(
+                [](void* p) {
+                    return !__atomic_load_n(&static_cast<File*>(p)->position_busy,
+                                            __ATOMIC_ACQUIRE);
+                },
+                &file, UINT64_MAX, true) != thread::WaitResult::ready)
+            return false;
+    }
+}
+
+void position_end(File& file, int64_t position) {
+    if (!file.position_lock.lock())
+        debug::panic("vfs", "invalid offset commit context");
+    if (!__atomic_load_n(&file.position_busy, __ATOMIC_ACQUIRE))
+        debug::panic("vfs", "offset reservation lost");
+    file.position = position;
+    __atomic_store_n(&file.position_busy, false, __ATOMIC_RELEASE);
+    file.position_lock.unlock();
+    file.position_changed.wake_all();
+}
+
 long seek(File& file, int64_t offset, int origin) {
     if (!file.node || (file.node->mode & TU_S_IFMT) == TU_S_IFCHR)
         return -TU_ESPIPE;
     if (directory(*file.node) && (origin != TU_SEEK_SET || offset != 0))
         return -TU_EINVAL;
-    if (!lock(file.position_lock))
+    int64_t old;
+    if (!position_begin(file, old))
         return -TU_EINTR;
     tunix_stat metadata;
     stat(*file.node, metadata);
     const int64_t base = origin == TU_SEEK_SET   ? 0
-                         : origin == TU_SEEK_CUR ? file.position
+                         : origin == TU_SEEK_CUR ? old
                          : origin == TU_SEEK_END ? metadata.st_size
                                                  : -1;
     int64_t position;
     const bool valid =
         base >= 0 && !__builtin_add_overflow(base, offset, &position) && position >= 0;
-    if (valid)
-        file.position = position;
-    file.position_lock.unlock();
+    position_end(file, valid ? position : old);
     return valid ? position : -TU_EINVAL;
 }
 
@@ -1104,7 +1138,8 @@ long entries(File& file, Transfer& transfer, size_t bytes) {
         return -TU_ENOTDIR;
     if (bytes < sizeof(tunix_dirent))
         return -TU_EINVAL;
-    if (!lock(file.position_lock))
+    int64_t position;
+    if (!position_begin(file, position))
         return -TU_EINTR;
     size_t done = 0;
     while (bytes - done >= sizeof(tunix_dirent)) {
@@ -1112,27 +1147,27 @@ long entries(File& file, Transfer& transfer, size_t bytes) {
         long result;
         {
             NamespaceRead topology;
-            result = file.node->mount->filesystem->entry(*file.entry, file.position, entry);
+            result = file.node->mount->filesystem->entry(file, position, entry);
         }
         if (result <= 0) {
-            file.position_lock.unlock();
+            position_end(file, position);
             return done ? long(done) : result;
         }
         bool terminated = false;
         for (auto c : entry.d_name)
             terminated |= c == 0;
-        if (!terminated || entry.d_reclen != sizeof(entry) || entry.d_off <= file.position) {
-            file.position_lock.unlock();
+        if (!terminated || entry.d_reclen != sizeof(entry) || entry.d_off <= position) {
+            position_end(file, position);
             return done ? long(done) : -TU_EIO;
         }
         if (!transfer.out(transfer.context, done, &entry, sizeof(entry))) {
-            file.position_lock.unlock();
+            position_end(file, position);
             return done ? long(done) : -TU_EFAULT;
         }
-        file.position = entry.d_off;
+        position = entry.d_off;
         done += sizeof(entry);
     }
-    file.position_lock.unlock();
+    position_end(file, position);
     return long(done);
 }
 }

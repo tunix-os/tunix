@@ -167,7 +167,8 @@ long lookup(Dentry& directory, const char* name, Path& result) {
     return 0;
 }
 
-long enumerate(Dentry& directory, int64_t cookie, tunix_dirent& result) {
+long enumerate(File& file, int64_t cookie, tunix_dirent& result) {
+    auto& directory = *file.entry;
     auto* children = directory.node->children;
     if (!children || cookie < 0)
         return -TU_EINVAL;
@@ -200,7 +201,7 @@ long enumerate(Dentry& directory, int64_t cookie, tunix_dirent& result) {
     return 1;
 }
 
-const Filesystem filesystem{"managed-namespace", lookup, enumerate};
+const Filesystem filesystem{"managed-namespace", lookup, enumerate, true, true};
 const Operations directory_operations{};
 
 Entry* make_entry(const char* name, Dentry* parent, Node& node) {
@@ -246,7 +247,8 @@ long MountBinding::attach(const Path& covered, const Path& root) {
     auto& mount = *root->node->mount;
     if (root_ || covered->mounted || mount.covered || mount.attached || mount.root != root.get() ||
         covered->node->mount == &mount || covered->node->mount->root == covered.get() ||
-        mount.filesystem != &filesystem || !__atomic_load_n(&covered->linked, __ATOMIC_ACQUIRE))
+        !mount.filesystem->mountable || !covered->node->mount->filesystem->mountpoints ||
+        !__atomic_load_n(&covered->linked, __ATOMIC_ACQUIRE))
         return -TU_EBUSY;
     for (auto* ancestor = covered->node->mount;;) {
         if (ancestor == &mount)

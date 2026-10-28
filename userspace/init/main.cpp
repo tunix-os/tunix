@@ -1020,11 +1020,106 @@ void irq_tests() {
 #endif
 }
 
+#if TUNIX_FAT32_TEST
+#include <pthread.h>
+#include <dirent.h>
+static unsigned disk_seen[4096];
+
+struct DiskReader {
+    int fd;
+    bool failed = false;
+    unsigned count = 0;
+};
+
+static void* disk_reader(void* p) {
+    auto& reader = *static_cast<DiskReader*>(p);
+    for (;;) {
+        uint32_t record;
+        const auto bytes = read(reader.fd, &record, sizeof(record));
+        if (!bytes)
+            return nullptr;
+        if (bytes != sizeof(record) || record >= 4096 ||
+            __atomic_fetch_add(&disk_seen[record], 1u, __ATOMIC_RELAXED)) {
+            reader.failed = true;
+            return nullptr;
+        }
+        ++reader.count;
+    }
+}
+
+static void fat32_tests() {
+    int fd = open("/mnt/hello.txt", O_RDONLY);
+    check(fd >= 0, "disk hello open");
+    char bytes[128]{};
+    check(read(fd, bytes, sizeof(bytes)) == 26 && !strcmp(bytes, "Hello from FAT32 on disk!\n"),
+          "disk hello contents");
+    check(lseek(fd, 0, SEEK_SET) == 0, "disk rewind");
+    check(read(fd, reinterpret_cast<void*>(1), 4) == -1 && errno == EFAULT, "disk checked copy");
+    check(lseek(fd, 0, SEEK_CUR) == 0, "disk failed-copy offset");
+    check(close(fd) == 0, "disk close");
+    struct stat a{}, b{};
+    check(stat("/mnt/Long file name.txt", &a) == 0 && stat("/mnt/LONGFI~1.TXT", &b) == 0 &&
+              a.st_ino == b.st_ino && a.st_dev == b.st_dev && (a.st_mode & 0777) == 0444,
+          "disk alias identity/mode");
+    fd = open("/mnt/caf\xc3\xa9.txt", O_RDONLY);
+    check(fd >= 0 && close(fd) == 0, "disk UTF8 short name");
+    fd = open("/mnt/snowman \xe2\x98\x83.txt", O_RDONLY);
+    check(fd >= 0 && close(fd) == 0, "disk UTF8 long name");
+    fd = open("/mnt/subdir/nested.txt", O_RDONLY);
+    check(fd >= 0 && read(fd, bytes, sizeof(bytes)) == 17 && close(fd) == 0, "disk nested file");
+    fd = open("/mnt/payload.bin", O_RDONLY);
+    check(fd >= 0, "disk fragmented file");
+    const off_t offsets[] = {8192, 123, 250000};
+    for (off_t offset : offsets) {
+        check(lseek(fd, offset, SEEK_SET) == offset && read(fd, bytes, sizeof(bytes)) == sizeof(bytes),
+              "disk fragmented seek/read");
+        for (unsigned i = 0; i < sizeof(bytes); ++i)
+            check(uint8_t(bytes[i]) == uint8_t((offset + i) * 17 + (offset + i) / 251),
+                  "disk fragmented contents");
+    }
+    check(close(fd) == 0, "disk fragmented close");
+    check(open("/mnt/HELLO.TXT", O_WRONLY) == -1 && errno == EROFS, "disk write refusal");
+    char* args[] = {const_cast<char*>("/mnt/HELLO.TXT"), nullptr};
+    check(execve(args[0], args, nullptr) == -1 && errno == EACCES, "disk noexec");
+    auto* directory = opendir("/mnt");
+    check(directory, "disk directory");
+    unsigned names = 0;
+    while (auto* item = readdir(directory))
+        if (strcmp(item->d_name, ".") && strcmp(item->d_name, ".."))
+            ++names;
+    check(names == 9, "disk enumeration");
+    rewinddir(directory);
+    auto* first = readdir(directory);
+    check(first && !strcmp(first->d_name, "."), "disk directory rewind");
+    check(closedir(directory) == 0, "disk directory close");
+    fd = open("/mnt/records.bin", O_RDONLY);
+    check(fd >= 0, "disk shared offset open");
+    const auto duplicate = dup(fd);
+    check(duplicate >= 0, "disk dup");
+    DiskReader readers[2]{{fd}, {duplicate}};
+    pthread_t workers[2];
+    for (unsigned i = 0; i < 2; ++i)
+        check(pthread_create(&workers[i], nullptr, disk_reader, &readers[i]) == 0,
+              "disk reader create");
+    for (unsigned i = 0; i < 2; ++i)
+        check(pthread_join(workers[i], nullptr) == 0 && !readers[i].failed, "disk reader join");
+    check(readers[0].count + readers[1].count == 4096, "disk record count");
+    for (auto count : disk_seen)
+        check(count == 1, "disk record exactly once");
+    check(close(fd) == 0 && close(duplicate) == 0, "disk shared close");
+    print(
+        "userspace: FAT32 disk files, names, readonly policy and concurrent dup offsets passed\n");
+}
+#endif
+
 extern "C" int main(int argc, char** argv, char**) {
     check(argc == 1 && argv && getpid() == 1 && getppid() == 0 && gettid() == 1,
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
+#if TUNIX_FAT32_TEST
+    fat32_tests();
+#endif
 #if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
     nic_tests();
 #elif TUNIX_IOMMU_USER_LAB

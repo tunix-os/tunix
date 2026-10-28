@@ -2,7 +2,7 @@
 
 Tunix now has a kernel VFS with a small immutable in-memory root, a devfs mount,
 and a kernel PS/2 driver feeding a terminal. It is a POSIX-oriented subset;
-it does not implement a persistent filesystem or require changes to raw-sector
+normal boot still uses the embedded root and requires no changes to raw-sector
 GRUB boot. `make run` still uses host CPU features and KVM.
 
 UEFI uses the same terminal through an RGB framebuffer: run `make run-uefi`,
@@ -68,10 +68,11 @@ Normal root/devfs remain immutable; disk transaction integration is still pendin
 Exec obtains a permanent immutable image view from the embedded backend after
 VFS lookup; future mutable executable backing will need explicit ownership.
 
-There are no disk filesystems, writable regular files, public creation/unlink/rename,
-symlinks or user mount/unmount calls. A bounded shared cache exists for upcoming file-data
-and metadata backends; embedded reads still use permanent bytes directly. A separate opt-in [kernel block/AHCI
-backend](storage.md) exists but is not yet connected to the VFS. Immutable nodes are root-owned
+Explicit kernel mounts support [read-only FAT32](fat32.md). There are no
+writable regular files, public creation/unlink/rename,
+symlinks or user mount/unmount calls. FAT32 uses the bounded shared block cache
+for file data and metadata over the opt-in [kernel block/AHCI backend](storage.md);
+embedded reads still use permanent bytes directly. Immutable nodes are root-owned
 with fixed modes; process credentials now enforce search/open/execute permissions.
 Console/tty nodes are 0600, while null/zero are 0666. Account databases and mutable
 ownership/mode APIs remain pending. Major/minor device IDs use `(major << 32) | minor` in tunix's
@@ -97,8 +98,12 @@ Operation lookup takes an owning file reference under a short table spinlock;
 close detaches the slot and performs final release after unlocking. An operation
 already in progress can finish through its pin after another thread closes the
 slot. Shared regular-file offsets and directory cookies have per-description
-sleeping mutexes. Acquiring a contended operation mutex checks pending signals
-and yields, preventing an exec/exit dependency on an uninterruptible sibling.
+reservations. A short mutex claims/releases the reservation; backend I/O and
+checked user copies run with that mutex released. Contenders wait interruptibly
+on the reservation queue, preventing an exec/exit dependency on an
+uninterruptible sibling. Every successful reservation commits or releases on
+all return paths. Directory callbacks receive the File so backends can retain
+per-open cursors; a failed copy leaves the public cookie unchanged.
 Terminal input waits own neither the file-position mutex nor the terminal-state
 mutex. Streams have no per-open input queue: competing readers consume the same
 terminal input, rather than receiving duplicate keystrokes.

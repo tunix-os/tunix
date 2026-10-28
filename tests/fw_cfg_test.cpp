@@ -94,9 +94,9 @@ int main() {
     assert(kernel::firmware::q35_allocation_profile({&f, Fixture::select, Fixture::read}));
     f.files[0x31].back() = '2';
     assert(!kernel::firmware::q35_allocation_profile({&f, Fixture::select, Fixture::read}));
-    const char* modes[] = {"io-error",        "timeout",     "iommu-fault",
-                           "requester-fault", "flush-error", "partitions"};
-    for (unsigned i = 0; i < 6; ++i) {
+    const char* modes[] = {"io-error",    "timeout",    "iommu-fault", "requester-fault",
+                           "flush-error", "partitions", "fat32"};
+    for (unsigned i = 0; i < 7; ++i) {
         f = valid();
         auto& dir = f.files[0x19];
         std::memset(dir.data() + 12, 0, 56);

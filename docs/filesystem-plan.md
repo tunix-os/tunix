@@ -78,7 +78,7 @@ The bounded kernel block/AHCI implementation is complete for the reviewed virtua
 provider. See [the storage contract](storage.md) for API ownership, DMA lifetime,
 fault attribution, test commands and limits. `AHCI_BOOT=1` is explicit; ordinary
 boot retains its current disks. The driver owns only an additional isolated Q35
-controller, never the chipset/boot controller. FAT32/ext2 have not started; the Step 2 checkpoint below records VFS progress.
+controller, never the chipset/boot controller. The later checkpoints below record VFS and filesystem progress.
 
 Implemented: checked block geometry/lifecycle/FIFO, immutable device registry,
 owned request buffers, per-port workers, shared remapped INTx, isolated DMA,
@@ -155,10 +155,9 @@ suite and ordinary AHCI write/flush regression also passed. Local evidence is in
 `build/partition/results.json`, per-profile logs/readbacks/hashes,
 `build/partition/tools/interop.json` and `build/partition/final-host.log`.
 
-Next: filesystem mount policy and read-only FAT32/ext2 validation/integration,
-including coherent inode identity, confined symlinks and modes/ACL authorization.
-No filesystem parser, disk mount, disk executable or persistent write API is
-claimed by this checkpoint.
+The subsequent FAT32 checkpoint implements the first read-only filesystem.
+Next within Step 3: ext2, confined symlinks and modes/ACL authorization. Disk
+executables and persistent write APIs remain later gates.
 
 ### Enforced stable-media admission
 
@@ -176,3 +175,32 @@ uncertain-write refusal across the four vendor/firmware profiles. Evidence is in
 `build/media-admission/results.json` and its logs, `build/media-userspace.log`,
 and the AHCI/partition runners' retained hardware and image records. Inspect the
 manifest before treating an interrupted matrix as complete.
+
+## Step 3 checkpoint: read-only FAT32
+
+Implemented: a checked allocation-free FAT32 reader and a kernel VFS backend over
+stable partition views. Long names decode UTF-16 to UTF-8; matching folds ASCII
+letters only, preserves exact non-ASCII characters, and uses fixed CP437 for short
+names. This is the user-approved initial policy. Full Unicode case folding is
+deferred. Short/long aliases share an interned inode. Directories, fragmented
+regular files, seek and shared dup/fork offsets use the normal VFS interfaces.
+
+Mounts currently synthesize root ownership, 0555 directories and 0444 files;
+there are no FAT permissions/ACLs, device nodes or executable authority. Files
+retain media exclusion through detach and final reclamation. Ordinary boot does
+not discover/mount data volumes automatically. The explicit FAT32 fixture mounts
+at `/mnt` and checks real userspace reads, concurrent duplicated descriptors,
+failed copyout, rewind, alias identity and unchanged disks. Read [FAT32 contracts
+and validation](fat32.md) for bounds, corruption policy and commands.
+
+Step 3 remains incomplete until ext2 includes read-only modes/ACL enforcement and
+confined symlinks. Disk executable snapshots remain Step 4. No writable mount,
+persistent metadata mutation, privileged disk exec or physical storage support is
+claimed here. Local validation is retained under `build/fat32/checkpoint` and
+`build/fat32/results`; inspect return codes before treating a matrix as complete.
+
+Validated on 2026-10-28: host sanitizers/GPR audit, four production FAT32
+vendor/firmware combinations, a debug FAT32 boot, userspace/UEFI/keyboard/Bash,
+AHCI/partition regressions and required MWAITX/AUTO/masked services. Required
+MWAITX used actual hardware with zero PAUSE fallback. See `docs/fat32.md` for
+evidence paths and the deliberately unsupported nested-mount policy.

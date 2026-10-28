@@ -18,7 +18,7 @@ bounded dispatch protection and bounded LLC peer assistance.
 for validation, benchmark results and remaining LLC policy work. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
-rings and initial POSIX/SysV IPC subsets are implemented. Persistent filesystems
+rings and initial POSIX/SysV IPC subsets are implemented. Writable disk filesystems
 and pathname socket/FIFO integration remain future work. A [native Bash port](docs/bash-port.md)
 runs statically against Tunix libc. `make run` builds and embeds it by default, then
 starts an interactive shell on the PS/2 terminal. `make test-bash` validates the
@@ -34,8 +34,9 @@ data disks, asynchronous reads/writes and cache flush. Owning VFS paths and
 [bounded namespace/cache foundations](docs/vfs-foundations.md) are in place,
 including kernel link/unlink/rename and reserved writeback resources. Disk
 partition discovery and read-only MBR/GPT views with enforced media write exclusion
-are implemented; FAT32/ext2
-integration and public mutation syscalls remain future work.
+are implemented. A [read-only FAT32 backend](docs/fat32.md) now provides disk files through
+the VFS, including long names and fragmented reads. Normal boot retains the
+embedded root; ext2, disk executables and public mutation syscalls remain future work.
 
 Device-protection work is in progress. Normal boot uses `PCI_DISCOVERY=auto`
 and a persistent uACPI runtime: ACPI-mode/namespace initialization, controlled

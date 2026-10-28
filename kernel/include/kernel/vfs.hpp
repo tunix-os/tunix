@@ -9,6 +9,7 @@
 namespace kernel::vfs {
 struct Node;
 struct Dentry;
+struct File;
 
 // Namespace operations may block and return backend errors. Future service
 // adapters can provide these operations without changing pathname semantics.
@@ -16,9 +17,10 @@ struct Filesystem {
     const char* name;
     long (*lookup)(Dentry&, const char*, Path&);
     // Copy name, inode and next cookie under the backend directory lock.
-    long (*entry)(Dentry&, int64_t, tunix_dirent&);
+    long (*entry)(File&, int64_t, tunix_dirent&);
+    bool mountable = false; // Explicit kernel backend publication, never user authority.
+    bool mountpoints = false; // Stable dentry identity required for cover edges.
 };
-struct File;
 
 // Backends see kernel staging buffers and a checked transfer adapter, never a
 // raw user address. Future RPC backends can replace operations behind a file.
@@ -57,6 +59,8 @@ struct File {
     Path entry;
     const Operations* operations = nullptr;
     thread::Mutex position_lock;
+    thread::WaitQueue position_changed;
+    bool position_busy = false;
     thread::Mutex flags_lock; // Serializes flag changes with checked attribute snapshots.
     int64_t position = 0;
     uint32_t flags = 0;
@@ -146,6 +150,11 @@ long write(File& file, Transfer& transfer, size_t bytes);
 long ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t value);
 long seek(File& file, int64_t offset, int origin);
 long entries(File& file, Transfer& transfer, size_t bytes);
+
+// Serialize offsets across I/O without holding a mutex across backend waits or
+// user copies. Caller pins the File and balances every successful reservation.
+bool position_begin(File&, int64_t&);
+void position_end(File&, int64_t);
 
 // A short process-context mutex acquisition may yield, but must observe pending
 // signals/termination. Stream operations never retain this guard while waiting.

@@ -84,6 +84,8 @@ unsigned ahci_test_mode(FwCfg io) {
         return 5;
     if (profile(io, name, sizeof(name), "partitions", 10))
         return 6;
+    if (profile(io, name, sizeof(name), "fat32", 5))
+        return 7;
     return 0;
 }
 
