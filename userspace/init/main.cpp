@@ -29,6 +29,7 @@ extern "C" void libc_scan_tests();
 extern "C" void libc_jump_tests();
 extern "C" void libc_sort_tests();
 extern "C" void libc_posix_tests();
+extern "C" int tunix_libc_port_test();
 extern "C" void libc_time_tests();
 extern "C" void bash_tests();
 extern "C" void libc_environment_tests();
@@ -1368,6 +1369,11 @@ extern "C" int main(int argc, char** argv, char**) {
         libc_jump_tests();
         libc_sort_tests();
         libc_posix_tests();
+        if (tunix_libc_port_test()) {
+            puts("userspace: FAILED native port libc helpers");
+            _exit(104);
+        }
+        puts("userspace: native port libc helpers passed");
         libc_time_tests();
         libc_environment_tests();
         fork_tests();

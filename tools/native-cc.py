@@ -26,7 +26,11 @@ def main():
                                   '-I' + str(root / 'userspace/include'),
                                   '-I' + str(root / 'include'), '-U__linux__', '-U__linux',
                                   '-Ulinux', '-U__gnu_linux__', '-D__tunix__=1']
+    relocatable = any(flag in forwarded for flag in ('-r', '-Wl,-r', '-Wl,--relocatable'))
     linking = not any(flag in forwarded for flag in ('-c', '-S', '-E', '-M', '-MM'))
+    if linking and not relocatable:
+        # Introduce main before scanning archives that may contain the entry.
+        command.append(str(build / 'userspace/libc/entry.o'))
     # Upstream ports build their own static archives. Resolve them explicitly
     # beneath BUILD_DIR so -l cannot accidentally select a host shared library.
     directories = []
@@ -51,10 +55,12 @@ def main():
             command.append(str(archive))
         else:
             command.append(flag)
-    if linking:
+    if relocatable:
+        # Partial links combine port objects; they must not acquire CRT/libc.
+        command += ['-nostdlib', '-no-pie']
+    elif linking:
         command += ['-nostdlib', '-static', '-no-pie',
                     '-Wl,-z,shstk,--gc-sections,-T,' + str(root / 'userspace/linker.ld'),
-                    str(build / 'userspace/libc/entry.o'),
                     str(build / 'userspace/libc.a'), '-lgcc']
     return subprocess.call(command)
 

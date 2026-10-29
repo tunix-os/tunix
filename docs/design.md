@@ -113,6 +113,9 @@ Every BSP/AP passes a generic, general-register-only CPUID gate before entering
 modern compiler-generated C++. Admission is feature-based, using the common
 Zen 3/Tiger Lake-class feature set: the hardware part of x86-64-v3 plus APIC, NX, PAT,
 RDTSCP, FSGSBASE, CLFLUSH, ADX, SMEP, SMAP, INVPCID, PKU, and CET shadow stacks.
+RDPID is also part of the intended Tiger Lake/Zen 3 minimum, but the current
+`cpu_policy.hpp` admission mask does not yet enforce it. This is an implementation
+gap, not a checked capability on which code can currently rely unconditionally.
 PKRU storage (XCR0 component 9) is required. Kaby Lake lacks CET. OSXSAVE is configured by the kernel and is
 not a hardware admission bit. CPU family names do not substitute for checks.
 Older CPUs missing any required feature stop with a serial diagnostic. SMEP/SMAP

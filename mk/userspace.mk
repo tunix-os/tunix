@@ -27,7 +27,7 @@ USER_SORT_SOURCES := $(wildcard userspace/libc/upstream/musl/sort/*.c)
 USER_SORT_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_SORT_SOURCES))
 USER_TIME_SOURCES := $(wildcard userspace/libc/upstream/musl/time/*.c)
 USER_TIME_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_TIME_SOURCES))
-USER_COMMON += $(BUILD_DIR)/userspace/libc/auxiliary.o $(BUILD_DIR)/userspace/libc/acl.o $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
+USER_COMMON += $(BUILD_DIR)/userspace/libc/port.o $(BUILD_DIR)/userspace/libc/auxiliary.o $(BUILD_DIR)/userspace/libc/acl.o $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
 $(BUILD_DIR)/userspace/libc/upstream/musl/%.o: userspace/libc/upstream/musl/%.c $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) $(USER_CFLAGS) -Wno-parentheses -Wno-sign-compare -nostdinc -isystem "$(shell $(CC) -print-file-name=include)" \
@@ -71,7 +71,7 @@ $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/device_queue.o $(BUILD_DIR)/userspace/tests/device_retirement.o $(BUILD_DIR)/userspace/tests/device.o $(BUILD_DIR)/userspace/init/main.o \
-  $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
+  $(BUILD_DIR)/userspace/tests/libc_port.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
   $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/tests/capability.o $(BUILD_DIR)/userspace/tests/credentials.o $(BUILD_DIR)/userspace/tests/ipc.o $(BUILD_DIR)/userspace/tests/ipc_rights.o $(BUILD_DIR)/userspace/tests/services.o $(BUILD_DIR)/userspace/tests/shared_memory.o $(BUILD_DIR)/userspace/tests/pshared.o $(BUILD_DIR)/userspace/tests/ring.o $(BUILD_DIR)/userspace/tests/resources.o $(BUILD_DIR)/userspace/tests/identity.o $(BUILD_DIR)/userspace/tests/sysv_sem.o $(BUILD_DIR)/userspace/tests/sysv_msg.o $(BUILD_DIR)/userspace/tests/mqueue.o $(BUILD_DIR)/userspace/tests/named_memory.o $(BUILD_DIR)/userspace/tests/sysv_memory.o $(BUILD_DIR)/userspace/bench/tasks.o $(BUILD_DIR)/userspace/bench/sync.o $(BUILD_DIR)/userspace/bench/service.o $(BUILD_DIR)/userspace/bench/ipc.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/shared.o: userspace/tests/shared.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
@@ -234,3 +234,23 @@ test-libc-endian: native-libc
 	$(PYTHON) tools/native-cc.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" -c tests/libc_endian_test.c -o "$(BUILD_DIR)/userspace/endian-test.o"
 	$(HOST_CXX) "$(BUILD_DIR)/userspace/endian-test.o" -o "$(BUILD_DIR)/userspace/endian-test"
 	"$(BUILD_DIR)/userspace/endian-test"
+
+.PHONY: test-libc-port
+test-libc-port: native-libc
+	$(PYTHON) tools/native-cc.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" -fsanitize=address,undefined -c tests/libc_port_test.c -o "$(BUILD_DIR)/userspace/port-test.o"
+	$(HOST_CXX) $(USER_FLAGS) -fsanitize=address,undefined -nostdinc -isystem "$(shell $(HOST_CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -c userspace/libc/port.cpp -o "$(BUILD_DIR)/userspace/port-sanitized.o"
+	$(HOST_CXX) -fsanitize=address,undefined -Wl,--gc-sections "$(BUILD_DIR)/userspace/port-test.o" "$(BUILD_DIR)/userspace/port-sanitized.o" -o "$(BUILD_DIR)/userspace/port-test"
+	"$(BUILD_DIR)/userspace/port-test"
+
+$(BUILD_DIR)/userspace/tests/libc_port.o: tests/libc_port_test.c $(BUILD_DIR)/userspace/flags tools/native-cc.py
+	@mkdir -p "$(@D)"
+	$(PYTHON) tools/native-cc.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" -Dmain=tunix_libc_port_test -MMD -MP -c "$<" -o "$@"
+-include $(BUILD_DIR)/userspace/tests/libc_port.d
+
+.PHONY: test-native-cc
+test-native-cc: native-libc
+	$(PYTHON) tests/native_cc_test.py --build-dir "$(BUILD_DIR)" --cc "$(CC)"
+
+.PHONY: test-busybox-host
+test-busybox-host:
+	$(PYTHON) tests/busybox_host_test.py --build-dir "$(BUILD_DIR)"

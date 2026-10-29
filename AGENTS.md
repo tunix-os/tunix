@@ -1403,3 +1403,17 @@ AMD/Intel BIOS/OVMF, dirty-root repair/reboot, single-data-disk Bash/PS2 writes,
 open-FD/image busy-unmount and namespace races. Required MWAITX and AUTO used
 hardware with zero PAUSE fallback; masked execution recorded no hardware attempts.
 These are host-local functional evidence, not physical/performance qualification.
+
+## BusyBox port checkpoint
+
+The `busybox/` submodule uses `tunix_1_36` (upstream 1.36.1). Edit source in the
+fork and pin tested commits; publish the fork commit before publishing a new
+superproject gitlink. Read `docs/busybox-port.md`. `make busybox-build` is opt-in,
+produces BUILD_DIR/userspace/busybox.elf and does not install it or change init.
+Stages 1–2 qualify only cat/echo/true/false with TUNIX_BOOTSTRAP and FEATURE_INET=0;
+ash, expanded libraries and aliases remain stage 3 onward. Native compile/link
+and Linux-host applet execution must not be described as Tunix applet execution.
+Preserve `test-libc-endian`, `test-libc-port`, `test-native-cc`, `test-busybox-host`
+and the guest `userspace: native port libc helpers passed` marker. Native wrapper
+changes also require Bash regression coverage. Its partial links must not inject
+CRT/libc, and executable links must introduce main before scanning archives.

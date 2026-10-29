@@ -1,6 +1,9 @@
 #pragma once
 #include <tunix.h>
+#include <alloca.h>
 
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
 #define MB_CUR_MAX 1
 
 #ifdef __cplusplus

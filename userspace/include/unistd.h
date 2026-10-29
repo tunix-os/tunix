@@ -1,6 +1,10 @@
 #pragma once
 #include <tunix.h>
 
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+
 #define F_OK 0
 #define X_OK 1
 #define W_OK 2
@@ -10,6 +14,9 @@
 extern "C" {
 #endif
 extern char** environ;
+extern char* optarg;
+extern int optind, opterr, optopt;
+int getopt(int, char* const[], const char*);
 int access(const char*, int);
 int faccessat(int, const char*, int, int);
 unsigned sleep(unsigned);
