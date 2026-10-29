@@ -221,3 +221,16 @@ $(BUILD_DIR)/userspace/privileged-dynamic.elf: $(BUILD_DIR)/userspace/tests/priv
 root-programs: userspace $(BUILD_DIR)/userspace/root-demo.elf
 $(BUILD_DIR)/userspace/root-demo.elf: $(BUILD_DIR)/userspace/tools/root_demo.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+
+# Opt-in native port: not yet embedded or selected by init.
+.PHONY: busybox-source busybox-build
+busybox-source:
+	$(PYTHON) tools/build-busybox.py --build-dir "$(BUILD_DIR)" --source-only
+busybox-build: native-libc
+	$(PYTHON) tools/build-busybox.py --build-dir "$(BUILD_DIR)" --cc "$(CC)"
+
+.PHONY: test-libc-endian
+test-libc-endian: native-libc
+	$(PYTHON) tools/native-cc.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" -c tests/libc_endian_test.c -o "$(BUILD_DIR)/userspace/endian-test.o"
+	$(HOST_CXX) "$(BUILD_DIR)/userspace/endian-test.o" -o "$(BUILD_DIR)/userspace/endian-test"
+	"$(BUILD_DIR)/userspace/endian-test"

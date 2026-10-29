@@ -1,0 +1,7 @@
+# Bootstrap applets; shell and installation are later stages.
+CONFIG_STATIC=y
+CONFIG_CAT=y
+CONFIG_ECHO=y
+CONFIG_TRUE=y
+CONFIG_FALSE=y
+CONFIG_FEATURE_INET=n
