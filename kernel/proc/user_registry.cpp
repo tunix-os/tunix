@@ -3,10 +3,16 @@
 #include <new>
 
 namespace kernel::user {
+struct Session {
+    UserIdentity identity;
+    unsigned references = 1; // One owning reference per group, including retained cursors.
+};
+
 struct Group {
     UserIdentity identity;
     unsigned references = 1; // Membership collective plus enumeration cursors.
     ObjectIndex members;
+    Session* session = nullptr;
 };
 
 namespace {
@@ -16,7 +22,7 @@ ObjectIndex processes;
 uint64_t next_incarnation = 1;
 
 bool empty(const IdRecord& record) {
-    return !record.process && !record.task && !record.group;
+    return !record.process && !record.task && !record.group && !record.session;
 }
 
 void require(bool value) {
@@ -28,8 +34,31 @@ void retain_group(Group& group) {
     __atomic_add_fetch(&group.references, 1u, __ATOMIC_RELAXED);
 }
 
+void put_session(Session* session) {
+    if (!session || __atomic_sub_fetch(&session->references, 1u, __ATOMIC_ACQ_REL))
+        return;
+    // An unpublished candidate has no identity. Published sessions reserve their
+    // original leader's ID even when only other, leaderless groups remain.
+    if (session->identity.number) {
+        LockedIrq guard(relationships);
+        identities.release_if(session->identity, [&](IdRecord& record) {
+            require(record.session == session);
+            record.session = nullptr;
+            return empty(record);
+        });
+    }
+    session->~Session();
+    IndexMemory::deallocate(session);
+}
+
+Session* new_session() {
+    auto* storage = IndexMemory::allocate(sizeof(Session), alignof(Session));
+    return storage ? new (storage) Session : nullptr;
+}
+
 void put_group(Group* group) {
     if (group && !__atomic_sub_fetch(&group->references, 1u, __ATOMIC_ACQ_REL)) {
+        put_session(group->session);
         group->~Group();
         IndexMemory::deallocate(group);
     }
@@ -118,7 +147,10 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
         return false;
     }
     Group* initial = parent ? nullptr : new_group();
-    if (!parent && !initial) {
+    if (initial)
+        initial->session = new_session();
+    if (!parent && (!initial || !initial->session)) {
+        put_group(initial);
         identities.release(result.identity);
         if (error)
             *error = task_resource::Error::memory;
@@ -139,13 +171,16 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
                 process.group_owner = parent->group_owner;
             } else {
                 initial->identity = result.identity;
+                initial->session->identity = result.identity;
                 process.group_owner = initial;
             }
             process.group = int32_t(process.group_owner->identity.number);
+            process.session = int32_t(process.group_owner->session->identity.number);
             require(process.group_owner->members.insert(process.group_node, process.incarnation,
                                                         &process));
             require(processes.insert(process.global_node, process.incarnation, &process));
-            require(identities.publish(result.identity, {&process, nullptr, initial}));
+            require(identities.publish(
+                result.identity, {&process, nullptr, initial, initial ? initial->session : nullptr}));
             process.registered = registered = true;
         }
     }
@@ -266,7 +301,7 @@ bool child_ready(Process& parent, int32_t pid, unsigned options) {
     return selected_child(parent, pid, options, false, any, reap, status) || !any;
 }
 
-long change_group(Process& process, int32_t number) {
+long change_group(Process& caller, Process& process, int32_t number) {
     auto* candidate = number == process.pid ? new_group() : nullptr;
     if (number == process.pid && !candidate)
         return -TU_ENOMEM;
@@ -276,11 +311,23 @@ long change_group(Process& process, int32_t number) {
         LockedIrq guard(relationships);
         Group* group = nullptr;
         identities.visit(uint32_t(number), [&](IdRecord& record) { group = record.group; });
-        if (process.registered && (group || candidate)) {
+        // All relationship/exec checks and publication share one commit lock.
+        // In particular, a child cannot change sessions between validation and join.
+        if (!process.registered || (caller.pid != process.pid && process.parent_owner != &caller))
+            result = -TU_ESRCH;
+        else if (caller.pid != process.pid && process.executed)
+            result = -TU_EACCES;
+        else if (caller.session != process.session || process.session == process.pid)
+            result = -TU_EPERM;
+        else if (group && group->session != process.group_owner->session)
+            result = -TU_EPERM;
+        else if (group || candidate) {
             if (!group) {
                 group = candidate;
                 candidate = nullptr;
                 group->identity = process.identity;
+                group->session = process.group_owner->session;
+                __atomic_add_fetch(&group->session->references, 1u, __ATOMIC_RELAXED);
                 require(identities.visit(process.identity,
                                          [&](IdRecord& record) { record.group = group; }));
             }
@@ -296,6 +343,54 @@ long change_group(Process& process, int32_t number) {
     put_group(retired);
     put_group(candidate);
     return result;
+}
+
+long create_session(Process& process) {
+    auto* group = new_group();
+    if (!group)
+        return -TU_ENOMEM;
+    group->session = new_session();
+    if (!group->session) {
+        put_group(group);
+        return -TU_ENOMEM;
+    }
+    Group* retired = nullptr;
+    long result = -TU_EPERM;
+    {
+        LockedIrq guard(relationships);
+        bool reserved = false;
+        identities.visit(process.identity, [&](IdRecord& record) {
+            reserved = record.group || record.session;
+        });
+        if (process.registered && !reserved) {
+            group->identity = process.identity;
+            group->session->identity = process.identity;
+            retired = leave_group(process);
+            process.group_owner = group;
+            require(group->members.insert(process.group_node, process.incarnation, &process));
+            require(identities.visit(process.identity, [&](IdRecord& record) {
+                record.group = group;
+                record.session = group->session;
+            }));
+            __atomic_store_n(&process.group, process.pid, __ATOMIC_RELEASE);
+            __atomic_store_n(&process.session, process.pid, __ATOMIC_RELEASE);
+            result = process.pid;
+            group = nullptr; // Membership now owns both objects.
+        }
+    }
+    put_group(retired);
+    put_group(group);
+    return result;
+}
+
+bool same_session(Process& a, Process& b) {
+    LockedIrq guard(relationships);
+    return a.registered && b.registered && a.session == b.session;
+}
+
+void mark_executed(Process& process) {
+    LockedIrq guard(relationships);
+    process.executed = true;
 }
 
 ProcessCursor::ProcessCursor(int32_t group, Process* parent)

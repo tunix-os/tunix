@@ -1,5 +1,7 @@
 /* Small portable interfaces shared by native application ports. */
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -124,4 +126,131 @@ extern "C" int asprintf(char** output, const char* format, ...) {
     int result = vasprintf(output, format, args);
     va_end(args);
     return result;
+}
+
+extern "C" int lstat(const char* name, struct stat* result) {
+    return fstatat(AT_FDCWD, name, result, AT_SYMLINK_NOFOLLOW);
+}
+
+extern "C" int utimes(const char* name, const timeval values[2]) {
+    if (!values) return utimensat(AT_FDCWD, name, nullptr, 0);
+    timespec converted[2];
+    for (int i = 0; i != 2; ++i) {
+        if (values[i].tv_usec < 0 || values[i].tv_usec >= 1000000) {
+            errno = EINVAL;
+            return -1;
+        }
+        converted[i] = {values[i].tv_sec, values[i].tv_usec * 1000};
+    }
+    return utimensat(AT_FDCWD, name, converted, 0);
+}
+
+extern "C" int vdprintf(int fd, const char* format, va_list args) {
+    char* text;
+    const int length = vasprintf(&text, format, args);
+    if (length < 0) return -1;
+    size_t done = 0;
+    while (done < static_cast<size_t>(length)) {
+        const ssize_t result = write(fd, text + done, length - done);
+        if (result < 0 && errno == EINTR) continue;
+        if (result <= 0) {
+            if (!result) errno = EIO;
+            const int error = errno;
+            free(text);
+            errno = error;
+            return -1;
+        }
+        done += result;
+    }
+    free(text);
+    return length;
+}
+extern "C" int dprintf(int fd, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    const int result = vdprintf(fd, format, args);
+    va_end(args);
+    return result;
+}
+
+namespace {
+int exec_or_script(const char* file, char* const argv[], bool* script_attempted = nullptr) {
+    execve(file, argv, environ);
+    if (errno != ENOEXEC) return -1;
+    // Once a script is found, an interpreter failure must not resume PATH search.
+    if (script_attempted) *script_attempted = true;
+    size_t count = 0;
+    while (argv[count]) {
+        if (++count > 64) { errno = E2BIG; return -1; }
+    }
+    char* script[67];
+    script[0] = const_cast<char*>("sh");
+    script[1] = const_cast<char*>(file);
+    for (size_t i = 1; i < count; ++i) script[i + 1] = argv[i];
+    script[(count ? count : 1) + 1] = nullptr;
+    return execve("/bin/sh", script, environ);
+}
+}
+extern "C" int execv(const char* file, char* const argv[]) {
+    return execve(file, argv, environ);
+}
+extern "C" int execvp(const char* file, char* const argv[]) {
+    if (!*file) { errno = ENOENT; return -1; }
+    if (strchr(file, '/')) return exec_or_script(file, argv);
+    const char* path = getenv("PATH");
+    if (!path) path = "/bin";
+    const size_t length = strlen(file);
+    bool denied = false;
+    for (;;) {
+        const char* end = strchr(path, ':');
+        const size_t prefix = end ? static_cast<size_t>(end - path) : strlen(path);
+        if (prefix + length + 2 > PATH_MAX) { errno = ENAMETOOLONG; return -1; }
+        char candidate[PATH_MAX];
+        memcpy(candidate, path, prefix);
+        size_t used = prefix;
+        if (prefix) candidate[used++] = '/';
+        memcpy(candidate + used, file, length + 1);
+        bool script_attempted = false;
+        exec_or_script(candidate, argv, &script_attempted);
+        if (script_attempted) return -1;
+        if (errno == EACCES) denied = true;
+        else if (errno != ENOENT && errno != ENOTDIR) return -1;
+        if (!end) break;
+        path = end + 1;
+    }
+    errno = denied ? int(EACCES) : int(ENOENT);
+    return -1;
+}
+
+extern "C" [[noreturn]] void __assert_fail(const char* expression, const char* file,
+                                          unsigned line, const char* function) {
+    fprintf(stderr, "%s:%u: %s: assertion failed: %s\n", file, line, function, expression);
+    abort();
+}
+
+extern "C" int mkstemp(char* pattern) {
+    const size_t length = strlen(pattern);
+    if (length < 6 || strcmp(pattern + length - 6, "XXXXXX")) {
+        errno = EINVAL;
+        return -1;
+    }
+    // Uniqueness comes from O_EXCL, not secrecy of this name generator.
+    // The relaxed counter also avoids racing concurrent calls in one process.
+    static uint64_t counter;
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    uint64_t state = uint64_t(now.tv_nsec) ^ (uint64_t(getpid()) << 32) ^
+        __atomic_add_fetch(&counter, 1, __ATOMIC_RELAXED);
+    for (unsigned attempt = 0; attempt < 256; ++attempt) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        uint64_t value = state >> 16;
+        for (size_t i = length - 6; i < length; ++i) {
+            pattern[i] = "abcdefghijklmnopqrstuvwxyz0123456789"[value % 36];
+            value /= 36;
+        }
+        int fd = open(pattern, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0 || errno != EEXIST) return fd;
+    }
+    errno = EEXIST;
+    return -1;
 }

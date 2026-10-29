@@ -40,7 +40,18 @@
     "src/time/__tm_to_secs.c": "dbba28fd7ccb3a774b50732b77d675a3b5b6e4a48a7c713bd31d625018be88c1",
     "src/time/__year_to_secs.c": "c11dea580c3810de90a2222c07bbb0b0a127fb326b60ed92e4205bbaace999f1",
     "src/time/__month_to_secs.c": "ec626ffe4ac4521d7376b148b74cf6eecfe17142e4a1daefd18f9f68c4b01eae",
-    "src/time/strftime.c": "89d63a7d0eab750829a12dcefdc513cd3cee6d7261c883df08f630ead46e3a51"
+    "src/time/strftime.c": "89d63a7d0eab750829a12dcefdc513cd3cee6d7261c883df08f630ead46e3a51",
+    "src/regex/fnmatch.c": "b6b0d4f973210b3c825100a3dd684a3147a588e7e61835919096b432334761fe",
+    "include/fnmatch.h": "31f19cc2974807ef2c516816a8188e4fbd99e35b85df9514c13276594bc30107",
+    "src/string/strtok_r.c": "5e0f79b18865f2b79cb4cf0b530d011adb21fb6a780ced952d8be11416d8e7a7",
+    "src/regex/regcomp.c": "56b0a765e084a5cd3ed7113a893b50d259265ba76b6bea98889c45d7aec302a0",
+    "src/regex/regexec.c": "072e8a1092c98830b48e784fb74ce486f7c39e27207f79f1dd161e2c5d86ba77",
+    "src/regex/regerror.c": "72b3ab9c63c88c43aa37c4a4d4a89d07f892f42cbbf8801806b7b40135466bb9",
+    "src/regex/tre-mem.c": "4721979ce365a395fd7644335c847a8a97913e87f14348641f7f199b57b93e28",
+    "src/regex/tre.h": "e734e68decc33b5ee983db12cabcbdd2589c2d16088677228087b0e5dc365cf3",
+    "include/regex.h": "4acf94cf0e0f14b2eb50accac93fee886fcc4f821a9b7bb5347a5d035a027ad3",
+    "src/string/strsep.c": "4836f7531d480ac00430fb9d54a3a4d351ac00c9dc7b49cc698ca3a9137e41b4",
+    "src/string/strcasestr.c": "f3e15f5bcec5b7ec4b6c71216cc35b27d1600d70caeabad9a4311f1618524223"
   },
   "adapted_files": [
     "src/malloc/mallocng/malloc.c",
@@ -56,6 +67,12 @@
     "src/time/__tm_to_secs.c",
     "src/time/strftime.c",
     "src/time/__year_to_secs.c",
-    "src/time/__month_to_secs.c"
+    "src/time/__month_to_secs.c",
+    "src/regex/fnmatch.c",
+    "src/regex/regcomp.c",
+    "src/regex/regexec.c",
+    "src/regex/tre.h",
+    "include/regex.h",
+    "src/string/strcasestr.c"
   ]
 }

@@ -1,3 +1,4 @@
+#include <grp.h>
 #include <pwd.h>
 #include <string.h>
 
@@ -49,4 +50,17 @@ passwd* getpwnam(const char* name) {
     }
     return result;
 }
+}
+
+extern "C" group* getgrgid(gid_t gid) {
+    if (gid != 0) return nullptr;
+    static thread_local char name[] = "root";
+    static thread_local char password[] = "!";
+    static thread_local char* members[1];
+    static thread_local group result;
+    result = {name, password, 0, members};
+    return &result;
+}
+extern "C" group* getgrnam(const char* name) {
+    return !strcmp(name, "root") ? getgrgid(0) : nullptr;
 }

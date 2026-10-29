@@ -12,6 +12,8 @@ typedef struct tunix_file FILE;
 #ifdef __cplusplus
 extern "C" {
 #endif
+int vdprintf(int, const char*, va_list);
+int dprintf(int, const char*, ...);
 int printf(const char*, ...);
 int vprintf(const char*, va_list);
 int fprintf(FILE*, const char*, ...);

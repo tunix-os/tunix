@@ -93,6 +93,7 @@ enum {
     EIO = TU_EIO,
     E2BIG = TU_E2BIG,
     EEXIST = TU_EEXIST,
+    EXDEV = TU_EXDEV,
     ETXTBSY = TU_ETXTBSY,
     EFBIG = TU_EFBIG,
     EMLINK = TU_EMLINK,
@@ -121,6 +122,7 @@ enum {
 };
 
 #define SA_RESETHAND TU_SA_RESETHAND
+#define WCOREDUMP(s) (((s) & 128) != 0)
 #define WIFEXITED(s) (((s) & 127) == 0)
 #define WEXITSTATUS(s) (((s) >> 8) & 255)
 #define WIFSIGNALED(s) (((s) & 127) != 0 && ((s) & 127) != 127)
@@ -315,6 +317,7 @@ int creat(const char*, mode_t);
 int truncate(const char*, off_t);
 int remove(const char*);
 int stat(const char*, struct stat*);
+int lstat(const char*, struct stat*);
 int fstat(int, struct stat*);
 int fstatat(int, const char*, struct stat*, int);
 off_t lseek(int, off_t, int);
@@ -338,6 +341,8 @@ int sched_yield(void);
 pid_t getpgrp(void);
 pid_t getpgid(pid_t);
 int setpgid(pid_t, pid_t);
+pid_t setsid(void);
+pid_t getsid(pid_t);
 int kill(pid_t, int);
 int tgkill(pid_t, pid_t, int);
 int sigaction(int, const struct sigaction*, struct sigaction*);

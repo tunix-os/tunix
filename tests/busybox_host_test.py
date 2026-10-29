@@ -22,7 +22,7 @@ def main():
         environment.pop(key, None)
     environment.update(SOURCE_DATE_EPOCH='1', LC_ALL='C', TZ='UTC')
     for inet in (False, True):
-        name = 'busybox-host-inet' if inet else 'busybox-host-bootstrap'
+        name = 'busybox-host-inet' if inet else 'busybox-host-native'
         output = args.build_dir.resolve() / 'ports' / name
         output.mkdir(parents=True, exist_ok=True)
         command = ['make', '-C', str(root / 'busybox'), 'O=' + str(output),
@@ -31,7 +31,7 @@ def main():
         profile = (root / 'ports/busybox/config').read_text()
         if inet:
             profile = profile.replace('CONFIG_FEATURE_INET=n', 'CONFIG_FEATURE_INET=y')
-            profile = profile.replace('CONFIG_TUNIX_BOOTSTRAP=y', 'CONFIG_TUNIX_BOOTSTRAP=n')
+            profile = profile.replace('CONFIG_TUNIX_NATIVE=y', 'CONFIG_TUNIX_NATIVE=n')
             profile += '\nCONFIG_HOSTNAME=y\n'
         text = (output / '.config').read_text()
         for line in profile.splitlines():

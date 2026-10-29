@@ -824,6 +824,14 @@ int sched_yield() {
     return call(TU_YIELD);
 }
 
+pid_t setsid() {
+    return call(TU_SETSID);
+}
+
+pid_t getsid(pid_t pid) {
+    return call(TU_GETSID, pid);
+}
+
 pid_t getpgrp() {
     return call(TU_GETPGRP);
 }

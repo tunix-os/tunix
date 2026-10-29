@@ -1347,8 +1347,11 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
 
 long process_group(int operation, int32_t pid, int32_t group) {
     auto& caller = *current_task()->process;
-    if (capability_mode(caller) && (operation == TU_SETPGID || (pid != 0 && pid != caller.pid)))
+    const bool mutation = operation == TU_SETPGID || operation == TU_SETSID;
+    if (capability_mode(caller) && (mutation || (pid != 0 && pid != caller.pid)))
         return -TU_EPERM;
+    if (operation == TU_SETSID)
+        return create_session(caller);
     if (!pid)
         pid = caller.pid;
     auto* p = lookup(pid);
@@ -1357,17 +1360,12 @@ long process_group(int operation, int32_t pid, int32_t group) {
     long result;
     if (operation == TU_GETPGID)
         result = __atomic_load_n(&p->group, __ATOMIC_ACQUIRE);
-    else if (pid != caller.pid && __atomic_load_n(&p->parent, __ATOMIC_ACQUIRE) != caller.pid)
-        result = -TU_ESRCH;
-    else if (pid != caller.pid && __atomic_load_n(&p->executed, __ATOMIC_ACQUIRE))
-        result = -TU_EACCES;
+    else if (operation == TU_GETSID)
+        result = __atomic_load_n(&p->session, __ATOMIC_ACQUIRE);
     else if (group < 0)
         result = -TU_EINVAL;
-    else {
-        if (!group)
-            group = pid;
-        result = change_group(*p, group);
-    }
+    else
+        result = change_group(caller, *p, group ? group : pid);
     put(*p);
     return result;
 }
@@ -1516,7 +1514,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
                 action = {};
     }
     vfs::close_exec(*p.files);
-    __atomic_store_n(&p.executed, true, __ATOMIC_RELEASE);
+    mark_executed(p);
     frame = replacement;
     return 0;
 }

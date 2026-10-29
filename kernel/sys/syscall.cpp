@@ -166,6 +166,8 @@ long dispatch(x86::InterruptFrame& frame) {
         return execute_image(frame, a, b, c);
     case TU_GETPGRP:
         return __atomic_load_n(&p.group, __ATOMIC_ACQUIRE);
+    case TU_GETSID:
+    case TU_SETSID:
     case TU_GETPGID:
     case TU_SETPGID:
         return process_group(int(frame.rax), int32_t(a), int32_t(b));

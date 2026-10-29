@@ -183,7 +183,8 @@ AVX in userspace and tests the available SSE state instead.
 | Raw thread exit | Ends only the calling thread; final thread exit ends the process |
 | `wait`, `waitpid` | Child/group selectors, WNOHANG, WUNTRACED, WCONTINUED, status decoding, one reaper |
 | `execve` | Prepare replacement before commit, retire siblings, reset caught handlers/FP state, close CLOEXEC descriptors |
-| `getpgrp`, `getpgid`, `setpgid` | Basic process-group membership and wait/kill selection |
+| `getpgrp`, `getpgid`, `setpgid` | Session-scoped process-group membership and wait/kill selection |
+| `setsid`, `getsid` | Session creation/query, leader restrictions and retained SID identity |
 | `futex` | Targeted WAIT/WAKE, relative WAIT timeout or native absolute-monotonic WAIT, atomic check/enqueue handshake |
 | `clock_gettime` | CLOCK_MONOTONIC nanoseconds since boot; other clock IDs rejected |
 | `nanosleep`, `sched_yield` | Interruptible sleep with remaining time; explicit scheduling yield |
@@ -202,7 +203,9 @@ four-byte aligned. An invalid/unmapped completion word cannot provide notificati
 Exec clears the old image's completion word separately during replacement; this
 is not a joinable pthread exit and must not be interpreted as one. Threads
 are not individually waitpid children. Full pthread lifecycle/cancellation,
-vfork, namespaces, sessions, and terminal job control are deferred.
+vfork, namespaces and terminal job control are deferred. Session/group foundations
+are implemented; see [the terminal-service plan](job-control.md) for the staged
+controlling-terminal and userspace line-discipline work.
 
 User task creator references transfer to CPU-local retirement queues only after
 execution leaves the active stack and root. Each CPU has an ordinary pinned worker;
@@ -265,7 +268,9 @@ saved in a protected kernel image and restored on sigreturn, avoiding untrusted
 XRSTOR encodings. Four nested handler frames are supported; exceeding this limit
 terminates the process with SIGSEGV. Alternate signal stacks, realtime queues,
 sigwait/sigtimedwait, editable SIMD ucontext and core files are deferred.
-Controlling-terminal sessions and orphaned process-group job-control rules remain
+Session membership also permits SIGCONT across differing UIDs within the same
+session; ordinary signal credential and capability-mode checks remain enforced.
+Controlling-terminal ownership and orphaned process-group job-control rules remain
 future work; the initial terminal does not generate foreground-group signals.
 
 Design references: [POSIX fork](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html),

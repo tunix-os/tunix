@@ -14,6 +14,8 @@
 extern "C" {
 #endif
 extern char** environ;
+int execv(const char*, char* const[]);
+int execvp(const char*, char* const[]);
 extern char* optarg;
 extern int optind, opterr, optopt;
 int getopt(int, char* const[], const char*);

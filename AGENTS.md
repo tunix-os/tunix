@@ -1410,10 +1410,27 @@ The `busybox/` submodule uses `tunix_1_36` (upstream 1.36.1). Edit source in the
 fork and pin tested commits; publish the fork commit before publishing a new
 superproject gitlink. Read `docs/busybox-port.md`. `make busybox-build` is opt-in,
 produces BUILD_DIR/userspace/busybox.elf and does not install it or change init.
-Stages 1–2 qualify only cat/echo/true/false with TUNIX_BOOTSTRAP and FEATURE_INET=0;
-ash, expanded libraries and aliases remain stage 3 onward. Native compile/link
-and Linux-host applet execution must not be described as Tunix applet execution.
+Stages 1–4 qualify ash and 27 applet names with TUNIX_NATIVE and FEATURE_INET=0.
+`test-busybox IOMMU_TEST_VENDOR=amd` (or intel) uses a disposable ext2 root with
+fixture-only aliases, native scripts/signals/filesystem checks and PS/2 input.
+`test-libc-pattern` adds sanitizer matcher coverage. Normal installation/default
+init shell selection and the broader BIOS/UEFI suite remain stages 5–6.
+Linux-host applet execution is separate from Tunix applet execution.
 Preserve `test-libc-endian`, `test-libc-port`, `test-native-cc`, `test-busybox-host`
 and the guest `userspace: native port libc helpers passed` marker. Native wrapper
 changes also require Bash regression coverage. Its partial links must not inject
 CRT/libc, and executable links must introduce main before scanning archives.
+
+
+## Terminal service and job-control work in progress
+
+Read docs/job-control.md before extending terminal/process control. The approved
+split places line processing in userspace from the outset; kernel retains session,
+foreground and endpoint authority. Direct shared requests must not trust client
+PID fields or inheritable mappings as identity. Preserve prior BusyBox work and
+keep stages 5–6 pending until this detour is qualified.
+The initial session foundation and service-private line engine are implemented;
+see that document's checkpoint for the remaining integration. Run
+`make test-userspace test-terminal-discipline` for their focused coverage.
+Service execution/UEFI launch tests now accept `SERVICE_TEST_MEMORY` (512M by
+default), giving OVMF/GRUB room for embedded test images before kernel entry.

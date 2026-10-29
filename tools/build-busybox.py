@@ -66,10 +66,11 @@ def main():
         subprocess.run(command + ['oldconfig'], input='\n' * 2048,
                        text=True, env=environment, check=True)
         subprocess.run(command + ['-j' + str(args.jobs)], env=environment, check=True)
-        applets = re.findall(r'^#define APPLET_NO_(\w+) ',
+        applets = re.findall(r'^"([^"\n]+)" "\\0"',
                              (output / 'include/applet_tables.h').read_text(), re.MULTILINE)
-        if sorted(applets) != ['cat', 'echo', 'false', 'true']:
-            raise RuntimeError('Unsupported bootstrap applet set: ' + repr(applets))
+        expected = (root / 'ports/busybox/applets').read_text().splitlines()
+        if sorted(applets) != sorted(expected):
+            raise RuntimeError('Unexpected native applet set: ' + repr(applets))
         elf = output / 'busybox_unstripped'
         headers = subprocess.check_output(['readelf', '-hlndW', str(elf)], text=True)
         if ('EXEC (Executable file)' not in headers or 'SHSTK' not in headers or
@@ -89,7 +90,7 @@ def main():
         (output / 'tunix-build.json').write_text(json.dumps(evidence, indent=2) + '\n')
         destination = build / 'userspace/busybox.elf'
         shutil.copyfile(elf, destination)
-        print('Built native bootstrap BusyBox: ' + str(destination))
+        print('Built native BusyBox: ' + str(destination))
 
 
 if __name__ == '__main__':

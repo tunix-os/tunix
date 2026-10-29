@@ -30,6 +30,7 @@ unsigned long long strtoull(const char*, char**, int);
 int atoi(const char*);
 long atol(const char*);
 long long atoll(const char*);
+int mkstemp(char*);
 void* malloc(size_t);
 void* calloc(size_t, size_t);
 void* realloc(void*, size_t);

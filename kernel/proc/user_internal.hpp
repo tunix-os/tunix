@@ -15,11 +15,13 @@ constexpr unsigned max_signal_depth = 4;
 struct Process;
 struct Task;
 struct Group;
+struct Session;
 
 struct IdRecord {
     Process* process = nullptr;
     Task* task = nullptr;
     Group* group = nullptr;
+    Session* session = nullptr;
 };
 
 using IdentityIndex = IdIndex<IdRecord, IndexMemory>;
@@ -93,7 +95,7 @@ struct Process {
     ResourceLimits resource_limits;
     ResourceCounters resource_usage;
     unsigned references = 1; // Registry plus tasks and temporary lookup pins.
-    int32_t pid = 0, parent = 0, group = 0;
+    int32_t pid = 0, parent = 0, group = 0, session = 0;
     UserIdentity identity;
     uint64_t incarnation = 0;
     uint64_t image_epoch = 1;
@@ -192,7 +194,10 @@ void reparent_children(Process&);
 void refresh_waitable(Process&);
 Process* claim_child(Process&, int32_t pid, unsigned options, bool& any, bool& reap, int& status);
 bool child_ready(Process&, int32_t pid, unsigned options);
-long change_group(Process&, int32_t group);
+long change_group(Process& caller, Process& target, int32_t group);
+long create_session(Process&);
+bool same_session(Process&, Process&);
+void mark_executed(Process&);
 bool register_task(Task&, task_resource::Error*);
 void unregister_task(Task&);
 void rekey_task(Task&);

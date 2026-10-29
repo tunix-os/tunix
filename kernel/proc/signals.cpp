@@ -258,7 +258,8 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         if (!target)
             return -TU_ESRCH;
         auto* p = target->process;
-        if (p != caller.process && !authority.may_signal(credentials(*p))) {
+        if (p != caller.process && !authority.may_signal(credentials(*p)) &&
+            !(signo == TU_SIGCONT && same_session(*caller.process, *p))) {
             put_task(*target);
             return -TU_EPERM;
         }
@@ -295,7 +296,8 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         auto* p = lookup(pid);
         if (!p)
             return -TU_ESRCH;
-        if (p != caller.process && !authority.may_signal(credentials(*p))) {
+        if (p != caller.process && !authority.may_signal(credentials(*p)) &&
+            !(signo == TU_SIGCONT && same_session(*caller.process, *p))) {
             put(*p);
             return -TU_EPERM;
         }
@@ -305,7 +307,6 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         return 0;
     }
     // Group delivery succeeds when at least one selected target is permitted.
-    // Sessions/SIGCONT session exceptions remain outside the implemented ABI.
     bool found = false, allowed = false;
     if (pid == INT32_MIN)
         return -TU_ESRCH;
@@ -322,7 +323,8 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
                         : int64_t(__atomic_load_n(&p->group, __ATOMIC_ACQUIRE)) == -int64_t(pid);
         if (selected) {
             found = true;
-            if (p == caller.process || authority.may_signal(credentials(*p))) {
+            if (p == caller.process || authority.may_signal(credentials(*p)) ||
+                (signo == TU_SIGCONT && same_session(*caller.process, *p))) {
                 allowed = true;
                 if (signo)
                     post_signal(*p, signo, {signo, 0, caller.process->pid, 0, 0});

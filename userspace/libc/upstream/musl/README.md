@@ -1,6 +1,6 @@
 # Selected musl implementations
 
-These string sources are unmodified imports from musl 1.2.6. `upstream.json`
+These sources are selected imports from musl 1.2.6. `upstream.json`
 records the archive and individual original-file hashes; `COPYRIGHT` retains the
 upstream license and authorship notices. Paths in the manifest are upstream paths;
 `src/string/` maps to this directory's `string/`.
@@ -89,3 +89,22 @@ names replace musl's internal aliases, and the caller-supplied zone label is use
 for %Z. Tunix supplies gmtime/localtime/timegm/mktime/difftime wrappers and
 thread-local storage separately. Current-time acquisition and timezone database
 loading are not part of this import.
+
+
+## Pattern and string helpers
+
+`pattern/` imports src/regex/{fnmatch,regcomp,regexec,regerror,tre-mem}.c and
+its private tre.h. Public fnmatch.h/regex.h live in userspace/include; regex.h
+replaces musl's generated types with native stddef.h and x86-64 regoff_t.
+The algorithms are retained, including upstream TRE license notices.
+Private fnmatch_compat.h replaces wide/locale headers with C/POSIX single-byte
+decoding and ASCII classes/case folding; it does not publish wide-character APIs.
+UTF-8 bytes are preserved but wildcards operate on bytes, not Unicode characters.
+The regcomp rule suppresses upstream intentional fallthrough warnings; regerror
+suppresses its unused regex argument. Host sanitizer and guest cases use the
+production implementation.
+
+strtok_r.c and strsep.c are unchanged string imports. strcasestr.c adds strings.h
+for the native strncasecmp declaration. Original hashes and adapted-file names
+are recorded in upstream.json; these helpers share the existing native compiler
+instruction policy, with no new CPU capability dispatch or performance claim.

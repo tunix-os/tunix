@@ -139,6 +139,112 @@ extern "C" void identity_tests() {
     close(orphan_gate[1]);
     close(replacement_gate[0]);
     close(replacement_gate[1]);
+    // A session outlives its leader and its leader's original process group.
+    // The surviving group must reserve the SID against ordinary PID reuse.
+    const auto original_session = getsid(0);
+    check(original_session > 0 && getsid(getpid()) == original_session, "initial session");
+    check(setsid() == -1 && errno == EPERM, "group leader cannot create session");
+    int session_info[2], session_exit[2], survivor_exit[2];
+    check(!pipe(session_info) && !pipe(session_exit) && !pipe(survivor_exit), "session pipes");
+    const auto session_leader = fork();
+    check(session_leader >= 0, "session leader fork");
+    if (!session_leader) {
+        check(getsid(0) == original_session, "fork inherits session");
+        check(setsid() == getpid() && getsid(0) == getpid() && getpgrp() == getpid(),
+              "setsid establishes session and group");
+        check(setpgid(0, 0) == -1 && errno == EPERM, "session leader group is fixed");
+        const auto survivor = fork();
+        check(survivor >= 0, "session survivor fork");
+        if (!survivor) {
+            byte(survivor_exit[0], false);
+            check(getsid(0) != original_session && getsid(0) != getpid(), "leaderless session");
+            _exit(0);
+        }
+        check(!setpgid(survivor, survivor), "separate group in session");
+        check(write(session_info[1], &survivor, sizeof(survivor)) == sizeof(survivor),
+              "publish session survivor");
+        byte(session_exit[0], false);
+        _exit(0);
+    }
+    pid_t survivor;
+    check(read(session_info[0], &survivor, sizeof(survivor)) == sizeof(survivor), "session ready");
+    check(getsid(session_leader) == session_leader && getsid(survivor) == session_leader,
+          "query another session");
+    check(setpgid(session_leader, 0) == -1 && errno == EPERM, "cross-session child refusal");
+    const auto outsider = fork();
+    check(outsider >= 0, "outsider fork");
+    if (!outsider) {
+        check(setpgid(0, survivor) == -1 && errno == EPERM, "cross-session group refusal");
+        _exit(0);
+    }
+    reap(outsider);
+    byte(session_exit[1], true);
+    reap(session_leader);
+    check(getsid(survivor) == session_leader, "SID retained after leader reap");
+    for (unsigned i = 0; i != 8; ++i) {
+        const auto churn = fork();
+        check(churn >= 0, "session identity churn");
+        if (!churn)
+            _exit(0);
+        check(churn != session_leader, "live session reserves identity");
+        reap(churn);
+    }
+    byte(survivor_exit[1], true);
+    reap(survivor);
+    const auto reused_sid = fork();
+    check(reused_sid >= 0, "released session fork");
+    if (!reused_sid)
+        _exit(0);
+    check(reused_sid == session_leader, "last group releases SID identity");
+    reap(reused_sid);
+    close(session_info[0]);
+    close(session_info[1]);
+    close(session_exit[0]);
+    close(session_exit[1]);
+    close(survivor_exit[0]);
+    close(survivor_exit[1]);
+    // SIGCONT has a session exception; other signals retain credential checks.
+    int target_ready[2], target_release[2];
+    check(!pipe(target_ready) && !pipe(target_release), "signal session pipes");
+    const auto target = fork();
+    check(target >= 0, "signal target fork");
+    if (!target) {
+        check(!setpgid(0, 0) && !setgid(1100) && !setuid(1100), "target credentials");
+        byte(target_ready[1], true);
+        byte(target_release[0], false);
+        _exit(0);
+    }
+    byte(target_ready[0], false);
+    for (unsigned separate = 0; separate < 2; ++separate) {
+        const auto sender = fork();
+        check(sender >= 0, "signal sender fork");
+        if (!sender) {
+            if (separate)
+                check(setsid() == getpid(), "sender separate session");
+            check(!setgid(1101) && !setuid(1101), "sender credentials");
+            check(kill(target, SIGINT) == -1 && errno == EPERM, "normal signal permission");
+            if (separate) {
+                check(kill(target, SIGCONT) == -1 && errno == EPERM,
+                      "cross-session continue refusal");
+                check(kill(-target, SIGCONT) == -1 && errno == EPERM,
+                      "cross-session group refusal");
+            } else {
+                check(!kill(target, SIGCONT), "same-session continue exception");
+                check(!kill(-target, SIGCONT), "same-session group continue exception");
+            }
+            _exit(0);
+        }
+        reap(sender);
+    }
+    byte(target_release[1], true);
+    reap(target);
+    close(target_ready[0]);
+    close(target_ready[1]);
+    close(target_release[0]);
+    close(target_release[1]);
+    const char session_message[] =
+        "userspace: sessions/inheritance/group isolation/SID lifetime passed\n";
+    write(1, session_message, sizeof(session_message) - 1);
     const char message[] = "userspace: sparse identities/40 processes/group lifetime/undo passed\n";
     write(1, message, sizeof(message) - 1);
 }

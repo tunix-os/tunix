@@ -17,6 +17,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: open/unlink, close-during-I/O and namespace reclamation passed' \
 	  --require 'vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed' \
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
+	  --require 'userspace: sessions/inheritance/group isolation/SID lifetime passed' \
 	  --require 'userspace: libc UTC calendar/formatting passed' \
 	  --require 'userspace: libc path access/real IDs/confinement passed' \
 	  --require 'userspace: libc account/sleep/terminal/abort passed' \
@@ -549,7 +550,7 @@ test-service-launch: test-service-execution
 test-service-launch-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/service-test" BASH=0 SELF_TESTS=1 SERVICE_TEST_WAIT="$(SERVICE_TEST_WAIT)"
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/service-test/images/tunix-uefi.img" \
-	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --timeout 120 \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --memory "$(SERVICE_TEST_MEMORY)" --timeout 120 \
 	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
@@ -558,11 +559,13 @@ test-service-launch-uefi: check-qemu
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
 	  --require 'userspace: bounded service execution passed'
 SERVICE_TEST_CPUS ?= 2
+# OVMF + GRUB need headroom for the embedded test executables before kernel entry.
+SERVICE_TEST_MEMORY ?= 512M
 SERVICE_TEST_AFFINITY_REPORT ?= $(BUILD_DIR)/service-test/results/$(SERVICE_TEST_WAIT)-affinity.json
 test-service-execution: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-test" BASH=0 SELF_TESTS=1 SERVICE_TEST_WAIT="$(SERVICE_TEST_WAIT)"
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/service-test/images/tunix.img" \
-	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --timeout 120 \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --memory "$(SERVICE_TEST_MEMORY)" --timeout 120 \
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
 	  --expect-any 'service-execution: FAILED' \
@@ -1293,3 +1296,14 @@ test-root-shell test-root-shell-uefi: root-shell-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --shell --one-disk \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --executables "$(BUILD_DIR)/root-shell/userspace" --disk "$(BUILD_DIR)/root-shell/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-shell/results"
+
+.PHONY: test-terminal-discipline
+test: test-terminal-discipline
+test-terminal-discipline: $(BUILD_DIR)/tests/terminal_discipline_test $(BUILD_DIR)/userspace/services/terminal/discipline.o
+	$(BUILD_DIR)/tests/terminal_discipline_test
+
+$(BUILD_DIR)/tests/terminal_discipline_test: tests/terminal_discipline_test.cpp userspace/services/terminal/discipline.cpp userspace/services/terminal/discipline.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/terminal_discipline_test.cpp userspace/services/terminal/discipline.cpp -o "$@"

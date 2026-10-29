@@ -171,6 +171,7 @@ def run(args):
                 qmp_commands(qmp, [('cont', {})])
                 deadline = time.monotonic() + 90
                 exercised_input = False
+                exercised_busybox = False
                 marker = expected_marker(args)
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
@@ -180,6 +181,13 @@ def run(args):
                         raise RuntimeError('guest panic; see serial')
                     if process.poll() is not None:
                         raise RuntimeError('QEMU exited; see stderr')
+                    if getattr(args, 'busybox_input', False) and not exercised_busybox and 'busybox-test$ ' in text:
+                        keys = list('echo') + ['spc'] + list('shell') + ['minus'] + list('inpux') + ['backspace', 't', 'ret']
+                        keys += list('exit') + ['ret']
+                        for key in keys:
+                            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
+                            time.sleep(.025)
+                        exercised_busybox = True
                     # Overflow closes the entire unit, including NIC admission.
                     nic_ready = (not args.nic or args.profile == 'iommu-fault' or
                                  'init: signed NIC service ready' in text)
@@ -315,6 +323,7 @@ if __name__ == '__main__':
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
+    parser.add_argument('--busybox-input', action='store_true')
     parser.add_argument('--one-disk', action='store_true')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--production', action='store_true')
@@ -324,6 +333,6 @@ if __name__ == '__main__':
         parser.error('exec requires --executables')
     if args.production and args.profile != 'normal':
         parser.error('--production requires --profile normal')
-    if (args.shell or args.one_disk) and args.profile != 'root':
+    if (args.shell or args.one_disk or args.busybox_input) and args.profile != 'root':
         parser.error('--shell/--one-disk require root profile')
     run(args)

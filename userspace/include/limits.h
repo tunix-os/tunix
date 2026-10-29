@@ -32,3 +32,6 @@
 /* Native filesystem ABI bounds. */
 #define PATH_MAX 4096
 #define NAME_MAX 255
+
+#define RE_DUP_MAX 255
+#define CHARCLASS_NAME_MAX 14

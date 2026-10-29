@@ -1,4 +1,5 @@
 #include <time.h>
+#include <stdio.h>
 #include <errno.h>
 #include "upstream/musl/time/time_impl.h"
 
@@ -78,4 +79,24 @@ void tzset() {
     // No cached timezone state: environment reads share its existing fork-safe lock.
     utc();
 }
+}
+
+extern "C" char* ctime_r(const time_t* seconds, char* output) {
+    tm value;
+    if (!localtime_r(seconds, &value)) return nullptr;
+    const long year = 1900L + value.tm_year;
+    if (year < 0 || year > 9999) { errno = EOVERFLOW; return nullptr; }
+    static const char weekdays[] = "SunMonTueWedThuFriSat";
+    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    if (snprintf(output, 26, "%.3s %.3s%3d %02d:%02d:%02d %4ld\n",
+                 weekdays + value.tm_wday * 3, months + value.tm_mon * 3,
+                 value.tm_mday, value.tm_hour, value.tm_min, value.tm_sec, year) != 25) {
+        errno = EOVERFLOW;
+        return nullptr;
+    }
+    return output;
+}
+extern "C" char* ctime(const time_t* seconds) {
+    static thread_local char output[26];
+    return ctime_r(seconds, output);
 }
