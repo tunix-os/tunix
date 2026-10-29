@@ -230,7 +230,7 @@ root-programs: userspace $(BUILD_DIR)/userspace/root-demo.elf
 $(BUILD_DIR)/userspace/root-demo.elf: $(BUILD_DIR)/userspace/tools/root_demo.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 
-# Opt-in native port: not yet embedded or selected by init.
+# Native BusyBox build, installation manifest and disposable guest qualification.
 .PHONY: busybox-source busybox-build
 busybox-source:
 	$(PYTHON) tools/build-busybox.py --build-dir "$(BUILD_DIR)" --source-only

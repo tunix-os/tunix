@@ -2,8 +2,7 @@
 
 Current writable mounts, ACL updates, privileged execution, durability and disk-root
 contracts are in [Writable filesystems](writable-filesystems.md). The reader and
-read-only fixture contracts below remain applicable to those explicit profiles.
-
+read-only fixture contracts below apply to those explicit profiles.
 
 Tunix now reads ext2 through kernel-owned partition views, the shared block cache,
 and AHCI. The backend exposes regular files, directories, hard links and symlinks
@@ -12,10 +11,9 @@ and second-resolution timestamps, and enforces access ACLs. Normal boot still
 uses the embedded root; the explicit storage fixture mounts a disposable ext2
 partition at `/mnt`.
 
-This completes Step 3 for the bounded virtual-provider profile in the
-[filesystem plan](filesystem-plan.md). [Step 4 disk executable snapshots](disk-exec.md)
-now support static/dynamic programs and native dependencies.
-Writable files, ACL mutation/inheritance and privileged execution are implemented.
+[Disk executable snapshots](disk-exec.md) support static/dynamic programs and
+native dependencies. Writable files, ACL mutation/inheritance and privileged
+execution are implemented.
 General userspace mount/unmount and physical qualification remain future work.
 
 ## Format admission
@@ -64,7 +62,7 @@ independent of a device's logical sector size.
 
 ## Permissions and ACLs
 
-Published inode metadata is immutable for the admitted media epoch. The common
+On read-only mounts, published inode metadata is immutable for the admitted media epoch. The common
 VFS permission path calls the backend's cached authorization function for search,
 open, access/faccessat, chdir/fchdir and executable access. No ACL lookup requires
 I/O, allocation or a long-held descriptor lock after inode publication. Access
@@ -88,8 +86,7 @@ bits. Duplicate access/default ACLs across storage locations are refused.
 Malformed metadata never silently falls back to mode-only authorization.
 
 Default ACLs are validated on directories but do not control access to the
-containing directory. Their inheritance and mutation APIs are implemented in the writable
-stages. ACLs on symlinks and default ACLs on non-directories are refused. Xattr
+containing directory. Writable mounts implement inheritance and mutation APIs. ACLs on symlinks and default ACLs on non-directories are refused. Xattr
 locations are bounded to 128 entries each; external values, multi-block xattrs
 and unknown ACL versions are unsupported. Other bounded xattrs confer no
 capabilities or authenticated service identity. Generic get/setxattr remains unsupported; bounded libc ACL management is
@@ -116,8 +113,8 @@ allows at most 40 expansions and a 4095-byte expanded pathname. Relative targets
 start at the containing directory; absolute targets start at the VFS root.
 Each expanded component receives the normal search-permission check. O_NOFOLLOW
 rejects a final link with ELOOP; fstatat/faccessat support AT_SYMLINK_NOFOLLOW.
-Exclusive creation checks an existing final link without following it. There is
-no new readlink syscall or public symlink-creation API in this checkpoint.
+Exclusive creation checks an existing final link without following it. Libc
+provides readlink/readlinkat and symlink/symlinkat; creation requires a writable mount.
 
 Capability-mode directory delegation retains its existing strict policy: both
 literal paths and every expanded target reject absolute paths and any `..`

@@ -5,7 +5,8 @@ initialization, live regions, reservations and SCI/GPE/Notify delivery. `_OSC`
 requests no native control. `ACPI_RUNTIME=0` retains discovery-only operation.
 Default `make run` / `make run-uefi` use Q35 with an emulated IOMMU and
 `IOMMU_BOOT=1` activates the reviewed virtual-platform runtime described below.
-Device grants and DMA transactions remain explicit laboratory opt-ins.
+Normal init can launch the reviewed signed NIC service, and an explicit disk-root
+profile adds kernel AHCI. General EDU grants and fault injections remain laboratory opt-ins.
 
 D0–D6 are qualified for the bounded Intel VT-d and AMD-Vi Q35 laboratory profiles. Generic
 catalog/resource/acquisition/takeover mechanisms (P1–P4) are implemented, but
@@ -82,7 +83,7 @@ extents and verifies quiescence before takeover. Domains enroll before interrupt
 initialization; AMD tables cannot admit a requester after that boundary. Init can
 then launch the signed NIC role through the same group/lifecycle/grant policy as
 the laboratory. There is no identity DMA map or legacy manager FD. See
-[normal NIC startup](nic.md) for the capability-scoped Bash client and launch flags.
+[normal NIC startup](nic.md) for capability-scoped clients and launch flags.
 
 The explicit `AHCI_BOOT=1` extension admits one additional isolated kernel-owned
 Q35 AHCI controller through the same whole-group registry; the chipset boot
@@ -376,7 +377,7 @@ resources so legitimate child BAR containment is distinct from conflicting claim
 If discovery identifies an aperture
 already handed to the allocator, reject takeover and repair boot reservation order;
 do not reclaim live frames speculatively. Boot display, firmware devices and
-future kernel storage retain kernel ownership. No blanket BAR reallocation,
+kernel storage retain kernel ownership. No blanket BAR reallocation,
 bus renumbering, firmware-device reset or PCI power-management takeover in v1.
 
 ## IOMMU architecture
@@ -689,8 +690,8 @@ manager/policy model, not to this fixed two-device fixture.
 ## Implementation sequence and acceptance gates
 
 The D stages record the original milestones and their current qualification.
-D5/D6 laboratory completion does not close the general-admission and availability
-gaps. The ordered work below the table closes those gaps before physical grants.
+D5/D6 laboratory completion does not authorize physical grants or qualify
+arbitrary devices. The table identifies the contracts and remaining physical gate.
 
 | Stage | Deliverable | Gate before proceeding |
 | --- | --- | --- |
@@ -702,40 +703,13 @@ gaps. The ordered work below the table closes those gaps before physical grants.
 | D5 | Grant/ticket, dedicated arenas, revocable user MMIO and userspace EDU service | Owner checks, fork/exec/exit rules, failed-copyout rollback, DMA and IRQ functionality under confinement |
 | D6 | Revoke, drain, reset/quarantine and admission accounting | Death during DMA, delayed completion, stale mappings, invalidation timeout, failed reset and exact safe reclamation |
 | D7 | Physical Intel and AMD qualification | Both implemented backends pass machine-specific gates; unavailable features explicitly refuse assignment |
-| D8 | Select one real NIC and implement its userspace driver | Reviewed register/reset policy and device-specific containment tests before network-stack integration |
+| D8 | Implemented reviewed 82574L raw Ethernet service | Reviewed register/reset policy and device-specific containment tests before network-stack integration |
 
-General v1 implementation order:
-
-1. **Policy and group admission.** Add fixed reviewed policies and manager scope
-   attenuation; connect catalog epochs/groups, requester aliases, resource claims
-   and whole-unit handoff to lease commit. Test a group with multiple functions,
-   blocked members, incompatible owners and a larger reset scope. Migrate EDU
-   fixtures to this path. If the conservative catalog merges both fixtures or
-   kernel devices, refuse independent grants or use a genuinely isolating test
-   topology; never split a group by fixture identity.
-2. **Simple grant setup and unit ownership.** Separate boot-long engines from
-   grants; use synchronous preparation, fixed DMA subobjects and eager mappings.
-   Preserve the launch/supervisor roles, process/image binding, revoke latch and
-   owned hardware completions. Finalize only the ABI required by these operations;
-   test copyout/close/exec races and charged rollback before adding more handles.
-3. **Retirement and fault containment.** Implement provider-specific posted-write
-   retirement and stop/drain/reuse proofs. Add queue backpressure and containment
-   reserves, grant/unit escalation and bounded independent fault servicing. Test
-   late doorbells, delayed commands, missing readback, overflow and unsafe reuse;
-   keep fail-stop behavior where containment genuinely cannot be established.
-4. **Concurrent control and precise refusal.** Remove unconditional BSP migration
-   from STATUS/ARM; keep unit submission locks short and device waits local to the
-   grant. Qualify unrelated-device/fault progress during stalled cleanup. Narrow
-   refusal only where complete dependency closure is proved; add reviewed dormant
-   capability admission separately from supporting active advanced features.
-5. **Integrated qualification.** Exercise the common policy path in BIOS/OVMF,
-   explicit WAITPKG and fallback service profiles, hostile ownership/lifetime
-   cases, accounting and pinned actual-driver measurements. Retain independent
-   AMD-Vi and physical-platform gates; Intel VM passes cannot substitute for them.
-
-Do not build a policy interpreter, demand-paged device mappings, a general async
-setup protocol or one FD per internal resource to complete these steps. Preserve
-the distinct ownership and completion facts that hardware safety actually needs.
+General admission, scoped manager views, boot-owned engines, fixed grant arenas,
+local STATUS/ARM, independent cleanup workers and retained completion tokens are
+implemented. Preserve their ownership and qualification contracts in the sections
+below. Physical handoff, independently delegated managers, advanced PCIe capability
+admission and actual-driver performance measurements retain separate gates.
 
 ## Validation profiles and limitations
 
@@ -1541,7 +1515,7 @@ worker hardware attempts with no PAUSE fallback. These are functional checks.
 Historical passes and local evidence paths are consolidated in
 [historical notes](historical_notes.md#latest-consolidated-device-validation-before-this-cleanup).
 
-## Next boundary: reviewed userspace hardware authority
+## Reviewed userspace hardware authority
 
 The common group gate and its EDU provider now connect the P1–P4 mechanisms to
 userspace grants. The [general v1 sequence](#implementation-sequence-and-acceptance-gates)
@@ -1561,7 +1535,8 @@ This closes the emulator functional portion, not the physical or performance
 acceptance gates. Queue-pressure backpressure, reserved retirement and retry now
 have live BIOS/OVMF coverage, as do successful multifunction group exclusion and
 alternate-function reuse. Active one- and two-unit execution has VM coverage;
-multi-segment refusal closure remains host-tested. EDU's deliberately delayed
+two-segment DMA/IRQ, queue and overflow fixtures also run on both vendors
+with BIOS/OVMF, as described below. EDU's deliberately delayed
 emulated DMA is not an actual-driver throughput/latency qualification. Pinned
 real-driver cost and latency measurements remain with the reviewed hardware
 provider/driver work. Additional provider profiles and independent manager delegation

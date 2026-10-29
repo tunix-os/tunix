@@ -28,8 +28,8 @@ $(BUILD_DIR)/kernel/security/service_verify.o: CPPFLAGS += -Ithird_party/monocyp
 $(BUILD_DIR)/third_party/monocypher/%.o: third_party/monocypher/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
-# Discovery has no hardware event ownership. Full runtime remains an explicit
-# opt-in while firmware/device ownership integration is being qualified.
+# Discovery-only builds have no hardware event ownership. Full ACPI runtime
+# is the default; ACPI_RUNTIME=0 retains the restricted discovery profile.
 UACPI_FLAGS := -Ithird_party/uacpi/include \
   -DUACPI_NATIVE_MMIO -DUACPI_USE_BUILTIN_STRING \
   -DUACPI_DEFAULT_LOOP_TIMEOUT_SECONDS=1 -DUACPI_DEFAULT_MAX_CALL_STACK_DEPTH=64

@@ -181,8 +181,13 @@ Format references: [Linux ext2 documentation](https://www.kernel.org/doc/html/la
 [extended attributes](https://www.kernel.org/doc/html/latest/filesystems/ext4/attributes.html),
 and [Microsoft FAT specification](https://www.scs.stanford.edu/~zyedidia/docs/_other/fat.pdf).
 
-Completed qualification on 2026-10-28 is recorded in the final checkpoint of
-[the filesystem plan](filesystem-plan.md). The single-data-disk shell target
+Qualification on 2026-10-28 covered 16 production and 12 debug AMD/Intel
+BIOS/OVMF cases, read-only/AHCI regressions, dirty-root repair/reboot, namespace
+races and open-FD/image busy-unmount. Host-local reports are retained under
+`build/filesystems-final/{matrix,regressions,last-checks}.json`, alongside disk
+hashes, fsck output and verified service affinity. Required MWAITX and AUTO used
+hardware helpers with zero PAUSE fallback; masked execution used no hardware.
+These are functional emulator results. The single-data-disk shell target
 checks real PS/2 input, Bash creation/redirection and independently read persisted
 bytes. Root-image host tests check preservation, exclusive locks and rejection of
 symlinks/devices/malformed partition bounds. No host block device is opened.

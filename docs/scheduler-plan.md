@@ -118,8 +118,7 @@ processes. Core scheduling/SMT isolation is a separate optional policy project.
 
 ## Future changes and acceptance gates
 
-The completed S1–S6 rollout is not an outstanding implementation queue. Remaining
-work is evidence-driven: H2 churn/relocation and shared-lock cost, broader process
+Further changes are evidence-driven: H2 churn/relocation and shared-lock cost, broader process
 hints, capacity weighting and NUMA. Dynamic H2 scaling would need incremental
 accounting and a new rational oracle; increasing arrays alone is insufficient.
 Burst-adaptive request lengths, scheduler handoff, donation, user weight APIs,
@@ -176,7 +175,7 @@ SELF_TESTS=0 ring-3/keyboard boot. Retain FIFO as a comparison policy.
 
 [Shared-memory invalidation](vm-shared-resize-plan.md) needs its own ownership
 protocol regardless of scheduler quality. Pathname sockets/FIFOs require mutable
-VFS lifetime; mq_notify requires notification registration/lifecycle; realtime
-waits need wall-clock and clock-change semantics. Scheduler deadlines must stay
-monotonic and are unrelated to adding CLOCK_REALTIME. Do not bundle these projects
+VFS integration; mq_notify requires notification registration/lifecycle; realtime
+waits need deadline and clock-change semantics beyond the RTC-backed clock read.
+Scheduler deadlines must stay monotonic. Do not bundle these projects
 into the scheduler implementation or claim the scheduler resolves them.

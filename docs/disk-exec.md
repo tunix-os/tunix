@@ -1,9 +1,8 @@
 # Executables from ext2
 
-Current writable mounts, ACL updates, privileged execution, durability and disk-root
-contracts are in [Writable filesystems](writable-filesystems.md). The reader and
-read-only fixture contracts below remain applicable to those explicit profiles.
-
+See [writable filesystems](writable-filesystems.md) for mount policy, privileged
+execution and durability. The image ownership below applies to both read-only
+and writable ext2 mounts.
 
 Static ELF64, static PIE, and native dynamic programs can execute from explicitly
 mounted ext2. Normal boot still uses the embedded root and authenticated
@@ -16,18 +15,20 @@ secure execution policy described in the writable-filesystem contract.
 `vfs::Image` holds immutable bytes. Embedded images retain their exact permanent
 addresses, preserving compiled image identity and avoiding copies. Ext2 images
 use a reference-counted full-file snapshot with an owning source `Path` and a
-resource ticket. The path retains the inode, mount, frozen cache epoch and media
-read lease, including after namespace detach. Snapshot construction publishes
-nothing until every byte is copied; errors leave the caller's output intact.
+resource ticket. The path retains the inode and mount, including after namespace
+detach. Read-only mounts pin a frozen cache/media epoch; writable mounts use an
+inode image lease that excludes conflicting writes and authorization changes.
+Snapshot construction publishes nothing until every byte is copied; errors
+leave the caller's output intact.
 
 The main ELF and interpreter require directory search plus execute permission,
 including ext2 access ACLs. They do not require read permission: execute-only
-files work. Authorization metadata is immutable under the same pinned source
-lifetime. The explicit `Filesystem::image_read` contract returns zero for a full
-read or a negative errno. It requires stable bytes and metadata while the path
-is pinned. Ordinary file reads alone cannot opt a backend into execution. A
-future writable backend must supply execution/write exclusion and coherent
-authorization before implementing this contract.
+files work. Authorization metadata is captured under the source image lease.
+The explicit `Filesystem::image_read` contract returns zero for a full read or a
+negative errno. It requires stable bytes and authorization while the image lease
+is held. Ordinary file reads alone cannot opt a backend into execution.
+Writable ext2 supplies execution/write exclusion and coherent authorization
+through its image-begin/end callbacks.
 
 Each lazy VM backing retains its Image, shared across region splits and COW
 fork. Faults copy immutable bytes without filesystem I/O or cache locks. Failed

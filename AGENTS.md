@@ -9,8 +9,8 @@ behavior; keep these instructions updated when contracts or commands change.
 
 - Build a clean, scalable, fast UNIX-like hobby OS, mostly in freestanding C++20
   with x86_64 assembly for boot, interrupt entry, and context/state switching.
-- Start mostly monolithic, with subsystem boundaries that allow selected
-  components to become userspace services in a future hybrid design.
+- Keep storage, memory and core process machinery in the kernel, with isolated
+  userspace terminal and device services behind explicit hybrid boundaries.
 - Require the common AMD Zen 3 / Intel Tiger Lake hardware feature baseline.
   Admission uses CPUID features, not CPU model names. Newer optional features,
   including AVX-512, must remain usable through capability checks.
@@ -102,14 +102,14 @@ See `docs/amd-validation.md` and `docs/synchronization.md`.
 | `kernel/firmware/` | ACPI parsing and platform discovery |
 | `kernel/drivers/` | VGA/RGB display, COM1 serial, PS/2 keyboard and opt-in kernel AHCI |
 | `kernel/block/` | Checked block requests, FIFO/lifetime policy and immutable device registry |
-| `kernel/tty/` | Canonical/noncanonical terminal input and termios subset |
+| `kernel/tty/` | Terminal authority, service broker and direct-mapping lifetime |
 | `kernel/console.cpp`, `kernel/debug.cpp` | Scoped foreground colors, shared kernel formatter and serialized printf/log records |
 | `kernel/tests/` | Boot self-tests and opt-in performance measurements |
 | `kernel/sys/` | Syscall dispatch, checked user buffers, console descriptors |
 | `kernel/fs/` | Kernel VFS, owning paths, embedded root/devfs, shared cache and file/descriptor ownership |
 | `kernel/ipc/` | Bounded copied transports, UNIX stream/sequenced-packet pairs and readiness |
 | `include/tunix/` | Shared process, signal and IRQ ABI |
-| `userspace/` | Static init/libc, native Bash tests, future services |
+| `userspace/` | Init/libc, native shell integration, signed services and tests |
 | `tests/` | Host tests using production implementations or pure policy helpers |
 | `tools/` | Raw disk builder, bounded QEMU smoke runner, instruction audit, cleanup |
 | `docs/design.md` | Detailed architecture, ownership rules, limits and future work |
@@ -230,18 +230,20 @@ rejects incomplete/unqualified evidence and is part of `make test`.
 The accepted initial service authority is kernel-first: build-authenticated roles,
 compiled permission profiles and controlled launch. A manager hierarchy is deferred.
 Read docs/service-identity.md before changing image trust, role launch or granting
-permissions. Stage 1 authenticates embedded init/EDU with Ed25519 over a versioned
-record and SHA-512 of the entire ELF. It grants no new capabilities and leaves the
+permissions. Image authentication covers embedded init, EDU, NIC and terminal
+roles with Ed25519 over a versioned record and SHA-512 of the entire ELF.
+Authentication alone grants no capabilities and leaves the
 laboratory manager path intact. Ordinary unsigned applications remain supported.
-Stage 2 validates compiled init/EDU role ceilings before identity publication.
+Boot validates compiled role ceilings before identity publication.
 Read `service_policy.hpp` for exact launch/device/endpoint eligibility and budgets;
-stage 3 enforces instance slots and stage 4 charges live device bundles.
+controlled launch enforces instance slots and charges live device bundles.
 Controlled launch uses exact verified static backing and fresh configured process
-state. Init may start EDU; ordinary exec/fork never claims a role. Same-process
+state. Init may start EDU, NIC and terminal services; ordinary exec/fork never
+claims a role. Same-process
 threads share it; cross-process CLONE_VM/CLONE_FILES from active roles is refused.
 Hardware roles cannot fork, including before grants and after their CPU retirement.
 Successful exec/exit revokes roles. Slots stay charged through actual process
-destruction, including retained ancestry/zombies. Stage 4 keeps a separate process
+destruction, including retained ancestry/zombies. Device grants keep a separate process
 pin and resource charge until the final grant object is reclaimed, even after CPU
 detachment or throughout quarantine. START_DEVICE selects a reviewed free EDU
 binding in the qualified VT-d fixture; physical providers remain gated. It installs
@@ -405,8 +407,8 @@ I/O, 32-bit and paired 64-bit BARs (including 8 GiB above 4 GiB) against QMP und
 no/Intel/AMD IOMMU firmware, with BIOS and OVMF. Namespace injection, full host,
 AUTO, required WAITPKG and masked-fallback service tests passed for D2.
 Real physical ACPI takeover/ownership remains a gate before physical assignment;
-Physical storage and filesystem integration remain later work; the opt-in
-kernel AHCI backend is described in `docs/storage.md`.
+Physical storage qualification remains gated; the opt-in kernel AHCI backend
+and filesystem integration are described in `docs/storage.md`.
 `ACPI_RUNTIME` now defaults to `ACPI_NAMESPACE`; `ACPI_HARDWARE` defaults to
 `ACPI_RUNTIME`. Normal boot initializes full uACPI with boot-long ownership.
 `ACPI_RUNTIME=0` selects discovery-only operation; `ACPI_HARDWARE=0` with runtime
@@ -697,16 +699,17 @@ capabilities on each machine. TCG timing is not hardware performance evidence.
 `make userspace` builds bundled static/dynamic ELFs and the native interpreter; `make disk` embeds them in the
 kernel raw boot image. No filesystem is needed. `make test-userspace` defaults
 to direct-host KVM with host,migratable=off and four CPUs; USER_TEST_CPUS=16
-extends SMP coverage. Use USER_TEST_* to select a compatible KVM CPU and topology. Existing smoke stops at kernel bring-up and does not establish userspace
-coverage. Production validation must additionally require the ring-3 hello
-marker. Keep generated tooling, objects, ELFs, images and logs under BUILD_DIR.
+extends SMP coverage. Use USER_TEST_* to select a compatible KVM CPU and topology.
+Smoke targets wait for the selected shell/keytest prompt; interactive keyboard
+tests additionally exercise real input, rendering and program exit. Keep generated tooling, objects, ELFs, images and logs under BUILD_DIR.
 
 The bootstrap IRQ grant covers only PIT ports 0x40..0x43 and firmware IRQ0.
 Bindings belong to a process, never inherit through fork, and are retired on
 owner exit. Registration/ack/unbind retain the BSP-only controller policy; the
-hard handler only masks and publishes a sequence. MMIO grants, PCI/DMA/IOMMU,
-realtime/alternate-stack signals, full pthread conformance, sessions/job control, and
-shared-memory and POSIX/SysV IPC are deferred. Update these limits when implementing those features.
+hard handler only masks and publishes a sequence. Reviewed PCI/MMIO/DMA/IRQ
+grants use the separate device-policy path. Sessions/job control and bounded
+shared-memory/POSIX/SysV IPC are implemented; realtime/alternate-stack signals
+and full pthread conformance remain unsupported.
 
 ## VFS and keyboard workflow
 
@@ -730,13 +733,14 @@ extending the interface, rather than assuming full POSIX/Linux binary compatibil
 
 Keyboard IRQ1 is kernel-owned and remains separate from the userspace PIT grant.
 The hard handler only drains into preallocated storage and wakes the permanent
-BSP keyboard worker. Decode/echo run in normal thread context. Preserve GPR-only
+BSP keyboard worker. Decoding runs there; the signed userspace terminal service
+handles editing and echo. Preserve GPR-only
 IRQ chains, ACPI source overrides, bounded controller polling and IRQ-core EOI.
 Terminal waits hold no file/terminal mutex while sleeping; signals/termination
 wake readers, and checked EFAULT copies must not consume queued input.
-Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control, ISIG, USB/mouse,
-LED updates, extra layouts, public namespace mutation syscalls, disk filesystems,
-pathname IPC integration and actual userspace filesystem/device backends remain deferred.
+Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control and ISIG are
+implemented. USB/mouse, LED updates, extra layouts, pathname IPC and general
+userspace filesystem/device adapters remain deferred.
 
 ## VM/isolation/loader validation additions
 
@@ -769,7 +773,7 @@ selection remains capability-gated. Public key allocation and coroutine/language
 unwind APIs and shadow-stack demand growth/COW remain deferred. Native nonlocal
 jumps are covered in the Bash port update below; IPC is documented in docs/ipc.md.
 
-Pthread stages 1–3 provide lifecycle/attribute/key APIs, reusable ELF TLS,
+Pthreads provide lifecycle/attribute/key APIs, reusable ELF TLS,
 generation identities, guarded stacks, and autonomous detached reclamation over
 precise futex queues and kernel retirement completion. Supported APIs follow POSIX
 semantics; the native ABI is not glibc binary compatible. Static/dynamic loaders
@@ -778,9 +782,9 @@ TCB registration. The initial ordinary stack remains loader-owned. Raw clone
 retains its smaller prefix contract and is outside pthread lifetime accounting.
 `make test-pthreads` aliases the full userspace suite. Keytest's self-test startup
 also checks static PIE thread TLS. Keep allocation-failure/accounting hooks under
-SELF_TESTS. Stage 4 implements process-private mutex/condition/once/RW/semaphore
+SELF_TESTS. Libc implements process-private mutex/condition/once/RW/semaphore
 APIs and explicit monotonic waits. Realtime timed waits return ENOTSUP; do not
-substitute boot time. Stage 5 implements ordered atfork, atexit/once recovery and the libc fork audit.
+substitute boot time. Ordered atfork and atexit/once recovery follow the libc fork audit.
 Read docs/synchronization.md before extending these contracts.
 
 Hardware-wait enumeration is distinct from CPL3 execution qualification. Libc
@@ -851,15 +855,14 @@ helpers use baseline-safe REP instructions with ERMS/FSRM tuning; never pass raw
 user pointers or MMIO, weaken checked-copy locking, or enable SIMD globally.
 
 
-## IPC continuation (2026-10-15)
+## IPC and shared-memory contracts
 
-Read `docs/ipc.md` for the six-stage IPC plan and implemented limits. Copied
+Read `docs/ipc.md` for transport ownership and implemented limits. Copied
 channels/pipes, poll/select, UNIX stream/packet/datagram pairs, bounded SCM_RIGHTS,
 native scoped services, shared backing/seals, object-keyed futexes, process-shared
 mutex/condition/RW/semaphores, SPSC rings and initial SysV semaphore/message APIs
-now exist. These additions supersede earlier generic-IPC-deferred statements;
-path-bound sockets and the remaining named POSIX/SysV shared-memory adapters are
-still pending. Do not claim full POSIX/XSI or Linux binary compatibility.
+are implemented, alongside POSIX named IPC and SysV shared attachments.
+Pathname sockets/FIFOs remain unsupported. Do not claim full POSIX/XSI or Linux binary compatibility.
 
 Last-thread process retirement closes the file-table reference and applies SysV
 SEM_UNDO before waitable exit publication, independently of internal metadata
@@ -1042,8 +1045,7 @@ change. Read docs/bash-port.md before extending the reduced profile.
 Preserve `userspace: libc sorting/search passed` and
 `userspace: libc account/sleep/terminal/abort passed`. Account lookup currently has
 one descriptive bootstrap root record; other UIDs are not aliases for root.
-It is not an authentication or mutable account service. Public time types alone
-do not provide realtime clock support. No new libc lock domain is introduced;
+It is not an authentication or mutable account service. No new libc lock domain is introduced;
 account/terminal return buffers use the existing compiler TLS lifecycle.
 
 
@@ -1051,8 +1053,7 @@ Path access queries use real UID/GID by default, effective IDs only with
 AT_EACCESS. Keep capability-mode directory delegation/LOOKUP checks identical to
 other path operations, and preserve the guest marker
 `userspace: libc path access/real IDs/confinement passed`. Read docs/vfs.md before
-changing access semantics. Shared timeval lives in sys/time.h; this does not
-provide realtime clocks. The supported Bash profile and remaining work are recorded in docs/bash-port.md.
+changing access semantics. Shared timeval lives in sys/time.h. The supported Bash profile and remaining work are recorded in docs/bash-port.md.
 Bash uses a private monotonic helper for elapsed time; EPOCH variables and current
 wall-time printf requests are unavailable. Alarm-backed TMOUT fails explicitly;
 timed read uses select. Small here-documents use pipes, and larger temporary-file
@@ -1062,16 +1063,19 @@ size grows it on ERANGE. Keep its allocation/error tests.
 
 Calendar conversion and strftime support UTC/C locale only; unsupported TZ fails
 ENOTSUP. Preserve the native calendar marker and make test-libc-time comparisons.
-Current time/gettimeofday, realtime clocks, timezone databases and alarms remain
-separate future work. Bash launch neither adds job control/terminal signals nor
-changes the kernel's clock contracts.
+CLOCK_REALTIME and libc time use the validated boot RTC plus monotonic elapsed
+time. Timezone databases, clock setting and alarms remain unsupported. The
+reduced Bash profile still disables job control; BusyBox exercises the kernel
+sessions/foreground/signals and userspace terminal service.
 
 ## D5/D6 userspace device laboratory
 
-`IOMMU_USER_LAB=1` requires D4's Intel/Q35 profile. Read the D5 implementation section in
+`IOMMU_USER_LAB=1` requires the Q35 DMA/interrupt laboratory profile. Both VT-d
+and AMD-Vi are supported. Read the D5 implementation section in
 `docs/device-protection.md` and `include/tunix/device.h`. Run
 `make -j2 test-device-userspace` and `test-device-userspace-uefi` sequentially
-(two KVM vCPUs), plus explicit WAITPKG service regression. The descriptor-3
+(two KVM vCPUs), selecting each IOMMU_TEST_VENDOR, plus qualified hardware-wait,
+AUTO and masked service regressions. The descriptor-3
 bootstrap ticket creates one scoped manager for two EDU devices. Native
 `/bin/edu-driver` uses the authenticated service runtime, direct dedicated DMA
 and one reviewed MMIO page. Default boots expose no such authority.
@@ -1084,8 +1088,8 @@ counter evidence. Quarantine keeps exactly 8192 arena bytes and one grant record
 after owner collection; a real queued-invalidation timeout disables both bus
 masters, retains backing/enrollment, sends fatal peer NMIs and halts. Do not turn
 these negative profiles into fallback success. EDU has no qualified FLR; busy
-reuse failure remains quarantined until reboot. AMD-Vi and physical qualification
-stay deferred. The fixed two-device scope has a global 64-record budget; general
+reuse failure remains quarantined until reboot. Physical qualification remains
+deferred. The fixed two-device scope has a global 64-record budget; general
 multi-manager per-UID quotas and recovery/reset policies are future extensions.
 
 
@@ -1145,12 +1149,11 @@ Run `test-acpi-ec[-uefi]`, `test-pci-intx[-uefi]`, and
 `test-pci-boot-allocation[-uefi]` with both IOMMU_TEST_VENDOR values sequentially.
 Host protocol/policy/allocation tests are in `make test`; retain qtest evidence.
 
-## Kernel storage and filesystem plan
+## Kernel storage and filesystems
 
-Read `docs/filesystem-plan.md` and `docs/storage.md` before storage work. The
-approved plan keeps AHCI, block I/O, VFS/cache and FAT32/ext2 in kernelspace,
-starts with AHCI/SATA, and includes ext2 ACLs and privileged setuid/setgid exec.
-The first step now has a working bounded kernel block/AHCI backend. `AHCI_BOOT=1`
+Read `docs/storage.md` and `docs/writable-filesystems.md` before storage work.
+AHCI, block I/O, VFS/cache and FAT32/ext2 stay in kernelspace; ext2 supports ACLs
+and privileged setuid/setgid execution. `AHCI_BOOT=1`
 is opt-in and admits only one additional isolated Q35 controller, leaving the
 chipset boot controller untouched. It requires normal IOMMU and live ACPI.
 The boot-long group registry is shared with userspace device grants; AHCI claims
@@ -1165,14 +1168,13 @@ real DMA/INTx/flush, injected errors/timeouts/faults and group refusal. Retain
 runner readbacks/hashes. Include production (`AHCI_TEST=0`) and debug boots,
 NIC/unit-containment regressions and explicit MWAITX/AUTO/masked service coverage
 for shared ownership/fault changes. Live logical sectors are 512 bytes; 4096-byte
-logical sectors have host-only coverage. NCQ, recovery, physical storage, writable disk
-filesystems and disk executables remain later work. Do not enable data disks
+logical sectors have host-only coverage. NCQ, automatic controller recovery and
+physical storage remain unsupported. Do not enable data disks
 or overwrite persistent images implicitly in ordinary build/run targets.
 
 ## VFS namespace/cache foundations (2026-10-28)
 
-Read `docs/vfs-foundations.md` and the Step 2 checkpoint in
-`docs/filesystem-plan.md`. Lookup, open descriptions and cwd now hold `vfs::Path`;
+Read `docs/vfs-foundations.md`. Lookup, open descriptions and cwd hold `vfs::Path`;
 copy under the publisher's lock and reclaim displaced references after unlocking.
 Dynamic dentries pin ancestry/inodes, inodes pin mounts; destroy callbacks free
 only their object. Bootstrap owners remain boot-long. Process exit/failure cleanup
@@ -1193,8 +1195,8 @@ policy or disk metadata transaction. Root/devfs remain immutable in normal boot.
 
 Native filesystem ABI v2 uses 255-byte names, 4095-byte pathnames and 256-byte
 `dirent.d_name`; rebuild libc/apps together. Exec pathname copying uses the same
-limit, while PT_INTERP remains 127 bytes. Unsupported node types fail closed;
-mutable disk image snapshots and confined symlink following are still pending.
+limit, while PT_INTERP remains 127 bytes. Unsupported node types fail closed.
+Ext2 supports owning immutable image snapshots and confined symlink traversal.
 
 The 128-page shared cache pins backend identities, hashes lookups and performs I/O
 outside the index lock. Leases hold one page mutex; release before flush or
@@ -1212,14 +1214,13 @@ enumeration, mount-cycle rejection and cache concurrency/pressure/failure.
 Userspace tests cover long paths/exec and cwd races. Normal `test-ahci` profiles
 require real cache read/write/flush with all ordinary slots occupied and ordinary
 staging allocation denied. Include both IOMMU vendors, BIOS/UEFI/Bash and
-MWAITX/AUTO/masked service regressions. Results for this checkpoint are in
-`build/namespace-results`. Step 2's bounded kernel foundations are complete;
-partition views and read-only FAT32 are now integrated below. Public mutation syscalls,
-disk transactions and unmount policy remain later filesystem integration work.
+MWAITX/AUTO/masked service regressions. Filesystem-specific edits, public mutation
+syscalls and trusted busy-unmount admission are described in
+`docs/writable-filesystems.md`.
 
 ## Partition discovery and views
 
-Read the partition section in `docs/storage.md` before extending Step 3.
+Read the partition section in `docs/storage.md` before changing discovery or views.
 `partition.hpp` parses bounded primary MBR/GPT catalogs through checked byte
 readers. Supply Workspace outside small kernel stacks; output changes only on
 complete success. GPT requires both headers/arrays to validate and agree; no
@@ -1233,7 +1234,7 @@ acquires the block media read lease, refuses pinned/dirty/failed cache state, an
 invalidates clean pages before first publication. Further owners share the epoch;
 last-owner thaw releases admission. Keep derived inode/file/cache backing's view
 alive until final reclamation. All partitions share the physical-disk gate;
-read-only aliases are allowed, while writable-mount/overlap claims remain future.
+read-only aliases may coexist; writable mounts exclusively own the whole medium.
 The gate cannot constrain external host writers or replace hardware isolation.
 
 `MediaGate` lives in the registered block layer. Write/flush admission is charged
@@ -1256,8 +1257,7 @@ ordinary AHCI failure profiles require uncertain writes to block read admission.
 `sfdisk`. Run `test-partition-io` and `test-partition-io-uefi` sequentially on both
 IOMMU vendors; the explicit AHCI `partitions` profile validates real cached reads
 and unchanged disks with a live NIC and keyboard/SCI. Retain `build/partition`
-evidence. Four-KiB logical sectors are host-only coverage. Read-only FAT32 is
-now integrated; the subsequent ext2 checkpoint adds permissions/ACL integration.
+evidence. Four-KiB logical sectors are host-only coverage.
 
 ## Read-only FAT32 (2026-10-28)
 
@@ -1265,8 +1265,9 @@ Read `docs/fat32.md` before modifying the reader or mount backend. `fat32::Volum
 is an allocation-free parser over stable partition bytes; `fat32::Filesystem`
 is the trusted mount owner. Preserve ASCII-only case-insensitive matching, exact
 non-ASCII matching and CP437 short-name decoding. Malformed/ambiguous names,
-dirty volumes and invalid chains fail closed. No raw disk changes, automatic
-mounts, disk execution or stored POSIX permissions/ACLs are implemented.
+dirty volumes and invalid chains fail closed. Read-only fixtures preserve raw
+disk bytes. Writable FAT32 is described below; FAT mounts remain noexec and
+have no stored POSIX permissions or ACLs.
 
 FAT inodes are interned by physical directory-entry identity in 64 buckets with
 1024 retained cache entries per mount. Reset detaches and retires cache references
@@ -1283,8 +1284,8 @@ and wait interruptibly when busy. Keep descriptor, inode-index and file-position
 locks out of backend waits/user copies. MountBinding now accepts explicit
 `Filesystem::mountable` backends, with the existing cycle/lifetime checks.
 Covered directories must belong to a `Filesystem::mountpoints` backend with
-stable dentry identity. Embedded/devfs and managed namespaces qualify; FAT32
-currently rejects nested mounts until a stable dentry cache is implemented.
+stable dentry identity. Embedded/devfs, managed namespaces and writable disk
+mounts qualify; read-only FAT32 mounts reject nested covers.
 
 `make test-fat32` requires dosfstools and mtools, builds with sanitizers/kernel
 flags, and checks standard-tool images, fragmented chains and malformed media.
@@ -1300,7 +1301,7 @@ are under `build/fat32/checkpoint` and `build/fat32/results`.
 
 ## Read-only ext2 and ACLs (2026-10-28)
 
-Read `docs/ext2.md` and the Step 3 checkpoint before filesystem work. The kernel
+Read `docs/ext2.md` before changing format admission or read-only mounts. The kernel
 backend supports a strict plain-ext2 feature profile, 1/2/4-KiB blocks, 128/256-byte
 inodes, direct through triple-indirect maps, sparse regular files, hard links and
 inline/block symlinks. `Volume::open` borrows a caller-owned Workspace through
@@ -1310,22 +1311,23 @@ Root remains embedded in normal boot; mounts are explicit kernel operations.
 
 `PosixAcl` validates ext2 version-1 access/default encodings, both external and
 inode-body xattrs. Access ACLs must match inode mode projection; malformed metadata
-cannot fall back to mode checks. Default ACL inheritance/mutation and ACL-management
-syscalls remain later work. VFS `Filesystem::authorize` and `metadata` callbacks
-consume immutable state without I/O/allocations. Every pathname/search/access/open/
+cannot fall back to mode checks. Writable ext2 supports default ACL inheritance,
+mutation and ACL-management syscalls. On read-only mounts, VFS
+`Filesystem::authorize` and `metadata` callbacks consume immutable state without
+I/O/allocations. Every pathname/search/access/open/
 chdir/fchdir check must use `vfs::permitted`, preserving real/effective ID selection.
 Descriptor rights already admitted survive credential changes.
 
 The common resolver supports at most 40 symlink expansions and 4095 expanded bytes.
 Capability-directory paths reject absolute and `..` components at every expansion,
 not just on the original syscall string. O_NOFOLLOW and AT_SYMLINK_NOFOLLOW have
-real link behavior now. Disk readlink/creation syscalls remain absent. The loader
-accepts owning ext2 image snapshots with execute/ACL checks. Stored set-ID bits
-confer no elevation or service authority before the privileged-exec stage.
+real link behavior. Public readlink and symlink creation APIs are implemented.
+The loader accepts owning ext2 image snapshots with execute/ACL checks. Set-ID
+elevation requires non-nosuid mounts and secure exec; it never grants service roles.
 
 ext2 retains at most 1024 interned inodes, 1024 geometry groups and 16-MiB
-directories. Like FAT32, it refuses nested mount covers pending stable dentry
-caching. Unknown features/types fail closed. This is not an exhaustive fsck or
+directories. Read-only mounts refuse nested covers; writable mounts retain
+stable dentries and support explicit kernel mount covers. Unknown features/types fail closed. This is not an exhaustive fsck or
 physical storage qualification. Read the documented format flags before creating
 fixtures; distribution-default mke2fs features may be unsupported.
 
@@ -1335,8 +1337,7 @@ e2fsprogs/acl and checks production parsing against standard-tool images.
 and disposable disks. Run AMD-Vi/VT-d BIOS/UEFI sequentially and retain disk hashes,
 serial/readbacks and host reports. Include common VFS/userspace, FAT32, Bash,
 UEFI/keyboard and required MWAITX/AUTO/masked service regressions. Evidence is in
-`build/ext2/checkpoint` and `build/ext2/results`. Step 4 now supplies owning disk
-executable snapshots; writable ext2/ACL mutation/set-ID transitions remain later.
+`build/ext2/checkpoint` and `build/ext2/results`.
 
 
 ## Disk executable snapshots (2026-10-28)
@@ -1350,12 +1351,12 @@ Charges survive final backing reclamation. Limits are 16 MiB/image,
 64 objects/64 MiB globally and 16 objects/32 MiB per effective UID, plus task
 backing accounting. Image copying errors leave the caller's output unchanged.
 
-`Filesystem::image_read` is explicit stable-byte AND stable-metadata admission;
-future writable backends need execution/write exclusion before opting in.
+`Filesystem::image_read` is explicit stable-byte AND stable-metadata admission.
+Writable ext2 uses image leases to exclude conflicting writes.
 Main/interpreter lookup requires execute/search including ACLs, not file read.
 Native ld.so uses read-only `O_TUNIX_IMAGE` snapshot descriptors for DSOs, then
-owns private copies. FAT32 stays noexec; ordinary disk exec grants neither an
-authenticated role nor set-ID elevation. Controlled service launch remains
+owns private copies. FAT32 stays noexec; disk exec grants no authenticated role.
+Set-ID transitions require the secure privileged-exec policy described below. Controlled service launch remains
 compiled-embedded only. No automatic disk root/mount policy is added.
 
 Run `test-disk-exec` and `-uefi` sequentially with AMD/Intel IOMMUs. The explicit
@@ -1364,14 +1365,13 @@ programs absent from USER_ELFS. Require static/dynamic/TLS/COW/permission/rollba
 partial-copy/quota/reclaim and detached-media markers, plus NIC/keyboard/SCI and
 unchanged hashes. Retain `build/disk-exec/results` and `checkpoint` evidence.
 Run host/GPR, ext2/FAT32, userspace, Bash/UEFI and required MWAITX/AUTO/masked
-service regressions. Next is Step 5 writable ext2; preserve read-only admission
-until mutation, cache coherence, execution leases and durability are qualified.
+service regressions. Preserve read-only media admission independently of the
+exclusive writable-mount epoch.
 
 ## Writable filesystems and disk root (current)
 
 Read docs/writable-filesystems.md before changing current storage or exec policy.
-This supersedes the earlier read-only checkpoint's future-work statements. Kernel
-AHCI/block/VFS/ext2/FAT32 stay monolithic components. Writable mounts own a whole
+Kernel AHCI/block/VFS/ext2/FAT32 stay monolithic components. Writable mounts own a whole
 physical disk epoch; no raw or partition alias bypass. Topology writers serialize
 namespace mutation; per-mount reader/writer locks serialize data mutations. Cache
 writeback is bounded, uses owned epochs/reserves, and retains terminal failures.
@@ -1415,11 +1415,11 @@ open-FD/image busy-unmount and namespace races. Required MWAITX and AUTO used
 hardware with zero PAUSE fallback; masked execution recorded no hardware attempts.
 These are host-local functional evidence, not physical/performance qualification.
 
-## BusyBox port checkpoint
+## BusyBox port
 
 The `busybox/` submodule uses `tunix_1_36` (upstream 1.36.1). Edit source in the
 fork and pin tested commits; publish the fork commit before publishing a new
-superproject gitlink. Read `docs/busybox-port.md`. Stages 1–6 are implemented.
+superproject gitlink. Read `docs/busybox-port.md`.
 Default builds embed BusyBox with 27 reviewed applet aliases sharing one immutable
 inode/backing. Fresh ROOT_DISK images install hard links to a mode-0755 binary;
 never rewrite existing data images on rebuild. Older disk roots missing sh can
@@ -1447,8 +1447,8 @@ CRT/libc, and executable links must introduce main before scanning archives.
 Read docs/job-control.md before extending terminal/process control. The approved
 split places line processing in userspace from the outset; kernel retains session,
 foreground and endpoint authority. Direct shared requests must not trust client
-PID fields or inheritable mappings as identity. Preserve prior BusyBox work and
-preserve the installed/default-shell contracts in docs/busybox-port.md.
+PID fields or inheritable mappings as identity. Preserve the installed/default-shell
+contracts in docs/busybox-port.md.
 The signed terminal-service role now launches at normal init startup, in a
 separate session with UID/GID 3 and no device/launch/publication grants. Ordinary
 exec of its image does not acquire its role. The old kernel line discipline has
@@ -1476,10 +1476,10 @@ admission and do not replay uncertain work. Keep copied buffers owned until
 completion; no user pointers, descriptor locks or file-position locks span waits.
 
 BusyBox's reviewed profile now enables ash job control. The maintained submodule
-has a local TUNIX_NATIVE-only per-job termios restoration change. `make test-busybox`
+has a TUNIX_NATIVE-only per-job termios restoration change. `make test-busybox`
 drives Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and raw-job/shell restoration in a
 disposable ext2 fixture. Commit/publish tested submodule work before updating its
-gitlink; never replace the fork checkout. Normal installation now follows the stage 5–6 contracts.
+gitlink; never replace the fork checkout.
 
 Direct terminal transport is enabled for exclusively owned foreground process
 address spaces and FD tables. Read docs/terminal-direct.md before changing it.

@@ -7,14 +7,13 @@ privileged-operation and protected-service-publication permissions. The kernel
 authorizes particular running instances through a controlled launch path.
 Being signed does not make ordinary exec acquire those permissions.
 
-This replaces a userspace manager hierarchy as the next required milestone.
 Delegation to a future policy service remains possible within an explicit kernel
 ceiling. That service need not possess the build-signing private key. Ordinary
 applications and private IPC services do not require OS-service endorsement.
 Device discovery, complete ownership, reviewed providers, resource budgets,
 IOMMU/IRQ protection and retirement remain mandatory after image authentication.
 
-## Stages and current scope
+## Authority layers
 
 1. **Image authentication:** Ed25519 verification of a domain-separated service
    record containing the full ELF's SHA-512 digest, role, ABI versions and build
@@ -26,8 +25,8 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
    define hardware-policy eligibility, budgets,
    protected publication/connect permissions, permitted privileged operations and
    instance limits. Boot validates the complete table before publishing image
-   identities. Instance accounting is implemented in stage 3; stage 4 applies device-resource
-   charges. Existing laboratory manager/ticket grants remain a separate test path.
+   identities. Controlled launch accounts for retained instances; device grants
+   apply resource charges. Existing laboratory manager/ticket grants remain a separate test path.
 3. **Controlled service launch:** implemented kernel-approved boot/start entries,
    controlled arguments/environment/descriptors, and instance ownership bound to
    process incarnation and image epoch. An ordinary invocation of a signed file
@@ -36,8 +35,8 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
    role authority; failed pre-commit exec preserves the old instance. Init starts
    with its boot role. Its EDU and NIC entries support a grant-free bootstrap and a controlled hardware service.
    The singleton terminal entry is software-only, with no device policy.
-4. **Grant and publication integration:** implemented for reviewed EDU and 82574L/VT-d
-   fixtures. The kernel issues restricted operating and private publication handles,
+4. **Grant and publication integration:** implemented for reviewed EDU and 82574L
+   providers with VT-d or AMD-Vi. The kernel issues restricted operating and private publication handles,
    reserves instance/role resource budgets, and retains charges through revocation
    and quarantine. The private endpoint is bound to the process/image; no global
    name is granted. Runtime device queues and IPC do not perform cryptographic
@@ -158,9 +157,9 @@ digits, dots or hyphens), a nonzero protocol version and publish/connect rights.
 Names have zero padding; no prefix matching or wildcards. Validation rejects
 duplicate role/rule entries, unknown roles/ABI/rights, missing launch targets,
 conflicting policy definitions, multiple publishers and absent or version-mismatched
-connect targets. Initially protected publishers must be singleton roles;
-multi-instance publication needs an explicit namespace/selection design. Neither current role
-reserves an OS endpoint: the existing EDU `edu` endpoint lives in a private scope
+connect targets. Protected publishers must be singleton roles;
+multi-instance global publication needs an explicit namespace/selection design.
+No current role reserves a global OS endpoint: the existing EDU `edu` endpoint lives in a private scope
 and still uses descriptor authority. Client admission and transport/queue limits
 remain the existing IPC contracts; a future protected connection must additionally
 check the role rule. No global service namespace or new IPC ABI is introduced here.
@@ -476,4 +475,5 @@ binding, wakes clients with EIO/HUP, and keeps the singleton ledger slot charged
 through normal process reclamation. Init does not automatically restart it.
 The native suite checks singleton refusal, ordinary-role denial, blocked-client
 service loss and explicit restart after collection. See [job control](job-control.md)
-for the transport, lifetime, authority-gate and unfinished direct-path contracts.
+for transport, lifetime and authority rules, and [direct terminal I/O](terminal-direct.md)
+for the implemented shared path and mediated fallback.

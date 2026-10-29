@@ -2,15 +2,13 @@
 
 Current writable mounts, ACL updates, privileged execution, durability and disk-root
 contracts are in [Writable filesystems](writable-filesystems.md). The reader and
-read-only fixture contracts below remain applicable to those explicit profiles.
-
+read-only fixture contracts below apply to those explicit profiles.
 
 The kernel FAT32 backend reads stable partition views through the shared block
 cache and AHCI. It provides ordinary VFS open/read/seek/stat/getdents behavior.
 Normal boot still uses the embedded root/devfs; data disks and mounts require an
 explicit trusted kernel owner. The test fixture mounts one disposable volume at
-`/mnt`. See the implementation checkpoints in the
-[filesystem plan](filesystem-plan.md).
+`/mnt`.
 
 ## Reader and format policy
 
