@@ -1,6 +1,8 @@
 # AMD return qualification (2026-10-26)
 
-The current host is a Ryzen 9 9950X (Zen 5), Linux
+Development uses both the Ryzen 9 9950X and Intel N100; this report records the
+9950X run, and [Intel validation](intel-validation.md) records the N100 run.
+The qualification host was a Ryzen 9 9950X (Zen 5), Linux
 `7.2.12-jbox3-xanmod1`, with KVM API 12. It has 16 cores, 32 threads,
 two LLCs, native MONITORX/MWAITX, INVPCID, AVX-512 and CET. It does not expose
 PCID. All commands ran directly on this host; no container was involved.
@@ -48,9 +50,10 @@ make -j2 test-service-execution SERVICE_TEST_WAIT=auto USER_TEST_CPU_PM=0 \
   USER_TEST_CPU=host,migratable=off,mwaitx=off,waitpkg=off
 ```
 
-Active PCID and WAITPKG remain historical Intel-host qualifications. No AMD feature
-bit is fabricated to exercise either. Physical power/residency benefits are not
-established by legal instruction execution or helper-attempt counters.
+Active PCID and WAITPKG were not available on this AMD host; subsequent
+[Intel return validation](intel-validation.md) covers them with the newer code.
+No AMD feature bit was fabricated to exercise either. Physical power/residency
+benefits are not established by legal instruction execution or helper-attempt counters.
 
 ## AMD-Vi changes and device evidence
 

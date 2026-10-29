@@ -101,8 +101,9 @@ AUTO prefers MWAITX, then WAITPKG, after CPL3 and common-TSC qualification.
 Event waits (conditions, once, semaphores, internal metadata locks and shared
 rings) use that hardware preference. Mutex/RW acquisition instead uses PAUSE/futex
 when WAITPKG is the selected backend, including condition mutex reacquisition.
-Pinned N100 measurements support this operation-class exception; MWAITX retains
-its hardware preference because this host cannot measure it. This is a static
+Pinned N100 measurements support this operation-class exception; the
+[9950X measurements](amd-validation.md#results-and-policy-decision) leave
+MWAITX's hardware preference unchanged. This is a static
 backend/operation policy, not per-object runtime training or a claim of optimal
 selection for every application or WAITPKG CPU. If neither backend qualifies,
 AUTO uses bounded PAUSE before futex parking. On the N100, WAITPKG remains the
@@ -122,13 +123,18 @@ and [POSIX condition clock waits](https://pubs.opengroup.org/onlinepubs/97999197
 A successful probe establishes legal execution, not effective residency: firmware,
 microcode and virtualization can make waits return immediately.
 
-## Current host and validation
+## Development hosts and validation
 
-The earlier N100 has four cores, one LLC and no SMT. Use two guest vCPUs for performance
+Development uses both the N100 and 9950X; check which host is in use before
+selecting backends and affinity. The N100 has four cores, one LLC and no SMT.
+Use two guest vCPUs for performance
 checks, with sequential VMs and no concurrent build/stress work. The maintained
 v11.1.2-based QEMU fork retains its PCID/WAITPKG support and now includes guarded
-native MWAITX passthrough. The current 9950X host exercises no-PCID and MWAITX;
-see [AMD validation](amd-validation.md) for qualification and topology.
+native MWAITX passthrough. The [Intel return validation](intel-validation.md)
+covers active PCID, required WAITPKG under BIOS/OVMF, AUTO and masked fallback
+with the current terminal and storage integration. The 9950X provides
+no-PCID and MWAITX coverage; see [AMD validation](amd-validation.md) for that
+qualification and topology.
 
 `features.cpp` enables PCID independently of INVPCID, using the same KPTI tags
 and shootdown path for pthread syscalls as for other userspace. Kernel idle uses

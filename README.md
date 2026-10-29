@@ -206,10 +206,13 @@ KVM tests set these options and verify the selected paths through serial markers
 native VM-exit behavior on a supporting AMD host. `test-kvm-monitor` checks the
 kernel wait paths; mask `monitor` explicitly to exercise MONITORX.
 
-The current Ryzen 9 9950X host has two LLCs and SMT. Performance checks use two
-vCPUs, sequential runs and no concurrent build/stress. See
-[AMD validation](docs/amd-validation.md) for verified placement and reproduction.
-The earlier N100 results apply to that four-core, single-LLC, non-SMT host only.
+Development uses both the Ryzen 9 9950X (two LLCs and SMT) and Intel N100
+(four cores, one LLC, no SMT). Expect either host; check CPU features and topology
+before selecting wait backends and affinity. Performance checks use two vCPUs,
+sequential runs and no concurrent build/stress. See
+[AMD validation](docs/amd-validation.md) and [Intel validation](docs/intel-validation.md)
+for host-specific coverage, placement and reproduction. Results from one host
+do not qualify the other's performance.
 `make test` excludes the CPU-intensive 16-thread queued-spinlock stress test;
 run `make test-queued-spinlock` explicitly when that coverage is needed.
 
