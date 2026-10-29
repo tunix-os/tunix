@@ -25,8 +25,8 @@ Implemented:
 7. Direct shared read/write transport with transparent libc dispatch, process-bound
    enrollment, descriptor/foreground/exec retirement and mediated fallback.
 
-The job-control/physical-terminal detour is implemented. Normal shell installation
-remains BusyBox stages 5–6; Bash remains the default. PTYs, extra terminals and
+The job-control/physical-terminal detour is implemented. BusyBox stages 5–6 now
+install the applets and select sh by default; Bash remains an explicit build profile. PTYs, extra terminals and
 additional termios modes remain separate future work. See [terminal-direct.md](terminal-direct.md)
 for protocol bounds, read expiry and uncertainty, lifetime hooks and qualification.
 

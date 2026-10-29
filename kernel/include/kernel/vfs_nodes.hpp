@@ -46,7 +46,7 @@ struct Node {
     void (*destroy)(Node*) = nullptr;
     thread::Mutex* metadata_lock = nullptr;
     Directory* children = nullptr;
-    uint64_t links = 0; // Dynamic link count; bootstrap stat uses its fixed convention.
+    uint64_t links = 0; // Dynamic count, or explicit immutable alias count; zero uses bootstrap defaults.
 };
 
 struct Dentry {

@@ -30,9 +30,10 @@ or the automated keyboard test.
 
 The embedded root contains `/bin/init`, `/bin/child`, `/bin/keytest`, and
 `/bin/service-demo` as
-read-only executable regular files. The default `BASH=1` adds `/bin/bash` with the same immutable
+read-only executable regular files. The default installs `/bin/busybox` and its reviewed aliases sharing one inode.
+The optional `BASH=1` profile adds `/bin/bash` with the same immutable
 0555 executable contract and selects it for init's terminal launch. The Bash profile
-is documented in [bash-port.md](bash-port.md); `make run` launches it. /lib contains ld-tunix.so and libtest.so;
+is documented in [bash-port.md](bash-port.md); `make run BASH=1` launches it. /lib contains ld-tunix.so and libtest.so;
 these permanent immutable payloads support the initial dynamic loader without a
 disk filesystem. Devfs covers `/dev` and publishes:
 

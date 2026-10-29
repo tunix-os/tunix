@@ -7,18 +7,18 @@ It uses Tunix libc, the native syscall ABI, native TLS and active CET shadow
 stacks. It does not link glibc or execute through Linux emulation.
 
 ```sh
-make run
+make run BASH=1
 make test-bash
 make test-bash USER_TEST_CPUS=16
 ```
 
-The default `BASH=1` builds the pinned source, embeds `/bin/bash` in the immutable root and
+The explicit `BASH=1` profile builds the pinned source, embeds `/bin/bash` in the immutable root and
 launches it from init with `--noprofile --norc -i`, PATH=/bin, HOME=/, TZ=UTC0 and
 `tunix$ ` as the prompt. Type in the QEMU window: serial stdin is not PS/2 input.
 The terminal provides Backspace/Ctrl-U editing and Ctrl-D EOF. Init reaps the
 shell without respawning it. `make run BASH=0` selects the keyboard demo instead.
-There is no general coreutils installation; external commands must exist in the
-embedded namespace. Bash itself can execute nested `bash -c` commands.
+The default BusyBox profile supplies the reviewed command suite; the separate
+Bash regression profile retains its smaller embedded namespace. Bash itself can execute nested `bash -c` commands.
 
 The command suite covers functions, arithmetic/parameter expansion, loops/case,
 globbing, cwd, exported variables, command substitution, pipes, here-documents,

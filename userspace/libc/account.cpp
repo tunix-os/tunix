@@ -5,7 +5,11 @@
 namespace {
 // Bootstrap metadata only: credentials/authorization remain kernel-owned.
 // No password authentication or mutable user database is provided by libc.
+#if TUNIX_BASH
 constexpr char root_text[] = "root\0!\0root\0/\0/bin/bash";
+#else
+constexpr char root_text[] = "root\0!\0root\0/\0/bin/sh";
+#endif
 thread_local passwd entry;
 thread_local char storage[sizeof(root_text)];
 

@@ -108,8 +108,9 @@ extern "C" void libc_posix_tests() {
           "bzero bounds");
     static_assert(SIGINT == TU_SIGINT && SIGCHLD == TU_SIGCHLD && SIGABRT == TU_SIGABRT);
     auto* account = getpwuid(0);
+    const char* expected_shell = TUNIX_BASH ? "/bin/bash" : "/bin/sh";
     check(account && !strcmp(account->pw_name, "root") && !strcmp(account->pw_passwd, "!") &&
-              !strcmp(account->pw_dir, "/") && !strcmp(account->pw_shell, "/bin/bash"),
+              !strcmp(account->pw_dir, "/") && !strcmp(account->pw_shell, expected_shell),
           "bootstrap account");
     passwd entry, *result = nullptr;
     char buffer[64];

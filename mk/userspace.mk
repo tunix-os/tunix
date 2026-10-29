@@ -4,6 +4,13 @@ USER_ELFS += $(BUILD_DIR)/userspace/bash.elf
 endif
 USER_ELFS += $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-driver.elf $(BUILD_DIR)/userspace/nic-driver.elf
 USER_ELFS += $(BUILD_DIR)/userspace/terminal-service.elf
+ifeq ($(BUSYBOX),1)
+USER_ELFS += $(BUILD_DIR)/userspace/busybox.elf
+$(BUILD_DIR)/kernel/fs/vfs.o: $(BUILD_DIR)/generated/busybox_applets.inc
+$(BUILD_DIR)/kernel/fs/vfs.o: CPPFLAGS += -I$(BUILD_DIR)/generated
+endif
+$(BUILD_DIR)/generated/busybox_applets.inc: ports/busybox/applets tools/busybox_manifest.py
+	$(PYTHON) tools/busybox_manifest.py --header "$@"
 USER_FLAGS := -m64 -march=x86-64-v3 -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE \
   -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -fcf-protection=return -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
@@ -63,11 +70,11 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/services/supervisor.o
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '$(USER_FLAGS) ROOT_DISK=$(ROOT_DISK) FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
+	@printf '%s\n' '$(USER_FLAGS) ROOT_DISK=$(ROOT_DISK) ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) BUSYBOX=$(BUSYBOX) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
-	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_ROOT_DISK=$(ROOT_DISK) -DTUNIX_FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) -DTUNIX_PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) -DTUNIX_EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) -DTUNIX_DISK_EXEC_TEST=$(DISK_EXEC_TEST) -DTUNIX_EXT2_TEST=$(EXT2_TEST) -DTUNIX_FAT32_TEST=$(FAT32_TEST) -DTUNIX_NIC_BOOT_TEST=$(NIC_BOOT_TEST) -DTUNIX_NIC_LAB=$(NIC_LAB) -DTUNIX_IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) -DTUNIX_IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) -DTUNIX_IOMMU_USER_LAB=$(IOMMU_USER_LAB) -DTUNIX_BASH=$(BASH) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
+	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_ROOT_DISK=$(ROOT_DISK) -DTUNIX_ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) -DTUNIX_FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) -DTUNIX_PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) -DTUNIX_EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) -DTUNIX_DISK_EXEC_TEST=$(DISK_EXEC_TEST) -DTUNIX_EXT2_TEST=$(EXT2_TEST) -DTUNIX_FAT32_TEST=$(FAT32_TEST) -DTUNIX_NIC_BOOT_TEST=$(NIC_BOOT_TEST) -DTUNIX_NIC_LAB=$(NIC_LAB) -DTUNIX_IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) -DTUNIX_IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) -DTUNIX_IOMMU_USER_LAB=$(IOMMU_USER_LAB) -DTUNIX_BASH=$(BASH) -DTUNIX_BUSYBOX=$(BUSYBOX) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_EXTRA_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
@@ -101,7 +108,7 @@ $(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/
 
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS) $(SERVICE_SIGN_FILES)
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-service.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-driver.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-driver.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
+	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-service.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-driver.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-driver.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
 	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' \
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
 	  -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \
@@ -227,7 +234,11 @@ $(BUILD_DIR)/userspace/root-demo.elf: $(BUILD_DIR)/userspace/tools/root_demo.o $
 .PHONY: busybox-source busybox-build
 busybox-source:
 	$(PYTHON) tools/build-busybox.py --build-dir "$(BUILD_DIR)" --source-only
-busybox-build: native-libc
+# The driver fingerprints the complete native inputs; unchanged default builds
+# reuse the ELF, while source/header/wrapper/toolchain changes trigger a clean build.
+.PHONY: force-busybox
+busybox-build: $(BUILD_DIR)/userspace/busybox.elf
+$(BUILD_DIR)/userspace/busybox.elf: native-libc force-busybox
 	$(PYTHON) tools/build-busybox.py --build-dir "$(BUILD_DIR)" --cc "$(CC)"
 
 .PHONY: test-libc-endian
@@ -265,7 +276,7 @@ test-libc-pattern: native-libc
 
 .PHONY: test-busybox
 test-busybox: busybox-build check-qemu
-	$(MAKE) -j4 disk root-programs native-libc BUILD_DIR="$(BUILD_DIR)/busybox-guest" ROOT_DISK=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) -j4 disk root-programs native-libc BUILD_DIR="$(BUILD_DIR)/busybox-guest" ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/busybox_guest_test.py --build-dir "$(BUILD_DIR)/busybox-guest" --busybox "$(BUILD_DIR)/userspace/busybox.elf" --vendor "$(IOMMU_TEST_VENDOR)"
 
 $(BUILD_DIR)/userspace/terminal-service.elf: $(BUILD_DIR)/userspace/services/terminal/main.o $(BUILD_DIR)/userspace/services/terminal/discipline.o $(BUILD_DIR)/userspace/services/terminal/transactions.o $(USER_COMMON)
@@ -274,3 +285,10 @@ $(BUILD_DIR)/userspace/terminal-service.elf: $(BUILD_DIR)/userspace/services/ter
 
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/terminal_service.o
 -include $(BUILD_DIR)/userspace/tests/terminal_service.d
+
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/busybox.o
+-include $(BUILD_DIR)/userspace/tests/busybox.d
+ifeq ($(BUSYBOX),1)
+$(BUILD_DIR)/userspace/tests/busybox.o: $(BUILD_DIR)/generated/busybox_applets.inc
+$(BUILD_DIR)/userspace/tests/busybox.o: USER_EXTRA_CPPFLAGS := -I$(BUILD_DIR)/generated
+endif

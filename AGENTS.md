@@ -20,8 +20,8 @@ behavior; keep these instructions updated when contracts or commands change.
   remaining work, accounting gates and pinned benchmarks.
 - Boot through BIOS or x86-64 UEFI GRUB using Multiboot2. BIOS uses raw sectors;
   the EFI image uses a FAT32 ESP read by firmware/GRUB. Tunix still needs no disk
-  filesystem for normal boot. An opt-in read-only FAT32 kernel backend is available;
-  read-only ext2 is also integrated, while writable disk filesystems remain future work.
+  filesystem for normal boot. Opt-in kernel AHCI and writable FAT32/ext2 data
+  filesystems are implemented; ext2 can also supply a persistent disk root.
 - Keep visible VGA text or UEFI RGB framebuffer output as well as COM1 serial/debug output. The kernel prints
   `Hello world from tunix (x86_64 kernel)!` during boot.
 
@@ -35,9 +35,9 @@ immutable embedded root, devfs and real open-file descriptions; PS/2 input feeds
 userspace typing demo. Copied channels, pipes, poll/select, UNIX socket pairs,
 descriptor transfer, scoped
 services, shared backing/rings and bounded POSIX/SysV IPC subsets are implemented;
-writable disk filesystems and the extensions listed in docs/ipc.md remain future
-work. A reduced native
-Bash runs by default with `make run` (`BASH=0` selects keytest). Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
+writable FAT32/ext2 are implemented; the extensions listed in docs/ipc.md remain
+future work. Native BusyBox sh and its reviewed applets run by default with `make run`;
+`BASH=1` selects Bash, and `BUSYBOX=0` or legacy `BASH=0` selects keytest. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
 ## Current development host (2026-10-26)
@@ -125,6 +125,7 @@ On Debian/Ubuntu, the baseline dependencies are:
 ```sh
 sudo apt install build-essential binutils openssl grub-common grub-pc-bin python3 python3-venv \
   curl xz-utils ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
+git submodule update --init -- busybox
 make qemu-build
 make check-tools
 make -j
@@ -198,7 +199,7 @@ since tunix has no global-constructor runtime.
 ## Reference service demo
 
 `/bin/service-demo [copied|shared|both]` is an embedded static PIE. `SERVICE_DEMO=1`
-runs it before the normal Bash/keytest launch; the default is zero. It launches a
+runs it before the normal shell/keytest launch; the default is zero. It launches a
 confined service with two workers and independent copied/shared clients, validates
 outputs, joins children and verifies empty logical request credits. Use
 `make -j2 test-service-demo` and `test-service-demo-uefi` for SELF_TESTS=0,
@@ -709,7 +710,7 @@ shared-memory and POSIX/SysV IPC are deferred. Update these limits when implemen
 
 ## VFS and keyboard workflow
 
-`make run` launches `/bin/bash` from init after boot tests; `make run BASH=0`
+`make run` launches BusyBox `/bin/sh` from init after boot tests; `make run BASH=0`
 selects `/bin/keytest`. Focus QEMU's guest
 window to type; serial stdin does not emulate PS/2. Enter submits, Backspace
 edits, Ctrl-U clears a line, and Ctrl-D submits/returns EOF. Init reaps the selected program
@@ -1027,8 +1028,8 @@ coroutines. Preserve `userspace: libc CET nonlocal jumps/signals passed` coverag
 `make native-libc` builds the archive used by native port probes. `make bash-configure`
 uses tools/native-cc.py and ports/bash/config.site; never substitute host libc
 results or link host libraries to satisfy missing target APIs. `make bash-build`
-builds the static executable under BUILD_DIR/ports. `make run` embeds it
-as /bin/bash and launches the interactive shell by default (BASH=1). BASH=0
+builds the static executable under BUILD_DIR/ports. `make run BASH=1` embeds it
+as /bin/bash and launches it instead of default BusyBox. BASH=0
 selects keytest. Userspace/keyboard/MWAITX/thread-production and scheduler
 qualification profiles explicitly select BASH=0 for their existing keytest
 coverage; test-bash covers the shell.
@@ -1390,6 +1391,16 @@ root-repair operate offline under the launcher's exclusive sidecar lock. No moun
 loop devices or host-disk writes. The disk supplies /, devfs /dev, embedded
 /recovery; initial authenticated init remains embedded. Refused root uses recovery.
 
+`make demo` recursively selects the normal run path with BusyBox, ext2 root and
+AHCI, full ACPI/PCI discovery and IOMMU boot, while SELF_TESTS/SCHED_DEBUG/PERF_TESTS,
+service demos, benchmark modes and task-scale runs are disabled. Defaults use
+build/demo and build/demo/data/root.img, overridable with DEMO_BUILD_DIR and
+DEMO_ROOT_IMAGE; normal QEMU overrides still apply. Preserve existing images.
+ROOT_BOOT_TEST defaults to zero: init must not run /bin/root-demo or append
+/var/persist during ordinary disk-root boot. Disk-root regression recipes opt in
+with ROOT_BOOT_TEST=1, independently of SELF_TESTS. Keep that opt-in when adding
+fixtures that rely on the root-demo marker or mutation checks.
+
 Validation: make test test-ext2-mutation test-fat32-mutation
 test-fat32-mutation-geometries; test-ext2-write, test-privileged-exec,
 test-fat32-write, test-disk-root, test-root-recovery, test-root-shell and their UEFI variants,
@@ -1408,13 +1419,22 @@ These are host-local functional evidence, not physical/performance qualification
 
 The `busybox/` submodule uses `tunix_1_36` (upstream 1.36.1). Edit source in the
 fork and pin tested commits; publish the fork commit before publishing a new
-superproject gitlink. Read `docs/busybox-port.md`. `make busybox-build` is opt-in,
-produces BUILD_DIR/userspace/busybox.elf and does not install it or change init.
-Stages 1–4 qualify ash and 27 applet names with TUNIX_NATIVE and FEATURE_INET=0.
-`test-busybox IOMMU_TEST_VENDOR=amd` (or intel) uses a disposable ext2 root with
-fixture-only aliases, native scripts/signals/filesystem checks and PS/2 input.
-`test-libc-pattern` adds sanitizer matcher coverage. Normal installation/default
-init shell selection and the broader BIOS/UEFI suite remain stages 5–6.
+superproject gitlink. Read `docs/busybox-port.md`. Stages 1–6 are implemented.
+Default builds embed BusyBox with 27 reviewed applet aliases sharing one immutable
+inode/backing. Fresh ROOT_DISK images install hard links to a mode-0755 binary;
+never rewrite existing data images on rebuild. Older disk roots missing sh can
+use /recovery/bin/sh and its PATH aliases. Init retains signed role authority;
+the session-leading shell child is ordinary. BUSYBOX=0 selects keytest; explicit
+legacy BASH=0 also does so unless BUSYBOX=1. BASH=1 selects the separate Bash profile.
+Do not allow both shell selectors to be 1. The build fingerprints source, native
+inputs and tools, verifies the cached ELF hash, and cleans/rebuilds on change.
+The sole reviewed applet manifest is ports/busybox/applets; tools/busybox_manifest.py
+feeds embedded aliases and disk installation. Preserve inode/link-count identity,
+non-setuid modes and conflict refusal. Use test-busybox-default, test-busybox-root,
+test-busybox-fat32 and their -uefi variants sequentially. FAT32 remains a data
+mount, not a root profile. test-busybox retains its broad disposable ext2 script
+and job-control suite; test-busybox-install and test-root-image-tools cover staging
+and preservation. Retain build/busybox-stages56-results.json and per-profile logs.
 Linux-host applet execution is separate from Tunix applet execution.
 Preserve `test-libc-endian`, `test-libc-port`, `test-native-cc`, `test-busybox-host`
 and the guest `userspace: native port libc helpers passed` marker. Native wrapper
@@ -1428,7 +1448,7 @@ Read docs/job-control.md before extending terminal/process control. The approved
 split places line processing in userspace from the outset; kernel retains session,
 foreground and endpoint authority. Direct shared requests must not trust client
 PID fields or inheritable mappings as identity. Preserve prior BusyBox work and
-keep stages 5–6 pending until this detour is qualified.
+preserve the installed/default-shell contracts in docs/busybox-port.md.
 The signed terminal-service role now launches at normal init startup, in a
 separate session with UID/GID 3 and no device/launch/publication grants. Ordinary
 exec of its image does not acquire its role. The old kernel line discipline has
@@ -1459,7 +1479,7 @@ BusyBox's reviewed profile now enables ash job control. The maintained submodule
 has a local TUNIX_NATIVE-only per-job termios restoration change. `make test-busybox`
 drives Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and raw-job/shell restoration in a
 disposable ext2 fixture. Commit/publish tested submodule work before updating its
-gitlink; never replace the fork checkout. Normal installation remains stages 5–6.
+gitlink; never replace the fork checkout. Normal installation now follows the stage 5–6 contracts.
 
 Direct terminal transport is enabled for exclusively owned foreground process
 address spaces and FD tables. Read docs/terminal-direct.md before changing it.

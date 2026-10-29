@@ -526,7 +526,7 @@ checks results and statuses, closes its shutdown pipe, joins the service's two
 workers and validates empty logical credits. It discards unrelated inherited
 handles before setup; clients close supervisor pipe handles. Every invocation
 has a fresh scope with one service instance, without replay or restart.
-`SERVICE_DEMO=1` selects it before the usual Bash/keytest launch; the default zero
+`SERVICE_DEMO=1` selects it before the usual shell/keytest launch; the default zero
 preserves normal startup. It can also be invoked from Bash directly.
 
 `make -j2 test-service-demo` and `test-service-demo-uefi` force SELF_TESTS=0,

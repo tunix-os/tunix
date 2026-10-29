@@ -1,10 +1,14 @@
 # Native BusyBox port
 
-Stages 1–4 are complete: native ash and 27 selected applet names compile against
-Tunix libc and run from a disposable ext2 root in KVM. The result is a static
-x86-64 ET_EXEC with CET shadow stacks and no unresolved symbols or host libraries.
-Normal installation and init's default shell switch remain stages 5–6; Bash is
-still the default. Test-only aliases do not modify existing writable images.
+Stages 1–6 are implemented. Normal init launches BusyBox `sh`, with 27 reviewed
+applet names installed alongside `/bin/busybox`. The result is a static x86-64
+ET_EXEC with CET shadow stacks, no unresolved symbols and no host libraries.
+Init retains signed service authority; the ordinary shell child receives none.
+
+`make run` and `make run-uefi` use BusyBox. `BASH=1` selects the existing Bash
+profile; `BUSYBOX=0` selects keytest. Explicit legacy `BASH=0` also selects keytest
+unless `BUSYBOX=1` is supplied. Selecting both shells is an error. The profiles
+are build choices, not a new guest configuration service.
 
 ## Source and build
 
@@ -30,8 +34,12 @@ startup/libc injection and places startup before archives at executable links.
 All generated files stay under BUILD_DIR. Upstream output is in
 `ports/busybox-native-build/`; the validated ELF is copied to
 `userspace/busybox.elf`. `tunix-build.json` retains the fork revision, local diff,
-configuration and ELF hashes. The driver cleans upstream objects before building
-because upstream dependencies do not track the native wrapper's implicit inputs.
+configuration and ELF hashes. The driver fingerprints the fork's tracked/untracked source, native headers,
+libc archive, startup, flags, wrapper, linker script, configuration, applet manifest
+and tool versions. Matching inputs plus an unchanged ELF hash reuse the artifact.
+Changed inputs trigger a clean upstream build because upstream dependencies do
+not track the wrapper's implicit inputs. Publication replaces the completed ELF
+only after validation; the build remains serialized by its per-directory lock.
 It fixes locale/timezone and SOURCE_DATE_EPOCH from the source commit. Repeated
 clean builds in the same directory produced identical ELF hashes. This does not
 claim reproducibility across compiler versions or absolute build paths.
@@ -118,11 +126,54 @@ comes only from its separate compiled signed-role policy.
   persistence and offline filesystem consistency. Artifacts are under
   BUILD_DIR/busybox-guest/busybox-results. This is functional emulator evidence.
 
-Stage 5 will install the reviewed aliases and select BusyBox sh for normal init,
-preserving init's service authority. Stage 6 will qualify the resulting default
-boot flow across BIOS/UEFI and filesystem profiles. Neither is part of this
-checkpoint. Existing Bash remains available and its regression still applies
-when shared libc or native-wrapper contracts change.
+## Installation and default startup
+
+The embedded namespace generates aliases from `ports/busybox/applets`. All 28
+names, including busybox itself, share one immutable inode and ELF backing; mode
+is 0555 and the reported link count matches. There is no runtime installation
+or duplicated embedded executable for each applet. `/bin/sh` executes ash through
+argv[0]. PATH is `/bin:/recovery/bin`, HOME is `/`, TERM is `dumb`, TZ is `UTC0`,
+and PS1 is `tunix$ `. The bootstrap account record names `/bin/sh` (or `/bin/bash` in the Bash profile).
+
+Init starts the signed terminal/NIC services, then forks an ordinary shell child
+which creates its session and controlling terminal. It inherits only the existing
+private NIC connection directory when available. Init remains the orphan reaper
+and reports shell exit without automatically respawning it. EOF returns ash's
+last command status, so EOF immediately after an interrupted command can produce
+a nonzero shell exit status.
+
+Fresh `ROOT_DISK=1` images install the same applets as hard links to one mode-0755
+binary in the ext2 staging tree. The installer refuses destination collisions,
+including dangling symlinks, and never installs setuid/setgid bits. Existing data
+images remain untouched by rebuilds. If an older disk root lacks `/bin/sh`, init's
+child reports that fact and tries `/recovery/bin/sh`; PATH finds the embedded
+aliases there. Normal upgrade/replacement of existing disk contents remains an
+explicit user action. No kernel service image identity is acquired from disk paths.
+
+FAT32 remains a data-filesystem profile, not a boot-root selection. Its mount policy
+has no executable file bits; BusyBox executes from the embedded root while
+operating on FAT32 data. Ext2 remains the supported writable disk root. Embedded
+root commands can inspect/read the OS, but writes to that immutable root fail;
+select a writable disk root for persistent files.
+
+Stage 6 targets:
+
+- `make test-busybox-default` and `test-busybox-default-uefi`: default installation,
+  alias identity/modes, ordinary-child authority, PATH applets/pipelines, actual
+  PS/2 input, display pixels, foreground stop/resume/interrupt and EOF/reaping.
+- `make test-busybox-root` and `test-busybox-root-uefi`: fresh production ext2 root,
+  signed services, shell writes through real AHCI and offline e2fsck/persistence.
+- `make test-busybox-fat32` and `test-busybox-fat32-uefi`: production shell with
+  FAT32 cat/cp/mv/sed/grep/head/tail/touch/rm/mkdir/rmdir, expected chmod refusal,
+  explicit VFS sync and offline data/fsck checks.
+- `make test-busybox-recovery`: preserves an older disposable root without sh,
+  boots the embedded recovery shell, and verifies source-image preservation.
+- `make test-busybox-install`: shared manifest, hard links, non-setuid mode and
+  collision refusal. `test-root-image-tools` retains preservation/locking checks.
+
+The earlier `test-busybox` fixture retains broader scripts, permissions, signals
+and job-control coverage. Bash remains an explicit regression profile. Results
+and hashes for this stage are recorded under `build/busybox-stages56-results.json`.
 
 ## Job-control detour
 
@@ -133,6 +184,5 @@ stopped pipelines, Ctrl-C and `mode-job` through PS/2. `tests/terminal_mode_job.
 checks that a resumed raw-mode job regains its own settings; the echoed shell
 commands between stop and fg exercise restoration of the shell's canonical mode.
 These tests continue using a disposable ext2 root, not the user's normal images.
-The superproject's normal shell remains Bash while direct terminal transport is
-being completed. BusyBox fork edits are local until separately committed/tested
-and published according to the submodule workflow.
+Direct terminal transport is now enabled and qualified; see terminal-direct.md.
+Publish tested BusyBox fork commits before publishing their superproject reference.

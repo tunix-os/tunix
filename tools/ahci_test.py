@@ -211,7 +211,7 @@ def run(args):
                 if n == 0 and args.root_source:
                     path.write_bytes(args.root_source.read_bytes())
                 else:
-                    root_image.create(path, args.executables)
+                    root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest')
             data.append(path)
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
@@ -278,17 +278,32 @@ def run(args):
                                    'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text)
                     images_ready = (args.profile not in ('ext2', 'exec') or
                                     'image-test: lazy fork/split backing, detached media, budgets and reclamation passed' in text)
-                    if marker in text and ('tunix$ ' if args.shell else 'keytest: ready>') in text and nic_ready and cache_ready and reserve_ready and media_ready and images_ready:
+                    busybox_ready = (not args.busybox_default or
+                                     'userspace: native BusyBox FAT32 commands/persistence passed' in text)
+                    prompt = 'tunix$ ' if args.shell or args.busybox_default else 'keytest: ready>'
+                    if (marker in text and prompt in text and nic_ready and cache_ready and
+                            reserve_ready and media_ready and images_ready and busybox_ready):
                         if not exercised_input:
                             qmp_commands(qmp, [('system_powerdown', {})])
-                            keys = (['spc' if c == ' ' else 'shift-dot' if c == '>' else 'slash' if c == '/' else c
-                                     for c in 'echo shellroot > /var/shellroot'] + ['ret'] if args.shell else
-                                    ['s', 't', 'o', 'r', 'a', 'g', 'e', 'ret'])
+                            if args.shell:
+                                keys = ['spc' if c == ' ' else 'shift-dot' if c == '>' else
+                                        'slash' if c == '/' else c
+                                        for c in 'echo shellroot > /var/shellroot'] + ['ret']
+                            elif args.busybox_default:
+                                keys = list('echo') + ['spc'] + list('storage') + ['ret']
+                            else:
+                                keys = list('storage') + ['ret']
                             for key in keys:
                                 qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
                                 time.sleep(.025)
                             exercised_input = True
-                        if (text.count('tunix$ ') >= 2 if args.shell else 'keytest: received: storage' in text) and 'fixed power-button event' in text:
+                        if args.shell:
+                            input_done = text.count('tunix$ ') >= 2
+                        elif args.busybox_default:
+                            input_done = '\nstorage\n' in text.replace('\r', '')
+                        else:
+                            input_done = 'keytest: received: storage' in text
+                        if input_done and 'fixed power-button event' in text:
                             break
                     time.sleep(.05)
                 else:
@@ -321,6 +336,9 @@ def run(args):
                                 for line in report.splitlines()), report
                             result = subprocess.run(['mtype','-i',str(raw),'::/work/persist.txt'],capture_output=True,check=True)
                             assert result.stdout == b'persistent FAT32 bytes\n', repr(result.stdout)
+                            if args.busybox_default:
+                                result = subprocess.run(['mtype', '-i', str(raw), '::/busybox/moved'], capture_output=True, check=True)
+                                assert result.stdout == b'alpha\ngamma\n', repr(result.stdout)
                         continue
                     if args.profile in ('ext2-write', 'root'):
                         if n:
@@ -401,6 +419,8 @@ if __name__ == '__main__':
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
+    parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
+    parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
     parser.add_argument('--busybox-input', action='store_true')
     parser.add_argument('--one-disk', action='store_true')
     parser.add_argument('--nic', action='store_true')
@@ -411,6 +431,8 @@ if __name__ == '__main__':
         parser.error('exec requires --executables')
     if args.production and args.profile != 'normal':
         parser.error('--production requires --profile normal')
+    if args.busybox_default and args.profile != 'fat32-write':
+        parser.error('--busybox-default requires fat32-write')
     if (args.shell or args.one_disk or args.busybox_input) and args.profile != 'root':
         parser.error('--shell/--one-disk require root profile')
     run(args)

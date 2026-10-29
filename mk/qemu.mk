@@ -94,9 +94,9 @@ run qemu run-headless debug run-uefi run-uefi-headless debug-uefi: root-image
 endif
 .PHONY: root-image root-reset root-check root-repair
 root-image: root-programs
-	$(PYTHON) tools/root_image.py create --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace"
+	$(PYTHON) tools/root_image.py create --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --shell "$(INIT_SHELL)"
 root-reset: root-programs
-	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace"
+	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --shell "$(INIT_SHELL)"
 root-check root-repair:
 	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
 
@@ -117,7 +117,7 @@ debug: disk
 smoke: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" \
 	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
-	  --accel "$(QEMU_TEST_ACCEL)" --memory "$(QEMU_MEMORY)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" --timeout 180
+	  --accel "$(QEMU_TEST_ACCEL)" --memory "$(QEMU_MEMORY)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" --timeout 180 --expect '$(if $(filter 1,$(BASH) $(BUSYBOX)),tunix$$ ,keytest: ready>)'
 
 OVMF_CODE ?= /usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS ?= /usr/share/OVMF/OVMF_VARS_4M.fd
@@ -136,7 +136,7 @@ smoke-uefi test-uefi: check-qemu disk-uefi
 	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  --accel "$(QEMU_TEST_ACCEL)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" \
-	  --memory "$(QEMU_MEMORY)" --timeout 180 --expect '$(if $(filter 1,$(BASH)),tunix$$ ,keytest: ready>)' \
+	  --memory "$(QEMU_MEMORY)" --timeout 180 --expect '$(if $(filter 1,$(BASH) $(BUSYBOX)),tunix$$ ,keytest: ready>)' \
 	  --require 'firmware=UEFI display=RGB'
 
 .PHONY: test-keyboard-uefi
@@ -146,4 +146,16 @@ test-keyboard-uefi: check-qemu disk-uefi
 	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" \
 	  --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" --memory "$(QEMU_MEMORY)" --timeout 180 \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
-	  $(if $(filter 1,$(BASH)),--bash)
+	  $(if $(filter 1,$(BASH)),--bash) $(if $(filter 1,$(BUSYBOX)),--busybox)
+
+# User-facing production example. Keep its objects and persistent data separate
+# from diagnostic profiles; the normal image creator preserves an existing disk.
+DEMO_BUILD_DIR ?= $(BUILD_DIR)/demo
+DEMO_ROOT_IMAGE ?= $(abspath $(DEMO_BUILD_DIR)/data/root.img)
+.PHONY: demo
+demo:
+	$(MAKE) run BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
+	  ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 AHCI_BOOT=1 AHCI_TEST=0 \
+	  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SERVICE_DEMO=0 \
+	  SERVICE_BENCHMARK=0 IPC_BENCHMARK=0 SCHED_BENCHMARK=0 TASK_SCALE_COUNT=0 \
+	  IOMMU_BOOT=1 ACPI_NAMESPACE=1 ACPI_RUNTIME=1 ACPI_HARDWARE=1 PCI_DISCOVERY=auto

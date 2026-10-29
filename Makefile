@@ -16,6 +16,9 @@ help:
 	  'make                  Build the freestanding x86_64 kernel' \
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
+	  'make busybox-build    Build the native default sh and reviewed applets' \
+	  'make test-busybox-default  Check default sh, installed aliases and PS/2 jobs' \
+	  'make run BASH=1       Select optional Bash (BUSYBOX=0 selects keytest)' \
 	  'make bash-source      Prepare hash-pinned Bash sources and native patches' \
 	  'make bash-configure   Configure Bash with native libc probes' \
 	  'make bash-build       Build the reduced static native Bash executable' \
@@ -25,6 +28,7 @@ help:
 	  'make run-uefi         Boot through OVMF (also run-uefi-headless/debug-uefi)' \
 	  'make test-uefi        Validate OVMF boot through the userspace prompt' \
 	  'make test-keyboard-uefi  Validate PS/2 input and rendered framebuffer pixels' \
+	  'make demo             Production BusyBox/ext2 experience, without boot tests' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run ROOT_DISK=1   Boot with a persistent separate ext2 root and recovery' \
 	  'make root-check / root-repair  Check or explicitly repair an offline root image' \

@@ -21,10 +21,24 @@ Eligible foreground programs use [direct shared terminal I/O](docs/terminal-dire
 through libc, with kernel-controlled lifetime and mediated fallback.
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
 rings and initial POSIX/SysV IPC subsets are implemented. Writable ext2/FAT32 and an opt-in disk root are implemented;
-pathname socket/FIFO integration remains future work. A [native Bash port](docs/bash-port.md)
-runs statically against Tunix libc. `make run` builds and embeds it by default, then
-starts an interactive shell on the PS/2 terminal. `make test-bash` validates the
-reduced native profile; `make run BASH=0` selects the keyboard demo.
+pathname socket/FIFO integration remains future work. [Native BusyBox](docs/busybox-port.md) supplies `sh` and common commands such as
+`ls`, `cat`, `cp` and `grep`. `make run` embeds the reviewed applets and starts
+interactive ash on the PS/2 terminal. `make run BASH=1` selects the optional
+[native Bash port](docs/bash-port.md); `BUSYBOX=0` (or legacy `BASH=0`) selects
+keytest. Fresh ext2 root images install the same BusyBox suite without rewriting
+existing images. `make test-busybox-default` validates normal shell startup.
+
+For a normal user session, run `make demo`. It builds a production profile under
+`build/demo`, creates `build/demo/data/root.img` only if absent, and boots BusyBox
+on that persistent ext2 root. ACPI/PCIe discovery, IOMMU protection, kernel AHCI,
+and signed terminal/NIC services remain enabled. Boot self-tests, scheduler debug
+checks, benchmarks, and the root mutation fixture are disabled; normal info/error
+logs and runtime safety checks remain. Focus the QEMU window to type commands.
+`DEMO_BUILD_DIR`, `DEMO_ROOT_IMAGE`, and normal `QEMU_*` settings can be overridden;
+for example, `make demo QEMU_CPUS=2`. Data survives rebuilds, but `make clean` removes
+the default build tree, including this image. Use a `DEMO_ROOT_IMAGE` outside that
+tree to retain it across clean builds.
+
 The bundled `/bin/service-demo [copied|shared|both]` exercises the reference service.
 `SERVICE_DEMO=1` runs it before the normal shell/keyboard program;
 `make -j2 test-service-demo` validates its production profile (also `test-service-demo-uefi`).
@@ -88,6 +102,7 @@ On Debian/Ubuntu:
 ```sh
 sudo apt install build-essential binutils openssl grub-common grub-pc-bin python3 python3-venv \
   curl xz-utils ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
+git submodule update --init -- busybox
 make qemu-build
 make check-tools
 make -j
@@ -307,7 +322,7 @@ userspace/           Static init/libc, native Bash tests; future services
 mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
 ```
 
-`make run` starts `/bin/bash`: focus the QEMU guest window and type commands at
+`make run` starts BusyBox `/bin/sh`: focus the QEMU guest window and type commands at
 `tunix$ `. `make run BASH=0` selects the keyboard test instead.
 Backspace edits, Enter submits, Ctrl-U clears the unfinished line, and Ctrl-D
 submits it or ends input when empty. Output appears on the boot display and serial. Typing

@@ -24,6 +24,8 @@ extern "C" void sysv_semaphore_tests();
 extern "C" void identity_tests();
 extern "C" void terminal_control_tests();
 extern "C" void terminal_direct_tests();
+extern "C" void busybox_tests();
+extern "C" void busybox_fat32_tests();
 extern "C" void checked_copy_tests();
 extern "C" void terminal_service_tests(pid_t*);
 extern "C" void libc_string_tests();
@@ -1336,6 +1338,7 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_ROOT_DISK
     struct stat disk_root;
     const bool disk_root_active = !stat("/etc/tunix-root", &disk_root);
+#if TUNIX_ROOT_BOOT_TEST
     if (disk_root_active) {
         auto child = fork();
         check(child >= 0, "root demo fork");
@@ -1348,11 +1351,15 @@ extern "C" int main(int argc, char** argv, char**) {
         check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
               "root demo");
     }
+#endif
     if (!disk_root_active) {
 #endif
 #if TUNIX_FAT32_WRITE_TEST
         extern void fat32_write_tests();
         fat32_write_tests();
+#if TUNIX_BUSYBOX
+        busybox_fat32_tests();
+#endif
 #elif TUNIX_FAT32_TEST
     fat32_tests();
 #endif
@@ -1429,6 +1436,9 @@ extern "C" int main(int argc, char** argv, char**) {
         sync_tests();
         atfork_tests();
         wait_tests();
+#if TUNIX_BUSYBOX
+        busybox_tests();
+#endif
 #if TUNIX_BASH
         bash_tests();
 #endif
@@ -1482,7 +1492,23 @@ extern "C" int main(int argc, char** argv, char**) {
             check(dup2(nic.scope(), 3) == 3 && fcntl(3, F_SETFD, 0) == 0,
                   "NIC connection directory inheritance");
         }
-#if TUNIX_BASH
+#if TUNIX_BUSYBOX
+        char name[] = "/bin/sh", interactive[] = "-i";
+        char path[] = "PATH=/bin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=dumb";
+        char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0", ethernet[] = "TUNIX_ETHERNET_FD=3";
+        char* environment[] = {path, home, term, prompt, zone, nic_running ? ethernet : nullptr,
+                               nullptr};
+        char* arguments[] = {name, interactive, nullptr};
+        execve(name, arguments, environment);
+#if TUNIX_ROOT_DISK
+        // Existing data images are never rewritten by a build. An older root
+        // without sh can still reach the embedded recovery command suite.
+        if (errno == ENOENT) {
+            print("init: disk sh absent; using embedded recovery shell\n");
+            execve("/recovery/bin/sh", arguments, environment);
+        }
+#endif
+#elif TUNIX_BASH
         char name[] = "/bin/bash";
         char profile[] = "--noprofile", rc[] = "--norc", interactive[] = "-i";
         char path[] = "PATH=/bin", home[] = "HOME=/", term[] = "TERM=dumb";
@@ -1510,7 +1536,12 @@ extern "C" int main(int argc, char** argv, char**) {
                 nic_running = false;
                 print("init: NIC service exited; no automatic restart\n");
             }
-#if TUNIX_BASH
+#if TUNIX_BUSYBOX
+            if (child == interactive_child)
+                print(WIFEXITED(status) && WEXITSTATUS(status) == 0
+                          ? "init: BusyBox sh exited cleanly\n"
+                          : "init: BusyBox sh exited abnormally\n");
+#elif TUNIX_BASH
             if (child == interactive_child) {
                 print(WIFEXITED(status) && WEXITSTATUS(status) == 0
                           ? "init: Bash exited cleanly\n"

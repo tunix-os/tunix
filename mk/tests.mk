@@ -1274,7 +1274,7 @@ test-fat32-write test-fat32-write-uefi: fat32-write-images
 
 .PHONY: root-test-images test-disk-root test-disk-root-uefi
 root-test-images: check-qemu
-	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/root-test" ROOT_DISK=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/root-test" ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-disk-root test-disk-root-uefi: root-test-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
@@ -1295,7 +1295,7 @@ test-root-image-tools:
 
 .PHONY: root-shell-images test-root-shell test-root-shell-uefi
 root-shell-images: check-qemu
-	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/root-shell" ROOT_DISK=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=1 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/root-shell" ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=1 SELF_TESTS=0 SCHED_DEBUG=0
 test-root-shell test-root-shell-uefi: root-shell-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --shell --one-disk \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
@@ -1322,3 +1322,40 @@ $(BUILD_DIR)/tests/terminal_transactions_test: tests/terminal_transactions_test.
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/terminal_transactions_test.cpp userspace/services/terminal/transactions.cpp userspace/services/terminal/discipline.cpp -o "$@"
+
+# Default installed shell, distinct from the disposable stage 3/4 applet suite.
+.PHONY: busybox-default-images test-busybox-default test-busybox-default-uefi
+busybox-default-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/busybox-default" BUSYBOX=1 BASH=0 SELF_TESTS=1
+
+test-busybox-default test-busybox-default-uefi: busybox-default-images
+	$(PYTHON) tools/keyboard_test.py --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --busybox \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --cpus 2 --memory 4G --timeout 180 --require-busybox-tests
+
+.PHONY: busybox-root-images test-busybox-root test-busybox-root-uefi
+busybox-root-images: check-qemu
+	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/busybox-root" BUSYBOX=1 BASH=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0
+
+test-busybox-root test-busybox-root-uefi: busybox-root-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-root/results"
+
+.PHONY: test-busybox-install
+test: test-busybox-install
+test-busybox-install:
+	$(PYTHON) tests/busybox_install_test.py
+
+.PHONY: busybox-fat32-images test-busybox-fat32 test-busybox-fat32-uefi
+busybox-fat32-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/busybox-fat32" BUSYBOX=1 BASH=0 FAT32_WRITE_TEST=1 FAT32_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 SELF_TESTS=0 SCHED_DEBUG=0
+
+test-busybox-fat32 test-busybox-fat32-uefi: busybox-fat32-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile fat32-write --busybox-default --nic \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --disk "$(BUILD_DIR)/busybox-fat32/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-fat32/results"
+
+.PHONY: test-busybox-recovery
+test-busybox-recovery: busybox-root-images
+	$(PYTHON) tools/busybox_recovery_test.py --build-dir "$(BUILD_DIR)/busybox-root" --vendor "$(IOMMU_TEST_VENDOR)"

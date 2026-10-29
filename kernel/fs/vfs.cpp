@@ -20,13 +20,26 @@ extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start
 extern "C" const uint8_t tunix_bash_start[], tunix_bash_end[];
 #endif
 
+#if TUNIX_BUSYBOX
+extern "C" const uint8_t tunix_busybox_start[], tunix_busybox_end[];
+#endif
+
 namespace kernel::vfs {
 
 namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
 // immutable; the common topology lease still protects temporary mount covers.
-constinit Node nodes[21 + TUNIX_BASH]{};
-constinit Dentry dentries[21 + TUNIX_BASH]{};
+constexpr unsigned base_nodes = 21 + TUNIX_BASH;
+#if TUNIX_BUSYBOX
+constexpr const char* busybox_names[]{
+#include <busybox_applets.inc>
+};
+constexpr unsigned busybox_names_count = sizeof(busybox_names) / sizeof(busybox_names[0]);
+#else
+constexpr unsigned busybox_names_count = 0;
+#endif
+constinit Node nodes[base_nodes + TUNIX_BUSYBOX]{};
+constinit Dentry dentries[base_nodes + busybox_names_count]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 Dentry* runtime_root;
@@ -420,6 +433,16 @@ bool initialize() {
                  &regular_ops};
     dentries[14] = {"bash", &dentries[1], &nodes[14]};
 #endif
+#if TUNIX_BUSYBOX
+    // Immutable hard-link aliases share one inode and one ELF backing. argv[0]
+    // selects the applet; no duplicate binary payloads or runtime installation.
+    nodes[base_nodes] = {&root_mount, 100, TU_S_IFREG | 0555, 0,
+                         tunix_busybox_start, size_t(tunix_busybox_end - tunix_busybox_start),
+                         &regular_ops};
+    nodes[base_nodes].links = busybox_names_count;
+    for (unsigned i = 0; i < busybox_names_count; ++i)
+        dentries[base_nodes + i] = {busybox_names[i], &dentries[1], &nodes[base_nodes]};
+#endif
     constexpr unsigned demo = 14 + TUNIX_BASH;
     nodes[demo] = {&root_mount,
                    24,
@@ -715,7 +738,7 @@ void stat(const Node& node, tunix_stat& output) {
     output.st_mode = node.mode;
     output.st_uid = node.uid;
     output.st_gid = node.gid;
-    output.st_nlink = node.metadata_lock ? node.links : directory(node) ? 2 : 1;
+    output.st_nlink = (node.metadata_lock || node.links) ? node.links : directory(node) ? 2 : 1;
     output.st_rdev = node.device;
     output.st_size = int64_t(node.bytes);
     output.st_blksize = 4096;

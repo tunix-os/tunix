@@ -19,8 +19,9 @@ make test-userspace USER_TEST_CPUS=16
 ```
 
 `mk/userspace.mk` builds freestanding libc/startup, `/bin/init`, `/bin/child`,
-`/bin/keytest`, `/bin/service-demo`, `/lib/ld-tunix.so`, and `/lib/libtest.so`. The default `BASH=1` also builds
-and embeds the static `/bin/bash`; see [the native shell profile](bash-port.md).
+`/bin/keytest`, `/bin/service-demo`, `/lib/ld-tunix.so`, and `/lib/libtest.so`. The default also builds
+and embeds BusyBox with `/bin/sh` and the reviewed applet aliases; see
+[the native command suite](busybox-port.md). `BASH=1` selects optional Bash.
 The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel and embedded
 payloads from the raw-sector BIOS image
 or the UEFI image's FAT32 ESP. Image creation needs no mount or host disk
@@ -52,8 +53,7 @@ query its new identity and reconnect without implicit replay. The userspace
 explicit restart. It does not introduce a global registry or crash-restart policy.
 
 `SELF_TESTS=1` includes the userspace regression program. `SELF_TESTS=0` builds
-a small init that prints on VGA/serial, launches `/bin/bash` (or `/bin/keytest`
-with BASH=0), and reaps adopted children. Init remains alive; its termination is a fatal system error.
+a small init that prints on VGA/serial, launches `/bin/sh` (or optional Bash/keytest via BASH=1/BUSYBOX=0), and reaps adopted children. Init remains alive; its termination is a fatal system error.
 Descriptors 0–2 open `/dev/console`; stdin now reads PS/2 terminal input.
 [VFS and keyboard design](vfs.md) documents shared open-file descriptions,
 devfs, pathname resolution, terminal controls, testing and remaining limits.
@@ -846,7 +846,7 @@ large records adjacent to guard pages. Preserve the marker
 `userspace: libc sorting/search passed`.
 
 The initial account metadata consists of one bootstrap root record: UID/GID 0,
-home `/`, shell `/bin/bash`, and password marker `!`. getpwuid/getpwnam return
+home `/`, shell `/bin/sh`, and password marker `!`. getpwuid/getpwnam return
 per-thread storage; the `_r` variants use caller storage, return ERANGE without
 publication on short buffers, and return success with a null result for unknown
 accounts. No other UID is mapped to root. This is descriptive bootstrap metadata,

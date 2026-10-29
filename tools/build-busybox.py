@@ -12,6 +12,25 @@ import shlex
 import subprocess
 
 
+def fingerprint(root, source, build, cc, host_cc):
+    digest = hashlib.sha256()
+    paths = [root / 'tools/build-busybox.py', root / 'tools/native-cc.py',
+             root / 'ports/busybox/config', root / 'ports/busybox/applets',
+             root / 'userspace/linker.ld', build / 'userspace/libc.a',
+             build / 'userspace/libc/entry.o', build / 'userspace/flags']
+    for directory in (root / 'userspace/include', root / 'include'):
+        paths.extend(p for p in directory.rglob('*') if p.is_file())
+    paths.extend(source / os.fsdecode(name) for name in subprocess.check_output(
+        ['git', '-C', str(source), 'ls-files', '-cz', '--others', '--exclude-standard']).split(b'\0') if name)
+    for path in sorted(set(paths)):
+        digest.update(str(path).encode() + b'\0')
+        digest.update(path.read_bytes() if path.is_file() else b'<deleted>')
+    digest.update(subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD']))
+    for tool in (cc, host_cc, 'ld', 'ar', 'readelf', 'nm'):
+        digest.update(tool.encode() + subprocess.check_output(shlex.split(tool) + ['--version']))
+    return digest.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
@@ -42,6 +61,19 @@ def main():
         if args.source_only:
             print(source)
             return
+        input_hash = fingerprint(root, source, build, args.cc, args.host_cc)
+        output = ports / 'busybox-native-build'
+        destination = build / 'userspace/busybox.elf'
+        record = output / 'tunix-build.json'
+        if record.is_file() and destination.is_file():
+            try:
+                previous = json.loads(record.read_text())
+            except (ValueError, OSError):
+                previous = {} # An interrupted metadata write is a cache miss.
+            if (previous.get('input_sha256') == input_hash and
+                    previous.get('elf_sha256') == hashlib.sha256(destination.read_bytes()).hexdigest()):
+                print('Native BusyBox unchanged: ' + str(destination))
+                return
         # Recompile after native header/compiler changes; upstream dependencies
         # do not describe our wrapper's implicit inputs.
         wrapper = shlex.join(['python3', str(root / 'tools/native-cc.py'),
@@ -82,14 +114,15 @@ def main():
         # Preserve source identity, including local development edits, with the ELF.
         revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
         diff = subprocess.check_output(['git', '-C', str(source), 'diff', 'HEAD', '--binary'])
-        evidence = dict(revision=revision, dirty=bool(diff),
+        evidence = dict(input_sha256=input_hash, revision=revision, dirty=bool(diff),
                         diff_sha256=hashlib.sha256(diff).hexdigest(),
                         config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
                         elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),
                         cc=args.cc, host_cc=args.host_cc)
-        (output / 'tunix-build.json').write_text(json.dumps(evidence, indent=2) + '\n')
-        destination = build / 'userspace/busybox.elf'
-        shutil.copyfile(elf, destination)
+        staged = destination.with_suffix('.elf.tmp')
+        shutil.copyfile(elf, staged)
+        staged.replace(destination)
+        record.write_text(json.dumps(evidence, indent=2) + '\n')
         print('Built native BusyBox: ' + str(destination))
 
 

@@ -9,6 +9,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import busybox_manifest
 
 FIRST = 2048 * 512
 SIZE = 128 * 1024 * 1024
@@ -24,7 +25,7 @@ def command(*args):
     return subprocess.run(args, check=True, capture_output=True)
 
 
-def create(path, programs):
+def create(path, programs, shell="keytest"):
     """Caller holds the image lock. Existing data is never replaced implicitly."""
     path = Path(path)
     if path.exists():
@@ -43,7 +44,9 @@ def create(path, programs):
                      'getfacl','setfacl','root-demo'):
             shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
             (tree / 'bin' / name).chmod(0o755)
-        if (programs / 'bash.elf').exists():
+        if shell == 'busybox':
+            busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
+        if shell == 'bash':
             shutil.copyfile(programs / 'bash.elf', tree / 'bin/bash')
             (tree / 'bin/bash').chmod(0o755)
         for source, dest in [('ld.so','ld-tunix.so'), ('libtest.so','libtest.so')]:
@@ -106,6 +109,7 @@ def main():
     parser.add_argument('action',choices=('create','reset','check','repair'))
     parser.add_argument('--image',type=Path,required=True)
     parser.add_argument('--programs',type=Path)
+    parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     args=parser.parse_args()
     args.image.parent.mkdir(parents=True,exist_ok=True)
     with (Path(str(args.image)+'.lock')).open('a') as lock:
@@ -115,7 +119,7 @@ def main():
             if args.action=='reset' and args.image.exists():
                 regular(args.image)
                 args.image.unlink()
-            create(args.image,args.programs)
+            create(args.image,args.programs,args.shell)
         else: check(args.image,args.action=='repair')
 
 if __name__=='__main__':

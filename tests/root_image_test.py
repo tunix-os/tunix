@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 source = Path(__file__).resolve().parents[1] / 'tools/root_image.py'
+sys.path.insert(0, str(source.parent))
 spec = importlib.util.spec_from_file_location('root_image', source)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

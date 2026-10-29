@@ -83,3 +83,12 @@ tunix_terminal_end:
 tunix_service_terminal_record_start:
 .incbin TUNIX_SERVICE_TERMINAL_RECORD
 tunix_service_terminal_record_end:
+
+#if TUNIX_BUSYBOX
+.section .rodata.user_images,"a"
+.balign 16
+.global tunix_busybox_start, tunix_busybox_end
+tunix_busybox_start:
+.incbin TUNIX_BUSYBOX_ELF
+tunix_busybox_end:
+#endif

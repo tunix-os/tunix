@@ -28,6 +28,8 @@ def main():
     parser.add_argument('--memory', default='128M')
     parser.add_argument('--cpu-pm', action='store_true')
     parser.add_argument('--require-vfs-tests', action='store_true')
+    parser.add_argument('--require-busybox-tests', action='store_true')
+    parser.add_argument('--busybox', action='store_true', help='exercise the default BusyBox sh')
     parser.add_argument('--bash', action='store_true', help='exercise the native interactive Bash profile')
     parser.add_argument('--iommu', choices=('none', 'amd', 'intel'), default='none')
     uefi.arguments(parser)
@@ -153,20 +155,38 @@ def main():
                 if 'QMP' not in greeting:
                     raise RuntimeError('invalid QMP greeting')
                 command('qmp_capabilities')
-                if args.bash:
+                if args.bash or args.busybox:
                     wait('tunix$ ')
+                    if args.require_busybox_tests:
+                        wait('userspace: native BusyBox installed aliases/commands/authority passed')
                     # Compare complete output lines so terminal echo cannot pass
                     # a test without the shell actually executing the command.
+                    shell_name = 'busybox' if args.busybox else 'bash'
                     keys(['e', 'c', 'h', 'o', 'spc', 'n', 'a', 't', 'i', 'v', 'x',
-                          'backspace', 'e', 'minus', 'b', 'a', 's', 'h', 'ret'])
-                    wait('\nnative-bash\r\n')
+                          'backspace', 'e', 'minus'] + list(shell_name) + ['ret'])
+                    wait('\nnative-' + shell_name + '\r\n')
                     keys(['p', 'w', 'd', 'ret'])
                     wait('\n/\r\n')
-                    display_contains('native-bash')
+                    display_contains('native-' + shell_name)
+                    if args.busybox:
+                        keys(['l', 's', 'spc', 'slash', 'b', 'i', 'n', 'spc', 'shift-backslash',
+                              'spc', 'g', 'r', 'e', 'p', 'spc', 'b', 'u', 's', 'y', 'b', 'o', 'x', 'ret'])
+                        wait('\nbusybox\r\n')
+                        keys(['c', 'a', 't', 'ret'])
+                        time.sleep(0.1)
+                        key('ctrl-z')
+                        wait('TSTP')
+                        keys(['f', 'g', 'ret'])
+                        time.sleep(0.1)
+                        key('ctrl-c')
+                        time.sleep(0.1)
+                        # EOF exits with the last command status; clear cat's SIGINT status.
+                        keys(['t', 'r', 'u', 'e', 'ret'])
+                        time.sleep(0.1)
                     key('ctrl-d')
-                    wait('init: Bash exited cleanly')
+                    wait('init: BusyBox sh exited cleanly' if args.busybox else 'init: Bash exited cleanly')
                     print(transcript().strip())
-                    print('PASS: native Bash PS/2 commands, line editing, display and EOF/reaping')
+                    print('PASS: native ' + ('BusyBox job control' if args.busybox else 'Bash') + ' PS/2 commands, line editing, display and EOF/reaping')
                     return
                 wait('keytest: ready>')
                 if args.require_vfs_tests:
