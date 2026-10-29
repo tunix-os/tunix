@@ -9,6 +9,7 @@
 #include <kernel/task_index.hpp>
 #include <kernel/object_index.hpp>
 #include "user_resources.hpp"
+#include <kernel/terminal_control.hpp>
 
 namespace kernel::user {
 constexpr unsigned max_signal_depth = 4;
@@ -22,6 +23,7 @@ struct IdRecord {
     Task* task = nullptr;
     Group* group = nullptr;
     Session* session = nullptr;
+    unsigned terminal_pins = 0;
 };
 
 using IdentityIndex = IdIndex<IdRecord, IndexMemory>;
@@ -62,6 +64,7 @@ struct Task {
     int exit_status = 0;
     unsigned signal_depth = 0;
     uint64_t syscall_number = UINT64_MAX;
+    bool terminal_retry = false; // Restart terminal control after a default job stop.
     SignalSave signals[max_signal_depth];
 };
 

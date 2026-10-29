@@ -39,7 +39,8 @@ disk filesystem. Devfs covers `/dev` and publishes:
 | Path | Operations |
 | --- | --- |
 | `/dev/console` | Bootstrap terminal input and display/serial output |
-| `/dev/tty0` | Same terminal state, exposed as the first virtual terminal |
+| `/dev/tty0` | Same terminal state; eligible session-leader opens acquire unless O_NOCTTY |
+| `/dev/tty` | Caller's controlling-terminal alias; ENXIO without ownership |
 | `/dev/null` | Read EOF, discard writes |
 | `/dev/zero` | Read zeros, discard writes |
 
@@ -182,8 +183,9 @@ counted but do not render a glyph.
 
 Terminal waits are interruptible. Signals produce EINTR or restart read with
 SA_RESTART; a killed/exec-retired reader releases its file operation pin before
-termination. Full controlling-terminal/session semantics, foreground groups,
-ISIG-generated signals, job control, timed noncanonical reads,
+termination. Controlling-terminal ownership and foreground-control ioctls are implemented
+([contracts](job-control.md)); background read/write enforcement,
+ISIG-generated signals, complete job control, timed noncanonical reads,
 pseudoterminals and additional terminals remain future work.
 
 ## IRQ and worker contracts

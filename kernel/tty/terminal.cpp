@@ -1,4 +1,5 @@
 #include <kernel/terminal.hpp>
+#include <kernel/terminal_control.hpp>
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/display.hpp>
@@ -8,6 +9,7 @@ namespace kernel::terminal {
 namespace {
 constexpr size_t capacity = 4096, line_capacity = 256;
 constexpr uint16_t end_of_file = 256;
+constinit user::TerminalAuthority authority;
 thread::Mutex state_lock;
 thread::WaitQueue readers;
 ipc::PollSource poll_events;
@@ -258,7 +260,31 @@ long write(vfs::Transfer& transfer, size_t bytes) {
     return long(done);
 }
 
+long open_alias() {
+    return user::terminal_alias(authority);
+}
+
+void opened(unsigned flags) {
+    if (!(flags & TU_O_NOCTTY))
+        user::terminal_acquire(authority, false);
+}
+
 long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument) {
+    if (command == TU_TIOCSCTTY)
+        return argument ? -TU_EINVAL : user::terminal_control(authority, unsigned(command));
+    if (command == TU_TIOCSPGRP) {
+        int32_t group;
+        if (!transfer.in(transfer.context, 0, &group, sizeof(group)))
+            return -TU_EFAULT;
+        return user::terminal_control(authority, unsigned(command), group);
+    }
+    if (command == TU_TIOCGPGRP || command == TU_TIOCGSID) {
+        const auto value = user::terminal_control(authority, unsigned(command));
+        if (value < 0)
+            return value;
+        const int32_t group = int32_t(value);
+        return transfer.out(transfer.context, 0, &group, sizeof(group)) ? 0 : -TU_EFAULT;
+    }
     if (command != TU_TCGETS && command != TU_TCSETS && command != TU_TCSETSW &&
         command != TU_TCSETSF && command != TU_TCFLSH)
         return -TU_ENOTTY;

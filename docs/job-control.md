@@ -107,9 +107,9 @@ The settings structure is service-private, not a new public termios ABI.
 compiles it with native userspace flags. The native userspace suite checks session
 behavior. The engine is not yet linked into a running terminal service. The old
 kernel terminal remains active until the service cutover; this is temporary
-migration state, not a second intended production backend. Controlling-terminal
-ownership, service launch/transport, direct-path enrollment, orphan/hangup rules
-and interactive shell job control remain outstanding.
+migration state, not a second intended production backend. The controlling-terminal control plane described below is now implemented.
+Service launch/transport, direct-path enrollment, automatic orphan-group
+transitions, data-path hangup and interactive shell job control remain outstanding.
 
 Validation for this checkpoint is retained in BUILD_DIR/job-control-results.json
 and job-control-*.log: native userspace/session tests, sanitizer/native compilation
@@ -118,3 +118,60 @@ masked fallback, UEFI controlled-service launch, Bash/PS2 and production service
 demo all passed. These are functional emulator checks, not performance evidence.
 The UEFI runner initially exhausted GRUB memory at 128 MiB before kernel entry;
 service tests now use SERVICE_TEST_MEMORY=512M by default and the retry passed.
+
+
+## Controlling-terminal control plane
+
+`TerminalAuthority` is boot-owned for the initial console. Session ownership,
+foreground group and binding generation are serialized by the existing process
+relationship lock. Terminal group pins additionally reserve the numeric ID after
+its group becomes empty; tcgetpgrp cannot accidentally identify a reused PID.
+Session references and group pins are reclaimed after unlocking. No signal posting,
+checked user copy or sleeping callback occurs under the relationship lock.
+
+`tcgetpgrp`, `tcsetpgrp` and `tcgetsid` use checked native ioctls. Queries require
+that this terminal belongs to the caller's session. Handoff requires a group in
+that session. An unblocked/unignored SIGTTOU stops a non-orphaned background
+caller group; default-stop continuation retries this terminal syscall. A caught
+handler observes EINTR unless SA_RESTART is set. Orphaned background control
+returns EIO; blocked or ignored SIGTTOU permits the control operation. Current
+orphan checks examine only the selected group's members on this infrequent
+control path. Maintained orphan accounting is still required before hot-path
+read/write enforcement and automatic orphan transition signals.
+
+`/dev/tty` is a mode-0666, session-checked alias (ENXIO without ownership).
+Descriptors retain the physical terminal association; transferring/inheriting one
+does not confer controlling-session authority. `/dev/tty0` can automatically
+acquire an unowned terminal for an ordinary session leader, unless O_NOCTTY is
+specified. The nonfailing VFS `opened` callback runs only after successful FD
+publication, outside namespace/descriptor locks. Failed opens do not acquire.
+`/dev/console` never implicitly acquires; TIOCSCTTY with argument zero provides
+explicit acquisition. Nonzero arguments and terminal stealing are refused.
+Controlled roles, including init, never acquire through these operations, and
+capability mode cannot mutate foreground ownership. Interactive fork children
+have no controlled role and can establish their own terminal session.
+
+Closing descriptors preserves session ownership. Session-leader exit detaches
+ownership, advances the generation, and signals the retained foreground group
+with SIGHUP then SIGCONT. A new session can then acquire the terminal. This does
+not yet flush/reset the old kernel line queues or provide service transport
+hangup semantics: those are part of the userspace-service cutover. Normal init
+has not yet been switched to establish its interactive child's controlling tty.
+
+Native terminal_control_tests cover no-ctty/explicit/automatic acquisition,
+failed-open rollback, cross-session and confinement refusals, nonleader refusal,
+SIGTTOU stop/continuation retry, orphan EIO, ignored-signal reclaim, retained empty
+foreground IDs, close persistence, leader-exit HUP/CONT and reacquisition. The
+existing kernel line discipline remains transitional; these control tests do
+not claim background read/write enforcement or interactive ash job control.
+
+Normative references: [POSIX tcsetpgrp](https://man7.org/linux/man-pages/man3/tcsetpgrp.3p.html)
+and [POSIX tcgetpgrp](https://man7.org/linux/man-pages/man3/tcgetpgrp.3p.html).
+
+Control-plane validation is retained in BUILD_DIR/terminal-control-results.json
+and terminal-control-*.log. Native control tests, explicit MWAITX (hardware
+attempts, zero PAUSE), AUTO, masked fallback, UEFI service launch, Bash/PS2,
+production service demo and UEFI keyboard/rendered-pixel checks passed. One UEFI
+run timed out in firmware before kernel entry; the identical retry passed and
+the initial log is retained separately. The final native run additionally checks
+caught SIGTTOU/EINTR and failed user-copy preservation of foreground state.

@@ -21,6 +21,7 @@ extern "C" void pshared_tests();
 extern "C" void ring_tests();
 extern "C" void sysv_semaphore_tests();
 extern "C" void identity_tests();
+extern "C" void terminal_control_tests();
 extern "C" void libc_string_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
@@ -934,7 +935,7 @@ void vfs_tests() {
         if (strlen(entry->d_name) == 4 && entry->d_name[0] == 't')
             found = true;
     }
-    check(count == 6 && found, "devfs enumeration");
+    check(count == 7 && found, "devfs enumeration");
     rewinddir(directory);
     check(readdir(directory)->d_name[0] == '.', "directory rewind");
     check(closedir(directory) == 0, "closedir");
@@ -1400,6 +1401,7 @@ extern "C" int main(int argc, char** argv, char**) {
         ring_tests();
         sysv_semaphore_tests();
         identity_tests();
+        terminal_control_tests();
         resource_tests();
         sysv_message_tests();
         posix_queue_tests();

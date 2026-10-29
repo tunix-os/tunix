@@ -781,9 +781,24 @@ int ioctl(int fd, unsigned long command, ...) {
     va_list ap;
     va_start(ap, command);
     const uintptr_t argument =
-        command == TU_TCFLSH ? uintptr_t(va_arg(ap, int)) : pointer(va_arg(ap, void*));
+        (command == TU_TCFLSH || command == TU_TIOCSCTTY)
+            ? uintptr_t(va_arg(ap, int)) : pointer(va_arg(ap, void*));
     va_end(ap);
     return call(TU_IOCTL, fd, command, argument);
+}
+
+pid_t tcgetpgrp(int fd) {
+    pid_t result;
+    return call(TU_IOCTL, fd, TU_TIOCGPGRP, pointer(&result)) < 0 ? -1 : result;
+}
+
+pid_t tcgetsid(int fd) {
+    pid_t result;
+    return call(TU_IOCTL, fd, TU_TIOCGSID, pointer(&result)) < 0 ? -1 : result;
+}
+
+int tcsetpgrp(int fd, pid_t group) {
+    return call(TU_IOCTL, fd, TU_TIOCSPGRP, pointer(&group));
 }
 
 int tcgetattr(int fd, struct termios* result) {

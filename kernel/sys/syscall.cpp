@@ -357,6 +357,7 @@ void syscall(x86::InterruptFrame& frame) {
     if (!task)
         debug::panic("syscall", "entry without process");
     task->syscall_number = frame.rax;
+    task->terminal_retry = false;
     x86::enable_interrupts();
     frame.rax = uint64_t(dispatch(frame));
     x86::disable_interrupts();

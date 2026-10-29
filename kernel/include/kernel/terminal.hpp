@@ -3,6 +3,8 @@
 
 namespace kernel::terminal {
 void initialize();
+long open_alias();
+void opened(unsigned flags); // Only after successful tty0 descriptor publication.
 void input(char value); // Ordinary kernel thread context, not hard IRQ context.
 void lost_input();      // Discard an unfinished line after keyboard queue overflow.
 unsigned readiness();

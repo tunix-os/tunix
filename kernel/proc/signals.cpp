@@ -458,6 +458,13 @@ void deliver_signals(x86::InterruptFrame& frame) {
                 p.events.wait([](void*) { return false; }, nullptr, UINT64_MAX, true);
                 continue;
             }
+            if (task.terminal_retry) {
+                task.terminal_retry = false;
+                if (frame.vector == 256 && int64_t(frame.rax) == -TU_EINTR) {
+                    frame.rax = task.syscall_number;
+                    frame.rip -= 2;
+                }
+            }
             return;
         }
         auto a = action(p, signo, true);
@@ -475,8 +482,10 @@ void deliver_signals(x86::InterruptFrame& frame) {
             terminate(p, TU_SIGSEGV);
             continue;
         }
+        const bool terminal_retry = task.terminal_retry;
+        task.terminal_retry = false;
         if (frame.vector == 256 && int64_t(frame.rax) == -TU_EINTR && (a.flags & TU_SA_RESTART) &&
-            (task.syscall_number == TU_WAITPID || task.syscall_number == TU_FUTEX ||
+            (terminal_retry || task.syscall_number == TU_WAITPID || task.syscall_number == TU_FUTEX ||
              task.syscall_number == TU_IRQ_WAIT || task.syscall_number == TU_READ ||
              task.syscall_number == TU_WRITE || task.syscall_number == TU_SENDTO ||
              task.syscall_number == TU_RECVFROM || task.syscall_number == TU_SENDMSG ||

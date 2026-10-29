@@ -23,8 +23,8 @@ namespace kernel::vfs {
 namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
 // immutable; the common topology lease still protects temporary mount covers.
-constinit Node nodes[19 + TUNIX_BASH]{};
-constinit Dentry dentries[19 + TUNIX_BASH]{};
+constinit Node nodes[20 + TUNIX_BASH]{};
+constinit Dentry dentries[20 + TUNIX_BASH]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 Dentry* runtime_root;
@@ -201,7 +201,27 @@ ipc::PollSource* tty_source(File&) {
     return terminal::poll_source();
 }
 
-const Operations tty_ops{tty_read, tty_write, tty_ioctl, nullptr, tty_ready, tty_source};
+long tty_alias_open(File&, unsigned) {
+    return terminal::open_alias();
+}
+
+void tty_opened(File&, unsigned flags) {
+    terminal::opened(flags);
+}
+
+constexpr Operations tty_ops{tty_read, tty_write, tty_ioctl, nullptr, tty_ready, tty_source};
+
+constexpr Operations make_tty_ops(bool alias) {
+    auto operations = tty_ops;
+    if (alias)
+        operations.open = tty_alias_open;
+    else
+        operations.opened = tty_opened;
+    return operations;
+}
+
+constexpr Operations tty_device_ops = make_tty_ops(false);
+constexpr Operations tty_alias_ops = make_tty_ops(true);
 
 Dentry* follow_mount(Dentry* entry) {
     return entry->mounted ? entry->mounted->root : entry;
@@ -267,12 +287,14 @@ struct Device {
     const char* name;
     uint32_t major, minor;
     const Operations* operations;
+    unsigned slot; // Explicit bootstrap slot; device growth must not overwrite /dev or images.
 };
 
-const Device devices[] = {{"console", 5, 1, &tty_ops},
-                          {"tty0", 4, 0, &tty_ops},
-                          {"null", 1, 3, &null_ops},
-                          {"zero", 1, 5, &zero_ops}};
+const Device devices[] = {{"console", 5, 1, &tty_ops, 6},
+                          {"tty0", 4, 0, &tty_device_ops, 7},
+                          {"null", 1, 3, &null_ops, 8},
+                          {"zero", 1, 5, &zero_ops, 9},
+                          {"tty", 5, 0, &tty_alias_ops, 19 + TUNIX_BASH}};
 
 // Prepare storage outside the IRQ-masked table lock. Readers retain file pins,
 // never slot pointers, so the displaced array can be freed after publication.
@@ -366,16 +388,17 @@ bool initialize() {
                         &regular_ops};
         dentries[3 + i] = {images[i].name, &dentries[1], &nodes[3 + i]};
     }
-    for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned i = 0; i < sizeof(devices) / sizeof(devices[0]); ++i) {
         const auto& device = devices[i];
-        nodes[6 + i] = {&dev_mount,
+        const auto slot = device.slot;
+        nodes[slot] = {&dev_mount,
                         2 + i,
                         TU_S_IFCHR | (i < 2 ? 0600u : 0666u),
                         (uint64_t(device.major) << 32) | device.minor,
                         nullptr,
                         0,
                         device.operations};
-        dentries[6 + i] = {device.name, &dentries[2], &nodes[6 + i]};
+        dentries[slot] = {device.name, &dentries[2], &nodes[slot]};
     }
     directory_node(11, "lib", 0, root_mount, 20);
     nodes[12] = {&root_mount,       21,
@@ -1040,7 +1063,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
           unsigned mask, bool secure) {
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
-                                 TU_O_NOFOLLOW | TU_O_IMAGE;
+                                 TU_O_NOFOLLOW | TU_O_IMAGE | TU_O_NOCTTY;
     if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
         return -TU_EINVAL;
     if ((flags & TU_O_IMAGE) && (flags & (TU_O_ACCMODE | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
@@ -1140,6 +1163,8 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         error = -TU_EIO;
     if (reservation.count)
         cancel_descriptors(files, reservation);
+    if (!error && file->operations->opened)
+        file->operations->opened(*file, flags);
     put(file);
     return error ? error : fd;
 }

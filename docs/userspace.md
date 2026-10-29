@@ -185,6 +185,7 @@ AVX in userspace and tests the available SSE state instead.
 | `execve` | Prepare replacement before commit, retire siblings, reset caught handlers/FP state, close CLOEXEC descriptors |
 | `getpgrp`, `getpgid`, `setpgid` | Session-scoped process-group membership and wait/kill selection |
 | `setsid`, `getsid` | Session creation/query, leader restrictions and retained SID identity |
+| `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | Controlling-terminal session queries and foreground handoff |
 | `futex` | Targeted WAIT/WAKE, relative WAIT timeout or native absolute-monotonic WAIT, atomic check/enqueue handshake |
 | `clock_gettime` | CLOCK_MONOTONIC nanoseconds since boot; other clock IDs rejected |
 | `nanosleep`, `sched_yield` | Interruptible sleep with remaining time; explicit scheduling yield |
@@ -270,8 +271,11 @@ terminates the process with SIGSEGV. Alternate signal stacks, realtime queues,
 sigwait/sigtimedwait, editable SIMD ucontext and core files are deferred.
 Session membership also permits SIGCONT across differing UIDs within the same
 session; ordinary signal credential and capability-mode checks remain enforced.
-Controlling-terminal ownership and orphaned process-group job-control rules remain
-future work; the initial terminal does not generate foreground-group signals.
+Controlling-terminal ownership and foreground control are implemented; see
+[job control](job-control.md) for their acquisition, SIGTTOU and lifecycle rules.
+Automatic orphaned-group transitions and background terminal read/write checks
+remain future work; the initial line discipline does not generate foreground-group
+signals from keyboard input.
 
 Design references: [POSIX fork](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html),
 [termination](https://pubs.opengroup.org/onlinepubs/9799919799/functions/_exit.html),

@@ -5,7 +5,8 @@
 namespace kernel::user {
 struct Session {
     UserIdentity identity;
-    unsigned references = 1; // One owning reference per group, including retained cursors.
+    unsigned references = 1; // Groups and the controlling terminal own references.
+    TerminalAuthority* terminal = nullptr; // Weak backlink; cleared before final terminal release.
 };
 
 struct Group {
@@ -22,7 +23,7 @@ ObjectIndex processes;
 uint64_t next_incarnation = 1;
 
 bool empty(const IdRecord& record) {
-    return !record.process && !record.task && !record.group && !record.session;
+    return !record.process && !record.task && !record.group && !record.session && !record.terminal_pins;
 }
 
 void require(bool value) {
@@ -391,6 +392,186 @@ bool same_session(Process& a, Process& b) {
 void mark_executed(Process& process) {
     LockedIrq guard(relationships);
     process.executed = true;
+}
+
+namespace {
+// Foreground ownership reserves the numeric identity independently of membership.
+// Empty groups disappear from the membership index, but cannot alias a new PID.
+void pin_terminal_group(Group& group) {
+    retain_group(group);
+    require(identities.visit(group.identity, [](IdRecord& record) {
+        require(record.terminal_pins != UINT32_MAX);
+        ++record.terminal_pins;
+    }));
+}
+
+void release_terminal_group(Group* group) {
+    if (!group)
+        return;
+    {
+        LockedIrq guard(relationships);
+        identities.release_if(group->identity, [](IdRecord& record) {
+            require(record.terminal_pins != 0);
+            --record.terminal_pins;
+            return empty(record);
+        });
+    }
+    put_group(group);
+}
+
+void advance_terminal(TerminalAuthority& terminal) {
+    require(terminal.generation != UINT64_MAX);
+    ++terminal.generation;
+}
+
+void group_signal(Group& group, int signo) {
+    ProcessCursor cursor(int32_t(group.identity.number));
+    while (auto* member = cursor.next()) {
+        if (__atomic_load_n(&member->group, __ATOMIC_ACQUIRE) == int32_t(group.identity.number))
+            post_signal(*member, signo, {signo, 0, 0, 0, 0});
+        put(*member);
+    }
+}
+
+// Control operations are infrequent. This visits only the selected group's
+// members under the relationship lock, never the global process registry.
+// The later read/write admission path must use maintained orphan accounting.
+bool orphaned(Group& group) {
+    for (auto* node = group.members.lower_bound(1); node;
+         node = group.members.lower_bound(node->key + 1)) {
+        const auto& member = *static_cast<Process*>(node->object);
+        if (__atomic_load_n(&member.state, __ATOMIC_ACQUIRE) != State::live ||
+            __atomic_load_n(&member.dying, __ATOMIC_ACQUIRE))
+            continue;
+        const auto* parent = member.parent_owner;
+        if (parent && parent->session == member.session && parent->group != member.group &&
+            __atomic_load_n(&parent->state, __ATOMIC_ACQUIRE) == State::live &&
+            !__atomic_load_n(&parent->dying, __ATOMIC_ACQUIRE))
+            return false;
+    }
+    return true;
+}
+}
+
+long terminal_alias(TerminalAuthority& terminal) {
+    auto* task = current_task();
+    if (!task)
+        return -TU_ENXIO;
+    LockedIrq guard(relationships);
+    return task->process->group_owner->session == terminal.owner ? 0 : -TU_ENXIO;
+}
+
+long terminal_acquire(TerminalAuthority& terminal, bool explicit_request) {
+    auto* task = current_task();
+    if (!task)
+        return explicit_request ? -TU_EPERM : 0;
+    auto& process = *task->process;
+    // A controlled service never acquires session authority from an inherited
+    // descriptor or ordinary diagnostics open. Interactive fork children have no role.
+    if (capability_mode(process) || active_service_role(process) != service_image::Role::none)
+        return explicit_request ? -TU_EPERM : 0;
+    LockedIrq guard(relationships);
+    auto& session = *process.group_owner->session;
+    if (process.pid != process.session)
+        return explicit_request ? -TU_EPERM : 0;
+    if (session.terminal == &terminal && terminal.owner == &session)
+        return 0;
+    if (session.terminal || terminal.owner)
+        return explicit_request ? -TU_EPERM : 0;
+    terminal.owner = &session;
+    session.terminal = &terminal;
+    __atomic_add_fetch(&session.references, 1u, __ATOMIC_RELAXED);
+    pin_terminal_group(*process.group_owner);
+    terminal.foreground = process.group_owner;
+    advance_terminal(terminal);
+    return 0;
+}
+
+long terminal_control(TerminalAuthority& terminal, unsigned command, int32_t number) {
+    auto* task = current_task();
+    if (!task)
+        return -TU_ENOTTY;
+    auto& process = *task->process;
+    if (command == TU_TIOCSCTTY)
+        return number ? -TU_EINVAL : terminal_acquire(terminal, true);
+    const bool change = command == TU_TIOCSPGRP;
+    if (change && capability_mode(process))
+        return -TU_EPERM;
+    // Disposition lookup may sleep. It must precede the relationship lock.
+    tunix_sigaction disposition{};
+    if (change) {
+        ActionGuard guard(process.actions->lock);
+        disposition = process.actions->entries[TU_SIGTTOU];
+    }
+    const bool allow_background =
+        disposition.handler == 1 ||
+        (__atomic_load_n(&task->mask, __ATOMIC_ACQUIRE) & (uint64_t(1) << (TU_SIGTTOU - 1)));
+    Group* retired = nullptr;
+    Group* stopped = nullptr;
+    long result;
+    {
+        LockedIrq guard(relationships);
+        if (!terminal.owner || process.group_owner->session != terminal.owner)
+            return -TU_ENOTTY;
+        if (command == TU_TIOCGSID)
+            return process.session;
+        if (command == TU_TIOCGPGRP)
+            return terminal.foreground ? long(terminal.foreground->identity.number) : 0;
+        if (!change)
+            return -TU_ENOTTY;
+        if (number <= 0)
+            return -TU_EINVAL;
+        if (!allow_background && terminal.foreground != process.group_owner) {
+            if (orphaned(*process.group_owner))
+                return -TU_EIO;
+            stopped = process.group_owner;
+            pin_terminal_group(*stopped);
+            result = -TU_EINTR;
+        } else {
+            Group* next = nullptr;
+            identities.visit(uint32_t(number), [&](IdRecord& record) { next = record.group; });
+            if (!next || next->session != terminal.owner || !next->members.count())
+                return -TU_EPERM;
+            pin_terminal_group(*next);
+            retired = terminal.foreground;
+            terminal.foreground = next;
+            advance_terminal(terminal);
+            result = 0;
+        }
+    }
+    release_terminal_group(retired);
+    if (stopped) {
+        task->terminal_retry = true;
+        group_signal(*stopped, TU_SIGTTOU);
+        release_terminal_group(stopped);
+    }
+    return result;
+}
+
+void terminal_owner_exit(Process& process) {
+    Session* released = nullptr;
+    Group* foreground = nullptr;
+    {
+        LockedIrq guard(relationships);
+        auto& session = *process.group_owner->session;
+        if (process.pid != process.session || !session.terminal)
+            return;
+        auto& terminal = *session.terminal;
+        released = terminal.owner;
+        foreground = terminal.foreground;
+        terminal.owner = nullptr;
+        terminal.foreground = nullptr;
+        session.terminal = nullptr;
+        advance_terminal(terminal);
+    }
+    // Delivery and reference destruction can take other locks. No relationship
+    // or terminal-state lock spans them. Kept FG pins protect against ID reuse.
+    if (foreground) {
+        group_signal(*foreground, TU_SIGHUP);
+        group_signal(*foreground, TU_SIGCONT);
+    }
+    release_terminal_group(foreground);
+    put_session(released);
 }
 
 ProcessCursor::ProcessCursor(int32_t group, Process* parent)

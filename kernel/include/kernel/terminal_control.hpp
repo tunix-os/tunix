@@ -1,0 +1,21 @@
+#pragma once
+#include <stdint.h>
+
+namespace kernel::user {
+struct Session;
+struct Group;
+struct Process;
+
+// Boot-owned for the initial console. All fields are private to the process
+// relationship lock; neither a userspace PID nor a shared-ring field is authority.
+struct TerminalAuthority {
+    Session* owner = nullptr;
+    Group* foreground = nullptr;
+    uint64_t generation = 1;
+};
+
+long terminal_acquire(TerminalAuthority&, bool explicit_request);
+long terminal_alias(TerminalAuthority&);
+long terminal_control(TerminalAuthority&, unsigned command, int32_t group = 0);
+void terminal_owner_exit(Process&);
+}

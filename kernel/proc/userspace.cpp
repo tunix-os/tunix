@@ -934,6 +934,7 @@ void reap_task(Task& task) {
     set_directory(p, {});
     release_owned_space(*p.space);
     p.space = nullptr;
+    terminal_owner_exit(p);
     reparent_children(p);
     // Transfer the final task's process pin through the BSP controller phase.
     p.finalize_cpu = x86::current_cpu().id.value;

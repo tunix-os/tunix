@@ -1434,3 +1434,11 @@ see that document's checkpoint for the remaining integration. Run
 `make test-userspace test-terminal-discipline` for their focused coverage.
 Service execution/UEFI launch tests now accept `SERVICE_TEST_MEMORY` (512M by
 default), giving OVMF/GRUB room for embedded test images before kernel entry.
+
+The controlling-terminal control plane now includes /dev/tty, O_NOCTTY, explicit
+TIOCSCTTY, tcgetpgrp/tcsetpgrp/tcgetsid, SIGTTOU control stops/retry and session
+leader exit/reacquisition. Read docs/job-control.md for remaining data-path and
+service gates. The native test-userspace marker is
+`userspace: controlling terminal/foreground authority/lifetime passed`.
+Foreground pins reserve IDs independently of process-group membership; preserve
+that contract. VFS opened callbacks run after successful descriptor publication.

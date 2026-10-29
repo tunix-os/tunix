@@ -96,6 +96,9 @@ struct Operations {
     long (*sync)(File&) = nullptr;
     long (*read_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
     long (*write_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
+    // Nonfailing post-publication notification, outside namespace/table locks.
+    // Unlike open(), this never runs for a descriptor installation rollback.
+    void (*opened)(File&, unsigned) = nullptr;
 };
 
 struct File {

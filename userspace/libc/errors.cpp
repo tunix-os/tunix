@@ -21,6 +21,9 @@ extern "C" char* strerror(int error) {
     case EIO:
         message = "Input/output error";
         break;
+    case ENXIO:
+        message = "No such device or address";
+        break;
     case E2BIG:
         message = "Argument list too long";
         break;

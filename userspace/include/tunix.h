@@ -91,6 +91,7 @@ enum {
     EINVAL = TU_EINVAL,
     EPERM = TU_EPERM,
     EIO = TU_EIO,
+    ENXIO = TU_ENXIO,
     E2BIG = TU_E2BIG,
     EEXIST = TU_EEXIST,
     EXDEV = TU_EXDEV,
@@ -211,6 +212,7 @@ enum {
     O_NONBLOCK = TU_O_NONBLOCK,
     O_DIRECTORY = TU_O_DIRECTORY,
     O_NOFOLLOW = TU_O_NOFOLLOW,
+    O_NOCTTY = TU_O_NOCTTY,
     O_TUNIX_IMAGE = TU_O_IMAGE,
     O_CLOEXEC = TU_O_CLOEXEC,
     F_GETFL = TU_F_GETFL,
@@ -343,6 +345,9 @@ pid_t getpgid(pid_t);
 int setpgid(pid_t, pid_t);
 pid_t setsid(void);
 pid_t getsid(pid_t);
+pid_t tcgetpgrp(int);
+int tcsetpgrp(int, pid_t);
+pid_t tcgetsid(int);
 int kill(pid_t, int);
 int tgkill(pid_t, pid_t, int);
 int sigaction(int, const struct sigaction*, struct sigaction*);
