@@ -13,6 +13,14 @@ int main() {
     auto init = *lookup(Role::init);
     assert(may_launch(init, Role::nic_driver));
     assert(valid_launch(*lookup(Role::nic_driver), *launch(Role::nic_driver)));
+    assert(may_launch(init, Role::terminal));
+    const auto& terminal = *lookup(Role::terminal);
+    auto software_entry = *launch(Role::terminal);
+    assert(valid_launch(terminal, software_entry));
+    assert(!terminal.device_count && !terminal.launch_count && terminal.instances == 1);
+    assert(!instance_fits(1, terminal));
+    software_entry.device_policy = device::edu::policy.id;
+    assert(!valid_launch(terminal, software_entry));
     const Role test_launches[]{Role::edu_driver};
     init.launches = test_launches;
     init.launch_count = 1;

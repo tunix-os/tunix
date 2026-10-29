@@ -1,3 +1,4 @@
+#include <tunix/checked_copy.h>
 #include <kernel/fat32_vfs.hpp>
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/device_runtime.hpp>
@@ -13,6 +14,7 @@
 #include <kernel/x86_io.hpp>
 #include <new>
 #include <kernel/terminal.hpp>
+#include <kernel/terminal_service.hpp>
 #include <kernel/keyboard.hpp>
 #include <kernel/smp.hpp>
 #include <tunix/elf_properties.hpp>
@@ -26,7 +28,8 @@ namespace {
 static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::init) == TU_ROLE_INIT &&
               uint32_t(service_image::Role::edu_driver) == TU_ROLE_EDU &&
-              uint32_t(service_image::Role::nic_driver) == TU_ROLE_NIC);
+              uint32_t(service_image::Role::nic_driver) == TU_ROLE_NIC &&
+              uint32_t(service_image::Role::terminal) == TU_ROLE_TERMINAL);
 
 // Permanent CPU-local queues own creator references after off-stack publication.
 struct alignas(64) Reaper {
@@ -58,8 +61,11 @@ void revoke_service(Process& p) {
     if (!p.service.held()) {
         return;
     }
-    LockedIrq guard(service_lock);
-    service_ledger.revoke(p.service);
+    {
+        LockedIrq guard(service_lock);
+        service_ledger.revoke(p.service);
+    }
+    terminal::service::retire(p);
 }
 
 void enqueue_task(Task& task) {
@@ -404,6 +410,7 @@ void discard_task(Task& task) {
         if (task.next)
             task.next->previous = task.previous;
     }
+    publish_job_stop(p);
     if (!release_shadow_stack(*p.space, task.shadow_base))
         debug::panic("user", "discarded task shadow stack not reclaimable");
     thread::cancel(*task.thread);
@@ -649,6 +656,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     } else if (!relocate_static(*space, main)) {
         goto fail;
     }
+    if (!install_copy_helper(*space))
+        goto fail;
     {
         // Variant-II static TLS precedes the thread pointer. The existing
         // bootstrap TCB keeps self at FS:0 and errno at FS:8.
@@ -873,6 +882,8 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     words[n++] = identity.group.effective;
     words[n++] = 23;
     words[n++] = secure; // AT_SECURE is a kernel decision.
+    words[n++] = TU_AT_CHECKED_COPY_V1;
+    words[n++] = space.checked_copy;
     words[n++] = tunix::tls::auxiliary;
     words[n++] = space.tls_layout;
     words[n++] = 0;
@@ -1218,6 +1229,8 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         return -TU_EFAULT;
     }
     __atomic_store_n(&child->state, State::live, __ATOMIC_RELEASE);
+    if (!same_process)
+        job_lifecycle(*child);
     __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
     thread::start(*task->thread);
     parent.image_lock.unlock();
@@ -1238,6 +1251,8 @@ void terminate(Process& p, int status) {
     }
     revoke_service(p);
     device::owner_lost(p);
+    terminal_owner_exit(p);
+    job_lifecycle(p);
     wake_interruptible(p);
 }
 
@@ -1258,9 +1273,12 @@ void terminate(Process& p, int status) {
             __atomic_store_n(&p.state, State::exiting, __ATOMIC_RELEASE);
         }
     }
+    publish_job_stop(p);
     if (__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE)) {
         revoke_service(p);
         device::owner_lost(p);
+        terminal_owner_exit(p);
+        job_lifecycle(p);
     }
     thread::exit_current();
 }
@@ -1618,6 +1636,8 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
 
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
+    if (operation == TU_SERVICE_TERMINAL)
+        return scope ? -TU_EINVAL : terminal::service::control(target, output);
     auto& parent = *current_task()->process;
     const bool restart = operation == TU_SERVICE_RESTART_DEVICE;
     const bool hardware = operation == TU_SERVICE_START_DEVICE || restart;
@@ -1649,7 +1669,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // Both start entries use a compiled image, fresh credentials and fixed
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
-    if (!entry) {
+    if (!entry || (hardware && !entry->device_policy)) {
         return -TU_EPERM;
     }
 
@@ -1768,6 +1788,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     task->thread->machine.fs_base = tls;
     const auto pid = child->pid;
     __atomic_store_n(&child->state, State::live, __ATOMIC_RELEASE);
+    job_lifecycle(*child);
     __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
     thread::start(*task->thread);
     return hardware ? 0 : pid;
@@ -1783,7 +1804,6 @@ bool start() {
                        debug::panic("user-vm", "COW/rollback/OOM self-test failed");
                    if (TUNIX_SELF_TESTS)
                        console::write("userspace: VM rollback/COW OOM passed\n");
-                   terminal::initialize();
                    if (!vfs::initialize())
                        debug::panic("vfs", "namespace initialization failed");
 #if TUNIX_SELF_TESTS

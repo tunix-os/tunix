@@ -50,16 +50,35 @@ void stop(Process& p, int signo) {
         LockedIrq guard(p.tasks_lock);
         changed = !p.stopped;
         __atomic_store_n(&p.stopped, true, __ATOMIC_RELEASE);
-        p.stop_event = true;
+        if (changed) {
+            p.stop_reported = false;
+            p.stop_event = false;
+        }
         p.stop_signal = signo;
         p.continue_event = false;
         for (auto* t = p.tasks; t; t = t->next)
             __atomic_store_n(&t->thread->interrupt_requested, true, __ATOMIC_RELEASE);
     }
     wake_interruptible(p);
-    if (changed)
-        send_child_event(p, 5, signo);
+    publish_job_stop(p);
 }
+}
+
+void publish_job_stop(Process& p) {
+    bool notify = false;
+    int signo = TU_SIGSTOP;
+    {
+        LockedIrq guard(p.tasks_lock);
+        if (p.stopped && !p.dying && !p.stop_reported && p.live_tasks &&
+            p.parked_tasks == p.live_tasks) {
+            p.stop_reported = true;
+            p.stop_event = true;
+            signo = p.stop_signal;
+            notify = true;
+        }
+    }
+    if (notify)
+        send_child_event(p, 5, signo);
 }
 
 InterruptWait::InterruptWait(thread::WaitQueue& queue) : task_(*current_task()) {
@@ -423,6 +442,14 @@ void deliver_signals(x86::InterruptFrame& frame) {
             __atomic_load_n(&task.terminate, __ATOMIC_ACQUIRE))
             exit_task(p.status, false);
         if (__atomic_load_n(&p.stopped, __ATOMIC_ACQUIRE)) {
+            {
+                LockedIrq guard(p.tasks_lock);
+                if (!task.job_parked) {
+                    task.job_parked = true;
+                    ++p.parked_tasks;
+                }
+            }
+            publish_job_stop(p);
             p.events.wait(
                 [](void* pointer) {
                     auto& task = *static_cast<Task*>(pointer);
@@ -432,6 +459,11 @@ void deliver_signals(x86::InterruptFrame& frame) {
                            __atomic_load_n(&task.terminate, __ATOMIC_ACQUIRE);
                 },
                 &task);
+            {
+                LockedIrq guard(p.tasks_lock);
+                task.job_parked = false;
+                --p.parked_tasks;
+            }
             continue;
         }
         int signo = 0;
@@ -472,6 +504,8 @@ void deliver_signals(x86::InterruptFrame& frame) {
             continue;
         if (!a.handler) {
             if (stop_default(signo)) {
+                if (signo != TU_SIGSTOP && job_orphaned(p))
+                    continue;
                 stop(p, signo);
                 continue;
             }
@@ -549,6 +583,10 @@ bool fault(x86::InterruptFrame& frame) {
         return false;
     x86::enable_interrupts();
     if (frame.vector == 14 && resolve_fault(*task->process->space, frame.cr2, frame.error)) {
+        x86::disable_interrupts();
+        return true;
+    }
+    if (frame.vector == 14 && recover_copy_fault(*task->process->space, frame.rip, frame.error)) {
         x86::disable_interrupts();
         return true;
     }

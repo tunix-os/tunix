@@ -71,3 +71,15 @@ tunix_service_nic_record_end:
 tunix_nic_info_start:
 .incbin TUNIX_NIC_INFO_ELF
 tunix_nic_info_end:
+
+.section .rodata.user_images,"a"
+.balign 16
+.global tunix_terminal_start, tunix_terminal_end
+tunix_terminal_start:
+.incbin TUNIX_TERMINAL_ELF
+tunix_terminal_end:
+.balign 16
+.global tunix_service_terminal_record_start, tunix_service_terminal_record_end
+tunix_service_terminal_record_start:
+.incbin TUNIX_SERVICE_TERMINAL_RECORD
+tunix_service_terminal_record_end:

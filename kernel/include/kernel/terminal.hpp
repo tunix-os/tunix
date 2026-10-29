@@ -2,7 +2,17 @@
 #include <kernel/vfs.hpp>
 
 namespace kernel::terminal {
-void initialize();
+// Sleepable authority gate. Data calls hold a shared lease only through their
+// admitted transaction; foreground/owner transitions take the exclusive side.
+class Transition {
+public:
+    Transition();
+    ~Transition();
+    Transition(const Transition&) = delete;
+    Transition& operator=(const Transition&) = delete;
+};
+void hangup();
+void signal_foreground(int);
 long open_alias();
 void opened(unsigned flags); // Only after successful tty0 descriptor publication.
 void input(char value); // Ordinary kernel thread context, not hard IRQ context.

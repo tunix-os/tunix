@@ -25,6 +25,7 @@ Transactions::Delivery Transactions::begin_read(uint64_t connection, size_t size
     delivery.id = pending_ = next_++;
     connection_ = connection;
     delivery.bytes = read.bytes;
+    delivery.idle = !read.bytes && !read.tokens;
     tokens_ = read.tokens;
     return delivery;
 }

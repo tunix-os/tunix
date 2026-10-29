@@ -12,7 +12,8 @@ extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start
     tunix_child_end[], tunix_keytest_start[], tunix_keytest_end[], tunix_ldso_start[],
     tunix_ldso_end[], tunix_testso_start[], tunix_testso_end[], tunix_service_demo_start[],
     tunix_service_demo_end[], tunix_edu_driver_start[], tunix_edu_driver_end[],
-    tunix_nic_driver_start[], tunix_nic_driver_end[], tunix_nic_info_start[], tunix_nic_info_end[];
+    tunix_nic_driver_start[], tunix_nic_driver_end[], tunix_nic_info_start[], tunix_nic_info_end[],
+    tunix_terminal_start[], tunix_terminal_end[];
 
 #if TUNIX_BASH
 extern "C" const uint8_t tunix_bash_start[], tunix_bash_end[];
@@ -23,8 +24,8 @@ namespace kernel::vfs {
 namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
 // immutable; the common topology lease still protects temporary mount covers.
-constinit Node nodes[20 + TUNIX_BASH]{};
-constinit Dentry dentries[20 + TUNIX_BASH]{};
+constinit Node nodes[21 + TUNIX_BASH]{};
+constinit Dentry dentries[21 + TUNIX_BASH]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 Dentry* runtime_root;
@@ -194,7 +195,7 @@ unsigned tty_ready(File& file) {
     const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
     const unsigned allowed =
         (mode != TU_O_WRONLY ? TU_POLLIN : 0) | (mode != TU_O_RDONLY ? TU_POLLOUT : 0);
-    return terminal::readiness() & allowed;
+    return terminal::readiness() & (allowed | TU_POLLHUP | TU_POLLERR);
 }
 
 ipc::PollSource* tty_source(File&) {
@@ -452,6 +453,11 @@ bool initialize() {
                    &regular_ops};
     dentries[info] = {"nic-info", &dentries[1], &nodes[info]};
     directory_node(18 + TUNIX_BASH, "mnt", 0, root_mount, 28);
+    constexpr unsigned terminal_image = 20 + TUNIX_BASH;
+    nodes[terminal_image] = {&root_mount, 29, TU_S_IFREG | 0555, 0,
+                             tunix_terminal_start, size_t(tunix_terminal_end - tunix_terminal_start),
+                             &regular_ops};
+    dentries[terminal_image] = {"terminal-service", &dentries[1], &nodes[terminal_image]};
     if (!initialize_images())
         return false;
     initialized = true;

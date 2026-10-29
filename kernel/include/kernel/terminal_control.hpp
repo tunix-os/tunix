@@ -17,5 +17,9 @@ struct TerminalAuthority {
 long terminal_acquire(TerminalAuthority&, bool explicit_request);
 long terminal_alias(TerminalAuthority&);
 long terminal_control(TerminalAuthority&, unsigned command, int32_t group = 0);
+enum class TerminalAccess { read, write, control };
+long terminal_access(TerminalAuthority&, TerminalAccess, bool stop_background = true);
+void terminal_signal(TerminalAuthority&, int signo);
+bool terminal_hung_up();
 void terminal_owner_exit(Process&);
 }

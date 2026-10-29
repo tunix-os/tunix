@@ -261,7 +261,7 @@ def run(args, vendor):
                         return
                     if 'keytest: ready>' in text:
                         break
-                    if process.poll() is not None or 'laboratory isolation failed; hardware/backing retained' in text:
+                    if process.poll() is not None or '[panic]' in text or 'laboratory isolation failed; hardware/backing retained' in text:
                         raise RuntimeError(f'{label}: failed, see {serial}')
                     time.sleep(.1)
                 else:

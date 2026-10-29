@@ -1,3 +1,4 @@
+#include <tunix/checked_copy.h>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
 #include <errno.h>
@@ -10,11 +11,14 @@ unsigned count;
 
 extern "C" {
 bool __tunix_secure;
+void __tunix_checked_copy_startup(uintptr_t);
 
 void __tunix_auxiliary_startup(const uintptr_t* input) {
     for (; count < 32 && input[0]; input += 2) {
         values[count][0] = input[0];
         values[count++][1] = input[1];
+        if (input[0] == TU_AT_CHECKED_COPY_V1)
+            __tunix_checked_copy_startup(input[1]);
         if (input[0] == AT_SECURE)
             __tunix_secure = input[1] != 0;
     }

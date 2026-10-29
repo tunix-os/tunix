@@ -1429,27 +1429,62 @@ split places line processing in userspace from the outset; kernel retains sessio
 foreground and endpoint authority. Direct shared requests must not trust client
 PID fields or inheritable mappings as identity. Preserve prior BusyBox work and
 keep stages 5–6 pending until this detour is qualified.
-The initial session foundation and service-private line engine are implemented;
-see that document's checkpoint for the remaining integration. Run
-`make test-userspace test-terminal-discipline` for their focused coverage.
-Service execution/UEFI launch tests now accept `SERVICE_TEST_MEMORY` (512M by
-default), giving OVMF/GRUB room for embedded test images before kernel entry.
+The signed terminal-service role now launches at normal init startup, in a
+separate session with UID/GID 3 and no device/launch/publication grants. Ordinary
+exec of its image does not acquire its role. The old kernel line discipline has
+been removed; kernel VFS calls use the bounded broker in kernel/tty/service.cpp.
+Kernel and controlled init/terminal diagnostic writes remain independent.
+Run `make test-userspace test-terminal-discipline test-terminal-transactions`.
+Service execution/UEFI launch tests accept SERVICE_TEST_MEMORY (512M default).
 
-The controlling-terminal control plane now includes /dev/tty, O_NOCTTY, explicit
-TIOCSCTTY, tcgetpgrp/tcsetpgrp/tcgetsid, SIGTTOU control stops/retry and session
-leader exit/reacquisition. Read docs/job-control.md for remaining data-path and
-service gates. The native test-userspace marker is
-`userspace: controlling terminal/foreground authority/lifetime passed`.
-Foreground pins reserve IDs independently of process-group membership; preserve
-that contract. VFS opened callbacks run after successful descriptor publication.
+The kernel owns /dev/tty, O_NOCTTY, TIOCSCTTY, foreground control, SIGTTIN/SIGTTOU
+admission, session-leader hangup and orphan-group HUP/CONT. ISIG/NOFLSH/TOSTOP and
+VINTR/VQUIT/VSUSP are supported; NCCS is now 12, so rebuild native applications.
+Cached orphan status updates only affected groups on relationship changes.
+Stop wait events publish only after all live threads park at the user-return gate.
+Foreground/owner changes use a sleepable authority gate; data leases never span
+input waits. Service and foreground epochs wake readers to recheck admission.
+Foreground pins reserve IDs independently of membership. VFS opened callbacks
+run after successful descriptor publication.
 
-The in-progress process-bound terminal VM helpers reserve/activate/retire/revoke
-adapter-owned NX regions, omit them from fork, and serialize activation against
-cross-process VM ownership. `share_process_space` refuses live terminal mappings;
-the future lifecycle coordinator must retire them before clone publication.
-Retirement swaps to inert backing and completes shootdown, but does not itself
-authorize foreground membership or coordinate service admission. Read the precise
-integration limits in docs/job-control.md. No live terminal enrollment is enabled.
-`make test-terminal-transactions` tests authenticated-connection correlation,
-failed-delivery preservation, uncertain exposed-delivery retirement and stale ACKs
-under sanitizers; it also compiles the production source with userspace flags.
+The native markers include `userspace: controlling terminal/foreground authority/lifetime passed`
+and `userspace: terminal service authority/hangup/restart passed`. Tests cover
+background I/O, orphan transitions, thread stops, role denial, singleton limits,
+blocked-reader service death, EIO/HUP and explicit restart after reclamation.
+Init reports later worker death without automatic restart. Request timeouts close
+admission and do not replay uncertain work. Keep copied buffers owned until
+completion; no user pointers, descriptor locks or file-position locks span waits.
+
+BusyBox's reviewed profile now enables ash job control. The maintained submodule
+has a local TUNIX_NATIVE-only per-job termios restoration change. `make test-busybox`
+drives Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and raw-job/shell restoration in a
+disposable ext2 fixture. Commit/publish tested submodule work before updating its
+gitlink; never replace the fork checkout. Normal installation remains stages 5–6.
+
+Direct terminal transport is unfinished. The VM helpers reserve/activate/retire/
+revoke adapter-owned NX regions and serialize activation against cross-process VM
+ownership. Fork preserves their virtual addresses with fresh zeroed, privately
+owned closed pages, including repeated raw fork; no live bytes or authority are
+inherited. This is the approved cache-safety policy, without a process-state page.
+No live terminal enrollment is enabled. Read docs/job-control.md before changing
+that contract. The direct coordinator must retire mappings before
+cross-process CLONE_VM, integrate descriptor/rights/exec/foreground lifetime,
+retain inert backing until quiescence, and preserve the same service fallback.
+`test-terminal-transactions` covers connection correlation, failed-copyout
+preservation, exposed-delivery uncertainty and stale acknowledgments under sanitizers.
+
+## Recoverable userspace copies
+
+Read `docs/checked-copy.md` before changing the helper or direct service dispatch.
+`TU_AT_CHECKED_COPY_V1` publishes an immutable RX user helper; `tunix_copy_checked`
+returns bytes not copied and never changes errno. Ordinary memcpy is unchanged.
+The leaf uses REP MOVSB, with recovery only for data-access page faults at that
+exact instruction, after normal demand/COW resolution. PKU is enforced; CET,
+reserved-bit, instruction-fetch and unrelated faults retain normal handling.
+No process-wide signal handler or per-call syscall/registration is installed.
+The helper is preserved across fork, replaced on exec and cannot be unmapped,
+made writable or re-keyed. Keep the native tests' observed interrupted-REP check,
+nested handler fault, partial residuals, PKU denial and concurrent VM mutation.
+Run test-userspace plus required MWAITX/AUTO/masked and UEFI service tests after
+changes. Successful copying is not proof of connection authority or message
+atomicity; terminal direct publication/revocation remains separate integration.

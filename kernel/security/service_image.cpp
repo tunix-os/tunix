@@ -3,6 +3,8 @@
 #include <kernel/service_policy.hpp>
 
 extern "C" {
+extern const uint8_t tunix_terminal_start[], tunix_terminal_end[];
+extern const uint8_t tunix_service_terminal_record_start[], tunix_service_terminal_record_end[];
 extern const uint8_t tunix_init_start[], tunix_init_end[];
 extern const uint8_t tunix_nic_driver_start[], tunix_nic_driver_end[];
 extern const uint8_t tunix_service_nic_record_start[], tunix_service_nic_record_end[];
@@ -20,6 +22,8 @@ struct Entry {
 };
 
 const Entry entries[] = {
+    {tunix_terminal_start, tunix_terminal_end, tunix_service_terminal_record_start,
+     tunix_service_terminal_record_end, Role::terminal},
     {tunix_init_start, tunix_init_end, tunix_service_init_record_start,
      tunix_service_init_record_end, Role::init},
     {tunix_edu_driver_start, tunix_edu_driver_end, tunix_service_edu_record_start,
@@ -58,6 +62,7 @@ bool initialize() {
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     console::write("service-image: Ed25519/SHA-512 verified init and edu-driver; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified nic-driver; identity only\n");
+    console::write("service-image: Ed25519/SHA-512 verified terminal-service; identity only\n");
     return true;
 }
 

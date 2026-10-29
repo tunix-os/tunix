@@ -10,6 +10,7 @@
 #include <new>
 #include <kernel/xstate.hpp>
 
+extern "C" char user_copy_start[], user_copy_instruction[], user_copy_recovery[], user_copy_end[];
 extern "C" char entry_text_start[], entry_text_end[], entry_data_start[], entry_data_end[];
 
 namespace kernel::user {
@@ -259,8 +260,18 @@ bool clone_regions(Space& child, const Space& parent) {
         if (region->kind == RegionKind::device) {
             return false;
         }
-        if (region->kind == RegionKind::terminal)
-            continue; // Fresh enrollment, never inherited mapping authority.
+        if (region->kind == RegionKind::terminal) {
+            // Raw fork also copies libc's cached pointers. Keep their addresses
+            // reserved, but give the child zeroed, permanently closed storage.
+            // Neither service bytes nor adapter authority cross this boundary.
+            auto* closed = new_region(region->begin, region->end, region->permissions);
+            if (!closed)
+                return false;
+            closed->kind = RegionKind::terminal;
+            closed->backing->terminal_retired = true;
+            insert_region(child, *closed);
+            continue;
+        }
         auto* storage = metadata(sizeof(Region));
         if (!storage) {
             return false;
@@ -606,15 +617,22 @@ bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned 
                 return false;
             continue;
         }
-        // A terminal reservation was deliberately omitted by clone_regions.
-        // Never retain its borrowed frames or turn them into ordinary COW pages.
-        if (entry & borrowed) {
-            const auto* original = parent.regions.find(address);
-            if (!original || original->kind != RegionKind::terminal ||
-                child.regions.find(address))
+        const auto* original = parent.regions.find(address);
+        if (original && original->kind == RegionKind::terminal) {
+            auto* destination = leaf(child, address, true);
+            if (!destination)
                 return false;
+            const auto closed = new_frame();
+            if (!closed)
+                return false;
+            // Zero is the transport's permanently closed state. Preserve only
+            // user read/write access; no live bytes, borrowed ownership or COW.
+            *destination = closed | present | user | nx | (entry & writable);
+            ++child.page_count;
             continue;
         }
+        if (entry & borrowed)
+            return false; // Device mappings cannot be inherited.
         auto* destination = leaf(child, address, true);
         if (!destination)
             return false;
@@ -833,6 +851,7 @@ Space* fork_space(Space& parent) {
         // The child cannot run before the parent's writable TLB entries drain.
         smp::shootdown(nullptr, 0, true, __atomic_load_n(&parent.active_cpus, __ATOMIC_ACQUIRE));
         child->hint = parent.hint;
+        child->checked_copy = parent.checked_copy;
         if (ok)
             for (unsigned i = 0; i < 32; ++i)
                 if (parent.attachments[i].context) {
@@ -916,8 +935,9 @@ static bool activate_borrowed(Space& space, uintptr_t address, void* owner,
                               RegionKind kind, unsigned permissions) {
     Guard guard(space);
     auto* region = space.regions.find(address);
-    if (!region || region->begin != address || region->kind != kind ||
-        region->backing->device_owner != owner || region->permissions) {
+    if (!owner || !region || region->begin != address || region->kind != kind ||
+        region->backing->device_owner != owner || region->permissions ||
+        (kind == RegionKind::terminal && region->backing->terminal_retired)) {
         return false;
     }
     if (kind == RegionKind::terminal &&
@@ -946,7 +966,7 @@ static bool activate_borrowed(Space& space, uintptr_t address, void* owner,
 static bool revoke_borrowed(Space& space, uintptr_t address, void* owner, RegionKind kind) {
     Guard guard(space);
     auto* region = space.regions.find(address);
-    if (!region || region->begin != address || region->kind != kind ||
+    if (!owner || !region || region->begin != address || region->kind != kind ||
         region->backing->device_owner != owner) {
         return false;
     }
@@ -1024,6 +1044,42 @@ bool retire_terminal(Space& space, uintptr_t address, void* owner, uint64_t iner
         __atomic_store_n(entry, (inert_physical + cursor - address) | flags, __ATOMIC_RELEASE);
     }
     region->backing->device_physical = inert_physical;
+    region->backing->terminal_retired = true;
+    --space.live_terminal_mappings;
+    ++space.generation;
+    smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool close_terminal(Space& space, uintptr_t address, void* owner) {
+    Guard guard(space);
+    auto* region = space.regions.find(address);
+    if (!owner || !region || region->begin != address || region->kind != RegionKind::terminal ||
+        region->backing->device_owner != owner || !region->permissions ||
+        region->backing->terminal_retired)
+        return false;
+
+    // Preparation has no externally visible effects. The bounded reservation
+    // size makes this stack array independent of client-supplied request lengths.
+    uint64_t closed[512];
+    const auto pages = (region->end - address) / 4096;
+    for (size_t i = 0; i < pages; ++i) {
+        closed[i] = new_frame();
+        if (!closed[i]) {
+            while (i)
+                release_frame(closed[--i]);
+            return false;
+        }
+    }
+    for (size_t i = 0; i < pages; ++i) {
+        auto* entry = leaf(space, address + i * 4096);
+        if (!entry || !(*entry & borrowed))
+            debug::panic("user-vm", "lost terminal leaf during close");
+        const auto flags = present | user | nx | ((*entry) & writable);
+        __atomic_store_n(entry, closed[i] | flags, __ATOMIC_RELEASE);
+    }
+    region->backing->device_owner = nullptr;
+    region->backing->device_physical = 0;
     region->backing->terminal_retired = true;
     --space.live_terminal_mappings;
     ++space.generation;
@@ -1357,6 +1413,7 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
          region && region->begin < address + bytes;
          region = space.regions.lower_bound(region->end)) {
         if (region->kind == RegionKind::device || region->kind == RegionKind::terminal ||
+            region->kind == RegionKind::user_helper ||
             (region->kind == RegionKind::shadow_stack) != shadow)
             return false;
         if (shadow && (region->begin != address || region->end != address + bytes))
@@ -1558,6 +1615,40 @@ bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes) {
     return transfer(space, address, const_cast<void*>(input), bytes, true);
 }
 
+bool install_copy_helper(Space& space) {
+    // user_copy.S embeds these limits without relocations in its CPL3 bytes.
+    static_assert(bottom == 0x10000 && top == 0x00007ffffffff000ull,
+                  "update the checked-copy assembly range checks with the VM ABI");
+    Guard guard(space);
+    const auto bytes = uintptr_t(user_copy_end) - uintptr_t(user_copy_start);
+    if (space.checked_copy || !bytes || bytes > 4096)
+        return false;
+    const auto address = space.regions.find_gap(space.hint, top, 4096);
+    if (!address)
+        return false;
+    auto* region = new_region(address, address + 4096, read | execute);
+    if (!region)
+        return false;
+    region->kind = RegionKind::user_helper;
+    region->backing->data = reinterpret_cast<const uint8_t*>(user_copy_start);
+    region->backing->file_bytes = bytes;
+    insert_region(space, *region);
+    space.checked_copy = address;
+    ++space.generation;
+    return true;
+}
+
+bool recover_copy_fault(const Space& space, uintptr_t& instruction, uint64_t error) {
+    // Exact data-access #PF only. Reserved-bit, instruction-fetch, shadow-stack
+    // and other error classes must retain their normal fatal/signal paths.
+    constexpr uint64_t allowed = 1 | 2 | 4 | 32; // Present, write, user, PKU.
+    if (!space.checked_copy || !(error & 4) || (error & ~allowed) ||
+        instruction != space.checked_copy + uintptr_t(user_copy_instruction) - uintptr_t(user_copy_start))
+        return false;
+    instruction = space.checked_copy + uintptr_t(user_copy_recovery) - uintptr_t(user_copy_start);
+    return true;
+}
+
 bool resolve_fault(Space& space, uintptr_t address, uint64_t error) {
     // User page faults only; reject reserved-bit and unsupported error classes.
     if (!valid_range(address, 1) || !(error & 4) || (error & ~uint64_t(0x17)))
@@ -1723,10 +1814,27 @@ bool terminal_mapping_self_test() {
         release_futex_key(key);
 
     // Neither a copied VM nor a second owner can inherit a live enrollment.
+    table(physical)[0] = 0x12345678; // Live response bytes must not leak to fork.
     auto* child = fork_space(*space);
-    ok = ok && child && !child->regions.find(address) && !root_mapping(child->root, address);
-    if (child)
+    const auto closed = child ? root_mapping(child->root, address) : 0;
+    ok = ok && child && child->regions.find(address) &&
+         (closed & (present | user | nx)) == (present | user | nx) &&
+         !(closed & (writable | borrowed | cow)) &&
+         (closed & address_mask) != physical && !table(closed & address_mask)[0] &&
+         !child->live_terminal_mappings &&
+         !activate_terminal(*child, address, &owner, read) &&
+         !activate_terminal(*child, address, nullptr, read) &&
+         !revoke_terminal(*child, address, nullptr) &&
+         !copy_from(*child, &value, address, sizeof(value));
+    if (child) {
+        auto* grandchild = fork_space(*child);
+        const auto again = grandchild ? root_mapping(grandchild->root, address) : 0;
+        ok = ok && again && (again & address_mask) != (closed & address_mask) &&
+             !table(again & address_mask)[0];
+        if (grandchild)
+            release_space(*grandchild);
         release_space(*child);
+    }
     const bool live_shared = share_process_space(*space);
     ok = ok && !live_shared;
     if (live_shared) {
@@ -1764,8 +1872,44 @@ bool terminal_mapping_self_test() {
         __atomic_sub_fetch(&space->process_owners, 1u, __ATOMIC_ACQ_REL);
         release_space(*space);
     }
-    ok = ok && activate_terminal(*space, shared, &owner, read | write) &&
-         revoke_terminal(*space, shared, &owner) && !space->live_terminal_mappings;
+    ok = ok && activate_terminal(*space, shared, &owner, read | write);
+    auto* writable_child = fork_space(*space);
+    const auto writable_closed = writable_child ? root_mapping(writable_child->root, shared) : 0;
+    ok = ok && (writable_closed & (present | writable | nx)) == (present | writable | nx) &&
+         !(writable_closed & (borrowed | cow)) &&
+         !table(writable_closed & address_mask)[0];
+    if (writable_child && (writable_closed & present)) {
+        // Even a malicious child changing its closed request storage cannot
+        // feed bytes to the parent or make its own descendant inherit them.
+        table(writable_closed & address_mask)[0] = UINT64_MAX;
+        auto* descendant = fork_space(*writable_child);
+        const auto mapping = descendant ? root_mapping(descendant->root, shared) : 0;
+        ok = ok && mapping && !table(mapping & address_mask)[0] &&
+             table(physical)[0] == 0x12345678;
+        if (descendant)
+            release_space(*descendant);
+    }
+    if (writable_child)
+        release_space(*writable_child);
+    for (size_t budget = 0; budget < 8; ++budget) {
+        frame_budget = budget;
+        auto* attempt = fork_space(*space);
+        frame_budget = SIZE_MAX;
+        if (attempt)
+            release_space(*attempt);
+        ok = ok && root_mapping(space->root, shared) && space->live_terminal_mappings == 1 &&
+             table(physical)[0] == 0x12345678;
+    }
+    frame_budget = 0;
+    const bool failed_close = close_terminal(*space, shared, &owner);
+    frame_budget = SIZE_MAX;
+    ok = ok && !failed_close && (root_mapping(space->root, shared) & address_mask) == physical &&
+         space->live_terminal_mappings == 1 && close_terminal(*space, shared, &owner) &&
+         !space->live_terminal_mappings && !close_terminal(*space, shared, &owner) &&
+         !revoke_terminal(*space, shared, &owner);
+    const auto closed_owned = root_mapping(space->root, shared);
+    ok = ok && !(closed_owned & borrowed) && (closed_owned & writable) &&
+         !table(closed_owned & address_mask)[0];
 
     release_space(*space);
     release_frame(physical);

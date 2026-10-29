@@ -11,6 +11,7 @@
 #include <tunix/capability.h>
 #include <tunix/ipc.h>
 #include <tunix/service.h>
+#include <tunix/terminal_service.h>
 #include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -859,6 +860,14 @@ int setpgid(pid_t pid, pid_t group) {
     return call(TU_SETPGID, pid, group);
 }
 
+int killpg(pid_t group, int sig) {
+    if (group < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return kill(-group, sig);
+}
+
 int kill(pid_t pid, int sig) {
     return call(TU_KILL, pid, sig);
 }
@@ -1089,4 +1098,8 @@ extern "C" int tunix_service_restart_device(uint32_t role, int scope,
 
 extern "C" int tunix_service_query(int scope, struct tunix_service_endpoint* result) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_QUERY, scope, pointer(result)));
+}
+
+extern "C" long tunix_terminal_service(unsigned operation, tunix_terminal_message* message) {
+    return call(TU_SERVICE_CONTROL, TU_SERVICE_TERMINAL, operation, pointer(message));
 }

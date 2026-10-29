@@ -9,6 +9,8 @@
 #include <time.h>
 #include <errno.h>
 #include <grp.h>
+#include <termios.h>
+#include <sys/ioctl.h>
 
 int tunix_pattern_test(void);
 /* Exercise syscall-backed libc helpers against Tunix, not Linux's ABI. */
@@ -62,6 +64,8 @@ int main(void) {
     child = fork();
     if (child < 0) return 1;
     if (!child) {
+        if (setsid() < 0 || ioctl(0, TIOCSCTTY, 0) < 0)
+            _exit(126);
         char* interactive[] = {"sh", "-i", NULL};
         execve("/bin/busybox", interactive, env);
         _exit(127);

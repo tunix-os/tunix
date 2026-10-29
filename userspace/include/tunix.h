@@ -349,6 +349,7 @@ pid_t tcgetpgrp(int);
 int tcsetpgrp(int, pid_t);
 pid_t tcgetsid(int);
 int kill(pid_t, int);
+int killpg(pid_t, int);
 int tgkill(pid_t, pid_t, int);
 int sigaction(int, const struct sigaction*, struct sigaction*);
 int sigprocmask(int, const sigset_t*, sigset_t*);

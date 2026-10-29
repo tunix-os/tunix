@@ -204,9 +204,9 @@ four-byte aligned. An invalid/unmapped completion word cannot provide notificati
 Exec clears the old image's completion word separately during replacement; this
 is not a joinable pthread exit and must not be interpreted as one. Threads
 are not individually waitpid children. Full pthread lifecycle/cancellation,
-vfork, namespaces and terminal job control are deferred. Session/group foundations
-are implemented; see [the terminal-service plan](job-control.md) for the staged
-controlling-terminal and userspace line-discipline work.
+vfork and namespaces are deferred. Sessions and terminal job control are implemented
+with a signed userspace line-processing service; see [the terminal-service plan](job-control.md)
+for the remaining direct-transport work and current qualification.
 
 User task creator references transfer to CPU-local retirement queues only after
 execution leaves the active stack and root. Each CPU has an ordinary pinned worker;
@@ -273,9 +273,11 @@ Session membership also permits SIGCONT across differing UIDs within the same
 session; ordinary signal credential and capability-mode checks remain enforced.
 Controlling-terminal ownership and foreground control are implemented; see
 [job control](job-control.md) for their acquisition, SIGTTOU and lifecycle rules.
-Automatic orphaned-group transitions and background terminal read/write checks
-remain future work; the initial line discipline does not generate foreground-group
-signals from keyboard input.
+Automatic orphaned-group HUP/CONT transitions and background read/write/control
+checks are implemented. The signed userspace discipline recognizes ISIG characters;
+the kernel targets only the current foreground group. Stop notifications wait for
+all live threads to reach the userspace-return gate. Direct shared terminal
+transport remains under development.
 
 Design references: [POSIX fork](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html),
 [termination](https://pubs.opengroup.org/onlinepubs/9799919799/functions/_exit.html),
@@ -926,3 +928,13 @@ Ext2 access/default ACLs, bounded POSIX.1e-style libc tools, nosuid/no_new_privs
 set-ID exec, auxv identity and secure_getenv are described in
 [writable filesystems](writable-filesystems.md), including locking, dirty-media
 refusal and limits. These APIs do not claim full POSIX or Linux compatibility.
+
+## Checked copies for service interfaces
+
+The private `tunix_copy_checked` primitive uses a kernel-supplied immutable RX
+helper discovered through `TU_AT_CHECKED_COPY_V1`. It returns uncopied bytes,
+preserves errno and may have written a destination prefix on failure. Ordinary
+memcpy is unchanged. Demand/COW faults resolve normally; only audited data-copy
+faults recover, without replacing application signal handlers or weakening PKU
+or CET. See [checked-copy.md](checked-copy.md) for the ABI and tests. This does
+not itself enable direct terminal transport or authenticate a shared request.

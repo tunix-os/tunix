@@ -22,6 +22,7 @@ inline bool call(int fd, tunix_device_request& r) {
 inline void check(bool ok, const char* reason) {
     if (!ok) {
         printf("device-user: FAILED %s errno=%d\n", reason, errno);
+        fflush(stdout); // _exit deliberately skips libc stream cleanup.
         _exit(1);
     }
 }

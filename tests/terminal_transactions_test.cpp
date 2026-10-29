@@ -85,5 +85,12 @@ int main() {
         assert(read.bytes == 2 && state.finish_read(1, read.id, true));
         state.flush_output();
     }
+    auto immediate = state.settings();
+    immediate.canonical = false;
+    immediate.minimum = 0;
+    assert(state.configure(immediate, true) == Result::accepted);
+    auto idle = state.begin_read(1, 20);
+    assert(idle.status == Transactions::Status::ready && idle.idle && !idle.bytes);
+    assert(state.finish_read(1, idle.id, true));
     puts("PASS: terminal read delivery/cancellation/stale ACK/flush transactions");
 }

@@ -233,8 +233,10 @@ extern "C" bool service_device_tests() {
     munmap(output, 4096);
     empty();
     int status;
-    check(waitpid(-1, &status, WNOHANG) == -1 && errno == ECHILD,
-          "failed start publishes no child");
+    // Init also owns the persistent terminal service now. There must be no
+    // waitable launch child; ECHILD would incorrectly require killing that peer.
+    check(waitpid(-1, &status, WNOHANG) == 0,
+          "failed start leaves no waitable child beside the terminal service");
     for (unsigned round = 0; round < 2; ++round) {
         launch = start();
         check(tunix_service_listen(launch.scope, "edu", SOCK_SEQPACKET, 1) == -1 && errno == EPERM,

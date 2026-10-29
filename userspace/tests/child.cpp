@@ -1,3 +1,5 @@
+#include <tunix/checked_copy.h>
+#include <sys/auxv.h>
 #include <tunix.h>
 #include <pthread.h>
 #include <tunix/capability.h>
@@ -47,6 +49,13 @@ extern "C" int main(int argc, char** argv, char** envp) {
     if (mxcsr != 0x1f80 || control != 0x037f)
         return 3;
 #if TUNIX_SELF_TESTS
+    if (argc == 2 && equal(argv[1], "checked-copy")) {
+        char result[8];
+        return getauxval(TU_AT_CHECKED_COPY_V1) &&
+                       !tunix_copy_checked(result, "exec", 5) && equal(result, "exec") &&
+                       tunix_copy_checked(result, reinterpret_cast<void*>(1), 1) == 1
+                   ? 43 : 99;
+    }
     if (argc == 2 && equal(argv[1], "credentials")) {
         uid_t real, effective, saved;
         gid_t groups[2];

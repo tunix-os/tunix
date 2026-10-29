@@ -1,0 +1,97 @@
+#include <tunix.h>
+#include <tunix/service.h>
+#include <tunix/terminal_service.h>
+#include <poll.h>
+
+#if TUNIX_SELF_TESTS
+namespace {
+void check(bool value, const char* text) {
+    if (value)
+        return;
+    write(2, "terminal-service: FAILED ", 25);
+    write(2, text, strlen(text));
+    write(2, "\n", 1);
+    _exit(96);
+}
+
+void collect(pid_t child, int code = 0) {
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == code,
+          "child result");
+}
+}
+
+extern "C" void terminal_service_tests(pid_t* service) {
+    check(tunix_service_start(TU_ROLE_TERMINAL) == -1 && errno == EAGAIN, "singleton admission");
+    auto child = fork();
+    check(child >= 0, "unsigned fork");
+    if (!child) {
+        check(tunix_terminal_service(TU_TERMINAL_BIND, nullptr) == -1 && errno == EPERM,
+              "ordinary bind refused");
+        tunix_terminal_message message{};
+        message.argument = SIGINT;
+        check(tunix_terminal_service(TU_TERMINAL_SIGNAL, &message) == -1 && errno == EPERM,
+              "ordinary signal authority refused");
+        char name[] = "/bin/terminal-service", entry[] = "--service-bootstrap";
+        char* arguments[]{name, entry, nullptr};
+        execve(name, arguments, nullptr);
+        _exit(97);
+    }
+    collect(child, 77); // Executing the signed pathname does not acquire its role.
+
+    int started[2];
+    check(!pipe(started), "blocked reader pipe");
+    const auto reader = fork();
+    check(reader >= 0, "blocked reader fork");
+    if (!reader) {
+        char byte = 'r';
+        if (write(started[1], &byte, 1) != 1)
+            _exit(98);
+        _exit(read(0, &byte, 1) == -1 && errno == EIO ? 0 : 98);
+    }
+    char ready;
+    check(read(started[0], &ready, 1) == 1, "blocked reader ready");
+    timespec settle{0, 10000000};
+    nanosleep(&settle, nullptr);
+    check(!kill(*service, SIGKILL), "kill service");
+    int status;
+    check(waitpid(*service, &status, 0) == *service && WIFSIGNALED(status) &&
+              WTERMSIG(status) == SIGKILL,
+          "service retirement");
+    check(tunix_terminal_service(TU_TERMINAL_STATUS, nullptr) == 0, "retired binding closed");
+    collect(reader);
+    close(started[0]);
+    close(started[1]);
+    child = fork();
+    check(child >= 0, "closed client fork");
+    if (!child) {
+        char byte;
+        pollfd descriptor{0, POLLIN, 0};
+        // Diagnostic writes are intentionally unavailable to this ordinary
+        // child after service loss. Report through exit status, not the terminal.
+        if (read(0, &byte, 1) != -1 || errno != EIO || write(1, "x", 1) != -1 || errno != EIO ||
+            poll(&descriptor, 1, 0) != 1 || !(descriptor.revents & POLLHUP))
+            _exit(98);
+        _exit(0);
+    }
+    collect(child);
+    *service = -1;
+    for (unsigned attempt = 0; attempt < 500; ++attempt) {
+        *service = tunix_service_start(TU_ROLE_TERMINAL);
+        if (*service > 0)
+            break;
+        check(errno == EAGAIN, "restart admission");
+        timespec pause{0, 1000000};
+        nanosleep(&pause, nullptr);
+    }
+    check(*service > 0, "restart after reclamation");
+    for (unsigned attempt = 0;
+         attempt < 500 && !tunix_terminal_service(TU_TERMINAL_STATUS, nullptr); ++attempt) {
+        timespec pause{0, 1000000};
+        nanosleep(&pause, nullptr);
+    }
+    check(tunix_terminal_service(TU_TERMINAL_STATUS, nullptr) == 1, "fresh binding readiness");
+    const char passed[] = "userspace: terminal service authority/hangup/restart passed\n";
+    write(1, passed, sizeof(passed) - 1);
+}
+#endif

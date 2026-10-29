@@ -14,6 +14,7 @@ public:
         Status status = Status::pending;
         uint64_t id = 0;
         size_t bytes = 0;
+        bool idle = false; // VMIN=0 without data, distinct from consuming EOF.
         uint8_t data[transfer_limit]{};
     };
 

@@ -1,250 +1,171 @@
 # Job control and the userspace terminal service
 
-Approved scope: kernel sessions/process groups and terminal authority; userspace
-line processing from its first service implementation; direct userspace transport
-where authority can be enforced. BusyBox stages 3–4 are preserved; normal shell
-installation (5–6) follows this detour. This document distinguishes work in
-progress from runtime functionality. No new shell behavior is claimed yet.
+Tunix now runs a signed userspace terminal service for the physical PS/2 console.
+The kernel owns sessions, process groups, foreground authority, VFS endpoints,
+keyboard IRQ/decoding and display sinks. Userspace owns canonical editing, echo,
+byte transformations, termios state and signal-character recognition. The previous
+kernel line discipline has been removed. Kernel logs and the controlled init and
+terminal roles' diagnostic output remain independent of the service.
 
-## Delivery sequence
+## Delivery status and remaining work
 
-1. Extend the existing identity registry with sessions, setsid/getsid, transactional
-   setpgid validation and same-session SIGCONT permission. Qualify inheritance,
-   leaderless lifetimes, cross-session refusal and identity reuse in native tests.
-2. Introduce explicit terminal identity, session ownership, foreground groups and
-   native tty-control ABI. Add controlling-terminal acquisition/O_NOCTTY and
-   /dev/tty. Init establishes the interactive session; services do not acquire it.
-3. Implement the line discipline in userspace, with bounded canonical/noncanonical
-   queues, editing/echo, termios changes and ISIG events. Test production state
-   transitions on the host before service integration. Remove kernel line
-   processing when the service becomes the normal backend; do not maintain two
-   production disciplines. Kernel diagnostic output remains independent.
-4. Launch the supervised terminal service through reviewed signed-role policy.
-   Wire PS/2 input and console output to scoped endpoints, service-backed VFS I/O,
-   readiness, flush/configuration barriers and failure/hangup handling.
-5. Add direct shared transport and libc dispatch with authority-safe enrollment,
-   backpressure, cancellation, fork/exec/dup/transfer and syscall-path coherence.
-6. Complete orphan-group/hangup behavior, stopped-thread accounting, and background
-   read/write/control rules. Enable ash job control in the disposable fixture and
-   qualify Ctrl-C/Ctrl-Z, pipelines, jobs/bg/fg and terminal-mode restoration.
+Implemented:
 
-## Ownership and synchronization
+1. Sessions, setsid/getsid, transactional setpgid and same-session SIGCONT permission.
+2. Controlling-terminal acquisition, O_NOCTTY, /dev/tty, foreground queries/handoff,
+   session-leader hangup and identity pins that prevent foreground PID reuse.
+3. Bounded userspace canonical/noncanonical line processing and read transactions.
+4. Signed-role launch, kernel-mediated request transport, keyboard/display bridging,
+   readiness, service retirement, explicit restart after reclamation, and hangup.
+5. SIGTTIN/SIGTTOU data/control admission, ISIG/NOFLSH/TOSTOP, orphan transitions,
+   and stopped-process reporting after all live threads reach the userspace gate.
+6. Native BusyBox job control in the disposable ext2 fixture, including PS/2
+   Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and shell/job terminal-mode restoration.
 
-Reuse user_registry.cpp's indexed identities and group membership. A group owns a
-session reference; IDs remain reserved while their objects require them. Process
-relationship mutations use the existing short relationship lock. Allocate first,
-validate and publish atomically, reclaim outside locks. Exec/group mutations must
-agree on their commit order. Queue/relationship/task lock order remains explicit.
+Still outstanding: direct shared transport, libc dispatch and enrollment,
+process/descriptor/foreground revocation hooks for that transport, adversarial
+concurrent direct-client qualification, and the final regression matrix. No live
+process-bound terminal mappings are currently published. All application terminal
+calls use the kernel-mediated path to the same userspace service, including
+cross-process CLONE_VM. Normal shell installation remains BusyBox stages 5–6;
+Bash is still the default until this detour is finished.
 
-The kernel owns terminal identity, controlling session, foreground group and
-service binding generation. Userspace owns editing, echo, byte transformations,
-termios-driven processing and pending line data. The service gets terminal-scoped
-signal-event authority, never unrestricted permission to signal arbitrary PIDs.
-Terminal event targeting, background-access restrictions and session permissions
-are kernel decisions. PS/2 hard IRQ remains bounded and allocation-free.
+Fork children inherit permanently closed terminal mappings at the same virtual
+addresses. This keeps libc cache pointers safe even after a raw fork syscall;
+children must enroll afresh. The closed pages contain no parent data or service
+authority, retain their read/write protections and are owned by the child's VM.
+Further forks receive fresh zeroed pages rather than copies of client-written
+closed storage. No general process-state page is introduced.
 
-Kernel waits must not hold descriptor, file-position, terminal-state or process
-relationship locks. Every asynchronous operation has an owning enrollment until
-completion/cancellation. Failure revokes the binding and wakes waiters; restarting
-creates a fresh generation, without replaying uncertain writes or keystrokes.
+## Authority and locking
 
-## Direct transport is an authority boundary
+The identity registry owns session/group references and terminal foreground pins.
+The short relationship lock serializes ownership and membership publication.
+Allocate before taking it; signal delivery and object destruction happen afterward.
+An affected-group cache tracks orphan status at publication, membership, session,
+exit and reparent transitions. A mutation visits each affected group once, never
+scans the global process registry. Terminal admission reads the cached result.
+A non-orphaned-to-orphaned transition with stopped members queues retained group
+references for HUP then CONT outside the lock. Default terminal stop signals are
+ignored in orphaned groups; SIGSTOP remains unconditional.
 
-A shared ring is not proof of the writer's PID. Ordinary transferable/inheritable
-shared objects alone cannot enforce foreground-process access. Requests must not
-trust client-supplied PID, group, credentials or generation as authorization.
+A sleepable terminal authority gate serializes foreground/owner changes against
+admitted kernel-mediated data transactions. Readers release their shared lease
+before waiting for input. Authority epochs wake sleeping readers to recheck access.
+Session-leader exit detaches ownership before resuming jobs, flushes service state,
+and marks the old session hung up. Reads/writes from that session then fail EIO;
+poll reports HUP. A fresh session can acquire the terminal independently.
 
-The direct path needs kernel-established process-specific enrollment and ordered
-revocation: stop service admission, retire in-flight accesses, invalidate old
-access, then commit a new foreground/configuration epoch. Fork, cross-process
-CLONE_VM, descriptor transfer and exec require explicit treatment. Where a private,
-revocable enrollment cannot be established, use the syscall path to the SAME
-service rather than relaxing protection. No silent data-path bypass for raw
-syscalls. Old input mappings must never receive new foreground input.
+Background reads send SIGTTIN, or return EIO when it is blocked/ignored or the
+group is orphaned. TOSTOP writes and modifying terminal controls use SIGTTOU;
+blocked/ignored SIGTTOU permits them, while orphaned unsuppressed access fails EIO.
+Default stops retry the interrupted terminal syscall after continuation; caught
+handlers follow EINTR/SA_RESTART. Poll does not generate job-control signals.
+The native termios ABI now has twelve control-character slots, including VINTR,
+VQUIT and VSUSP. Native applications must be rebuilt; this is not a Linux ABI.
+Timed reads, additional VMIN values, PTYs and extra terminals remain future work.
 
-Configuration and flush acknowledgments define completion. Buffer capacities and
-request credits are bounded; no unbounded allocation per keystroke. Direct
-requests can avoid kernel entries while runnable; parking/wakeup, authority
-changes and endpoint setup remain kernel operations. No performance claim before
-measurement with verified placement and actual hardware-wait qualification.
+## Service transport and lifetime
 
-## Validation gates
+`Role::terminal` is a singleton software role launched only by compiled init policy,
+with UID/GID 3, no device grants and no delegated launch/publication rules. It starts
+in its own session and never acquires a controlling terminal. The kernel verifies
+its embedded image and signed record. Executing `/bin/terminal-service` ordinarily
+does not grant a role. The private service operation authenticates the live role
+and registered owner, never a supplied PID. Signal requests can target only the
+current terminal foreground group, and only INT, QUIT or TSTP.
 
-Native process/session tests, host line-discipline/protocol tests under sanitizers,
-and adversarial client tests precede interactive qualification. Cover malformed
-requests, stale generations, service death, queue saturation, interrupted I/O,
-failed copyout, PID reuse, concurrent fork/exec/exit, blocked/ignored job-control
-signals and orphan transitions. Preserve existing namespace/descriptor/service
-limits. Run BIOS and UEFI KVM fixtures sequentially, debug and production profiles,
-Bash/keytest regressions and MWAITX/AUTO/masked service execution. Keep logs and
-runner evidence under BUILD_DIR. PTYs, extra terminals and rendering services can
-reuse these contracts but are not prerequisites for the initial console service.
+`kernel/tty/service.cpp` owns 32 copied request slots and a 4096-byte raw-input queue.
+Each slot owns its bytes and a monotonic correlation ID. No caller buffer or stack
+pointer survives submission. Credit waits and completion waits hold no descriptor,
+file-position, relationship or broker lock. The broker lock can query the role
+ledger; role revocation drops the ledger lock before closing the broker. No user
+copy, display output or signal posting occurs while the broker lock is held.
 
+A request has a five-second deadline. An unresponsive service closes admission and
+wakes retained callers; uncertain requests are not replayed. Role loss on exec/exit
+closes the binding before reclamation. Ordinary callers receive EIO/HUP while the
+service is absent; there is no ordinary-output bypass to a second line discipline.
+Init reports worker death without automatically restarting it. Tests explicitly
+kill, collect and restart after the singleton ledger charge is reclaimed.
 
-## Implementation checkpoint
+The worker serializes the production `Discipline` and `Transactions` engines.
+They have a 4096-token input queue, 256-byte canonical line/transfer bound and
+8192-byte output queue. Output drains before completion, so TCSADRAIN has no
+outstanding service transmit queue. Configuration/flush replies publish readiness.
+The kernel copies read results before acknowledging delivery. Failed copyout
+preserves input; duplicate/stale/wrong-connection acknowledgments cannot consume it.
+An already copied result is not replayed if its completion races flush or failure.
 
-The session foundation is implemented in user_registry.cpp and exposed through
-setsid/getsid. Session references follow group lifetime; ID records reserve the
-SID through leader exit, and group mutations validate parent/exec/session state
-under the relationship lock. Session creation and mutation retain capability-mode
-restrictions. Same-session SIGCONT permission applies to process/group and native
-thread-directed delivery without relaxing other signal permission checks.
-Native identity tests cover inherited sessions, session-leader restrictions,
-cross-session group refusal, leaderless SID reservation under PID churn and
-same-session/cross-session SIGCONT with different unprivileged UIDs.
+For future direct clients, the transaction ledger distinguishes an unexposed
+snapshot from an exposed response. Withdrawal preserves unexposed input but
+consumes an exposed unacknowledged snapshot: its outcome is uncertain. The adapter
+must supply authenticated connection identity, mark exposure before publication,
+and drain publications before withdrawal. Local IDs alone are not authority.
 
-The service-private line engine is in userspace/services/terminal/discipline.*.
-It has 4-Ki-token input, 256-byte line and 8-KiB output bounds, retaining the
-existing fixed eight-space input tab policy. The larger output bound lets a
-full line of tabs be erased without permanently exceeding queue capacity.
-It supports peek/acknowledge input and output, explicit backpressure, canonical
-record boundaries, EOF, noncanonical VMIN 0/1, editing, output transformation,
-signal events and NOFLSH. Zero special-character values disable them. No timer,
-Unicode editing or signal authority is implemented inside the engine.
-The settings structure is service-private, not a new public termios ABI.
+## Process-bound mapping foundation
 
-`make test-terminal-discipline` runs the production engine under ASan/UBSan and
-compiles it with native userspace flags. The native userspace suite checks session
-behavior. The engine is not yet linked into a running terminal service. The old
-kernel terminal remains active until the service cutover; this is temporary
-migration state, not a second intended production backend. The controlling-terminal control plane described below is now implemented.
-Service launch/transport, direct-path enrollment, automatic orphan-group
-transitions, data-path hangup and interactive shell job control remain outstanding.
+`RegionKind::terminal` uses adapter-owned NX backing and dedicated reserve,
+activate, retire and revoke operations. Ordinary copy/futex/mprotect/munmap cannot
+mutate or transfer it. Activation and `share_process_space` share the VM topology
+lock; a live mapping count makes the sharing guard constant-time. Another process
+owner cannot publish while live mappings remain, and activation requires exactly
+one process owner. Ordinary threads do not increment that count.
 
-Validation for this checkpoint is retained in BUILD_DIR/job-control-results.json
-and job-control-*.log: native userspace/session tests, sanitizer/native compilation
-of the line engine, required MWAITX (actual hardware attempts, zero PAUSE), AUTO,
-masked fallback, UEFI controlled-service launch, Bash/PS2 and production service
-demo all passed. These are functional emulator checks, not performance evidence.
-The UEFI runner initially exhausted GRUB memory at 128 MiB before kernel entry;
-service tests now use SERVICE_TEST_MEMORY=512M by default and the retry passed.
+Retirement replaces present PTEs with prepared inert backing, preserves access
+permissions, and completes a TLB shootdown before returning. `close_terminal`
+prepares VM-owned zeroed pages, with allocation failure leaving the live mapping
+unchanged; success transfers closed-page lifetime to VM teardown. The lower-level
+`retire_terminal` variant retains adapter ownership of explicitly supplied inert
+backing. The service must
+first close admission and drain publications. Neither old nor inert backing may
+receive later replies. Keep inert mappings/backing until client quiescence or VM
+teardown; bound retained credits and use the syscall path when they are exhausted.
+No retired binding may reactivate. The VM helper alone does not authorize a
+foreground process or establish descriptor authority.
 
+Cross-process CLONE_VM will retire both owners' direct access before publication;
+both remain on mediated admission until exclusivity and fresh enrollment. Ordinary
+MAP_SHARED IPC and same-process threads are not disqualified. Descriptor close,
+replacement, rights attenuation, transfer, fork and exec must all remain coherent
+with direct access. These are still integration gates, not current guarantees.
 
-## Controlling-terminal control plane
+Transparent libc dispatch will use the approved recoverable userspace-copy
+facility described in [checked-copy.md](checked-copy.md). It preserves ordinary
+memcpy and application signal handlers, with exact kernel-supplied instruction
+fixups and residual accounting. Copy completion alone does not prove that a
+connection remained live. Protocol sequencing and revocation remain integration
+gates; terminal calls still use the mediated path until those are qualified.
 
-`TerminalAuthority` is boot-owned for the initial console. Session ownership,
-foreground group and binding generation are serialized by the existing process
-relationship lock. Terminal group pins additionally reserve the numeric ID after
-its group becomes empty; tcgetpgrp cannot accidentally identify a reused PID.
-Session references and group pins are reclaimed after unlocking. No signal posting,
-checked user copy or sleeping callback occurs under the relationship lock.
+## Validation
 
-`tcgetpgrp`, `tcsetpgrp` and `tcgetsid` use checked native ioctls. Queries require
-that this terminal belongs to the caller's session. Handoff requires a group in
-that session. An unblocked/unignored SIGTTOU stops a non-orphaned background
-caller group; default-stop continuation retries this terminal syscall. A caught
-handler observes EINTR unless SA_RESTART is set. Orphaned background control
-returns EIO; blocked or ignored SIGTTOU permits the control operation. Current
-orphan checks examine only the selected group's members on this infrequent
-control path. Maintained orphan accounting is still required before hot-path
-read/write enforcement and automatic orphan transition signals.
+`make test-terminal-discipline test-terminal-transactions` runs production engines
+under ASan/UBSan and compiles them with native flags. `make test-userspace` checks
+session/group lifetimes, control and background I/O, orphan HUP/CONT, all-thread
+stops, unsigned-role refusal, singleton admission, blocked-reader service death,
+hangup and explicit restart. Bootstrap VM tests cover mapping ownership, permission
+refusal, closed fork inheritance, sharing exclusion, inert replacement and revocation in
+private inactive address spaces. They do not qualify live direct-client retirement.
 
-`/dev/tty` is a mode-0666, session-checked alias (ENXIO without ownership).
-Descriptors retain the physical terminal association; transferring/inheriting one
-does not confer controlling-session authority. `/dev/tty0` can automatically
-acquire an unowned terminal for an ordinary session leader, unless O_NOCTTY is
-specified. The nonfailing VFS `opened` callback runs only after successful FD
-publication, outside namespace/descriptor locks. Failed opens do not acquire.
-`/dev/console` never implicitly acquires; TIOCSCTTY with argument zero provides
-explicit acquisition. Nonzero arguments and terminal stealing are refused.
-Controlled roles, including init, never acquire through these operations, and
-capability mode cannot mutate foreground ownership. Interactive fork children
-have no controlled role and can establish their own terminal session.
+`make test-keyboard` and `test-keyboard-uefi` exercise real PS/2 input and rendered
+output. `make test-busybox` uses a disposable ext2 root and drives the interactive
+ash job-control cases through QMP key injection. The maintained BusyBox fork has
+a TUNIX_NATIVE-only per-job termios preservation change; normal upstream behavior
+is unchanged. The host runner accepts Tunix's signal-name job statuses (TSTP/TTIN)
+as well as the word Stopped. Initial qualification caught that runner assumption;
+the retained retry passes the full interactive sequence.
 
-Closing descriptors preserves session ownership. Session-leader exit detaches
-ownership, advances the generation, and signals the retained foreground group
-with SIGHUP then SIGCONT. A new session can then acquire the terminal. This does
-not yet flush/reset the old kernel line queues or provide service transport
-hangup semantics: those are part of the userspace-service cutover. Normal init
-has not yet been switched to establish its interactive child's controlling tty.
-
-Native terminal_control_tests cover no-ctty/explicit/automatic acquisition,
-failed-open rollback, cross-session and confinement refusals, nonleader refusal,
-SIGTTOU stop/continuation retry, orphan EIO, ignored-signal reclaim, retained empty
-foreground IDs, close persistence, leader-exit HUP/CONT and reacquisition. The
-existing kernel line discipline remains transitional; these control tests do
-not claim background read/write enforcement or interactive ash job control.
-
-Normative references: [POSIX tcsetpgrp](https://man7.org/linux/man-pages/man3/tcsetpgrp.3p.html)
-and [POSIX tcgetpgrp](https://man7.org/linux/man-pages/man3/tcgetpgrp.3p.html).
-
-Control-plane validation is retained in BUILD_DIR/terminal-control-results.json
-and terminal-control-*.log. Native control tests, explicit MWAITX (hardware
-attempts, zero PAUSE), AUTO, masked fallback, UEFI service launch, Bash/PS2,
-production service demo and UEFI keyboard/rendered-pixel checks passed. One UEFI
-run timed out in firmware before kernel entry; the identical retry passed and
-the initial log is retained separately. The final native run additionally checks
-caught SIGTTOU/EINTR and failed user-copy preservation of foreground state.
-
-## Read-delivery transaction foundation
-
-The service-private `transactions.*` layer wraps the line engine with one admitted
-read snapshot per terminal and a 256-byte transfer bound. Completion uses a
-service-issued monotonic ID and a private token count, never a client-supplied
-consume count. Explicit failed-delivery acknowledgments preserve input;
-duplicate/stale or wrong-connection acknowledgments fail. Connection identity is
-supplied by trusted transport enrollment, never a request field. Withdrawal
-preserves an unexposed snapshot, but consumes an exposed, unacknowledged snapshot:
-its outcome is uncertain and must not be replayed to a replacement connection. Input flush and flushing signal events invalidate outstanding delivery;
-failed configuration and NOFLSH preserve it. Identity exhaustion refuses further
-admission rather than wrapping. Transport bindings must independently distinguish
-service incarnations: these local IDs are correlation, not authentication.
-
-`make test-terminal-transactions` runs production code under ASan/UBSan and
-compiles it with native userspace flags. The layer is not yet connected to IPC
-or a supervised process. The adapter must serialize calls, authenticate connection
-ownership, account for delivered snapshots during foreground/revocation barriers,
-and handle output delivery separately. No direct-client authority or live service
-cutover is implied by these isolated tests.
-
-## Approved direct-access decision
-
-The user selected kernel-managed, process-bound terminal mappings, coordinated
-revocation on foreground changes, and fresh enrollment after fork/exec. Cross-
-process CLONE_VM uses kernel-mediated admission to the same userspace service.
-Ordinary threads and ordinary MAP_SHARED IPC remain eligible; this restriction
-is terminal-specific, not a global IPC restriction. Both owners of a shared
-address space are ineligible until exclusivity is restored and enrollment repeats.
-
-## Process-bound VM implementation (integration in progress)
-
-`RegionKind::terminal` uses adapter-owned backing and dedicated reserve, activate,
-retire and revoke operations. Regions are NX, optionally read-only, omitted from
-COW children, and unavailable to ordinary user-copy, futex, mprotect and munmap.
-The trusted adapter owns both live and inert backing through the relevant TLB
-shootdowns. The VM primitive does not itself authorize foreground membership.
-
-Activation and `share_process_space` use the same address-space topology lock.
-A live-terminal count makes the sharing guard constant-time. A second process
-owner cannot publish while live terminal mappings remain, and activation cannot
-succeed with multiple owners. Ordinary threads do not increment this owner count.
-The current clone caller fails closed with EAGAIN if the coordinator has not yet
-retired a live enrollment. No live terminal enrollments are published today, so
-existing cross-process CLONE_VM behavior is unchanged. The forthcoming coordinator
-must retire them before this guard rather than exposing that transient to libc.
-
-Retirement replaces present PTEs with preallocated inert backing, preserving
-permissions, then completes a TLB shootdown before returning. This avoids a missing
-mapping window for a racing client. The adapter must first close service admission,
-drain publications and initialize permanently closed response/control state.
-Neither old nor inert backing may receive subsequent service replies. Stale writes
-to an inert request ring confer no authority. A retired mapping cannot reactivate;
-a new enrollment uses fresh authority and backing. Reclaim only after client
-quiescence or address-space teardown; bound retained mappings and fall back to
-syscall admission when those credits are unavailable. These are coordinator
-requirements, not guarantees provided by the VM helper alone.
-
-Bootstrap VM self-tests exercise wrong owner/kind, NX/read-only protection,
-ordinary-copy/futex/remap refusals, fork omission, sharing/activation exclusion,
-inert replacement and final revocation. These use private inactive address spaces;
-they are not evidence of live concurrent userspace revocation. Service transport,
-foreground barriers, libc enrollment and interactive job-control qualification
-remain outstanding. The normal terminal still uses the transitional kernel
-backend until the userspace service and its lifecycle adapter are ready together.
-
-Validation is retained in BUILD_DIR/terminal-mapping-results.json and its logs:
-native userspace/VM boot, sanitizer transaction/discipline checks, required MWAITX,
-AUTO, masked fallback, UEFI controlled-service launch, AMD userspace DMA/IRQ and
-the production service demo pass. MWAITX and AUTO recorded real hardware attempts
-with zero PAUSE fallback; the masked profile recorded no hardware attempts. These
-are functional regression results, not terminal-service or performance evidence.
+Run required MWAITX, AUTO and masked service-execution checks sequentially, plus
+BIOS/UEFI, production, Bash and device regressions. Preserve logs under BUILD_DIR.
+These are functional emulator results, not hardware performance measurements.
+Earlier checkpoints are retained in terminal-control-results.json and
+terminal-mapping-results.json. `build/terminal-service-results.json` records the
+current mediated-service matrix with log hashes and retained failed attempts.
+Native and UEFI suites cover closed fork inheritance and owned retirement; required
+MWAITX, AUTO and masked profiles pass, with hardware attempts and zero PAUSE in
+the required hardware profile. BusyBox jobs/pipelines/mode restoration, production
+service demo, Bash, UEFI keyboard rendering and AMD DMA/IRQ regressions also pass.
+These checks do not qualify direct-client lifecycle integration. Device regression
+updates account for init's persistent terminal child and its pre-service stdout
+initialization; the runner now rejects unexpected panics without waiting for timeout.
+Repeat the relevant matrix after direct-path integration.

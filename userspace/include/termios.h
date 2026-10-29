@@ -3,6 +3,12 @@
 
 // Expose supported controls to upstream preprocessor feature checks.
 #define NCCS TU_NCCS
+#define VINTR TU_VINTR
+#define VQUIT TU_VQUIT
+#define VSUSP TU_VSUSP
+#define ISIG TU_ISIG
+#define NOFLSH TU_NOFLSH
+#define TOSTOP TU_TOSTOP
 #define VEOF TU_VEOF
 #define VERASE TU_VERASE
 #define VKILL TU_VKILL

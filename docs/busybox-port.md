@@ -58,8 +58,12 @@ head, kill, ln, ls, mkdir, mv, printf, pwd, rm, rmdir, sed, sh, tail, test, touc
 true and wc. Ash uses normal PATH lookup and fork/exec, with internal globbing
 and canonical terminal input. Plain executable scripts fall back to `/bin/sh`;
 BusyBox's own re-exec path is `/bin/busybox`, since `/proc/self/exe` is unavailable.
-There is no job control, fancy line editor, networking or standalone applet
-lookup. `times` and `ulimit` explicitly fail: process CPU accounting and the
+The native profile now enables job control. The terminal detour adds a signed
+userspace line discipline and kernel foreground/signal authority; the disposable
+fixture exercises Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and terminal-mode restoration.
+A TUNIX_NATIVE-only ash change saves stopped-job termios and restores it on fg,
+while restoring shell modes on stop/signal. Fancy line editing, networking and
+standalone applet lookup remain disabled. `times` and `ulimit` explicitly fail: process CPU accounting and the
 traditional complete resource-limit interface are not implemented. Special-node
 copying also fails explicitly. Root-only passwd/group descriptions are not an
 account database; filesystem credentials and numeric ownership still apply.
@@ -87,7 +91,8 @@ Native libc now provides:
   character decoding. Imported algorithms retain their license and source hashes.
 
 Path constants do not create nodes. No resolver, Linux syscall shim, setuid
-BusyBox, terminal job control or new kernel authority is introduced.
+BusyBox or ambient kernel authority is introduced. Terminal-service authority
+comes only from its separate compiled signed-role policy.
 
 ## Validation
 
@@ -118,3 +123,16 @@ preserving init's service authority. Stage 6 will qualify the resulting default
 boot flow across BIOS/UEFI and filesystem profiles. Neither is part of this
 checkpoint. Existing Bash remains available and its regression still applies
 when shared libc or native-wrapper contracts change.
+
+## Job-control detour
+
+`CONFIG_ASH_JOB_CONTROL=y` is now part of the reviewed profile. The guest fixture
+creates an interactive session and explicitly acquires its controlling terminal.
+`tools/ahci_test.py` drives foreground cat, background-read SIGTTIN, jobs/bg/fg,
+stopped pipelines, Ctrl-C and `mode-job` through PS/2. `tests/terminal_mode_job.c`
+checks that a resumed raw-mode job regains its own settings; the echoed shell
+commands between stop and fg exercise restoration of the shell's canonical mode.
+These tests continue using a disposable ext2 root, not the user's normal images.
+The superproject's normal shell remains Bash while direct terminal transport is
+being completed. BusyBox fork edits are local until separately committed/tested
+and published according to the submodule workflow.

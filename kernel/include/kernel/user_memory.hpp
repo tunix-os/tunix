@@ -45,6 +45,7 @@ struct Space {
     uintptr_t image_entry = 0, image_phdr = 0, image_base = 0, interpreter_base = 0;
     unsigned image_phnum = 0;
     uintptr_t initial_shadow = 0;
+    uintptr_t checked_copy = 0; // Immutable executable helper; zero before ELF setup.
     uintptr_t tls_layout = 0;
 };
 
@@ -55,7 +56,8 @@ bool activate_device(Space&, uintptr_t address, void* owner);
 bool revoke_device(Space&, uintptr_t address, void* owner);
 
 // Trusted terminal adapter owns backing through revocation/shootdown. These
-// reservations cannot be copied, futex-keyed, remapped, or inherited by fork.
+// reservations cannot be copied, futex-keyed or remapped. Fork inherits their
+// addresses as privately owned zeroed (closed) storage, never live authority.
 // Enrollment must serialize process-owner changes; these helpers alone do not
 // establish a process identity or authorize a client connection.
 uintptr_t reserve_terminal(Space&, uint64_t physical, size_t bytes, void* owner);
@@ -67,8 +69,14 @@ bool activate_terminal(Space&, uintptr_t address, void* owner, unsigned permissi
 // (and writable if originally writable) until explicit reclamation. Never recycle
 // its address or reactivate it while a client might still hold the old pointer.
 bool retire_terminal(Space&, uintptr_t address, void* owner, uint64_t inert_physical);
+// Production retirement variant: allocate VM-owned zeroed closed pages first,
+// commit under topology, then shoot down. Failure leaves live backing
+// untouched. Success releases the adapter from retaining inert frames until exit.
+bool close_terminal(Space&, uintptr_t address, void* owner);
 bool revoke_terminal(Space&, uintptr_t address, void* owner);
 
+bool install_copy_helper(Space&);
+bool recover_copy_fault(const Space&, uintptr_t& instruction, uint64_t error);
 bool valid_range(uintptr_t address, size_t bytes);
 Space* create_space();
 Space* fork_space(Space& parent);

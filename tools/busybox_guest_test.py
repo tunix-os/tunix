@@ -23,6 +23,8 @@ def main():
                               '-o', str(output / 'pattern.o')], check=True)
     subprocess.run(wrapper + [str(root / 'tests/busybox_guest.c'), str(output / 'pattern.o'),
                               '-o', str(output / 'guest.elf')], check=True)
+    subprocess.run(wrapper + [str(root / 'tests/terminal_mode_job.c'),
+                              '-o', str(output / 'mode-job.elf')], check=True)
     with tempfile.TemporaryDirectory(prefix='fixture-', dir=output) as temporary:
         temporary = Path(temporary)
         image = temporary / 'root.img'
@@ -31,7 +33,8 @@ def main():
         with image.open('rb') as source, volume.open('wb') as target:
             source.seek(root_image.FIRST)
             shutil.copyfileobj(source, target)
-        files = [(build / 'userspace/root-demo.elf', '/bin/root-demo-original', '0100755'),
+        files = [(output / 'mode-job.elf', '/bin/mode-job', '0100755'),
+                 (build / 'userspace/root-demo.elf', '/bin/root-demo-original', '0100755'),
                  (output / 'guest.elf', '/bin/root-demo', '0100755'),
                  (args.busybox.resolve(), '/bin/busybox', '0100755'),
                  (root / 'tests/busybox_shell.sh', '/etc/busybox-tests', '0100644')]
@@ -58,6 +61,9 @@ def main():
         assert 'busybox-suite: interactive canonical input passed' in serial
         assert '\nshell-input\n' in serial.replace('\r', '')
         assert 'busybox-suite: FAILED' not in serial
+        assert "job control turned off" not in serial
+        assert 'mode-job: foreground modes restored' in serial
+        assert 'job-input' in serial
     print('PASS: native BusyBox/ash on disposable ext2 root')
 
 

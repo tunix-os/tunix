@@ -158,7 +158,10 @@ Command-specific ioctl allowlists and broader resource delegation remain future 
 
 ## Terminal behavior
 
-The terminal supports ICANON, ECHO, ECHOE, ECHOK, ECHONL, ICRNL and OPOST/ONLCR.
+A signed userspace service owns line processing; the kernel retains VFS endpoints,
+foreground authority and PS/2/display hardware. The terminal supports ICANON,
+ECHO, ECHOE, ECHOK, ECHONL, ICRNL, OPOST/ONLCR, ISIG, NOFLSH and TOSTOP.
+VINTR, VQUIT and VSUSP request kernel-scoped signals to the foreground group.
 VERASE, VKILL, VEOF and optional VEOL select canonical editing/boundaries.
 Canonical reads wait for a completed line or EOF boundary and return at most
 one such record, retaining the unread suffix for small buffers. EOF is a queue
@@ -184,9 +187,10 @@ counted but do not render a glyph.
 Terminal waits are interruptible. Signals produce EINTR or restart read with
 SA_RESTART; a killed/exec-retired reader releases its file operation pin before
 termination. Controlling-terminal ownership and foreground-control ioctls are implemented
-([contracts](job-control.md)); background read/write enforcement,
-ISIG-generated signals, complete job control, timed noncanonical reads,
-pseudoterminals and additional terminals remain future work.
+([contracts](job-control.md)), including background read/write enforcement,
+ISIG-generated signals, orphan transitions and all-thread stop reporting. Direct
+shared transport, timed noncanonical reads, pseudoterminals and additional
+terminals remain future work.
 
 ## IRQ and worker contracts
 
@@ -199,16 +203,17 @@ port is disabled; a future mouse driver must coordinate shared controller access
 The hard handler drains available bytes into a preallocated 256-byte queue and
 wakes a BSP kernel worker. The existing IRQ dispatcher owns LAPIC EOI. No user
 code, allocation, decoding, logging, terminal echo or blocking occurs in the
-hard handler. The worker decodes scan codes and feeds terminal input under a
-sleeping lock. Driver/route storage is kernel-owned and permanent; opening or
+hard handler. The worker decodes scan codes and appends bytes to the kernel
+broker's bounded raw-input queue under a short spinlock. The userspace service
+drains that queue and performs editing, echo and line processing. Driver/route storage is kernel-owned and permanent; opening or
 closing a terminal does not change hardware ownership. It stays separate from
 the existing userspace PIT IRQ capability/API.
 
 Queue overflow/parity errors reset decoder modifier/prefix state and discard the
 unfinished terminal line. The terminal has a 4096-entry committed input queue
 and 256-byte line buffer (255 ordinary bytes plus a delimiter). Overflow drops
-a whole newly completed line; counters are internal diagnostics, not a public
-ioctl yet. These are bounded initial capacities, not unbounded buffering promises.
+a whole newly completed line. Noncanonical overflow can discard bytes; there is
+no public overflow-counter ioctl yet. These are bounded initial capacities, not unbounded buffering promises.
 
 ## Validation
 

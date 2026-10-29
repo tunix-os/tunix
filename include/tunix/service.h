@@ -5,14 +5,15 @@
  * START chooses a compiled launch entry: no caller argv/env/FD or image inputs.
  * It returns a child PID for ordinary waitpid. SELF returns only the caller's
  * active role; a numeric role is not transferable authority. */
-enum tunix_service_role_id { TU_ROLE_NONE = 0, TU_ROLE_INIT = 1, TU_ROLE_EDU = 2, TU_ROLE_NIC = 3 };
+enum tunix_service_role_id { TU_ROLE_NONE = 0, TU_ROLE_INIT = 1, TU_ROLE_EDU = 2, TU_ROLE_NIC = 3, TU_ROLE_TERMINAL = 4 };
 
 enum tunix_service_operation {
     TU_SERVICE_SELF = 0,
     TU_SERVICE_START = 1,
     TU_SERVICE_START_DEVICE = 2,
     TU_SERVICE_RESTART_DEVICE = 3,
-    TU_SERVICE_QUERY = 4
+    TU_SERVICE_QUERY = 4,
+    TU_SERVICE_TERMINAL = 5
 };
 
 /* Output only. Descriptor numbers are tentative until successful return. The

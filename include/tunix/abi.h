@@ -401,13 +401,19 @@ struct tunix_dirent {
 };
 
 enum {
-    TU_NCCS = 8,
+    TU_NCCS = 12,
     TU_VEOF = 0,
     TU_VERASE = 1,
     TU_VKILL = 2,
     TU_VMIN = 3,
     TU_VTIME = 4,
     TU_VEOL = 5,
+    TU_VINTR = 6,
+    TU_VQUIT = 7,
+    TU_VSUSP = 8,
+    TU_ISIG = 1,
+    TU_NOFLSH = 128,
+    TU_TOSTOP = 256,
     TU_ICRNL = 0x100,
     TU_OPOST = 1,
     TU_ONLCR = 4,

@@ -24,6 +24,88 @@ FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
                  'requester-fault': 4, 'flush-error': 5}
 
 
+def exercise_busybox(qmp, serial):
+    """Real PS/2 job control, with a separate observation boundary per command."""
+    def text():
+        return SGR.sub(b'', serial.read_bytes()).decode(errors='replace')
+
+    def keys(values):
+        for key in values:
+            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
+            time.sleep(.025)
+
+    def line(value):
+        mapping = {' ': 'spc', '-': 'minus', '|': 'shift-backslash'}
+        keys([mapping.get(c, c) for c in value] + ['ret'])
+
+    def wait(fragment, start, count=1):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            observed = text()[start:]
+            if '[panic]' in observed or 'FAILED' in observed:
+                raise RuntimeError('BusyBox job-control guest failed')
+            if observed.count(fragment) >= count:
+                return observed
+            time.sleep(.025)
+        raise RuntimeError('BusyBox job-control timeout waiting for ' + fragment)
+
+    def command(value):
+        start = len(text())
+        line(value)
+        return wait('busybox-test$ ', start)
+
+    line('cat')
+    start = len(text())
+    line('before-stop')
+    wait('before-stop', start, 2)
+    start = len(text())
+    keys(['ctrl-z'])
+    wait('busybox-test$ ', start)
+    observed = command('jobs')
+    assert 'Stopped' in observed or 'TSTP' in observed
+    command('bg')
+    time.sleep(.1)
+    observed = command('jobs')
+    assert 'Stopped' in observed or 'TTIN' in observed
+    line('fg')
+    time.sleep(.1)
+    start = len(text())
+    line('job-input')
+    wait('job-input', start, 2)
+    start = len(text())
+    keys(['ctrl-c'])
+    wait('busybox-test$ ', start)
+
+    line('cat | cat')
+    start = len(text())
+    line('pipeline-data')
+    wait('pipeline-data', start, 2)
+    start = len(text())
+    keys(['ctrl-z'])
+    wait('busybox-test$ ', start)
+    observed = command('jobs')
+    assert 'Stopped' in observed or 'TSTP' in observed
+    line('fg')
+    time.sleep(.1)
+    start = len(text())
+    keys(['ctrl-c'])
+    wait('busybox-test$ ', start)
+
+    command('mode-job')
+    # The stopped job disabled ICANON/ECHO. A usable, echoed shell command
+    # followed by the job's own mode check exercises both restoration directions.
+    start = len(text())
+    keys(list('jobx') + ['backspace', 's', 'ret'])
+    observed = wait('busybox-test$ ', start)
+    assert 'mode-job' in observed and '\b \b' in observed and 'not found' not in observed
+    assert 'mode-job: foreground modes restored' in command('fg')
+    start = len(text())
+    keys(list('echo') + ['spc'] + list('shell') + ['minus'] + list('inpux') +
+         ['backspace', 't', 'ret'])
+    wait('busybox-test$ ', start)
+    line('exit')
+
+
 def expected_marker(args):
     if args.profile == 'root-recovery':
         return 'using embedded recovery'
@@ -182,11 +264,7 @@ def run(args):
                     if process.poll() is not None:
                         raise RuntimeError('QEMU exited; see stderr')
                     if getattr(args, 'busybox_input', False) and not exercised_busybox and 'busybox-test$ ' in text:
-                        keys = list('echo') + ['spc'] + list('shell') + ['minus'] + list('inpux') + ['backspace', 't', 'ret']
-                        keys += list('exit') + ['ret']
-                        for key in keys:
-                            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
-                            time.sleep(.025)
+                        exercise_busybox(qmp, serial)
                         exercised_busybox = True
                     # Overflow closes the entire unit, including NIC admission.
                     nic_ready = (not args.nic or args.profile == 'iommu-fault' or

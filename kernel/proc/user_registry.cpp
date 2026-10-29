@@ -1,5 +1,6 @@
 #include "user_internal.hpp"
 #include <kernel/heap.hpp>
+#include <kernel/terminal.hpp>
 #include <new>
 
 namespace kernel::user {
@@ -7,6 +8,7 @@ struct Session {
     UserIdentity identity;
     unsigned references = 1; // Groups and the controlling terminal own references.
     TerminalAuthority* terminal = nullptr; // Weak backlink; cleared before final terminal release.
+    bool terminal_hung_up = false;
 };
 
 struct Group {
@@ -14,6 +16,9 @@ struct Group {
     unsigned references = 1; // Membership collective plus enumeration cursors.
     ObjectIndex members;
     Session* session = nullptr;
+    bool orphan = true, orphan_queued = false;
+    uint64_t checked_epoch = 0;
+    Group* orphan_next = nullptr;
 };
 
 namespace {
@@ -21,6 +26,10 @@ constinit IdentityIndex identities;
 SpinLock relationships; // Queue -> relationships -> task metadata; index callbacks only pin.
 ObjectIndex processes;
 uint64_t next_incarnation = 1;
+uint64_t relationship_epoch = 1;
+Group* orphan_events = nullptr;
+void refresh_job_groups(Process&, Group* previous = nullptr);
+void drain_orphan_events();
 
 bool empty(const IdRecord& record) {
     return !record.process && !record.task && !record.group && !record.session && !record.terminal_pins;
@@ -208,7 +217,9 @@ void remove_process(Process& process) {
                     require(parent->waitable_children.remove(process.wait_node));
                 process.waitable = false;
             }
+            auto* previous = process.group_owner;
             group = leave_group(process);
+            refresh_job_groups(process, previous);
             identities.release_if(process.identity, [&](IdRecord& record) {
                 require(record.process == &process);
                 record.process = nullptr;
@@ -217,6 +228,7 @@ void remove_process(Process& process) {
             removed = true;
         }
     }
+    drain_orphan_events();
     put_group(group);
     if (removed) {
         if (process.parent_owner)
@@ -267,7 +279,9 @@ void reparent_children(Process& process) {
             retain(*init);
             child.parent_owner = init;
             __atomic_store_n(&child.parent, init->pid, __ATOMIC_RELEASE);
+            refresh_job_groups(child);
         }
+        drain_orphan_events();
         auto_reap(*adopted);
         put(*adopted);
         put(process); // Drop the transferred child's old parent pin outside locks.
@@ -333,14 +347,17 @@ long change_group(Process& caller, Process& process, int32_t number) {
                                          [&](IdRecord& record) { record.group = group; }));
             }
             if (group != process.group_owner) {
+                auto* previous = process.group_owner;
                 retired = leave_group(process);
                 process.group_owner = group;
                 require(group->members.insert(process.group_node, process.incarnation, &process));
                 __atomic_store_n(&process.group, number, __ATOMIC_RELEASE);
+                refresh_job_groups(process, previous);
             }
             result = 0;
         }
     }
+    drain_orphan_events();
     put_group(retired);
     put_group(candidate);
     return result;
@@ -366,6 +383,7 @@ long create_session(Process& process) {
         if (process.registered && !reserved) {
             group->identity = process.identity;
             group->session->identity = process.identity;
+            auto* previous = process.group_owner;
             retired = leave_group(process);
             process.group_owner = group;
             require(group->members.insert(process.group_node, process.incarnation, &process));
@@ -375,10 +393,12 @@ long create_session(Process& process) {
             }));
             __atomic_store_n(&process.group, process.pid, __ATOMIC_RELEASE);
             __atomic_store_n(&process.session, process.pid, __ATOMIC_RELEASE);
+            refresh_job_groups(process, previous);
             result = process.pid;
             group = nullptr; // Membership now owns both objects.
         }
     }
+    drain_orphan_events();
     put_group(retired);
     put_group(group);
     return result;
@@ -433,10 +453,9 @@ void group_signal(Group& group, int signo) {
     }
 }
 
-// Control operations are infrequent. This visits only the selected group's
-// members under the relationship lock, never the global process registry.
-// The later read/write admission path must use maintained orphan accounting.
-bool orphaned(Group& group) {
+// Relationship mutations refresh only affected groups, once per mutation.
+// Admission reads the cached result, never scans the process or member indexes.
+bool compute_orphaned(Group& group) {
     for (auto* node = group.members.lower_bound(1); node;
          node = group.members.lower_bound(node->key + 1)) {
         const auto& member = *static_cast<Process*>(node->object);
@@ -451,6 +470,140 @@ bool orphaned(Group& group) {
     }
     return true;
 }
+
+void refresh_group(Group* group) {
+    if (!group || group->checked_epoch == relationship_epoch)
+        return;
+    group->checked_epoch = relationship_epoch;
+    const bool before = group->orphan;
+    group->orphan = compute_orphaned(*group);
+    if (before || !group->orphan || group->orphan_queued)
+        return;
+    bool stopped = false;
+    for (auto* node = group->members.lower_bound(1); node;
+         node = group->members.lower_bound(node->key + 1)) {
+        auto& member = *static_cast<Process*>(node->object);
+        stopped |= __atomic_load_n(&member.state, __ATOMIC_ACQUIRE) == State::live &&
+                   !__atomic_load_n(&member.dying, __ATOMIC_ACQUIRE) &&
+                   __atomic_load_n(&member.stopped, __ATOMIC_ACQUIRE);
+    }
+    if (!stopped)
+        return;
+    pin_terminal_group(*group);
+    group->orphan_queued = true;
+    group->orphan_next = orphan_events;
+    orphan_events = group;
+}
+
+void refresh_job_groups(Process& process, Group* previous) {
+    require(relationship_epoch != UINT64_MAX);
+    ++relationship_epoch;
+    refresh_group(previous);
+    refresh_group(process.group_owner);
+    for (auto* node = process.children.lower_bound(1); node;
+         node = process.children.lower_bound(node->key + 1))
+        refresh_group(static_cast<Process*>(node->object)->group_owner);
+}
+
+void drain_orphan_events() {
+    for (;;) {
+        Group* group;
+        {
+            LockedIrq guard(relationships);
+            group = orphan_events;
+            if (!group)
+                return;
+            orphan_events = group->orphan_next;
+            group->orphan_next = nullptr;
+            group->orphan_queued = false;
+        }
+        group_signal(*group, TU_SIGHUP);
+        group_signal(*group, TU_SIGCONT);
+        release_terminal_group(group);
+    }
+}
+
+bool orphaned(Group& group) { return group.orphan; }
+
+}
+
+void job_lifecycle(Process& process) {
+    {
+        LockedIrq guard(relationships);
+        if (process.registered)
+            refresh_job_groups(process);
+    }
+    drain_orphan_events();
+}
+
+bool job_orphaned(Process& process) {
+    LockedIrq guard(relationships);
+    return !process.group_owner || process.group_owner->orphan;
+}
+
+bool terminal_hung_up() {
+    auto* task = current_task();
+    if (!task)
+        return false;
+    LockedIrq guard(relationships);
+    return task->process->group_owner->session->terminal_hung_up;
+}
+
+long terminal_access(TerminalAuthority& terminal, TerminalAccess access, bool stop_background) {
+    auto* task = current_task();
+    if (!task)
+        return 0;
+    auto& process = *task->process;
+    // The foreground hot path does not scan groups or take an action mutex.
+    {
+        LockedIrq guard(relationships);
+        if (process.group_owner->session->terminal_hung_up)
+            return -TU_EIO;
+        if (!stop_background || process.group_owner->session != terminal.owner ||
+            process.group_owner == terminal.foreground)
+            return 0;
+    }
+    const int signo = access == TerminalAccess::read ? TU_SIGTTIN : TU_SIGTTOU;
+    tunix_sigaction disposition{};
+    {
+        ActionGuard guard(process.actions->lock);
+        disposition = process.actions->entries[signo];
+    }
+    Group* stopped = nullptr;
+    {
+        LockedIrq guard(relationships);
+        if (process.group_owner->session->terminal_hung_up)
+            return -TU_EIO;
+        if (!stop_background || process.group_owner->session != terminal.owner ||
+            process.group_owner == terminal.foreground)
+            return 0;
+        const bool suppressed = disposition.handler == 1 ||
+            (__atomic_load_n(&task->mask, __ATOMIC_ACQUIRE) & (uint64_t(1) << (signo - 1)));
+        if (suppressed)
+            return access == TerminalAccess::read ? -TU_EIO : 0;
+        if (orphaned(*process.group_owner))
+            return -TU_EIO;
+        stopped = process.group_owner;
+        pin_terminal_group(*stopped);
+    }
+    task->terminal_retry = true;
+    group_signal(*stopped, signo);
+    release_terminal_group(stopped);
+    return -TU_EINTR;
+}
+
+void terminal_signal(TerminalAuthority& terminal, int signo) {
+    Group* foreground = nullptr;
+    {
+        LockedIrq guard(relationships);
+        foreground = terminal.foreground;
+        if (foreground)
+            pin_terminal_group(*foreground);
+    }
+    if (foreground) {
+        group_signal(*foreground, signo);
+        release_terminal_group(foreground);
+    }
 }
 
 long terminal_alias(TerminalAuthority& terminal) {
@@ -480,6 +633,7 @@ long terminal_acquire(TerminalAuthority& terminal, bool explicit_request) {
         return explicit_request ? -TU_EPERM : 0;
     terminal.owner = &session;
     session.terminal = &terminal;
+    session.terminal_hung_up = false;
     __atomic_add_fetch(&session.references, 1u, __ATOMIC_RELAXED);
     pin_terminal_group(*process.group_owner);
     terminal.foreground = process.group_owner;
@@ -549,6 +703,12 @@ long terminal_control(TerminalAuthority& terminal, unsigned command, int32_t num
 }
 
 void terminal_owner_exit(Process& process) {
+    {
+        LockedIrq guard(relationships);
+        if (process.pid != process.session || !process.group_owner->session->terminal)
+            return;
+    }
+    terminal::Transition transition;
     Session* released = nullptr;
     Group* foreground = nullptr;
     {
@@ -562,8 +722,10 @@ void terminal_owner_exit(Process& process) {
         terminal.owner = nullptr;
         terminal.foreground = nullptr;
         session.terminal = nullptr;
+        session.terminal_hung_up = true;
         advance_terminal(terminal);
     }
+    terminal::hangup();
     // Delivery and reference destruction can take other locks. No relationship
     // or terminal-state lock spans them. Kept FG pins protect against ID reuse.
     if (foreground) {

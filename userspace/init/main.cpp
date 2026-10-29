@@ -4,6 +4,7 @@ extern "C" void service_launch_tests();
 #include <tunix.h>
 #include <tunix/futex_hash.hpp>
 #include <tunix/service.h>
+#include <tunix/terminal_service.h>
 #include <stdio.h>
 #include <string.h>
 #include "../services/supervisor.hpp"
@@ -22,6 +23,8 @@ extern "C" void ring_tests();
 extern "C" void sysv_semaphore_tests();
 extern "C" void identity_tests();
 extern "C" void terminal_control_tests();
+extern "C" void checked_copy_tests();
+extern "C" void terminal_service_tests(pid_t*);
 extern "C" void libc_string_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
@@ -1318,6 +1321,17 @@ extern "C" int main(int argc, char** argv, char**) {
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
+    auto terminal_pid = tunix_service_start(TU_ROLE_TERMINAL);
+    check(terminal_pid > 0, "terminal service launch");
+    unsigned terminal_wait = 0;
+    while (tunix_terminal_service(TU_TERMINAL_STATUS, nullptr) == 0 && terminal_wait++ < 500)
+        delay(10000000);
+    check(tunix_terminal_service(TU_TERMINAL_STATUS, nullptr) == 1, "terminal service readiness");
+    // libc initialized before the terminal worker existed, so its initial
+    // isatty probe could not query termios. Init's fixed console stdout can now
+    // use line buffering; test/service diagnostics must not wait for exit.
+    check(!setvbuf(stdout, nullptr, _IOLBF, BUFSIZ), "init console buffering");
+    print("init: signed terminal service ready\n");
 #if TUNIX_ROOT_DISK
     struct stat disk_root;
     const bool disk_root_active = !stat("/etc/tunix-root", &disk_root);
@@ -1401,7 +1415,9 @@ extern "C" int main(int argc, char** argv, char**) {
         ring_tests();
         sysv_semaphore_tests();
         identity_tests();
+        checked_copy_tests();
         terminal_control_tests();
+        terminal_service_tests(&terminal_pid);
         resource_tests();
         sysv_message_tests();
         posix_queue_tests();
@@ -1456,6 +1472,8 @@ extern "C" int main(int argc, char** argv, char**) {
     const auto interactive_child = fork();
     check(interactive_child >= 0, "interactive process fork");
     if (!interactive_child) {
+        check(setsid() == getpid() && ioctl(0, TU_TIOCSCTTY, 0) == 0,
+              "interactive controlling terminal");
         // Give the interactive child only connection authority. Operating,
         // publication and supervision descriptors retain mandatory CLOEXEC.
         if (nic_running) {
@@ -1484,6 +1502,8 @@ extern "C" int main(int argc, char** argv, char**) {
         int status;
         pid_t child;
         while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
+            if (child == terminal_pid)
+                print("init: terminal service exited; endpoints closed, no automatic restart\n");
             if (nic.collected(child, status)) {
                 nic_running = false;
                 print("init: NIC service exited; no automatic restart\n");

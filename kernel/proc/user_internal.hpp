@@ -64,6 +64,7 @@ struct Task {
     int exit_status = 0;
     unsigned signal_depth = 0;
     uint64_t syscall_number = UINT64_MAX;
+    bool job_parked = false; // Counted only while stopped at a return-to-userspace gate.
     bool terminal_retry = false; // Restart terminal control after a default job stop.
     SignalSave signals[max_signal_depth];
 };
@@ -115,14 +116,14 @@ struct Process {
     thread::Mutex image_lock;
     SpinLock tasks_lock; // Membership, pending signals, wait status only.
     Task* tasks = nullptr;
-    unsigned task_count = 0, live_tasks = 0;
+    unsigned task_count = 0, live_tasks = 0, parked_tasks = 0;
     Process* finalize_next = nullptr;
     unsigned finalize_cpu = 0;
     bool controller_done = false;
     State state = State::building;
     bool dying = false, stopped = false, executed = false;
     int status = 0;
-    bool stop_event = false, continue_event = false;
+    bool stop_event = false, continue_event = false, stop_reported = false;
     int stop_signal = TU_SIGSTOP;
     bool wait_claimed = false;
     uint64_t pending = 0;
@@ -201,6 +202,9 @@ long change_group(Process& caller, Process& target, int32_t group);
 long create_session(Process&);
 bool same_session(Process&, Process&);
 void mark_executed(Process&);
+void job_lifecycle(Process&);
+void publish_job_stop(Process&);
+bool job_orphaned(Process&);
 bool register_task(Task&, task_resource::Error*);
 void unregister_task(Task&);
 void rekey_task(Task&);

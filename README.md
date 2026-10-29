@@ -16,7 +16,7 @@ bounded dispatch protection and bounded LLC peer assistance.
 `SCHED_POLICY=eevdf-shared` enables the experimental shared-LLC H2 policy.
 `SCHED_POLICY=fifo` retains the simple FIFO policy for experiments; see [the scheduler comparison](docs/scheduler-comparison.md)
 for validation, benchmark results and remaining LLC policy work. A kernel VFS
-provides an immutable embedded root and devfs; PS/2 keyboard input feeds a canonical/noncanonical terminal.
+provides an immutable embedded root and devfs; PS/2 keyboard input feeds a signed userspace canonical/noncanonical terminal service.
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
 rings and initial POSIX/SysV IPC subsets are implemented. Writable ext2/FAT32 and an opt-in disk root are implemented;
 pathname socket/FIFO integration remains future work. A [native Bash port](docs/bash-port.md)
@@ -69,7 +69,7 @@ and opt-in bridge/BAR allocation through a reviewed virtual-platform provider.
 Physical assignment and native `_OSC` hotplug/power ownership remain gated.
 
 Build-approved service identity uses Ed25519 signatures and SHA-512 ELF digests.
-The kernel verifies embedded init, EDU and NIC driver images before userspace starts;
+The kernel verifies embedded init, EDU/NIC driver and terminal-service images before userspace starts;
 this establishes identity without adding permissions. Compiled role ceilings are
 validated at boot. Controlled service launches bind roles to process/image lifetimes
 and enforce instance and resource limits. The controlled EDU hardware entry uses

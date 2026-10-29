@@ -4,7 +4,7 @@ The kernel is mostly monolithic, with separate process, memory, interrupt,
 firmware, driver, and IPC boundaries. Static init/libc, private user address
 spaces, COW fork/clone/exec/exit/wait, basic signals and driver-thread IRQ delivery
 are implemented. A kernel VFS with an embedded root/devfs and a kernel PS/2
-keyboard/terminal stack and a reduced static native Bash are implemented. Writable FAT32/ext2 are available through explicit kernel mounts, with native
+driver, signed userspace terminal service and a reduced static native Bash are implemented. Writable FAT32/ext2 are available through explicit kernel mounts, with native
 ext2 ownership/ACLs and an opt-in disk root. `BASH=1` selects the shell image and terminal launch. Channels,
 pipes, socket pairs, scoped services, shared backing/rings
 and the POSIX/SysV IPC subsets are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend

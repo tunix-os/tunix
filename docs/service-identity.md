@@ -18,7 +18,7 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
 
 1. **Image authentication:** Ed25519 verification of a domain-separated service
    record containing the full ELF's SHA-512 digest, role, ABI versions and build
-   identity. Implemented for embedded init, EDU and NIC driver images. All are checked
+   identity. Implemented for embedded init, EDU, NIC and terminal-service images. All are checked
    in ordinary kernel thread context before any userspace execution. A failed
    check stops startup. Exact immutable image spans subsequently identify the
    verified role without rehashing on every exec. This supplies identity only.
@@ -35,6 +35,7 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
    unapproved interpreters, shared libraries or plugins. Successful exec drops
    role authority; failed pre-commit exec preserves the old instance. Init starts
    with its boot role. Its EDU and NIC entries support a grant-free bootstrap and a controlled hardware service.
+   The singleton terminal entry is software-only, with no device policy.
 4. **Grant and publication integration:** implemented for reviewed EDU and 82574L/VT-d
    fixtures. The kernel issues restricted operating and private publication handles,
    reserves instance/role resource budgets, and retains charges through revocation
@@ -65,7 +66,7 @@ metadata and nonloaded sections; stripping or changing the ELF requires re-signi
 | 16 | 4 | Record format version: 1 |
 | 20 | 4 | Signed payload length: 160 |
 | 24 | 4 | Algorithm suite: 1 = PureEd25519 + ELF SHA-512 |
-| 28 | 4 | Role: 1 = init, 2 = EDU driver |
+| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service |
 | 32 | 4 | Required image ABI: 1 |
 | 36 | 4 | Required role-policy ABI: 1 (compiled ceilings described below) |
 | 40 | 8 | Exact ELF byte length, nonzero and at most 64 MiB |
@@ -100,9 +101,10 @@ up a signed executable or a profile does not create such an instance.
 
 | Role | Retained instance limit | Device ceiling per instance | Role-wide device ceiling | Privileged requests | Protected endpoints |
 | --- | --- | --- | --- | --- | --- |
-| init | 1, kernel boot only | None | None | Controlled start/restart of EDU and NIC roles | None |
+| init | 1, kernel boot only | None | None | Controlled start/restart of EDU/NIC; start of terminal role | None |
 | EDU driver | 2 | One reviewed EDU grant, 8 KiB DMA, one DMA object, one IRQ route | Two grants, 16 KiB DMA, two DMA objects, two IRQ routes | None | None |
 | NIC driver | 2 | One reviewed 82574L grant, 32 KiB DMA, one DMA object, one IRQ route | Two grants, 64 KiB DMA, two DMA objects, two IRQ routes | None | None |
+| Terminal service | 1 | No device grants | No device grants | None | None |
 
 Two EDU instances allow the existing independent-device/unit fixtures without
 giving either process two devices. This is an initial explicit ceiling, not a
@@ -457,3 +459,21 @@ bounded DMA arena to ring 3. See [the NIC contract](nic.md) for the raw protocol
 BIOS/OVMF validation, and physical qualification limits. No networking layers
 are implemented. This expansion does not introduce a policy-manager hierarchy,
 mutable role profiles or a global service namespace.
+
+## Terminal software role
+
+The terminal entry uses UID/GID 3, umask 0077, `/bin/terminal-service` and a fixed
+bootstrap argument. Init launches it before ordinary applications. It receives
+fresh attenuated diagnostics, not inherited terminal-input authority. Its private
+terminal service operation authenticates the active role and registered process
+owner. It can fetch bounded terminal requests/input, emit bounded display output,
+and request INT/QUIT/TSTP only for the kernel's current foreground group. It has
+no arbitrary signal-target, device, protected-name or delegated-launch authority.
+Ordinary exec of the signed pathname remains unprivileged and exits with code 77.
+
+Hardware START_DEVICE rejects the software entry. Exec/exit revokes its terminal
+binding, wakes clients with EIO/HUP, and keeps the singleton ledger slot charged
+through normal process reclamation. Init does not automatically restart it.
+The native suite checks singleton refusal, ordinary-role denial, blocked-client
+service loss and explicit restart after collection. See [job control](job-control.md)
+for the transport, lifetime, authority-gate and unfinished direct-path contracts.
