@@ -2,3 +2,6 @@
 	path = qemu
 	url = git@github.com:tim-memryx/qemu-mwaitx
 	branch = tunix_dev_patches
+[submodule "busybox"]
+	path = busybox
+	url = git@github.com:tim-memryx/busybox-tunix
