@@ -4,7 +4,7 @@
 
 namespace kernel::user {
 struct Backing;
-enum class RegionKind : uint8_t { ordinary, shadow_stack, device };
+enum class RegionKind : uint8_t { ordinary, shadow_stack, device, terminal };
 
 // Intrusive half-open ranges. RegionIndex owns neither nodes nor backing.
 // Callers serialize mutations and keep nodes alive for readers. Address fields

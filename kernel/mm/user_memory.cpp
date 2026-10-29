@@ -43,12 +43,13 @@ struct Backing {
     void* device_owner = nullptr;
     uint64_t device_physical = 0;
     memory::Cache device_cache = memory::Cache::write_back;
+    bool terminal_retired = false;
 };
 
 namespace {
 constexpr uint64_t present = 1, writable = 2, user = 4, cow = 1ull << 9;
 constexpr uint64_t inactive = 1ull << 10; // PROT_NONE retains ownership without a present leaf.
-constexpr uint64_t borrowed = 1ull << 11; // Device adapter owns backing, independently of PTEs.
+constexpr uint64_t borrowed = 1ull << 11; // Trusted adapter owns backing independently of PTEs.
 constexpr uint64_t nx = 1ull << 63, address_mask = 0x000ffffffffff000ull;
 
 struct Frame {
@@ -258,6 +259,8 @@ bool clone_regions(Space& child, const Space& parent) {
         if (region->kind == RegionKind::device) {
             return false;
         }
+        if (region->kind == RegionKind::terminal)
+            continue; // Fresh enrollment, never inherited mapping authority.
         auto* storage = metadata(sizeof(Region));
         if (!storage) {
             return false;
@@ -525,8 +528,8 @@ bool populate_locked(Space& space, uintptr_t address, bool output, bool instruct
     if (!region || !region->permissions || (output && !(region->permissions & write)) ||
         (instruction && !(region->permissions & execute)))
         return false;
-    if (region->kind == RegionKind::device) {
-        return false; // Only explicit activation installs device PTEs.
+    if (region->kind == RegionKind::device || region->kind == RegionKind::terminal) {
+        return false; // Only the trusted adapter installs borrowed PTEs.
     }
     if (region->kind == RegionKind::shadow_stack) {
         const auto* entry = leaf(space, address);
@@ -589,7 +592,8 @@ void destroy_table(uint64_t physical, unsigned shift) {
     memory::pages.release(physical);
 }
 
-bool clone_table(Space& child, uint64_t physical, unsigned shift, uintptr_t prefix) {
+bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned shift,
+                 uintptr_t prefix) {
     auto* entries = table(physical);
     const unsigned count = shift == 39 ? 256 : 512;
     for (unsigned i = 0; i < count; ++i) {
@@ -598,7 +602,16 @@ bool clone_table(Space& child, uint64_t physical, unsigned shift, uintptr_t pref
             continue;
         const auto address = prefix | (uintptr_t(i) << shift);
         if (shift != 12) {
-            if (!clone_table(child, entry & address_mask, shift - 9, address))
+            if (!clone_table(child, parent, entry & address_mask, shift - 9, address))
+                return false;
+            continue;
+        }
+        // A terminal reservation was deliberately omitted by clone_regions.
+        // Never retain its borrowed frames or turn them into ordinary COW pages.
+        if (entry & borrowed) {
+            const auto* original = parent.regions.find(address);
+            if (!original || original->kind != RegionKind::terminal ||
+                child.regions.find(address))
                 return false;
             continue;
         }
@@ -640,7 +653,8 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
     // permissions or ownership while the kernel writes a direct alias.
     for (size_t offset = 0; offset < bytes;) {
         const auto* region = space.regions.find(address + offset);
-        if (!region || region->kind == RegionKind::device || !region->permissions ||
+        if (!region || region->kind == RegionKind::device || region->kind == RegionKind::terminal ||
+            !region->permissions ||
             (output && !(region->permissions & write)))
             return false;
         const auto chunk = region->end - (address + offset);
@@ -814,7 +828,7 @@ Space* fork_space(Space& parent) {
     bool ok;
     {
         Guard guard(parent);
-        ok = clone_regions(*child, parent) && clone_table(*child, parent.root, 39, 0);
+        ok = clone_regions(*child, parent) && clone_table(*child, parent, parent.root, 39, 0);
         // This also completes partial write-protection when preparation fails.
         // The child cannot run before the parent's writable TLB entries drain.
         smp::shootdown(nullptr, 0, true, __atomic_load_n(&parent.active_cpus, __ATOMIC_ACQUIRE));
@@ -837,6 +851,17 @@ void retain_space(Space& space) {
     __atomic_add_fetch(&space.references, 1u, __ATOMIC_RELAXED);
 }
 
+bool share_process_space(Space& space) {
+    Guard guard(space);
+    if (space.live_terminal_mappings)
+        return false;
+    // Publication cannot race the exclusive-owner check in activate_terminal.
+    // Inactive reservations stay inactive while more than one process owns VM.
+    retain_space(space);
+    __atomic_add_fetch(&space.process_owners, 1u, __ATOMIC_ACQ_REL);
+    return true;
+}
+
 void release_space(Space& space) {
     if (__atomic_sub_fetch(&space.references, 1u, __ATOMIC_ACQ_REL))
         return;
@@ -855,8 +880,8 @@ void release_space(Space& space) {
     memory::deallocate(&space);
 }
 
-uintptr_t reserve_device(Space& space, uint64_t physical, size_t bytes, memory::Cache cache,
-                         void* owner) {
+static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
+                                  memory::Cache cache, void* owner, RegionKind kind) {
     if (!owner || !physical || (physical & 4095) || !bytes || (bytes & 4095) ||
         bytes > 2 * 1024 * 1024 || physical > address_mask - bytes ||
         (cache != memory::Cache::write_back && cache != memory::Cache::uncached)) {
@@ -878,7 +903,7 @@ uintptr_t reserve_device(Space& space, uint64_t physical, size_t bytes, memory::
             return 0; // Prepared empty ancestors stay owned by the address space.
         }
     }
-    region->kind = RegionKind::device;
+    region->kind = kind;
     region->backing->device_owner = owner;
     region->backing->device_physical = physical;
     region->backing->device_cache = cache;
@@ -887,37 +912,47 @@ uintptr_t reserve_device(Space& space, uint64_t physical, size_t bytes, memory::
     return address;
 }
 
-bool activate_device(Space& space, uintptr_t address, void* owner) {
+static bool activate_borrowed(Space& space, uintptr_t address, void* owner,
+                              RegionKind kind, unsigned permissions) {
     Guard guard(space);
     auto* region = space.regions.find(address);
-    if (!region || region->begin != address || region->kind != RegionKind::device ||
+    if (!region || region->begin != address || region->kind != kind ||
         region->backing->device_owner != owner || region->permissions) {
         return false;
     }
+    if (kind == RegionKind::terminal &&
+        (__atomic_load_n(&space.process_owners, __ATOMIC_ACQUIRE) != 1 ||
+         !(permissions & read) || (permissions & ~(read | write))))
+        return false;
     const auto cache = region->backing->device_cache == memory::Cache::uncached ? 0x18u : 0;
     for (auto cursor = address; cursor < region->end; cursor += 4096) {
         auto* entry = leaf(space, cursor);
         if (!entry || *entry) {
-            debug::panic("device-vm", "reserved leaf changed");
+            debug::panic("user-vm", "reserved borrowed leaf changed");
         }
         const auto physical = region->backing->device_physical + cursor - address;
-        __atomic_store_n(entry, physical | present | writable | user | borrowed | nx | cache,
-                         __ATOMIC_RELEASE);
+        const auto flags = present | user | borrowed | nx | cache |
+                           ((permissions & write) ? writable : 0);
+        __atomic_store_n(entry, physical | flags, __ATOMIC_RELEASE);
         ++space.page_count;
     }
-    region->permissions = read | write;
+    region->permissions = permissions;
+    if (kind == RegionKind::terminal)
+        ++space.live_terminal_mappings;
     ++space.generation;
     return true;
 }
 
-bool revoke_device(Space& space, uintptr_t address, void* owner) {
+static bool revoke_borrowed(Space& space, uintptr_t address, void* owner, RegionKind kind) {
     Guard guard(space);
     auto* region = space.regions.find(address);
-    if (!region || region->begin != address || region->kind != RegionKind::device ||
+    if (!region || region->begin != address || region->kind != kind ||
         region->backing->device_owner != owner) {
         return false;
     }
     // Close fault admission before invalidating; no fault can repopulate this region.
+    if (kind == RegionKind::terminal && region->permissions && !region->backing->terminal_retired)
+        --space.live_terminal_mappings;
     region->permissions = 0;
     for (auto cursor = address; cursor < region->end;) {
         uintptr_t addresses[32];
@@ -927,7 +962,7 @@ bool revoke_device(Space& space, uintptr_t address, void* owner) {
             const auto old = __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL);
             if (old) {
                 if (!(old & borrowed)) {
-                    debug::panic("device-vm", "unowned leaf in device reservation");
+                    debug::panic("user-vm", "unowned leaf in borrowed reservation");
                 }
                 addresses[count++] = cursor;
                 --space.page_count;
@@ -942,6 +977,62 @@ bool revoke_device(Space& space, uintptr_t address, void* owner) {
     release_region(region);
     ++space.generation;
     return true;
+}
+
+uintptr_t reserve_device(Space& space, uint64_t physical, size_t bytes,
+                         memory::Cache cache, void* owner) {
+    return reserve_borrowed(space, physical, bytes, cache, owner, RegionKind::device);
+}
+bool activate_device(Space& space, uintptr_t address, void* owner) {
+    return activate_borrowed(space, address, owner, RegionKind::device, read | write);
+}
+bool revoke_device(Space& space, uintptr_t address, void* owner) {
+    return revoke_borrowed(space, address, owner, RegionKind::device);
+}
+uintptr_t reserve_terminal(Space& space, uint64_t physical, size_t bytes, void* owner) {
+    return reserve_borrowed(space, physical, bytes, memory::Cache::write_back, owner,
+                            RegionKind::terminal);
+}
+bool activate_terminal(Space& space, uintptr_t address, void* owner, unsigned permissions) {
+    return activate_borrowed(space, address, owner, RegionKind::terminal, permissions);
+}
+
+bool retire_terminal(Space& space, uintptr_t address, void* owner, uint64_t inert_physical) {
+    Guard guard(space);
+    auto* region = space.regions.find(address);
+    if (!region || region->begin != address || region->kind != RegionKind::terminal ||
+        region->backing->device_owner != owner || !region->permissions ||
+        region->backing->terminal_retired || !inert_physical || (inert_physical & 4095))
+        return false;
+
+    const auto bytes = region->end - address;
+    const auto old_physical = region->backing->device_physical;
+    if (inert_physical > address_mask - bytes ||
+        (inert_physical < old_physical + bytes && old_physical < inert_physical + bytes))
+        return false;
+
+    // The owner prepares the entire inert ring before this call, including a
+    // permanent closed status. During replacement a racing reader can observe
+    // either backing, so neither may receive further service replies. This is
+    // withdrawal of authority, not cancellation/replay of an uncertain request.
+    const auto flags = present | user | borrowed | nx |
+                       ((region->permissions & write) ? writable : 0);
+    for (auto cursor = address; cursor < region->end; cursor += 4096) {
+        auto* entry = leaf(space, cursor);
+        if (!entry || !(*entry & borrowed))
+            debug::panic("user-vm", "lost live terminal mapping");
+        __atomic_store_n(entry, (inert_physical + cursor - address) | flags, __ATOMIC_RELEASE);
+    }
+    region->backing->device_physical = inert_physical;
+    region->backing->terminal_retired = true;
+    --space.live_terminal_mappings;
+    ++space.generation;
+    smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool revoke_terminal(Space& space, uintptr_t address, void* owner) {
+    return revoke_borrowed(space, address, owner, RegionKind::terminal);
 }
 
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
@@ -1265,7 +1356,7 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
     for (auto* region = space.regions.first_overlap(address, address + bytes);
          region && region->begin < address + bytes;
          region = space.regions.lower_bound(region->end)) {
-        if (region->kind == RegionKind::device ||
+        if (region->kind == RegionKind::device || region->kind == RegionKind::terminal ||
             (region->kind == RegionKind::shadow_stack) != shadow)
             return false;
         if (shadow && (region->begin != address || region->end != address + bytes))
@@ -1597,6 +1688,91 @@ uint64_t root_mapping(uint64_t root, uintptr_t address) {
     }
 }
 
+bool terminal_mapping_self_test() {
+    auto* space = create_space();
+    const auto physical = new_frame();
+    const auto inert = new_frame();
+    if (!space || !physical || !inert) {
+        if (space)
+            release_space(*space);
+        if (physical)
+            release_frame(physical);
+        if (inert)
+            release_frame(inert);
+        return false;
+    }
+
+    int owner, stranger;
+    const auto address = reserve_terminal(*space, physical, 4096, &owner);
+    bool ok = address && !activate_terminal(*space, address, &stranger, read) &&
+              !activate_terminal(*space, address, &owner, execute) &&
+              activate_terminal(*space, address, &owner, read);
+    const auto entry = root_mapping(space->root, address);
+    ok = ok && (entry & (present | user | borrowed | nx)) == (present | user | borrowed | nx) &&
+         !(entry & writable) && !protect(*space, address, 4096, read | write) &&
+         !unmap(*space, address, 4096) && space->live_terminal_mappings == 1;
+
+    uint32_t value = 0;
+    FutexKey key;
+    uint64_t observed = 0;
+    ok = ok && !copy_from(*space, &value, address, sizeof(value)) &&
+         !copy_to(*space, address, &value, sizeof(value));
+    const bool keyed = acquire_futex_key(*space, address, false, key, observed);
+    ok = ok && !keyed;
+    if (keyed)
+        release_futex_key(key);
+
+    // Neither a copied VM nor a second owner can inherit a live enrollment.
+    auto* child = fork_space(*space);
+    ok = ok && child && !child->regions.find(address) && !root_mapping(child->root, address);
+    if (child)
+        release_space(*child);
+    const bool live_shared = share_process_space(*space);
+    ok = ok && !live_shared;
+    if (live_shared) {
+        __atomic_sub_fetch(&space->process_owners, 1u, __ATOMIC_ACQ_REL);
+        release_space(*space);
+    }
+
+    // Retirement is a present-to-present replacement: a stale client pointer
+    // still resolves, but no longer aliases the service's live buffer.
+    ok = ok && !retire_terminal(*space, address, &stranger, inert) &&
+         !retire_terminal(*space, address, &owner, physical) &&
+         !retire_terminal(*space, address, &owner, inert + 1) &&
+         retire_terminal(*space, address, &owner, inert) &&
+         !retire_terminal(*space, address, &owner, physical) &&
+         !space->live_terminal_mappings;
+    const auto retired = root_mapping(space->root, address);
+    ok = ok && (retired & address_mask) == inert &&
+         (retired & ~address_mask) == (entry & ~address_mask);
+    const bool retired_shared = share_process_space(*space);
+    ok = ok && retired_shared && space->process_owners == 2;
+    if (retired_shared) {
+        __atomic_sub_fetch(&space->process_owners, 1u, __ATOMIC_ACQ_REL);
+        release_space(*space);
+    }
+    ok = ok && !revoke_device(*space, address, &owner) &&
+         !revoke_terminal(*space, address, &stranger) &&
+         revoke_terminal(*space, address, &owner) && !root_mapping(space->root, address);
+
+    // Reservations made while shared cannot activate until exclusivity returns.
+    const auto shared = reserve_terminal(*space, physical, 4096, &owner);
+    const bool reserved_shared = share_process_space(*space);
+    ok = ok && reserved_shared && shared &&
+         !activate_terminal(*space, shared, &owner, read | write);
+    if (reserved_shared) {
+        __atomic_sub_fetch(&space->process_owners, 1u, __ATOMIC_ACQ_REL);
+        release_space(*space);
+    }
+    ok = ok && activate_terminal(*space, shared, &owner, read | write) &&
+         revoke_terminal(*space, shared, &owner) && !space->live_terminal_mappings;
+
+    release_space(*space);
+    release_frame(physical);
+    release_frame(inert);
+    return ok;
+}
+
 bool isolation_self_test() {
     auto* space = create_space();
     if (!space)
@@ -1802,7 +1978,8 @@ bool memory_self_test() {
     memory::trim_heap();
     memory::drain_frame_caches();
     const auto before = memory::pages.free_pages();
-    if (!region_self_test() || !demand_self_test() || !isolation_self_test()) {
+    if (!region_self_test() || !demand_self_test() || !isolation_self_test() ||
+        !terminal_mapping_self_test()) {
         return false;
     }
     auto* parent = create_space();

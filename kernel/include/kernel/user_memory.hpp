@@ -38,6 +38,7 @@ struct Space {
     uint64_t user_root = 0; // Shared lower tables, private restricted supervisor tables.
     unsigned references = 1;
     unsigned process_owners = 1; // Includes unpublished process creation reservations.
+    unsigned live_terminal_mappings = 0; // Topology lock; excludes inert retired rings.
     uintptr_t hint = 0x10000000;
     size_t page_count = 0;
     uint32_t active_cpus = 0;
@@ -53,10 +54,29 @@ uintptr_t reserve_device(Space&, uint64_t physical, size_t bytes, memory::Cache,
 bool activate_device(Space&, uintptr_t address, void* owner);
 bool revoke_device(Space&, uintptr_t address, void* owner);
 
+// Trusted terminal adapter owns backing through revocation/shootdown. These
+// reservations cannot be copied, futex-keyed, remapped, or inherited by fork.
+// Enrollment must serialize process-owner changes; these helpers alone do not
+// establish a process identity or authorize a client connection.
+uintptr_t reserve_terminal(Space&, uint64_t physical, size_t bytes, void* owner);
+bool activate_terminal(Space&, uintptr_t address, void* owner, unsigned permissions);
+// Swap live backing for adapter-prepared inert backing without creating a fault
+// window for a racing client. The service must first close admission and drain
+// access to the live backing. Both allocations remain adapter-owned. On success,
+// all CPUs have stopped using the old frames; the retired mapping stays readable
+// (and writable if originally writable) until explicit reclamation. Never recycle
+// its address or reactivate it while a client might still hold the old pointer.
+bool retire_terminal(Space&, uintptr_t address, void* owner, uint64_t inert_physical);
+bool revoke_terminal(Space&, uintptr_t address, void* owner);
+
 bool valid_range(uintptr_t address, size_t bytes);
 Space* create_space();
 Space* fork_space(Space& parent);
 void retain_space(Space& space);
+// Reserve another PROCESS owner under the same topology lock as terminal
+// activation. The lifecycle adapter must retire live terminal rings first.
+// Same-process threads do not change process ownership.
+bool share_process_space(Space& space);
 void release_space(Space& space); // Last reference requires all CPUs off this root.
 uint64_t layout_random();         // Fast non-cryptographic layout entropy; no security guarantee.
 // Every lazy region retains the immutable image through split/fork/unmap.

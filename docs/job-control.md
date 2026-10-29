@@ -175,3 +175,76 @@ production service demo and UEFI keyboard/rendered-pixel checks passed. One UEFI
 run timed out in firmware before kernel entry; the identical retry passed and
 the initial log is retained separately. The final native run additionally checks
 caught SIGTTOU/EINTR and failed user-copy preservation of foreground state.
+
+## Read-delivery transaction foundation
+
+The service-private `transactions.*` layer wraps the line engine with one admitted
+read snapshot per terminal and a 256-byte transfer bound. Completion uses a
+service-issued monotonic ID and a private token count, never a client-supplied
+consume count. Explicit failed-delivery acknowledgments preserve input;
+duplicate/stale or wrong-connection acknowledgments fail. Connection identity is
+supplied by trusted transport enrollment, never a request field. Withdrawal
+preserves an unexposed snapshot, but consumes an exposed, unacknowledged snapshot:
+its outcome is uncertain and must not be replayed to a replacement connection. Input flush and flushing signal events invalidate outstanding delivery;
+failed configuration and NOFLSH preserve it. Identity exhaustion refuses further
+admission rather than wrapping. Transport bindings must independently distinguish
+service incarnations: these local IDs are correlation, not authentication.
+
+`make test-terminal-transactions` runs production code under ASan/UBSan and
+compiles it with native userspace flags. The layer is not yet connected to IPC
+or a supervised process. The adapter must serialize calls, authenticate connection
+ownership, account for delivered snapshots during foreground/revocation barriers,
+and handle output delivery separately. No direct-client authority or live service
+cutover is implied by these isolated tests.
+
+## Approved direct-access decision
+
+The user selected kernel-managed, process-bound terminal mappings, coordinated
+revocation on foreground changes, and fresh enrollment after fork/exec. Cross-
+process CLONE_VM uses kernel-mediated admission to the same userspace service.
+Ordinary threads and ordinary MAP_SHARED IPC remain eligible; this restriction
+is terminal-specific, not a global IPC restriction. Both owners of a shared
+address space are ineligible until exclusivity is restored and enrollment repeats.
+
+## Process-bound VM implementation (integration in progress)
+
+`RegionKind::terminal` uses adapter-owned backing and dedicated reserve, activate,
+retire and revoke operations. Regions are NX, optionally read-only, omitted from
+COW children, and unavailable to ordinary user-copy, futex, mprotect and munmap.
+The trusted adapter owns both live and inert backing through the relevant TLB
+shootdowns. The VM primitive does not itself authorize foreground membership.
+
+Activation and `share_process_space` use the same address-space topology lock.
+A live-terminal count makes the sharing guard constant-time. A second process
+owner cannot publish while live terminal mappings remain, and activation cannot
+succeed with multiple owners. Ordinary threads do not increment this owner count.
+The current clone caller fails closed with EAGAIN if the coordinator has not yet
+retired a live enrollment. No live terminal enrollments are published today, so
+existing cross-process CLONE_VM behavior is unchanged. The forthcoming coordinator
+must retire them before this guard rather than exposing that transient to libc.
+
+Retirement replaces present PTEs with preallocated inert backing, preserving
+permissions, then completes a TLB shootdown before returning. This avoids a missing
+mapping window for a racing client. The adapter must first close service admission,
+drain publications and initialize permanently closed response/control state.
+Neither old nor inert backing may receive subsequent service replies. Stale writes
+to an inert request ring confer no authority. A retired mapping cannot reactivate;
+a new enrollment uses fresh authority and backing. Reclaim only after client
+quiescence or address-space teardown; bound retained mappings and fall back to
+syscall admission when those credits are unavailable. These are coordinator
+requirements, not guarantees provided by the VM helper alone.
+
+Bootstrap VM self-tests exercise wrong owner/kind, NX/read-only protection,
+ordinary-copy/futex/remap refusals, fork omission, sharing/activation exclusion,
+inert replacement and final revocation. These use private inactive address spaces;
+they are not evidence of live concurrent userspace revocation. Service transport,
+foreground barriers, libc enrollment and interactive job-control qualification
+remain outstanding. The normal terminal still uses the transitional kernel
+backend until the userspace service and its lifecycle adapter are ready together.
+
+Validation is retained in BUILD_DIR/terminal-mapping-results.json and its logs:
+native userspace/VM boot, sanitizer transaction/discipline checks, required MWAITX,
+AUTO, masked fallback, UEFI controlled-service launch, AMD userspace DMA/IRQ and
+the production service demo pass. MWAITX and AUTO recorded real hardware attempts
+with zero PAUSE fallback; the masked profile recorded no hardware attempts. These
+are functional regression results, not terminal-service or performance evidence.

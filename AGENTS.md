@@ -1442,3 +1442,14 @@ service gates. The native test-userspace marker is
 `userspace: controlling terminal/foreground authority/lifetime passed`.
 Foreground pins reserve IDs independently of process-group membership; preserve
 that contract. VFS opened callbacks run after successful descriptor publication.
+
+The in-progress process-bound terminal VM helpers reserve/activate/retire/revoke
+adapter-owned NX regions, omit them from fork, and serialize activation against
+cross-process VM ownership. `share_process_space` refuses live terminal mappings;
+the future lifecycle coordinator must retire them before clone publication.
+Retirement swaps to inert backing and completes shootdown, but does not itself
+authorize foreground membership or coordinate service admission. Read the precise
+integration limits in docs/job-control.md. No live terminal enrollment is enabled.
+`make test-terminal-transactions` tests authenticated-connection correlation,
+failed-delivery preservation, uncertain exposed-delivery retirement and stale ACKs
+under sanitizers; it also compiles the production source with userspace flags.

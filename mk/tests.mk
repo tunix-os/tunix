@@ -1308,3 +1308,14 @@ $(BUILD_DIR)/tests/terminal_discipline_test: tests/terminal_discipline_test.cpp 
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/terminal_discipline_test.cpp userspace/services/terminal/discipline.cpp -o "$@"
+
+.PHONY: test-terminal-transactions
+test: test-terminal-transactions
+test-terminal-transactions: $(BUILD_DIR)/tests/terminal_transactions_test $(BUILD_DIR)/userspace/services/terminal/transactions.o
+	$(BUILD_DIR)/tests/terminal_transactions_test
+
+$(BUILD_DIR)/tests/terminal_transactions_test: tests/terminal_transactions_test.cpp userspace/services/terminal/transactions.cpp userspace/services/terminal/transactions.hpp userspace/services/terminal/discipline.cpp userspace/services/terminal/discipline.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/terminal_transactions_test.cpp userspace/services/terminal/transactions.cpp userspace/services/terminal/discipline.cpp -o "$@"

@@ -1172,9 +1172,12 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     }
     if (!same_process) {
         if (flags & TU_CLONE_VM) {
+            if (!share_process_space(*parent.space)) {
+                remove_process(*child);
+                parent.image_lock.unlock();
+                return -TU_EAGAIN;
+            }
             child->space = parent.space;
-            retain_space(*child->space);
-            __atomic_add_fetch(&child->space->process_owners, 1u, __ATOMIC_ACQ_REL);
         } else
             child->space = fork_space(*parent.space);
         if (!child->space) {
