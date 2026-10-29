@@ -1,5 +1,7 @@
 #include "transactions.hpp"
 #include <tunix/terminal_service.h>
+#include <tunix/terminal_direct.h>
+#include "../../libc/wait_internal.hpp"
 #include <tunix/service.h>
 #include <errno.h>
 #include <unistd.h>
@@ -17,6 +19,142 @@ bool drain() {
             return false;
     }
     return true;
+}
+
+struct Direct {
+    uint64_t identity = 0;
+    const tunix_terminal_control_page* control = nullptr;
+    const tunix_terminal_request_page* request = nullptr;
+    tunix_terminal_response_page* response = nullptr;
+    uint32_t seen = 0;
+    uint64_t read_token = 0, read_deadline = 0;
+};
+
+Direct clients[32];
+unsigned client_count = 0;
+
+long attach(const tunix_terminal_message& message) {
+    if (!message.token || message.size != sizeof(tunix_terminal_attachment))
+        return -TU_EINVAL;
+    tunix_terminal_attachment addresses;
+    memcpy(&addresses, message.data, sizeof(addresses));
+    if (!addresses.control || !addresses.request || !addresses.response ||
+        ((addresses.control | addresses.request | addresses.response) & 4095))
+        return -TU_EINVAL;
+    for (const auto& client : clients)
+        if (client.identity == message.token)
+            return -TU_EINVAL;
+    for (auto& client : clients)
+        if (!client.identity) {
+            client.identity = message.token;
+            client.control =
+                reinterpret_cast<const tunix_terminal_control_page*>(addresses.control);
+            client.request =
+                reinterpret_cast<const tunix_terminal_request_page*>(addresses.request);
+            client.response = reinterpret_cast<tunix_terminal_response_page*>(addresses.response);
+            ++client_count;
+            return 0;
+        }
+    return -TU_EAGAIN;
+}
+
+tunix_termios exported();
+
+uint64_t now() {
+    timespec time{};
+    if (clock_gettime(CLOCK_MONOTONIC, &time))
+        _exit(7);
+    return uint64_t(time.tv_sec) * 1000000000 + time.tv_nsec;
+}
+
+bool direct_work(bool& progress) {
+    progress = false;
+    for (auto& client : clients) {
+        if (!client.identity)
+            continue;
+        if (client.read_token && now() >= client.read_deadline) {
+            // An exposed delivery has an uncertain outcome. Releasing its
+            // credit consumes the snapshot, never replaying it to another reader.
+            terminal.detach(client.identity);
+            client.read_token = 0;
+            progress = true;
+        }
+        if (!__atomic_load_n(&client.control->open, __ATOMIC_ACQUIRE))
+            continue;
+        const auto sequence = __atomic_load_n(&client.request->sequence, __ATOMIC_ACQUIRE);
+        if (!sequence || sequence <= client.seen)
+            continue;
+        const auto operation = __atomic_load_n(&client.request->operation, __ATOMIC_RELAXED);
+        const auto size = __atomic_load_n(&client.request->size, __ATOMIC_RELAXED);
+        uint8_t data[TU_TERMINAL_TRANSFER];
+        if (size <= sizeof(data))
+            memcpy(data, client.request->data, size);
+        // A hostile producer can mutate its own request, never bounds or private
+        // service state. Only a local checked snapshot reaches the discipline.
+        if (__atomic_load_n(&client.request->sequence, __ATOMIC_ACQUIRE) != sequence)
+            continue;
+        client.seen = sequence;
+        progress = true;
+        long result = -TU_EINVAL;
+        client.response->token = 0;
+        client.response->argument = 0;
+        if (operation == TU_TERMINAL_WRITE && size <= sizeof(data) &&
+            (client.control->rights & TU_RIGHT_WRITE)) {
+            result = long(terminal.write(data, size));
+        } else if (operation == TU_TERMINAL_READ && size <= sizeof(data) &&
+                   (client.control->rights & TU_RIGHT_READ)) {
+            const auto delivery = terminal.begin_read(client.identity, size);
+            if (delivery.status != terminal_service::Transactions::Status::ready)
+                result = -TU_EAGAIN;
+            else if (!terminal.expose_read(client.identity, delivery.id))
+                return false;
+            else {
+                client.read_token = delivery.id;
+                client.read_deadline = now() + 5000000000ull;
+                client.response->token = delivery.id;
+                client.response->argument = delivery.idle;
+                memcpy(client.response->data, delivery.data, delivery.bytes);
+                result = long(delivery.bytes);
+            }
+        } else if (operation == TU_TERMINAL_ACK) {
+            const auto token = __atomic_load_n(&client.request->token, __ATOMIC_RELAXED);
+            const auto delivered = __atomic_load_n(&client.request->argument, __ATOMIC_RELAXED);
+            if (delivered <= 1 && client.read_token == token &&
+                terminal.finish_read(client.identity, token, delivered != 0)) {
+                client.read_token = 0;
+                result = 0;
+            }
+        }
+        if (!drain())
+            return false;
+        client.response->result = result;
+        client.response->size = result > 0 ? unsigned(result) : 0;
+        __atomic_store_n(&client.response->sequence, sequence, __ATOMIC_RELEASE);
+        // Publish before testing waiter: arming a park cannot miss completion.
+        if (__atomic_load_n(&client.control->waiter, __ATOMIC_ACQUIRE)) {
+            tunix_terminal_message wake{};
+            wake.token = client.identity;
+            if (tunix_terminal_service(TU_TERMINAL_WAKE, &wake) < 0)
+                return false;
+        }
+    }
+    if (progress) {
+        tunix_terminal_message state{};
+        state.readable = terminal.readable();
+        state.settings = exported();
+        if (tunix_terminal_service(TU_TERMINAL_REPLY, &state))
+            return false;
+    }
+    return true;
+}
+
+void brief_idle() {
+    for (const auto& client : clients)
+        if (client.identity) {
+            auto* sequence = const_cast<uint32_t*>(&client.request->sequence);
+            tunix::sync::brief_wait(sequence, __atomic_load_n(sequence, __ATOMIC_ACQUIRE));
+            return;
+        }
 }
 
 tunix_termios exported() {
@@ -80,15 +218,43 @@ extern "C" int main(int argc, char** argv) {
         return 1;
     if (tunix_terminal_service(TU_TERMINAL_BIND, nullptr) < 0)
         return 1;
+    unsigned idle = 0;
     for (;;) {
+        bool progress;
+        if (!direct_work(progress))
+            return 6;
+        if (progress)
+            idle = 0;
         tunix_terminal_message m{};
-        if (tunix_terminal_service(TU_TERMINAL_NEXT, &m) < 0) {
-            if (errno == EINTR)
+        const auto next = !client_count ? TU_TERMINAL_NEXT
+                          : idle < 64   ? TU_TERMINAL_NEXT_NOWAIT
+                                        : TU_TERMINAL_NEXT_TIMED;
+        if (tunix_terminal_service(next, &m) < 0) {
+            if (errno == EAGAIN || errno == EINTR) {
+                if (idle < 64)
+                    ++idle;
+                brief_idle();
                 continue;
+            }
             return 2;
         }
+        idle = 0;
         m.result = 0;
         switch (m.operation) {
+        case TU_TERMINAL_ATTACH:
+            m.result = attach(m);
+            break;
+        case TU_TERMINAL_DETACH:
+            for (auto& client : clients)
+                if (client.identity == m.token) {
+                    terminal.detach(client.identity);
+                    client = {};
+                    --client_count;
+                    break;
+                }
+            break;
+        case TU_TERMINAL_DIRECT_POLL:
+            break;
         case TU_TERMINAL_INPUT:
             for (unsigned i = 0; i < m.size; ++i) {
                 const auto result = terminal.input(m.data[i]);

@@ -22,13 +22,13 @@ Implemented:
 6. Native BusyBox job control in the disposable ext2 fixture, including PS/2
    Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and shell/job terminal-mode restoration.
 
-Still outstanding: direct shared transport, libc dispatch and enrollment,
-process/descriptor/foreground revocation hooks for that transport, adversarial
-concurrent direct-client qualification, and the final regression matrix. No live
-process-bound terminal mappings are currently published. All application terminal
-calls use the kernel-mediated path to the same userspace service, including
-cross-process CLONE_VM. Normal shell installation remains BusyBox stages 5–6;
-Bash is still the default until this detour is finished.
+7. Direct shared read/write transport with transparent libc dispatch, process-bound
+   enrollment, descriptor/foreground/exec retirement and mediated fallback.
+
+The job-control/physical-terminal detour is implemented. Normal shell installation
+remains BusyBox stages 5–6; Bash remains the default. PTYs, extra terminals and
+additional termios modes remain separate future work. See [terminal-direct.md](terminal-direct.md)
+for protocol bounds, read expiry and uncertainty, lifetime hooks and qualification.
 
 Fork children inherit permanently closed terminal mappings at the same virtual
 addresses. This keeps libc cache pointers safe even after a raw fork syscall;
@@ -97,7 +97,7 @@ The kernel copies read results before acknowledging delivery. Failed copyout
 preserves input; duplicate/stale/wrong-connection acknowledgments cannot consume it.
 An already copied result is not replayed if its completion races flush or failure.
 
-For future direct clients, the transaction ledger distinguishes an unexposed
+For direct clients, the transaction ledger distinguishes an unexposed
 snapshot from an exposed response. Withdrawal preserves unexposed input but
 consumes an exposed unacknowledged snapshot: its outcome is uncertain. The adapter
 must supply authenticated connection identity, mark exposure before publication,
@@ -113,9 +113,10 @@ owner cannot publish while live mappings remain, and activation requires exactly
 one process owner. Ordinary threads do not increment that count.
 
 Retirement replaces present PTEs with prepared inert backing, preserves access
-permissions, and completes a TLB shootdown before returning. `close_terminal`
-prepares VM-owned zeroed pages, with allocation failure leaving the live mapping
-unchanged; success transfers closed-page lifetime to VM teardown. The lower-level
+permissions, and completes a TLB shootdown before returning. `prepare_terminal_close`
+allocates VM-owned zeroed pages before exposing the connection; `close_terminal`
+consumes that prepared backing without allocation and transfers its lifetime to
+VM teardown. Failed preparation leaves the mapping unchanged. The lower-level
 `retire_terminal` variant retains adapter ownership of explicitly supplied inert
 backing. The service must
 first close admission and drain publications. Neither old nor inert backing may
@@ -124,18 +125,19 @@ teardown; bound retained credits and use the syscall path when they are exhauste
 No retired binding may reactivate. The VM helper alone does not authorize a
 foreground process or establish descriptor authority.
 
-Cross-process CLONE_VM will retire both owners' direct access before publication;
-both remain on mediated admission until exclusivity and fresh enrollment. Ordinary
-MAP_SHARED IPC and same-process threads are not disqualified. Descriptor close,
-replacement, rights attenuation, transfer, fork and exec must all remain coherent
-with direct access. These are still integration gates, not current guarantees.
+Cross-process CLONE_VM/CLONE_FILES retire direct access before publishing another
+owner; both processes use mediated admission until exclusivity and fresh enrollment.
+Ordinary MAP_SHARED IPC and same-process threads remain eligible. Close, replacement,
+rights attenuation and shared-description flag changes withdraw affected endpoints.
+Foreground/owner changes withdraw the cohort before authority changes. Fork creates
+closed mappings; committed exec and process exit retire old connections. Descriptor
+transfer grants no authority over the sender's mappings.
 
-Transparent libc dispatch will use the approved recoverable userspace-copy
-facility described in [checked-copy.md](checked-copy.md). It preserves ordinary
-memcpy and application signal handlers, with exact kernel-supplied instruction
-fixups and residual accounting. Copy completion alone does not prove that a
-connection remained live. Protocol sequencing and revocation remain integration
-gates; terminal calls still use the mediated path until those are qualified.
+Transparent libc dispatch uses the recoverable-copy helper in [checked-copy.md](checked-copy.md).
+It preserves ordinary memcpy and application signal handlers. Successful copying
+alone does not prove live authority: libc also checks the protected control and
+response sequence. Reentrant/contending calls and ineligible processes use the
+mediated route to the same service.
 
 ## Validation
 
@@ -145,7 +147,8 @@ session/group lifetimes, control and background I/O, orphan HUP/CONT, all-thread
 stops, unsigned-role refusal, singleton admission, blocked-reader service death,
 hangup and explicit restart. Bootstrap VM tests cover mapping ownership, permission
 refusal, closed fork inheritance, sharing exclusion, inert replacement and revocation in
-private inactive address spaces. They do not qualify live direct-client retirement.
+private inactive address spaces. The native suite additionally exercises live
+direct retirement, raw fork, threads, descriptor races and bounded fallback.
 
 `make test-keyboard` and `test-keyboard-uefi` exercise real PS/2 input and rendered
 output. `make test-busybox` uses a disposable ext2 root and drives the interactive
@@ -165,7 +168,8 @@ Native and UEFI suites cover closed fork inheritance and owned retirement; requi
 MWAITX, AUTO and masked profiles pass, with hardware attempts and zero PAUSE in
 the required hardware profile. BusyBox jobs/pipelines/mode restoration, production
 service demo, Bash, UEFI keyboard rendering and AMD DMA/IRQ regressions also pass.
-These checks do not qualify direct-client lifecycle integration. Device regression
-updates account for init's persistent terminal child and its pre-service stdout
-initialization; the runner now rejects unexpected panics without waiting for timeout.
-Repeat the relevant matrix after direct-path integration.
+The subsequent direct integration matrix is recorded in
+`build/terminal-direct-results.json`; see terminal-direct.md for its adversarial
+read/write and lifetime coverage. Device regressions account for init's persistent
+terminal child and its pre-service stdout initialization. The runner rejects
+unexpected panics without waiting for timeout.

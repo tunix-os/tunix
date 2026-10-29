@@ -133,6 +133,8 @@ struct Descriptor {
 };
 
 struct Files {
+    thread::Mutex enrollment_gate;
+    unsigned terminal_bindings = 0; // Atomic hint; authority gate serializes actual bindings.
     unsigned references = 1;
     unsigned process_owners = 1; // Includes unpublished process creation reservations.
     SpinLock lock;               // Lookup/publication only; never held across backend calls.
@@ -193,6 +195,7 @@ bool commit_descriptors(Files&, Reservation&, const Descriptor*, const File* adm
 void cancel_descriptors(Files&, Reservation&);
 unsigned ready(File& file);
 void stat(File& file, tunix_stat& output);
+bool terminal_file(const File&);
 long rights_get(Files& files, int descriptor, uint64_t& result);
 long rights_limit(Files& files, int descriptor, uint64_t rights);
 void put(File* file);

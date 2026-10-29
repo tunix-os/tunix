@@ -603,3 +603,14 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
             "bootstrap descriptor retirement");
     return entry;
 }
+
+// The interpreter's early diagnostics precede libc/TLS initialization. Its
+// deliberately minimal syscall object always uses checked kernel I/O.
+extern "C" bool __tunix_terminal_write(int, const void*, size_t, ssize_t*) {
+    return false;
+}
+extern "C" void __tunix_terminal_reset(int) {}
+
+extern "C" bool __tunix_terminal_read(int, void*, size_t, ssize_t*) {
+    return false;
+}

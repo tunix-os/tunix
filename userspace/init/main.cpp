@@ -23,6 +23,7 @@ extern "C" void ring_tests();
 extern "C" void sysv_semaphore_tests();
 extern "C" void identity_tests();
 extern "C" void terminal_control_tests();
+extern "C" void terminal_direct_tests();
 extern "C" void checked_copy_tests();
 extern "C" void terminal_service_tests(pid_t*);
 extern "C" void libc_string_tests();
@@ -1417,6 +1418,7 @@ extern "C" int main(int argc, char** argv, char**) {
         identity_tests();
         checked_copy_tests();
         terminal_control_tests();
+        terminal_direct_tests();
         terminal_service_tests(&terminal_pid);
         resource_tests();
         sysv_message_tests();

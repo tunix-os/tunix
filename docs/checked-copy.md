@@ -83,5 +83,5 @@ required MWAITX, AUTO, masked fallback and UEFI service-launch checks sequential
 Evidence is retained as `build/checked-copy-*.log`; these are functional KVM tests,
 not throughput or bare-metal qualification.
 
-Transparent terminal dispatch is not enabled by adding this facility. See
-job-control.md for that integration's remaining publication/lifetime work.
+Transparent terminal dispatch now uses this facility. See terminal-direct.md for
+its separate publication, authority, read-transaction and lifetime contracts.

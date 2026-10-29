@@ -38,6 +38,7 @@ struct Space {
     uint64_t user_root = 0; // Shared lower tables, private restricted supervisor tables.
     unsigned references = 1;
     unsigned process_owners = 1; // Includes unpublished process creation reservations.
+    unsigned terminal_reservations = 0; // Includes inert addresses; bounded until VM teardown.
     unsigned live_terminal_mappings = 0; // Topology lock; excludes inert retired rings.
     uintptr_t hint = 0x10000000;
     size_t page_count = 0;
@@ -69,9 +70,11 @@ bool activate_terminal(Space&, uintptr_t address, void* owner, unsigned permissi
 // (and writable if originally writable) until explicit reclamation. Never recycle
 // its address or reactivate it while a client might still hold the old pointer.
 bool retire_terminal(Space&, uintptr_t address, void* owner, uint64_t inert_physical);
-// Production retirement variant: allocate VM-owned zeroed closed pages first,
-// commit under topology, then shoot down. Failure leaves live backing
-// untouched. Success releases the adapter from retaining inert frames until exit.
+// Prepare VM-owned closed pages before exposure. close_terminal consumes them
+// under topology and shoots down without allocation; VM teardown owns them from
+// then on. Preparation failure leaves the mapping untouched. Without preparation,
+// close_terminal retains the allocate-before-commit behavior for private callers.
+bool prepare_terminal_close(Space&, uintptr_t address, void* owner);
 bool close_terminal(Space&, uintptr_t address, void* owner);
 bool revoke_terminal(Space&, uintptr_t address, void* owner);
 

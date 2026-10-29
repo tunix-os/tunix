@@ -21,5 +21,6 @@ enum class TerminalAccess { read, write, control };
 long terminal_access(TerminalAuthority&, TerminalAccess, bool stop_background = true);
 void terminal_signal(TerminalAuthority&, int signo);
 bool terminal_hung_up();
+bool terminal_direct_allowed(TerminalAuthority&);
 void terminal_owner_exit(Process&);
 }

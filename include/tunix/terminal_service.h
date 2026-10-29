@@ -10,6 +10,13 @@ enum {
     TU_TERMINAL_EMIT = 3,
     TU_TERMINAL_STATUS = 4,
     TU_TERMINAL_SIGNAL = 5,
+    TU_TERMINAL_ENROLL = 6, // Client: argument=fd; returns id and control VA in token.
+    TU_TERMINAL_KICK = 7,
+    TU_TERMINAL_WAIT = 8, // Client: token=own identity, argument=request sequence.
+    TU_TERMINAL_WAKE = 9, // Signed service only; notification conveys no data authority.
+    TU_TERMINAL_NEXT_NOWAIT = 10,
+    TU_TERMINAL_NEXT_TIMED = 11,
+    // Worker message operations occupy a separate namespace from syscall commands.
     TU_TERMINAL_INPUT = 1,
     TU_TERMINAL_READ = 2,
     TU_TERMINAL_ACK = 3,
@@ -19,6 +26,9 @@ enum {
     TU_TERMINAL_FLUSH = 7,
     TU_TERMINAL_LOST = 8,
     TU_TERMINAL_RESET = 9,
+    TU_TERMINAL_ATTACH = 10,
+    TU_TERMINAL_DETACH = 11,
+    TU_TERMINAL_DIRECT_POLL = 12,
     TU_TERMINAL_TRANSFER = 256
 };
 

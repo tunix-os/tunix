@@ -4,6 +4,7 @@
 
 namespace kernel::user {
 struct Process;
+struct Space;
 }
 
 namespace kernel::terminal::service {
@@ -19,7 +20,10 @@ void authority_changed();
 void discard_input();
 void wake();
 ipc::PollSource* poll_source();
-long call(tunix_terminal_message&);
+long call(tunix_terminal_message&, uint64_t expected_incarnation = 0);
+user::Space* pin_owner(uint64_t& incarnation);
+bool activate_direct(uint64_t incarnation, uint32_t* open);
+void kick_direct();
 long control(uint64_t operation, uintptr_t buffer);
 void retire(user::Process&);
 void output(const uint8_t*, size_t);

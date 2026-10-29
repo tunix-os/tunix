@@ -1,3 +1,4 @@
+#include <kernel/terminal_direct.hpp>
 #include <kernel/terminal_service.hpp>
 #include <kernel/terminal.hpp>
 #include <kernel/userspace.hpp>
@@ -32,13 +33,15 @@ unsigned pending = 0, cursor = 0, used_count = 0;
 uint64_t incarnation = 0, access_epoch = 1;
 uint8_t input_bytes[input_capacity];
 unsigned input_head = 0, input_size = 0;
+bool direct_kicked = false;
 bool lost = false, ready = false, connected = false, tostop = false;
 
 bool work(void*) {
     return !__atomic_load_n(&connected, __ATOMIC_ACQUIRE) ||
            __atomic_load_n(&pending, __ATOMIC_ACQUIRE) ||
            __atomic_load_n(&input_size, __ATOMIC_ACQUIRE) ||
-           __atomic_load_n(&lost, __ATOMIC_ACQUIRE);
+           __atomic_load_n(&lost, __ATOMIC_ACQUIRE) ||
+           __atomic_load_n(&direct_kicked, __ATOMIC_ACQUIRE);
 }
 
 bool completed(void* context) {
@@ -46,6 +49,7 @@ bool completed(void* context) {
 }
 
 void disconnect_locked() {
+    direct::disconnected();
     owner = nullptr;
     __atomic_store_n(&connected, false, __ATOMIC_RELEASE);
     __atomic_store_n(&ready, false, __ATOMIC_RELEASE);
@@ -154,7 +158,30 @@ void lost_input() {
     events.wake_one();
 }
 
-long call(tunix_terminal_message& message) {
+user::Space* pin_owner(uint64_t& generation) {
+    LockedIrq guard(lock);
+    if (!connected || !owner)
+        return nullptr;
+    generation = incarnation;
+    user::retain_space(*owner->space);
+    return owner->space;
+}
+
+bool activate_direct(uint64_t generation, uint32_t* open) {
+    LockedIrq guard(lock);
+    if (!connected || incarnation != generation || !owner ||
+        user::active_service_role(*owner) != service_image::Role::terminal)
+        return false;
+    __atomic_store_n(open, 1u, __ATOMIC_RELEASE);
+    return true;
+}
+
+void kick_direct() {
+    __atomic_store_n(&direct_kicked, true, __ATOMIC_RELEASE);
+    events.wake_one();
+}
+
+long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
     Slot* slot = nullptr;
     uint64_t admitted_incarnation = 0;
     const auto deadline = clock::now() + 5000000000ull;
@@ -162,6 +189,7 @@ long call(tunix_terminal_message& message) {
         {
             LockedIrq guard(lock);
             if (!connected || !next_id ||
+                (expected_incarnation && expected_incarnation != incarnation) ||
                 (admitted_incarnation && admitted_incarnation != incarnation))
                 return -TU_EIO;
             admitted_incarnation = incarnation;
@@ -207,6 +235,7 @@ long call(tunix_terminal_message& message) {
         }
     }
     completions.wake_all();
+    direct::wake();
     poll.notify();
     return status;
 }
@@ -220,6 +249,7 @@ void retire(user::Process& process) {
     }
     events.wake_all();
     completions.wake_all();
+    direct::wake();
     poll.notify();
 }
 
@@ -247,11 +277,13 @@ long control(uint64_t operation, uintptr_t buffer) {
         __atomic_store_n(&connected, true, __ATOMIC_RELEASE);
         return 0;
     }
-    if (operation != TU_TERMINAL_NEXT && operation != TU_TERMINAL_REPLY &&
+    const bool next = operation == TU_TERMINAL_NEXT || operation == TU_TERMINAL_NEXT_NOWAIT ||
+                      operation == TU_TERMINAL_NEXT_TIMED;
+    if (!next && operation != TU_TERMINAL_REPLY &&
         operation != TU_TERMINAL_EMIT && operation != TU_TERMINAL_SIGNAL)
         return -TU_EINVAL;
     tunix_terminal_message message{};
-    if (operation != TU_TERMINAL_NEXT &&
+    if (!next &&
         !user::copy_from(*process.space, &message, buffer, sizeof(message)))
         return -TU_EFAULT;
     if (message.size > TU_TERMINAL_TRANSFER || message.readable > 1)
@@ -299,6 +331,10 @@ long control(uint64_t operation, uintptr_t buffer) {
                     message.operation = TU_TERMINAL_LOST;
                     __atomic_store_n(&lost, false, __ATOMIC_RELEASE);
                     found = true;
+                } else if (!found && direct_kicked) {
+                    message.operation = TU_TERMINAL_DIRECT_POLL;
+                    __atomic_store_n(&direct_kicked, false, __ATOMIC_RELEASE);
+                    found = true;
                 } else if (!found && input_size) {
                     message.operation = TU_TERMINAL_INPUT;
                     message.size = input_size < TU_TERMINAL_TRANSFER
@@ -313,7 +349,7 @@ long control(uint64_t operation, uintptr_t buffer) {
             }
         }
         if (found) {
-            if (operation == TU_TERMINAL_NEXT) {
+            if (next) {
                 // A failed worker copy cannot silently lose a fetched operation.
                 if (!user::copy_to(*process.space, buffer, &message, sizeof(message))) {
                     retire(process);
@@ -332,8 +368,14 @@ long control(uint64_t operation, uintptr_t buffer) {
             }
             return 0;
         }
-        if (events.wait(work, nullptr, UINT64_MAX, true) == thread::WaitResult::interrupted)
+        if (operation == TU_TERMINAL_NEXT_NOWAIT)
+            return -TU_EAGAIN;
+        const auto deadline = operation == TU_TERMINAL_NEXT_TIMED ? clock::now() + 1000000 : UINT64_MAX;
+        const auto waited = events.wait(work, nullptr, deadline, true);
+        if (waited == thread::WaitResult::interrupted)
             return -TU_EINTR;
+        if (waited == thread::WaitResult::timed_out)
+            return -TU_EAGAIN;
     }
 }
 }

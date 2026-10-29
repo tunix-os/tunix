@@ -107,7 +107,7 @@ int main() {
         entries[1] = edu;
     };
     bad_profile([](auto& p) { p.role = Role::none; });
-    bad_profile([](auto& p) { p.role = Role(4); });
+    bad_profile([](auto& p) { p.role = Role(kernel::service_image::role_count + 1); });
     bad_profile([](auto& p) { p.role = Role::init; });
     bad_profile([](auto& p) { ++p.abi; });
     bad_profile([](auto& p) { p.instances = 0; });

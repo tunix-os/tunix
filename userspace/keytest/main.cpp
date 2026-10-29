@@ -1,5 +1,7 @@
 #include <tunix.h>
 #include <pthread.h>
+#include <poll.h>
+#include <tunix/terminal_direct.h>
 
 namespace {
 __thread int static_tls_probe = 73;
@@ -38,6 +40,60 @@ void pause_short() {
     nanosleep(&time, nullptr);
 }
 
+char nested_bytes[2];
+ssize_t nested_result = -1;
+
+void nested_reader(int) {
+    // The interrupted producer owns the direct request credit. This read must
+    // use the mediated path and eventually progress without that caller's ACK.
+    nested_result = read(0, nested_bytes, sizeof(nested_bytes));
+}
+
+void abandoned_read() {
+    tunix_terminal_message enrollment{};
+    enrollment.argument = 0;
+    check(!tunix_terminal_service(TU_TERMINAL_ENROLL, &enrollment), "read enrollment");
+    auto* control = reinterpret_cast<const tunix_terminal_control_page*>(enrollment.token);
+    auto* request = reinterpret_cast<tunix_terminal_request_page*>(control->request_address);
+    auto* response =
+        reinterpret_cast<const tunix_terminal_response_page*>(control->response_address);
+    struct sigaction action{}, previous{};
+    action.sa_handler = nested_reader;
+    check(!sigaction(SIGUSR2, &action, &previous), "nested read handler");
+    print("keytest: abandoned direct read ready\n");
+    pollfd ready{0, POLLIN, 0};
+    check(poll(&ready, 1, 5000) == 1, "abandoned read input available");
+    uint32_t expected = 0;
+    check(__atomic_compare_exchange_n(&request->busy, &expected, 1u, false, __ATOMIC_ACQUIRE,
+                                      __ATOMIC_RELAXED),
+          "private read credit");
+    request->operation = TU_TERMINAL_READ;
+    request->size = 2;
+    auto sequence = __atomic_add_fetch(&request->sequence, 1u, __ATOMIC_RELEASE);
+    tunix_terminal_message wait{};
+    wait.token = control->identity;
+    wait.argument = sequence;
+    check(!tunix_terminal_service(TU_TERMINAL_WAIT, &wait) && response->result == 2 &&
+              response->data[0] == 'a' && response->data[1] == '\n',
+          "exposed read reservation");
+    const auto token = response->token;
+    print("keytest: nested reader ready\n");
+    check(!raise(SIGUSR2) && nested_result == 2 && nested_bytes[0] == 'b' &&
+              nested_bytes[1] == '\n',
+          "nested reader progresses after exposed reservation expires");
+    request->operation = TU_TERMINAL_ACK;
+    request->size = 0;
+    request->token = token;
+    request->argument = 0;
+    wait.argument = ++sequence;
+    __atomic_store_n(&request->sequence, sequence, __ATOMIC_RELEASE);
+    check(!tunix_terminal_service(TU_TERMINAL_WAIT, &wait) && response->result == -EINVAL,
+          "expired snapshot cannot be cancelled or replayed");
+    __atomic_store_n(&request->busy, 0u, __ATOMIC_RELEASE);
+    check(!sigaction(SIGUSR2, &previous, nullptr), "restore nested handler");
+    print("keytest: direct read expiry/reentrant signal passed\n");
+}
+
 void tests() {
     termios original;
     check(tcgetattr(0, &original) == 0 && isatty(0), "terminal attributes");
@@ -46,9 +102,20 @@ void tests() {
     char buffer[256]{};
     print("keytest: canonical partial ready\n");
     check(read(0, buffer, 2) == 2 && buffer[0] == 'a' && buffer[1] == 'b', "partial line");
+#if TUNIX_SELF_TESTS
+    tunix_terminal_direct_stats before{}, after{};
+    tunix_terminal_direct_statistics(&before);
+#endif
     check(read(0, reinterpret_cast<void*>(1), 1) == -1 && errno == EFAULT, "checked read buffer");
     check(read(0, buffer, sizeof(buffer)) == 2 && buffer[0] == 'c' && buffer[1] == '\n',
           "EFAULT retains input");
+#if TUNIX_SELF_TESTS
+    tunix_terminal_direct_statistics(&after);
+    check(after.read_deliveries >= before.read_deliveries + 2 &&
+              after.read_cancellations == before.read_cancellations + 1,
+          "direct read and failed-copy cancellation exercised");
+#endif
+    print("keytest: direct reads/failed-copy preservation passed\n");
     print("keytest: empty EOF ready\n");
     check(read(0, buffer, sizeof(buffer)) == 0, "empty canonical EOF");
     print("keytest: data EOF ready\n");
@@ -62,6 +129,7 @@ void tests() {
     nanosleep(&queued_time, nullptr);
     check(read(0, buffer, 2) == 2 && buffer[0] == 'a' && buffer[1] == '\n', "queued line");
     check(read(0, buffer, sizeof(buffer)) == 0, "separate EOF survives exact-size line read");
+    abandoned_read();
     print("keytest: kill line ready\n");
     check(read(0, buffer, sizeof(buffer)) == 3 && buffer[0] == 'o' && buffer[1] == 'k' &&
               buffer[2] == '\n',
@@ -82,7 +150,7 @@ void tests() {
     raw.c_cc[VMIN] = 1;
     check(tcsetattr(0, TCSAFLUSH, &raw) == 0, "restore blocking raw");
 
-    struct sigaction action {};
+    struct sigaction action{};
 
     action.sa_handler = signal_handler;
     check(sigaction(SIGUSR1, &action, nullptr) == 0, "read signal handler");

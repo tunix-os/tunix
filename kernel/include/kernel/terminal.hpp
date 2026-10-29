@@ -6,11 +6,12 @@ namespace kernel::terminal {
 // admitted transaction; foreground/owner transitions take the exclusive side.
 class Transition {
 public:
-    Transition();
+    explicit Transition(bool withdraw = true);
     ~Transition();
     Transition(const Transition&) = delete;
     Transition& operator=(const Transition&) = delete;
 };
+bool direct_allowed();
 void hangup();
 void signal_foreground(int);
 long open_alias();

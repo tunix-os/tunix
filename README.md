@@ -17,6 +17,8 @@ bounded dispatch protection and bounded LLC peer assistance.
 `SCHED_POLICY=fifo` retains the simple FIFO policy for experiments; see [the scheduler comparison](docs/scheduler-comparison.md)
 for validation, benchmark results and remaining LLC policy work. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a signed userspace canonical/noncanonical terminal service.
+Eligible foreground programs use [direct shared terminal I/O](docs/terminal-direct.md)
+through libc, with kernel-controlled lifetime and mediated fallback.
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
 rings and initial POSIX/SysV IPC subsets are implemented. Writable ext2/FAT32 and an opt-in disk root are implemented;
 pathname socket/FIFO integration remains future work. A [native Bash port](docs/bash-port.md)

@@ -1,3 +1,4 @@
+#include <kernel/terminal_direct.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs_namespace.hpp>
@@ -1043,6 +1044,11 @@ long get(Files& files, int fd, uint64_t required, File*& result) {
     return 0;
 }
 
+bool terminal_file(const File& file) {
+    return file.operations == &tty_ops || file.operations == &tty_device_ops ||
+           file.operations == &tty_alias_ops;
+}
+
 long rights_get(Files& files, int fd, uint64_t& result) {
     LockedIrq guard(files.lock);
     if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
@@ -1052,6 +1058,7 @@ long rights_get(Files& files, int fd, uint64_t& result) {
 }
 
 long rights_limit(Files& files, int fd, uint64_t rights) {
+    terminal::direct::FilesChange enrollment(files, fd);
     if (rights & ~uint64_t(TU_RIGHT_ALL))
         return -TU_EINVAL;
     LockedIrq guard(files.lock);
@@ -1176,6 +1183,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
 }
 
 long close(Files& files, int fd) {
+    terminal::direct::FilesChange enrollment(files, fd);
     File* old;
     {
         LockedIrq guard(files.lock);
@@ -1185,11 +1193,13 @@ long close(Files& files, int fd) {
         drop_slot(old);
         files.entries[fd] = {};
     }
-    put(old); // Final release may block; the descriptor table is unlocked.
+    enrollment.release();
+    put(old); // Final release may block; both descriptor gates are unlocked.
     return 0;
 }
 
 void close_exec(Files& files) {
+    terminal::direct::FilesChange enrollment(files);
     File* retired[max_descriptors]{};
     unsigned count = 0;
     {
@@ -1201,11 +1211,13 @@ void close_exec(Files& files) {
                 files.entries[i] = {};
             }
     }
+    enrollment.release();
     for (unsigned i = 0; i < count; ++i)
         put(retired[i]);
 }
 
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
+    terminal::direct::FilesChange enrollment(files, target >= 0 ? target : int(max_descriptors));
     for (;;) {
         File* retired = nullptr;
         unsigned needed = 0;
@@ -1244,6 +1256,7 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
             }
         }
         if (!needed) {
+            enrollment.release();
             put(retired);
             return selected;
         }
@@ -1264,19 +1277,30 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
         const auto error = get(files, fd, TU_RIGHT_SETFL, file);
         if (error)
             return error;
-        long result = 0;
-        if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND))
-            result = -TU_EINVAL;
-        else if (!lock(file->flags_lock))
-            result = -TU_EINTR;
-        else {
+        const auto update_flags = [&]() -> long {
+            if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND))
+                return -TU_EINVAL;
+            if (!lock(file->flags_lock))
+                return -TU_EINTR;
             __atomic_store_n(&file->flags,
                              (__atomic_load_n(&file->flags, __ATOMIC_RELAXED) & TU_O_ACCMODE) |
                                  unsigned(value & (TU_O_NONBLOCK | TU_O_APPEND)),
                              __ATOMIC_RELEASE);
             file->flags_lock.unlock();
+            return 0;
+        };
+        long result;
+        if (terminal_file(*file)) {
+            // Descriptions can be shared across independently copied FD tables.
+            // No old cached cohort may observe flags after this publication.
+            // Unrelated files never wait for terminal authority or its service.
+            terminal::Transition transition(false);
+            terminal::direct::withdraw_description(*file);
+            result = update_flags();
+        } else {
+            result = update_flags();
         }
-        put(file);
+        put(file); // Final backend release cannot retain the authority gate.
         return result;
     }
     LockedIrq guard(files.lock);

@@ -1,6 +1,7 @@
 #include <tunix.h>
 #include <tunix/service.h>
 #include <tunix/terminal_service.h>
+#include <tunix/terminal_direct.h>
 #include <poll.h>
 
 #if TUNIX_SELF_TESTS
@@ -44,10 +45,18 @@ extern "C" void terminal_service_tests(pid_t* service) {
     const auto reader = fork();
     check(reader >= 0, "blocked reader fork");
     if (!reader) {
+        check(setsid() == getpid() && !ioctl(0, TU_TIOCSCTTY, 0), "death-test controlling session");
+        check(write(1, "terminal-service: active direct client before retirement\n", 56) == 56,
+              "death-test direct write");
+        tunix_terminal_message enrollment{};
+        enrollment.argument = 1;
+        check(!tunix_terminal_service(TU_TERMINAL_ENROLL, &enrollment), "death-test enrollment");
+        auto* control = reinterpret_cast<const tunix_terminal_control_page*>(enrollment.token);
         char byte = 'r';
         if (write(started[1], &byte, 1) != 1)
             _exit(98);
-        _exit(read(0, &byte, 1) == -1 && errno == EIO ? 0 : 98);
+        const bool failed = read(0, &byte, 1) == -1 && errno == EIO;
+        _exit(failed && !control->open ? 0 : 98);
     }
     char ready;
     check(read(started[0], &ready, 1) == 1, "blocked reader ready");

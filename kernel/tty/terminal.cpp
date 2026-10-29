@@ -1,3 +1,4 @@
+#include <kernel/terminal_direct.hpp>
 #include <kernel/terminal.hpp>
 #include <kernel/terminal_control.hpp>
 #include <kernel/terminal_service.hpp>
@@ -34,13 +35,19 @@ public:
 };
 }
 
-Transition::Transition() {
+Transition::Transition(bool withdraw) {
     if (!authority_gate.lock())
         debug::panic("tty", "transition outside thread context");
+    if (withdraw)
+        direct::withdraw_all();
 }
 
 Transition::~Transition() {
     authority_gate.unlock();
+}
+
+bool direct_allowed() {
+    return user::terminal_direct_allowed(authority);
 }
 
 void hangup() {

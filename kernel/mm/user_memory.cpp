@@ -45,6 +45,7 @@ struct Backing {
     uint64_t device_physical = 0;
     memory::Cache device_cache = memory::Cache::write_back;
     bool terminal_retired = false;
+    uint64_t* terminal_closed = nullptr; // Prepared owned frames, until close commits.
 };
 
 namespace {
@@ -132,6 +133,8 @@ void retain_backing(Backing& backing) {
     }
 }
 
+void release_frame(uint64_t physical);
+
 void release_backing(Backing& backing) {
     if (!__atomic_sub_fetch(&backing.references, 1u, __ATOMIC_ACQ_REL)) {
         if (backing.shared) {
@@ -142,6 +145,11 @@ void release_backing(Backing& backing) {
                     --backing.shared->writable_leases;
             }
             release_shared(*backing.shared);
+        }
+        if (backing.terminal_closed) {
+            for (size_t i = 0; i < backing.bytes / 4096; ++i)
+                release_frame(backing.terminal_closed[i]);
+            memory::deallocate(backing.terminal_closed);
         }
         backing.~Backing();
         memory::deallocate(&backing);
@@ -270,6 +278,7 @@ bool clone_regions(Space& child, const Space& parent) {
             closed->kind = RegionKind::terminal;
             closed->backing->terminal_retired = true;
             insert_region(child, *closed);
+            ++child.terminal_reservations;
             continue;
         }
         auto* storage = metadata(sizeof(Region));
@@ -907,6 +916,8 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
         return 0;
     }
     Guard guard(space);
+    if (kind == RegionKind::terminal && space.terminal_reservations >= 128)
+        return 0;
     const auto address = space.regions.find_gap(bottom, top, bytes);
     if (!address) {
         return 0;
@@ -927,6 +938,8 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
     region->backing->device_physical = physical;
     region->backing->device_cache = cache;
     insert_region(space, *region);
+    if (kind == RegionKind::terminal)
+        ++space.terminal_reservations;
     ++space.generation;
     return address;
 }
@@ -995,6 +1008,8 @@ static bool revoke_borrowed(Space& space, uintptr_t address, void* owner, Region
     }
     space.regions.remove(address);
     release_region(region);
+    if (kind == RegionKind::terminal)
+        --space.terminal_reservations;
     ++space.generation;
     return true;
 }
@@ -1051,6 +1066,32 @@ bool retire_terminal(Space& space, uintptr_t address, void* owner, uint64_t iner
     return true;
 }
 
+bool prepare_terminal_close(Space& space, uintptr_t address, void* owner) {
+    Guard guard(space);
+    auto* region = space.regions.find(address);
+    if (!owner || !region || region->begin != address || region->kind != RegionKind::terminal ||
+        region->backing->device_owner != owner || region->backing->terminal_retired)
+        return false;
+    auto& backing = *region->backing;
+    if (backing.terminal_closed)
+        return true;
+    const auto count = backing.bytes / 4096;
+    auto* frames = static_cast<uint64_t*>(metadata(count * sizeof(uint64_t)));
+    if (!frames)
+        return false;
+    for (size_t i = 0; i < count; ++i) {
+        frames[i] = new_frame();
+        if (!frames[i]) {
+            while (i)
+                release_frame(frames[--i]);
+            memory::deallocate(frames);
+            return false;
+        }
+    }
+    backing.terminal_closed = frames;
+    return true;
+}
+
 bool close_terminal(Space& space, uintptr_t address, void* owner) {
     Guard guard(space);
     auto* region = space.regions.find(address);
@@ -1061,9 +1102,13 @@ bool close_terminal(Space& space, uintptr_t address, void* owner) {
 
     // Preparation has no externally visible effects. The bounded reservation
     // size makes this stack array independent of client-supplied request lengths.
-    uint64_t closed[512];
+    uint64_t temporary[512];
+    auto* closed = region->backing->terminal_closed;
+    const bool prepared = closed != nullptr;
+    if (!closed)
+        closed = temporary;
     const auto pages = (region->end - address) / 4096;
-    for (size_t i = 0; i < pages; ++i) {
+    for (size_t i = 0; !prepared && i < pages; ++i) {
         closed[i] = new_frame();
         if (!closed[i]) {
             while (i)
@@ -1077,6 +1122,12 @@ bool close_terminal(Space& space, uintptr_t address, void* owner) {
             debug::panic("user-vm", "lost terminal leaf during close");
         const auto flags = present | user | nx | ((*entry) & writable);
         __atomic_store_n(entry, closed[i] | flags, __ATOMIC_RELEASE);
+    }
+    // Prepared frame ownership has transferred to the PTEs. The metadata array
+    // can disappear now; the pages remain until this VM's final destruction.
+    if (prepared) {
+        region->backing->terminal_closed = nullptr;
+        memory::deallocate(closed);
     }
     region->backing->device_owner = nullptr;
     region->backing->device_physical = 0;
@@ -1910,6 +1961,20 @@ bool terminal_mapping_self_test() {
     const auto closed_owned = root_mapping(space->root, shared);
     ok = ok && !(closed_owned & borrowed) && (closed_owned & writable) &&
          !table(closed_owned & address_mask)[0];
+
+    const auto prepared = reserve_terminal(*space, physical, 4096, &owner);
+    frame_budget = 0;
+    const bool prepare_oom = prepare_terminal_close(*space, prepared, &owner);
+    frame_budget = SIZE_MAX;
+    ok = ok && prepared && !prepare_oom &&
+         !prepare_terminal_close(*space, prepared, &stranger) &&
+         prepare_terminal_close(*space, prepared, &owner) &&
+         activate_terminal(*space, prepared, &owner, read);
+    // No allocation is permitted once authority withdrawal has begun.
+    frame_budget = metadata_budget = 0;
+    const bool prepared_close = close_terminal(*space, prepared, &owner);
+    frame_budget = metadata_budget = SIZE_MAX;
+    ok = ok && prepared_close && !space->live_terminal_mappings;
 
     release_space(*space);
     release_frame(physical);

@@ -8,7 +8,7 @@ int main() {
     Ledger ledger, foreign;
     Lease init, first, second, third;
     assert(!ledger.reserve(init, Role::none, 1, 1));
-    assert(!ledger.reserve(init, Role(4), 1, 1));
+    assert(!ledger.reserve(init, Role(kernel::service_image::role_count + 1), 1, 1));
     assert(!ledger.reserve(init, Role::init, 0, 1));
     assert(!ledger.reserve(init, Role::init, 1, 0));
     assert(ledger.reserve(init, Role::init, 1, 1));
@@ -47,6 +47,20 @@ int main() {
     }
     Charge a, b, extra;
     const kernel::service_policy::Budget bundle{1, 8192, 1, 1, 0};
+    // Software terminal authority has its own singleton slot, independent of
+    // init/hardware roles, and confers no device budget. Revocation retains that
+    // slot until actual reclamation, just like the hardware service lifecycle.
+    Lease terminal, replacement;
+    assert(ledger.reserve(terminal, Role::terminal, 20, 1));
+    assert(!ledger.reserve(replacement, Role::terminal, 21, 1));
+    assert(ledger.activate(terminal, 20, 1));
+    assert(ledger.role(terminal, 20, 1) == Role::terminal);
+    assert(!ledger.charge(terminal, 20, 1, bundle, extra));
+    ledger.revoke(terminal);
+    assert(!ledger.reserve(replacement, Role::terminal, 21, 1));
+    assert(ledger.reclaim(terminal));
+    assert(ledger.reserve(replacement, Role::terminal, 21, 1));
+    assert(ledger.reclaim(replacement));
     assert(!ledger.charge(init, 1, 1, bundle, extra));
     assert(ledger.reserve(first, Role::edu_driver, 10, 1));
     assert(ledger.reserve(second, Role::edu_driver, 11, 1));

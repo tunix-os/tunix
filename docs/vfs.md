@@ -188,9 +188,11 @@ Terminal waits are interruptible. Signals produce EINTR or restart read with
 SA_RESTART; a killed/exec-retired reader releases its file operation pin before
 termination. Controlling-terminal ownership and foreground-control ioctls are implemented
 ([contracts](job-control.md)), including background read/write enforcement,
-ISIG-generated signals, orphan transitions and all-thread stop reporting. Direct
-shared transport, timed noncanonical reads, pseudoterminals and additional
-terminals remain future work.
+ISIG-generated signals, orphan transitions and all-thread stop reporting.
+[Direct shared read/write transport](terminal-direct.md) is available through
+transparent libc dispatch for eligible foreground processes, with mediated
+fallback to the same service. Timed noncanonical reads, pseudoterminals and
+additional terminals remain future work.
 
 ## IRQ and worker contracts
 

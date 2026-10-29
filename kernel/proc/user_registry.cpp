@@ -1,3 +1,4 @@
+#include <kernel/terminal_direct.hpp>
 #include "user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/terminal.hpp>
@@ -317,6 +318,8 @@ bool child_ready(Process& parent, int32_t pid, unsigned options) {
 }
 
 long change_group(Process& caller, Process& process, int32_t number) {
+    terminal::Transition transition(false);
+    terminal::direct::withdraw_process(process);
     auto* candidate = number == process.pid ? new_group() : nullptr;
     if (number == process.pid && !candidate)
         return -TU_ENOMEM;
@@ -364,6 +367,8 @@ long change_group(Process& caller, Process& process, int32_t number) {
 }
 
 long create_session(Process& process) {
+    terminal::Transition transition(false);
+    terminal::direct::withdraw_process(process);
     auto* group = new_group();
     if (!group)
         return -TU_ENOMEM;
@@ -539,6 +544,17 @@ void job_lifecycle(Process& process) {
 bool job_orphaned(Process& process) {
     LockedIrq guard(relationships);
     return !process.group_owner || process.group_owner->orphan;
+}
+
+bool terminal_direct_allowed(TerminalAuthority& terminal) {
+    auto* task = current_task();
+    if (!task)
+        return false;
+    LockedIrq guard(relationships);
+    auto& process = *task->process;
+    return !process.group_owner->session->terminal_hung_up && terminal.owner &&
+           process.group_owner->session == terminal.owner &&
+           process.group_owner == terminal.foreground;
 }
 
 bool terminal_hung_up() {

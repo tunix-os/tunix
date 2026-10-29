@@ -1,3 +1,4 @@
+#include <kernel/terminal_direct.hpp>
 #include <tunix/checked_copy.h>
 #include <kernel/fat32_vfs.hpp>
 #include <kernel/ext2_vfs.hpp>
@@ -247,6 +248,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         if (flags & TU_CLONE_FILES) {
             release_files(p->files);
             p->files = parent->files;
+            terminal::direct::FilesChange enrollment(*p->files);
             vfs::retain(*p->files);
             __atomic_add_fetch(&p->files->process_owners, 1u, __ATOMIC_ACQ_REL);
         } else {
@@ -937,6 +939,7 @@ void reap_task(Task& task) {
         debug::panic("init", "PID 1 exited");
     p.charge.retire();
     revoke_service(p);
+    terminal::direct::retire_process(p);
     device::owner_lost(p);
     ipc::semaphore_exit(p);
     auto* files = p.files;
@@ -1183,6 +1186,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     }
     if (!same_process) {
         if (flags & TU_CLONE_VM) {
+            terminal::direct::retire_process(parent);
             if (!share_process_space(*parent.space)) {
                 remove_process(*child);
                 parent.image_lock.unlock();
@@ -1250,6 +1254,7 @@ void terminate(Process& p, int status) {
         }
     }
     revoke_service(p);
+    terminal::direct::retire_process(p);
     device::owner_lost(p);
     terminal_owner_exit(p);
     job_lifecycle(p);
@@ -1276,6 +1281,7 @@ void terminate(Process& p, int status) {
     publish_job_stop(p);
     if (__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE)) {
         revoke_service(p);
+        terminal::direct::retire_process(p);
         device::owner_lost(p);
         terminal_owner_exit(p);
         job_lifecycle(p);
@@ -1491,6 +1497,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     }
     device::exec_detach(p);
     revoke_service(p); // Only committed exec drops authority; preparation failures retain it.
+    terminal::direct::retire_process(p);
     if (p.image_epoch == UINT64_MAX) {
         debug::panic("device", "image epoch exhausted");
     }
@@ -1636,8 +1643,18 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
 
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
-    if (operation == TU_SERVICE_TERMINAL)
-        return scope ? -TU_EINVAL : terminal::service::control(target, output);
+    if (operation == TU_SERVICE_TERMINAL) {
+        if (scope)
+            return -TU_EINVAL;
+        if (target == TU_TERMINAL_ENROLL) {
+            auto& process = *current_task()->process;
+            ImageGuard image(process);
+            return image ? terminal::direct::control(unsigned(target), output) : -TU_EAGAIN;
+        }
+        if (target == TU_TERMINAL_KICK || target == TU_TERMINAL_WAIT || target == TU_TERMINAL_WAKE)
+            return terminal::direct::control(unsigned(target), output);
+        return terminal::service::control(target, output);
+    }
     auto& parent = *current_task()->process;
     const bool restart = operation == TU_SERVICE_RESTART_DEVICE;
     const bool hardware = operation == TU_SERVICE_START_DEVICE || restart;

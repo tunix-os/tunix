@@ -1422,7 +1422,7 @@ changes also require Bash regression coverage. Its partial links must not inject
 CRT/libc, and executable links must introduce main before scanning archives.
 
 
-## Terminal service and job-control work in progress
+## Terminal service and job control
 
 Read docs/job-control.md before extending terminal/process control. The approved
 split places line processing in userspace from the outset; kernel retains session,
@@ -1461,15 +1461,23 @@ drives Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and raw-job/shell restoration in a
 disposable ext2 fixture. Commit/publish tested submodule work before updating its
 gitlink; never replace the fork checkout. Normal installation remains stages 5–6.
 
-Direct terminal transport is unfinished. The VM helpers reserve/activate/retire/
-revoke adapter-owned NX regions and serialize activation against cross-process VM
-ownership. Fork preserves their virtual addresses with fresh zeroed, privately
-owned closed pages, including repeated raw fork; no live bytes or authority are
-inherited. This is the approved cache-safety policy, without a process-state page.
-No live terminal enrollment is enabled. Read docs/job-control.md before changing
-that contract. The direct coordinator must retire mappings before
-cross-process CLONE_VM, integrate descriptor/rights/exec/foreground lifetime,
-retain inert backing until quiescence, and preserve the same service fallback.
+Direct terminal transport is enabled for exclusively owned foreground process
+address spaces and FD tables. Read docs/terminal-direct.md before changing it.
+Three separately protected pages carry kernel control, client requests and service
+responses. Only kernel control may supply client pointers. The coordinator closes
+admission and drains/removes service aliases before replacing client PTEs with
+prepared zero pages; prepare retirement backing before exposure. Retain closed VAs
+until VM teardown, bounded to 128 reservations. Fork inherits fresh closed pages
+at the same VAs, including raw/repeated fork, and must enroll afresh. No process
+state page is used. CLONE_VM/CLONE_FILES across processes withdraw before sharing;
+ordinary threads remain eligible. Descriptor/rights/flags/exec/group/foreground
+changes retire affected mappings. Failed enrollment, contention and empty input
+use the same service through mediated calls. Never replay uncertain publication.
+Exposed direct reads expire after five seconds, consuming uncertain snapshots;
+confirmed failed-copy cancellation preserves input. Actual PS/2 tests cover direct
+read/cancel and signal-handler reentrancy during expiry. Native tests cover active
+service loss, raw fork, immutable control, shared owners, concurrent FD replacement
+and reservation exhaustion. Preserve `build/terminal-direct-results.json` evidence.
 `test-terminal-transactions` covers connection correlation, failed-copyout
 preservation, exposed-delivery uncertainty and stale acknowledgments under sanitizers.
 
@@ -1487,4 +1495,4 @@ made writable or re-keyed. Keep the native tests' observed interrupted-REP check
 nested handler fault, partial residuals, PKU denial and concurrent VM mutation.
 Run test-userspace plus required MWAITX/AUTO/masked and UEFI service tests after
 changes. Successful copying is not proof of connection authority or message
-atomicity; terminal direct publication/revocation remains separate integration.
+atomicity; preserve the terminal direct publication/revocation protocol.

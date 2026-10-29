@@ -20,6 +20,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: checked copies/boundaries/COW/fork/exec/signals/protection passed' \
 	  --require 'userspace: terminal service authority/hangup/restart passed' \
+	  --require 'userspace: direct terminal writes/fork/rights/foreground/CLONE_VM passed' \
 	  --require 'userspace: sessions/inheritance/group isolation/SID lifetime passed' \
 	  --require 'userspace: libc UTC calendar/formatting passed' \
 	  --require 'userspace: libc path access/real IDs/confinement passed' \

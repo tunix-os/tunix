@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 
 extern "C" void __signal_restorer();
+extern "C" void __tunix_terminal_reset(int);
 extern "C" void __tunix_environment_prefork() __attribute__((weak));
 extern "C" void __tunix_environment_postfork(long) __attribute__((weak));
 extern "C" void __tunix_stdio_prefork() __attribute__((weak));
@@ -157,6 +158,8 @@ pid_t fork() {
             __tunix_sync_postfork(result);
         if (__tunix_thread_postfork)
             __tunix_thread_postfork(result);
+        if (!result)
+            __tunix_terminal_reset(-1);
         pthread_sigmask(SIG_SETMASK, &previous, nullptr);
     }
     for (unsigned i = 0; i < count; ++i) {
@@ -309,11 +312,19 @@ int execve(const char* p, char* const a[], char* const e[]) {
     return call(TU_EXECVE, pointer(p), pointer(a), pointer(e));
 }
 
+bool __tunix_terminal_write(int, const void*, size_t, ssize_t*);
 ssize_t write(int fd, const void* p, size_t n) {
+    ssize_t result;
+    if (__tunix_terminal_write(fd, p, n, &result))
+        return result;
     return call(TU_WRITE, fd, pointer(p), n);
 }
 
+bool __tunix_terminal_read(int, void*, size_t, ssize_t*);
 ssize_t read(int fd, void* p, size_t n) {
+    ssize_t result;
+    if (__tunix_terminal_read(fd, p, n, &result))
+        return result;
     return call(TU_READ, fd, pointer(p), n);
 }
 
@@ -554,11 +565,15 @@ int close(int fd) {
 }
 
 int dup(int fd) {
-    return call(TU_DUP, fd);
+    const auto result = call(TU_DUP, fd);
+    if (result >= 0) __tunix_terminal_reset(int(result));
+    return result;
 }
 
 int dup2(int fd, int newfd) {
-    return call(TU_DUP2, fd, newfd);
+    const auto result = call(TU_DUP2, fd, newfd);
+    if (result >= 0) __tunix_terminal_reset(int(result));
+    return result;
 }
 
 int tunix_fd_rights_get(int fd, uint64_t* rights) {
@@ -588,7 +603,9 @@ int open(const char* name, int flags, ...) {
         mode = va_arg(args, unsigned);
         va_end(args);
     }
-    return call(TU_OPEN, pointer(name), unsigned(flags), mode);
+    const auto result = call(TU_OPEN, pointer(name), unsigned(flags), mode);
+    if (result >= 0) __tunix_terminal_reset(int(result));
+    return result;
 }
 
 int openat(int fd, const char* name, int flags, ...) {
@@ -599,7 +616,9 @@ int openat(int fd, const char* name, int flags, ...) {
         mode = va_arg(args, unsigned);
         va_end(args);
     }
-    return call(TU_OPENAT, fd, pointer(name), unsigned(flags), mode);
+    const auto result = call(TU_OPENAT, fd, pointer(name), unsigned(flags), mode);
+    if (result >= 0) __tunix_terminal_reset(int(result));
+    return result;
 }
 
 ssize_t pread(int fd, void* buffer, size_t size, off_t offset) {
@@ -785,7 +804,10 @@ int ioctl(int fd, unsigned long command, ...) {
         (command == TU_TCFLSH || command == TU_TIOCSCTTY)
             ? uintptr_t(va_arg(ap, int)) : pointer(va_arg(ap, void*));
     va_end(ap);
-    return call(TU_IOCTL, fd, command, argument);
+    const auto result = call(TU_IOCTL, fd, command, argument);
+    if (!result && (command == TU_TIOCSCTTY || command == TU_TIOCSPGRP || command == TU_TCGETS))
+        __tunix_terminal_reset(-1);
+    return result;
 }
 
 pid_t tcgetpgrp(int fd) {
@@ -799,7 +821,9 @@ pid_t tcgetsid(int fd) {
 }
 
 int tcsetpgrp(int fd, pid_t group) {
-    return call(TU_IOCTL, fd, TU_TIOCSPGRP, pointer(&group));
+    const auto result = call(TU_IOCTL, fd, TU_TIOCSPGRP, pointer(&group));
+    if (!result) __tunix_terminal_reset(-1);
+    return result;
 }
 
 int tcgetattr(int fd, struct termios* result) {
