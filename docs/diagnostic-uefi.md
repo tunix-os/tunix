@@ -176,3 +176,35 @@ framebuffer pixels with no serial device. The AMD-host run retained all first-cy
 transcript pages and verified the advertised wait features and inactive remapping
 labels; evidence is in `build/diagnostic/overview-results`. The diagnostic GPR
 instruction audit passed. Native N100/WAITPKG execution remains pending.
+
+## Linkr recorder
+
+`python3 tools/linkr_record.py --seconds 900 --fps 5 --max-mib 256
+--image build/diagnostic/images/tunix-diagnostic.efi` records the remote screen
+using `Linkr_IP` and `Linkr_TOKEN` from the environment. Put the command on one
+line. Each invocation creates a distinct `build/linkr/recording-*` directory.
+Original JPEGs are retained when their hash changes; every successful request
+still has its own timestamp, latency, hash and file reference in `frames.jsonl`.
+Failures are explicit journal entries. `summary.json` records achieved cadence,
+stop reason and optional payload hash. Ctrl-C preserves the journal and summary.
+The saved-JPEG budget excludes the journal and summary, whose growth is bounded
+by the one-hour/10-fps invocation limits. Responses are limited to 8 MiB;
+redirects and environment proxies are disabled. Credentials never enter outputs.
+The recorder only requests screenshots; it cannot send input or reboot a machine.
+
+A live N100 desktop trial captured 34 screenshots in ten seconds at requested
+5 fps, with one failed request recorded. This establishes capture connectivity
+and approximate throughput, not physical Tunix boot coverage. Original evidence
+is in `build/linkr/recording-57eldwgc`. A subsequent read-only desktop survey
+confirmed the existing ext2 `TUNIX` volume and mounted FAT32 ESP. Deployment and
+one-time GRUB selection remain separate operations.
+
+The remote GRUB survey reported UEFI, Secure Boot disabled/Setup Mode, an empty
+listed GRUB environment, and `GRUB_DEFAULT=0`, hidden menu, timeout zero. A
+syntax-checked proposed entry is retained at `build/linkr/n100-grub-entry.cfg`;
+it chainloads `/tunix/diagnostic/tunix-diagnostic.efi` from label `TUNIX`.
+It has not been installed. Before deployment, inspect the generated GRUB script's
+`next_entry` handling and arrange recovery from a hung kernel; this Linkr API
+provides input/capture, not a documented power-cycle operation. A later desktop
+trial achieved 1.5 fps with no failures, so capture rate is variable and the
+repeating guest report is essential. All retained journal image hashes checked.
