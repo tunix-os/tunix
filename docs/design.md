@@ -361,8 +361,8 @@ reclamation, timer/runtime limits and scalable H1 bookkeeping. The implementatio
 admission, dynamic kernel object lifetime, sparse identities, queued reclamation,
 intrusive timers, lazy H1 debt/epoch maintenance and dynamic pthread registries.
 Historical AMD qualification reached 65,536 application pthreads in a 32-GiB
-guest; the N100 was not qualified for that population. The current AMD return
-checks do not repeat that large task-population experiment.
+guest; the N100 was not qualified for that population. The 2026-10-26 AMD return
+checks did not repeat that large task-population experiment.
 Admission charges cover requested object bytes and ordinary/shadow/xstate page
 backing, not user mappings, heap rounding, cached slabs or page tables. They are
 not RSS. User creation leaves 32 threads, eight owners and 4 MiB unavailable to

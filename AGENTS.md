@@ -40,14 +40,24 @@ future work. Native BusyBox sh and its reviewed applets run by default with `mak
 `BASH=1` selects Bash, and `BUSYBOX=0` or legacy `BASH=0` selects keytest. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
-## Current development host (2026-10-26)
+## Development hosts (2026-10-29)
 
-The current host is an AMD Ryzen 9 9950X (Zen 5), 16 cores/32 threads,
-two LLCs, with native MWAITX, INVPCID, AVX-512 and CET but no PCID.
+Development alternates between the Intel N100 and AMD Ryzen 9 9950X. Expect
+either system at the start of a session; inspect CPU features, topology and
+KVM access before selecting test backends or affinity. Neither host replaces
+the other, and neither host's feature coverage substitutes for the other's.
+
+The Intel N100 (Gracemont) has four cores, one LLC and no SMT,
+with native PCID, INVPCID, WAITPKG and CET; MWAITX and AVX-512 are absent.
+Use vCPUs 1/2 and helpers 0/3 on the N100.
+
+The AMD Ryzen 9 9950X (Zen 5) has 16 cores/32 threads, two LLCs,
+native MWAITX, INVPCID, AVX-512 and CET but no PCID in the validated profile.
+Its same-LLC placement is vCPUs 1/2, split-LLC 1/9, SMT siblings 1/17,
+and helpers 0,8,16,24. These CPU numbers apply only on the 9950X.
+
 Run directly on the host. Performance VMs use two vCPUs and run sequentially,
-without concurrent builds or stress. Verify topology on each new computer.
-On this host, same-LLC placement is vCPUs 1/2, split-LLC is 1/9, and SMT
-siblings are 1/17. Helpers use 0,8,16,24, avoiding the vCPUs and their siblings.
+without concurrent builds or stress. Recheck topology when switching systems.
 Preserve affinity reports. Pinning prevents migration, not unrelated host work.
 Functional coverage may use more CPUs; that is not performance evidence.
 
@@ -59,16 +69,19 @@ Native MWAITX exposure requires host support, KVM's MWAIT exit-disable capabilit
 `make test-qemu-mwaitx` checks exposure/refusal; `make test-mwaitx` checks actual
 CPL3 timing, monitored stores and VM-exit behavior. CPUID alone is insufficient.
 
-Architecture changes require explicit service hardware execution:
-`make -j2 test-service-execution SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1`,
-alongside AUTO and masked fallback. Keep two guest CPUs: one-CPU guests park.
+Architecture changes require explicit service hardware execution alongside
+AUTO and masked fallback. Use `make -j2 test-service-execution` with
+`SERVICE_TEST_WAIT=waitpkg USER_TEST_CPU_PM=0` on the N100 or
+`SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` on the 9950X.
+Keep two guest CPUs: one-CPU guests park.
 Required-backend runs must pass common-TSC/CPL3 qualification and record actual
 hardware-helper attempts with no PAUSE fallback. Benchmarks need the same gates
-plus verified affinity. Set `SERVICE_BENCH_REQUIRE_BACKEND=mwaitx
-USER_TEST_CPU_PM=1 SERVICE_BENCH_HELPER_CPUS=0,8,16,24` on this host.
-The earlier Intel N100 evidence covers active PCID/WAITPKG, four cores, one LLC,
-no SMT and vCPU/helper placement 1,2/0,3; those are historical host-specific results.
-See `docs/amd-validation.md` and `docs/synchronization.md`.
+plus verified affinity. On the N100 set `SERVICE_BENCH_REQUIRE_BACKEND=waitpkg
+USER_TEST_CPU_PM=0 SERVICE_BENCH_HELPER_CPUS=0,3`; on the 9950X set
+`SERVICE_BENCH_REQUIRE_BACKEND=mwaitx USER_TEST_CPU_PM=1
+SERVICE_BENCH_HELPER_CPUS=0,8,16,24`.
+See `docs/intel-validation.md`, `docs/amd-validation.md` and
+`docs/synchronization.md` for qualification and limits.
 
 ## Collaboration and execution
 
@@ -802,7 +815,7 @@ WAITPKG is the normal AUTO backend on the N100; explicit diagnostic modes remain
 available. Qualification establishes legal execution, not a universal speedup.
 The maintained fork now exposes native MWAITX under guarded cpu-pm/migration
 conditions. `make test-mwaitx` checks real CPL3 waits, store/timer behavior and
-KVM exit rates on the current AMD host. Never force unsupported feature bits to
+KVM exit rates on the 9950X. Never force unsupported feature bits to
 turn unavailable guest coverage into a pass. See `docs/amd-validation.md`.
 `make test-sync` aliases userspace regressions; `make benchmark-userspace` retains
 samples/metadata under BUILD_DIR; `make test-user-waits` tests production helpers
