@@ -4,6 +4,10 @@
 #include <kernel/thread.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/acpi.hpp>
+#include <kernel/pci.hpp>
+#include <kernel/iommu_platform.hpp>
+#include <kernel/smp.hpp>
 
 namespace kernel::diagnostic {
 extern BootLog transcript;
@@ -12,6 +16,7 @@ namespace {
 // the live transcript and fatal band. Replay never feeds its text back into it.
 char snapshot[BootLog::capacity];
 char page[2048];
+char overview[2048];
 
 void text(char*& out, const char* value) {
     while (*value)
@@ -26,6 +31,52 @@ void number(char*& out, uint64_t value) {
     } while (value);
     while (count)
         *out++ = digits[--count];
+}
+
+void hex(char*& out, uint64_t value) {
+    text(out, "0x");
+    for (unsigned i = 0; i < 16; ++i)
+        *out++ = "0123456789abcdef"[(value >> (60 - 4 * i)) & 15];
+}
+
+void hardware_overview() {
+    // Use already-published boot evidence only. Reporting does not probe BARs,
+    // map controller registers, execute AML or authorize device ownership.
+    const auto& boot = memory::boot_information();
+    const auto& firmware = acpi::platform();
+    const auto& cpu = x86::cpu_at({0});
+    const auto& caps = cpu.capabilities;
+    const auto& pci = pci::platform_discovery();
+    auto* out = overview;
+    text(out, "Firmware: "); text(out, boot.efi() ? "UEFI" : "BIOS");
+    text(out, "  CPU vendor: "); text(out, caps.vendor); text(out, "\n");
+    text(out, "Online CPUs: "); number(out, smp::online_count());
+    text(out, "  BSP CET active: "); number(out, cpu.cet_active != 0); text(out, "\n");
+    text(out, "BSP PCID active: "); number(out, cpu.pcid_mode);
+    text(out, "  INVPCID available: "); number(out, caps.invpcid); text(out, "\n");
+    text(out, "WAITPKG (advertised): "); number(out, caps.waitpkg);
+    text(out, "  MWAITX (advertised): "); number(out, caps.mwaitx); text(out, "\n");
+    text(out, "Advertisement does not establish CPL3 wait qualification.\n");
+    text(out, "Common TSC qualified: "); number(out, clock::common_tsc());
+    text(out, "  Hz: "); number(out, clock::common_tsc_frequency()); text(out, "\n");
+    text(out, "RAM address ceiling (not total bytes): "); hex(out, boot.ram_end()); text(out, "\n");
+    text(out, "Framebuffer: "); number(out, boot.framebuffer().width); text(out, "x");
+    number(out, boot.framebuffer().height); text(out, "  bpp=");
+    number(out, boot.framebuffer().bpp); text(out, "\n");
+    text(out, "Framebuffer physical: "); hex(out, boot.framebuffer().address); text(out, "\n");
+    text(out, "ACPI root: "); text(out, firmware.used_xsdt ? "XSDT" : "RSDT");
+    text(out, "  IOAPICs: "); number(out, firmware.io_apic_count); text(out, "\n");
+    text(out, "MCFG ECAM windows: "); number(out, firmware.io.ecam_count);
+    text(out, "  DMAR present: "); number(out, firmware.io.dmar.length != 0);
+    text(out, "  IVRS present: "); number(out, firmware.io.ivrs.length != 0); text(out, "\n");
+    text(out, "PCI discovery: "); text(out, pci::discovery_state_string(pci.state));
+    text(out, "  roots: "); number(out, pci.count);
+    text(out, "  functions: "); number(out, pci.inventory.count); text(out, "\n");
+    text(out, "DMA remapping active: "); number(out, iommu::platform_dma_active());
+    text(out, "  IRQ remapping active: "); number(out, iommu::platform_interrupts_active());
+    text(out, "\nPhysical device handoff remains unqualified.\n");
+    text(out, "Detailed ACPI/PCI evidence follows in the transcript pages.\n");
+    *out = 0;
 }
 
 // Sixteen body rows leave room for the header and explicit snapshot limits in
@@ -61,6 +112,7 @@ static void run(void*) {
     // single snapshot. No IRQ-disabled section, renderer lock or log claim is
     // held over either this wait or the page dwell time.
     thread::sleep_until(clock::now() + 10000000000ull);
+    hardware_overview();
     BootLog::Window window;
     while (!transcript.window(window))
         thread::sleep_until(clock::now() + 1000000);
@@ -81,6 +133,15 @@ static void run(void*) {
     if (!pages)
         pages = 1;
     for (uint64_t cycle = 1;; ++cycle) {
+        if (fatal_message())
+            return;
+        auto* heading = page;
+        for (unsigned row = 0; row < 20; ++row)
+            *heading++ = '\n';
+        text(heading, "HARDWARE OVERVIEW cycle "); number(heading, cycle);
+        text(heading, "\n"); text(heading, overview); *heading = 0;
+        display::write(page);
+        thread::sleep_until(clock::now() + 5000000000ull);
         size_t offset = 0;
         for (unsigned index = 1; index <= pages; ++index) {
             if (fatal_message())

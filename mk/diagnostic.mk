@@ -36,12 +36,13 @@ $(BUILD_DIR)/tests/diagnostic_log_test: tests/diagnostic_log_test.cpp kernel/dia
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/diagnostic_log_test.cpp kernel/diagnostic.cpp -pthread -o "$@"
 
-.PHONY: test-diagnostic-screen test-diagnostic-fatal-screen
-test-diagnostic-screen test-diagnostic-fatal-screen: diagnostic-uefi check-qemu
+.PHONY: test-diagnostic-screen test-diagnostic-fatal-screen test-diagnostic-overview
+test-diagnostic-screen test-diagnostic-fatal-screen test-diagnostic-overview: diagnostic-uefi check-qemu
 	$(PYTHON) tools/diagnostic_screen_test.py --qemu "$(QEMU)" \
 	  --disk "$(DIAGNOSTIC_BUILD_DIR)/images/tunix-uefi.img" \
 	  --output "$(DIAGNOSTIC_BUILD_DIR)/screen-results" --uefi \
 	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
-	  $(if $(filter test-diagnostic-fatal-screen,$@),--inject-nmi)
+	  $(if $(filter test-diagnostic-fatal-screen,$@),--inject-nmi) \
+	  $(if $(filter test-diagnostic-overview,$@),--expect 'HARDWARE OVERVIEW cycle 2' --timeout 300)

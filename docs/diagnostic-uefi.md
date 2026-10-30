@@ -28,8 +28,8 @@ check and exit PID 1, causing the kernel's fatal-init handling.
 
 The first two stages of the screenshot-based workflow are implemented. Existing
 boot logs report firmware/framebuffer, CPU/clock, ACPI and PCI/IOMMU progress.
-Numbered transcript replay is also implemented. Expanded structured hardware
-reports and the Linkr recorder remain follow-up work. The N100/Linkr setup has no usable serial debug
+Numbered transcript replay is also implemented. A compact hardware overview precedes each cycle; the Linkr recorder remains
+follow-up work. The N100/Linkr setup has no usable serial debug
 channel: physical evidence must come from the screen.
 
 ## Boot evidence and fatal output
@@ -158,3 +158,21 @@ reporters could freeze ordinary output while the fatal renderer was busy. The
 reserved status band passed that case. Step 2 evidence is under
 `build/diagnostic-stage2` and `build/diagnostic/screen-results`.
 No physical deployment or boot has been validated yet.
+
+## Hardware overview
+
+Each replay cycle starts with a five-second overview built from published boot
+data: firmware type, CPU vendor/count, BSP CET and PCID state, INVPCID, advertised
+WAITPKG/MWAITX, common-TSC qualification/frequency, RAM address ceiling, framebuffer
+geometry/address, ACPI root/IOAPICs, ECAM windows, DMAR/IVRS presence, PCI discovery
+state/counts and actual DMA/IRQ remapping activation. This is a fixed snapshot,
+not a live monitor. CPU feature advertisement is explicitly distinct from CPL3
+wait-helper qualification; physical ownership is still unqualified. No new
+configuration reads/writes or AML evaluation are performed for presentation.
+Detailed firmware/device records remain available in the transcript pages.
+
+`make -j2 test-diagnostic-overview` requires the second overview cycle using
+framebuffer pixels with no serial device. The AMD-host run retained all first-cycle
+transcript pages and verified the advertised wait features and inactive remapping
+labels; evidence is in `build/diagnostic/overview-results`. The diagnostic GPR
+instruction audit passed. Native N100/WAITPKG execution remains pending.
