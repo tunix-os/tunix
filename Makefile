@@ -28,6 +28,8 @@ help:
 	  'make disk-uefi        Create an EFI System Partition with standalone GRUB' \
 	  'make diagnostic-uefi  Build a self-contained physical-preflight UEFI payload' \
 	  'make test-diagnostic-uefi  Boot the diagnostic profile under OVMF/KVM' \
+	  'make test-diagnostic-screen  Validate screenshots with no serial device' \
+	  'make test-diagnostic-fatal-screen  Check a stable NMI failure display' \
 	  'make run-uefi         Boot through OVMF (also run-uefi-headless/debug-uefi)' \
 	  'make test-uefi        Validate OVMF boot through the userspace prompt' \
 	  'make test-keyboard-uefi  Validate PS/2 input and rendered framebuffer pixels' \

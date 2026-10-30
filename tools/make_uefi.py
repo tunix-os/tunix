@@ -15,6 +15,9 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--efi-output', type=Path,
                         help='also retain the standalone loader for an existing GRUB/ESP')
+    parser.add_argument('--diagnostic', action='store_true',
+                        help='show a framebuffer handoff notice before entering the kernel')
+    parser.add_argument('--grub-font', type=Path, default=Path('/usr/share/grub/unicode.pf2'))
     parser.add_argument('--grub-dir', default='/usr/lib/grub/x86_64-efi')
     parser.add_argument('--grub-mkstandalone', default='grub-mkstandalone')
     args = parser.parse_args()
@@ -35,13 +38,29 @@ def main():
         loader = root / 'EFI/BOOT/BOOTX64.EFI'
         loader.parent.mkdir(parents=True)
         config = work / 'grub.cfg'
-        config.write_text('insmod all_video\n'
-                          'multiboot2 (memdisk)/boot/tunix.elf\n'
-                          'set gfxpayload=800x600x32,auto\nboot\n')
+        extra_files = []
+        if args.diagnostic:
+            # Keep gfxpayload in the same mode as the visible loader notice.
+            # No UART is needed to identify a stall before kernel GOP mapping.
+            if not args.grub_font.is_file():
+                parser.error('diagnostic gfxterm requires --grub-font')
+            extra_files = [f'boot/tunix-font.pf2={args.grub_font.resolve()}']
+            config.write_text('insmod all_video\n'
+                              'loadfont (memdisk)/boot/tunix-font.pf2\n'
+                              'set gfxmode=800x600x32,auto\nset gfxpayload=keep\n'
+                              'terminal_output gfxterm\n'
+                              'echo "Tunix diagnostic: GRUB loading embedded kernel"\n'
+                              'multiboot2 (memdisk)/boot/tunix.elf\n'
+                              'echo "Tunix diagnostic: entering kernel; waiting for framebuffer"\n'
+                              'sleep 2\nboot\n')
+        else:
+            config.write_text('insmod all_video\n'
+                              'multiboot2 (memdisk)/boot/tunix.elf\n'
+                              'set gfxpayload=800x600x32,auto\nboot\n')
         subprocess.run([args.grub_mkstandalone, '-O', 'x86_64-efi', '-d', args.grub_dir,
                         '--locales=', '--fonts=', '--modules=multiboot2 all_video',
                         '-o', str(loader), f'boot/grub/grub.cfg={config}',
-                        f'boot/tunix.elf={args.kernel.resolve()}'], check=True)
+                        f'boot/tunix.elf={args.kernel.resolve()}', *extra_files], check=True)
         partition = work / 'esp.img'
         partition_bytes = 64 << 20
         with partition.open('wb') as file:

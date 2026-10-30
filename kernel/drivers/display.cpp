@@ -1,15 +1,19 @@
 #include <kernel/display.hpp>
 #include <kernel/vga.hpp>
 #include <kernel/irq_state.hpp>
+#include <kernel/diagnostic.hpp>
 #include "font8x8.hpp"
 
 namespace kernel::display {
 namespace {
-constexpr unsigned columns = 80, rows = 25;
+// A separate five-line fatal band remains writable even over an interrupted
+// ordinary renderer. It is reserved only in the diagnostic profile.
+constexpr unsigned columns = 80, rows = TUNIX_DIAGNOSTIC_BOOT ? 20 : 25;
 uint16_t cells[columns * rows], painted[columns * rows];
 unsigned row, column;
 unsigned previous_cursor;
 bool ready, graphics, writing;
+bool frozen;
 memory::Framebuffer fb;
 volatile uint8_t* pixels;
 uint32_t palette[16];
@@ -21,11 +25,9 @@ void pixel(unsigned x, unsigned y, uint32_t color) {
         target[byte] = uint8_t(color >> (byte * 8));
 }
 
-void paint(unsigned cell, bool cursor) {
-    auto character = uint8_t(cells[cell]);
+void paint_glyph(unsigned cell, uint8_t character, uint32_t foreground, bool cursor) {
     if (character >= 128)
         character = '?';
-    const auto foreground = palette[(cells[cell] >> 8) & 15];
     for (unsigned y = 0; y < 16; ++y) {
         const auto bits = font8x8_basic[character][y / 2];
         for (unsigned x = 0; x < 8; ++x) {
@@ -33,6 +35,10 @@ void paint(unsigned cell, bool cursor) {
             pixel((cell % columns) * 8 + x, (cell / columns) * 16 + y, color);
         }
     }
+}
+
+void paint(unsigned cell, bool cursor) {
+    paint_glyph(cell, uint8_t(cells[cell]), palette[(cells[cell] >> 8) & 15], cursor);
     painted[cell] = cells[cell];
 }
 
@@ -51,6 +57,10 @@ void newline(bool carriage_return = true) {
 void render(const char* text, console::Color color, bool kernel_newlines) {
     if (!ready)
         return; // Early diagnostics still reach COM1.
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+        if (__atomic_load_n(&frozen, __ATOMIC_ACQUIRE))
+            return;
+    }
     if (!graphics) {
         if (kernel_newlines)
             vga::write(text, color);
@@ -61,6 +71,12 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
     x86::IrqGuard guard;
     if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
         return; // Fatal/NMI output never waits on an interrupted writer.
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+        if (__atomic_load_n(&frozen, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
+            return;
+        }
+    }
     const auto attribute = uint16_t(uint8_t(console::normalize_color(color))) << 8;
     for (; *text; ++text) {
         if (*text == '\n') {
@@ -132,6 +148,35 @@ void write(const char* text, console::Color color) {
 }
 
 void write_terminal(const char* text) {
+    diagnostic::capture(text);
     render(text, console::Color::light_gray, false);
+}
+
+void freeze_with_message(const char* text) {
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+        __atomic_store_n(&frozen, true, __ATOMIC_RELEASE);
+        if (!ready)
+            return;
+        if (!graphics) {
+            vga::write_fatal(text);
+            return;
+        }
+        // Only the first fatal owner enters here. These pixels share neither
+        // cursor state nor cells with normal output, so no writer lock or
+        // interrupted-context handshake is needed.
+        constexpr unsigned first = rows * columns, end = 25 * columns;
+        const auto foreground = palette[uint8_t(console::Color::light_red)];
+        for (unsigned cell = first; cell < end; ++cell)
+            paint_glyph(cell, ' ', foreground, false);
+        unsigned cell = first;
+        for (; *text && cell < end; ++text) {
+            if (*text == '\n')
+                cell = (cell / columns + 1) * columns;
+            else if (*text == '\r')
+                cell -= cell % columns;
+            else
+                paint_glyph(cell++, uint8_t(*text), foreground, false);
+        }
+    }
 }
 }

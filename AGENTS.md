@@ -89,8 +89,14 @@ signed, noninteractive diagnostic init, full ACPI/PCI discovery and normal
 IOMMU admission, without test/lab/storage startup. `test-diagnostic-uefi` checks
 OVMF/KVM completion on two vCPUs. See `docs/diagnostic-uefi.md` for the selected
 one-time Linux GRUB deployment using the ESP or `TUNIX` ext2 partition; targets
-only build/test artifacts and never install a boot entry. Screen-log retention,
-automatic report paging and Linkr recording are separate follow-up stages.
+only build/test artifacts and never install a boot entry. The N100/Linkr setup
+has no usable serial debug channel. Diagnostic builds retain a bounded RAM log,
+replay early messages after GOP mapping, and reserve five display rows for fatal
+output independent of interrupted writers. `test-diagnostic-log` covers capture
+under sanitizers; `test-diagnostic-screen` and `test-diagnostic-fatal-screen`
+qualify actual pixels without a serial device, including a real injected NMI.
+Run VM tests sequentially. Structured reports, automatic paging and Linkr
+recording remain follow-up stages; AMD MWAITX tests do not qualify N100 WAITPKG.
 
 ## Collaboration and execution
 

@@ -1,5 +1,6 @@
 # Disk-root mutation smoke is an explicit fixture, never part of normal boot.
 DIAGNOSTIC_BOOT ?= 0
+CPPFLAGS += -DTUNIX_DIAGNOSTIC_BOOT=$(DIAGNOSTIC_BOOT)
 ROOT_BOOT_TEST ?= 0
 ROOT_DISK ?= 0
 CPPFLAGS += -DTUNIX_ROOT_DISK=$(ROOT_DISK)

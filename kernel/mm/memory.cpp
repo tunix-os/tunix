@@ -6,6 +6,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/x86_memory.hpp>
 #include <kernel/process.hpp>
+#include <kernel/diagnostic.hpp>
 
 extern "C" char kernel_start[], kernel_phys_start[], kernel_phys_end[];
 
@@ -26,6 +27,7 @@ Range boot_storage() {
 // Memory initialization is staged: validate loader data, establish a low-RAM
 // allocator, replace bootstrap paging, then expand allocator metadata.
 bool initialize(uintptr_t boot_info) {
+    diagnostic::checkpoint("02 Multiboot memory map");
     if ((boot_info & 7) || boot_info < page_size || boot_info >= boot_address_limit)
         return false;
     if (!boot.parse(reinterpret_cast<const void*>(boot_info), boot_address_limit - boot_info)) {
@@ -38,8 +40,10 @@ bool initialize(uintptr_t boot_info) {
     boot_range = info;
     if (boot.overlaps_framebuffer(kernel) || boot.overlaps_framebuffer(info))
         return false;
+    diagnostic::checkpoint("03 bootstrap page allocator");
     if (!pages.initialize(boot, kernel, info))
         return false;
+    diagnostic::checkpoint("04 permanent paging");
     if (!x86::initialize_paging(boot, info)) {
         KLOG(error, "mm", "paging setup failed (NX/PAT, physical layout, or table memory)");
         return false;
@@ -48,6 +52,16 @@ bool initialize(uintptr_t boot_info) {
     // The lower-half identity mapping is now gone. Rebase the retained boot view.
     if (!boot.parse(physical_pointer({boot_info}), info.end - info.begin))
         return false;
+
+    // Diagnostic output must precede high-memory allocator expansion. The
+    // permanent map already owns the framebuffer, even above the first 4 GiB.
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+        diagnostic::checkpoint("05 framebuffer initialization");
+        if (!display::initialize(boot))
+            return false;
+        diagnostic::display_ready();
+    }
+    diagnostic::checkpoint("06 full-memory allocator metadata");
     auto limit = (boot.ram_end() + page_size - 1) & ~(page_size - 1);
     if (limit < physical_limit)
         limit = physical_limit;
@@ -59,10 +73,11 @@ bool initialize(uintptr_t boot_info) {
     const auto metadata = pages.allocate(count);
     if (!metadata || !pages.expand(boot, kernel, info, physical_pointer({metadata}), bytes, limit))
         return false;
-    if (!display::initialize(boot)) {
+    if (!TUNIX_DIAGNOSTIC_BOOT && !display::initialize(boot)) {
         KLOG(error, "boot", "no supported boot display");
         return false;
     }
+    diagnostic::checkpoint("07 memory and display ready");
     console::write("Hello world from tunix (x86_64 kernel)!\n");
     console::printf("tunix: firmware=%s display=%s\n", boot.efi() ? "UEFI" : "BIOS",
                     boot.framebuffer().bytes && boot.framebuffer().type == 1 ? "RGB" : "VGA");

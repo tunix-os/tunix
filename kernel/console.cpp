@@ -2,6 +2,7 @@
 #include <kernel/serial.hpp>
 #include <kernel/display.hpp>
 #include <kernel/spinlock.hpp>
+#include <kernel/diagnostic.hpp>
 #include <stddef.h>
 
 namespace kernel::console {
@@ -77,6 +78,7 @@ void initialize() {
 // Both sinks receive the same text. The display may skip contended emergency output;
 // serial still provides the boot/test transcript and fatal diagnostic stream.
 void write(const char* text, Color color) {
+    diagnostic::capture(text);
     display::write(text, color);
     serial::write(text, color);
 }

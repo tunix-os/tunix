@@ -1,4 +1,5 @@
 #include <kernel/console.hpp>
+#include <kernel/diagnostic.hpp>
 #include <kernel/interrupts.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/apic.hpp>
@@ -100,6 +101,7 @@ void hex(uint64_t value) {
         on_interrupt_stack(0, reinterpret_cast<uintptr_t>(&frame), sizeof(frame)))
         kernel::console::write(" stack=IST1");
     kernel::console::write("\n");
+    kernel::diagnostic::fatal_exception(frame.vector, frame.error, frame.rip, frame.cr2);
     for (;;)
         asm volatile("cli; hlt");
 }

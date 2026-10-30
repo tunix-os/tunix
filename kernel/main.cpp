@@ -9,6 +9,7 @@
 #include <kernel/iommu_platform.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/diagnostic.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/timer.hpp>
 #include <kernel/irq.hpp>
@@ -31,6 +32,7 @@ extern "C" [[noreturn]] void x86_cet_fault_test(uintptr_t address);
 extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* argument);
 
 [[noreturn]] static void kernel_run(void*) {
+    kernel::diagnostic::checkpoint("13 kernel CET continuation");
     uintptr_t ssp = 0;
     asm volatile("rdsspq %0" : "+r"(ssp));
     if (!ssp || !kernel::x86::current_cpu().cet_active)
@@ -54,8 +56,10 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
 
     // Admit APs before finalizing the common clock epoch. Cross-CPU tests
     // then exercise the same ownership rules used by normal execution.
+    kernel::diagnostic::checkpoint("14 SMP startup");
     if (!kernel::smp::initialize() || (TUNIX_SELF_TESTS && !kernel::smp::self_test()))
         kernel::debug::panic("smp", "bring-up or cross-CPU test failed");
+    kernel::diagnostic::checkpoint("15 common clock and topology");
     kernel::clock::finalize();
     kernel::x86::topology::initialize();
     kernel::thread::initialize_domains();
@@ -66,6 +70,7 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
 
     // Publish deferred workers before tests that block on timer callbacks.
     // The final idle loop becomes the normal scheduler entry point.
+    kernel::diagnostic::checkpoint("16 deferred workers");
     if (!kernel::thread::start_workers())
         kernel::debug::panic("thread", "worker startup failed");
     if (TUNIX_SELF_TESTS && !kernel::x86::hardware_self_test())
@@ -78,12 +83,14 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
         kernel::debug::panic("perf", "measurement failed");
     if (TUNIX_SCHED_BENCHMARK && !kernel::scheduler_benchmark())
         kernel::debug::panic("sched-bench", "measurement failed");
+    kernel::diagnostic::checkpoint("17 ACPI namespace and hardware runtime");
     if (TUNIX_ACPI_NAMESPACE && !kernel::acpi::discover_namespace()) {
         if (TUNIX_PCI_DISCOVERY != 3) {
             kernel::debug::panic("acpi", "namespace discovery failed");
         }
         KLOG(warning, "acpi", "namespace discovery unavailable; PCI roots not published");
     }
+    kernel::diagnostic::checkpoint("18 PCI discovery and resources");
     if (TUNIX_PCI_DISCOVERY && !kernel::pci::discover_platform()) {
         if (TUNIX_PCI_DISCOVERY != 3) {
             kernel::debug::panic("pci", "required inventory incomplete");
@@ -93,11 +100,14 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
         !kernel::pci::run_resource_laboratory(kernel::pci::platform_inventory())) {
         kernel::debug::panic("pci", "laboratory fixture failed");
     }
+    kernel::diagnostic::checkpoint("19 IOMMU admission");
     if (TUNIX_IOMMU_BOOT && !TUNIX_IOMMU_LAB && !kernel::iommu::initialize_platform()) {
         kernel::debug::panic("iommu", "platform initialization failed; hardware/backing retained");
     }
+    kernel::diagnostic::checkpoint("20 platform summary");
     kernel::pci::print_platform_summary();
     kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
+    kernel::diagnostic::checkpoint("21 userspace startup");
     if ((TUNIX_SELF_TESTS && !kernel::irq::finish_self_tests()) || !kernel::user::start())
         kernel::debug::panic("user", "userspace startup failed");
     kernel::thread::idle();
@@ -107,12 +117,18 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
 // protected memory next, then firmware/controllers/clocks, threads, and SMP.
 extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
     kernel::console::initialize();
+    kernel::diagnostic::begin();
+    kernel::diagnostic::checkpoint("01 CPU-local state and descriptors");
     kernel::x86::initialize_interrupts();
     if (magic != 0x36d76289 || boot_info == 0) {
+        if constexpr (TUNIX_DIAGNOSTIC_BOOT)
+            kernel::debug::panic("boot", "invalid Multiboot2 handoff");
         kernel::console::write("tunix: invalid Multiboot2 handoff\n",
                                kernel::console::Color::light_red);
     } else {
         if (!kernel::memory::initialize(boot_info)) {
+            if constexpr (TUNIX_DIAGNOSTIC_BOOT)
+                kernel::debug::panic("boot", "memory/display initialization failed");
             kernel::console::write("tunix: memory initialization failed\n",
                                    kernel::console::Color::light_red);
         } else if (TUNIX_SELF_TESTS && !kernel::x86::interrupts_self_test()) {
@@ -124,12 +140,16 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
 #endif
             if (TUNIX_SELF_TESTS)
                 KLOG(info, "irq", "GDT/TSS, IDT, register return and IST self-test passed");
+            kernel::diagnostic::checkpoint("08 ACPI tables");
             if ((TUNIX_SELF_TESTS && !kernel::x86::foundations_self_test()) ||
                 !kernel::acpi::initialize()) {
+                if constexpr (TUNIX_DIAGNOSTIC_BOOT)
+                    kernel::debug::panic("acpi", "table/CPU discovery failed");
                 kernel::console::write("irq: stage 1 initialization failed\n",
                                        kernel::console::Color::light_red);
             } else {
                 KLOG(info, "irq", "ACPI, CPU-local state and deferred-work foundations ready");
+                kernel::diagnostic::checkpoint("09 APIC and IRQ routing");
                 if (!kernel::apic::prepare() || !kernel::apic::initialize_local() ||
                     !kernel::irq::initialize() || (TUNIX_SELF_TESTS && !kernel::apic::self_test()))
                     kernel::debug::panic("apic", "initialization/self-IPI failed");
@@ -139,8 +159,10 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
 
                 // Timers need both a continuous reference clock and calibrated local
                 // event hardware before thread sleep/preemption tests can run.
+                kernel::diagnostic::checkpoint("10 reference clock calibration");
                 if (!kernel::clock::initialize() || !kernel::clock::initialize_local())
                     kernel::debug::panic("clock", "calibration failed");
+                kernel::diagnostic::checkpoint("11 timer queues");
                 kernel::timer::initialize_local();
                 if (TUNIX_SELF_TESTS && !kernel::timer::self_test())
                     kernel::debug::panic("timer", "delivery/cancellation test failed");
@@ -149,6 +171,7 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
                      TUNIX_SELF_TESTS ? "passed" : "disabled");
                 if (TUNIX_SELF_TESTS && !kernel::irq::external_self_test())
                     kernel::debug::panic("irq", "external delivery failed");
+                kernel::diagnostic::checkpoint("12 BSP scheduler");
                 kernel::thread::initialize_local();
                 x86_cet_start(kernel_run, nullptr);
             }

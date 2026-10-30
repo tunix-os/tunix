@@ -102,6 +102,7 @@ $(BUILD_DIR)/tests/ps2_decoder_test: tests/ps2_decoder_test.cpp kernel/include/k
 	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
 
 $(BUILD_DIR)/tests/console_test: tests/console_test.cpp kernel/console.cpp kernel/debug.cpp \
+  kernel/include/kernel/diagnostic.hpp \
   kernel/include/kernel/console.hpp kernel/include/kernel/color.hpp kernel/include/kernel/debug.hpp \
   kernel/include/kernel/cpu.hpp kernel/include/kernel/spinlock.hpp
 	@mkdir -p "$(@D)"

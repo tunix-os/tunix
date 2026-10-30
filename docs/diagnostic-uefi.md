@@ -26,11 +26,45 @@ output. It needs no terminal service, shell or keyboard. Interrupt and firmware
 workers remain active; this is not a hardware halt. Failures print the failing
 check and exit PID 1, causing the kernel's fatal-init handling.
 
-This is the first stage of the screenshot-based bring-up workflow. Existing
+The first two stages of the screenshot-based workflow are implemented. Existing
 boot logs report firmware/framebuffer, CPU/clock, ACPI and PCI/IOMMU progress.
-Bounded log retention, numbered report pages, automatic replay and the Linkr
-recorder are follow-up work; this target does not yet preserve scrolled output.
-Early failures before framebuffer initialization can still be serial-only.
+Structured hardware reports, numbered pages, automatic replay and the Linkr
+recorder are follow-up work. The N100/Linkr setup has no usable serial debug
+channel: physical evidence must come from the screen.
+
+## Boot evidence and fatal output
+
+The diagnostic standalone GRUB payload embeds its own font and displays a
+two-second handoff notice before entering the kernel. Kernel checkpoints identify
+the operation about to run, from descriptor/memory initialization through clocks,
+SMP, ACPI, PCI, IOMMU admission and userspace startup. The transcript begins with
+a Git build label and compilation time. These are diagnostic labels, not an
+authenticated source manifest; retain the actual image hash with captures.
+
+A boot-owned 64-KiB circular transcript captures plain kernel and terminal text,
+including messages emitted before the display exists. Capture allocates nothing,
+uses no GS/clock state and never waits on an interrupted writer. It keeps at most
+4,096 bytes per write. Window metadata reports overwritten bytes, dropped spans
+on contention, and writes reaching that limit; the last category includes a
+string ending exactly at the limit. Reads copy at most 512 bytes and explicitly
+report busy or overwritten data. The buffer is not a persistent log, and screen
+replay of its full contents is still the next reporting stage.
+
+After permanent paging maps GOP, the diagnostic profile initializes the display
+before expanding the allocator to all RAM, then replays up to 4 KiB of early
+messages. No kernel drawing is possible before that mapping succeeds; a failure
+there can only be localized to the last captured GRUB notice. Firmware/video mode
+changes may temporarily blank the display. Optional COM1 mirroring has bounded
+polling and retires the sink after a timeout, so it cannot hold up this profile.
+
+Ordinary diagnostic output uses the top 20 rows. The bottom five rows are reserved
+for the first fatal owner, which writes directly without the ordinary renderer's
+lock, cursor or cell buffer. Other CPUs and interrupted normal writers cannot
+overwrite that band. The fatal record retains the current phase and bounded
+message separately from the transcript; fatal exceptions include vector, error,
+RIP and CR2 there. Subsequent ordinary display writes are suppressed. This does
+not stop other CPUs or recover damaged paging/framebuffer hardware. Normal builds
+retain their 25-row console and do not link the diagnostic transcript/workload.
 
 ## One-time GRUB deployment
 
@@ -63,7 +97,10 @@ menuentry 'Tunix diagnostic (one-time)' --id tunix-diagnostic {
 
 Use `insmod fat` and a verified filesystem UUID instead for the ESP. The
 standalone `.efi` is an alternative chainload payload, not a prerequisite for
-direct Multiboot2 loading. Verify the installed GRUB supports the selected path
+direct Multiboot2 loading. Prefer it when deploying the handoff notice: use
+`chainloader ($tunix_root)/tunix/diagnostic/tunix-diagnostic.efi` instead of the
+`multiboot2` command. Its notice/font configuration is embedded; the minimal
+direct-ELF entry above does not supply it. Verify GRUB supports the selected path
 and its writable environment supports one-time selection before using
 `grub-reboot tunix-diagnostic`. No deployment or reboot is performed by either
 Make target. A one-time selection does not reset a hung machine; recovery must
@@ -77,6 +114,19 @@ embedded-root/console readiness, timer sleep and the diagnostic completion
 marker. It deliberately provides no virtual IOMMU takeover assertion. The
 normal admission/refusal logic stays enabled. Host wait-feature selection
 follows the existing QEMU profile; it never forces absent Intel features on AMD.
+
+Run `make -j2 test-diagnostic-screen` for framebuffer-only qualification, with
+QEMU's serial device removed. The runner decodes actual rendered pixels, requires
+the completion message to remain stable for two seconds, and retains PNGs, decoded
+text, image hashes and command/result JSON in distinct `screen-results/run-*`
+directories. Transient firmware modes are captured without interpreting them as
+kernel text. `test-diagnostic-fatal-screen` additionally injects a real NMI after
+completion and requires the reserved fatal band to show vector 2 stably. Run VM
+targets sequentially. `test-diagnostic-log` runs ASan/UBSan wraparound, stale-read,
+contention and first-fatal retention checks against the production implementation.
+
+Screenshot tests run on the current development host. AMD MWAITX coverage does
+not qualify N100 WAITPKG; native N100 execution remains a separate requirement.
 
 This is functional emulator coverage, not N100 hardware qualification. The
 [N100 survey](n100-hardware.md) describes the required physical checks and
@@ -94,8 +144,12 @@ refusals passed. Evidence is under `build/diagnostic`, including
 `validation-final-retry.log`, `normal-init-regression.log`,
 `artifact-checks.json` and `inspect-final/screen.png`.
 
-Two earlier VM attempts timed out before kernel serial output; subsequent boots
-of the unchanged images completed. The cause has not been established or fixed.
+Two Step 1 VM attempts timed out before kernel serial output; subsequent boots
+of the unchanged images completed. Their cause has not been established or fixed.
 Retain `validation.log` and `validation-final.log` alongside the passing evidence;
-the planned early checkpoints should help distinguish such failures during
-physical bring-up. No physical deployment or boot has been validated yet.
+the new checkpoints and framebuffer-only runner provide evidence for future
+occurrences. Step 2 also exposed and fixed a different issue: simultaneous NMI
+reporters could freeze ordinary output while the fatal renderer was busy. The
+reserved status band passed that case. Step 2 evidence is under
+`build/diagnostic-stage2` and `build/diagnostic/screen-results`.
+No physical deployment or boot has been validated yet.

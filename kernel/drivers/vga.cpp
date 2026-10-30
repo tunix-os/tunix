@@ -3,10 +3,11 @@
 #include <stdint.h>
 #include <kernel/irq_state.hpp>
 #include <kernel/x86_io.hpp>
+#include <kernel/diagnostic.hpp>
 
 namespace {
 constexpr size_t width = 80;
-constexpr size_t height = 25;
+constexpr size_t height = TUNIX_DIAGNOSTIC_BOOT ? 20 : 25;
 constexpr uint16_t default_attribute = 0x0700; // light grey on black
 auto* const screen = reinterpret_cast<volatile uint16_t*>(0xffffffff800b8000ull);
 size_t row = 0;
@@ -34,7 +35,8 @@ void newline(bool carriage_return = true) {
 namespace kernel::vga {
 void initialize() {
     row = column = 0;
-    for (size_t cell = 0; cell < width * height; ++cell) {
+    // Clear the diagnostic fatal band too, although normal scrolling excludes it.
+    for (size_t cell = 0; cell < width * 25; ++cell) {
         screen[cell] = default_attribute | ' ';
     }
 }
@@ -89,5 +91,22 @@ void write(const char* text, console::Color color) {
 
 void write_terminal(const char* text) {
     render(text, console::Color::light_gray, false);
+}
+
+void write_fatal(const char* text) {
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+        constexpr size_t first = height * width, end = 25 * width;
+        for (size_t cell = first; cell < end; ++cell)
+            screen[cell] = 0x0c20;
+        size_t cell = first;
+        for (; *text && cell < end; ++text) {
+            if (*text == '\n')
+                cell = (cell / width + 1) * width;
+            else if (*text == '\r')
+                cell -= cell % width;
+            else
+                screen[cell++] = 0x0c00 | uint8_t(*text);
+        }
+    }
 }
 }

@@ -1,6 +1,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/console.hpp>
 #include <kernel/cpu.hpp>
+#include <kernel/diagnostic.hpp>
 #include <stdarg.h>
 
 namespace kernel::debug {
@@ -33,6 +34,10 @@ void log(Level level, const char* component, const char* format, ...) {
     // Emergency output deliberately bypasses locks, including a lock held by
     // an interrupted context. Other CPUs may interleave their fatal output.
     asm volatile("cli" : : : "memory");
+    if (diagnostic::fatal(component, message)) {
+        for (;;)
+            asm volatile("hlt");
+    }
     console::write("[panic]", Color::light_red);
     console::write(" ");
     console::write(component);

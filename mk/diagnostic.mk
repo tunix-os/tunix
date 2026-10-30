@@ -23,3 +23,25 @@ test-diagnostic-uefi: diagnostic-uefi check-qemu
 	  --require 'firmware=UEFI display=RGB' \
 	  --require 'diagnostic: embedded root and console ready' \
 	  --require 'diagnostic: monotonic clock and timer sleep ready'
+
+.PHONY: test-diagnostic-log
+test: test-diagnostic-log
+test-diagnostic-log: $(BUILD_DIR)/tests/diagnostic_log_test
+	$<
+$(BUILD_DIR)/tests/diagnostic_log_test: tests/diagnostic_log_test.cpp kernel/diagnostic.cpp \
+  kernel/include/kernel/diagnostic_log.hpp kernel/include/kernel/diagnostic.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -DTUNIX_DIAGNOSTIC_BOOT=1 -DTUNIX_DIAGNOSTIC_BUILD='"host-test"' \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/diagnostic_log_test.cpp kernel/diagnostic.cpp -pthread -o "$@"
+
+.PHONY: test-diagnostic-screen test-diagnostic-fatal-screen
+test-diagnostic-screen test-diagnostic-fatal-screen: diagnostic-uefi check-qemu
+	$(PYTHON) tools/diagnostic_screen_test.py --qemu "$(QEMU)" \
+	  --disk "$(DIAGNOSTIC_BUILD_DIR)/images/tunix-uefi.img" \
+	  --output "$(DIAGNOSTIC_BUILD_DIR)/screen-results" --uefi \
+	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
+	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  $(if $(filter test-diagnostic-fatal-screen,$@),--inject-nmi)

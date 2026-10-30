@@ -1,8 +1,12 @@
 #include <kernel/serial.hpp>
+#include <kernel/diagnostic.hpp>
 #include <stdint.h>
 
 namespace {
 constexpr uint16_t com1 = 0x3f8;
+#if TUNIX_DIAGNOSTIC_BOOT
+bool unavailable;
+#endif
 
 void out(uint16_t port, uint8_t value) {
     asm volatile("outb %0, %1" : : "a"(value), "Nd"(port));
@@ -17,10 +21,26 @@ uint8_t in(uint16_t port) {
 // COM1 is polled so output works before IRQ routing or deferred workers
 // exist. Wait for transmit-buffer availability before writing the next byte.
 void put(char c) {
+#if TUNIX_DIAGNOSTIC_BOOT
+    // Physical preflight depends on the screen, never on an attached UART.
+    // Bound polling without a clock/GS dependency and retire this optional sink
+    // after its first timeout. Later writes then have constant small overhead.
+    if (__atomic_load_n(&unavailable, __ATOMIC_RELAXED))
+        return;
+    for (unsigned attempt = 0; attempt < 4096; ++attempt) {
+        if (in(com1 + 5) & 0x20) {
+            out(com1, static_cast<uint8_t>(c));
+            return;
+        }
+        asm volatile("pause");
+    }
+    __atomic_store_n(&unavailable, true, __ATOMIC_RELAXED);
+#else
     while ((in(com1 + 5) & 0x20) == 0) {
         asm volatile("pause");
     }
     out(com1, static_cast<uint8_t>(c));
+#endif
 }
 }
 
