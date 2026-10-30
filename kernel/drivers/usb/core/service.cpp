@@ -1,4 +1,5 @@
 #include <kernel/usb/service.hpp>
+#include <kernel/usb/input_link.hpp>
 #include <kernel/usb/runtime.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/spinlock.hpp>
@@ -12,6 +13,7 @@ user::Process* owner = nullptr;
 }
 
 void retire(user::Process& process) {
+    input_link::retire(process);
     LockedIrq held(lock);
     if (owner == &process) {
         runtime::output_retire(process.incarnation);
@@ -21,6 +23,15 @@ void retire(user::Process& process) {
 
 long control(unsigned operation, uintptr_t pointer) {
     auto* task = user::current_task();
+    if (task && operation == TU_INPUT_STATUS) {
+        const auto role = user::active_service_role(*task->process);
+        if (role != service_image::Role::init && role != service_image::Role::input &&
+            role != service_image::Role::terminal)
+            return -TU_EPERM;
+        return pointer ? -TU_EINVAL : long(input_link::online());
+    }
+    if (task && operation == TU_INPUT_CONNECT)
+        return input_link::enroll(*task->process, pointer);
     if (!task || user::active_service_role(*task->process) != service_image::Role::input)
         return -TU_EPERM;
     auto& process = *task->process;

@@ -1338,7 +1338,26 @@ extern "C" int main(int argc, char** argv, char**) {
     print("init: signed terminal service ready\n");
 #if TUNIX_USB_BOOT
     check(tunix_input_service(TU_INPUT_BIND, nullptr) == -1 && errno == EPERM, "init cannot consume raw USB input");
-    check(tunix_service_start(TU_ROLE_INPUT) > 0, "input service launch");
+    auto input_pid = tunix_service_start(TU_ROLE_INPUT);
+    check(input_pid > 0, "input service launch");
+    const auto input_ready = [] {
+        unsigned attempts = 0;
+        while (tunix_input_service(TU_INPUT_STATUS, nullptr) == 0 && attempts++ < 500)
+            delay(10000000);
+        check(tunix_input_service(TU_INPUT_STATUS, nullptr) == 1, "input service link readiness");
+    };
+    input_ready();
+#if TUNIX_USB_RUNTIME_TEST
+    check(kill(input_pid, SIGKILL) == 0, "input service retirement");
+    int input_status;
+    check(waitpid(input_pid, &input_status, 0) == input_pid && WIFSIGNALED(input_status),
+          "input service retired status");
+    check(tunix_input_service(TU_INPUT_STATUS, nullptr) == 0, "input link closed on peer exit");
+    input_pid = tunix_service_start(TU_ROLE_INPUT);
+    check(input_pid > 0, "input service replacement");
+    input_ready();
+    print("input-test: peer retirement and fresh service enrollment passed\n");
+#endif
 #endif
 #if TUNIX_ROOT_DISK
     struct stat disk_root;

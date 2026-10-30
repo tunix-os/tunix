@@ -46,3 +46,15 @@ test-diagnostic-screen test-diagnostic-fatal-screen test-diagnostic-overview: di
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  $(if $(filter test-diagnostic-fatal-screen,$@),--inject-nmi) \
 	  $(if $(filter test-diagnostic-overview,$@),--expect 'HARDWARE OVERVIEW cycle 2' --timeout 300)
+
+# Explicit native USB shell qualification. No storage or general device grants;
+# the exact N100 board handoff and restricted firmware display remain mandatory.
+USB_HARDWARE_BUILD_DIR ?= $(BUILD_DIR)/usb-hardware
+.PHONY: usb-hardware-uefi
+usb-hardware-uefi:
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(USB_HARDWARE_BUILD_DIR)" \
+	  $(foreach option,$(DIAGNOSTIC_DISABLED_OPTIONS),$(option)=0) \
+	  DIAGNOSTIC_BOOT=0 N100_HANDOFF=1 USB_BOOT=1 USB_START_TEST=0 USB_RUNTIME_TEST=0 \
+	  BUSYBOX=1 BASH=0 TASK_SCALE_COUNT=0 ACPI_NAMESPACE=1 ACPI_RUNTIME=1 ACPI_HARDWARE=1 \
+	  PCI_DISCOVERY=auto IOMMU_BOOT=1 LOG_LEVEL=2 \
+	  UEFI_LOADER="$(USB_HARDWARE_BUILD_DIR)/images/tunix-usb-shell.efi"

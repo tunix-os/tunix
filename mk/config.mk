@@ -372,8 +372,8 @@ endif
 endif
 
 ifeq ($(N100_HANDOFF),1)
-ifeq ($(filter diagnostic-uefi test-diagnostic-uefi,$(MAKECMDGOALS))$(filter 1,$(DIAGNOSTIC_BOOT)),)
-$(error N100_HANDOFF requires the isolated diagnostic build)
+ifeq ($(filter diagnostic-uefi test-diagnostic-uefi,$(MAKECMDGOALS))$(filter 1,$(DIAGNOSTIC_BOOT) $(USB_BOOT)),)
+$(error N100_HANDOFF requires the isolated diagnostic or explicit USB runtime build)
 endif
 endif
 

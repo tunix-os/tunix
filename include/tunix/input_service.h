@@ -5,7 +5,16 @@
 /* Only the controlled signed input role can consume USB reports. Handles name
  * one interface generation, never MMIO, DMA or controller authority. All calls
  * are bounded/nonblocking; NEXT returns -1 with errno=EAGAIN when the queue is empty. */
-enum tunix_input_operation { TU_INPUT_BIND, TU_INPUT_ENUMERATE, TU_INPUT_DESCRIBE, TU_INPUT_NEXT, TU_INPUT_OUTPUT, TU_INPUT_OUTPUT_RESULT };
+enum tunix_input_operation {
+    TU_INPUT_BIND,
+    TU_INPUT_ENUMERATE,
+    TU_INPUT_DESCRIBE,
+    TU_INPUT_NEXT,
+    TU_INPUT_OUTPUT,
+    TU_INPUT_OUTPUT_RESULT,
+    TU_INPUT_CONNECT,
+    TU_INPUT_STATUS
+};
 
 enum tunix_input_event_kind {
     TU_INPUT_ATTACHED,

@@ -24,15 +24,16 @@ def main():
     parser.add_argument('--cpu', default='host,migratable=off')
     parser.add_argument('--cpu-pm', action='store_true')
     parser.add_argument('--hub', action='store_true')
+    parser.add_argument('--ps2', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    label = 'runtime-' + args.vendor + ('-uefi' if args.uefi else '-bios') + ('-hub' if args.hub else '')
+    label = ('mixed-' if args.ps2 else 'runtime-') + args.vendor + ('-uefi' if args.uefi else '-bios') + ('-hub' if args.hub else '')
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-usb-') as directory:
         work = Path(directory)
-        command = [str(args.qemu), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
+        command = [str(args.qemu), '-machine', 'q35,kernel-irqchip=split' + ('' if args.ps2 else ',i8042=off'), '-accel', 'kvm',
                    '-cpu', args.cpu, '-smp', '2', '-m', '1G',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-display', 'none', '-monitor', 'none', '-nic', 'none',
@@ -89,6 +90,25 @@ def main():
                     transcript = wait(lambda t: len(generations(t)) == old + 1)
                     if generations(transcript)[-1] <= generation:
                         raise RuntimeError('reused stale keyboard generation')
+                # No emulated PS/2 controller exists in this VM. Shell command
+                # execution therefore requires the USB -> signed HID -> private
+                # shared input link -> terminal discipline path.
+                def key(code):
+                    qmp_commands(qmp, [('human-monitor-command', {'command-line': f'sendkey {code} 20'})])
+                    time.sleep(.05)
+                key('ctrl-u')
+                for code in ['e','c','h','o','spc','u','s','b','minus','o','k','ret']:
+                    key(code)
+                wait(lambda t: '\nusb-ok\r\n' in t or '\nusb-ok\n' in t)
+                wait(lambda t: 'input-test: LED completion generation=' in t)
+                evidence['usb_only_shell'] = not args.ps2
+                if args.ps2:
+                    qmp_commands(qmp, [('device_del', {'id': 'keys'})])
+                    wait(lambda t: t.count('slot retired controller=0') >= 4)
+                    for code in ['e','c','h','o','spc','p','s','2','minus','o','k','ret']:
+                        key(code)
+                    wait(lambda t: '\nps2-ok\r\n' in t or '\nps2-ok\n' in t)
+                    evidence['ps2_shared_service_shell'] = True
                 evidence['generations'] = generations(text())
                 evidence['passed'] = True
                 result.write_text(json.dumps(evidence, indent=2) + '\n')

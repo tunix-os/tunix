@@ -310,6 +310,6 @@ $(BUILD_DIR)/userspace/tests/busybox.o: $(BUILD_DIR)/generated/busybox_applets.i
 $(BUILD_DIR)/userspace/tests/busybox.o: USER_EXTRA_CPPFLAGS := -I$(BUILD_DIR)/generated
 endif
 
-$(BUILD_DIR)/userspace/input-service.elf: $(BUILD_DIR)/userspace/services/input/main.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/input-service.elf: $(addprefix $(BUILD_DIR)/userspace/services/input/,main.o layout.o hid/keyboard.o) $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
--include $(BUILD_DIR)/userspace/services/input/main.d
+-include $(addprefix $(BUILD_DIR)/userspace/services/input/,main.d layout.d hid/keyboard.d)

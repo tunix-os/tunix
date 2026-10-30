@@ -1,0 +1,102 @@
+# USB and keyboard input
+
+Tunix keeps xHCI, USB enumeration, DMA ownership and transfer retirement in the
+kernel. A build-authenticated input service interprets HID reports, maintains a
+US keyboard layout and repeat/lock state, and sends bytes directly to the signed
+terminal service through a private shared ring. The terminal owns canonical/raw
+processing, echo and signal generation; kernel foreground/process authority is
+unchanged. Applications use their ordinary terminal descriptors, not raw keys.
+
+`USB_BOOT=1` enables this path; it is opt-in. The initial reviewed providers are
+QEMU's exact MSI-only qemu-xhci fixture and the explicit AZW N100 board handoff.
+USB startup currently excludes concurrent managed NIC grants: shared-unit fault
+containment and message-slot allocation with those grants need separate review.
+It does not bypass device-group ownership or assign the physical xHCI controller
+to userspace. See [hardware delegation](hardware-delegation.md).
+
+## Boundaries and lifetime
+
+Hard IRQ work acknowledges the controller and wakes its permanent BSP worker.
+The worker owns command/control transfers, copies completed interrupt reports,
+rearms IN transfers and checks root/hub attachment at 100-ms intervals. There
+are two controller slots, eight devices per controller and four HID interfaces
+per device. USB 2 hubs support up to 15 ports and five route tiers; configuration
+and report descriptors are limited to 4096 bytes. USB 3 device protocols, other
+host controllers, isochronous streaming and USB storage are not implemented.
+
+Interface identifiers carry monotonic generations. Disconnect closes publication
+before Disable Slot, and only successful command completion permits slot/buffer
+reuse. Unknown completions, malformed devices and uncertain hardware completion
+currently contain the whole controller, retaining DMA backing and IOMMU mappings.
+Per-device fault recovery is not implemented. Endpoint Not Enabled notifications
+for known closing endpoints can describe a doorbell racing disable; they never
+complete a transfer or authorize reuse.
+
+The input role (ID 5, UID/GID 4) has one controlled instance and no controller
+register, DMA or IRQ grants. Its process-bound API supplies immutable descriptor
+snapshots, a 64-event copied report queue and sixteen asynchronous HID Output
+request slots. Overflow explicitly requires key-state reset and inventory rescan.
+Output requests use the interface's interrupt OUT endpoint when present or HID
+SET_REPORT otherwise. Arbitrary setup packets, endpoint selection and physical
+addresses are not user inputs. Running output requests retain their ledger slots
+through consumer death until the controller finishes; reconnect never replays
+unknown requests. Init has launch/status authority, not raw-input authority.
+
+The input/terminal link has three independently protected pages: kernel-written
+control, input-written producer and terminal-written consumer. Its 128 records
+hold at most eight bytes each. Neither peer can alter the other's page. Both
+processes must have private address spaces. Fork inherits permanently closed
+aliases; exec/exit closes both sides, fences mappings and leaves cached pointers
+on inert backing. Reconnection allocates fresh mappings and identity. There is
+one console seat; this is not a public input subscription mechanism. Ordinary
+applications cannot enroll. Existing terminal mapping limits also bound repeated
+service reconnects; no unbounded address-space or backing growth is promised.
+
+The input service polls its bounded kernel report API and private link on a
+1-ms sleep cadence. Shared input delivery itself needs no syscall per character.
+The terminal still publishes readiness and emits output/signals through its
+existing kernel API. This is functional coverage, not a latency benchmark.
+
+## Keyboard behavior
+
+The HID parser accepts bounded keyboard arrays/bitmaps, report IDs, modifiers,
+rollover and LED output layouts. It rejects unsupported long items, delimiters
+and layouts rather than guessing. Non-keyboard HID interfaces remain unexposed
+to applications. Multiple keyboard states are merged before applying modifiers.
+Rollover preserves the prior valid state until a valid report arrives. Overflow,
+malformed input and peer loss clear key/repeat state and discard incomplete input.
+
+The initial layout provides letters, digits, punctuation, control characters,
+Alt prefixes, cursor/editing keys, Caps/Num/Scroll Lock and bounded repeat
+(500-ms initial delay, 33-ms interval; no catch-up burst). One safe LED output
+report per keyboard is supported. Function keys, alternative layouts and more
+complex HID collections remain future work.
+
+With USB_BOOT enabled, the PS/2 IRQ worker publishes normalized keyboard snapshots
+into the same input-service path, suppressing hardware typematic. Its initial
+snapshot carries six ordinary keys plus modifiers; PS/2 LED output is not yet
+implemented. Without USB_BOOT, the existing kernel PS/2 decoder remains active.
+
+## Validation and native bring-up
+
+- `make test` includes descriptor, ring, context, report-generation, output-lifetime,
+  HID, layout and PS/2 state sanitizer tests.
+- `make test-usb-runtime` / `test-usb-runtime-uefi` check signed-consumer delivery,
+  stale handles, peer retirement/re-enrollment and three USB unplug/replug cycles.
+  Use `USB_TEST_HUB=1` for a four-port hub and `USB_TEST_PS2=1` to also remove the
+  USB keyboard and execute a command through PS/2 using the same input service.
+- `make test-usb-keyboard` / `test-usb-keyboard-uefi` exercise canonical editing,
+  raw reads, signals, EOF, display and direct-read lifetime with PS/2 absent.
+- `make test-usb-shell` / `test-usb-shell-uefi` exercise BusyBox commands, editing,
+  Ctrl-Z, foreground resume, Ctrl-C and clean shell exit with PS/2 absent.
+- Select `IOMMU_TEST_VENDOR=intel` or `amd`; run VM tests sequentially. Evidence
+  is retained under BUILD_DIR/usb-runtime/results or BUILD_DIR/usb-input-results.
+
+`make usb-hardware-uefi` builds an isolated production USB/BusyBox payload at
+`build/usb-hardware/images/tunix-usb-shell.efi`. It explicitly opts into the exact
+N100 board provider, retains restricted firmware graphics, and enables no storage
+or general device grants. It neither installs a bootloader nor changes a boot
+entry. Deploy only through the established one-time GRUB workflow after reading
+[native qualification](n100-hardware.md). The firmware framebuffer is a temporary
+kernel-owned arrangement; native graphics and userspace display isolation remain
+separate work. Hardware qualification status belongs in that report.

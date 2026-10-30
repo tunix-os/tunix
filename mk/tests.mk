@@ -1505,7 +1505,7 @@ test-usb-runtime test-usb-runtime-uefi: check-qemu
 	  BUILD_DIR="$(BUILD_DIR)/usb-runtime" USB_BOOT=1 USB_RUNTIME_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/usb_runtime_test.py --qemu "$(QEMU)" \
 	  --disk "$(BUILD_DIR)/usb-runtime/images/$(if $(filter test-usb-runtime-uefi,$@),tunix-uefi,tunix).img" \
-	  --output "$(BUILD_DIR)/usb-runtime/results" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(USB_TEST_HUB)),--hub) \
+	  --output "$(BUILD_DIR)/usb-runtime/results" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(USB_TEST_HUB)),--hub) $(if $(filter 1,$(USB_TEST_PS2)),--ps2) \
 	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  $(if $(filter test-usb-runtime-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
@@ -1520,14 +1520,6 @@ $(BUILD_DIR)/tests/usb_reports_test: tests/usb_reports_test.cpp kernel/drivers/u
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/usb_reports_test.cpp kernel/drivers/usb/core/reports.cpp -o "$@"
 
-$(BUILD_DIR)/tests/usb_outputs_test: tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp kernel/include/kernel/usb/outputs.hpp kernel/include/kernel/usb/reports.hpp
-	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp -o "$@"
-.PHONY: test-usb-outputs
-test-usb-outputs: $(BUILD_DIR)/tests/usb_outputs_test
-	"$<"
-test: test-usb-outputs
-
 $(BUILD_DIR)/tests/hid_keyboard_test: tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp userspace/services/input/hid/keyboard.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp -o "$@"
@@ -1535,6 +1527,14 @@ $(BUILD_DIR)/tests/hid_keyboard_test: tests/hid_keyboard_test.cpp userspace/serv
 test-hid-keyboard: $(BUILD_DIR)/tests/hid_keyboard_test
 	"$<"
 test: test-hid-keyboard
+
+$(BUILD_DIR)/tests/usb_outputs_test: tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp kernel/include/kernel/usb/outputs.hpp kernel/include/kernel/usb/reports.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp -o "$@"
+.PHONY: test-usb-outputs
+test-usb-outputs: $(BUILD_DIR)/tests/usb_outputs_test
+	"$<"
+test: test-usb-outputs
 
 $(BUILD_DIR)/tests/input_layout_test: tests/input_layout_test.cpp userspace/services/input/layout.cpp userspace/services/input/layout.hpp userspace/services/input/hid/keyboard.hpp
 	@mkdir -p "$(@D)"
@@ -1551,3 +1551,15 @@ $(BUILD_DIR)/tests/ps2_keys_test: tests/ps2_keys_test.cpp kernel/include/kernel/
 test-ps2-keys: $(BUILD_DIR)/tests/ps2_keys_test
 	"$<"
 test: test-ps2-keys
+
+.PHONY: test-usb-keyboard test-usb-keyboard-uefi test-usb-shell test-usb-shell-uefi
+test-usb-keyboard test-usb-keyboard-uefi test-usb-shell test-usb-shell-uefi: check-qemu
+	$(MAKE) $(if $(findstring uefi,$@),disk-uefi,disk) check-gpr \
+	  BUILD_DIR="$(BUILD_DIR)/usb-$(if $(findstring shell,$@),shell,keyboard)" USB_BOOT=1 USB_RUNTIME_TEST=0 \
+	  BUSYBOX=$(if $(findstring shell,$@),1,0) BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --usb $(if $(findstring shell,$@),--busybox) \
+	  --disk "$(BUILD_DIR)/usb-$(if $(findstring shell,$@),shell,keyboard)/images/$(if $(findstring uefi,$@),tunix-uefi,tunix).img" \
+	  --output "$(BUILD_DIR)/usb-input-results" --machine q35,kernel-irqchip=split,i8042=off \
+	  --iommu "$(IOMMU_TEST_VENDOR)" --memory 1G --cpus 2 --timeout 120 \
+	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")

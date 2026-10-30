@@ -1,63 +1,249 @@
-#include <tunix/input_service.h>
+#include "layout.hpp"
+#include "link.hpp"
 #include <tunix/service.h>
-#include <errno.h>
 #include <stdio.h>
 #include <time.h>
+#include <unistd.h>
+#include <sys/wait.h>
 
-// This first transport consumer deliberately leaves report interpretation to
-// the HID module. It never receives device registers or DMA buffer addresses.
+namespace {
+struct Device {
+    tunix_input_handle handle{};
+    input::hid::Keyboard keyboard;
+    input::hid::Keys keys;
+    uint64_t output = 0;
+    uint8_t applied_leds = 255, pending_leds = 0, led_id = 0;
+    bool active = false, has_leds = false;
+};
+
+constinit Device devices[TU_INPUT_MAX_INTERFACES];
+input::Layout layout;
+input::Link terminal_link;
+bool had_peer = false;
+uint64_t orphan_outputs[16]{};
+bool output_accounting = true;
+
+void forget(Device& d) {
+    if (d.output) {
+        bool saved = false;
+        for (auto& ticket : orphan_outputs)
+            if (!ticket) {
+                ticket = d.output;
+                saved = true;
+                break;
+            }
+        output_accounting &= saved;
+    }
+    d = {};
+}
+
+uint64_t now() {
+    timespec t{};
+    if (clock_gettime(CLOCK_MONOTONIC, &t))
+        return 0;
+    return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+}
+
+bool emit(void*, const uint8_t* data, size_t bytes) {
+    return terminal_link.emit(data, bytes);
+}
+
+void lose() {
+    layout.reset();
+    for (auto& device : devices) {
+        device.keys = {};
+        device.keyboard.reset();
+    }
+    terminal_link.lost();
+}
+
+void attach(const tunix_input_description& description) {
+    if (description.handle.index >= TU_INPUT_MAX_INTERFACES)
+        return;
+    auto& d = devices[description.handle.index];
+    forget(d);
+    d.handle = description.handle;
+    d.active = d.keyboard.parse(description.descriptor, description.report_bytes);
+    if (!d.active)
+        return;
+    uint8_t output[1024];
+    for (unsigned id = 0; id < 256; ++id) {
+        if (!d.keyboard.leds(id, 0, output, sizeof(output)))
+            continue;
+        // One LED output report per keyboard is the initial supported policy.
+        if (d.has_leds) {
+            d.has_leds = false;
+            break;
+        }
+        d.led_id = id;
+        d.has_leds = true;
+    }
+}
+
+void inventory() {
+    for (auto& d : devices)
+        forget(d);
+    tunix_input_description description{};
+    while (!tunix_input_service(TU_INPUT_ENUMERATE, &description))
+        attach(description);
+}
+
+void merge() {
+    input::hid::Keys keys;
+    for (const auto& d : devices)
+        if (d.active)
+            for (unsigned i = 0; i < 4; ++i)
+                keys.words[i] |= d.keys.words[i];
+    if (!layout.update(keys, now(), emit, nullptr))
+        lose();
+}
+
+bool outputs() {
+    if (!output_accounting)
+        return false;
+    for (auto& ticket : orphan_outputs) {
+        if (!ticket)
+            continue;
+        tunix_input_output output{};
+        output.ticket = ticket;
+        if (!tunix_input_service(TU_INPUT_OUTPUT_RESULT, &output))
+            ticket = 0;
+        else if (errno != EAGAIN)
+            return false;
+    }
+    for (auto& d : devices) {
+        if (!d.active || !d.has_leds)
+            continue;
+        tunix_input_output output{};
+        if (d.output) {
+            output.ticket = d.output;
+            if (tunix_input_service(TU_INPUT_OUTPUT_RESULT, &output)) {
+                if (errno == EAGAIN)
+                    continue;
+                return false;
+            }
+            d.output = 0;
+            if (output.result) {
+                d.has_leds = false;
+                continue;
+            }
+            d.applied_leds = d.pending_leds;
+#if TUNIX_USB_RUNTIME_TEST
+            printf("input-test: LED completion generation=%llu\n",
+                   (unsigned long long)d.handle.generation);
+#endif
+        }
+        if (d.applied_leds == layout.leds())
+            continue;
+        output = {};
+        output.handle = d.handle;
+        output.report_id = d.led_id;
+        output.bytes = d.keyboard.leds(d.led_id, layout.leds(), output.data, sizeof(output.data));
+        if (!output.bytes) {
+            d.has_leds = false;
+            continue;
+        }
+        if (tunix_input_service(TU_INPUT_OUTPUT, &output)) {
+            if (errno == EAGAIN)
+                continue;
+            if (errno == ENODEV) {
+                d.has_leds = false;
+                continue;
+            }
+            return false;
+        }
+        d.output = output.ticket;
+        d.pending_leds = layout.leds();
+    }
+    return true;
+}
+}
+
 extern "C" int main() {
     if (tunix_service_role() != TU_ROLE_INPUT || tunix_input_service(TU_INPUT_BIND, nullptr))
         return 1;
-#if TUNIX_USB_RUNTIME_TEST
-    if (tunix_input_service(TU_INPUT_BIND, nullptr) != -1 || errno != EBUSY)
-        return 4;
-    tunix_input_description rejected{};
-    rejected.handle = {64, 0, 1};
-    if (tunix_input_service(TU_INPUT_DESCRIBE, &rejected) != -1 || errno != ENOENT)
-        return 5;
-#endif
     setvbuf(stdout, nullptr, _IONBF, 0);
+    inventory();
     puts("input: signed USB report consumer ready");
-    tunix_input_description description{};
-    while (!tunix_input_service(TU_INPUT_ENUMERATE, &description)) {
+#if TUNIX_USB_RUNTIME_TEST
+    if (!terminal_link.connect())
+        return 8;
+    const auto child = fork();
+    if (child < 0)
+        return 8;
+    if (!child) {
+        const bool closed = !__atomic_load_n(&terminal_link.control->open, __ATOMIC_ACQUIRE) &&
+                            !__atomic_load_n(&terminal_link.control->identity, __ATOMIC_ACQUIRE);
+        tunix_input_event denied{};
+        const bool refused = tunix_input_service(TU_INPUT_NEXT, &denied) == -1 && errno == EPERM;
+        _exit(closed && refused ? 0 : 1);
     }
+    int status;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status))
+        return 8;
+    puts("input-test: fork inherited closed mappings and no raw-input authority");
+#endif
     for (;;) {
-        tunix_input_event event{};
-        const auto result = tunix_input_service(TU_INPUT_NEXT, &event);
-        if (result == -1 && errno == EAGAIN) {
-            const timespec delay{0, 1000000};
-            nanosleep(&delay, nullptr);
-            continue;
+        if (!terminal_link.connect())
+            return 7;
+        const bool connected = terminal_link.open();
+        if (connected != had_peer) {
+            lose();
+            had_peer = connected;
         }
-        if (result)
-            return 2;
-#if TUNIX_USB_RUNTIME_TEST
-        if (event.kind == TU_INPUT_REPORT)
-            printf("input-test: report generation=%llu bytes=%u\n",
-                   (unsigned long long)event.handle.generation, event.bytes);
-#endif
-        if (event.kind == TU_INPUT_ATTACHED) {
-            description = {};
-            description.handle = event.handle;
-            const auto found = tunix_input_service(TU_INPUT_DESCRIBE, &description);
-            if (found && errno != ENOENT)
+        for (unsigned budget = 0; budget < 64; ++budget) {
+            tunix_input_event event{};
+            if (tunix_input_service(TU_INPUT_NEXT, &event)) {
+                if (errno == EAGAIN)
+                    break;
+                return 2;
+            }
+            if (event.kind == TU_INPUT_LOST) {
+                lose();
+                inventory();
+                continue;
+            }
+            if (event.handle.index >= TU_INPUT_MAX_INTERFACES)
                 return 3;
-        }
+            auto& d = devices[event.handle.index];
+            if (event.kind == TU_INPUT_ATTACHED) {
+                tunix_input_description description{};
+                description.handle = event.handle;
+                if (!tunix_input_service(TU_INPUT_DESCRIBE, &description))
+                    attach(description);
+                else if (errno != ENOENT)
+                    return 4;
+            } else if (event.kind == TU_INPUT_DETACHED) {
+                if (d.handle.generation == event.handle.generation) {
+                    forget(d);
+                    merge();
+                }
 #if TUNIX_USB_RUNTIME_TEST
-        if (event.kind == TU_INPUT_DETACHED) {
-            description = {};
-            description.handle = event.handle;
-            if (tunix_input_service(TU_INPUT_DESCRIBE, &description) != -1 || errno != ENOENT)
-                return 6;
-            printf("input-test: stale generation=%llu rejected\n",
-                   (unsigned long long)event.handle.generation);
-        }
+                tunix_input_description stale{};
+                stale.handle = event.handle;
+                if (tunix_input_service(TU_INPUT_DESCRIBE, &stale) != -1 || errno != ENOENT)
+                    return 5;
+                printf("input-test: stale generation=%llu rejected\n",
+                       (unsigned long long)event.handle.generation);
 #endif
-        if (event.kind == TU_INPUT_LOST) {
-            description = {};
-            while (!tunix_input_service(TU_INPUT_ENUMERATE, &description)) {
+            } else if (event.kind == TU_INPUT_REPORT && d.active &&
+                       d.handle.generation == event.handle.generation) {
+                const auto result = d.keyboard.report(event.data, event.bytes, d.keys);
+                if (result == input::hid::Result::changed)
+                    merge();
+                else if (result == input::hid::Result::malformed)
+                    lose();
+#if TUNIX_USB_RUNTIME_TEST
+                printf("input-test: report generation=%llu bytes=%u\n",
+                       (unsigned long long)event.handle.generation, event.bytes);
+#endif
             }
         }
+        if (!outputs())
+            return 6;
+        if (!layout.tick(now(), emit, nullptr))
+            lose();
+        const timespec delay{0, 1000000};
+        nanosleep(&delay, nullptr);
     }
 }

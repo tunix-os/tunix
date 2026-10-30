@@ -1,5 +1,7 @@
 #include <kernel/keyboard.hpp>
 #include <kernel/ps2_decoder.hpp>
+#include <kernel/ps2_keys.hpp>
+#include <kernel/usb/runtime.hpp>
 #include <kernel/terminal.hpp>
 #include <kernel/irq.hpp>
 #include <kernel/clock.hpp>
@@ -17,6 +19,34 @@ size_t head = 0, pending = 0;
 bool overflow = false;
 irq::Route* route = nullptr;
 Decoder decoder;
+#if TUNIX_USB_BOOT
+KeyState key_state;
+usb::runtime::Handle input_handle;
+
+bool publish_input() {
+    // A synthesized descriptor describes the normalized snapshot, not hardware.
+    static constexpr uint8_t descriptor[]{
+        5,    1,    9, 6,    0xa1, 1,    5,    7,    0x19, 0xe0, 0x29, 0xe7, 0x15, 0,    0x25,
+        1,    0x75, 1, 0x95, 8,    0x81, 2,    0x75, 8,    0x95, 1,    0x81, 1,    0x15, 0,
+        0x26, 0xff, 0, 0x19, 0,    0x2a, 0xff, 0,    0x75, 8,    0x95, 6,    0x81, 0,    0xc0};
+    usb::runtime::Description description;
+    description.subclass = 1;
+    description.protocol = 1;
+    description.endpoint = 0x81;
+    description.packet_bytes = 8;
+    description.report_bytes = sizeof(descriptor);
+    for (unsigned i = 0; i < sizeof(descriptor); ++i)
+        description.descriptor[i] = descriptor[i];
+    return usb::runtime::publish(64, description, input_handle);
+}
+
+void input_snapshot() {
+    uint8_t report[8];
+    key_state.report(report);
+    if (!usb::runtime::report(input_handle, report, sizeof(report)))
+        debug::panic("keyboard", "lost normalized input publication");
+}
+#endif
 
 bool input_empty() {
     const auto deadline = clock::now() + 100000000;
@@ -120,15 +150,25 @@ void worker(void*) {
             pending = 0;
         }
         if (lost) {
+#if TUNIX_USB_BOOT
+            key_state.reset();
+            input_snapshot();
+#endif
             decoder.reset();
             terminal::lost_input();
             // After a dropped byte, surviving prefixes cannot establish modifier
             // state reliably. Discard this batch and start with the next IRQ.
             continue;
         }
-        for (size_t i = 0; i < count; ++i)
+        for (size_t i = 0; i < count; ++i) {
+#if TUNIX_USB_BOOT
+            if (key_state.feed(bytes[i]))
+                input_snapshot();
+#else
             if (const auto value = decoder.feed(bytes[i]); value >= 0)
                 terminal::input(char(value));
+#endif
+        }
     }
 }
 }
@@ -171,6 +211,13 @@ bool initialize() {
         command(0xad);
         return false;
     }
+#if TUNIX_USB_BOOT
+    if (!publish_input()) {
+        command(0xad);
+        irq::mask(*route);
+        return false;
+    }
+#endif
     auto* thread = thread::create(worker, nullptr, {0});
     // Driver is permanent: its creator reference and route storage remain owned
     // by the kernel. Opening/closing a terminal never starts/stops this worker.
@@ -179,6 +226,9 @@ bool initialize() {
     if (!ready) {
         command(0xad);
         irq::mask(*route);
+#if TUNIX_USB_BOOT
+        usb::runtime::withdraw(input_handle);
+#endif
         KLOG(warning, "keyboard", "PS/2 IRQ activation failed");
         return false;
     }

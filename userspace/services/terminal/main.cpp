@@ -1,4 +1,5 @@
 #include "transactions.hpp"
+#include "../input/link.hpp"
 #include <tunix/terminal_service.h>
 #include <tunix/terminal_direct.h>
 #include "../../libc/wait_internal.hpp"
@@ -177,6 +178,59 @@ tunix_termios exported() {
     return t;
 }
 
+bool input_byte(uint8_t byte) {
+    const auto result = terminal.input(byte);
+    if (result.signal != terminal_service::Signal::none) {
+        tunix_terminal_message signal{};
+        signal.argument = result.signal == terminal_service::Signal::interrupt ? TU_SIGINT
+                        : result.signal == terminal_service::Signal::quit ? TU_SIGQUIT : TU_SIGTSTP;
+        if (tunix_terminal_service(TU_TERMINAL_SIGNAL, &signal) < 0) return false;
+    }
+    if (result.result == terminal_service::Result::backpressure) {
+        if (!drain()) return false;
+        if (terminal.input(byte).result != terminal_service::Result::accepted) terminal.lost_input();
+    }
+    return true;
+}
+#if TUNIX_USB_BOOT
+input::Link input_link;
+uint32_t input_lost = 0;
+bool input_open = false;
+bool input_work(bool& progress) {
+    if (!input_link.connect()) return false;
+    const bool open = input_link.open();
+    if (open != input_open) { terminal.lost_input(); input_open = open; input_lost = 0; }
+    if (!open) return true;
+    const auto* producer = input_link.producer;
+    auto* consumer = input_link.consumer;
+    const auto tail = __atomic_load_n(&producer->tail, __ATOMIC_ACQUIRE);
+    auto head = __atomic_load_n(&consumer->head, __ATOMIC_RELAXED);
+    const auto lost = __atomic_load_n(&producer->lost, __ATOMIC_ACQUIRE);
+    if (tail - head > TU_INPUT_RING_CAPACITY) return false;
+    if (lost != input_lost) {
+        input_lost = lost;
+        terminal.lost_input();
+        head = tail;
+        progress = true;
+    }
+    while (head != tail) {
+        tunix_input_ring_record record{};
+        memcpy(&record, &producer->records[head % TU_INPUT_RING_CAPACITY], sizeof(record));
+        if (record.kind || record.bytes > sizeof(record.data)) return false;
+        for (unsigned i = 0; i < record.bytes; ++i) if (!input_byte(record.data[i])) return false;
+        ++head;
+        progress = true;
+    }
+    __atomic_store_n(&consumer->head, head, __ATOMIC_RELEASE);
+    if (!progress) return true;
+    if (!drain()) return false;
+    tunix_terminal_message state{};
+    state.readable = terminal.readable();
+    state.settings = exported();
+    return tunix_terminal_service(TU_TERMINAL_REPLY, &state) == 0;
+}
+#endif
+
 bool configure(const tunix_termios& t, bool flush) {
     constexpr unsigned local =
         TU_ICANON | TU_ECHO | TU_ECHOE | TU_ECHOK | TU_ECHONL | TU_ISIG | TU_NOFLSH | TU_TOSTOP;
@@ -223,10 +277,13 @@ extern "C" int main(int argc, char** argv) {
         bool progress;
         if (!direct_work(progress))
             return 6;
+#if TUNIX_USB_BOOT
+        if (!input_work(progress)) return 8;
+#endif
         if (progress)
             idle = 0;
         tunix_terminal_message m{};
-        const auto next = !client_count ? TU_TERMINAL_NEXT
+        const auto next = !client_count && !TUNIX_USB_BOOT ? TU_TERMINAL_NEXT
                           : idle < 64   ? TU_TERMINAL_NEXT_NOWAIT
                                         : TU_TERMINAL_NEXT_TIMED;
         if (tunix_terminal_service(next, &m) < 0) {
@@ -256,24 +313,7 @@ extern "C" int main(int argc, char** argv) {
         case TU_TERMINAL_DIRECT_POLL:
             break;
         case TU_TERMINAL_INPUT:
-            for (unsigned i = 0; i < m.size; ++i) {
-                const auto result = terminal.input(m.data[i]);
-                if (result.signal != terminal_service::Signal::none) {
-                    tunix_terminal_message signal{};
-                    signal.argument =
-                        result.signal == terminal_service::Signal::interrupt ? TU_SIGINT
-                        : result.signal == terminal_service::Signal::quit    ? TU_SIGQUIT
-                                                                             : TU_SIGTSTP;
-                    if (tunix_terminal_service(TU_TERMINAL_SIGNAL, &signal) < 0)
-                        return 5;
-                }
-                if (result.result == terminal_service::Result::backpressure) {
-                    if (!drain())
-                        return 3;
-                    if (terminal.input(m.data[i]).result != terminal_service::Result::accepted)
-                        terminal.lost_input();
-                }
-            }
+            for (unsigned i = 0; i < m.size; ++i) if (!input_byte(m.data[i])) return 5;
             break;
         case TU_TERMINAL_RESET:
             terminal.configure(terminal_service::Settings{}, true);

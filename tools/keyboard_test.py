@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise actual PS/2 IRQ input, devfs and userspace terminal reads in QEMU."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,8 @@ LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qe
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--usb', action='store_true', help='use xHCI keyboard with PS/2 disabled')
+    parser.add_argument('--output', type=Path)
     parser.add_argument('--qemu', default=str(LOCAL_QEMU))
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
@@ -34,6 +37,8 @@ def main():
     parser.add_argument('--iommu', choices=('none', 'amd', 'intel'), default='none')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.usb and (args.iommu == 'none' or 'i8042=off' not in args.machine.split(',')):
+        parser.error('--usb requires IOMMU and i8042=off')
     if args.iommu != 'none' and (args.machine.split(',')[0] != 'q35' or
                                  'kernel-irqchip=split' not in args.machine.split(',')):
         parser.error('--iommu requires a Q35 machine with split IRQ chip')
@@ -55,8 +60,10 @@ def main():
                 '-qmp', f'unix:{qmp},server=on,wait=off', '-serial', f'file:{serial}',
                 '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
                 *uefi.flags(args, work), *iommu_flags(args.iommu),
+                *(['-device','qemu-xhci,id=usb,msi=on,msix=off','-device','usb-kbd,bus=usb.0'] if args.usb else []),
                 '-overcommit', 'cpu-pm=on' if args.cpu_pm else 'cpu-pm=off'
             ], stdout=log, stderr=log, env=environment)
+            passed = False
             connection = None
             stream = None
             deadline = time.monotonic() + args.timeout
@@ -186,7 +193,8 @@ def main():
                     key('ctrl-d')
                     wait('init: BusyBox sh exited cleanly' if args.busybox else 'init: Bash exited cleanly')
                     print(transcript().strip())
-                    print('PASS: native ' + ('BusyBox job control' if args.busybox else 'Bash') + ' PS/2 commands, line editing, display and EOF/reaping')
+                    passed = True
+                    print('PASS: native ' + ('BusyBox job control' if args.busybox else 'Bash') + (' USB' if args.usb else ' PS/2') + ' commands, line editing, display and EOF/reaping')
                     return
                 wait('keytest: ready>')
                 if args.require_vfs_tests:
@@ -222,11 +230,18 @@ def main():
                 key('s')
                 wait('tunix: VFS and PS/2 keyboard tests passed')
                 print(transcript().strip())
-                print('PASS: PS/2 IRQ input, display rendering, canonical/raw reads and lifecycle')
+                passed = True
+                print('PASS: ' + ('USB' if args.usb else 'PS/2') + ' IRQ input, display rendering, canonical/raw reads and lifecycle')
             except Exception as error:
                 log.seek(0)
                 raise SystemExit(f'{error}\nQEMU:\n{log.read().decode(errors="replace")}\nSerial:\n{transcript()}') from error
             finally:
+                if args.output:
+                    args.output.mkdir(parents=True, exist_ok=True)
+                    label = ('busybox' if args.busybox else 'keyboard') + '-' + args.iommu + ('-uefi' if args.uefi else '-bios')
+                    (args.output / (label + '.serial')).write_text(transcript())
+                    (args.output / (label + '.json')).write_text(json.dumps(dict(command=process.args,
+                        image_sha256=hashlib.sha256(args.disk.read_bytes()).hexdigest(), usb=args.usb, passed=passed), indent=2)+'\n')
                 if stream is not None:
                     stream.close()
                 if connection is not None:
