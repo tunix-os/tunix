@@ -4,6 +4,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/ahci.hpp>
+#include <kernel/usb/xhci.hpp>
 #include <kernel/platform/q35.hpp>
 #include <kernel/device_runtime.hpp>
 #include <kernel/device_provider.hpp>
@@ -156,6 +157,9 @@ void initialize(void*) {
     if (TUNIX_AHCI_BOOT && !ahci::enroll(engines, count, takeover, config)) {
         return;
     }
+    if (TUNIX_USB_START_TEST &&
+        (bindings || !usb::xhci::enroll(engines, count, takeover, config, physical_n100)))
+        return;
     // AMD interrupt tables are provisioned for the boot-enrolled DMA domains.
     // Complete enrollment before making any remapped IRQ source visible.
     if (!initialize_interrupts(engines, count, takeover, physical_n100)) {
@@ -187,6 +191,8 @@ void initialize(void*) {
     if (TUNIX_AHCI_TEST) {
         ahci::test();
     }
+    if (TUNIX_USB_START_TEST && !usb::xhci::startup_test())
+        return;
     success = transport.release();
     if (success) {
         KLOG(info, "iommu",

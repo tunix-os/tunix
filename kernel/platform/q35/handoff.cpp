@@ -6,9 +6,18 @@
 #include <kernel/device_ownership.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/console.hpp>
+#include <kernel/usb/xhci.hpp>
+#include <kernel/drivers/handoff.hpp>
+#include <kernel/clock.hpp>
 
 namespace kernel::iommu {
 namespace {
+bool usb_fixture(const pci::Function& f) {
+    return TUNIX_USB_START_TEST && f.vendor == 0x1b36 && f.device_id == 0x000d &&
+           (f.class_revision >> 8) == 0x0c0330 && (f.header & 0x7f) == 0 &&
+           f.capabilities[pci::msi] && !f.capabilities[pci::msix];
+}
+
 bool claim_controller(const pci::Inventory& inventory, size_t i, uint64_t base, uint64_t bytes) {
     if (!bytes || bytes > UINT64_MAX - base) {
         return false;
@@ -51,7 +60,7 @@ bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
                                    f.device_id == 0x2930 || f.device_id == 0x2922);
         if (!chipset && (f.header & 0x7f) != 1 && !(f.vendor == 0x1234 && f.device_id == 0x1111) &&
             !(f.vendor == 0x1022 && f.device_id == 0x1419) &&
-            !((laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) {
+            !usb_fixture(f) && !((laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) {
             return false;
         }
     }
@@ -113,6 +122,46 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         if (!memory::unmap_device(mapping) || !stopped) {
             return false;
         }
+    } else if (usb_fixture(f)) {
+        // Exact QEMU device extent (XHCI_LEN_REGS), not a class-wide physical
+        // policy. Retain configuration and BAR ownership before stopping it.
+        const uint64_t base = (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u);
+        const uint64_t rid = (uint64_t(f.address.bus) << 8) |
+                             (uint64_t(f.address.device) << 3) | f.address.function;
+        if ((f.bars[0] & 15) != 4 || !base || (base & 16383) ||
+            !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
+                                      {rid, rid + 1}, i + 2) ||
+            !claim_controller(inventory, i, base, 16384))
+            return false;
+        auto mapping = memory::map_device({base}, 4);
+        if (!mapping.base)
+            return false;
+        device::ControllerStop stopped;
+        const device::ControllerControl control{
+            {mapping.base, 16384, [](void* p, uint32_t at, uint32_t& value) {
+                value = *reinterpret_cast<volatile uint32_t*>(uintptr_t(p) + at);
+                return true;
+            }}, [](void* p, uint32_t at, uint32_t value) {
+                *reinterpret_cast<volatile uint32_t*>(uintptr_t(p) + at) = value;
+                return true;
+            }, [](void*) {return clock::now();},
+            [](void*) {thread::sleep_until(clock::now() + 100000);}};
+        if (!device::stop_xhci(control, stopped) || !stop_bus_master(*work.io, f))
+            return false; // Retain uncertain hardware/mapping state.
+        const auto* ecam = pci::ecam_for_bus(work.io->ecam, work.io->ecam_count,
+                                           f.address.segment, f.address.bus);
+        uint64_t physical;
+        if (!ecam || !pci::ecam_address(*ecam, f.address, 0, 4, physical))
+            return false;
+        auto configuration = memory::map_device({physical}, 1);
+        if (!configuration.base)
+            return false;
+        auto* msi = reinterpret_cast<volatile uint16_t*>(uintptr_t(configuration.base) +
+                                                        f.capabilities[pci::msi] + 2);
+        *msi = *msi & ~1u;
+        if ((*msi & 1) || !memory::unmap_device(configuration) ||
+            !memory::unmap_device(mapping) || !usb::xhci::retain(i, base, 16384))
+            return false;
     } else if (sata) {
         // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
         // is a bounded handoff check, not a storage driver or reset claim.

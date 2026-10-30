@@ -3,7 +3,7 @@
 Approved scope: implement stages 1–7 autonomously, committing completed stages.
 Kernel xHCI/USB ownership, signed userspace HID/input service, direct scoped IPC
 into the existing terminal service. Follow hardware-delegation.md; no unsafe
-physical assignment or DMA bypass. Controller execution and userspace USB remain unimplemented at this checkpoint.
+physical assignment or DMA bypass. Controller startup now has an opt-in protected diagnostic; userspace USB remains unimplemented.
 
 1. Define typed controller/device/interface/endpoint and asynchronous transfer
    contracts. Survey actual Linkr descriptors and topology; do not assume boot
@@ -27,11 +27,44 @@ Use retained buffers/quarantine on uncertain hardware completion. No hard IRQ
 allocation, parser work or blocking; no locks spanning backend waits.
 
 Current state: delegation decision committed as 2fababd. N100 confirmed in Linux
-through Linkr at implementation start; read-only lsusb/topology survey requested.
+through Linkr at implementation start; the read-only topology survey is complete.
 The initial contracts and descriptor boundary parser are present; stage 2 starts with xHCI controller execution.
 
 Stage 1 foundation: internal typed transfer/class contracts and checked descriptor
 walker added; make test-usb-descriptors passes ASan/UBSan. Linkr Linux survey
 shows 1d6b:0104 high-speed composite gadget, three HID interfaces, bus 3 root
 port 3 directly (no external hub). Keyboard is interface 0, class 3/subclass 1/protocol 1 (boot keyboard), report descriptor length 60; IN 0x81 and OUT 0x01 both have max packet 8, interval 4. Interface 1 is non-boot HID (report descriptor 68, IN 0x82, packet 7, interval 2); interface 2 is boot mouse (report descriptor 61, IN 0x83, packet 5, interval 4). Values transcribed from lsusb; native firmware enumeration must still validate them. Do not interpret high-speed bInterval as milliseconds.
-No controller backend or userspace USB service is implemented yet.
+
+Stage 2 controller foundation now includes checked capabilities/protocol port
+ownership, command/event rings, atomic multi-TRB transfer-ring publication,
+32/64-byte input context construction, scratchpad backing and protected startup.
+The diagnostic completes a No-Op command with real remapped MSI, then halts the
+controller and disables PCI bus mastering/MSI. Backing and ownership remain
+boot-long; it does not yet enumerate devices or provide keyboard input.
+
+`make test-usb-xhci` and `make test-usb-xhci-uefi`, each with
+`IOMMU_TEST_VENDOR=intel` or `amd`, qualify the exact QEMU xHCI fixture
+(1b36:000d, MSI on, MSI-X off, 16-KiB BAR). Normal builds do not admit it yet.
+`make diagnostic-uefi N100_HANDOFF=1 USB_START_TEST=1` selects the native board
+probe. It consumes whole-board retained ownership, requires no USB requester
+RMRR obligations, and never grants controller access to userspace. Message slots
+62/63 are reserved by this diagnostic; simultaneous NIC bindings are refused.
+
+The first native probe stopped before controller startup because the initial
+adapter used the strict virtual resolver, which refuses all RMRR-bearing DMAR
+firmware. The corrected physical path requires observational per-requester
+routing, zero USB reservations and coverage by the consumed board handoff.
+Native retry awaits a Linux reset; this correction is not hardware-qualified yet.
+Screenshots were transcribed, manually checked and removed; concise evidence is
+in `build/linkr/recording-hvn9mwcz/verified.json` (machine-local).
+
+Remaining: move from startup diagnostics to persistent controller workers, root
+port/device enumeration and retirement (stage 3), then signed HID input and
+terminal integration (stages 4–7). Do not describe the diagnostic as usable USB.
+
+
+Stage 2 validation: all six host helper suites pass ASan/UBSan, the kernel
+instruction audit passes, and the startup diagnostic reaches BusyBox after real
+command DMA/MSI on Intel and AMD remappers under BIOS and OVMF. These are
+functional emulator results, not native qualification or performance evidence.
+The next stage owns persistent workers, port resets and descriptor transfers.

@@ -1420,3 +1420,64 @@ $(BUILD_DIR)/tests/usb_descriptor_test: tests/usb_descriptor_test.cpp kernel/inc
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $< -o "$@"
+
+.PHONY: test-xhci-rings
+test: test-xhci-rings
+test-xhci-rings: $(BUILD_DIR)/tests/xhci_ring_test
+	$<
+$(BUILD_DIR)/tests/xhci_ring_test: tests/xhci_ring_test.cpp kernel/drivers/usb/xhci/ring.cpp kernel/include/kernel/usb/xhci_ring.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/xhci_ring_test.cpp kernel/drivers/usb/xhci/ring.cpp -o "$@"
+
+.PHONY: test-xhci-capabilities
+test: test-xhci-capabilities
+test-xhci-capabilities: $(BUILD_DIR)/tests/xhci_capability_test
+	$<
+$(BUILD_DIR)/tests/xhci_capability_test: tests/xhci_capability_test.cpp kernel/drivers/usb/xhci/capability.cpp kernel/include/kernel/usb/xhci_capability.hpp kernel/drivers/handoff/internal.hpp kernel/include/kernel/drivers/handoff.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/xhci_capability_test.cpp kernel/drivers/usb/xhci/capability.cpp -o "$@"
+
+.PHONY: test-xhci-start
+test: test-xhci-start
+test-xhci-start: $(BUILD_DIR)/tests/xhci_start_test
+	$<
+$(BUILD_DIR)/tests/xhci_start_test: tests/xhci_start_test.cpp kernel/drivers/usb/xhci/start.cpp kernel/drivers/usb/xhci/capability.cpp kernel/include/kernel/usb/xhci_start.hpp kernel/include/kernel/usb/xhci_capability.hpp kernel/drivers/handoff/internal.hpp kernel/include/kernel/drivers/handoff.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/xhci_start_test.cpp kernel/drivers/usb/xhci/start.cpp kernel/drivers/usb/xhci/capability.cpp -o "$@"
+
+.PHONY: test-xhci-protocols
+test: test-xhci-protocols
+test-xhci-protocols: $(BUILD_DIR)/tests/xhci_protocol_test
+	$<
+$(BUILD_DIR)/tests/xhci_protocol_test: tests/xhci_protocol_test.cpp kernel/drivers/usb/xhci/protocol.cpp kernel/include/kernel/usb/xhci_protocol.hpp kernel/drivers/handoff/internal.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/xhci_protocol_test.cpp kernel/drivers/usb/xhci/protocol.cpp -o "$@"
+
+.PHONY: test-usb-xhci test-usb-xhci-uefi
+test-usb-xhci test-usb-xhci-uefi: check-qemu
+	$(MAKE) $(if $(filter test-usb-xhci-uefi,$@),disk-uefi,disk) check-gpr \
+	  BUILD_DIR="$(BUILD_DIR)/usb-test" USB_START_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/usb_test.py --qemu "$(QEMU)" \
+	  --disk "$(BUILD_DIR)/usb-test/images/$(if $(filter test-usb-xhci-uefi,$@),tunix-uefi,tunix).img" \
+	  --output "$(BUILD_DIR)/usb-test/results" --vendor "$(IOMMU_TEST_VENDOR)" \
+	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
+	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  $(if $(filter test-usb-xhci-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
+
+.PHONY: test-xhci-contexts
+test: test-xhci-contexts
+test-xhci-contexts: $(BUILD_DIR)/tests/xhci_context_test
+	$<
+$(BUILD_DIR)/tests/xhci_context_test: tests/xhci_context_test.cpp kernel/drivers/usb/xhci/context.cpp kernel/include/kernel/usb/xhci_context.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/xhci_context_test.cpp kernel/drivers/usb/xhci/context.cpp -o "$@"

@@ -1,0 +1,91 @@
+#include <kernel/usb/xhci_ring.hpp>
+#include <cassert>
+#include <cstdio>
+using namespace kernel::usb::xhci;
+
+int main() {
+    alignas(64) Trb commands[16]{}, events[16]{};
+    CommandRing c;
+    assert(!c.initialize(commands, 0xffc0, 16));
+    assert(!c.initialize(commands, 0x1001, 16));
+    assert(c.initialize(commands, 0x1000, 16));
+    assert(!c.initialize(commands, 0x1000, 16));
+    unsigned producer = 0;
+    uint32_t cycle = 1;
+    for (unsigned round = 0; round < 200; ++round) {
+        uint64_t pointers[14];
+        for (unsigned i = 0; i < 14; ++i) {
+            assert(c.submit({round, i, 23u << 10}, pointers[i]));
+            assert(pointers[i] == 0x1000 + producer * 16);
+            assert(commands[producer].parameter == round);
+            assert(commands[producer].status == i);
+            assert((commands[producer].control & 1) == cycle);
+            if (++producer == 15) {
+                assert(commands[15].parameter == 0x1000);
+                assert(commands[15].control == ((6u << 10) | 2 | cycle));
+                producer = 0;
+                cycle ^= 1;
+            }
+        }
+        uint64_t refused = 42;
+        assert(!c.submit({0, 0, 23u << 10}, refused) && !refused);
+        assert(!c.complete(pointers[1]));
+        assert(!c.complete(0x1001));
+        for (auto pointer : pointers)
+            assert(c.complete(pointer));
+        assert(!c.complete(pointers[13]) && !c.pending());
+    }
+    uint64_t pointer;
+    assert(!c.submit({0, 0, 6u << 10}, pointer));
+    EventRing e;
+    assert(e.initialize(events, 0x2000, 16));
+    Trb value;
+    assert(!e.pop(value));
+    for (unsigned round = 0; round < 100; ++round) {
+        for (unsigned i = 0; i < 16; ++i) {
+            events[i] = {round, i, (33u << 10) | ((round + 1) & 1)};
+            assert(e.pop(value));
+            assert(value.parameter == round && value.status == i);
+            assert(e.dequeue() == 0x2000 + ((i + 1) % 16) * 16);
+        }
+        assert(!e.pop(value));
+    }
+    alignas(64) Trb transfer[16]{};
+    TransferRing t;
+    assert(t.initialize(transfer, 0x3000, 16));
+    unsigned consumer = 0, transfer_cycle = 1;
+    for (unsigned round = 0; round < 200; ++round) {
+        Trb td[13]{};
+        const unsigned count = round % 13 + 1;
+        for (unsigned i = 0; i < count; ++i)
+            td[i] = {round * 100 + i, i, (1u << 10) | (i + 1 < count ? 16u : 32u)};
+        uint64_t terminal, ignored;
+        assert(t.submit(td, count, terminal) && t.pending());
+        assert(!t.submit(td, count, ignored));
+        assert(!t.complete(0x4000) && t.pending());
+        for (unsigned i = 0; i < count; ++i) {
+            assert((transfer[consumer].control & 1) == transfer_cycle);
+            assert(transfer[consumer].parameter == td[i].parameter);
+            assert(t.owns(0x3000 + consumer * 16));
+            assert(!t.owns(0x3000 + consumer * 16 + 1));
+            if (i + 1 == count)
+                assert(terminal == 0x3000 + consumer * 16);
+            else
+                assert(!t.complete(0x3000 + consumer * 16));
+            if (++consumer == 15) {
+                assert(transfer[consumer].parameter == 0x3000);
+                assert((transfer[consumer].control & 1) == transfer_cycle);
+                assert(transfer[consumer].control & 2);
+                assert(!t.owns(0x3000 + consumer * 16));
+                consumer = 0;
+                transfer_cycle ^= 1;
+            }
+        }
+        assert(t.complete(terminal) && !t.pending());
+        assert(!t.complete(terminal) && !t.owns(terminal));
+    }
+    Trb forbidden{0, 0, 6u << 10};
+    uint64_t refused;
+    assert(!t.submit(&forbidden, 1, refused));
+    puts("PASS: xHCI ring full/empty, cycle wrap, pointer correlation and event ownership");
+}

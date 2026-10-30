@@ -197,6 +197,13 @@ int main() {
     ControllerStop smi_result;
     assert(stop_xhci(smi.io(), smi_result));
     assert(smi.words[0x804 / 4] == 0); // Never echo W1C events or retain SMI enables.
+    Fixture compact;
+    compact.xhci();
+    compact.words[4] = 8u << 16;
+    compact.words[8] = 0x02000402; // QEMU stores protocol caps before CAPLENGTH.
+    compact.words[12] = 0x03000002;
+    ControllerStop compact_result;
+    assert(stop_xhci(compact.io(), compact_result));
     Fixture malformed;
     malformed.xhci();
     malformed.words[4] = 0xffffu << 16;

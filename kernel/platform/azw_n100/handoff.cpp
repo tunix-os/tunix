@@ -6,6 +6,7 @@
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/thread.hpp>
+#include <kernel/usb/xhci.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
 #include "profile.hpp"
@@ -419,6 +420,17 @@ bool prepare_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
             }
             return false;
         }
+    // Transfer the already-claimed, halted controller extents to the kernel
+    // diagnostic only after every requester in both units passed verification.
+    if (TUNIX_USB_START_TEST) {
+        for (size_t i = 0; i < inventory.count; ++i) {
+            const auto& f = inventory.functions[i];
+            if (profile(f)->kind == Kind::xhci &&
+                !usb::xhci::retain(i, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u),
+                                   65536))
+                return false;
+        }
+    }
     KLOG(info, "n100-handoff", "whole platform retained; graphics-only DMA mappings prepared");
     return true;
 }

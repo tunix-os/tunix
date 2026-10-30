@@ -16,7 +16,7 @@ bool inspect_xhci(ControllerReader io, XhciState& output) {
     uint32_t next = (parameters >> 16) * 4;
     for (unsigned n = 0; next; ++n) {
         uint32_t header;
-        if (n == 256 || next < 0x400 || !read(io, next, header))
+        if (n == 256 || next < 0x20 || !read(io, next, header))
             return false;
         if ((header & 255) == 1) {
             if (s.legacy || !read(io, next + 4, s.legacy_control))
