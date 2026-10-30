@@ -13,7 +13,7 @@
 namespace kernel::iommu {
 namespace {
 bool usb_fixture(const pci::Function& f) {
-    return TUNIX_USB_START_TEST && f.vendor == 0x1b36 && f.device_id == 0x000d &&
+    return (TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && f.vendor == 0x1b36 && f.device_id == 0x000d &&
            (f.class_revision >> 8) == 0x0c0330 && (f.header & 0x7f) == 0 &&
            f.capabilities[pci::msi] && !f.capabilities[pci::msix];
 }

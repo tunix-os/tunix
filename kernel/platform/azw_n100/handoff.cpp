@@ -422,7 +422,7 @@ bool prepare_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
         }
     // Transfer the already-claimed, halted controller extents to the kernel
     // diagnostic only after every requester in both units passed verification.
-    if (TUNIX_USB_START_TEST) {
+    if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT)) {
         for (size_t i = 0; i < inventory.count; ++i) {
             const auto& f = inventory.functions[i];
             if (profile(f)->kind == Kind::xhci &&

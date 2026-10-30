@@ -1,0 +1,244 @@
+#include "internal.hpp"
+#include <kernel/clock.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/debug.hpp>
+#include <new>
+
+namespace kernel::usb::xhci::detail {
+namespace {
+bool arm(Controller& c, Controller::Device& d, Controller::Device::Hid& h) {
+    const Trb request{iova(h.page + 1), h.bytes, (1u << 10) | (1u << 5) | (1u << 2)};
+    uint64_t ignored;
+    if (!h.ring.submit(&request, 1, ignored))
+        return false;
+    asm volatile("sfence" ::: "memory");
+    write(c, c.capability.doorbells + d.slot * 4, h.endpoint);
+    return true;
+}
+}
+
+bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& config) {
+    if (d.hub)
+        return true;
+    runtime::Description descriptions[max_hids];
+    unsigned count = 0;
+    for (unsigned a = 0; a < config.alternate_count; ++a) {
+        const auto& interface = config.alternates[a];
+        if (interface.alternate || interface.device_class != 3)
+            continue;
+        const EndpointDescription* endpoint = nullptr;
+        for (unsigned i = 0; i < interface.endpoint_count; ++i) {
+            const auto& e = interface.endpoints[i];
+            if (!(e.address & 128) || (e.attributes & 3) != 3)
+                continue;
+            if (endpoint)
+                return false;
+            endpoint = &e;
+        }
+        if (!endpoint)
+            continue;
+        if (count == max_hids)
+            return false;
+        auto& description = descriptions[count];
+        description.number = interface.number;
+        description.subclass = interface.subclass;
+        description.protocol = interface.protocol;
+        description.endpoint = endpoint->address;
+        description.packet_bytes = endpoint->packet & 0x7ff;
+        description.report_bytes = interface.report_bytes;
+        if (!description.packet_bytes || description.packet_bytes > runtime::report_capacity)
+            return false;
+        auto& h = d.hid[count];
+        h.endpoint = (endpoint->address & 15) * 2 + 1;
+        h.bytes = description.packet_bytes;
+        h.page = d.page + 4 + count * 2;
+        if (!h.ring.initialize(reinterpret_cast<Trb*>(page(c, h.page)), iova(h.page), 256) ||
+            !interrupt_context(page(c, d.page), 4096, c.capability.context64, page(c, d.page + 1),
+                               d.rate, *endpoint, iova(h.page)))
+            return false;
+        Trb done;
+        if (!command(c, {iova(d.page), 0, (12u << 10) | (uint32_t(d.slot) << 24)}, done))
+            return false;
+        ++count;
+    }
+    if (!count)
+        return true;
+    size_t actual;
+    if (!control(c, d, {0, 9, config.value, 0, 0}, actual))
+        return false;
+    // Interface-recipient HID requests require the device configuration to be
+    // selected. Physical composite gadgets reject them in Addressed state.
+    for (unsigned i = 0; i < count; ++i) {
+        auto& description = descriptions[i];
+        if (!control(c, d, {0x81, 6, 0x2200, description.number, description.report_bytes},
+                     actual) ||
+            actual != description.report_bytes)
+            return false;
+        const auto* bytes = page(c, d.page + 3);
+        for (unsigned n = 0; n < actual; ++n)
+            description.descriptor[n] = bytes[n];
+    }
+    // Publish only after every selected interface is configured. The kernel
+    // transports report bytes unchanged; userspace owns HID interpretation.
+    for (unsigned i = 0; i < count; ++i) {
+        auto& h = d.hid[i];
+        if (!runtime::publish(c.ordinal * max_slots * max_hids + (d.slot - 1) * max_hids + i,
+                              descriptions[i], h.handle)) {
+            for (unsigned j = 0; j < i; ++j)
+                runtime::withdraw(d.hid[j].handle);
+            return false;
+        }
+        h.active = true;
+        KLOG(info, "usb", "interface ready index=%u generation=%u port=%u route=%x protocol=%u",
+             uint64_t(h.handle.index), h.handle.generation, uint64_t(d.port),
+             uint64_t(d.route.route), uint64_t(descriptions[i].protocol));
+    }
+    for (unsigned i = 0; i < count; ++i)
+        if (!arm(c, d, d.hid[i]))
+            return false;
+    KLOG(info, "usb", "HID interfaces published controller=%u slot=%u count=%u",
+         uint64_t(c.ordinal), uint64_t(d.slot), uint64_t(count));
+    return true;
+}
+
+bool runtime_event(Controller& c, const Trb& event) {
+    const unsigned slot = event.control >> 24;
+    const unsigned endpoint = (event.control >> 16) & 31;
+    if (((event.control >> 10) & 63) != 32 || !slot || slot > max_slots || (event.control & 4))
+        return false;
+    auto& d = c.devices[slot - 1];
+    if (d.slot != slot)
+        return false;
+    for (auto& h : d.hid) {
+        if (!h.active || h.endpoint != endpoint)
+            continue;
+        if (!h.ring.owns(event.parameter))
+            return false;
+        if (d.retiring)
+            return true;
+        const unsigned code = event.status >> 24, residual = event.status & 0xffffff;
+        if ((code != 1 && code != 13) || residual > h.bytes || !h.ring.complete(event.parameter))
+            return false;
+        const unsigned bytes = h.bytes - residual;
+        if (bytes && !runtime::report(h.handle, page(c, h.page + 1), bytes))
+            return false;
+        if (bytes && TUNIX_USB_RUNTIME_TEST)
+            KLOG(info, "usb-test", "report generation=%u bytes=%u total=%u", h.handle.generation,
+                 uint64_t(bytes), ++h.reports);
+        return arm(c, d, h);
+    }
+    return false;
+}
+
+bool retire(Controller& c, Controller::Device& d) {
+    if (!d.slot)
+        return true;
+    d.retiring = true;
+    for (auto& h : d.hid)
+        if (h.active)
+            runtime::withdraw(h.handle);
+    Trb completion;
+    if (!command(c, {0, 0, (10u << 10) | (uint32_t(d.slot) << 24)}, completion))
+        return false;
+    reinterpret_cast<uint64_t*>(page(c, 0))[d.slot] = 0;
+    KLOG(info, "usb", "slot retired controller=%u slot=%u route=%x", uint64_t(c.ordinal),
+         uint64_t(d.slot), uint64_t(d.route.route));
+    d.~Device();
+    new (&d) Controller::Device;
+    return true;
+}
+
+bool retire_subtree(Controller& c, unsigned port, uint32_t route, unsigned depth) {
+    if (depth > 5)
+        return false;
+    const uint32_t mask = depth ? (1u << (depth * 4)) - 1 : 0;
+    for (int level = 5; level >= int(depth); --level)
+        for (auto& d : c.devices)
+            if (d.slot && d.depth == unsigned(level) && d.port == port &&
+                (d.route.route & mask) == route && !retire(c, d))
+                return false;
+    return true;
+}
+
+namespace {
+bool scan(Controller& c) {
+    Trb event;
+    for (unsigned budget = 0; budget < 256 && c.events.pop(event); ++budget) {
+        acknowledge(c);
+        if (((event.control >> 10) & 63) != 34 && !runtime_event(c, event))
+            return false;
+    }
+    for (unsigned port = 1; port <= c.capability.ports; ++port) {
+        const auto& protocol = c.protocols.ports[port - 1];
+        if (protocol.major != 2)
+            continue;
+        bool present = false;
+        unsigned occupied = 0;
+        for (const auto& d : c.devices) {
+            occupied += d.slot != 0;
+            present |= d.slot && d.port == port && !d.route.route;
+        }
+        const auto at = c.capability.operation + 0x400 + (port - 1) * 16;
+        auto status = read(c, at);
+        if (!(status & 1)) {
+            if (present && !retire_subtree(c, port, 0, 0))
+                return false;
+            continue;
+        }
+        if (present || occupied == max_slots)
+            continue;
+        // Debounce a newly attached root device before publishing any identity.
+        thread::sleep_until(clock::now() + 100000000);
+        if (!(read(c, at) & 1))
+            continue;
+        if (!reset_port(io(c), c.capability, port, status))
+            return false;
+        thread::sleep_until(clock::now() + 10000000);
+        status = read(c, at);
+        if ((status & 3) != 3)
+            continue;
+        const auto speed_id = uint8_t((status >> 10) & 15);
+        unsigned count = 0;
+        if (!probe_device(c, {0, uint8_t(port), speed_id}, speed(protocol, speed_id), 0, count))
+            return false;
+    }
+    for (auto& d : c.devices) {
+        if (!d.slot || !d.hub || !d.published)
+            continue;
+        unsigned count = 0;
+        if (!scan_hub(c, d, count))
+            return false;
+    }
+    return true;
+}
+}
+
+void worker(void* context) {
+    auto& c = *static_cast<Controller*>(context);
+    KLOG(info, "usb", "controller worker ready controller=%u", uint64_t(c.ordinal));
+    for (;;) {
+        // Snapshot before draining. An IRQ anywhere after this point makes the
+        // wait predicate true, including an arrival just before sleeping.
+        c.observed_interrupts = __atomic_load_n(&c.interrupts, __ATOMIC_ACQUIRE);
+        if (!scan(c))
+            break;
+        c.wake.wait(
+            [](void* p) {
+                auto& c = *static_cast<Controller*>(p);
+                return __atomic_load_n(&c.interrupts, __ATOMIC_ACQUIRE) != c.observed_interrupts;
+            },
+            &c, clock::now() + 100000000);
+    }
+    // Unknown completion or uncertain retirement closes all interface authority.
+    // Keep every DMA page, domain and IRQ object: failure never means reuse.
+    for (auto& d : c.devices)
+        for (auto& h : d.hid)
+            if (h.active)
+                runtime::withdraw(h.handle);
+    write(c, c.capability.operation, 0);
+    auto* config = static_cast<volatile uint8_t*>(c.config.base);
+    auto* command = reinterpret_cast<volatile uint16_t*>(config + 4);
+    *command = *command & ~4u;
+    KLOG(error, "usb", "controller contained; all interfaces closed and DMA backing retained");
+}
+}

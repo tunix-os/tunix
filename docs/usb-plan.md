@@ -54,7 +54,10 @@ The first native probe stopped before controller startup because the initial
 adapter used the strict virtual resolver, which refuses all RMRR-bearing DMAR
 firmware. The corrected physical path requires observational per-requester
 routing, zero USB reservations and coverage by the consumed board handoff.
-Native retry awaits a Linux reset; this correction is not hardware-qualified yet.
+A native retry qualified both controllers: 34 scratchpads each, command DMA and
+remapped MSI completed, and Linkr enumerated as 1d6b:0104 with 91 configuration
+bytes. HID GET_DESCRIPTOR then stalled because it preceded SET_CONFIGURATION.
+The ordering is corrected; that correction still awaits a native retry.
 Screenshots were transcribed, manually checked and removed; concise evidence is
 in `build/linkr/recording-hvn9mwcz/verified.json` (machine-local).
 
@@ -88,3 +91,23 @@ The current probe is synchronous and stops each device after inspection; active
 hotplug, asynchronous service requests and generation-bound publication remain
 stage 3 work. High-speed transaction-translator fields are constructed, but the
 full-speed QEMU hub does not qualify physical TT behavior.
+
+Stage 3 runtime increment: `USB_BOOT=1` keeps a BSP-owned controller worker
+running. IRQ handlers only acknowledge and wake it; the worker drains reports
+and checks root/hub attachment every 100 ms. Interface generations never wrap;
+disconnect closes report handles before Disable Slot, and slot storage is reused
+only after that command completes. The bounded copied report registry preserves
+raw HID bytes and emits explicit loss/rescan notifications on overflow.
+
+`test-usb-runtime` and `test-usb-runtime-uefi` exercise interrupt reports and
+three detach/reattach generations, with `USB_TEST_HUB=1` for a four-port hub.
+Intel/AMD BIOS and OVMF hub profiles pass; the direct Intel BIOS profile also
+passes. These tests prove transport progress, not USB input into the shell.
+Malformed descriptors, unsupported completion events and uncertain transfers
+currently contain the whole controller and retain its backing; per-device error
+recovery and service-facing class controls remain work for the next increment.
+USB 3 devices, additional controller types and physical TT behavior are unqualified.
+
+Native retry evidence is summarized in the machine-local
+`build/linkr/recording-2izhtw36/verified.json`; all 109 distinct screenshots were
+transcribed/hash-checked, key frames checked visually, and raw captures removed.

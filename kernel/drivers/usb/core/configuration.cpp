@@ -54,7 +54,8 @@ bool configuration(const uint8_t* bytes, size_t size, Configuration& output) {
             const unsigned bit = 1u << ((b[2] & 15) * 2 + (b[2] >> 7));
             const unsigned packet = b[4] | unsigned(b[5]) << 8;
             if ((endpoint_bits & bit) || (!current->alternate && (active_endpoints & bit)) ||
-                (!(packet & 0x7ff) && (b[3] & 3) != 1) || (packet & 0xe000) || ((packet >> 11) & 3) == 3)
+                (!(packet & 0x7ff) && (b[3] & 3) != 1) || (packet & 0xe000) ||
+                ((packet >> 11) & 3) == 3)
                 return false;
             endpoint_bits |= bit;
             if (!current->alternate)

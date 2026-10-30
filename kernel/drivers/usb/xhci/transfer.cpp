@@ -25,6 +25,11 @@ bool command(Controller& c, Trb request, Trb& completion) {
             const auto type = (event.control >> 10) & 63;
             if (type == 34)
                 continue; // Enumeration rereads live port state before publication.
+            if (c.persistent && type == 32) {
+                if (!runtime_event(c, event))
+                    return false;
+                continue;
+            }
             if (type == 32) {
                 const unsigned slot = event.control >> 24;
                 if (!slot || slot > max_slots)
@@ -88,6 +93,11 @@ bool control(Controller& c, Controller::Device& device, Setup setup, size_t& act
             const auto type = (event.control >> 10) & 63;
             if (type == 34)
                 continue;
+            if (c.persistent && type == 32 && ((event.control >> 16) & 31) != 1) {
+                if (!runtime_event(c, event))
+                    return false;
+                continue;
+            }
             const auto code = event.status >> 24;
             if (type != 32 || (event.control >> 24) != device.slot ||
                 ((event.control >> 16) & 31) != 1 || (event.control & 4) ||

@@ -35,6 +35,7 @@ bool hub_probe(Controller& c, Controller::Device& hub, const Configuration& conf
     }
     if (!interface)
         return true;
+    hub.hub = true;
     if (depth >= 5 || (hub.rate != Speed::high && hub.rate != Speed::full) ||
         interface->protocol > 2)
         return false;
@@ -71,11 +72,32 @@ bool hub_probe(Controller& c, Controller::Device& hub, const Configuration& conf
     thread::sleep_until(clock::now() + uint64_t(power_delay < 20 ? 20 : power_delay) * 1000000);
     KLOG(info, "xhci", "USB 2 hub configured slot=%u ports=%u depth=%u", uint64_t(hub.slot),
          uint64_t(ports), uint64_t(depth));
+    hub.hub_ports = ports;
+    hub.multiple_tt = multiple;
+    return scan_hub(c, hub, count);
+}
+
+bool scan_hub(Controller& c, Controller::Device& hub, unsigned& count) {
+    const auto ports = hub.hub_ports, depth = hub.depth;
+    const bool multiple = hub.multiple_tt;
     for (unsigned port = 1; port <= ports; ++port) {
         uint32_t status;
         if (!port_status(c, hub, port, status))
             return false;
-        if (!(status & 1))
+        const uint32_t child_route = hub.route.route | (port << (4 * depth));
+        bool present = false;
+        unsigned occupied = 0;
+        for (const auto& d : c.devices) {
+            occupied += d.slot != 0;
+            present |= d.slot && d.port == hub.port && d.depth == depth + 1 &&
+                       d.route.route == child_route;
+        }
+        if (!(status & 1)) {
+            if (present && !retire_subtree(c, hub.port, child_route, depth + 1))
+                return false;
+            continue;
+        }
+        if (present || occupied == max_slots)
             continue;
         if ((status & 8) || !feature(c, hub, port, 4, true))
             return false;

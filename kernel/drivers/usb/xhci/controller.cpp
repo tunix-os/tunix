@@ -23,6 +23,7 @@ void write(Controller& c, unsigned at, uint32_t value) {
 void interrupt(void* context) {
     auto& c = *static_cast<Controller*>(context);
     __atomic_add_fetch(&c.interrupts, uint64_t(1), __ATOMIC_RELEASE);
+    c.wake.wake_one();
     // Only acknowledge status here. Boot test owns ring consumption; the later
     // runtime worker will own parsing and transfer completion dispatch.
     write(c, c.capability.operation + 4, 1u << 3);
@@ -122,12 +123,14 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
              uint64_t(i), uint64_t(c.source.requester), uint64_t(c.capability.ports),
              uint64_t(c.capability.scratchpads));
     }
-    return count != 0;
+    return true;
 }
 
 bool startup_test() {
     for (unsigned i = 0; i < count; ++i) {
         auto& c = controllers[i];
+        c.ordinal = i;
+        c.persistent = TUNIX_USB_BOOT;
         auto& e = *c.engine;
         const auto& f = pci::platform_inventory().functions[c.index];
         auto* config = static_cast<volatile uint8_t*>(c.config.base);
@@ -136,7 +139,7 @@ bool startup_test() {
         if ((*command & 4) || (*msi & 1) || !(*msi & 128))
             return false;
         c.device_page = 5 + c.capability.scratchpads;
-        const unsigned pages = c.device_page + max_slots * 6;
+        const unsigned pages = c.device_page + max_slots * device_pages;
         c.dma = memory::allocate_pages(pages);
         if (!c.dma.base)
             return false;
@@ -247,6 +250,11 @@ bool startup_test() {
              uint64_t(i), uint64_t(c.capability.ports));
         if (!enumerate(c))
             return false;
+        if (c.persistent) {
+            if (!thread::create(worker, &c, {0}))
+                return false;
+            continue;
+        }
         // This diagnostic stops after enumeration. Retain all backing and
         // mappings; every probed slot has completed Disable Slot before this halt.
         write(c, c.capability.operation, 0);
@@ -261,6 +269,6 @@ bool startup_test() {
         if ((*msi & 1) || (*command & 4))
             return false;
     }
-    return count != 0;
+    return true;
 }
 }

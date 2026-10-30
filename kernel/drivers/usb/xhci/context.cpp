@@ -67,7 +67,8 @@ bool interrupt_context(void* buffer, size_t bytes, bool wide, const void* slot_c
     words[1] = 1u | (1u << index);
     // Only defined software input fields are copied, never output state/address.
     auto* input_slot = words + stride / 4;
-    input_slot[0] = (slot[0] & 0x07ffffff) | (index << 27);
+    const unsigned entries = (slot[0] >> 27) > index ? slot[0] >> 27 : index;
+    input_slot[0] = (slot[0] & 0x07ffffff) | (entries << 27);
     input_slot[1] = slot[1];
     input_slot[2] = slot[2];
     auto* ep = words + (index + 1) * stride / 4;

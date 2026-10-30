@@ -32,8 +32,9 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     d.speed_id = route.speed_id;
     d.route = route;
     d.rate = rate;
+    d.depth = depth;
     d.packet = rate == Speed::high ? 64 : 8;
-    d.page = c.device_page + (slot - 1) * 6;
+    d.page = c.device_page + (slot - 1) * device_pages;
     auto* input = page(c, d.page);
     auto* data = page(c, d.page + 3);
     // The prior Disable Slot completed before this private diagnostic reuses
@@ -79,8 +80,15 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     KLOG(info, "xhci", "USB device port=%u slot=%u vendor=%x product=%x config-bytes=%u route=%x",
          uint64_t(d.port), uint64_t(slot), uint64_t(vendor), uint64_t(product), uint64_t(total),
          uint64_t(route.route));
-    if (!hub_probe(c, d, configuration_data, depth, count) ||
-        !report_probe(c, d, configuration_data))
+    if (!hub_probe(c, d, configuration_data, depth, count))
+        return false;
+    if (c.persistent) {
+        if (!prepare_hid(c, d, configuration_data))
+            return false;
+        d.published = true;
+        return true;
+    }
+    if (!report_probe(c, d, configuration_data))
         return false;
     d.retiring = true;
     const bool submitted = d.interrupt.pending();

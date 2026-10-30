@@ -1498,3 +1498,24 @@ $(BUILD_DIR)/tests/xhci_port_test: tests/xhci_port_test.cpp kernel/drivers/usb/x
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/xhci_port_test.cpp kernel/drivers/usb/xhci/port.cpp -o "$@"
+
+.PHONY: test-usb-runtime test-usb-runtime-uefi
+test-usb-runtime test-usb-runtime-uefi: check-qemu
+	$(MAKE) $(if $(filter test-usb-runtime-uefi,$@),disk-uefi,disk) check-gpr \
+	  BUILD_DIR="$(BUILD_DIR)/usb-runtime" USB_BOOT=1 USB_RUNTIME_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/usb_runtime_test.py --qemu "$(QEMU)" \
+	  --disk "$(BUILD_DIR)/usb-runtime/images/$(if $(filter test-usb-runtime-uefi,$@),tunix-uefi,tunix).img" \
+	  --output "$(BUILD_DIR)/usb-runtime/results" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(USB_TEST_HUB)),--hub) \
+	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
+	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  $(if $(filter test-usb-runtime-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
+
+.PHONY: test-usb-reports
+test: test-usb-reports
+test-usb-reports: $(BUILD_DIR)/tests/usb_reports_test
+	$<
+$(BUILD_DIR)/tests/usb_reports_test: tests/usb_reports_test.cpp kernel/drivers/usb/core/reports.cpp kernel/include/kernel/usb/reports.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/usb_reports_test.cpp kernel/drivers/usb/core/reports.cpp -o "$@"

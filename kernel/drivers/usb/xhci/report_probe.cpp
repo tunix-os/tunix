@@ -25,11 +25,6 @@ bool report_probe(Controller& c, Controller::Device& d, const Configuration& con
     if (!keyboard)
         return true;
     size_t actual;
-    // Fetch the report descriptor for transport validation; this
-    // explicit transport probe requests boot protocol and interprets no keys.
-    if (!control(c, d, {0x81, 6, 0x2200, keyboard->number, keyboard->report_bytes}, actual) ||
-        actual != keyboard->report_bytes)
-        return false;
     auto* input = page(c, d.page);
     const auto rate = d.rate;
     if (!d.interrupt.initialize(reinterpret_cast<Trb*>(page(c, d.page + 4)), iova(d.page + 4),
@@ -40,6 +35,8 @@ bool report_probe(Controller& c, Controller::Device& d, const Configuration& con
     Trb done;
     if (!command(c, {iova(d.page), 0, (12u << 10) | (uint32_t(d.slot) << 24)}, done) ||
         !control(c, d, {0, 9, config.value, 0, 0}, actual) ||
+        !control(c, d, {0x81, 6, 0x2200, keyboard->number, keyboard->report_bytes}, actual) ||
+        actual != keyboard->report_bytes ||
         !control(c, d, {0x21, 11, 0, keyboard->number, 0}, actual) ||
         !control(c, d, {0x21, 10, 0x100, keyboard->number, 0}, actual))
         return false;
@@ -53,7 +50,10 @@ bool report_probe(Controller& c, Controller::Device& d, const Configuration& con
         return false;
     asm volatile("sfence" ::: "memory");
     write(c, c.capability.doorbells + d.slot * 4, index);
-    const auto deadline = clock::now() + 1000000000ull;
+    KLOG(info, "xhci", "keyboard interrupt probe armed port=%u", uint64_t(d.port));
+    // Native gadget implementations may record SET_IDLE without generating
+    // periodic reports. Allow the remote operator to supply a key transition.
+    const auto deadline = clock::now() + (TUNIX_N100_HANDOFF ? 30000000000ull : 1000000000ull);
     do {
         Trb event;
         for (unsigned budget = 0; budget < 256 && c.events.pop(event); ++budget) {

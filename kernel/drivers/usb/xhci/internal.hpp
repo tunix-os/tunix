@@ -6,9 +6,11 @@
 #include <kernel/usb/xhci_protocol.hpp>
 #include <kernel/usb/transport.hpp>
 #include <kernel/usb/configuration.hpp>
+#include <kernel/usb/runtime.hpp>
 
 namespace kernel::usb::xhci::detail {
-constexpr unsigned max_controllers = 2, max_scratchpads = 64, max_slots = 8;
+constexpr unsigned max_controllers = 2, max_scratchpads = 64, max_slots = 8, max_hids = 4,
+                   device_pages = 4 + max_hids * 2;
 
 struct Controller {
     size_t index = 0, pages = 0;
@@ -25,7 +27,10 @@ struct Controller {
     irq::Message message;
     uint64_t interrupts = 0;
     ControllerStart transition;
-    unsigned device_page = 0;
+    unsigned device_page = 0, ordinal = 0;
+    bool persistent = false;
+    thread::WaitQueue wake;
+    uint64_t observed_interrupts = 0;
 
     struct Device {
         TransferRing ep0, interrupt;
@@ -33,6 +38,20 @@ struct Controller {
         bool retiring = false;
         DeviceRoute route{};
         Speed rate = Speed::unknown;
+        bool published = false, hub = false;
+        unsigned depth = 0, hub_ports = 0;
+        bool multiple_tt = false;
+
+        struct Hid {
+            TransferRing ring;
+            runtime::Handle handle;
+            uint8_t endpoint = 0;
+            uint16_t bytes = 0;
+            unsigned page = 0;
+            bool active = false;
+            uint64_t reports = 0;
+        } hid[max_hids];
+
         unsigned page = 0;
         uint16_t packet = 0;
     } devices[max_slots];
@@ -44,6 +63,12 @@ device::ControllerControl io(Controller&);
 void acknowledge(Controller&);
 bool command(Controller&, Trb request, Trb& completion);
 bool enumerate(Controller&);
+bool prepare_hid(Controller&, Controller::Device&, const Configuration&);
+bool runtime_event(Controller&, const Trb&);
+bool retire(Controller&, Controller::Device&);
+bool scan_hub(Controller&, Controller::Device&, unsigned& count);
+bool retire_subtree(Controller&, unsigned port, uint32_t route, unsigned depth);
+void worker(void*);
 bool probe_device(Controller&, DeviceRoute, Speed, unsigned depth, unsigned& count);
 bool hub_probe(Controller&, Controller::Device&, const Configuration&, unsigned depth,
                unsigned& count);

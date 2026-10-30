@@ -157,7 +157,7 @@ void initialize(void*) {
     if (TUNIX_AHCI_BOOT && !ahci::enroll(engines, count, takeover, config)) {
         return;
     }
-    if (TUNIX_USB_START_TEST &&
+    if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) &&
         (bindings || !usb::xhci::enroll(engines, count, takeover, config, physical_n100)))
         return;
     // AMD interrupt tables are provisioned for the boot-enrolled DMA domains.
@@ -191,7 +191,7 @@ void initialize(void*) {
     if (TUNIX_AHCI_TEST) {
         ahci::test();
     }
-    if (TUNIX_USB_START_TEST && !usb::xhci::startup_test())
+    if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && !usb::xhci::startup_test())
         return;
     success = transport.release();
     if (success) {
