@@ -1519,3 +1519,11 @@ $(BUILD_DIR)/tests/usb_reports_test: tests/usb_reports_test.cpp kernel/drivers/u
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/usb_reports_test.cpp kernel/drivers/usb/core/reports.cpp -o "$@"
+
+$(BUILD_DIR)/tests/usb_outputs_test: tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp kernel/include/kernel/usb/outputs.hpp kernel/include/kernel/usb/reports.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp -o "$@"
+.PHONY: test-usb-outputs
+test-usb-outputs: $(BUILD_DIR)/tests/usb_outputs_test
+	"$<"
+test: test-usb-outputs

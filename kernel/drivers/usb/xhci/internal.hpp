@@ -10,7 +10,7 @@
 
 namespace kernel::usb::xhci::detail {
 constexpr unsigned max_controllers = 2, max_scratchpads = 64, max_slots = 8, max_hids = 4,
-                   device_pages = 4 + max_hids * 2;
+                   device_pages = 4 + max_hids * 4;
 
 struct Controller {
     size_t index = 0, pages = 0;
@@ -43,9 +43,10 @@ struct Controller {
         bool multiple_tt = false;
 
         struct Hid {
-            TransferRing ring;
+            TransferRing ring, output;
             runtime::Handle handle;
-            uint8_t endpoint = 0;
+            uint8_t endpoint = 0, output_endpoint = 0, interface_number = 0;
+            uint16_t output_bytes = 0;
             uint16_t bytes = 0;
             unsigned page = 0;
             bool active = false;

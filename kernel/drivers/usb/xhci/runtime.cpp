@@ -1,8 +1,10 @@
 #include "internal.hpp"
+#include <kernel/usb/xhci_completion.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/debug.hpp>
 #include <new>
+#include <tunix/abi.h>
 
 namespace kernel::usb::xhci::detail {
 namespace {
@@ -27,10 +29,17 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
         if (interface.alternate || interface.device_class != 3)
             continue;
         const EndpointDescription* endpoint = nullptr;
+        const EndpointDescription* output_endpoint = nullptr;
         for (unsigned i = 0; i < interface.endpoint_count; ++i) {
             const auto& e = interface.endpoints[i];
-            if (!(e.address & 128) || (e.attributes & 3) != 3)
+            if ((e.attributes & 3) != 3)
                 continue;
+            if (!(e.address & 128)) {
+                if (output_endpoint)
+                    return false;
+                output_endpoint = &e;
+                continue;
+            }
             if (endpoint)
                 return false;
             endpoint = &e;
@@ -51,7 +60,8 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
         auto& h = d.hid[count];
         h.endpoint = (endpoint->address & 15) * 2 + 1;
         h.bytes = description.packet_bytes;
-        h.page = d.page + 4 + count * 2;
+        h.page = d.page + 4 + count * 4;
+        h.interface_number = interface.number;
         if (!h.ring.initialize(reinterpret_cast<Trb*>(page(c, h.page)), iova(h.page), 256) ||
             !interrupt_context(page(c, d.page), 4096, c.capability.context64, page(c, d.page + 1),
                                d.rate, *endpoint, iova(h.page)))
@@ -59,6 +69,17 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
         Trb done;
         if (!command(c, {iova(d.page), 0, (12u << 10) | (uint32_t(d.slot) << 24)}, done))
             return false;
+        if (output_endpoint) {
+            h.output_endpoint = (output_endpoint->address & 15) * 2;
+            h.output_bytes = output_endpoint->packet & 0x7ff;
+            if (!h.output.initialize(reinterpret_cast<Trb*>(page(c, h.page + 2)), iova(h.page + 2),
+                                     256) ||
+                !interrupt_context(page(c, d.page), 4096, c.capability.context64,
+                                   page(c, d.page + 1), d.rate, *output_endpoint,
+                                   iova(h.page + 2)) ||
+                !command(c, {iova(d.page), 0, (12u << 10) | (uint32_t(d.slot) << 24)}, done))
+                return false;
+        }
         ++count;
     }
     if (!count)
@@ -110,6 +131,9 @@ bool runtime_event(Controller& c, const Trb& event) {
     if (d.slot != slot)
         return false;
     for (auto& h : d.hid) {
+        if (h.active && (disabled_doorbell(event, d.retiring, slot, h.endpoint) ||
+                         disabled_doorbell(event, d.retiring, slot, h.output_endpoint)))
+            return true;
         if (!h.active || h.endpoint != endpoint)
             continue;
         if (!h.ring.owns(event.parameter))
@@ -161,6 +185,68 @@ bool retire_subtree(Controller& c, unsigned port, uint32_t route, unsigned depth
 }
 
 namespace {
+bool send_output(Controller& c, const runtime::Output& request, long& result) {
+    result = -TU_ENODEV;
+    Controller::Device* device = nullptr;
+    Controller::Device::Hid* interface = nullptr;
+    for (auto& d : c.devices)
+        for (auto& h : d.hid)
+            if (d.published && !d.retiring && h.active &&
+                h.handle.index == request.interface.index &&
+                h.handle.generation == request.interface.generation) {
+                device = &d;
+                interface = &h;
+            }
+    if (!interface)
+        return true;
+    auto& d = *device;
+    auto& h = *interface;
+    if (!h.output_endpoint) {
+        for (unsigned i = 0; i < request.bytes; ++i)
+            page(c, d.page + 3)[i] = request.data[i];
+        size_t actual;
+        const bool completed = control(
+            c, d, {0x21, 9, uint16_t(0x200 | request.report_id), h.interface_number, request.bytes},
+            actual);
+        result = completed && actual == request.bytes ? 0 : -TU_EIO;
+        return completed;
+    }
+    if (request.bytes > h.output_bytes) {
+        result = -TU_EMSGSIZE;
+        return true;
+    }
+    for (unsigned i = 0; i < request.bytes; ++i)
+        page(c, h.page + 3)[i] = request.data[i];
+    const Trb transfer{iova(h.page + 3), request.bytes, (1u << 10) | (1u << 5)};
+    uint64_t ticket;
+    if (!h.output.submit(&transfer, 1, ticket))
+        return false;
+    asm volatile("sfence" ::: "memory");
+    write(c, c.capability.doorbells + d.slot * 4, h.output_endpoint);
+    const auto deadline = clock::now() + 1000000000ull;
+    do {
+        Trb event;
+        for (unsigned budget = 0; budget < 256 && c.events.pop(event); ++budget) {
+            acknowledge(c);
+            const unsigned type = (event.control >> 10) & 63;
+            if (type == 34)
+                continue;
+            if (type == 32 && (event.control >> 24) == d.slot &&
+                ((event.control >> 16) & 31) == h.output_endpoint) {
+                if ((event.control & 4) || event.parameter != ticket || (event.status >> 24) != 1 ||
+                    (event.status & 0xffffff) || !h.output.complete(ticket))
+                    return false;
+                result = 0;
+                return true;
+            }
+            if (!runtime_event(c, event))
+                return false;
+        }
+        thread::sleep_until(clock::now() + 100000);
+    } while (clock::now() < deadline);
+    return false;
+}
+
 bool scan(Controller& c) {
     Trb event;
     for (unsigned budget = 0; budget < 256 && c.events.pop(event); ++budget) {
@@ -207,6 +293,18 @@ bool scan(Controller& c) {
             continue;
         unsigned count = 0;
         if (!scan_hub(c, d, count))
+            return false;
+    }
+    // Bound class work per turn so a busy service cannot starve port retirement.
+    for (unsigned budget = 0; budget < 4; ++budget) {
+        runtime::Output request;
+        const unsigned first = c.ordinal * max_slots * max_hids;
+        if (!runtime::output_take(first, first + max_slots * max_hids, request))
+            break;
+        long result = -TU_EIO;
+        const bool safe = send_output(c, request, result);
+        runtime::output_complete(request.ticket, safe ? result : -TU_EIO);
+        if (!safe)
             return false;
     }
     return true;

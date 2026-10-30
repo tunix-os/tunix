@@ -128,3 +128,13 @@ configuration first, but subsequent diagnostic retirement stops. Additional
 completion diagnostics are prepared; native retirement is not yet qualified.
 All 112 screenshots from that run were verified/transcribed and deleted, with
 concise results in `build/linkr/usb-ordering-capture/recording-xy72kzd4/verified.json`.
+
+Stage 4 class output: the authenticated input role can submit only bounded HID
+Output reports, with kernel-selected interface/endpoint addresses. The controller
+uses a configured interrupt OUT endpoint when present, otherwise HID SET_REPORT;
+there is no arbitrary USB setup-packet API. Sixteen copied request slots retain
+running requests after consumer death, and generation-bound completion tickets
+cannot be collected by another incarnation. Disconnect completes queued requests
+without issuing hardware work. Uncertain hardware failure retains DMA backing
+and contains the controller. QEMU keyboard LED output and service hotplug pass;
+native LED output remains unqualified.

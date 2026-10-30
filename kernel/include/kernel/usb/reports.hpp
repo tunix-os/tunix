@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 namespace kernel::usb::runtime {
-constexpr unsigned max_interfaces = 64, report_capacity = 1024, descriptor_capacity = 4096;
+constexpr unsigned max_interfaces = 65, report_capacity = 1024, descriptor_capacity = 4096;
 
 struct Handle {
     uint32_t index = 0;
@@ -40,6 +40,7 @@ public:
     bool next_interface(unsigned&, Description&) const;
     bool next(Event&);
     bool live(Handle) const;
+    void discard_events() { head_ = 0; __atomic_store_n(&count_, 0u, __ATOMIC_RELEASE); }
 
     bool pending() const {
         return __atomic_load_n(&count_, __ATOMIC_ACQUIRE) != 0;
