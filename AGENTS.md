@@ -1565,3 +1565,6 @@ identities and firmware policy out of generic IOMMU mechanisms. The experimental
 N100 provider is opt-in with `make diagnostic-uefi N100_HANDOFF=1`; ordinary
 physical builds remain gated. Record hardware qualification separately from code
 availability and preserve the approved fail-stop policy for unexpected firmware DMA.
+Read `docs/hardware-delegation.md` when placing hardware drivers in services:
+qualify direct grants at actual isolation boundaries, retain mediated backends,
+and distinguish DMA containment from independent reset/reuse qualification.

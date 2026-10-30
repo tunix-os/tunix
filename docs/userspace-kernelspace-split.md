@@ -42,7 +42,7 @@ The table records ownership for implemented components and proposed extensions:
 | NIC drivers | Userspace | Device-specific queue operations and packet-buffer submission within a kernel-enforced grant |
 | GPU driver service | Userspace | Device-specific submission, GPU resource management, and command validation within a kernel-enforced grant |
 | Compositor and shader compiler | Userspace | Display composition and shader translation, logically separate from device ownership |
-| USB, audio, Bluetooth, HID services | Userspace | Device-specific protocols under an appropriate controller/interrupt/DMA grant |
+| USB, audio, Bluetooth, HID services | Userspace with qualified hardware backend | Device-specific protocols through direct grants or scoped operations on a kernel-owned controller |
 | Applications | Userspace | Ordinary memory/VFS APIs and capability-controlled service connections; no implicit hardware access |
 
 Logical boundaries do not require a process for every component from the first
@@ -78,6 +78,11 @@ threaten the whole system. Bounds checking, permission enforcement, ownership
 rules, and corruption handling remain necessary despite avoiding IPC crossings.
 
 ## Device authority and DMA lifetime
+
+The accepted [hardware delegation policy](hardware-delegation.md) supports direct
+userspace hardware ownership where qualified and mediated backends where it is
+not. Application-facing service protocols remain consistent; CPU process
+separation alone does not establish independent DMA isolation.
 
 The [device-protection proposal](device-protection.md) expands this boundary into
 PCI discovery, Intel/AMD IOMMU backends, grant and DMA lifetime rules, and staged
