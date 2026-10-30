@@ -68,7 +68,7 @@ def main():
                     return [int(n) for n in re.findall(
                         r'interface ready index=\d+ generation=(\d+) port=5 route=0x[01] protocol=1', transcript)]
 
-                transcript = wait(lambda t: 'tunix$ ' in t and 'controller worker ready' in t)
+                transcript = wait(lambda t: 'tunix$ ' in t and 'controller worker ready' in t and 'input: signed USB report consumer ready' in t)
                 initial = generations(transcript)
                 if len(initial) != 1: raise RuntimeError('missing unique keyboard generation')
                 qmp = work / 'qmp'
@@ -76,11 +76,14 @@ def main():
                     generation = generations(text())[-1]
                     marker = f'report generation={generation} bytes=8 '
                     before = text().count(marker)
+                    consumer = f'input-test: report generation={generation} bytes=8'
+                    consumed = text().count(consumer)
                     qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey a 30'})])
-                    wait(lambda t: t.count(marker) > before)
+                    wait(lambda t: t.count(marker) > before and t.count(consumer) > consumed)
                     old = len(generations(text()))
                     qmp_commands(qmp, [('device_del', {'id': 'keys'})])
-                    wait(lambda t: t.count('slot retired controller=0') >= round + 1)
+                    wait(lambda t: t.count('slot retired controller=0') >= round + 1 and
+                         f'input-test: stale generation={generation} rejected' in t)
                     qmp_commands(qmp, [('device_add', {'driver': 'usb-kbd', 'id': 'keys',
                         'bus': 'usb.0', 'port': '1.1' if args.hub else '1'})])
                     transcript = wait(lambda t: len(generations(t)) == old + 1)

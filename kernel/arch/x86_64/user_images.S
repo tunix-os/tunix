@@ -92,3 +92,15 @@ tunix_busybox_start:
 .incbin TUNIX_BUSYBOX_ELF
 tunix_busybox_end:
 #endif
+
+.section .rodata.user_images,"a"
+.balign 16
+.global tunix_input_start, tunix_input_end
+tunix_input_start:
+.incbin TUNIX_INPUT_ELF
+tunix_input_end:
+.balign 16
+.global tunix_service_input_record_start, tunix_service_input_record_end
+tunix_service_input_record_start:
+.incbin TUNIX_SERVICE_INPUT_RECORD
+tunix_service_input_record_end:

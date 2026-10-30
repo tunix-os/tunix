@@ -21,6 +21,13 @@ int main() {
     assert(!instance_fits(1, terminal));
     software_entry.device_policy = device::edu::policy.id;
     assert(!valid_launch(terminal, software_entry));
+    const auto& input = *lookup(Role::input);
+    assert(may_launch(init, Role::input) && valid_launch(input, *launch(Role::input)));
+    assert(!input.device_count && !input.launch_count && input.instances == 1);
+    assert(!instance_fits(1, input) && !may_launch(input, Role::terminal));
+    auto input_entry = *launch(Role::input);
+    input_entry.device_policy = device::edu::policy.id;
+    assert(!valid_launch(input, input_entry));
     const Role test_launches[]{Role::edu_driver};
     init.launches = test_launches;
     init.launch_count = 1;

@@ -1127,3 +1127,7 @@ extern "C" int tunix_service_query(int scope, struct tunix_service_endpoint* res
 extern "C" long tunix_terminal_service(unsigned operation, tunix_terminal_message* message) {
     return call(TU_SERVICE_CONTROL, TU_SERVICE_TERMINAL, operation, pointer(message));
 }
+
+extern "C" long tunix_input_service(unsigned operation, void* message) {
+    return call(TU_SERVICE_CONTROL, TU_SERVICE_INPUT, operation, pointer(message));
+}

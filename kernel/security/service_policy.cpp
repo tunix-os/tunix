@@ -4,12 +4,14 @@
 
 namespace kernel::service_policy {
 namespace {
-constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal};
+constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
 constexpr DeviceRule nic_devices[]{{&device::nic::policy, device::nic::policy.limits}};
 constexpr Budget nic_budget{1, 32768, 1, 1, 0};
 constexpr Launch launches[]{
+    {Role::input, 4, 4, 0077, "/bin/input-service", "--service-bootstrap", "--no-device",
+     "input", 0},
     {Role::terminal, 3, 3, 0077, "/bin/terminal-service", "--service-bootstrap", "--no-device",
      "terminal", 0},
     {Role::edu_driver, 1, 1, 0077, "/bin/edu-driver", "--service-bootstrap", "--service-device",
@@ -18,8 +20,9 @@ constexpr Launch launches[]{
      "ethernet", device::nic::policy.id},
 };
 constexpr Profile profiles[]{
+    {Role::input, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::terminal, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
-    {Role::init, service_image::policy_abi, 1, {}, {}, init_launches, 3, nullptr, 0, nullptr, 0},
+    {Role::init, service_image::policy_abi, 1, {}, {}, init_launches, 4, nullptr, 0, nullptr, 0},
     {Role::edu_driver,
      service_image::policy_abi,
      2,
@@ -277,7 +280,7 @@ bool valid_launch(const Profile& profile, const Launch& entry) {
     }
     // Software services have no device policy or device entry authority.
     if (!entry.device_policy)
-        return !profile.device_count && profile.role == Role::terminal;
+        return !profile.device_count && (profile.role == Role::terminal || profile.role == Role::input);
     for (size_t i = 0; i < profile.device_count; ++i) {
         if (profile.devices[i].policy->id == entry.device_policy) {
             return true;

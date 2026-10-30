@@ -16,6 +16,7 @@
 #include <new>
 #include <kernel/terminal.hpp>
 #include <kernel/terminal_service.hpp>
+#include <kernel/usb/service.hpp>
 #include <kernel/keyboard.hpp>
 #include <kernel/smp.hpp>
 #include <tunix/elf_properties.hpp>
@@ -30,7 +31,8 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::init) == TU_ROLE_INIT &&
               uint32_t(service_image::Role::edu_driver) == TU_ROLE_EDU &&
               uint32_t(service_image::Role::nic_driver) == TU_ROLE_NIC &&
-              uint32_t(service_image::Role::terminal) == TU_ROLE_TERMINAL);
+              uint32_t(service_image::Role::terminal) == TU_ROLE_TERMINAL &&
+              uint32_t(service_image::Role::input) == TU_ROLE_INPUT);
 
 // Permanent CPU-local queues own creator references after off-stack publication.
 struct alignas(64) Reaper {
@@ -67,6 +69,7 @@ void revoke_service(Process& p) {
         service_ledger.revoke(p.service);
     }
     terminal::service::retire(p);
+    usb::service::retire(p);
 }
 
 void enqueue_task(Task& task) {
@@ -1643,6 +1646,13 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
 
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
+    if (operation == TU_SERVICE_INPUT) {
+        if (scope || target > UINT32_MAX)
+            return -TU_EINVAL;
+        auto& process = *current_task()->process;
+        ImageGuard image(process);
+        return image ? usb::service::control(unsigned(target), output) : -TU_EAGAIN;
+    }
     if (operation == TU_SERVICE_TERMINAL) {
         if (scope)
             return -TU_EINVAL;

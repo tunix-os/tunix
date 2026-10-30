@@ -4,6 +4,7 @@ extern "C" void service_launch_tests();
 #include <tunix.h>
 #include <tunix/futex_hash.hpp>
 #include <tunix/service.h>
+#include <tunix/input_service.h>
 #include <tunix/terminal_service.h>
 #include <stdio.h>
 #include <string.h>
@@ -1335,6 +1336,10 @@ extern "C" int main(int argc, char** argv, char**) {
     // use line buffering; test/service diagnostics must not wait for exit.
     check(!setvbuf(stdout, nullptr, _IOLBF, BUFSIZ), "init console buffering");
     print("init: signed terminal service ready\n");
+#if TUNIX_USB_BOOT
+    check(tunix_input_service(TU_INPUT_BIND, nullptr) == -1 && errno == EPERM, "init cannot consume raw USB input");
+    check(tunix_service_start(TU_ROLE_INPUT) > 0, "input service launch");
+#endif
 #if TUNIX_ROOT_DISK
     struct stat disk_root;
     const bool disk_root_active = !stat("/etc/tunix-root", &disk_root);

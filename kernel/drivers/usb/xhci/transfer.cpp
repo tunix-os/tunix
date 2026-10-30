@@ -41,12 +41,20 @@ bool command(Controller& c, Trb request, Trb& completion) {
                 // Disable Slot completion. Unknown pointers remain fatal.
                 if (!d.retiring || (event.control & 4) ||
                     !((endpoint == 1 && d.ep0.owns(event.parameter)) ||
-                      (endpoint == d.interrupt_index && d.interrupt.owns(event.parameter))))
+                      (endpoint == d.interrupt_index && d.interrupt.owns(event.parameter)))) {
+                    KLOG(error, "xhci",
+                         "retirement event rejected slot=%u endpoint=%u code=%u pointer=%x",
+                         uint64_t(slot), uint64_t(endpoint), uint64_t(event.status >> 24),
+                         event.parameter);
                     return false;
+                }
                 continue;
             }
-            if (type != 33 || event.parameter != ticket || !c.commands.complete(ticket))
+            if (type != 33 || event.parameter != ticket || !c.commands.complete(ticket)) {
+                KLOG(error, "xhci", "command event rejected type=%u code=%u pointer=%x ticket=%x",
+                     uint64_t(type), uint64_t(event.status >> 24), event.parameter, ticket);
                 return false;
+            }
             completion = event;
             if ((event.status >> 24) != 1) {
                 KLOG(error, "xhci", "command type=%u completion=%u slot=%u",
@@ -107,13 +115,21 @@ bool control(Controller& c, Controller::Device& device, Setup setup, size_t& act
                 return false; // Timeout/error does not retire the submitted transfer.
             }
             if (event.parameter == terminal) {
-                if (code != 1 || !data_seen || !device.ep0.complete(terminal))
+                if (code != 1 || !data_seen || !device.ep0.complete(terminal)) {
+                    KLOG(error, "xhci", "control terminal rejected code=%u data-seen=%u",
+                         uint64_t(code), uint64_t(data_seen));
                     return false;
+                }
                 return true;
             }
             if (event.parameter != device.ep0.pointer(1) || data_seen || !setup.length ||
-                (event.status & 0xffffff) > setup.length)
+                (event.status & 0xffffff) > setup.length) {
+                KLOG(error, "xhci",
+                     "control data rejected pointer=%x expected=%x seen=%u length=%u",
+                     event.parameter, device.ep0.pointer(1), uint64_t(data_seen),
+                     uint64_t(setup.length));
                 return false;
+            }
             actual = setup.length - (event.status & 0xffffff);
             data_seen = true;
         }

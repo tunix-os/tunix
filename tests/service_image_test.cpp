@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     assert(argc == 4 || argc == 5);
-    const Role expected = argc == 5 ? (std::string(argv[4]) == "terminal" ? Role::terminal : Role::nic_driver)
+    const Role expected = argc == 5 ? (std::string(argv[4]) == "input" ? Role::input : std::string(argv[4]) == "terminal" ? Role::terminal : Role::nic_driver)
                                     : Role::init;
     primitives();
     auto image = read(argv[1]), record = read(argv[2]), trust = read(argv[3]);

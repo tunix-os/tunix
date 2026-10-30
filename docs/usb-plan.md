@@ -111,3 +111,20 @@ USB 3 devices, additional controller types and physical TT behavior are unqualif
 Native retry evidence is summarized in the machine-local
 `build/linkr/recording-2izhtw36/verified.json`; all 109 distinct screenshots were
 transcribed/hash-checked, key frames checked visually, and raw captures removed.
+
+Stage 4 authority increment: a fifth authenticated role, input, has a single
+controlled instance with UID/GID 4 and no MMIO/DMA/IRQ grants. USB_BOOT init starts
+it after the terminal. Its nonblocking service API binds one process, enumerates
+bounded immutable interface descriptions and consumes copied reports. Calls hold
+the process image guard; exit/exec removes the binding. Failed event copyout
+closes the consumer, requiring a fresh bind/inventory; bind discards prior queued
+reports. No ordinary application or init can consume raw keys. Class output
+requests and direct terminal IPC are not present in this increment.
+
+Signing/policy sanitizer checks and Intel BIOS/AMD OVMF hub runtime tests pass.
+The latter verifies actual signed-consumer reports and stale-generation refusal.
+The new native probe receives an eight-byte Linkr keyboard report after selecting
+configuration first, but subsequent diagnostic retirement stops. Additional
+completion diagnostics are prepared; native retirement is not yet qualified.
+All 112 screenshots from that run were verified/transcribed and deleted, with
+concise results in `build/linkr/usb-ordering-capture/recording-xy72kzd4/verified.json`.
