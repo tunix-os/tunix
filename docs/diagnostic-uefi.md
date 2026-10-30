@@ -28,8 +28,8 @@ check and exit PID 1, causing the kernel's fatal-init handling.
 
 The first two stages of the screenshot-based workflow are implemented. Existing
 boot logs report firmware/framebuffer, CPU/clock, ACPI and PCI/IOMMU progress.
-Structured hardware reports, numbered pages, automatic replay and the Linkr
-recorder are follow-up work. The N100/Linkr setup has no usable serial debug
+Numbered transcript replay is also implemented. Expanded structured hardware
+reports and the Linkr recorder remain follow-up work. The N100/Linkr setup has no usable serial debug
 channel: physical evidence must come from the screen.
 
 ## Boot evidence and fatal output
@@ -47,8 +47,13 @@ uses no GS/clock state and never waits on an interrupted writer. It keeps at mos
 4,096 bytes per write. Window metadata reports overwritten bytes, dropped spans
 on contention, and writes reaching that limit; the last category includes a
 string ending exactly at the limit. Reads copy at most 512 bytes and explicitly
-report busy or overwritten data. The buffer is not a persistent log, and screen
-replay of its full contents is still the next reporting stage.
+report busy or overwritten data. The buffer is not a persistent log. Ten seconds after init launch, a dedicated
+ordinary kernel thread copies a fixed snapshot and replays sixteen body rows per page, with
+three-second dwell times and repeating numbered cycles. Header counters identify
+overwritten, contended and limited writes; a failed snapshot copy is labeled
+PARTIAL. Later events remain in the live ring but are not added to this snapshot.
+Replay writes directly to the display without recapturing itself, sleeps outside
+all log/display locks, and yields to the reserved fatal band.
 
 After permanent paging maps GOP, the diagnostic profile initializes the display
 before expanding the allocator to all RAM, then replays up to 4 KiB of early

@@ -9,6 +9,7 @@ namespace kernel::diagnostic {
 #if TUNIX_DIAGNOSTIC_BOOT
 void begin();
 void display_ready();
+void replay(); // Start an ordinary presentation thread after init launch.
 // Phase names must have static lifetime. Checkpoints precede the operation.
 void checkpoint(const char* phase);
 void capture(const char* text);
@@ -20,6 +21,7 @@ const char* fatal_message();
 #else
 inline void begin() {}
 inline void display_ready() {}
+inline void replay() {}
 inline void checkpoint(const char*) {}
 inline void capture(const char*) {}
 inline bool fatal(const char*, const char*) { return false; }

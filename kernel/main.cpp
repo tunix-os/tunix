@@ -110,6 +110,7 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     kernel::diagnostic::checkpoint("21 userspace startup");
     if ((TUNIX_SELF_TESTS && !kernel::irq::finish_self_tests()) || !kernel::user::start())
         kernel::debug::panic("user", "userspace startup failed");
+    kernel::diagnostic::replay();
     kernel::thread::idle();
 }
 

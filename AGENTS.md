@@ -95,8 +95,9 @@ replay early messages after GOP mapping, and reserve five display rows for fatal
 output independent of interrupted writers. `test-diagnostic-log` covers capture
 under sanitizers; `test-diagnostic-screen` and `test-diagnostic-fatal-screen`
 qualify actual pixels without a serial device, including a real injected NMI.
-Run VM tests sequentially. Structured reports, automatic paging and Linkr
-recording remain follow-up stages; AMD MWAITX tests do not qualify N100 WAITPKG.
+Run VM tests sequentially. Diagnostic boot replays a fixed transcript snapshot
+in numbered three-second pages after a ten-second init interval. Expanded
+structured reports and Linkr recording remain follow-up stages; AMD MWAITX tests do not qualify N100 WAITPKG.
 
 ## Collaboration and execution
 

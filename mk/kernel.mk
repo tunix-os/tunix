@@ -1,6 +1,6 @@
 KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp))
 ifeq ($(DIAGNOSTIC_BOOT),0)
-KERNEL_CPP := $(filter-out kernel/diagnostic.cpp,$(KERNEL_CPP))
+KERNEL_CPP := $(filter-out kernel/diagnostic.cpp kernel/diagnostic_replay.cpp,$(KERNEL_CPP))
 else
 CPPFLAGS += -DTUNIX_DIAGNOSTIC_BUILD='"$(shell git describe --always --dirty 2>/dev/null || printf unknown)"'
 endif
