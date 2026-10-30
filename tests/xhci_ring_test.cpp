@@ -1,9 +1,20 @@
+#include <kernel/usb/xhci_completion.hpp>
 #include <kernel/usb/xhci_ring.hpp>
 #include <cassert>
 #include <cstdio>
 using namespace kernel::usb::xhci;
 
 int main() {
+    const kernel::usb::xhci::Trb disabled{0, 12u << 24, (32u << 10) | (3u << 16) | (1u << 24)};
+    assert(kernel::usb::xhci::disabled_doorbell(disabled, true, 1, 3));
+    assert(!kernel::usb::xhci::disabled_doorbell(disabled, false, 1, 3));
+    assert(!kernel::usb::xhci::disabled_doorbell(disabled, true, 2, 3));
+    assert(!kernel::usb::xhci::disabled_doorbell(disabled, true, 1, 4));
+    auto stale = disabled; stale.parameter = 0x1230;
+    assert(!kernel::usb::xhci::disabled_doorbell(stale, true, 1, 3));
+    stale = disabled; stale.status = 1u << 24;
+    assert(!kernel::usb::xhci::disabled_doorbell(stale, true, 1, 3));
+
     alignas(64) Trb commands[16]{}, events[16]{};
     CommandRing c;
     assert(!c.initialize(commands, 0xffc0, 16));

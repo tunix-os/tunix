@@ -698,3 +698,26 @@ The 120-second recording saved 147 distinct frames; all were transcribed before
 cleanup. A later manual check showed replay cycle 2 continuing with no visible
 fault/panic. Screenshots and OCR scratch were deleted after retaining this
 summary and compact verified JSON. This observation is not a long-duration test.
+
+### Native USB transport qualification (2026-10-30)
+
+The explicit xHCI diagnostic now enrolls both controllers behind VT-d, with
+34 scratchpads each, and completes command DMA plus remapped MSI. The PCH
+controller enumerates Linkr 1d6b:0104 on USB 2 port 3 (91-byte configuration),
+receives a real eight-byte keyboard report from Linkr keyboard injection, and
+retires a subsequently submitted interrupt transfer through Disable Slot.
+The internal 8087:0026 Bluetooth device enumerates on port 10 (200-byte
+configuration); this does not enable a Bluetooth driver. Both VT-d units remain
+active and boot reaches the replay loop.
+
+Two native-only issues were found: interface-recipient HID descriptors must be
+requested after SET_CONFIGURATION, and a doorbell already in flight can race
+slot disable. The latter produced Endpoint Not Enabled, code 12, with slot 1,
+endpoint 3 and pointer zero. That notification is accepted only for a known
+closing endpoint; it is never treated as transfer completion. Disable Slot
+completion remains mandatory before storage reuse. Unknown events still stop.
+
+The successful diagnostic payload SHA-256 is
+`148d0c5c42d1b8e17d30d2c27b4afc51bd67e0d7e89b59d97f7a8f0faffbb572`.
+This qualifies the diagnostic transport/retirement path, not yet the persistent
+native input service, shell, hotplug or keyboard LEDs.

@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include <kernel/usb/xhci_completion.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/debug.hpp>
@@ -36,6 +37,12 @@ bool command(Controller& c, Trb request, Trb& completion) {
                     return false;
                 const auto& d = c.devices[slot - 1];
                 const unsigned endpoint = (event.control >> 16) & 31;
+                if (disabled_doorbell(event, d.retiring, slot, d.interrupt_index) ||
+                    disabled_doorbell(event, d.retiring, slot, 1)) {
+                    KLOG(info, "xhci", "closing endpoint rejected an in-flight doorbell slot=%u endpoint=%u",
+                         uint64_t(slot), uint64_t(endpoint));
+                    continue;
+                }
                 // Closing admission does not retire DMA. Drain only events
                 // attributable to this retiring slot while waiting for its
                 // Disable Slot completion. Unknown pointers remain fatal.
