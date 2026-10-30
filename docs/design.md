@@ -482,6 +482,12 @@ BusyBox (or Bash/keytest with `BASH=1`/`BUSYBOX=0`), while `test-keyboard-uefi` 
 checks actual screenshot pixels. Secure Boot, EFI runtime services and USB input
 are not implemented.
 
+`make diagnostic-uefi` selects a separate signed diagnostic init, retaining full
+ACPI/PCI discovery and normal IOMMU admission while disabling tests, disk-root
+startup and interactive services. It retains a standalone EFI payload as well
+as the disk image for one-time GRUB deployment. See the
+[physical preflight profile](diagnostic-uefi.md) for artifacts and current limits.
+
 Architectural references: [GCC x86 options](https://gcc.gnu.org/onlinedocs/gcc/x86-Options.html),
 [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),
 [AMD system programming manual](https://docs.amd.com/v/u/en-US/24593_3.44_APM_Vol2),

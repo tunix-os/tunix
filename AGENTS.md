@@ -84,6 +84,13 @@ See `docs/intel-validation.md`, `docs/amd-validation.md` and
 `docs/synchronization.md` for qualification and limits.
 Before physical N100 bring-up, read `docs/n100-hardware.md`: the board survey
 and parser replays identify boot/admission gaps not covered by KVM qualification.
+`make -j2 diagnostic-uefi` builds the separate `build/diagnostic` profile with a
+signed, noninteractive diagnostic init, full ACPI/PCI discovery and normal
+IOMMU admission, without test/lab/storage startup. `test-diagnostic-uefi` checks
+OVMF/KVM completion on two vCPUs. See `docs/diagnostic-uefi.md` for the selected
+one-time Linux GRUB deployment using the ESP or `TUNIX` ext2 partition; targets
+only build/test artifacts and never install a boot entry. Screen-log retention,
+automatic report paging and Linkr recording are separate follow-up stages.
 
 ## Collaboration and execution
 

@@ -5,6 +5,7 @@ include mk/config.mk
 include mk/userspace.mk
 include mk/kernel.mk
 include mk/images.mk
+include mk/diagnostic.mk
 include mk/qemu.mk
 include mk/tests.mk
 
@@ -25,6 +26,8 @@ help:
 	  'make test-bash        Validate native Bash commands and PS/2/VGA/EOF' \
 	  'make disk / image     Create a bootable raw disk; no filesystem' \
 	  'make disk-uefi        Create an EFI System Partition with standalone GRUB' \
+	  'make diagnostic-uefi  Build a self-contained physical-preflight UEFI payload' \
+	  'make test-diagnostic-uefi  Boot the diagnostic profile under OVMF/KVM' \
 	  'make run-uefi         Boot through OVMF (also run-uefi-headless/debug-uefi)' \
 	  'make test-uefi        Validate OVMF boot through the userspace prompt' \
 	  'make test-keyboard-uefi  Validate PS/2 input and rendered framebuffer pixels' \

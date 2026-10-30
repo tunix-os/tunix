@@ -3,6 +3,12 @@
 Proposed on 2026-10-30. This is future implementation work, not a claim of
 physical NVMe support or authorization to modify the host's partitions.
 
+The screenshot-first [physical preflight profile](diagnostic-uefi.md) now
+provides a diagnostic UEFI target without disk logging. Its deployment plan uses
+a one-time Linux GRUB entry with a payload on the existing ESP or `TUNIX` ext2
+partition. The NVMe driver, physical storage handoff and log persistence below
+remain separate future work and are not prerequisites for that first boot.
+
 Build a self-contained UEFI image containing GRUB, tunix and an embedded
 diagnostic program. Boot it on the N100, run bounded discovery and firmware
 checks without keyboard input, and save results to an explicitly selected FAT32

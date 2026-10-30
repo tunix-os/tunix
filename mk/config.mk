@@ -1,4 +1,5 @@
 # Disk-root mutation smoke is an explicit fixture, never part of normal boot.
+DIAGNOSTIC_BOOT ?= 0
 ROOT_BOOT_TEST ?= 0
 ROOT_DISK ?= 0
 CPPFLAGS += -DTUNIX_ROOT_DISK=$(ROOT_DISK)
@@ -327,5 +328,36 @@ endif
 ifeq ($(AHCI_TEST),1)
 ifneq ($(AHCI_BOOT),1)
 $(error AHCI_TEST requires AHCI_BOOT=1)
+endif
+endif
+
+# Physical preflight uses ordinary discovery and admission, but no test fixtures,
+# disk root, BAR allocation, shell or service workloads. Share this list with
+# the convenience target so a recursive build cannot inherit a lab by accident.
+DIAGNOSTIC_DISABLED_OPTIONS := ROOT_DISK ROOT_BOOT_TEST AHCI_BOOT AHCI_TEST \
+  FAT32_TEST FAT32_WRITE_TEST EXT2_TEST EXT2_WRITE_TEST DISK_EXEC_TEST PRIV_EXEC_TEST \
+  PCI_RESOURCES PCI_BOOT_ALLOCATE PCI_INTX_TEST IOMMU_LAB IOMMU_INTERRUPT_LAB \
+  IOMMU_USER_LAB IOMMU_QUEUE_TEST IOMMU_RETIRE_TEST IOMMU_FAULT_OVERFLOW \
+  NIC_LAB NIC_BOOT_TEST ACPI_RUNTIME_TEST ACPI_STORM_TEST BUSYBOX BASH \
+  SELF_TESTS SCHED_DEBUG PERF_TESTS SERVICE_DEMO SERVICE_BENCHMARK IPC_BENCHMARK \
+  SCHED_BENCHMARK SCHED_EXTENDED
+ifeq ($(filter $(DIAGNOSTIC_BOOT),0 1),)
+$(error DIAGNOSTIC_BOOT must be 0 or 1)
+endif
+ifeq ($(DIAGNOSTIC_BOOT),1)
+ifneq ($(filter 1,$(foreach option,$(DIAGNOSTIC_DISABLED_OPTIONS),$($(option)))),)
+$(error DIAGNOSTIC_BOOT excludes test/lab/storage/shell profiles; use make diagnostic-uefi)
+endif
+ifneq ($(TASK_SCALE_COUNT),0)
+$(error DIAGNOSTIC_BOOT excludes task scaling)
+endif
+ifneq ($(strip $(MM_FAULT_TEST) $(INTERRUPT_FAULT_TEST) $(CET_FAULT_TEST)),)
+$(error DIAGNOSTIC_BOOT excludes fault injection)
+endif
+ifneq ($(ACPI_NAMESPACE)$(ACPI_RUNTIME)$(ACPI_HARDWARE)$(IOMMU_BOOT),1111)
+$(error DIAGNOSTIC_BOOT requires full ACPI and normal IOMMU admission)
+endif
+ifneq ($(PCI_DISCOVERY),auto)
+$(error DIAGNOSTIC_BOOT requires PCI_DISCOVERY=auto)
 endif
 endif

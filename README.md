@@ -218,6 +218,10 @@ run `make test-queued-spinlock` explicitly when that coverage is needed.
 
 ## UEFI boot
 
+For physical bring-up, `make -j2 diagnostic-uefi` builds an embedded diagnostic
+init and UEFI payload without boot tests or interactive input. See the
+[preflight profile and one-time GRUB workflow](docs/diagnostic-uefi.md).
+
 The same kernel ELF supports BIOS and x86-64 UEFI GRUB through Multiboot2.
 The existing `make run` and raw-sector BIOS image remain available. For UEFI:
 

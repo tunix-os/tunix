@@ -13,16 +13,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--kernel', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--efi-output', type=Path,
+                        help='also retain the standalone loader for an existing GRUB/ESP')
     parser.add_argument('--grub-dir', default='/usr/lib/grub/x86_64-efi')
     parser.add_argument('--grub-mkstandalone', default='grub-mkstandalone')
     args = parser.parse_args()
     if not args.kernel.read_bytes().startswith(b'\x7fELF'):
         parser.error('kernel must be an ELF')
-    if args.output.is_symlink() or (args.output.exists() and not args.output.is_file()):
-        parser.error('output must be a regular file')
-    if args.output.resolve() == args.kernel.resolve():
-        parser.error('output cannot replace the kernel')
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    outputs = [args.output] + ([args.efi_output] if args.efi_output else [])
+    resolved = {args.kernel.resolve()}
+    for output in outputs:
+        if output.is_symlink() or (output.exists() and not output.is_file()):
+            parser.error('outputs must be regular files')
+        if output.resolve() in resolved:
+            parser.error('outputs must differ from the kernel and each other')
+        resolved.add(output.resolve())
+        output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-efi-', dir=args.output.parent) as directory:
         work = Path(directory).resolve()
         root = work / 'esp'
@@ -57,7 +63,25 @@ def main():
             disk.seek(first_lba * 512)
             shutil.copyfileobj(source, disk)
         os.replace(image, args.output)
+        if args.efi_output:
+            # Publish a complete loader even when its destination is on another
+            # filesystem. No host ESP, boot menu or NVRAM setting is modified.
+            with tempfile.NamedTemporaryFile(dir=args.efi_output.parent,
+                                             prefix='.tunix-efi-', delete=False) as file:
+                staged = Path(file.name)
+                try:
+                    with loader.open('rb') as source:
+                        shutil.copyfileobj(source, file)
+                except BaseException:
+                    staged.unlink()
+                    raise
+            try:
+                os.replace(staged, args.efi_output)
+            finally:
+                staged.unlink(missing_ok=True)
     print(f'{args.output}: FAT32 EFI System Partition with GRUB BOOTX64.EFI')
+    if args.efi_output:
+        print(f'{args.efi_output}: standalone GRUB with embedded tunix kernel')
 
 
 if __name__ == '__main__':
