@@ -227,7 +227,10 @@ Error validate(IoKind kind, IoTable& out) {
     if (sum) {
         return Error::checksum;
     }
-    out.understood = p[8] == 1 || (kind == IoKind::ivrs && p[8] == 2);
+    // Accept the known DMAR structure subset also in revision-2 firmware.
+    // Record validation still rejects unknown layouts; revision alone confers
+    // no ownership. Intel VT-d specifies revision 1; physical firmware may use 2.
+    out.understood = p[8] == 1 || (kind != IoKind::mcfg && p[8] == 2);
     if (kind == IoKind::mcfg) {
         if (out.length < 44 || (out.length - 44) % 16 || !zero(p + 36, 8)) {
             return Error::malformed;

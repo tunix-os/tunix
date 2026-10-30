@@ -128,6 +128,9 @@ void efi_tests() {
     auto high = f;
     high.put64(frame + 8, 0x120000000ull);
     assert(high.parse(info) && info.framebuffer().address == 0x120000000ull);
+    high.put64(frame + 8, 0x4000000000ull); // N100 firmware GOP aperture: 256 GiB.
+    assert(high.parse(info) && info.framebuffer().address == 0x4000000000ull);
+    assert(info.overlaps_framebuffer({0x4000000000ull, 0x4000001000ull}));
     auto rgb24 = f;
     rgb24.bytes[frame + 28] = 24;
     rgb24.put32(frame + 16, 2404); // Padded 24-bit rows.

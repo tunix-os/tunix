@@ -28,6 +28,11 @@ const Platform& platform() {
 bool initialize() {
     if (ready)
         return true;
+    const auto& boot = memory::boot_information();
+    const auto& fb = boot.framebuffer();
+    KLOG(info, "boot", "firmware=%s framebuffer=%x bytes=%u size=%ux%u pitch=%u bpp=%u",
+         boot.efi() ? "UEFI" : "BIOS", fb.address, fb.bytes, uint64_t(fb.width),
+         uint64_t(fb.height), uint64_t(fb.pitch), uint64_t(fb.bpp));
     const auto before = (memory::pages.free_pages() + memory::cached_frames());
     const auto error =
         discover(memory::boot_information().acpi_rsdp(), {nullptr, copy}, discovered);

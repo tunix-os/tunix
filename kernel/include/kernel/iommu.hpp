@@ -159,6 +159,10 @@ private:
     uint16_t requesters_[8]{};
     size_t domain_count_ = 0;
     uint64_t capability_ = 0;
+    unsigned intel_aw_ = 0; // Legacy context AW: 1 = 39 bits, 2 = 48 bits.
+    uint64_t intel_root(const Domain& domain) const {
+        return domain.tables + (intel_aw_ == 2 ? 3 * 4096 : 0);
+    }
     bool ready_ = false, uncertain_ = false, fault_intake_ = false;
     uint32_t read32(unsigned) const;
     uint64_t read64(unsigned) const;

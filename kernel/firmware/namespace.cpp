@@ -292,6 +292,7 @@ uacpi_iteration_decision root(void* context, uacpi_namespace_node* node, uacpi_u
     for (; i + 1 < sizeof(entry.path) && path[i]; ++i) {
         entry.path[i] = path[i];
     }
+    KLOG(debug, "acpi", "root resources path=%s", path);
     const bool fits = !path[i];
     entry.path[i] = 0;
     uacpi_free_absolute_path(path);
@@ -375,32 +376,46 @@ uacpi_iteration_decision visit(void*, uacpi_namespace_node* node, uacpi_u32 dept
 }
 
 void discover_worker(void*) {
+    // Phase names survive a failed interpreter call without allocating or
+    // touching firmware again. Debug begins also identify a stalled call.
+    const char* phase = "runtime-workers";
+    auto enter = [&](const char* name) {
+        phase = name;
+        KLOG(debug, "acpi", "initialization phase=%s", phase);
+    };
     if (TUNIX_ACPI_RUNTIME && !acpi::start_runtime_work()) {
         fail();
         return;
     }
+    enter("tables-and-registers");
     auto status =
         uacpi_initialize(UACPI_FLAG_NO_ACPI_MODE | UACPI_FLAG_BAD_CSUM_FATAL |
                          UACPI_FLAG_BAD_TBL_SIGNATURE_FATAL | UACPI_FLAG_PROACTIVE_TBL_CSUM);
 #if TUNIX_ACPI_HARDWARE
     if (status == UACPI_STATUS_OK && !failure()) {
+        enter("acpi-mode");
         status = uacpi_enter_acpi_mode();
     }
 #endif
     if (status == UACPI_STATUS_OK && !failure()) {
+        enter("early-ec");
         if (!acpi::initialize_early_ec()) {
             fail();
         } else {
+            enter("namespace-load");
             status = uacpi_namespace_load();
         }
     }
 #if TUNIX_ACPI_HARDWARE
     if (status == UACPI_STATUS_OK && !failure()) {
+        enter("events-and-namespace-ec");
         if (!acpi::initialize_runtime_events() || !acpi::initialize_namespace_ec()) {
             fail();
         } else {
+            enter("namespace-initialize");
             status = uacpi_namespace_initialize();
             if (status == UACPI_STATUS_OK) {
+                enter("interrupt-model");
                 status = uacpi_set_interrupt_model(UACPI_INTERRUPT_MODEL_IOAPIC);
             }
         }
@@ -410,25 +425,33 @@ void discover_worker(void*) {
     }
 #endif
     if (status == UACPI_STATUS_OK && !failure()) {
+        enter("pci-roots");
         status =
             uacpi_namespace_for_each_child(uacpi_namespace_root(), visit, nullptr,
                                            UACPI_OBJECT_DEVICE_BIT, UACPI_MAX_DEPTH_ANY, nullptr);
     }
     if (TUNIX_ACPI_HARDWARE && status == UACPI_STATUS_OK && !failure()) {
+        enter("system-resources");
         status =
             uacpi_namespace_for_each_child(uacpi_namespace_root(), reserve_system_device, nullptr,
                                            UACPI_OBJECT_DEVICE_BIT, UACPI_MAX_DEPTH_ANY, nullptr);
         KLOG(info, "acpi", "firmware resource reservations=%u",
              uint64_t(device::ownership_reservations()));
     }
-    if (TUNIX_ACPI_HARDWARE && status == UACPI_STATUS_OK && !failure() &&
-        !acpi::finalize_runtime_events()) {
-        fail();
+    if (TUNIX_ACPI_HARDWARE && status == UACPI_STATUS_OK && !failure()) {
+        enter("event-finalization");
+        if (!acpi::finalize_runtime_events()) {
+            fail();
+        }
     }
     const bool ok = status == UACPI_STATUS_OK && !failure() && result.count;
     KLOG(debug, "aml", "namespace query status=%s accepted=%u roots=%u peak-bytes=%u",
          uacpi_status_to_string(status), uint64_t(ok), uint64_t(result.count),
          uint64_t(__atomic_load_n(&peak, __ATOMIC_ACQUIRE)));
+    if (!ok) {
+        KLOG(error, "acpi", "initialization failed phase=%s status=%s adapter-failure=%u roots=%u",
+             phase, uacpi_status_to_string(status), uint64_t(failure()), uint64_t(result.count));
+    }
     if (ok && TUNIX_ACPI_RUNTIME) {
         __atomic_store_n(&live, true, __ATOMIC_RELEASE);
         completed = true;

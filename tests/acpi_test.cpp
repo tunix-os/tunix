@@ -243,6 +243,13 @@ void bad_tables() {
     f.seal();
     reject(f, Error::duplicate);
     f = Fixture();
+    for (unsigned uid = 20; uid < 48; ++uid)
+        f.add({0, 8, uint8_t(uid), 0xff, 0, 0, 0, 0});
+    f.add({9, 16, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 100, 0, 0, 0});
+    f.add({9, 16, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 101, 0, 0, 0});
+    f.seal();
+    assert(f.parse(p) == Error::none && p.processor_count == 2);
+    f = Fixture();
     f.add({2, 10, 0, 0, 3, 0, 0, 0, 0, 0});
     f.seal();
     reject(f, Error::duplicate);

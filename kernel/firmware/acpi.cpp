@@ -151,6 +151,15 @@ struct Parser {
             if (!read(address + offset, bytes, needed))
                 return error;
             if (type == 0 || type == 9) {
+                // Broadcast/sentinel IDs do not identify processors. Physical
+                // firmware commonly repeats these in unpopulated CPU slots.
+                // Validate the record length first, but do not publish such
+                // entries or let them collide with usable processor IDs.
+                if ((type == 0 && bytes[3] == 0xff) ||
+                    (type == 9 && u32(bytes + 4) == UINT32_MAX)) {
+                    offset += size;
+                    continue;
+                }
                 const auto result =
                     type == 0 ? processor(bytes[2], bytes[3], u32(bytes + 4))
                               : processor(u32(bytes + 12), u32(bytes + 4), u32(bytes + 8));

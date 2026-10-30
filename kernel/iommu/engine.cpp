@@ -182,9 +182,10 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
         const auto extended = read64(0x10);
         const unsigned fault_end =
             ((capability_ >> 24) & 1023) * 16 + (((capability_ >> 40) & 255) + 1) * 16;
-        // Legacy 39-bit second-stage tables and queued invalidation with both
+        // Legacy 39/48-bit second-stage tables and queued invalidation with both
         // read/write drains. Reject unsupported hardware before publication.
-        if (!(capability_ & (1 << 9)) || !(extended & 2) ||
+        intel_aw_ = capability_ & (1 << 10) ? 2 : capability_ & (1 << 9) ? 1 : 0;
+        if (!intel_aw_ || !(extended & 2) ||
             (capability_ & (3ull << 54)) != (3ull << 54) ||
             fault_end > scope.register_pages * 4096u) {
             return fail();
@@ -244,6 +245,10 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
             }
         }
     }
+    if (intel) {
+        console::printf("iommu: VT-d second-stage address width=%u levels=%u\n",
+                        intel_aw_ == 2 ? 48u : 39u, intel_aw_ + 2);
+    }
     ready_ = true;
     console::printf("iommu: %s blocked default; queued completion verified\n",
                     intel ? "VT-d" : "AMD-Vi");
@@ -270,17 +275,23 @@ bool Engine::attach(Domain& domain, uint16_t requester) {
             return false; // Aliased functions cannot acquire separate domains.
         }
     }
-    const auto tables = allocate(3);
+    const bool intel = scope_.vendor == Vendor::intel;
+    const unsigned pages = intel && intel_aw_ == 2 ? 4 : 3;
+    const auto tables = allocate(pages);
     if (!tables) {
         return false;
     }
     domain = {tables, next_domain_++, requester, false};
     requesters_[domain_count_++] = requester;
-    const bool intel = scope_.vendor == Vendor::intel;
     auto* root = words(tables);
     root[0] = (tables + 4096) | (intel ? 3 : amd_rw | (2 << 9) | 1);
     root[512] = (tables + 8192) | (intel ? 3 : amd_rw | (1 << 9) | 1);
-    publish(root, 3 * 4096);
+    if (pages == 4) {
+        // Keep the bounded arena and its leaf page at the same offsets.
+        // A fourth-level root covers only the existing low IOVA subtree.
+        root[1536] = tables | 3;
+    }
+    publish(root, pages * 4096);
     if (intel) {
         const auto bus = requester >> 8;
         if (!contexts_[bus]) {
@@ -293,8 +304,8 @@ bool Engine::attach(Domain& domain, uint16_t requester) {
             publish(entry, 16);
         }
         auto* context = words(contexts_[bus]) + (requester & 255) * 2;
-        context[1] = (uint64_t(domain.id) << 8) | 1;
-        context[0] = tables | 1;
+        context[1] = (uint64_t(domain.id) << 8) | intel_aw_;
+        context[0] = intel_root(domain) | 1;
         publish(context, 16);
     } else {
         auto* entry = words(directory_) + requester * 4;
@@ -322,8 +333,8 @@ bool Engine::prepare(Domain& domain, Completion* completion) {
     }
     if (intel) {
         auto* entry = words(contexts_[domain.requester >> 8]) + (domain.requester & 255) * 2;
-        entry[1] = (uint64_t(domain.id) << 8) | 1;
-        entry[0] = domain.tables | 1;
+        entry[1] = (uint64_t(domain.id) << 8) | intel_aw_;
+        entry[0] = intel_root(domain) | 1;
         publish(entry, 16);
     } else {
         auto* entry = words(directory_) + domain.requester * 4;

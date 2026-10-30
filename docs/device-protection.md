@@ -12,6 +12,11 @@ catalog/resource/acquisition/takeover mechanisms (P1–P4) are implemented, but
 general userspace authority, physical handoff providers and physical qualification
 remain gates. [AMD validation](amd-validation.md) records the backend fixes,
 BIOS/OVMF coverage and remaining physical/multi-engine limits. `include/tunix/device.h` defines the laboratory version-3 ABI.
+
+[N100 physical-platform preparation](n100-hardware.md) records the actual board's
+firmware/PCI inventory, production-parser replays and remaining physical gates.
+Its two VT-d engines require four-level translation; its graphics RMRR and
+firmware ownership require a physical handoff policy distinct from the Q35 fixture.
 The design below specifies the intended general v1 design, including requirements
 beyond that laboratory ABI; implementation sections state its actual limits.
 This plan owns architecture, implementation status and acceptance gates; the
@@ -1164,7 +1169,15 @@ restoration. Its writer permits 16-bit command writes with BME off and 32-bit BA
 writes, avoiding status W1C bits. ROM probing and arbitrary writes are absent.
 
 The engine has eight non-reused domains, 2-MiB IOVA apertures, 4-KiB pages and
-39-bit walks. Published infrastructure remains boot-owned. One trusted IOAPIC
+three-level AMD walks. VT-d selects four-level 48-bit walks when CAP advertises
+them, otherwise three-level 39-bit walks; engines supporting neither are refused.
+The fourth root retains the same bounded low-IOVA arena and physical-address
+limits. Both initial attachment and regrant use the selected context AW/root.
+`IOMMU_TEST_INTEL_AW_BITS=39|48` selects the emulator width for laboratory targets;
+the runner requires actual selected-walk and DMA/IRQ evidence for every engine.
+The checked DMAR structure subset also accepts revision-2 firmware, while unknown
+records/revisions remain non-authoritative. Reserved-DMA obligations still refuse
+unreviewed handoff. Published infrastructure remains boot-owned. One trusted IOAPIC
 bank covers online CPUs/vectors/trigger modes with exact source validation;
 multiple IOAPICs, non-direct scope paths and destinations above 255 are not
 supported by the laboratory adapter. Completion failures poison admission.

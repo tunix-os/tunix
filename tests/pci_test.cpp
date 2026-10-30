@@ -118,6 +118,14 @@ static void firmware_tests() {
     dmar[70] = 2;
     assert(parse(dmar, IoKind::dmar) == Error::none && parsed.count == 1);
     bad = dmar;
+    bad[8] = 2;
+    assert(parse(bad, IoKind::dmar) == Error::none && parsed.understood);
+    bad[48] = 255;
+    assert(parse(bad, IoKind::dmar) == Error::none && !parsed.understood);
+    bad = dmar;
+    bad[8] = 3;
+    assert(parse(bad, IoKind::dmar) == Error::none && !parsed.understood);
+    bad = dmar;
     bad[65] = 0;
     assert(parse(bad, IoKind::dmar) == Error::malformed);
     bad = dmar;

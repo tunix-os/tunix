@@ -82,6 +82,8 @@ USER_TEST_CPU_PM=0 SERVICE_BENCH_HELPER_CPUS=0,3`; on the 9950X set
 SERVICE_BENCH_HELPER_CPUS=0,8,16,24`.
 See `docs/intel-validation.md`, `docs/amd-validation.md` and
 `docs/synchronization.md` for qualification and limits.
+Before physical N100 bring-up, read `docs/n100-hardware.md`: the board survey
+and parser replays identify boot/admission gaps not covered by KVM qualification.
 
 ## Collaboration and execution
 

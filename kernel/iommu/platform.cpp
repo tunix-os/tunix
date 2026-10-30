@@ -197,7 +197,7 @@ bool initialize_platform() {
         kvm = b == 0x4b4d564b && c == 0x564b4d56 && d == 0x4d;
     }
     if (!kvm) {
-        KLOG(warning, "iommu", "activation refused: no reviewed KVM platform");
+        KLOG(warning, "iommu", "activation refused: no reviewed KVM platform; physical handoff unqualified");
         return true;
     }
     // fw_cfg is read once at boot; no IRQ/device path shares its selector.

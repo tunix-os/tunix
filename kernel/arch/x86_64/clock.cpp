@@ -28,6 +28,24 @@ uint64_t tsc_hz;
 uint64_t reference_origin, common_cycles, common_ns;
 bool common_ready = false;
 
+bool unreliable_hpet() {
+    uint32_t a, b, c, d;
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0), "c"(0));
+    if (a < 5 || b != 0x756e6547 || d != 0x49656e69 || c != 0x6c65746e)
+        return false;
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    // A virtual HPET is not the host's timer. Do not probe an optional host
+    // package MSR in a guest, even when native MONITOR is passed through.
+    if ((c & (1u << 31)) || !(c & (1u << 3)))
+        return false;
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(5), "c"(0));
+    if ((c & 3) != 3 || !(d & 0xf0000000u))
+        return false;
+    // Intel PC10-capable packages can stop HPET. The ACPI PM timer remains
+    // the reference; invariant TSC still undergoes the usual qualification.
+    return (x86::rdmsr(0xe2) & 15) >= 8;
+}
+
 uint64_t raw_reference() {
     if (hpet)
         return hpet[0xf0 / 8] & reference_mask;
@@ -77,7 +95,10 @@ void delay(uint64_t ns) {
 // reference windows and admit it only when frequency and capability agree.
 bool initialize() {
     const auto& p = acpi::platform();
-    if (p.hpet_count) {
+    const bool exclude_hpet = p.hpet_count && unreliable_hpet();
+    if (exclude_hpet)
+        KLOG(info, "clock", "HPET excluded: Intel PC10 enabled; using ACPI PM reference");
+    if (p.hpet_count && !exclude_hpet) {
         const auto mapping = memory::map_device({p.hpets[0].registers.address}, 1);
         if (mapping.base) {
             hpet = static_cast<volatile uint64_t*>(mapping.base);

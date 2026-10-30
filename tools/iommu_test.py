@@ -37,7 +37,7 @@ def qmp_commands(path, commands):
     return results[1:]
 
 
-def require_runtime_evidence(args, text, label):
+def require_runtime_evidence(args, text, label, vendor):
     if ('iommu: whole-unit handoff epoch=' not in text or
             text.count('pci: provider acquired epoch=') != 2):
         raise RuntimeError(f'{label}: missing generic acquisition/whole-unit handoff evidence')
@@ -55,6 +55,11 @@ def require_runtime_evidence(args, text, label):
                        'iommu: resolved sources=0x100,0x100'):
             if marker not in text:
                 raise RuntimeError(f'{label}: missing independent segment evidence {marker}')
+    if vendor == 'intel':
+        width = args.intel_aw_bits
+        marker = f'iommu: VT-d second-stage address width={width} levels={4 if width == 48 else 3}'
+        if text.count(marker) != (2 if args.multi_unit else 1):
+            raise RuntimeError(f'{label}: missing selected VT-d walk evidence')
     if not args.require_acpi_runtime:
         return
     required = ['runtime retained profile=hardware',
@@ -105,13 +110,13 @@ def run(args, vendor):
                    '-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2',
                    '-device', 'pcie-pci-bridge,id=bridge2,bus=rp2',
                    '-device', 'edu,id=edu1,bus=bridge2,addr=1',
-                   '-device', 'intel-iommu,id=vi,intremap=on' if vendor == 'intel' else 'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off',
+                   '-device', f'intel-iommu,id=vi,intremap=on,aw-bits={args.intel_aw_bits}' if vendor == 'intel' else 'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off',
                    *uefi.flags(args, work)]
         if args.intx:
             command = [part.replace('addr=2,chassis=1', 'addr=4,chassis=1')
                        .replace('addr=3,chassis=2', 'addr=8,chassis=2') for part in command]
         if args.multi_unit:
-            model = ('intel-iommu,id=vi,intremap=on' if vendor == 'intel' else
+            model = (f'intel-iommu,id=vi,intremap=on,aw-bits={args.intel_aw_bits}' if vendor == 'intel' else
                      'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off')
             index = command.index(model)
             del command[index - 1:index + 1]
@@ -244,7 +249,7 @@ def run(args, vendor):
                                     'device: containment stop DMA bytes=8192; bus masters disabled']
                         if not injected or not posted_verified or not all(marker in text for marker in required) or 'keytest: ready>' in text:
                             raise RuntimeError(f'{label}: incomplete invalidation timeout evidence')
-                        require_runtime_evidence(args, text, label)
+                        require_runtime_evidence(args, text, label, vendor)
                         print(f'PASS {label}: stalled real invalidation queue, peer fatal NMI, 8192 DMA bytes retained')
                         return
                     if 'device-user: FAILED' in text:
@@ -256,7 +261,7 @@ def run(args, vendor):
                                     'iommu: fault overflow contained; all EDU bus masters disabled; backing retained']
                         if not all(marker in text for marker in required) or 'keytest: ready>' in text:
                             raise RuntimeError(f'{label}: incomplete overflow containment evidence')
-                        require_runtime_evidence(args, text, label)
+                        require_runtime_evidence(args, text, label, vendor)
                         print(f'PASS {label}: expected fault overflow fail-stop; DMA backing retained')
                         return
                     if 'keytest: ready>' in text:
@@ -274,7 +279,7 @@ def run(args, vendor):
                                 'service-device: role budgets, protected startup, copied/shared DMA and restart passed']
                     if not role_injected or not all(marker in text for marker in required) or '[panic]' in text:
                         raise RuntimeError(f'{label}: incomplete role quarantine evidence')
-                    require_runtime_evidence(args, text, label)
+                    require_runtime_evidence(args, text, label, vendor)
                     print(f'PASS {label}: reaped role retains hardware budget; independent role restarts')
                     return
                 if queue:
@@ -299,7 +304,7 @@ def run(args, vendor):
                     if (not all(marker in text for marker in required) or '[panic]' in text or
                             'confined EDU service DMA/IRQ' in text):
                         raise RuntimeError(f'{label}: group refusal evidence missing')
-                    require_runtime_evidence(args, text, label)
+                    require_runtime_evidence(args, text, label, vendor)
                     print(f'PASS {label}: merged catalog group refused; no user grant/backing retained')
                     return
                 if args.retirement in ('quarantine', 'readback'):
@@ -375,8 +380,8 @@ def run(args, vendor):
                         time.sleep(.05)
                     else:
                         raise RuntimeError(f'{label}: remapped keyboard delivery failed')
+                require_runtime_evidence(args, text, label, vendor)
                 if args.require_acpi_runtime:
-                    require_runtime_evidence(args, text, label)
                     qmp_commands(qmp, [('system_powerdown', {})])
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
@@ -405,6 +410,7 @@ def main():
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--vendor', choices=['intel', 'amd', 'both'], default='intel')
+    parser.add_argument('--intel-aw-bits', type=int, choices=[39, 48], default=39)
     parser.add_argument('--memory', default='512M')
     parser.add_argument('--require-high', action='store_true')
     parser.add_argument('--retirement', choices=['quarantine', 'timeout', 'readback', 'overflow'])

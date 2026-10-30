@@ -81,6 +81,16 @@ void print_platform_summary() {
     const auto& io = acpi.io;
     KLOG(info, "pci", "firmware MCFG=%u DMAR=%u IVRS=%u", uint64_t(io.ecam_count),
          uint64_t(io.dmar.count), uint64_t(io.ivrs.count));
+    if (io.dmar.length) {
+        uint64_t units = 0, reservations = 0;
+        for (size_t i = 0; i < io.dmar.count; ++i) {
+            units += io.dmar.records[i].type == 0;
+            reservations += io.dmar.records[i].type == 1;
+        }
+        KLOG(info, "iommu", "DMAR revision=%u decoded=%s units=%u reserved-DMA-regions=%u flags=%x",
+             uint64_t(io.dmar.bytes[8]), io.dmar.understood ? "yes" : "no", units,
+             reservations, uint64_t(io.dmar.bytes[37]));
+    }
     const auto& catalog = platform_catalog();
     KLOG(info, "pci", "catalog epoch=%u functions=%u isolation-groups=%u grants=0", catalog.epoch,
          uint64_t(catalog.count), uint64_t(catalog.groups));
