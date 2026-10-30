@@ -35,9 +35,10 @@ private:
     uint32_t cycle_ = 1;
 };
 
-// Bounded endpoint ring with one in-flight TD. All of a multi-TRB TD is
+// Bounded endpoint ring with one in-flight transfer batch. The complete batch is
 // published before its first cycle bit, so a running endpoint cannot observe a
-// half-written control transfer. Callers serialize operations and keep backing
+// half-written control transfer (whose stages are separate TDs). Callers serialize
+// operations and keep backing
 // pinned until the terminal event, or explicit controller/endpoint retirement.
 class TransferRing {
 public:
@@ -48,6 +49,7 @@ public:
     bool initialize(Trb*, uint64_t iova, unsigned entries);
     bool submit(const Trb*, unsigned count, uint64_t& terminal);
     bool owns(uint64_t pointer) const;
+    uint64_t pointer(unsigned index) const;
     bool complete(uint64_t terminal);
 
     bool pending() const {

@@ -1,4 +1,4 @@
-#include <kernel/usb/xhci.hpp>
+#include "internal.hpp"
 #include <kernel/usb/xhci_ring.hpp>
 #include <kernel/usb/xhci_start.hpp>
 #include <kernel/usb/xhci_protocol.hpp>
@@ -8,26 +8,7 @@
 #include <kernel/pci_transport.hpp>
 
 namespace kernel::usb::xhci {
-namespace {
-constexpr unsigned max_controllers = 2, max_scratchpads = 64;
-
-struct Controller {
-    size_t index = 0, pages = 0;
-    uint64_t physical = 0;
-    memory::DeviceMapping mmio{}, config{};
-    memory::PageAllocation dma{};
-    iommu::Engine* engine = nullptr;
-    iommu::Domain domain;
-    iommu::Scope source{};
-    Capability capability;
-    Protocols protocols;
-    CommandRing commands;
-    EventRing events;
-    irq::Message message;
-    uint64_t interrupts = 0;
-    ControllerStart transition;
-};
-
+namespace detail {
 constinit Controller controllers[max_controllers];
 unsigned count;
 
@@ -67,6 +48,8 @@ bool finish(iommu::Engine& e, iommu::Engine::Completion& token, bool okay) {
     return okay && e.wait(token);
 }
 }
+
+using namespace detail;
 
 bool retain(size_t index, uint64_t bar, size_t bytes) {
     if (count == max_controllers || index >= pci::platform_inventory().count || !bar ||
@@ -152,7 +135,8 @@ bool startup_test() {
         auto* msi = reinterpret_cast<volatile uint16_t*>(config + f.capabilities[pci::msi] + 2);
         if ((*command & 4) || (*msi & 1) || !(*msi & 128))
             return false;
-        const unsigned pages = 5 + c.capability.scratchpads;
+        c.device_page = 5 + c.capability.scratchpads;
+        const unsigned pages = c.device_page + max_slots * 6;
         c.dma = memory::allocate_pages(pages);
         if (!c.dma.base)
             return false;
@@ -261,8 +245,10 @@ bool startup_test() {
             return false;
         KLOG(info, "xhci", "controller=%u command completion and remapped IRQ passed ports=%u",
              uint64_t(i), uint64_t(c.capability.ports));
-        // This diagnostic stops after the command test. Retain all backing and
-        // mappings; no device slot has yet been enabled or exposed to a client.
+        if (!enumerate(c))
+            return false;
+        // This diagnostic stops after enumeration. Retain all backing and
+        // mappings; every probed slot has completed Disable Slot before this halt.
         write(c, c.capability.operation, 0);
         const auto stop_deadline = clock::now() + 1000000000ull;
         while (!(read(c, c.capability.operation + 4) & 1)) {

@@ -1,0 +1,115 @@
+#include "internal.hpp"
+#include <kernel/clock.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/debug.hpp>
+
+namespace kernel::usb::xhci::detail {
+void acknowledge(Controller& c) {
+    const auto pointer = c.events.dequeue();
+    write(c, c.capability.runtime + 0x38, uint32_t(pointer) | 8);
+    write(c, c.capability.runtime + 0x3c, uint32_t(pointer >> 32));
+}
+
+bool command(Controller& c, Trb request, Trb& completion) {
+    completion = {};
+    uint64_t ticket;
+    if (!c.commands.submit(request, ticket))
+        return false;
+    asm volatile("sfence" ::: "memory");
+    write(c, c.capability.doorbells, 0);
+    const auto deadline = clock::now() + 1000000000ull;
+    do {
+        Trb event;
+        for (unsigned budget = 0; budget < 256 && c.events.pop(event); ++budget) {
+            acknowledge(c);
+            const auto type = (event.control >> 10) & 63;
+            if (type == 34)
+                continue; // Enumeration rereads live port state before publication.
+            if (type == 32) {
+                const unsigned slot = event.control >> 24;
+                if (!slot || slot > max_slots)
+                    return false;
+                const auto& d = c.devices[slot - 1];
+                const unsigned endpoint = (event.control >> 16) & 31;
+                // Closing admission does not retire DMA. Drain only events
+                // attributable to this retiring slot while waiting for its
+                // Disable Slot completion. Unknown pointers remain fatal.
+                if (!d.retiring || (event.control & 4) ||
+                    !((endpoint == 1 && d.ep0.owns(event.parameter)) ||
+                      (endpoint == d.interrupt_index && d.interrupt.owns(event.parameter))))
+                    return false;
+                continue;
+            }
+            if (type != 33 || event.parameter != ticket || !c.commands.complete(ticket))
+                return false;
+            completion = event;
+            if ((event.status >> 24) != 1) {
+                KLOG(error, "xhci", "command type=%u completion=%u slot=%u",
+                     uint64_t((request.control >> 10) & 63), uint64_t(event.status >> 24),
+                     uint64_t(event.control >> 24));
+                return false;
+            }
+            return true;
+        }
+        thread::sleep_until(clock::now() + 100000);
+    } while (clock::now() < deadline);
+    KLOG(error, "xhci", "command timed out type=%u; backing retained",
+         uint64_t((request.control >> 10) & 63));
+    return false;
+}
+
+bool control(Controller& c, Controller::Device& device, Setup setup, size_t& actual) {
+    actual = 0;
+    if (setup.length > 4096 || !device.slot)
+        return false;
+    const bool in = setup.type & 128;
+    const uint64_t packet = setup.type | (uint64_t(setup.request) << 8) |
+                            (uint64_t(setup.value) << 16) | (uint64_t(setup.index) << 32) |
+                            (uint64_t(setup.length) << 48);
+    // Setup, data and status are separate TDs in an xHCI control transfer.
+    // Publish the entire transfer as one batch, with IOC on data and status.
+    Trb trbs[3]{{packet, 8, (2u << 10) | (1u << 6) | (setup.length ? (in ? 3u : 2u) << 16 : 0)}};
+    unsigned count = 1;
+    if (setup.length)
+        trbs[count++] = {iova(device.page + 3), setup.length,
+                         (3u << 10) | (in ? 1u << 16 : 0) | (1u << 5) | (1u << 2)};
+    trbs[count++] = {0, 0, (4u << 10) | (1u << 5) | ((!setup.length || !in) ? 1u << 16 : 0)};
+    uint64_t terminal;
+    if (!device.ep0.submit(trbs, count, terminal))
+        return false;
+    asm volatile("sfence" ::: "memory");
+    write(c, c.capability.doorbells + device.slot * 4, 1);
+    const auto deadline = clock::now() + 1000000000ull;
+    bool data_seen = !setup.length;
+    do {
+        Trb event;
+        for (unsigned budget = 0; budget < 256 && c.events.pop(event); ++budget) {
+            acknowledge(c);
+            const auto type = (event.control >> 10) & 63;
+            if (type == 34)
+                continue;
+            const auto code = event.status >> 24;
+            if (type != 32 || (event.control >> 24) != device.slot ||
+                ((event.control >> 16) & 31) != 1 || (event.control & 4) ||
+                !device.ep0.owns(event.parameter) || (code != 1 && code != 13)) {
+                KLOG(error, "xhci", "control failed slot=%u event=%u code=%u pointer=%x",
+                     uint64_t(device.slot), uint64_t(type), uint64_t(code), event.parameter);
+                return false; // Timeout/error does not retire the submitted transfer.
+            }
+            if (event.parameter == terminal) {
+                if (code != 1 || !data_seen || !device.ep0.complete(terminal))
+                    return false;
+                return true;
+            }
+            if (event.parameter != device.ep0.pointer(1) || data_seen || !setup.length ||
+                (event.status & 0xffffff) > setup.length)
+                return false;
+            actual = setup.length - (event.status & 0xffffff);
+            data_seen = true;
+        }
+        thread::sleep_until(clock::now() + 100000);
+    } while (clock::now() < deadline);
+    KLOG(error, "xhci", "control timeout slot=%u; backing retained", uint64_t(device.slot));
+    return false;
+}
+}

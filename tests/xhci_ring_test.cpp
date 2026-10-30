@@ -67,6 +67,7 @@ int main() {
             assert((transfer[consumer].control & 1) == transfer_cycle);
             assert(transfer[consumer].parameter == td[i].parameter);
             assert(t.owns(0x3000 + consumer * 16));
+            assert(t.pointer(i) == 0x3000 + consumer * 16);
             assert(!t.owns(0x3000 + consumer * 16 + 1));
             if (i + 1 == count)
                 assert(terminal == 0x3000 + consumer * 16);

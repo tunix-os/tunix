@@ -28,5 +28,18 @@ int main() {
         assert(!address_context(words, sizeof(words), wide, {0, 3, 3}, 0x1000, 63));
         assert(!address_context(words, 33 * stride * 4 - 1, wide, {0, 3, 3}, 0x1000, 64));
     }
+    alignas(64) uint32_t slot[16]{0x08300000, 3u << 16, 0, 0xffffffff};
+    assert(interrupt_context(words, sizeof(words), false, slot, Speed::high, {0x81, 3, 4, 8},
+                             0x10000));
+    assert(words[1] == 9 && words[8] == ((3u << 20) | (3u << 27)));
+    assert(words[11] == 0); // Output slot state/address must not become input.
+    assert(words[32] == 3u << 16 && words[36] == (8u | (8u << 16)));
+    assert(interrupt_context(words, sizeof(words), true, slot, Speed::full, {0x81, 3, 10, 8},
+                             0x10000));
+    assert(words[64] == 6u << 16); // Floor(log2(10ms * 8 microframes)).
+    assert(!interrupt_context(words, sizeof(words), true, slot, Speed::low, {0x81, 3, 10, 64},
+                              0x10000));
+    assert(!interrupt_context(words, sizeof(words), true, slot, Speed::high, {0x81, 3, 17, 8},
+                              0x10000));
     puts("PASS: xHCI input contexts, both strides, reserved fields and route bounds");
 }

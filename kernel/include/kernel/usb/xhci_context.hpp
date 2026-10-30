@@ -1,4 +1,6 @@
 #pragma once
+#include <kernel/usb/xhci_port.hpp>
+#include <kernel/usb/configuration.hpp>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -7,6 +9,7 @@ struct DeviceRoute {
     uint32_t route = 0; // Five 4-bit downstream hub-port numbers, nearest first.
     uint8_t root_port = 0, speed_id = 0;
     uint8_t tt_slot = 0, tt_port = 0;
+    bool multiple_tt = false;
 };
 
 // Construct a fresh Address Device input context. Output uses the controller's
@@ -15,4 +18,8 @@ struct DeviceRoute {
 // to the adapter. No partially built context is submitted on failure.
 bool address_context(void* buffer, size_t bytes, bool wide, DeviceRoute, uint64_t ep0_ring,
                      uint16_t max_packet);
+// Add one USB 2 interrupt endpoint to a fresh Configure Endpoint input context.
+// Caller supplies a stable output Slot Context snapshot after Address Device.
+bool interrupt_context(void* buffer, size_t bytes, bool wide, const void* slot_context, Speed,
+                       EndpointDescription, uint64_t ring);
 }

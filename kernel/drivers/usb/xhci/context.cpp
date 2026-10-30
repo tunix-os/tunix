@@ -6,7 +6,8 @@ bool address_context(void* buffer, size_t bytes, bool wide, DeviceRoute route, u
     const size_t stride = wide ? 64 : 32;
     if (!buffer || (uintptr_t(buffer) & 63) || bytes < 33 * stride || !route.root_port ||
         !route.speed_id || route.speed_id > 15 || route.route > 0xfffff ||
-        bool(route.tt_slot) != bool(route.tt_port) || !ep0_ring || (ep0_ring & 15) ||
+        bool(route.tt_slot) != bool(route.tt_port) || (route.multiple_tt && !route.tt_slot) ||
+        !ep0_ring || (ep0_ring & 15) ||
         (max_packet != 8 && max_packet != 16 && max_packet != 32 && max_packet != 64 &&
          max_packet != 512))
         return false;
@@ -24,7 +25,8 @@ bool address_context(void* buffer, size_t bytes, bool wide, DeviceRoute route, u
         words[i] = 0;
     words[1] = 3; // Add Slot and endpoint zero, no Drop flags.
     auto* slot = words + stride / 4;
-    slot[0] = route.route | (uint32_t(route.speed_id) << 20) | (1u << 27);
+    slot[0] = route.route | (uint32_t(route.speed_id) << 20) | (1u << 27) |
+              (route.multiple_tt ? 1u << 25 : 0);
     slot[1] = uint32_t(route.root_port) << 16;
     slot[2] = route.tt_slot | (uint32_t(route.tt_port) << 8);
     auto* endpoint = words + 2 * stride / 4;
@@ -34,4 +36,47 @@ bool address_context(void* buffer, size_t bytes, bool wide, DeviceRoute route, u
     endpoint[4] = 8; // Average TRB length: setup packet.
     return true;
 }
+
+bool interrupt_context(void* buffer, size_t bytes, bool wide, const void* slot_context, Speed speed,
+                       EndpointDescription e, uint64_t ring) {
+    const size_t stride = wide ? 64 : 32;
+    const unsigned packet = e.packet & 0x7ff, burst = (e.packet >> 11) & 3;
+    if (!buffer || (uintptr_t(buffer) & 63) || bytes < 33 * stride || !slot_context ||
+        (uintptr_t(slot_context) & 3) || !(e.address & 15) || (e.address & 0x70) ||
+        (e.attributes & 3) != 3 || !e.interval || !packet || burst == 3 || (e.packet & 0xe000) ||
+        !ring || (ring & 15))
+        return false;
+    unsigned interval;
+    if (speed == Speed::high) {
+        if (e.interval > 16 || packet > 1024)
+            return false;
+        interval = e.interval - 1;
+    } else if (speed == Speed::full || speed == Speed::low) {
+        if (burst || packet > (speed == Speed::low ? 8u : 64u))
+            return false;
+        interval = 3;
+        for (unsigned n = e.interval; n > 1; n >>= 1)
+            ++interval;
+    } else
+        return false;
+    const unsigned index = (e.address & 15) * 2 + (e.address >> 7);
+    auto* words = static_cast<uint32_t*>(buffer);
+    const auto* slot = static_cast<const uint32_t*>(slot_context);
+    for (size_t i = 0; i < 33 * stride / 4; ++i)
+        words[i] = 0;
+    words[1] = 1u | (1u << index);
+    // Only defined software input fields are copied, never output state/address.
+    auto* input_slot = words + stride / 4;
+    input_slot[0] = (slot[0] & 0x07ffffff) | (index << 27);
+    input_slot[1] = slot[1];
+    input_slot[2] = slot[2];
+    auto* ep = words + (index + 1) * stride / 4;
+    ep[0] = interval << 16;
+    ep[1] = (3u << 1) | ((e.address & 128 ? 7u : 3u) << 3) | (burst << 8) | (packet << 16);
+    ep[2] = uint32_t(ring) | 1;
+    ep[3] = ring >> 32;
+    ep[4] = packet | ((packet * (burst + 1)) << 16);
+    return true;
+}
+
 }

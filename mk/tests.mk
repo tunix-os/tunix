@@ -1467,7 +1467,7 @@ test-usb-xhci test-usb-xhci-uefi: check-qemu
 	  BUILD_DIR="$(BUILD_DIR)/usb-test" USB_START_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/usb_test.py --qemu "$(QEMU)" \
 	  --disk "$(BUILD_DIR)/usb-test/images/$(if $(filter test-usb-xhci-uefi,$@),tunix-uefi,tunix).img" \
-	  --output "$(BUILD_DIR)/usb-test/results" --vendor "$(IOMMU_TEST_VENDOR)" \
+	  --output "$(BUILD_DIR)/usb-test/results" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(USB_TEST_HUB)),--hub) \
 	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  $(if $(filter test-usb-xhci-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
@@ -1481,3 +1481,20 @@ $(BUILD_DIR)/tests/xhci_context_test: tests/xhci_context_test.cpp kernel/drivers
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/xhci_context_test.cpp kernel/drivers/usb/xhci/context.cpp -o "$@"
+
+.PHONY: test-usb-configurations test-xhci-ports
+test: test-usb-configurations test-xhci-ports
+test-usb-configurations: $(BUILD_DIR)/tests/usb_configuration_test
+	$<
+$(BUILD_DIR)/tests/usb_configuration_test: tests/usb_configuration_test.cpp kernel/drivers/usb/core/configuration.cpp kernel/include/kernel/usb/configuration.hpp kernel/include/kernel/usb/descriptor.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/usb_configuration_test.cpp kernel/drivers/usb/core/configuration.cpp -o "$@"
+test-xhci-ports: $(BUILD_DIR)/tests/xhci_port_test
+	$<
+$(BUILD_DIR)/tests/xhci_port_test: tests/xhci_port_test.cpp kernel/drivers/usb/xhci/port.cpp kernel/include/kernel/usb/xhci_port.hpp kernel/drivers/handoff/internal.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/xhci_port_test.cpp kernel/drivers/usb/xhci/port.cpp -o "$@"

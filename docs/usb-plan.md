@@ -68,3 +68,23 @@ instruction audit passes, and the startup diagnostic reaches BusyBox after real
 command DMA/MSI on Intel and AMD remappers under BIOS and OVMF. These are
 functional emulator results, not native qualification or performance evidence.
 The next stage owns persistent workers, port resets and descriptor transfers.
+
+Stage 3 transport increment: USB 2 port reset/recovery, Address Device,
+EP0 packet-size evaluation, complete configuration validation, HID report
+fetches, interrupt endpoint configuration and real eight-byte boot reports now
+run in the explicit diagnostic. It submits another IN before Disable Slot and
+requires proven command completion before reusing storage. A four-port USB 2 hub
+fixture exercises hub class requests, child route strings and parent-before-child
+lifetime. Both Intel/AMD and BIOS/OVMF profiles pass the hub probe; the direct
+fixture additionally exercises a second root port. None of this starts a signed
+input service or changes normal keyboard input yet.
+
+Use `USB_TEST_HUB=1` with either `test-usb-xhci` target for the hub fixture. It
+selects four ports deliberately: QEMU's current eight-port hub constructs a
+short PortPwrCtrlMask bitmap; the checked parser refuses that malformed length.
+The kernel does not relax descriptor bounds to accommodate this fixture bug.
+Hub probing is bounded to 15 ports, five route tiers and 64 observed devices.
+The current probe is synchronous and stops each device after inspection; active
+hotplug, asynchronous service requests and generation-bound publication remain
+stage 3 work. High-speed transaction-translator fields are constructed, but the
+full-speed QEMU hub does not qualify physical TT behavior.

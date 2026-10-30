@@ -101,6 +101,10 @@ bool TransferRing::submit(const Trb* values, unsigned count, uint64_t& terminal)
     return true;
 }
 
+uint64_t TransferRing::pointer(unsigned index) const {
+    return index < pending_ ? base_ + ((first_ + index) % (entries_ - 1)) * sizeof(Trb) : 0;
+}
+
 bool TransferRing::owns(uint64_t pointer) const {
     if (!pending_ || pointer < base_ || (pointer - base_) % sizeof(Trb))
         return false;

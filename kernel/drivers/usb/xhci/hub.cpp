@@ -1,0 +1,122 @@
+#include "internal.hpp"
+#include <kernel/clock.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/debug.hpp>
+
+namespace kernel::usb::xhci::detail {
+namespace {
+bool port_status(Controller& c, Controller::Device& hub, unsigned port, uint32_t& status) {
+    size_t actual;
+    if (!control(c, hub, {0xa3, 0, 0, uint16_t(port), 4}, actual) || actual != 4)
+        return false;
+    const auto* b = page(c, hub.page + 3);
+    status =
+        uint32_t(b[0]) | (uint32_t(b[1]) << 8) | (uint32_t(b[2]) << 16) | (uint32_t(b[3]) << 24);
+    return true;
+}
+
+bool feature(Controller& c, Controller::Device& hub, unsigned port, unsigned feature, bool set) {
+    size_t ignored;
+    return control(c, hub, {0x23, uint8_t(set ? 3 : 1), uint16_t(feature), uint16_t(port), 0},
+                   ignored);
+}
+}
+
+bool hub_probe(Controller& c, Controller::Device& hub, const Configuration& config, unsigned depth,
+               unsigned& count) {
+    const AlternateDescription* interface = nullptr;
+    for (unsigned i = 0; i < config.alternate_count; ++i) {
+        const auto& a = config.alternates[i];
+        if (a.alternate || a.device_class != 9)
+            continue;
+        if (interface)
+            return false;
+        interface = &a;
+    }
+    if (!interface)
+        return true;
+    if (depth >= 5 || (hub.rate != Speed::high && hub.rate != Speed::full) ||
+        interface->protocol > 2)
+        return false;
+    size_t actual;
+    if (!control(c, hub, {0xa0, 6, 0x2900, 0, 7}, actual) || actual != 7)
+        return false;
+    auto* data = page(c, hub.page + 3);
+    const unsigned bytes = data[0], ports = data[2];
+    if (data[1] != 0x29 || !ports || ports > 15 || bytes != 7 + 2 * ((ports + 8) / 8) ||
+        !control(c, hub, {0xa0, 6, 0x2900, 0, uint16_t(bytes)}, actual) || actual != bytes ||
+        data[0] != bytes || data[1] != 0x29 || data[2] != ports)
+        return false;
+    const unsigned characteristics = data[3] | unsigned(data[4]) << 8;
+    const unsigned power_delay = data[5] * 2;
+    const bool multiple = hub.rate == Speed::high && interface->protocol == 2;
+    auto* input = reinterpret_cast<uint32_t*>(page(c, hub.page));
+    const auto* output = reinterpret_cast<uint32_t*>(page(c, hub.page + 1));
+    const unsigned stride = c.capability.context64 ? 16 : 8;
+    for (unsigned i = 0; i < 33 * stride; ++i)
+        input[i] = 0;
+    input[1] = 1;
+    input[stride] = (output[0] & 0x00ffffff) | (1u << 26) | (1u << 27) |
+                    (multiple ? 1u << 25 : output[0] & (1u << 25));
+    input[stride + 1] = (output[1] & 0xffffff) | (ports << 24);
+    input[stride + 2] =
+        output[2] | (hub.rate == Speed::high ? ((characteristics >> 5) & 3) << 16 : 0);
+    Trb done;
+    if (!command(c, {iova(hub.page), 0, (12u << 10) | (uint32_t(hub.slot) << 24)}, done) ||
+        !control(c, hub, {0, 9, config.value, 0, 0}, actual))
+        return false;
+    for (unsigned port = 1; port <= ports; ++port)
+        if (!feature(c, hub, port, 8, true))
+            return false;
+    thread::sleep_until(clock::now() + uint64_t(power_delay < 20 ? 20 : power_delay) * 1000000);
+    KLOG(info, "xhci", "USB 2 hub configured slot=%u ports=%u depth=%u", uint64_t(hub.slot),
+         uint64_t(ports), uint64_t(depth));
+    for (unsigned port = 1; port <= ports; ++port) {
+        uint32_t status;
+        if (!port_status(c, hub, port, status))
+            return false;
+        if (!(status & 1))
+            continue;
+        if ((status & 8) || !feature(c, hub, port, 4, true))
+            return false;
+        const auto deadline = clock::now() + 250000000;
+        do {
+            thread::sleep_until(clock::now() + 1000000);
+            if (!port_status(c, hub, port, status) || !(status & 1) || (status & 8))
+                return false;
+            if ((status & 2) && !(status & 16) && (status & (1u << 20)))
+                break;
+        } while (clock::now() < deadline);
+        if (!(status & 2) || (status & 16) || !(status & (1u << 20)) ||
+            !feature(c, hub, port, 20, false))
+            return false;
+        thread::sleep_until(clock::now() + 10000000);
+        if (!port_status(c, hub, port, status) || (status & 3) != 3)
+            return false;
+        const auto rate = status & (1u << 9)    ? Speed::low
+                          : status & (1u << 10) ? Speed::high
+                                                : Speed::full;
+        if (rate == Speed::high && hub.rate != Speed::high)
+            return false;
+        DeviceRoute route{hub.route.route | (port << (4 * depth)), hub.port, 0};
+        const auto& protocol = c.protocols.ports[hub.port - 1];
+        for (unsigned id = 1; id <= 15; ++id) {
+            if (speed(protocol, id) != rate)
+                continue;
+            if (route.speed_id)
+                return false;
+            route.speed_id = id;
+        }
+        if (!route.speed_id)
+            return false;
+        if (rate != Speed::high) {
+            route.tt_slot = hub.rate == Speed::high ? hub.slot : hub.route.tt_slot;
+            route.tt_port = hub.rate == Speed::high ? port : hub.route.tt_port;
+            route.multiple_tt = hub.rate == Speed::high ? multiple : hub.route.multiple_tt;
+        }
+        if (!probe_device(c, route, rate, depth + 1, count))
+            return false;
+    }
+    return true;
+}
+}

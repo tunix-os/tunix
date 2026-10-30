@@ -21,10 +21,11 @@ def main():
     parser.add_argument('--qemu', type=Path, default=LOCAL_QEMU)
     parser.add_argument('--cpu', default='host,migratable=off')
     parser.add_argument('--cpu-pm', action='store_true')
+    parser.add_argument('--hub', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    label = args.vendor + ('-uefi' if args.uefi else '-bios')
+    label = args.vendor + ('-uefi' if args.uefi else '-bios') + ('-hub' if args.hub else '')
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-usb-') as directory:
@@ -35,7 +36,9 @@ def main():
                    '-display', 'none', '-monitor', 'none', '-nic', 'none',
                    '-serial', f'file:{serial}', '-snapshot', '-no-reboot', '-no-shutdown',
                    '-device', 'qemu-xhci,id=usb,msi=on,msix=off',
-                   '-device', 'usb-kbd,bus=usb.0', *iommu_flags(args.vendor),
+                   *(['-device', 'usb-hub,id=hub,bus=usb.0,port=1,ports=4'] if args.hub else []),
+                   '-device', 'usb-kbd,bus=usb.0,port=' + ('1.1' if args.hub else '1'),
+                   '-device', 'usb-mouse,bus=usb.0,port=2', *iommu_flags(args.vendor),
                    *uefi.flags(args, work)]
         if args.cpu_pm:
             command += ['-overcommit', 'cpu-pm=on']
@@ -53,12 +56,16 @@ def main():
                         raise RuntimeError(f'{label}: guest failed; see {serial}')
                     if 'tunix$ ' in text:
                         for marker in ('xhci: controller=0 command completion and remapped IRQ passed',
-                                       'DMA=active (default-deny) interrupt-remapping=active'):
+                                       'DMA=active (default-deny) interrupt-remapping=active',
+                                       'vendor=0x627 product=0x1 config-bytes=34',
+                                       f'root descriptor probe complete devices={3 if args.hub else 2}',
+                                       'keyboard interrupt report received port=5 interface=0 bytes=8',
+                                       'submitted interrupt retired by Disable Slot port=5'):
                             if marker not in text:
                                 raise RuntimeError(f'{label}: missing {marker!r}')
                         evidence['passed'] = True
                         result.write_text(json.dumps(evidence, indent=2) + '\n')
-                        print(f'PASS {label}: xHCI DMA command completion, remapped MSI and continued boot')
+                        print(f'PASS {label}: xHCI DMA/MSI, descriptors, interrupt report, submitted-transfer retirement and slot reuse')
                         break
                     time.sleep(.05)
                 else:
