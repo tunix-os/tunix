@@ -138,3 +138,14 @@ cannot be collected by another incarnation. Disconnect completes queued requests
 without issuing hardware work. Uncertain hardware failure retains DMA backing
 and contains the controller. QEMU keyboard LED output and service hotplug pass;
 native LED output remains unqualified.
+
+Stage 5 decoding foundation: the bounded userspace HID parser supports keyboard
+arrays/bitmaps, report IDs, modifiers, rollover and LED output layouts. Long HID
+items, delimiters and unsupported layouts are refused rather than guessed.
+The shared US layout handles canonical control characters, cursor/editing keys,
+locks and one bounded monotonic repeat timer. A pure PS/2 set-2 state decoder
+produces the same keyboard snapshot model and suppresses hardware typematic.
+Its initial normalized snapshot has six ordinary key slots plus modifiers.
+Sanitizer tests cover malformed/truncated/mutated descriptors, bit offsets,
+report IDs, modifier release, rollover, layout and repeat deadlines. Wiring the
+consumer and both input transports to the private terminal link follows next.

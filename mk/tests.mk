@@ -1527,3 +1527,27 @@ $(BUILD_DIR)/tests/usb_outputs_test: tests/usb_outputs_test.cpp kernel/drivers/u
 test-usb-outputs: $(BUILD_DIR)/tests/usb_outputs_test
 	"$<"
 test: test-usb-outputs
+
+$(BUILD_DIR)/tests/hid_keyboard_test: tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp userspace/services/input/hid/keyboard.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp -o "$@"
+.PHONY: test-hid-keyboard
+test-hid-keyboard: $(BUILD_DIR)/tests/hid_keyboard_test
+	"$<"
+test: test-hid-keyboard
+
+$(BUILD_DIR)/tests/input_layout_test: tests/input_layout_test.cpp userspace/services/input/layout.cpp userspace/services/input/layout.hpp userspace/services/input/hid/keyboard.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer tests/input_layout_test.cpp userspace/services/input/layout.cpp -o "$@"
+.PHONY: test-input-layout
+test-input-layout: $(BUILD_DIR)/tests/input_layout_test
+	"$<"
+test: test-input-layout
+
+$(BUILD_DIR)/tests/ps2_keys_test: tests/ps2_keys_test.cpp kernel/include/kernel/ps2_keys.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include "$<" -o "$@"
+.PHONY: test-ps2-keys
+test-ps2-keys: $(BUILD_DIR)/tests/ps2_keys_test
+	"$<"
+test: test-ps2-keys

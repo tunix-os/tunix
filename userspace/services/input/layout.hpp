@@ -1,0 +1,25 @@
+#pragma once
+#include "hid/keyboard.hpp"
+
+namespace input {
+using Emit = bool (*)(void*, const uint8_t*, size_t);
+
+// One seat merges keys from all keyboard interfaces before applying modifiers.
+// Repeated hardware reports do not repeat characters; one monotonic timer does.
+class Layout {
+public:
+    bool update(const hid::Keys&, uint64_t now, Emit, void*);
+    bool tick(uint64_t now, Emit, void*);
+    void reset();
+
+    uint8_t leds() const {
+        return locks_;
+    }
+
+private:
+    hid::Keys keys_;
+    uint8_t locks_ = 0, repeat_ = 0;
+    uint64_t next_ = 0;
+    bool emit(unsigned usage, Emit, void*);
+};
+}
