@@ -13,7 +13,7 @@ and [hardware delegation](hardware-delegation.md).
 | 4. Input-service authority | Signed role 5, private interface snapshots, copied report queue and asynchronous bounded HID output requests implemented. No userspace MMIO/DMA/IRQ grants. |
 | 5. Keyboard interpretation | Bounded HID arrays/bitmaps/IDs, US layout, modifiers, rollover, repeat and LED reports implemented. PS/2 normalizes key state into the same service when USB_BOOT is enabled. |
 | 6. Terminal integration | Private process-bound shared ring, peer closure/re-enrollment, inert fork inheritance and ordinary terminal foreground/line/signal handling implemented. |
-| 7. Qualification | Host sanitizer suite, explicit MWAITX service execution, QEMU USB-only raw/canonical input and BusyBox job control pass. Final emulator matrix and persistent native shell remain in progress. |
+| 7. Qualification | Host sanitizer suite and explicit MWAITX/AUTO/masked service execution pass. Final BIOS/UEFI Intel/AMD runtime matrix passes, including service restart and three hotplug generations. USB-only canonical/raw input and BusyBox job control pass the same four profiles. Persistent native shell/LED qualification still awaits the next hardware boot. |
 
 The initial implementation intentionally bounds controller/interface counts and
 contains an entire controller on uncertain transfers or malformed devices.

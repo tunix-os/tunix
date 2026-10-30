@@ -9,6 +9,9 @@ ext2 ownership/ACLs and an opt-in disk root. `make run` launches BusyBox sh; `BA
 pipes, socket pairs, scoped services, shared backing/rings
 and the POSIX/SysV IPC subsets are described in [the IPC contract](ipc.md). [VFS and keyboard design](vfs.md) records backend
 boundaries and the current file/terminal subset.
+[USB input](usb.md) keeps controller DMA and transfer retirement in the kernel,
+with HID/layout/repeat in an authenticated userspace service and a private shared
+link to the terminal. Applications retain ordinary terminal descriptors.
 [Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The default scheduler
 is CPU-local EEVDF; `SCHED_POLICY=fifo` retains the original comparison policy.
 Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback for unknown
@@ -481,7 +484,8 @@ configuration embedded. Firmware/GRUB read FAT; tunix needs no disk filesystem.
 OVMF runners use a private temporary variable store and the ordinary disk boot
 path, never QEMU's direct kernel loader. `make test-uefi QEMU_CPUS=2` reaches
 BusyBox (or Bash/keytest with `BASH=1`/`BUSYBOX=0`), while `test-keyboard-uefi` injects PS/2 keys and
-checks actual screenshot pixels. Secure Boot, EFI runtime services and USB input
+checks actual screenshot pixels. Opt-in [USB input](usb.md) uses the same terminal
+service through a private input-service ring. Secure Boot and EFI runtime services
 are not implemented.
 
 `make diagnostic-uefi` selects a separate signed diagnostic init, retaining full

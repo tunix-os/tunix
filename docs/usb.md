@@ -100,3 +100,11 @@ entry. Deploy only through the established one-time GRUB workflow after reading
 [native qualification](n100-hardware.md). The firmware framebuffer is a temporary
 kernel-owned arrangement; native graphics and userspace display isolation remain
 separate work. Hardware qualification status belongs in that report.
+
+The 2026-10-30 functional matrix passed runtime generation/retirement checks,
+USB-only canonical/raw input and BusyBox job control on BIOS and UEFI with both
+VT-d and AMD-Vi. Runtime tests synchronize the fork probe before killing the
+input service and retry EAGAIN within a fixed bound while the reaper releases
+its retained instance charge. Host sanitizer tests and MWAITX/AUTO/masked service
+execution passed separately. These are emulator functional results; persistent
+native shell, LED and physical reconnect validation remain pending.

@@ -182,6 +182,10 @@ extern "C" int main() {
     if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status))
         return 8;
     puts("input-test: fork inherited closed mappings and no raw-input authority");
+    // Tell init the fork child has been collected before its retirement test.
+    // Link readiness alone can become visible while that child is still alive.
+    if (kill(getpid(), SIGSTOP))
+        return 8;
 #endif
     for (;;) {
         if (!terminal_link.connect())

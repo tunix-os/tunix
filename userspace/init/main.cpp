@@ -1340,11 +1340,18 @@ extern "C" int main(int argc, char** argv, char**) {
     check(tunix_input_service(TU_INPUT_BIND, nullptr) == -1 && errno == EPERM, "init cannot consume raw USB input");
     auto input_pid = tunix_service_start(TU_ROLE_INPUT);
     check(input_pid > 0, "input service launch");
-    const auto input_ready = [] {
+    const auto input_ready = [&] {
         unsigned attempts = 0;
         while (tunix_input_service(TU_INPUT_STATUS, nullptr) == 0 && attempts++ < 500)
             delay(10000000);
         check(tunix_input_service(TU_INPUT_STATUS, nullptr) == 1, "input service link readiness");
+#if TUNIX_USB_RUNTIME_TEST
+        int status;
+        check(waitpid(input_pid, &status, WUNTRACED) == input_pid && WIFSTOPPED(status) &&
+                  WSTOPSIG(status) == SIGSTOP,
+              "input service completed fork probe");
+        check(kill(input_pid, SIGCONT) == 0, "input service resume");
+#endif
     };
     input_ready();
 #if TUNIX_USB_RUNTIME_TEST
@@ -1353,7 +1360,16 @@ extern "C" int main(int argc, char** argv, char**) {
     check(waitpid(input_pid, &input_status, 0) == input_pid && WIFSIGNALED(input_status),
           "input service retired status");
     check(tunix_input_service(TU_INPUT_STATUS, nullptr) == 0, "input link closed on peer exit");
-    input_pid = tunix_service_start(TU_ROLE_INPUT);
+    // waitpid can precede the reaper's final process-pin release. The role
+    // ceiling deliberately retains that charge until actual reclamation.
+    input_pid = -1;
+    for (unsigned attempt = 0; attempt < 500; ++attempt) {
+        input_pid = tunix_service_start(TU_ROLE_INPUT);
+        if (input_pid > 0)
+            break;
+        check(errno == EAGAIN, "input service replacement admission");
+        delay(1000000);
+    }
     check(input_pid > 0, "input service replacement");
     input_ready();
     print("input-test: peer retirement and fresh service enrollment passed\n");

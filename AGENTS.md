@@ -106,11 +106,29 @@ in numbered three-second pages after a ten-second init interval. Each cycle star
 data, distinguishing feature advertisement from active state. Use `tools/linkr_record.py` for bounded timestamped JPEG recording with the
 Linkr skill/environment credentials; it sends no control input. Physical
 deployment remains a separate stage; AMD MWAITX tests do not qualify N100 WAITPKG.
-The 2026-10-30 physical N100 diagnostic boot reached signed PID 1 and completed
-its timer/console preflight, with all 14 AML blobs and 20 PCI functions discovered.
-Read docs/diagnostic-uefi.md for retained screenshots and remaining gates: this
-successful boot used the reference common clock, so physical WAITPKG remains
-unqualified; physical DMA takeover, USB input and NVMe are still separate work.
+The native N100 report in docs/n100-hardware.md records qualified common-TSC,
+WAITPKG timing/store-wake, two active VT-d units, restricted firmware display,
+and protected xHCI diagnostic keyboard report/slot retirement. Persistent USB
+service/shell qualification is tracked separately there. These results do not
+qualify general physical assignment, native storage or NVMe.
+
+## USB input
+
+Read docs/usb.md before extending USB transport, HID interpretation or input
+service authority. USB_BOOT=1 is opt-in and currently excludes concurrent managed
+NIC grants. Kernel xHCI workers retain DMA/IRQ ownership; hard IRQ only acknowledges
+and wakes. Unknown completion or uncertain retirement retains controller backing.
+The signed input role (ID 5) receives copied reports and bounded Output requests,
+with no MMIO/DMA grants. It implements HID decoding, US layout, repeat and USB LEDs.
+PS/2 snapshots join the same path when enabled. The private three-page input/terminal
+ring has process-bound mappings, inert fork inheritance and coordinated peer closure;
+ordinary apps still use terminal descriptors and cannot subscribe to raw input.
+Run test-usb-runtime[-uefi], test-usb-keyboard[-uefi] and test-usb-shell[-uefi]
+sequentially with IOMMU_TEST_VENDOR=intel and amd. USB_TEST_HUB=1 exercises hubs;
+USB_TEST_PS2=1 adds mixed-path coverage to runtime tests. Host USB/HID policy tests
+are in make test. usb-hardware-uefi builds an isolated exact-board N100 payload;
+it does not install or change boot entries. Native screenshots must be transcribed,
+visually checked and deleted after retaining concise evidence.
 
 ## Collaboration and execution
 
@@ -142,7 +160,7 @@ unqualified; physical DMA takeover, USB input and NVMe are still separate work.
 | `kernel/proc/` | Process ownership, EEVDF/FIFO schedulers, preemption, waits and synchronization |
 | `kernel/irq/` | Timer queues, deferred queues and CPU-affine workers |
 | `kernel/firmware/` | ACPI parsing and platform discovery |
-| `kernel/drivers/` | VGA/RGB display, COM1 serial, PS/2, AHCI and reusable storage/USB handoff protocols |
+| `kernel/drivers/` | VGA/RGB display, COM1 serial, PS/2, AHCI, USB/xHCI and reusable handoff protocols |
 | `kernel/platform/` | Bounded Q35 and AZW N100 board policy, firmware quirks and physical handoff |
 | `kernel/block/` | Checked block requests, FIFO/lifetime policy and immutable device registry |
 | `kernel/tty/` | Terminal authority, service broker and direct-mapping lifetime |
@@ -520,7 +538,8 @@ Select AP trampoline storage from usable low RAM. Preserve explicit protected
 kernel aliases for EFI-reserved ELF backing. Validate framebuffer tag arithmetic,
 exclude its pages from allocation/WB aliases, and use supervisor NX/UC mappings.
 The console supports 24/32-bit RGB, at least 640x400, at most 64 MiB, with an
-80x25 text grid. USB input, EFI runtime services and Secure Boot are out of scope.
+80x25 text grid. Opt-in USB input is described in docs/usb.md. EFI runtime
+services and Secure Boot are out of scope.
 
 ## CPU and state contracts
 
@@ -782,8 +801,9 @@ IRQ chains, ACPI source overrides, bounded controller polling and IRQ-core EOI.
 Terminal waits hold no file/terminal mutex while sleeping; signals/termination
 wake readers, and checked EFAULT copies must not consume queued input.
 Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control and ISIG are
-implemented. USB/mouse, LED updates, extra layouts, pathname IPC and general
-userspace filesystem/device adapters remain deferred.
+implemented. USB_BOOT=1 routes normalized PS/2 state through the signed input
+service alongside USB keyboards; see docs/usb.md. Mouse input, PS/2 LEDs, extra
+layouts, pathname IPC and general userspace filesystem/device adapters remain deferred.
 
 ## VM/isolation/loader validation additions
 

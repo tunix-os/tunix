@@ -17,6 +17,8 @@ bounded dispatch protection and bounded LLC peer assistance.
 `SCHED_POLICY=fifo` retains the simple FIFO policy for experiments; see [the scheduler comparison](docs/scheduler-comparison.md)
 for validation, benchmark results and remaining LLC policy work. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a signed userspace canonical/noncanonical terminal service.
+Opt-in [USB input](docs/usb.md) adds protected kernel xHCI transport, userspace HID
+interpretation and a private shared link to that terminal service.
 Eligible foreground programs use [direct shared terminal I/O](docs/terminal-direct.md)
 through libc, with kernel-controlled lifetime and mediated fallback.
 Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
@@ -261,7 +263,8 @@ GRUB exits EFI boot services and supplies the memory map, ACPI data and
 framebuffer. Tunix uses its existing protected-mode entry, then enters long mode;
 no EFI stub or runtime-service dependency is needed. A supported RGB framebuffer
 (24/32-bit, at least 640x400) provides an 80x25 text console and software cursor.
-COM1 diagnostics and PS/2 input remain available. USB keyboards, Secure Boot,
+COM1 diagnostics and PS/2 input remain available. Opt-in [USB keyboard support](docs/usb.md)
+uses kernel xHCI transport and a signed userspace input service. Secure Boot,
 EFI runtime services and accelerated graphics are outside this implementation.
 See [boot architecture](docs/design.md#boot-and-protection) for memory contracts.
 
@@ -317,7 +320,7 @@ kernel/mm/           Physical/virtual allocation, heap and scheduling checkpoint
 kernel/proc/         Process ownership, EEVDF/FIFO schedulers, preemption and waits
 kernel/irq/          Timers and CPU-affine deferred work
 kernel/firmware/     ACPI discovery, runtime and embedded-controller support
-kernel/drivers/      VGA/RGB display, COM1, PS/2 keyboard and kernel AHCI
+kernel/drivers/      VGA/RGB display, COM1, PS/2, kernel AHCI and USB/xHCI
 kernel/fs/           Kernel VFS, embedded root, devfs and descriptor ownership
 kernel/tty/          Terminal authority, service broker and direct mappings
 kernel/include/      Kernel interfaces and hardware policies
