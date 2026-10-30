@@ -47,6 +47,7 @@ KERNEL_OBJS += $(UACPI_OBJS)
 GPR_OBJS += $(UACPI_OBJS)
 endif
 $(BUILD_DIR)/kernel/firmware/pci_intx_resources.o $(BUILD_DIR)/kernel/firmware/pci_intx.o $(BUILD_DIR)/kernel/firmware/ec.o $(BUILD_DIR)/kernel/firmware/namespace.o $(BUILD_DIR)/kernel/firmware/acpi_work.o $(BUILD_DIR)/kernel/firmware/acpi_io.o $(BUILD_DIR)/kernel/firmware/acpi_events.o $(BUILD_DIR)/kernel/tests/acpi_runtime.o $(BUILD_DIR)/kernel/firmware/root_resources.o: CPPFLAGS += $(UACPI_FLAGS)
+$(BUILD_DIR)/kernel/firmware/acpi_memory_region.o: CPPFLAGS += $(UACPI_FLAGS)
 $(BUILD_DIR)/third_party/uacpi/source/default_handlers.o: CPPFLAGS += -Duacpi_install_default_address_space_handlers=tunix_acpi_install_builtin_handlers -Duacpi_install_address_space_handler_with_flags=tunix_acpi_install_builtin_handler -Duacpi_kernel_map=tunix_acpi_map_registers -Duacpi_kernel_unmap=tunix_acpi_unmap_registers
 $(BUILD_DIR)/third_party/uacpi/source/io.o: CPPFLAGS += -Duacpi_kernel_map=tunix_acpi_map_registers -Duacpi_kernel_unmap=tunix_acpi_unmap_registers
 $(BUILD_DIR)/third_party/uacpi/%.o: third_party/uacpi/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags

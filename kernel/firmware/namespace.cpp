@@ -515,6 +515,7 @@ uacpi_status uacpi_install_address_space_handler_with_flags(uacpi_namespace_node
                                                             uacpi_region_handler, uacpi_handle,
                                                             uacpi_u16);
 void tunix_acpi_install_builtin_handlers();
+uacpi_status tunix_acpi_memory_region(uacpi_region_op, uacpi_handle);
 
 uacpi_status tunix_acpi_install_builtin_handler(uacpi_namespace_node* node,
                                                 uacpi_address_space space,
@@ -525,6 +526,18 @@ uacpi_status tunix_acpi_install_builtin_handler(uacpi_namespace_node* node,
     if (space == UACPI_ADDRESS_SPACE_TABLE_DATA) {
         handler = query_region;
         context = nullptr;
+    }
+    if (space == UACPI_ADDRESS_SPACE_SYSTEM_MEMORY) {
+        // The pinned built-in memory handler has no private handler context.
+        // Keep its entry point boot-long so ordinary RAM/MMIO still delegates
+        // to upstream while ECAM aliases use our checked PCI callbacks.
+        static uacpi_region_handler memory_handler;
+        if (context || (memory_handler && memory_handler != handler)) {
+            return UACPI_STATUS_INVALID_ARGUMENT;
+        }
+        memory_handler = handler;
+        handler = tunix_acpi_memory_region;
+        context = &memory_handler;
     }
     return uacpi_install_address_space_handler_with_flags(node, space, handler, context, flags);
 }

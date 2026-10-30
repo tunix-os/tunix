@@ -890,7 +890,8 @@ bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count) {
 
 // Reserve device VA before installing leaves. Keep that reservation until
 // rollback or unmap has invalidated every CPU's cached translation.
-static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmware) {
+static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmware,
+                                  FirmwareAccess access = FirmwareAccess::read_write) {
     if (!allocation_context())
         return {};
     VmGuard transaction(domain_mask(device_mapping_base));
@@ -924,12 +925,16 @@ static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmwar
                                reinterpret_cast<uintptr_t>(kernel_end) - kernel_base};
             FirmwareMemory policy;
             Mapping alias;
-            allowed = boot_information().firmware_memory(page, policy) && policy.writable &&
+            allowed = boot_information().firmware_memory(page, policy) &&
+                      (policy.writable || access != FirmwareAccess::read_write) &&
                       !(page.begin < kernel.end && kernel.begin < page.end) &&
                       !(page.begin < retained_info.end && retained_info.begin < page.end) &&
                       !(physical < direct_capacity && query({direct_base + physical}, alias));
             if (policy.write_back) {
                 flags &= ~uncached;
+            }
+            if (!policy.writable || access == FirmwareAccess::read_only) {
+                flags &= ~writable;
             }
         } else {
             allowed = borrowed_allowed(physical, Access::read_write, Cache::uncached);
@@ -953,8 +958,8 @@ DeviceMapping map_device(PhysicalAddress pa, size_t count) {
     return map_borrowed(pa, count, false);
 }
 
-DeviceMapping map_firmware(PhysicalAddress pa, size_t count) {
-    return map_borrowed(pa, count, true);
+DeviceMapping map_firmware(PhysicalAddress pa, size_t count, FirmwareAccess access) {
+    return map_borrowed(pa, count, true, access);
 }
 
 bool unmap_device(DeviceMapping mapping) {

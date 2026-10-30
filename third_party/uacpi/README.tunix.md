@@ -102,3 +102,10 @@ Local patches, to review explicitly when updating upstream:
 `make test-uacpi-registers` compiles those production implementations into an
 ASan/UBSan host harness, checking memory/I/O PM1 splitting, mapping outside locks,
 allocation-free runtime lookup, absent registers, error propagation and cleanup.
+
+Tunix wraps the installed built-in SystemMemory handler at the existing install
+interception point. Single-function ECAM regions delegate to the kernel PCI
+callbacks, preserving configuration ownership and write policy. Other regions
+retain the upstream memory handler. This adapter lives in
+`kernel/firmware/acpi_memory_region.cpp`; it does not patch vendor source.
+`make test-acpi-memory-region` covers routing, delegation and context lifetime.

@@ -72,6 +72,33 @@ bool valid_ecam_layout(const acpi::Ecam* entries, size_t count) {
     return true;
 }
 
+EcamRegion decode_ecam_region(const acpi::Ecam* entries, size_t count, uint64_t physical,
+                             uint64_t bytes, Address& address, uint16_t& offset) {
+    address = {};
+    offset = 0;
+    if (!bytes || bytes > UINT64_MAX - physical || !valid_ecam_layout(entries, count)) {
+        return EcamRegion::invalid;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t begin, end;
+        if (!ecam_bounds(entries[i], begin, end)) {
+            return EcamRegion::invalid;
+        }
+        if (physical >= end || physical + bytes <= begin) {
+            continue;
+        }
+        if (physical < begin || physical + bytes > end || bytes > 4096 - (physical & 4095)) {
+            return EcamRegion::invalid;
+        }
+        const auto relative = physical - entries[i].base;
+        address = {entries[i].segment, uint8_t(relative >> 20),
+                   uint8_t((relative >> 15) & 31), uint8_t((relative >> 12) & 7)};
+        offset = relative & 4095;
+        return EcamRegion::configuration;
+    }
+    return EcamRegion::memory;
+}
+
 namespace {
 struct Scan {
     Config config;

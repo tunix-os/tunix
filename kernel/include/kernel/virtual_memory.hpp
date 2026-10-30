@@ -86,7 +86,11 @@ DeviceMapping map_device(PhysicalAddress pa, size_t count);
 // Live firmware pages use the immutable boot memory cache policy. This grants
 // mapping ownership only; callers must separately own the firmware resource.
 // Never aliases allocator/loader/kernel memory. Released with unmap_device.
-DeviceMapping map_firmware(PhysicalAddress pa, size_t count);
+enum class FirmwareAccess { read_write, read_only, preserve_permissions };
+// read_write requires every page writable; preserve_permissions retains each
+// page's firmware protection. read_only may further restrict a writable page.
+DeviceMapping map_firmware(PhysicalAddress pa, size_t count,
+                           FirmwareAccess access = FirmwareAccess::read_write);
 bool unmap_device(DeviceMapping mapping);
 // Boot or ordinary thread context, no external locks. Serialized scratch
 // mappings retire through the normal VM domain/shootdown path. Copies at most

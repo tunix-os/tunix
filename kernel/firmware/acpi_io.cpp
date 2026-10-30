@@ -102,6 +102,21 @@ void check_mmio(void* pointer, unsigned width, bool write) {
         // AML _STA commonly reads the HPET identity. Permit observation, but
         // the kernel clock driver retains exclusive ownership of writes.
         if (write && map.registers) {
+            // The mapping may contain both writable and read-only firmware
+            // pages. Reject the complete store before issuing a bus access,
+            // including a native-width store straddling a page boundary.
+            const auto first = physical & ~4095ull;
+            const auto last = (physical + width - 1) & ~4095ull;
+            for (auto page = first;; page += 4096) {
+                memory::FirmwareMemory policy;
+                if (!memory::boot_information().firmware_memory({page, page + 4096}, policy) ||
+                    !policy.writable) {
+                    debug::panic("acpi", "firmware write to read-only region");
+                }
+                if (page == last) {
+                    break;
+                }
+            }
             const auto& p = acpi::platform();
             for (size_t i = 0; i < p.hpet_count; ++i) {
                 if (overlaps({physical, physical + width}, p.hpets[i].registers.address, 4096)) {
@@ -202,16 +217,30 @@ void untrack_firmware_view(void* pointer, size_t bytes) {
 
 extern "C" {
 void* tunix_acpi_map_registers(uacpi_phys_addr address, uacpi_size bytes) {
-    device::Range range;
-    if (!TUNIX_ACPI_HARDWARE || !bytes || bytes > 1024 * 1024 ||
-        !device::Range::from_size(address, bytes, range) || !memory_allowed(range) ||
-        !device::reserve_ownership({device::SpaceKind::memory, 0}, range, 0)) {
+    // Preserve the first failing admission stage in the boot transcript. AML
+    // otherwise reports only "failed to map memory", hiding policy failures
+    // behind subsequent missing-object and table-load errors.
+    auto reject = [&](const char* reason) -> void* {
+        KLOG(error, "acpi", "register map rejected address=%x bytes=%u reason=%s",
+             uint64_t(address), uint64_t(bytes), reason);
         denied();
         return UACPI_MAP_FAILED;
+    };
+    device::Range range;
+    if (!TUNIX_ACPI_HARDWARE || !bytes || bytes > 1024 * 1024 ||
+        !device::Range::from_size(address, bytes, range)) {
+        return reject("profile-or-range");
+    }
+    if (!memory_allowed(range)) {
+        return reject("protected-hardware");
+    }
+    if (!device::reserve_ownership({device::SpaceKind::memory, 0}, range, 0)) {
+        return reject("ownership");
     }
     void* pointer = UACPI_MAP_FAILED;
     const size_t offset = address & 4095;
-    auto mapping = memory::map_firmware({address - offset}, (offset + bytes + 4095) / 4096);
+    auto mapping = memory::map_firmware({address - offset}, (offset + bytes + 4095) / 4096,
+                                       memory::FirmwareAccess::preserve_permissions);
     if (mapping.base) {
         pointer = publish_mapping(mapping, address, bytes, true);
         if (pointer == UACPI_MAP_FAILED && !memory::unmap_device(mapping)) {
@@ -219,7 +248,25 @@ void* tunix_acpi_map_registers(uacpi_phys_addr address, uacpi_size bytes) {
         }
     }
     if (pointer == UACPI_MAP_FAILED) {
-        denied();
+        // Inspect immutable boot policy after the mapper has released its VM
+        // locks. Never print from inside a page-table transaction just to
+        // diagnose a failed mapping.
+        if (!mapping.base) {
+            const size_t pages = (offset + bytes + 4095) / 4096;
+            for (size_t i = 0; i < pages; ++i) {
+                const uint64_t page = address - offset + i * 4096;
+                memory::FirmwareMemory policy;
+                const bool valid = page <= UINT64_MAX - 4096 &&
+                    memory::boot_information().firmware_memory({page, page + 4096}, policy);
+                if (!valid) {
+                    KLOG(error, "acpi", "firmware page=%x admitted=%u writable=%u WB=%u NVS=%u",
+                         page, uint64_t(valid), uint64_t(policy.writable),
+                         uint64_t(policy.write_back), uint64_t(policy.nvs));
+                    return reject("firmware-page-policy");
+                }
+            }
+        }
+        return reject(mapping.base ? "live-map-slots" : "virtual-mapping");
     }
     return pointer;
 }

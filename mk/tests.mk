@@ -1361,3 +1361,13 @@ test-busybox-fat32 test-busybox-fat32-uefi: busybox-fat32-images
 .PHONY: test-busybox-recovery
 test-busybox-recovery: busybox-root-images
 	$(PYTHON) tools/busybox_recovery_test.py --build-dir "$(BUILD_DIR)/busybox-root" --vendor "$(IOMMU_TEST_VENDOR)"
+
+.PHONY: test-acpi-memory-region
+test: test-acpi-memory-region
+test-acpi-memory-region: $(BUILD_DIR)/tests/acpi_memory_region_test
+	$<
+$(BUILD_DIR)/tests/acpi_memory_region_test: tests/acpi_memory_region_test.cpp kernel/firmware/acpi_memory_region.cpp kernel/pci/discovery.cpp kernel/include/kernel/pci.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Ithird_party/uacpi/include \
+	  -DTUNIX_ACPI_NAMESPACE=1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/acpi_memory_region_test.cpp kernel/firmware/acpi_memory_region.cpp kernel/pci/discovery.cpp -o "$@"

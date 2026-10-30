@@ -5,7 +5,11 @@ Read-only survey on 2026-10-29, at tunix `36ae568`. This machine and the Ryzen
 platform; [Intel VM validation](intel-validation.md) records the separate KVM
 qualification. USB/input implementation is explicitly deferred to the next project.
 
-**The current kernel is not ready for a normal protected boot on this machine.**
+**The diagnostic profile reaches userspace; physical DMA protection remains unqualified.**
+On 2026-10-30 the screenshot-first UEFI boot completed after adding checked AML
+ECAM access and read-only firmware views. See [physical diagnostic results](diagnostic-uefi.md#first-complete-physical-diagnostic-boot).
+The successful boot used the reference common clock; native WAITPKG execution
+still needs common-TSC/CPL3 qualification.
 The initial survey reproduced an early ACPI parser rejection. The preparation
 changes below fix that rejection and extend VT-d format handling. Physical AML
 execution and device ownership/handoff remain unqualified.

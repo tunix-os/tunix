@@ -25,8 +25,13 @@ bool runtime_memory_self_test() {
     }
     auto first = memory::map_firmware({page}, 1);
     auto second = memory::map_firmware({page}, 1);
-    const memory::DeviceMapping mappings[]{first, second};
-    bool ok = first.base && second.base && first.base != second.base;
+    // Explicit read-only aliases must retain the same cache type and physical
+    // backing while clearing the actual leaf's write bit, not merely trusting
+    // the AML access checker to refuse stores.
+    auto read_only = memory::map_firmware({page}, 1, memory::FirmwareAccess::read_only);
+    const memory::DeviceMapping mappings[]{first, second, read_only};
+    bool ok = first.base && second.base && read_only.base && first.base != second.base &&
+              read_only.base != first.base && read_only.base != second.base;
     for (auto mapping : mappings) {
         if (!mapping.base) {
             continue;
@@ -34,7 +39,8 @@ bool runtime_memory_self_test() {
         memory::Mapping leaf;
         ok &= memory::query({reinterpret_cast<uintptr_t>(mapping.base)}, leaf) &&
               leaf.physical.value == page && !leaf.executable &&
-              leaf.access == memory::Access::read_write &&
+              leaf.access == (mapping.base == read_only.base ? memory::Access::read_only
+                                                            : memory::Access::read_write) &&
               (leaf.cache == memory::Cache::write_back) == policy.write_back;
         const auto* bytes = static_cast<const volatile uint8_t*>(mapping.base) + (physical & 4095);
         for (unsigned i = 0; i < sizeof(header) && (physical & 4095) + i < 4096; ++i) {

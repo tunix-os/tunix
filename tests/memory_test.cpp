@@ -203,6 +203,13 @@ void firmware_memory_tests() {
     restricted.put64(tag + 48, 8 | 0x20000); // Read-only EFI memory.
     assert(restricted.parse(info));
     assert(info.firmware_memory({0x200000, 0x201000}, policy) && !policy.writable);
+    restricted.put64(tag + 48, 8 | 0x1000); // EFI write-protect also permits reads only.
+    assert(restricted.parse(info));
+    assert(info.firmware_memory({0x200000, 0x201000}, policy) && !policy.writable &&
+           policy.write_back);
+    restricted.put64(tag + 48, 8 | 0x2000); // Read-protect must still reject the view.
+    assert(restricted.parse(info));
+    assert(!info.firmware_memory({0x200000, 0x201000}, policy));
     restricted.put64(tag + 48, 4); // WT-only cannot silently become WB/UC.
     assert(restricted.parse(info));
     assert(!info.firmware_memory({0x200000, 0x201000}, policy));

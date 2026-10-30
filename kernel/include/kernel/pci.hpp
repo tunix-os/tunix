@@ -78,6 +78,11 @@ bool ecam_address(const acpi::Ecam& allocation, Address address, uint16_t offset
 bool ecam_bounds(const acpi::Ecam&, uint64_t& begin, uint64_t& end);
 const acpi::Ecam* ecam_for_bus(const acpi::Ecam*, size_t, uint16_t segment, uint8_t bus);
 bool valid_ecam_layout(const acpi::Ecam*, size_t);
+// Classify an AML SystemMemory extent without touching hardware. Only one
+// complete function may be routed; partial overlaps never fall back to RAM.
+enum class EcamRegion { memory, configuration, invalid };
+EcamRegion decode_ecam_region(const acpi::Ecam*, size_t, uint64_t physical,
+                             uint64_t bytes, Address&, uint16_t& offset);
 // Explicit root providers only; MCFG is not a root provider. One caller owns
 // output throughout discovery. On failure count=0; no partial inventory publishes.
 Error discover(Config config, const Root* roots, size_t count, Inventory& output);

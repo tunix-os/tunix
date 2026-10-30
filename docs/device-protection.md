@@ -934,6 +934,24 @@ uACPI's register spinlock. Two documented vendor changes preserve SystemMemory
 when splitting PM1 event blocks and eagerly map fixed registers; invalid advertised
 register mappings fail initialization. See `third_party/uacpi/README.tunix.md`.
 
+AML SystemMemory regions wholly inside one firmware MCFG function now route
+through the existing PCI callbacks. The adapter decodes segment/BDF/offset from
+validated MCFG allocations, acquires normal configuration ownership, and retains
+the PCI handle until region detach. Partial ECAM overlaps, ambiguous layouts,
+cross-function regions and unsupported transaction widths reject; ordinary
+memory still delegates to the built-in handler. PCI header write restrictions
+apply equally to these aliases. There is no general writable ECAM mapping exposed
+to AML. `test-acpi-memory-region` checks routing, delegation, bounds and failed
+attachment cleanup under ASan/UBSan.
+
+Live SystemMemory mappings preserve each firmware page's write protection and
+WB/UC cache policy. Read-only regions can be read without requesting writable
+aliases; native AML stores validate every touched page before issuing the access.
+Read-protected, allocator, loader, kernel and framebuffer pages remain excluded.
+FACS and callers requiring writes retain the strict writable mapping default.
+The ACPI runtime mapping test checks a real read-only PTE, matching bytes/cache
+policy and retirement alongside two writable aliases.
+
 ### Firmware ownership and remapper coordination
 
 A generic, allocation-free ownership index now arbitrates firmware and device

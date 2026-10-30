@@ -157,7 +157,8 @@ occurrences. Step 2 also exposed and fixed a different issue: simultaneous NMI
 reporters could freeze ordinary output while the fatal renderer was busy. The
 reserved status band passed that case. Step 2 evidence is under
 `build/diagnostic-stage2` and `build/diagnostic/screen-results`.
-No physical deployment or boot has been validated yet.
+The first physical deployment and boot attempt are recorded below; full
+initialization has not passed.
 
 ## Hardware overview
 
@@ -208,3 +209,150 @@ It has not been installed. Before deployment, inspect the generated GRUB script'
 provides input/capture, not a documented power-cycle operation. A later desktop
 trial achieved 1.5 fps with no failures, so capture rate is variable and the
 repeating guest report is essential. All retained journal image hashes checked.
+
+## First physical N100 boot (2026-10-30)
+
+Committed source `da5c289` produced standalone EFI SHA-256
+`7bdc06b8346a9953a32e5f383ba2cb5b430102ba51b63a9882e4d9cc3961927a`.
+A fresh framebuffer-only OVMF smoke passed in
+`build/diagnostic/screen-results/run-4tf9kwb3` before deployment.
+The payload was copied to `/tunix/diagnostic/tunix-diagnostic.efi` on the existing
+ext2 TUNIX volume and its on-disk hash verified. `/boot/grub/custom.cfg` now
+contains the separately syntax-checked `tunix-diagnostic` chainloader entry.
+The Linux default configuration was unchanged. `grub-reboot tunix-diagnostic`
+set `next_entry`; the inspected generated GRUB script clears/saves that variable
+before booting. GNOME inhibited the initial reboot; `systemctl reboot -i`
+initiated the requested reboot. The temporary payload HTTP server was stopped.
+
+Linkr evidence is under `build/linkr/recording-o9m64u1n` (original JPEGs and
+per-request journal). The physical boot reached phase 17, ACPI namespace and
+hardware runtime initialization, then stopped with a stable fatal band:
+`acpi: initialization failed; firmware state retained`.
+Frames 223 and 236 show the high-address framebuffer working at 800x600,
+ACPI PM reference / 806400000-Hz TSC, four CPUs online, PCID enabled and
+validated common TSC. These observations do not qualify userspace WAITPKG.
+Frames 246, 250 and 256 capture SystemMemory operation-region mapping failures,
+including BGNV, ITNV and CNVW.CWAR, followed by AML table-load failures.
+The namespace reports adapter-failure=1 and roots=0. No userspace completion,
+PCI enumeration or physical IOMMU activation is established by this attempt.
+
+The exact mapping rejection is not yet diagnosed. Check the live-register
+adapter's range/ownership admission and firmware page/cache policy with explicit
+rejection diagnostics; do not bypass these checks merely to load the namespace.
+After a manual power cycle, Linkr confirmed Linux returned. A subsequent
+`grub-editenv` check showed `next_entry=` empty, verifying consumption of the
+one-time selection.
+
+### Mapping rejection diagnosis
+
+The second physical boot used EFI SHA-256
+`43cedba8b6c7eca3c45cb2db47454c20eba848796821d6cc2a8a27d7e78a96c0`.
+The ACPI adapter now logs the failing admission stage and, for rejected firmware
+pages, the immutable boot policy after VM locks have been released. Admission
+rules are unchanged. The framebuffer-only smoke passed in
+`build/diagnostic/screen-results/run-mehiek5o`, and all 168 audited production
+objects retained the GPR-only contract.
+
+`build/linkr/recording-7v7hw4zk` retained 310 successful captures and nine recorded
+failures. Frame 143 identifies the first rejection: `\GMIO.PXCS`, address
+`0xc00e2000`, length 32, `protected-hardware`. Frame 154 identifies
+`\_SB.PC00.CNVW.CWAR`, address `0xc00a3000`, length 256, with the same reason.
+Both fall within the firmware MCFG aperture. SystemMemory currently rejects
+ECAM aliases so AML cannot bypass configuration ownership and access policy.
+Frames 146/150 additionally show BGNV/ITNV targeting `0xffff0000`, length 43605,
+with admitted=1, writable=0, WB=1, NVS=0. These may be secondary to the earlier
+failed AML method; their root cause has not been established.
+
+The next step is to inspect GMIO and related AML, then implement a checked
+SystemMemory-to-PCI access adapter if those accesses require it. Preserve
+MCFG ambiguity/range checks, configuration ownership, access widths and existing
+PCI write restrictions. Do not permit unrestricted writable ECAM mappings or
+make the later read-only range writable. The second boot remains a captured
+phase-17 failure; another manual reset was requested.
+
+### Checked ECAM SystemMemory adapter
+
+Linux recovery after the second attempt was confirmed, including empty
+`next_entry`. The existing N100 survey's disassembled AML was copied into
+`build/linkr/aml` for inspection. GMIO reads the bridge secondary bus through
+PXCS; CWAR describes the Wi-Fi function's configuration page. BGNV and ITNV
+contain literal `0xffff0000`/`0xaa55` declarations in the surveyed SSDTs; treating
+them as fallout from GMIO is not established.
+
+A new SystemMemory wrapper routes complete single-function ECAM regions through
+normal PCI handles. Ordinary regions delegate to upstream. The production pure
+router and callback adapter passed sanitizer host tests covering nonzero segments
+and bus starts, ambiguous/partial/cross-function extents, overflow, access bounds,
+unsupported widths, protected-header refusal and failed-attachment cleanup.
+`test-pci`, framebuffer-only boot (`run-x32629t0`) and the 169-object GPR audit
+passed. UEFI ACPI hardware regression passed all Q35/i440FX cases, with one
+initial i440FX OSC-type startup timeout before kernel output. That case and the
+remaining OSC-control case passed without source changes in the separate
+`build/acpi-hardware/ecam-retry` directory. Original timeout evidence remains in
+`build/acpi-hardware/results`.
+
+The deployed EFI hash for this adapter is
+`be2a4898040856877aca81e8eec4a84237181e23d0c22ab023ccbd3432cd455a`.
+The previous payload is retained on TUNIX as
+`tunix/diagnostic/tunix-diagnostic.efi.before-ecam-adapter`.
+
+Third-boot screenshots are retained in `build/linkr/recording-1aw2s2q0`.
+The original GMIO/PXCS and CWAR failures no longer appear; the DSDT and
+xh_adl_N table-load errors are gone. The interpreter reports 14 AML blobs with
+two errors rather than four. Frames 122/125 show the remaining BGNV/ITNV
+read-only page-policy refusals at `0xffff0000`; frame 129 retains the phase-17
+panic. No complete namespace or userspace startup is claimed. The next step is
+to support checked read-only firmware SystemMemory views while keeping stores
+forbidden, rather than requiring every read to acquire a writable mapping.
+A manual reset was requested after capturing the failure.
+
+### First complete physical diagnostic boot
+
+The read-only firmware mapping update booted successfully on 2026-10-30 using
+EFI SHA-256 `42bc6444d3a6eae5d877c18974b27ee0dea1e14be606e9c59135dbac708b1bc9`.
+SystemMemory preserves per-page EFI write protection and cache policy, with a
+software store check before the native access. Required-writable callers such
+as FACS retain their previous default. The VM runtime test checks actual
+read-only leaf permissions, shared backing/cache and retirement; host tests
+cover EFI RO, WP and RP attributes.
+
+`build/linkr/recording-mlgxgng4` contains 858 successful captures, ten explicitly
+recorded failures, 140 distinct JPEGs and `evidence-index.json` pointing to the
+completion screen, overviews and all 14 transcript pages. All retained hashes
+were checked. The three-minute capture achieved 4.77 fps. The transcript reports
+start=0, dropped=0, limited=0. The N100 remains running the repeating report;
+no reset is needed for diagnostic recovery.
+
+Observed physical results:
+
+- All 14 AML blobs loaded successfully; namespace initialization reports 316
+  devices and one thermal zone, one accepted PCI root, 129 firmware resource
+  reservations and seven enabled GPEs. SCI uses GSI 9, high/level.
+- Read-only ECAM inventory completed with 20 PCI functions. DMAR is present;
+  physical DMA and interrupt remapping remain unqualified and inactive.
+- Four CPUs are online; BSP CET and PCID are active; INVPCID and WAITPKG are
+  advertised. The high-address 800x600 framebuffer works.
+- Signed diagnostic PID 1 reached ring 3, verified its embedded root/console,
+  completed monotonic clock/timer sleep checks, and remained online.
+- This boot selected the reference common clock: common-TSC qualification is
+  false and its published frequency is zero. Earlier attempts selected validated
+  TSC, so qualification stability remains follow-up work. This is not physical
+  CPL3 WAITPKG qualification. Firmware reports no PS/2 controller; USB input and
+  NVMe storage drivers are still separate work.
+
+Validation evidence: host memory-policy tests and the diagnostic GPR audit
+passed. Default UEFI Q35 mapping/controller/keyboard/RAM refusals and the
+OSC-type case passed. Other attempts timed out before kernel output or during
+early clock calibration (after the RTC line), before ACPI runtime initialization;
+retain `readonly-acpi-regression.log`, `readonly-acpi-remainder.log` and
+`readonly-acpi-final.log` under `build/linkr`. The remaining Q35 OSC-control and
+all six i440FX cases passed with explicit `-machine hpet=off`, retained in
+`build/acpi-hardware/readonly-nohpet` with actual command JSON. This qualifies the
+ACPI cases with the PM reference; it does not resolve the HPET/startup stalls.
+Explicit MWAITX service execution passed on the AMD host with 1621 worker and
+177 dispatcher hardware attempts and zero PAUSE fallback.
+AUTO and masked-fallback service runs also passed sequentially. AUTO recorded
+1717 worker and 229 dispatcher hardware attempts with zero PAUSE fallback;
+masking WAITPKG/MWAITX/PCID produced zero hardware attempts and exercised the
+software fallback. Logs are `build/linkr/readonly-service-{mwaitx,auto,fallback}.log`.
+These are AMD-host KVM results, not N100 WAITPKG qualification.

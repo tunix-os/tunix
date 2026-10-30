@@ -100,6 +100,11 @@ in numbered three-second pages after a ten-second init interval. Each cycle star
 data, distinguishing feature advertisement from active state. Use `tools/linkr_record.py` for bounded timestamped JPEG recording with the
 Linkr skill/environment credentials; it sends no control input. Physical
 deployment remains a separate stage; AMD MWAITX tests do not qualify N100 WAITPKG.
+The 2026-10-30 physical N100 diagnostic boot reached signed PID 1 and completed
+its timer/console preflight, with all 14 AML blobs and 20 PCI functions discovered.
+Read docs/diagnostic-uefi.md for retained screenshots and remaining gates: this
+successful boot used the reference common clock, so physical WAITPKG remains
+unqualified; physical DMA takeover, USB input and NVMe are still separate work.
 
 ## Collaboration and execution
 
