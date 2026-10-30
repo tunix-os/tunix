@@ -11,6 +11,7 @@
 #include <tunix/capability.h>
 #include <tunix/ipc.h>
 #include <tunix/service.h>
+#include <tunix/power.h>
 #include <tunix/terminal_service.h>
 #include <poll.h>
 #include <sys/select.h>
@@ -1130,4 +1131,8 @@ extern "C" long tunix_terminal_service(unsigned operation, tunix_terminal_messag
 
 extern "C" long tunix_input_service(unsigned operation, void* message) {
     return call(TU_SERVICE_CONTROL, TU_SERVICE_INPUT, operation, pointer(message));
+}
+
+extern "C" int tunix_power(uint32_t operation) {
+    return call(TU_POWER_CONTROL, operation);
 }

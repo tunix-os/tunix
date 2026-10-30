@@ -24,12 +24,14 @@ extern "C" const uint8_t tunix_bash_start[], tunix_bash_end[];
 extern "C" const uint8_t tunix_busybox_start[], tunix_busybox_end[];
 #endif
 
+extern "C" const uint8_t tunix_power_start[], tunix_power_end[];
+
 namespace kernel::vfs {
 
 namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
 // immutable; the common topology lease still protects temporary mount covers.
-constexpr unsigned base_nodes = 21 + TUNIX_BASH;
+constexpr unsigned base_nodes = 23 + TUNIX_BASH;
 #if TUNIX_BUSYBOX
 constexpr const char* busybox_names[]{
 #include <busybox_applets.inc>
@@ -482,6 +484,12 @@ bool initialize() {
                              tunix_terminal_start, size_t(tunix_terminal_end - tunix_terminal_start),
                              &regular_ops};
     dentries[terminal_image] = {"terminal-service", &dentries[1], &nodes[terminal_image]};
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned index = 21 + TUNIX_BASH + i;
+        nodes[index] = {&root_mount, 30 + i, TU_S_IFREG | 0555, 0,
+                        tunix_power_start, size_t(tunix_power_end - tunix_power_start), &regular_ops};
+        dentries[index] = {i ? "shutdown" : "reboot", &dentries[1], &nodes[index]};
+    }
     if (!initialize_images())
         return false;
     initialized = true;

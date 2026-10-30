@@ -562,3 +562,11 @@ on event predicates. The last task owns finalization, with a BSP queue phase for
 IRQ controllers before publishing status. No polling timer or process-wide scan
 is needed to find cleanup work. See task-scalability-plan.md for
 H1, VM and libc scaling limits and qualification evidence.
+
+### System power control
+
+Root-only `reboot`/`shutdown` use the FADT reset interface and uACPI S5. A bounded
+registry serializes writable FAT32/ext2 mount lifetimes with filesystem freeze,
+flush and clean-state commit. Preparation errors thaw; failures after commit stop
+with backing retained. See [power control](power.md) for authority, firmware access,
+retained-orphan refusal and the limits of this immediate command interface.

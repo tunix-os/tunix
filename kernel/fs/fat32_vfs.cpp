@@ -4,6 +4,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/clock.hpp>
+#include <kernel/power.hpp>
 #include <new>
 
 namespace kernel::fat32 {
@@ -33,16 +34,23 @@ struct State {
     MutationWorkspace* mutation_workspace = nullptr;
     thread::RwLock io;
     bool writable = false;
+    power::Storage power_storage{this};
+    bool power_ready = false;
+    unsigned orphans = 0; // Retained unlinked inodes must retire before a clean power-off.
 
     const Volume& volume() const {
         return writable ? mutator.volume() : readonly_volume;
     }
 
     ~State() {
-        if (writable) {
-            if (auto error = mutator.close())
-                writer.poison(error);
-        }
+        // Final clean-state writes must also serialize with power transition;
+        // unregistering first would let a shutdown miss this last disk writer.
+        power::remove(power_storage, [](void* context) {
+            auto& state = *static_cast<State*>(context);
+            if (state.writable)
+                if (auto error = state.mutator.close())
+                    state.writer.poison(error);
+        });
         memory::deallocate(mutation_workspace);
     }
 
@@ -294,6 +302,9 @@ void initialize_inode(State& s, CachedInode& object, const Entry& disk) {
                 error = s.mutator.sync();
             if (error)
                 s.writer.poison(error);
+            if (!s.orphans)
+                debug::panic("power", "orphan accounting underflow");
+            --s.orphans;
         }
         object->~CachedInode();
         memory::deallocate(object);
@@ -428,6 +439,7 @@ void uncache(State& s, vfs::Dentry& d, vfs::Path& retired, vfs::Node*& orphan) {
             debug::panic("fat32", "lost orphan inode");
         *index = node.next;
         --s.count;
+        ++s.orphans;
         orphan = &node.node;
     }
 }
@@ -711,6 +723,31 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, con
     };
     state_ = s;
 
+    // Enroll before the first on-disk mutation. Power requests refuse while
+    // construction is incomplete, rather than missing an unregistered writer.
+    s->power_storage = {
+        s,
+        [](void* context) -> long {
+            auto& state = *static_cast<State*>(context);
+            if (!state.io.lock())
+                return -TU_EINTR;
+            if (!state.power_ready || state.orphans) {
+                state.io.unlock();
+                return -TU_EBUSY;
+            }
+            if (auto error = state.mutator.sync()) {
+                state.io.unlock();
+                return error;
+            }
+            return 0; // Keep exclusion through the firmware transition.
+        },
+        [](void* context) { static_cast<State*>(context)->io.unlock(); },
+        [](void* context) { return static_cast<State*>(context)->mutator.close(); }};
+    if (!power::add(s->power_storage)) {
+        reset();
+        return -TU_ENOSPC;
+    }
+
     struct Discovery {
         partition::Workspace workspace;
         partition::Catalog catalog;
@@ -753,6 +790,10 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, con
         return error;
     }
     s->mount.root = root_.get();
+    {
+        Exclusive io(s->io);
+        s->power_ready = true;
+    }
     return 0;
 }
 

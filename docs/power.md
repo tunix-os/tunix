@@ -1,0 +1,71 @@
+# Reboot and shutdown
+
+`reboot` immediately requests an ACPI reset. `shutdown` immediately requests ACPI
+S5 (soft off). Both accept no arguments, require effective UID 0 outside capability
+mode, and are Tunix utilities rather than BusyBox applets. They are available in
+embedded `/bin` and newly created ext2 roots. Existing disk images are preserved;
+use `/recovery/bin/reboot` or `/recovery/bin/shutdown` there, or copy the new tools
+from `/recovery/bin` into the disk root.
+
+The libc `tunix_power()` interface in `include/tunix/power.h` exposes these two
+operations through `TU_POWER_CONTROL`. Reserved syscall arguments must be zero.
+Invalid operations return `EINVAL`; unauthorized callers receive `EPERM`.
+Without the hardware ACPI runtime, commands report `ENOTSUP` and leave the system
+running. There is no timer, cancellation, init runlevel protocol, or service-stop
+manager in this initial implementation. Applications are not sent termination
+signals before power-off; save application-owned buffers first.
+
+## Transition and storage lifetime
+
+A sleepable control mutex serializes power transitions and writable filesystem
+registration/retirement. Up to 32 writable FAT32/ext2 instances enroll before any
+on-disk mutation. Incomplete construction or retained unlinked inodes causes
+`EBUSY`; callers can close the affected files and retry. A power request acquires
+each filesystem's exclusive I/O lease, flushes through the normal block path,
+and retains all leases. Final filesystem destruction serializes its last writes
+with the same control mutex, so a disappearing mount cannot evade the flush.
+
+ACPI operations run on the BSP with runtime evaluation admission retained. Reboot
+checks the FADT reset interface before freezing disks. Shutdown uses uACPI's S5
+preparation, including firmware methods, before clean-state records are committed.
+Preparation/flush errors release the acquired filesystem leases and return an
+error. This is not a general rollback of arbitrary firmware AML side effects.
+
+After preparation, filesystems write and flush their clean-state records while
+still frozen. A close failure or firmware transition that returns causes a
+fail-stop with storage/backing retained; applications must not resume writing to
+closed mutators. This is a filesystem freeze, not a whole-machine driver unload
+or service shutdown protocol. Other CPUs and interrupt workers remain available
+for firmware and storage completion until the hardware transition.
+
+Reset uses the FADT register/value via uACPI. A narrow committed-path write handles
+an exact FADT-declared byte reset at I/O port `0xcf9`: generic AML access remains
+blocked in the overlapping PCI configuration-port range. There is no guessed
+reset-port, keyboard-controller, or triple-fault fallback. Other FADT address
+spaces remain subject to existing ACPI access/ownership policy and have not been
+qualified by these tests. Shutdown uses uACPI S5 entry; suspend/resume and native
+`_OSC` ownership are not added by this work.
+
+## Validation
+
+Run VM targets sequentially:
+
+```sh
+make -j2 test-power
+make -j2 test-power-uefi
+make -j2 test-power-unsupported
+make -j2 test-power-root
+make -j2 test-power-root-uefi
+```
+
+The runner types each command into BusyBox and requires a QMP reset/shutdown event
+whose origin is the guest, plus the ACPI transition marker. The opt-in PID 1 probes
+reject invalid/reserved arguments, non-root callers and capability-confined root.
+The unsupported profile verifies that commands fail without stopping the guest.
+Disk-root profiles exercise retained-orphan refusal, then verify written bytes,
+the ext2 clean flag and `e2fsck -fn` after actual reboot and shutdown. They use fresh
+temporary disk images and the reviewed ACS/AHCI fixture, never host block devices.
+Evidence is retained under `build/power-results`.
+
+BIOS and OVMF/KVM reset/S5 are qualified. These results do not yet qualify native
+N100 power transitions or every firmware reset register implementation.

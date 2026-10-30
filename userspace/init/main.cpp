@@ -5,6 +5,7 @@ extern "C" void service_launch_tests();
 #include <tunix/futex_hash.hpp>
 #include <tunix/service.h>
 #include <tunix/input_service.h>
+#include <tunix/power.h>
 #include <tunix/terminal_service.h>
 #include <stdio.h>
 #include <string.h>
@@ -1325,6 +1326,43 @@ extern "C" int main(int argc, char** argv, char**) {
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
+#if TUNIX_POWER_TEST
+    check(tunix_power(0) == -1 && errno == EINVAL, "power invalid operation");
+    check(tunix_syscall6(TU_POWER_CONTROL, TU_POWER_OFF, 1, 0, 0, 0, 0) == -TU_EINVAL,
+          "power reserved argument");
+    for (unsigned confined = 0; confined < 2; ++confined) {
+        const auto child = fork();
+        check(child >= 0, "power authority fork");
+        if (!child) {
+            if (confined) {
+                if (tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0))
+                    _exit(2);
+            } else if (setuid(1000))
+                _exit(3);
+            const bool denied = tunix_power(TU_POWER_OFF) == -1 && errno == EPERM &&
+                                tunix_power(TU_POWER_REBOOT) == -1 && errno == EPERM;
+            _exit(denied ? 0 : 4);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+              "power authority denied");
+    }
+#if TUNIX_ROOT_DISK
+    {
+        const int fd = open("/tmp/power-orphan", O_CREAT | O_RDWR | O_TRUNC, 0600);
+        check(fd >= 0 && write(fd, "held", 4) == 4 && !unlink("/tmp/power-orphan"),
+              "power retained orphan setup");
+        check(tunix_power(TU_POWER_OFF) == -1 && errno == EBUSY,
+              "power refuses retained unlinked file");
+        check(!close(fd), "power orphan release");
+        const int persistent = open("/tmp/power-persist", O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        check(persistent >= 0 && write(persistent, "power persisted\n", 16) == 16 &&
+                  !close(persistent), "power persistence setup");
+        print("power-test: retained orphan refused; persistent data written\n");
+    }
+#endif
+    print("power-test: invalid arguments and unprivileged/confined callers rejected\n");
+#endif
     auto terminal_pid = tunix_service_start(TU_ROLE_TERMINAL);
     check(terminal_pid > 0, "terminal service launch");
     unsigned terminal_wait = 0;

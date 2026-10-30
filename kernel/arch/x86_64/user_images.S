@@ -104,3 +104,9 @@ tunix_input_end:
 tunix_service_input_record_start:
 .incbin TUNIX_SERVICE_INPUT_RECORD
 tunix_service_input_record_end:
+
+.balign 16
+.global tunix_power_start, tunix_power_end
+tunix_power_start:
+.incbin TUNIX_POWER_ELF
+tunix_power_end:

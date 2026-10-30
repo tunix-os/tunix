@@ -12,6 +12,7 @@ enum tunix_syscall {
     TU_SERVICE_CONTROL = 542,
     TU_ACL_GET = 543,
     TU_ACL_SET = 544,
+    TU_POWER_CONTROL = 545,
     TU_READ = 0,
     TU_WRITE = 1,
     TU_OPEN = 2,

@@ -29,6 +29,8 @@ interactive ash on the PS/2 terminal. `make run BASH=1` selects the optional
 [native Bash port](docs/bash-port.md); `BUSYBOX=0` (or legacy `BASH=0`) selects
 keytest. Fresh ext2 root images install the same BusyBox suite without rewriting
 existing images. `make test-busybox-default` validates normal shell startup.
+Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/power.md),
+with writable filesystems frozen and flushed before reset or S5.
 
 For a normal user session, run `make demo`. It builds a production profile under
 `build/demo`, creates `build/demo/data/root.img` only if absent, and boots BusyBox

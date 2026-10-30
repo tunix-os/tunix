@@ -1563,3 +1563,18 @@ test-usb-keyboard test-usb-keyboard-uefi test-usb-shell test-usb-shell-uefi: che
 	  --iommu "$(IOMMU_TEST_VENDOR)" --memory 1G --cpus 2 --timeout 120 \
 	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
+
+.PHONY: test-power test-power-uefi test-power-unsupported test-power-root test-power-root-uefi
+test-power test-power-uefi test-power-unsupported test-power-root test-power-root-uefi: check-qemu
+	$(MAKE) $(if $(findstring uefi,$@),disk-uefi,disk) root-programs check-gpr \
+	  BUILD_DIR="$(BUILD_DIR)/power$(if $(findstring unsupported,$@),-unsupported,$(if $(findstring root,$@),-root,-test))" \
+	  SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=1 BASH=0 POWER_TEST=1 ROOT_BOOT_TEST=0 \
+	  ROOT_DISK=$(if $(findstring root,$@),1,0) \
+	  $(if $(findstring unsupported,$@),ACPI_NAMESPACE=0 ACPI_RUNTIME=0 ACPI_HARDWARE=0 IOMMU_BOOT=0)
+	$(PYTHON) tools/power_test.py --qemu "$(QEMU)" \
+	  --disk "$(BUILD_DIR)/power$(if $(findstring unsupported,$@),-unsupported,$(if $(findstring root,$@),-root,-test))/images/tunix$(if $(findstring uefi,$@),-uefi).img" \
+	  --output "$(BUILD_DIR)/power-results" --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
+	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  $(if $(findstring unsupported,$@),--unsupported) \
+	  $(if $(findstring root,$@),--programs "$(BUILD_DIR)/power-root/userspace") \
+	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")

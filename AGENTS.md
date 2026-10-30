@@ -112,6 +112,15 @@ and protected xHCI diagnostic keyboard report/slot retirement. Persistent USB
 service/shell qualification is tracked separately there. These results do not
 qualify general physical assignment, native storage or NVMe.
 
+## Power control
+
+Read docs/power.md before extending reboot/shutdown or writable-mount retirement.
+Root-only commands use FADT reset and uACPI S5; preparation may return errors,
+but failures after filesystem clean-state commit must retain frozen backing and stop.
+Run test-power, test-power-uefi, test-power-unsupported and test-power-root[-uefi]
+sequentially. Existing ext2 roots can use the commands under /recovery/bin.
+Native N100 power transitions remain unqualified.
+
 ## USB input
 
 Read docs/usb.md before extending USB transport, HID interpretation or input

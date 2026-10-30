@@ -4,6 +4,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/x86_io.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/power.hpp>
 #include <tunix/jump.h>
 
 namespace kernel::user {
@@ -36,6 +37,16 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
+    case TU_POWER_CONTROL: {
+        if (b || c || d || e || frame.r9 || a > UINT32_MAX)
+            return -TU_EINVAL;
+        {
+            LockedIrq guard(p.authority_lock);
+            if (p.credentials.user.effective != 0 || p.capability_mode)
+                return -TU_EPERM;
+        }
+        return power::request(unsigned(a));
+    }
     case TU_SERVICE_CONTROL:
         if (e || frame.r9)
             return -TU_EINVAL;
