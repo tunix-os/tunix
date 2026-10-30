@@ -11,6 +11,16 @@ constexpr uint8_t boot[]{0x05, 1, 0x09, 6,    0xa1, 1, 0x05, 7, 0x19, 0xe0, 0x29
                          0x75, 3, 0x91, 1,    0x95, 6, 0x75, 8, 0x15, 0,    0x25, 0x65, 0x05, 7,
                          0x19, 0, 0x29, 0x65, 0x81, 0, 0xc0};
 
+// Linkr 1d6b:0104 keyboard, read from N100 Linux HID sysfs. Logical
+// selectors exceed the usage set; LED bit 3 is a generic indicator.
+constexpr uint8_t linkr[]{
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x03,
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x91, 0x02, 0x09, 0x4b,
+    0x95, 0x01, 0x91, 0x02, 0x95, 0x04, 0x91, 0x01, 0x05, 0x07, 0x19, 0xe0,
+    0x29, 0xe7, 0x95, 0x08, 0x81, 0x02, 0x75, 0x08, 0x95, 0x01, 0x81, 0x01,
+    0x19, 0x00, 0x29, 0x91, 0x26, 0xff, 0x00, 0x95, 0x06, 0x81, 0x00, 0xc0,
+};
+
 int main() {
     auto keyboard = std::make_unique<Keyboard>();
     Keys keys;
@@ -57,6 +67,16 @@ int main() {
           std::vector<uint8_t>{0x85, 0}, std::vector<uint8_t>{0xa4, 0xa4, 0xa4, 0xa4, 0xa4}})
         assert(!keyboard->parse(bad.data(), bad.size()));
     assert(keyboard->report(report, 8, keys) == Result::malformed);
+    assert(keyboard->parse(linkr, sizeof(linkr)));
+    report[2] = 4;
+    assert(keyboard->report(report, 8, keys) == Result::changed && keys.contains(4));
+    report[2] = 0x92; // Undeclared selectors must never invent keys.
+    assert(keyboard->report(report, 8, keys) == Result::malformed);
+    assert(keyboard->leds(0, 7, led, sizeof(led)) == 1 && led[0] == 7);
+    std::vector<uint8_t> unsafe_led(linkr, linkr + sizeof(linkr));
+    unsafe_led[23] = 0x4c; // System Suspend is not a generic status lamp.
+    assert(keyboard->parse(unsafe_led.data(), unsafe_led.size()));
+    assert(!keyboard->leds(0, 7, led, sizeof(led)));
     // Every one-byte mutation must remain bounded even when it is valid HID.
     for (unsigned i = 0; i < sizeof(boot); ++i)
         for (unsigned value = 0; value < 256; ++value) {

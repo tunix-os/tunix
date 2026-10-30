@@ -721,3 +721,30 @@ The successful diagnostic payload SHA-256 is
 `148d0c5c42d1b8e17d30d2c27b4afc51bd67e0d7e89b59d97f7a8f0faffbb572`.
 This qualifies the diagnostic transport/retirement path, not yet the persistent
 native input service, shell, hotplug or keyboard LEDs.
+
+### Persistent native USB input (2026-10-30)
+
+The first persistent payload reached BusyBox with both VT-d units active and all
+three Linkr HID interfaces published, but its input service rejected the keyboard
+descriptor. Linux sysfs supplied the exact 60-byte descriptor now retained in
+`tests/hid_keyboard_test.cpp`: logical selectors extend to 255 while declared
+keyboard usages end at 145. The parser now accepts declared keys and rejects
+undeclared selectors per report. Its LED report also includes Generic Indicator
+(LED usage 0x4b); that bit is explicitly kept off alongside lock LED writes.
+
+Corrected payload SHA-256
+`dfd42e8a086daba7a4b7989b147a9bf792a68998e3ca7d911e51e65419856343`
+booted once through the existing ext2 GRUB slot, with installed checksum verified.
+Linkr recording `i2uxpb14` establishes signed input/terminal startup, keyboard
+interface 32 acceptance, completed interrupt-OUT LED output, and real USB input
+without a PS/2 controller. BusyBox executed `echo native-usb-ok` and
+`ls /bin | grep busybox`. Backspace editing produced `abc` through canonical
+`cat`; Ctrl-Z stopped it, `fg` resumed it, Caps Lock produced `ABC`, and Ctrl-C
+returned to the shell. An 800-ms held key produced repeated characters and stopped
+on release. These are functional observations, not timing or throughput claims.
+
+The first injected command lost one character while temporary first-report probes
+printed to the framebuffer. Subsequent commands passed; the probes have been
+removed from the ordinary input path. This run does not establish high-rate input
+reliability. LED transfer completion is established, not observation of a physical
+lamp on the Linkr gadget. Physical unplug/reconnect remains pending.

@@ -69,7 +69,12 @@ malformed input and peer loss clear key/repeat state and discard incomplete inpu
 The initial layout provides letters, digits, punctuation, control characters,
 Alt prefixes, cursor/editing keys, Caps/Num/Scroll Lock and bounded repeat
 (500-ms initial delay, 33-ms interval; no catch-up burst). One safe LED output
-report per keyboard is supported. Function keys, alternative layouts and more
+report per keyboard is supported. Keyboard arrays may declare logical selectors
+beyond their usage set; such selectors are rejected at report time, without
+rejecting the keyboard's declared keys. LED-page Generic Indicator (0x4b) is
+explicitly kept off when sharing a report with lock LEDs; other unsupported
+output usages still prevent writing the report. See [HID 1.11](https://www.usb.org/sites/default/files/hid1_11.pdf)
+and [HID usage tables, LED page](https://www.usb.org/sites/default/files/hut1_12.pdf). Function keys, alternative layouts and more
 complex HID collections remain future work.
 
 With USB_BOOT enabled, the PS/2 IRQ worker publishes normalized keyboard snapshots
@@ -106,5 +111,5 @@ USB-only canonical/raw input and BusyBox job control on BIOS and UEFI with both
 VT-d and AMD-Vi. Runtime tests synchronize the fork probe before killing the
 input service and retry EAGAIN within a fixed bound while the reaper releases
 its retained instance charge. Host sanitizer tests and MWAITX/AUTO/masked service
-execution passed separately. These are emulator functional results; persistent
-native shell, LED and physical reconnect validation remain pending.
+execution passed separately. These are emulator functional results; native shell input/job control and LED transfer completion are recorded in
+[n100-hardware.md](n100-hardware.md). Physical reconnect remains pending.

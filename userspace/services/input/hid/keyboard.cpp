@@ -146,12 +146,19 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                     field.id = global.id;
                     field.variable = value & 2;
                     field.maximum = global.maximum;
-                    if (!field.variable &&
-                        (unsigned(global.maximum) >=
-                         (local.range ? local.maximum - local.minimum + 1 : local.count)))
+                    const unsigned usage_count = local.range
+                                                     ? local.maximum - local.minimum + 1
+                                                     : local.count;
+                    if (!usage_count)
                         return false;
                     for (unsigned i = 0; i < 256; ++i) {
-                        if (local.range)
+                        // Some keyboards declare a wider logical selector range
+                        // than their usage set. Accept declared keys, but retain
+                        // an invalid sentinel for unmapped array selectors. Only
+                        // variable fields repeat their last declared usage.
+                        if (!field.variable && i >= usage_count)
+                            field.usages[i] = 256;
+                        else if (local.range)
                             field.usages[i] = local.minimum + (i <= local.maximum - local.minimum
                                                                    ? i
                                                                    : local.maximum - local.minimum);
@@ -181,6 +188,12 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                             const unsigned usage = local.range       ? local.minimum + i
                                                    : i < local.count ? local.usages[i]
                                                                      : 0;
+                            // LED-page Generic Indicator (0x4b) is an on/off
+                            // lamp without a lock meaning. Keep it off in the
+                            // zero-initialized output; do not reinterpret it.
+                            if (usage == 0x4b &&
+                                (!local.range || usage <= local.maximum))
+                                continue;
                             if (led_count_ == 16 || usage < 1 || usage > 5 ||
                                 (local.range && usage > local.maximum)) {
                                 opaque_output_[global.id] = true;
@@ -233,6 +246,8 @@ Result Keyboard::report(const uint8_t* data, size_t bytes, Keys& output) {
                 if (value > field.maximum)
                     return Result::malformed;
                 const auto usage = field.usages[value];
+                if (usage >= 256)
+                    return Result::malformed;
                 if (usage >= 1 && usage <= 3)
                     return Result::rollover;
                 current.set(usage);

@@ -64,6 +64,9 @@ void attach(const tunix_input_description& description) {
     forget(d);
     d.handle = description.handle;
     d.active = d.keyboard.parse(description.descriptor, description.report_bytes);
+    printf("input: interface=%u generation=%llu descriptor-bytes=%u keyboard=%u\n",
+           description.handle.index, (unsigned long long)description.handle.generation,
+           description.report_bytes, unsigned(d.active));
     if (!d.active)
         return;
     uint8_t output[1024];
@@ -124,9 +127,13 @@ bool outputs() {
             }
             d.output = 0;
             if (output.result) {
+                printf("input: LED request failed interface=%u result=%ld\n",
+                       d.handle.index, (long)output.result);
                 d.has_leds = false;
                 continue;
             }
+            if (d.applied_leds == 255)
+                printf("input: LED output ready interface=%u\n", d.handle.index);
             d.applied_leds = d.pending_leds;
 #if TUNIX_USB_RUNTIME_TEST
             printf("input-test: LED completion generation=%llu\n",
