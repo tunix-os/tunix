@@ -748,3 +748,32 @@ printed to the framebuffer. Subsequent commands passed; the probes have been
 removed from the ordinary input path. This run does not establish high-rate input
 reliability. LED transfer completion is established, not observation of a physical
 lamp on the Linkr gadget. Physical unplug/reconnect remains pending.
+
+## Native reboot and shutdown (2026-10-30)
+
+Commit `d5190fe` was built with `make -j2 usb-hardware-uefi`; the installed
+standalone EFI SHA-256 was
+`1ba5f5510e231a5f20812984aebbd2acb783d3a5a8c7ce0144cd3b886388a908`.
+The existing one-time GRUB entry loaded this embedded-root USB-shell payload,
+with exact-board handoff, VT-d protection and the signed input/terminal services.
+No source fixes were needed for either power command.
+
+Linkr recording `sksuhha0` captured the typed `reboot` command, subsequent
+firmware splash (frame 260), and Linux recovery without manual reset. Linux
+reported an empty GRUB `next_entry`. A read-only FADT dump at offset 116 was
+`01 08 00 01 f9 0c 00 00 00 00 00 00 06`: SystemIO, byte width, zero bit offset,
+byte access, address `0xcf9`, reset value `0x06`. This selects the narrowly
+authorized FADT reset path described in [power control](power.md).
+
+The same payload was booted once more. Recording `2544mznn` captured `shutdown`
+at the Tunix prompt, followed by loss of HDMI capture. The user independently
+confirmed physical power-off and powered the machine back on. Linkr then
+verified Linux recovery and an empty one-time boot selection. Video loss alone
+was not treated as proof of S5; the physical confirmation completes this check.
+The default Linux boot entry was unchanged.
+
+Captures were transcribed, representative frames visually verified, and JPEGs
+and redundant OCR/index data deleted. Concise verification and image/frame hashes
+remain under `build/linkr/power-validation` and `power-shutdown-validation`.
+These are native reset/S5 checks with an embedded root, not native storage flush
+qualification, general suspend/resume support or service-stop orchestration.

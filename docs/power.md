@@ -67,5 +67,10 @@ the ext2 clean flag and `e2fsck -fn` after actual reboot and shutdown. They use 
 temporary disk images and the reviewed ACS/AHCI fixture, never host block devices.
 Evidence is retained under `build/power-results`.
 
-BIOS and OVMF/KVM reset/S5 are qualified. These results do not yet qualify native
-N100 power transitions or every firmware reset register implementation.
+BIOS and OVMF/KVM reset/S5 are qualified. Native N100 reset and S5 were also
+validated on 2026-10-30 through the USB shell: reboot returned to Linux without
+manual intervention; shutdown removed video and the user confirmed physical
+power-off, then powered it back on into Linux. The N100 uses the FADT-declared
+byte reset at `0xcf9` with value `0x06`. See [hardware evidence](n100-hardware.md).
+The native payload uses an embedded root, so it does not qualify native storage
+flush or other firmware reset-register implementations.

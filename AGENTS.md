@@ -119,7 +119,8 @@ Root-only commands use FADT reset and uACPI S5; preparation may return errors,
 but failures after filesystem clean-state commit must retain frozen backing and stop.
 Run test-power, test-power-uefi, test-power-unsupported and test-power-root[-uefi]
 sequentially. Existing ext2 roots can use the commands under /recovery/bin.
-Native N100 power transitions remain unqualified.
+Native N100 FADT reset and S5 power-off passed via the USB shell; see
+docs/n100-hardware.md. Native storage flush remains unqualified.
 
 ## USB input
 
