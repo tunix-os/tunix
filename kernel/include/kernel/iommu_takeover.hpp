@@ -11,6 +11,20 @@ struct TakeoverProvider {
     bool (*platform)(void*, const Scope&);
     bool (*function)(void*, size_t index, const pci::Function&, const Scope&);
 };
+// Trusted physical provider contract, separate from the strict virtual default.
+// Review must prove platform identity, complete ownership, disabled requester
+// extensions and every supplied reservation. It is read-only and is repeated
+// before activation; returning true is authority, not a diagnostic observation.
+struct PhysicalTakeoverPolicy {
+    void* context;
+    bool (*review)(void*, const pci::Function&, const Scope&,
+                   const ReservedMemory*, size_t count);
+};
+struct PreservedDma {
+    uint16_t requester = 0;
+    size_t count = 0;
+    ReservedMemory ranges[8]{};
+};
 enum class TakeoverState { planned, quiescing, ready, consumed, retained, refused };
 
 struct TakeoverUnit {
@@ -34,6 +48,11 @@ public:
     // close their entire segment and group-connected units, never just a member.
     // Unknown routing/firmware closure still fails the complete plan.
     bool prepare(const acpi::IoFirmware&, const pci::Discovery&, const pci::Catalog&, pci::Config);
+    bool prepare_physical(const acpi::IoFirmware&, const pci::Discovery&,
+                          const pci::Catalog&, pci::Config, PhysicalTakeoverPolicy);
+    // One reserved requester per unit in the initial physical provider. This
+    // context is kernel-owned and must never be enrolled as a userspace domain.
+    const PreservedDma* preserved(size_t unit) const;
     bool quiesce(size_t unit, TakeoverProvider);
     bool consume(size_t unit, Scope&);
     bool covers(size_t unit, uint16_t requester) const;
@@ -56,6 +75,11 @@ public:
     }
 
 private:
+    bool prepare_impl(const acpi::IoFirmware&, const pci::Discovery&,
+                      const pci::Catalog&, pci::Config);
+    PhysicalTakeoverPolicy physical_{};
+    PreservedDma preserved_[capacity]{};
+    bool retained_dma_[pci::Inventory::capacity]{};
     TakeoverUnit units_[capacity]{};
     Scope sources_[pci::Inventory::capacity]{};
     uint16_t membership_[pci::Inventory::capacity]{};

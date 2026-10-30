@@ -1,5 +1,6 @@
 #include <kernel/iommu_platform.hpp>
 #include <kernel/iommu_survey.hpp>
+#include <kernel/n100_handoff.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/ahci.hpp>
@@ -50,8 +51,13 @@ void fault_worker(void* p) {
         size_t count = 0;
         bool overflow = false;
         const bool valid = state.engine->faults(records, 16, count, &overflow);
+        KLOG(error, "iommu", "normal runtime fault valid=%u count=%u overflow=%u",
+             uint64_t(valid), uint64_t(count), uint64_t(overflow));
         bool owned = valid;
         for (size_t i = 0; i < count; ++i) {
+            KLOG(error, "iommu", "fault requester=%x address=%x reason=%u write=%u",
+                 uint64_t(records[i].requester), records[i].address,
+                 uint64_t(records[i].reason), uint64_t(records[i].write));
             owned &= ahci::fault(*state.engine, records[i].requester);
         }
         if (!owned || (overflow && !ahci::owns_engine(*state.engine))) {
@@ -341,6 +347,7 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
     uint16_t gpu_segment = 0, host_segment = 0;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& function = inventory.functions[i];
+        device::survey_n100_controller(function, config);
         if (function.vendor == 0x8086 && (function.device_id == 0x46d1 || function.device_id == 0x461c)) {
             struct Context { pci::Config config; pci::Address address; } context{config, function.address};
             GraphicsSnapshot graphics;

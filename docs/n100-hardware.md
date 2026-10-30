@@ -485,7 +485,9 @@ are idle or that a future boot will have the same state.
 half-open RMRR extents, including reservations inherited through conventional
 requester aliases. It publishes no valid result on missing scope paths, unknown
 scope kinds, invalid extents or output overflow. It is an observation API only:
-`resolve` and `TakeoverPlan` retain the global RMRR refusal. Physical activation
+`resolve` and the default `TakeoverPlan::prepare` retain the global RMRR refusal.
+The explicit physical-policy entry point requires a trusted live review of every
+function and reservation; it is not selected by these observations. Physical activation
 still needs reserved-memory ownership, group closure, graphics preservation and
 controller-specific drain/interrupt quiescence. The native catalog currently has
 one conservative isolation group, so graphics/default-engine independence must
@@ -552,8 +554,7 @@ entries or absent framebuffer mappings were reported. The scan double-reads each
 entry and has a 10-second bound; it does not claim an atomic snapshot or prevent
 later firmware changes. Evidence is transcribed in
 `build/linkr/recording-1iz1tpgj`, with manually verified results in JSON.
-The later host-tested reserved-bit rejection tightening has not had another
-physical boot; it accepts the recorded register values.
+The later controller-survey payload also passed the tightened reserved-bit checks.
 
 This boot independently rejected common TSC at CPU 2, round 7: the round trip was
 52,946 ticks against the unchanged 40,320-tick limit. Before/remote/after were
@@ -564,5 +565,37 @@ runs remain functional evidence, not a claim that every boot qualifies.
 
 Remaining handoff work: retained whole-group ownership and firmware obligations,
 controller-specific drain/IRQ quiescence, and an activation path that installs
-the restricted graphics domain before translation. The existing empty-root
-initialization and physical-platform refusal remain unchanged.
+the restricted graphics domain before translation. The engine can now prepare a restricted reserved-memory context before translation,
+but the physical-platform refusal remains until the board provider is qualified.
+
+
+## Native controller state (2026-10-30)
+
+Payload `4a14a437fcb318eb1455a0f3983f95a47c1d3aa40d12c5140e52346c9731adfc`
+reached userspace with the display intact. Captures are transcribed under
+`build/linkr/recording-_31egn5x`; manually checked values are retained in
+`verified-results.json`, and all 97 distinct screenshot files were deleted.
+No controller or remapper writes were made by the survey.
+
+- GPU ATS, PASID, PRI and SR-IOV controls were all zero. NVMe ARI control was zero.
+  These are live disabled-state observations, not permission to ignore capability
+  checks on later boots.
+- Both xHCI controllers: version/length `0x1200080`, USBCMD `0x8`, USBSTS `0x1`,
+  legacy capability at `0x846c`, support `0x2201`, control zero. Both were halted;
+  neither BIOS-owned nor OS-owned semaphore was set. The provider must still claim
+  OS ownership, mask interrupt sources and verify the halted state again.
+- I2C `54e8`/`54e9` and GSPI `54ab`: command `0x4`, PMCSR `0xb` (D3hot).
+  UART `54a8`: command zero, PMCSR `0xb`. MMIO reads were deliberately skipped:
+  memory decoding is disabled and these functions must not be awakened merely to
+  inspect their DMA engines.
+- NVMe: command `0x6`, PMCSR `0x8`, CAP `0x30:0x3c0303ff`, version `0x10400`,
+  CC `0x460001`, CSTS `0x1`. The controller remains enabled/ready and needs normal
+  shutdown before disabling it; a BME-only transition is insufficient.
+
+The refreshed Linux report in `build/linkr/linux-pci-handoff.txt` supplies BAR-size
+and identity references only. Linux driver state is not firmware handoff evidence.
+
+Capture retention update: after recording the verified values in this report,
+obsolete screenshots, OCR transcripts and per-frame indexes were deleted at the
+user's request. Recording directory names above are historical evidence IDs;
+compact verified-result JSON remains where available.

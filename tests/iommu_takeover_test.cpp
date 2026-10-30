@@ -231,6 +231,52 @@ int main() {
     iommu::TakeoverPlan incomplete;
     discovery.state = pci::DiscoveryState::partial;
     assert(!incomplete.prepare(firmware, discovery, catalog, config));
+    // A trusted physical review is separate from the virtual default. Retain
+    // one endpoint's exact firmware reservation; all other sources must stop.
+    reset();
+    auto* rmrr = firmware.dmar.bytes + 80;
+    firmware.dmar.count = 3;
+    firmware.dmar.length = 112;
+    firmware.dmar.records[2] = {80, 32, 1};
+    put(rmrr + 6, 9, 2);
+    put(rmrr + 8, 0x7c000000, 8);
+    put(rmrr + 16, 0x807fffff, 8);
+    rmrr[24] = 1; rmrr[25] = 8; rmrr[29] = 32; rmrr[30] = 2;
+    bool approved = true;
+    const iommu::PhysicalTakeoverPolicy physical{&approved,
+        [](void* p, const pci::Function& f, const iommu::Scope&,
+           const iommu::ReservedMemory* ranges, size_t count) {
+            return *static_cast<bool*>(p) && (f.device_id == 2
+                ? count == 1 && ranges[0].begin == 0x7c000000 && ranges[0].end == 0x80800000
+                : !count);
+        }};
+    iommu::TakeoverPlan strict;
+    assert(!strict.prepare(firmware, discovery, catalog, config));
+    catalog.records[2].obligations |= pci::unsupported_extension;
+    iommu::TakeoverPlan physical_plan;
+    assert(physical_plan.prepare_physical(firmware, discovery, catalog, config, physical));
+    assert(!physical_plan.preserved(0));
+    assert(physical_plan.preserved(1)->requester == 0x2010);
+    assert(physical_plan.quiesce(0, provider));
+    assert(!physical_plan.consume(0, scope)); // Whole platform must be ready.
+    assert(physical_plan.unit(0)->state == iommu::TakeoverState::ready);
+    const iommu::TakeoverProvider keep{nullptr, platform,
+        [](void*, size_t i, const pci::Function&, const iommu::Scope&) {
+            if (i != 2) commands[i] &= ~4u;
+            return true;
+        }};
+    assert(physical_plan.quiesce(1, keep) && (commands[2] & 4));
+    assert(physical_plan.consume(0, scope));
+    approved = false; // Live ownership/capability check changes before publication.
+    assert(!physical_plan.consume(1, scope));
+    assert(physical_plan.unit(0)->state == iommu::TakeoverState::retained);
+
+    approved = true;
+    iommu::TakeoverPlan retained;
+    assert(retained.prepare_physical(firmware, discovery, catalog, config, physical));
+    assert(retained.quiesce(0, provider) && retained.quiesce(1, keep));
+    assert(retained.consume(0, scope) && retained.consume(1, scope));
+    assert(retained.covers(1, 0x2010) && (commands[2] & 4));
     std::puts(
         "PASS: whole-unit takeover, multiple segments/units, aliases, epoch, retained failure and no partial activation");
 }

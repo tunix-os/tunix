@@ -3,6 +3,21 @@
 namespace kernel::iommu {
 bool TakeoverPlan::prepare(const acpi::IoFirmware& firmware, const pci::Discovery& discovery,
                            const pci::Catalog& catalog, pci::Config config) {
+    return prepare_impl(firmware, discovery, catalog, config);
+}
+
+bool TakeoverPlan::prepare_physical(const acpi::IoFirmware& firmware,
+                                    const pci::Discovery& discovery,
+                                    const pci::Catalog& catalog, pci::Config config,
+                                    PhysicalTakeoverPolicy policy) {
+    if (attempted_ || !policy.review)
+        return false;
+    physical_ = policy;
+    return prepare_impl(firmware, discovery, catalog, config);
+}
+
+bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Discovery& discovery,
+                                const pci::Catalog& catalog, pci::Config config) {
     if (attempted_)
         return false;
     attempted_ = true;
@@ -23,7 +38,11 @@ bool TakeoverPlan::prepare(const acpi::IoFirmware& firmware, const pci::Discover
         if (!(record.address == f.address) || (f.header & 0x7f) > 1 || !record.group ||
             record.group > catalog.groups || (record.obligations & pci::incomplete_inventory))
             return false;
-        error_ = resolve(firmware, inventory, config, i, sources_[i]);
+        ReservedMemory ranges[8]{};
+        size_t ranges_count = 0;
+        error_ = physical_.review
+            ? inspect_intel_route(firmware, inventory, config, i, sources_[i], ranges, 8, ranges_count)
+            : resolve(firmware, inventory, config, i, sources_[i]);
         if (error_ != ScopeError::none)
             return false;
         const auto& source = sources_[i];
@@ -60,6 +79,22 @@ bool TakeoverPlan::prepare(const acpi::IoFirmware& firmware, const pci::Discover
             units_[count_++].scope = source;
         }
         membership_[i] = unit;
+        if (ranges_count) {
+            auto& dma = preserved_[unit];
+            // No aliases or multiple preserved devices in this first provider.
+            if (dma.count)
+                return false;
+            for (size_t j = 0; j < i; ++j)
+                if (membership_[j] == unit && sources_[j].requester == source.requester)
+                    return false;
+            dma.requester = source.requester;
+            dma.count = ranges_count;
+            for (size_t n = 0; n < ranges_count; ++n)
+                dma.ranges[n] = ranges[n];
+            retained_dma_[i] = true;
+        } else if (preserved_[unit].count && preserved_[unit].requester == source.requester) {
+            return false;
+        }
         auto& selected = units_[unit];
         ++selected.members;
         bool alias = false;
@@ -81,7 +116,7 @@ bool TakeoverPlan::prepare(const acpi::IoFirmware& firmware, const pci::Discover
     // aliases not modeled here, so refuse their whole segment. Do not infer
     // disabled behavior from presence alone or invoke providers on these units.
     for (size_t i = 0; i < functions_; ++i) {
-        if (!(catalog.records[i].obligations & pci::unsupported_extension))
+        if (physical_.review || !(catalog.records[i].obligations & pci::unsupported_extension))
             continue;
         for (size_t u = 0; u < count_; ++u) {
             if (units_[u].scope.segment == inventory.functions[i].address.segment) {
@@ -125,10 +160,17 @@ bool TakeoverPlan::inspect(size_t i, bool stopped) const {
     const auto& f = discovery_->inventory.functions[i];
     const auto* record = catalog_->lookup(epoch_, i + 1);
     uint32_t identity, command;
+    if (physical_.review) {
+        const auto& dma = preserved_[membership_[i]];
+        if (!physical_.review(physical_.context, f, sources_[i],
+                              retained_dma_[i] ? dma.ranges : nullptr,
+                              retained_dma_[i] ? dma.count : 0))
+            return false;
+    }
     return record && record->address == f.address &&
            config_.read(config_.context, f.address, 0, 4, identity) &&
            identity == (uint32_t(f.device_id) << 16 | f.vendor) &&
-           (!stopped ||
+           (!stopped || retained_dma_[i] ||
             (config_.read(config_.context, f.address, 4, 2, command) && !(command & 4)));
 }
 
@@ -186,10 +228,29 @@ bool TakeoverPlan::covers(size_t index, uint16_t requester) const {
     return false;
 }
 
+const PreservedDma* TakeoverPlan::preserved(size_t index) const {
+    return ready_ && current() && index < count_ && preserved_[index].count
+        ? &preserved_[index] : nullptr;
+}
+
 bool TakeoverPlan::consume(size_t index, Scope& output) {
     output = {};
     if (!ready_ || index >= count_ || units_[index].state != TakeoverState::ready)
         return false;
+    // Physical firmware ownership is established as one transaction. No engine
+    // starts while another part of the retained platform is still unquiesced.
+    if (physical_.review) {
+        for (size_t u = 0; u < count_; ++u)
+            if (units_[u].state != TakeoverState::ready &&
+                units_[u].state != TakeoverState::consumed)
+                return false;
+        for (size_t u = 0; u < count_; ++u) {
+            if (!verify(u)) {
+                units_[u].state = TakeoverState::retained;
+                return false;
+            }
+        }
+    }
     auto& unit = units_[index];
     unit.state = TakeoverState::retained;
     if (!verify(index))

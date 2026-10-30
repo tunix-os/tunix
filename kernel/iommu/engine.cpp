@@ -199,6 +199,32 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
     if (!directory_ || !queue_ || !completion_ || (!intel && (!events_ || !blocked_))) {
         return fail(); // All allocations stay charged to this failed engine.
     }
+    if (const auto* dma = plan.preserved(unit)) {
+        if (!intel || !preserved_tables_.build({nullptr, [](void*, TablePage& page) {
+                const auto physical = allocate();
+                if (!physical)
+                    return false;
+                page = {physical, words(physical)};
+                return true;
+            }}, dma->ranges, dma->count, intel_aw_ + 2))
+            return fail();
+        const auto bus = dma->requester >> 8;
+        contexts_[bus] = allocate();
+        if (!contexts_[bus])
+            return fail();
+        auto* context = words(contexts_[bus]) + (dma->requester & 255) * 2;
+        context[1] = (uint64_t(next_domain_++) << 8) | intel_aw_;
+        context[0] = preserved_tables_.root() | 1;
+        words(directory_)[bus * 2] = contexts_[bus] | 1;
+        // Publish every leaf and intermediate page before RTADDR/SRTP/TE.
+        // Other root/context entries remain absent: no broad identity domain.
+        for (size_t i = 0; i < preserved_tables_.count(); ++i)
+            publish(preserved_tables_.page(i)->words, 4096);
+        publish(words(contexts_[bus]), 4096);
+        publish(words(directory_), 4096);
+        preserved_requester_ = true;
+        preserved_id_ = dma->requester;
+    }
     if (intel) {
         write32(0x38, 1u << 31); // Fault interrupt masked; D3 polls bounded records.
         write64(0x20, directory_);
@@ -267,7 +293,8 @@ bool Engine::invalidate(const Domain& domain, Completion* completion) {
 
 bool Engine::attach(Domain& domain, uint16_t requester) {
     if (!healthy() || interrupt_ready_ || !takeover_ || !takeover_->covers(unit_, requester) ||
-        domain.id || domain_count_ == 8) {
+        domain.id || domain_count_ == 8 ||
+        (preserved_requester_ && requester == preserved_id_)) {
         return false;
     }
     for (size_t i = 0; i < domain_count_; ++i) {

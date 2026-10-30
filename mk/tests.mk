@@ -1381,3 +1381,23 @@ $(BUILD_DIR)/tests/iommu_survey_test: tests/iommu_survey_test.cpp kernel/iommu/s
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/iommu_survey_test.cpp kernel/iommu/survey.cpp -o "$@"
+
+.PHONY: test-controller-handoff
+test: test-controller-handoff
+test-controller-handoff: $(BUILD_DIR)/tests/controller_handoff_test
+	$<
+$(BUILD_DIR)/tests/controller_handoff_test: tests/controller_handoff_test.cpp kernel/device/controller_handoff.cpp kernel/include/kernel/controller_handoff.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/controller_handoff_test.cpp kernel/device/controller_handoff.cpp -o "$@"
+
+.PHONY: test-iommu-reserved-tables
+test: test-iommu-reserved-tables
+test-iommu-reserved-tables: $(BUILD_DIR)/tests/iommu_reserved_tables_test
+	$<
+$(BUILD_DIR)/tests/iommu_reserved_tables_test: tests/iommu_reserved_tables_test.cpp kernel/iommu/reserved_tables.cpp kernel/include/kernel/iommu_reserved_tables.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/iommu_reserved_tables_test.cpp kernel/iommu/reserved_tables.cpp -o "$@"

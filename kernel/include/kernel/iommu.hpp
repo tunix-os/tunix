@@ -2,6 +2,7 @@
 #include <kernel/iommu_scope.hpp>
 #include <kernel/iommu_takeover.hpp>
 #include <kernel/iommu_queue.hpp>
+#include <kernel/iommu_reserved_tables.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/irq.hpp>
@@ -154,6 +155,9 @@ private:
     memory::DeviceMapping registers_{};
     uint64_t directory_ = 0, queue_ = 0, completion_ = 0, events_ = 0, blocked_ = 0;
     uint64_t contexts_[256]{};
+    ReservedTables preserved_tables_;
+    bool preserved_requester_ = false;
+    uint16_t preserved_id_ = 0;
     uint32_t tail_ = 0, sequence_ = 0, event_head_ = 0;
     uint16_t next_domain_ = 1;
     uint16_t requesters_[8]{};

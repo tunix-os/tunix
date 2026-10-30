@@ -80,3 +80,57 @@ transfer. Both successful common-TSC/WAITPKG boots and a later conservative
 round-trip rejection are recorded in the hardware report. Next implementation:
 whole-group retained acquisition, device-specific quiescence and prepopulated
 restricted-domain activation, preserving the present fail-closed physical gate.
+
+
+Activation implementation continuation (user explicitly clarified the objective):
+continue through actual native VT-d activation; standalone diagnostics are not the
+completion condition. `c773906` commits the native WAITPKG/graphics survey work.
+In-progress leaf protocols are `controller_handoff.cpp` (normal NVMe shutdown,
+xHCI firmware semaphore/stop, retained failures), with sanitizer tests. They do
+not confer ownership or certify whole-device DMA/IRQ retirement. The private
+`ReservedTables` builder prepares exact 4-KiB identity leaves for up to 128 MiB of
+reviewed reserved memory; it preserves unmapped neighbors, supports three/four
+levels and retains allocated pages on failure. It still needs integration into
+TakeoverPlan/Engine before translation publication.
+
+Next dependent implementation: physical-provider policy with explicit RMRR and
+inactive advanced-capability checks (keep virtual defaults strict), whole-group
+claims/retention, controller/bridge/IRQ containment, prepopulated graphics-root
+publication, then native activation/fault containment validation. Native controller
+state capture is running from payload
+`4a14a437fcb318eb1455a0f3983f95a47c1d3aa40d12c5140e52346c9731adfc`.
+Linux's refreshed PCI report is `build/linkr/linux-pci-handoff.txt`; it supplies
+identity/resource reference only, not firmware-left controller state.
+
+
+The controller capture completed and reached userspace. See the native controller
+state section of `n100-hardware.md`; text and verified JSON are retained and
+screenshots removed. GPU requester extensions and NVMe ARI are disabled. USB is
+halted; LPSS is D3hot; NVMe still needs normal shutdown.
+
+`TakeoverPlan::prepare_physical` now separates trusted physical review from strict
+virtual planning. It keeps one reserved requester per unit, rejects preserved
+aliases, rechecks every member before consumption, and requires the complete
+physical platform ready before the first engine consumes its plan. Engine setup
+builds and flushes exact reserved second-level tables and their context/root
+before SRTP/TE; the preserved requester cannot enroll as an ordinary DMA domain.
+These are dormant mechanisms until a qualified board provider selects them.
+Host sanitizer tests and diagnostic kernel compilation pass. QEMU UEFI Intel
+normal, fault-containment, unmarked-profile refusal and unknown-device refusal
+pass; the production GPR audit covers 171 objects. Fault testing exposed a stale
+runner expectation: restore the worker fault-summary log and add per-requester
+address/reason details before retained fail-stop. No native translation has yet
+been enabled.
+
+Pending policy question: DMAR flags lack DMA_CTRL_PLATFORM_OPT_IN_FLAG. The user
+has been asked whether the initial provider should use board-specific fail-stop
+qualification: stop reviewed controllers, preserve only validated graphics memory,
+block other DMA, halt and retain protection/backing on unexpected firmware traffic.
+This is an explicit qualification limit, not a proof covering every SMM path.
+Do not silently substitute ExitBootServices for the missing assurance.
+
+The user approved board-specific fail-stop qualification and restarted the N100
+to Linux. Next: organize reusable controller protocols and board-specific policy
+separately from the generic IOMMU runtime, then implement the N100 provider.
+Obsolete OCR transcripts/frame indexes were deleted after preserving conclusions
+in the hardware report. Compact verified JSON and current PCI/AML references remain.
