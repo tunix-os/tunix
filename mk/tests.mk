@@ -1411,3 +1411,12 @@ $(BUILD_DIR)/tests/n100_profile_test: tests/n100_profile_test.cpp kernel/platfor
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/n100_profile_test.cpp kernel/platform/azw_n100/profile.cpp -o "$@"
+
+.PHONY: test-usb-descriptors
+test: test-usb-descriptors
+test-usb-descriptors: $(BUILD_DIR)/tests/usb_descriptor_test
+	$<
+$(BUILD_DIR)/tests/usb_descriptor_test: tests/usb_descriptor_test.cpp kernel/include/kernel/usb/descriptor.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all $< -o "$@"
