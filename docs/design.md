@@ -60,7 +60,9 @@ isolated virtual NIC. Explicit laboratory adapters retain broader device tests. 
 runtime and labs share vendor IRQ transition and Q35 handoff code.
 Unknown ownership, reserved DMA requirements and incomplete discovery refuse
 activation. Trusted providers supply device-specific quiescence and complete
-extents; only explicit emulator providers currently activate hardware. General
+extents. Normal launches use explicit emulator providers; the opt-in N100
+diagnostic provider has also completed a controlled native activation with
+restricted firmware graphics mappings (see [platform drivers](platform-drivers.md)). General
 userspace MMIO/DMA/IRQ delegation is implemented for the reviewed EDU laboratory
 profile. Its fixed-policy/group-admission helper has sanitizer coverage. Leases
 consume acquisition/resource tokens, whole-unit requester coverage and live

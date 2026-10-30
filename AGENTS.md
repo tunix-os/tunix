@@ -142,7 +142,8 @@ unqualified; physical DMA takeover, USB input and NVMe are still separate work.
 | `kernel/proc/` | Process ownership, EEVDF/FIFO schedulers, preemption, waits and synchronization |
 | `kernel/irq/` | Timer queues, deferred queues and CPU-affine workers |
 | `kernel/firmware/` | ACPI parsing and platform discovery |
-| `kernel/drivers/` | VGA/RGB display, COM1 serial, PS/2 keyboard and opt-in kernel AHCI |
+| `kernel/drivers/` | VGA/RGB display, COM1 serial, PS/2, AHCI and reusable storage/USB handoff protocols |
+| `kernel/platform/` | Bounded Q35 and AZW N100 board policy, firmware quirks and physical handoff |
 | `kernel/block/` | Checked block requests, FIFO/lifetime policy and immutable device registry |
 | `kernel/tty/` | Terminal authority, service broker and direct-mapping lifetime |
 | `kernel/console.cpp`, `kernel/debug.cpp` | Scoped foreground colors, shared kernel formatter and serialized printf/log records |
@@ -1558,3 +1559,9 @@ nested handler fault, partial residuals, PKU denial and concurrent VM mutation.
 Run test-userspace plus required MWAITX/AUTO/masked and UEFI service tests after
 changes. Successful copying is not proof of connection authority or message
 atomicity; preserve the terminal direct publication/revocation protocol.
+
+Read `docs/platform-drivers.md` before adding device/platform quirks. Keep board
+identities and firmware policy out of generic IOMMU mechanisms. The experimental
+N100 provider is opt-in with `make diagnostic-uefi N100_HANDOFF=1`; ordinary
+physical builds remain gated. Record hardware qualification separately from code
+availability and preserve the approved fail-stop policy for unexpected firmware DMA.

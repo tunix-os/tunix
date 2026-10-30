@@ -19,6 +19,9 @@ struct PhysicalTakeoverPolicy {
     void* context;
     bool (*review)(void*, const pci::Function&, const Scope&,
                    const ReservedMemory*, size_t count);
+    // Explicit configuration-only host-function exception. No DMA context is
+    // granted; live review still runs. Never use this for an active DMA engine.
+    bool (*fixed_bus_master)(void*, const pci::Function&) = nullptr;
 };
 struct PreservedDma {
     uint16_t requester = 0;

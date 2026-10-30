@@ -43,6 +43,19 @@ shared register or invalidation protocols. The opt-in runtime adapter uses D0's
 pure helpers. Network protocols and scheduler/wait optimizations remain outside
 this milestone.
 
+## Explicit N100 physical qualification
+
+The diagnostic-only `N100_HANDOFF=1` provider completed a native activation on
+the reviewed AZW MINI S / N100: both VT-d engines and interrupt remapping enabled,
+restricted firmware graphics preserved, and userspace/WAITPKG tests completed.
+This is separate from normal Q35 admission. Whole-board ownership remains with
+the kernel/firmware; no physical device grants or restart/reuse guarantees follow.
+See [platform drivers](platform-drivers.md) for source boundaries and
+[N100 evidence](n100-hardware.md#first-successful-native-vt-d-activation-2026-10-30)
+for readbacks and untested obligations. Statements below about physical assignment
+remaining unqualified still apply to general provider/grant policy.
+
+
 ## Scope
 
 | Decision | Scope and status | Reason |
@@ -1147,7 +1160,7 @@ resumes after all required units are enabled and the IOAPIC owner is installed. 
 not facts inferred from a host chipset.
 
 The only active platform/device handoff provider remains the reviewed Q35 emulator
-profile. Normal boot and laboratory adapters share `kernel/iommu/q35.cpp`;
+profile. Normal boot and laboratory adapters share `kernel/platform/q35/handoff.cpp`;
 they are not physical-hardware ownership procedures. General physical providers,
 firmware-managed DMA handoff and reserved-region policy still require review and
 qualification. Both Intel and AMD emulated DMA/remapping backends are exercised;

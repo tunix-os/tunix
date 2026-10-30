@@ -171,6 +171,7 @@ bool TakeoverPlan::inspect(size_t i, bool stopped) const {
            config_.read(config_.context, f.address, 0, 4, identity) &&
            identity == (uint32_t(f.device_id) << 16 | f.vendor) &&
            (!stopped || retained_dma_[i] ||
+            (physical_.fixed_bus_master && physical_.fixed_bus_master(physical_.context, f)) ||
             (config_.read(config_.context, f.address, 4, 2, command) && !(command & 4)));
 }
 

@@ -1,4 +1,7 @@
-KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp))
+# Platform adapters and controller families may have nested directories. Keep
+# architecture selection explicit; do not recursively build other architectures.
+kernel_subtree = $(wildcard $(1)/*.cpp) $(foreach d,$(wildcard $(1)/*/),$(call kernel_subtree,$(patsubst %/,%,$(d))))
+KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp) $(call kernel_subtree,kernel/drivers) $(call kernel_subtree,kernel/platform))
 ifeq ($(DIAGNOSTIC_BOOT),0)
 KERNEL_CPP := $(filter-out kernel/diagnostic.cpp kernel/diagnostic_replay.cpp,$(KERNEL_CPP))
 else

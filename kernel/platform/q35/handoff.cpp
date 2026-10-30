@@ -1,4 +1,4 @@
-#include <kernel/iommu_q35.hpp>
+#include <kernel/platform/q35.hpp>
 #include <kernel/ahci.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_policy.hpp>

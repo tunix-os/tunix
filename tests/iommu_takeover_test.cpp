@@ -277,6 +277,27 @@ int main() {
     assert(retained.quiesce(0, provider) && retained.quiesce(1, keep));
     assert(retained.consume(0, scope) && retained.consume(1, scope));
     assert(retained.covers(1, 0x2010) && (commands[2] & 4));
+    reset();
+    // Configuration-only host function: explicit physical review only. It
+    // receives no preserved DMA context and the virtual BME rule is unchanged.
+    bool allow_fixed = true;
+    const iommu::PhysicalTakeoverPolicy fixed{&allow_fixed,
+        [](void*, const pci::Function&, const iommu::Scope&, const iommu::ReservedMemory*, size_t n) {
+            return n == 0;
+        }, [](void* p, const pci::Function& f) {
+            return *static_cast<bool*>(p) && f.device_id == 0;
+        }};
+    iommu::TakeoverPlan host;
+    assert(host.prepare_physical(firmware,discovery,catalog,config,fixed));
+    const iommu::TakeoverProvider keep_host{nullptr,platform,
+        [](void*,size_t i,const pci::Function&,const iommu::Scope&) {
+            if(i) commands[i]&=~4u;
+            return true;
+        }};
+    assert(host.quiesce(0,keep_host) && host.quiesce(1,keep_host));
+    assert(!host.preserved(0));
+    allow_fixed=false;
+    assert(!host.consume(0,scope));
     std::puts(
         "PASS: whole-unit takeover, multiple segments/units, aliases, epoch, retained failure and no partial activation");
 }

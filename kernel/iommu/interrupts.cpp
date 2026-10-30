@@ -3,7 +3,7 @@
 #include <kernel/console.hpp>
 
 namespace kernel::iommu {
-bool initialize_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan) {
+bool initialize_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan, bool runtime_paused) {
     const auto& platform = acpi::platform();
     Engine* ioapic = nullptr;
     uint16_t source = 0;
@@ -24,7 +24,7 @@ bool initialize_interrupts(Engine* engines, size_t count, const TakeoverPlan& pl
             return false;
         }
     }
-    if (!ioapic || !irq::finish_self_tests() || !acpi::pause_runtime_delivery() ||
+    if (!ioapic || !irq::finish_self_tests() || (!runtime_paused && !acpi::pause_runtime_delivery()) ||
         !irq::remapping_quiescent()) {
         return false;
     }

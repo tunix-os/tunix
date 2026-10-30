@@ -272,6 +272,9 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
         }
     }
     if (intel) {
+        console::printf("iommu: VT-d registers=%x GSTS=%x RTADDR=%x preserved=%u requester=%x\n",
+                        scope_.registers, uint64_t(read32(0x1c)), read64(0x20),
+                        uint64_t(preserved_requester_), uint64_t(preserved_id_));
         console::printf("iommu: VT-d second-stage address width=%u levels=%u\n",
                         intel_aw_ == 2 ? 48u : 39u, intel_aw_ + 2);
     }

@@ -48,4 +48,9 @@ struct ControllerStop {
 // No force-takeover on BIOS refusal, abrupt NVMe shutdown, or reset of media.
 bool stop_nvme(ControllerControl, ControllerStop&);
 bool stop_xhci(ControllerControl, ControllerStop&);
+
+// Platform-owned HPET block, with firmware event ownership already retired.
+// Disables all timer interrupts without stopping the shared main counter.
+// No time/pause callbacks are needed. The same single-use/retention rules apply.
+bool stop_hpet_interrupts(ControllerControl, ControllerStop&);
 }

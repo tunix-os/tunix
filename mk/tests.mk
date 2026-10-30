@@ -1376,21 +1376,21 @@ $(BUILD_DIR)/tests/acpi_memory_region_test: tests/acpi_memory_region_test.cpp ke
 test: test-iommu-survey
 test-iommu-survey: $(BUILD_DIR)/tests/iommu_survey_test
 	$<
-$(BUILD_DIR)/tests/iommu_survey_test: tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/include/kernel/iommu_survey.hpp
+$(BUILD_DIR)/tests/iommu_survey_test: tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/platform/azw_n100/graphics.cpp kernel/include/kernel/iommu_survey.hpp kernel/include/kernel/platform/azw_n100_graphics.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/iommu_survey_test.cpp kernel/iommu/survey.cpp -o "$@"
+	  tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/platform/azw_n100/graphics.cpp -o "$@"
 
 .PHONY: test-controller-handoff
 test: test-controller-handoff
 test-controller-handoff: $(BUILD_DIR)/tests/controller_handoff_test
 	$<
-$(BUILD_DIR)/tests/controller_handoff_test: tests/controller_handoff_test.cpp kernel/device/controller_handoff.cpp kernel/include/kernel/controller_handoff.hpp
+$(BUILD_DIR)/tests/controller_handoff_test: tests/controller_handoff_test.cpp kernel/drivers/storage/nvme_handoff.cpp kernel/drivers/usb/xhci_handoff.cpp kernel/drivers/timer/hpet_handoff.cpp kernel/include/kernel/drivers/handoff.hpp kernel/drivers/handoff/internal.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/controller_handoff_test.cpp kernel/device/controller_handoff.cpp -o "$@"
+	  tests/controller_handoff_test.cpp kernel/drivers/storage/nvme_handoff.cpp kernel/drivers/usb/xhci_handoff.cpp kernel/drivers/timer/hpet_handoff.cpp -o "$@"
 
 .PHONY: test-iommu-reserved-tables
 test: test-iommu-reserved-tables
@@ -1401,3 +1401,13 @@ $(BUILD_DIR)/tests/iommu_reserved_tables_test: tests/iommu_reserved_tables_test.
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/iommu_reserved_tables_test.cpp kernel/iommu/reserved_tables.cpp -o "$@"
+
+.PHONY: test-n100-profile
+test: test-n100-profile
+test-n100-profile: $(BUILD_DIR)/tests/n100_profile_test
+	$<
+$(BUILD_DIR)/tests/n100_profile_test: tests/n100_profile_test.cpp kernel/platform/azw_n100/profile.cpp kernel/platform/azw_n100/profile.hpp kernel/include/kernel/platform/azw_n100.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/n100_profile_test.cpp kernel/platform/azw_n100/profile.cpp -o "$@"

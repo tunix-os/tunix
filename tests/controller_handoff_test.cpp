@@ -1,4 +1,4 @@
-#include <kernel/controller_handoff.hpp>
+#include <kernel/drivers/handoff.hpp>
 #include <cassert>
 #include <cstdio>
 #include <vector>
@@ -69,7 +69,85 @@ struct Fixture {
     }
 };
 
+// Intel-style message-only timers retain bit 14. Exercise the actual driver
+// protocol, including failed transport operations and an interrupt gate that
+// refuses to clear; merely accepting the observed 0xcc000 is insufficient.
+struct HpetFixture {
+    uint32_t words[1024]{};
+    unsigned reads = 0, writes = 0, fail_read = 0, fail_write = 0;
+    bool stuck = false;
+    HpetFixture() {
+        words[0] = 0x8086a701;
+        words[1] = 0x31aba85;
+        words[4] = 1; // Main counter must remain enabled.
+        for (unsigned i = 0; i < 8; ++i) {
+            words[(0x100 + i * 0x20) / 4] = (i >= 4 ? 0xcc000 : 0x8000) | 4;
+            words[(0x108 + i * 0x20) / 4] = 0x12345678;
+        }
+    }
+    ControllerControl io() {
+        return {{this, sizeof(words), [](void* p, uint32_t at, uint32_t& v) {
+                    auto& f = *static_cast<HpetFixture*>(p);
+                    assert(at < sizeof(f.words) && !(at & 3));
+                    if (++f.reads == f.fail_read)
+                        return false;
+                    v = f.words[at / 4];
+                    return true;
+                }},
+                [](void* p, uint32_t at, uint32_t v) {
+                    auto& f = *static_cast<HpetFixture*>(p);
+                    assert(at >= 0x100 && at <= 0x1e0 && !((at - 0x100) % 0x20));
+                    if (++f.writes == f.fail_write)
+                        return false;
+                    // Routing is immutable for timer 4 and above.
+                    if (at >= 0x180)
+                        v |= 1u << 14;
+                    if (f.stuck && at == 0x180)
+                        v |= 4;
+                    f.words[at / 4] = v;
+                    return true;
+                }, nullptr, nullptr};
+    }
+};
+
+void test_hpet() {
+    HpetFixture good;
+    ControllerStop r;
+    assert(stop_hpet_interrupts(good.io(), r) && r.state == StopState::stopped);
+    assert(good.words[4] == 1 && good.writes == 8);
+    for (unsigned i = 0; i < 8; ++i) {
+        assert(good.words[(0x100 + i * 0x20) / 4] == (i >= 4 ? 0xcc000u : 0x8000u));
+        assert(good.words[(0x108 + i * 0x20) / 4] == 0x12345678);
+    }
+    assert(!stop_hpet_interrupts(good.io(), r));
+    for (unsigned i = 1; i <= good.reads; ++i) {
+        HpetFixture f;
+        f.fail_read = i;
+        ControllerStop out;
+        assert(!stop_hpet_interrupts(f.io(), out));
+        assert(out.state == (out.published ? StopState::retained : StopState::refused));
+    }
+    for (unsigned i = 1; i <= good.writes; ++i) {
+        HpetFixture f;
+        f.fail_write = i;
+        ControllerStop out;
+        assert(!stop_hpet_interrupts(f.io(), out));
+        assert(out.state == StopState::retained && out.published);
+    }
+    HpetFixture stuck;
+    stuck.stuck = true;
+    ControllerStop out;
+    assert(!stop_hpet_interrupts(stuck.io(), out) && out.error == StopError::changed);
+    assert(out.state == StopState::retained);
+    HpetFixture short_map;
+    auto io = short_map.io();
+    io.registers.bytes = 0x1e0;
+    ControllerStop short_out;
+    assert(!stop_hpet_interrupts(io, short_out) && !short_map.writes);
+}
+
 int main() {
+    test_hpet();
     for (bool nvme : {true, false}) {
         Fixture good;
         if (!nvme)

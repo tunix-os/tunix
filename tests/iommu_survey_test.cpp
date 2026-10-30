@@ -1,4 +1,6 @@
 #include <kernel/iommu_survey.hpp>
+#include <kernel/platform/azw_n100_graphics.hpp>
+using namespace kernel::platform::azw_n100;
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>

@@ -1,5 +1,5 @@
-#include <kernel/n100_handoff.hpp>
-#include <kernel/controller_handoff.hpp>
+#include <kernel/platform/azw_n100.hpp>
+#include <kernel/drivers/handoff.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/debug.hpp>

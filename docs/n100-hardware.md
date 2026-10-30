@@ -599,3 +599,102 @@ Capture retention update: after recording the verified values in this report,
 obsolete screenshots, OCR transcripts and per-frame indexes were deleted at the
 user's request. Recording directory names above are historical evidence IDs;
 compact verified-result JSON remains where available.
+
+
+## First explicit physical handoff attempt (2026-10-30)
+
+Opt-in payload `c1c352d072973b1561ee09c2e483acc8417c16af3a44a4676a26c731c2e35d35`
+passed its read-only graphics survey and paused SCI/AML, then refused a resource
+claim for requester `0xa8` (I2C `00:15.0`). Frame 167 of recording `t4vemlhs` was
+manually verified. The kernel halted in phase 19 with backing retained and display
+intact. Controller stop callbacks and VT-d initialization had not run: no DMA or
+interrupt remapping activation is claimed.
+
+The provider had required a nonzero assigned BAR even for firmware-disabled LPSS.
+Linux's later assigned BAR is not evidence of its boot-time value. The next payload
+allows a zero-base BAR only for a reviewed LPSS function still in D3hot with both
+decoding enables clear; it neither assigns the BAR nor wakes/enables the function.
+It also prints all six raw BARs on claim refusal, so another mismatch is observable.
+Host tests reject this exception for awake/decoding-enabled devices, nonzero bases,
+other device kinds and inaccessible PMCSR. The actual cause of this first refusal
+remains unconfirmed until native BAR evidence is captured.
+
+
+The next native payload `3828f0abace430e6cda9c68458b0f8903a47e8b1bb408863fdf8e39fdfb7bf77`
+confirmed unassigned BARs on all four sleeping LPSS functions: RIDs a8/a9/f0/f3.
+The new rule retained D3hot and disabled decoding, and all resource claims passed.
+Both xHCI controllers, NVMe, the other contained functions and three bridges passed
+their stop/containment callbacks. Graphics qualification again reported 16,384
+present entries with no outside/unsupported/missing mappings. The boot then halted
+in phase 19 after the final bridge, before the whole-platform-ready marker and
+before VT-d initialization. This isolates the remaining failure to HPET/platform
+source containment or final whole-unit verification; the current evidence does
+not distinguish them. Display remained intact.
+
+Frames 170/177 of recording `9cw4vfb3` were manually verified, summarized in JSON,
+and screenshots/transcripts deleted. The next payload adds HPET register and
+failing-function readbacks. Its host configuration-function BME check preserves
+the entire discovered command word (including firmware SERR policy), rather than
+assuming exactly 0x6; low decode/master bits must still be 6. Host tests reject
+configuration drift, wrong decode bits and a wrong class. The cause of the final
+gate failure remains unconfirmed pending these native readbacks.
+
+## HPET containment blocker isolated (2026-10-30)
+
+Payload `5368dd7c4364a48c40f357818074aca754107c8e1c448efebb3ccf8b8fac8a55`
+was checksum-verified after installation in the existing ext2 GRUB payload slot.
+Linkr recording `npbwnd9x` confirmed all endpoint/bridge containment callbacks
+again completed. HPET at `0xfed00000` (memory space) reported capability
+`0x31aba858086a701`, eight timers. Timer 4 configuration remained `0xcc000`
+before/after clearing bits 2 and 14. The provider refused platform-source
+containment and stopped at phase 19, before whole-unit verification or engine
+initialization. The framebuffer remained visible. Native VT-d is still not
+qualified or enabled by this run.
+
+The failure was a software readback condition: bit 14 is the processor-message
+routing selector, which Intel message-only timers can hardwire to one. Bit 2
+is the standard interrupt gate and was already clear in the observed value.
+The replacement HPET driver helper disables/verifies bit 2 across all timers
+without changing the main counter or routes. See `platform-drivers.md` for
+specification references and failure tests. This correction needs another native
+boot; no host-command or later engine result can be inferred from this capture.
+
+## First successful native VT-d activation (2026-10-30)
+
+Payload `5785432889c3546dd141ab36ec4d8e9d1da3182b4a63557995f8b931c0765c8f`
+was installed with checksum verification and booted once through the existing
+ext2 GRUB entry. Linkr recording `zajdx9wx`, manually checked frames 152, 176
+and 206, establishes:
+
+- HPET interrupt containment passed; complete platform verification passed.
+  Host command was `0x6`, matching discovery, class/revision `0x06000000`.
+- Default unit `0xfed91000`: GSTS `0xc4000000`, RTADDR `0x21a2000`,
+  no preserved requester. Graphics unit `0xfed90000`: GSTS `0xc4000000`,
+  RTADDR `0x21a5000`, preserved requester `0x10`. Both reported 48-bit,
+  four-level second-stage tables and verified queued completions.
+- Both interrupt-remapping enables completed with GSTS `0xc7000000`.
+  In engine order (default, graphics), IRTA readbacks were `0xf6a00a` and
+  `0x21d8007`. Compatibility-format blocking was requested with CFIS=0.
+- Normal runtime reported two ready units, default-deny DMA, remapped IRQs,
+  zero device grants and zero userspace device bindings. The platform summary
+  and later live overview both reported DMA and interrupt remapping active.
+- Four CPUs, CET and PCID active; common TSC qualified at 806400000 Hz.
+  Userspace init reached the embedded root/console and timer-sleep checks.
+  WAITPKG timing and store-wake both passed: 127 cross-core samples, 127 early
+  completions, worker joined. The initial 32-instruction execution probe alone
+  is not the timing proof; the subsequent full test supplies it.
+- Firmware scanout remained visible at 800x600x32, physical aperture
+  `0x4000000000`, through userspace and continuing diagnostic replay.
+
+This is a successful controlled native activation, not general physical device
+assignment qualification. The exact reviewed board retains all devices and
+backing; only the checked graphics reservation has a present DMA context.
+No deliberate forbidden DMA/IRQ injection, device restart/regrant, native storage
+or USB use, exhaustive SMM coverage, or long-duration reliability was tested.
+Diagnostic advisory text about physical qualification refers to that broader
+remaining work; actual activation is established by the above register readbacks.
+
+The 120-second recording saved 147 distinct frames; all were transcribed before
+cleanup. A later manual check showed replay cycle 2 continuing with no visible
+fault/panic. Screenshots and OCR scratch were deleted after retaining this
+summary and compact verified JSON. This observation is not a long-duration test.

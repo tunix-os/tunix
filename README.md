@@ -397,3 +397,7 @@ The first [userspace NIC driver](docs/nic.md) targets the Intel 82574L interface
 through QEMU e1000e. `make -j2 test-nic` and `test-nic-uefi` exercise raw Ethernet
 TX/RX and service replacement under VT-d. No ARP/IP or other networking layers are
 implemented; physical handoff remains gated.
+
+[Platform adapters and controller protocols](docs/platform-drivers.md) describe
+where board-specific handoff and firmware quirks belong, including the opt-in
+AZW N100 diagnostic provider.
