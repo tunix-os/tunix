@@ -168,6 +168,8 @@ bool initialize() {
                 samples[i] = v;
             }
     tsc_hz = samples[1];
+    KLOG(info, "clock", "TSC calibration min=%u median=%u max=%u Hz",
+         samples[0], samples[1], samples[2]);
 
     auto& caps = x86::current_cpu().capabilities;
     tsc_qualified = caps.invariant_tsc && samples[2] - samples[0] < tsc_hz / 50;
@@ -222,6 +224,8 @@ bool initialize_local() {
         cpu.use_tsc = false;
         cpu.deadline_timer = false;
     }
+    KLOG(info, "clock", "local TSC bracket-ns=%u measured-hz=%u accepted=%u",
+         last - first, measured_tsc, uint64_t(cpu.use_tsc));
     if (cpu.lapic_hz < 10000)
         return false;
     // The selected backend is immutable after calibration. Program its LVT
@@ -252,14 +256,33 @@ bool common_tsc() {
 // samples before publishing one common epoch; any failed check keeps fallback time.
 void finalize() {
     bool valid = tsc_qualified;
+    if (!valid)
+        KLOG(warning, "clock", "common TSC rejected: BSP rate qualification");
+    uint64_t worst_round_trip = 0;
     for (unsigned cpu = 0; valid && cpu < smp::online_count(); ++cpu) {
         valid = x86::cpu_at({cpu}).use_tsc;
+        if (!valid)
+            KLOG(warning, "clock", "common TSC rejected: local qualification cpu=%u", uint64_t(cpu));
         for (unsigned round = 0; valid && cpu && round < 32; ++round) {
             uint64_t remote = 0;
             const auto before = tsc();
             valid = smp::call({cpu}, [](void* p) { *static_cast<uint64_t*>(p) = tsc(); }, &remote);
             const auto after = tsc();
-            valid &= valid_tsc_sample(before, remote, after, tsc_hz / 20000); // <=50 us
+            const auto limit = tsc_hz / 20000; // <=50 us, unchanged admission bound.
+            const auto elapsed = after >= before ? after - before : UINT64_MAX;
+            if (elapsed > worst_round_trip)
+                worst_round_trip = elapsed;
+            const char* reason = !valid ? "IPI-call" : after < before ? "sender-backward" :
+                                 elapsed > limit ? "round-trip" : remote < before ? "remote-behind" :
+                                 remote > after ? "remote-ahead" : "none";
+            valid &= valid_tsc_sample(before, remote, after, limit);
+            // Log only after the measured bracket; screen I/O must not distort it.
+            if (!valid) {
+                KLOG(warning, "clock", "common TSC rejected: %s cpu=%u round=%u", reason,
+                     uint64_t(cpu), uint64_t(round));
+                KLOG(warning, "clock", "TSC bracket before=%u remote=%u after=%u limit=%u",
+                     before, remote, after, limit);
+            }
         }
     }
     if (valid) {
@@ -268,7 +291,12 @@ void finalize() {
         const auto after = reference_now();
         valid = after >= before && after - before <= 50000;
         common_ns = before + (after - before) / 2;
+        if (!valid)
+            KLOG(warning, "clock", "common TSC rejected: epoch reference before=%u after=%u",
+                 before, after);
     }
+    KLOG(info, "clock", "common TSC worst-round-trip-ticks=%u limit=%u", worst_round_trip,
+         tsc_hz / 20000);
     __atomic_store_n(&common_ready, valid, __ATOMIC_RELEASE);
     KLOG(info, "clock", "common source=%s reference-reads=%s",
          valid ? "validated-TSC" : "reference",

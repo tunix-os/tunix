@@ -308,6 +308,48 @@ bool BootInfo::firmware_memory(Range range, FirmwareMemory& output) const {
     return true;
 }
 
+bool BootInfo::reserved_dma_memory(Range range) const {
+    if (!map_ || !efi_map_ || range.begin < 0x100000 || range.begin >= range.end ||
+        range.begin % page_size || range.end % page_size || overlaps_module(range) ||
+        overlaps_framebuffer(range))
+        return false;
+
+    // Require one containing descriptor in each map. This deliberately refuses
+    // split descriptions until their ownership/cache boundaries are reviewed.
+    // Check every overlap: a containing reserved record cannot hide usable RAM.
+    bool covered = false;
+    for (size_t i = 0; i < region_count(); ++i) {
+        uint32_t type;
+        const auto entry = region(i, type);
+        if (entry.begin == entry.end || !overlaps(entry, range))
+            continue;
+        if (type != 2 || entry.begin > range.begin || entry.end < range.end)
+            return false;
+        covered = true;
+    }
+    if (!covered)
+        return false;
+
+    covered = false;
+    const size_t size = u32(efi_map_ + 4), stride = u32(efi_map_ + 8);
+    for (size_t i = 16; i < size; i += stride) {
+        const auto* descriptor = efi_map_ + i;
+        const auto base = u64(descriptor + 8);
+        const Range entry{base, base + u64(descriptor + 24) * page_size};
+        if (entry.begin == entry.end || !overlaps(entry, range))
+            continue;
+        const auto attributes = u64(descriptor + 32);
+        // EFI reserved only; runtime, ACPI, conventional RAM and MMIO never
+        // acquire graphics DMA access merely because E820 calls them reserved.
+        // Preserve firmware read/write restrictions and runtime ownership.
+        if (u32(descriptor) != 0 || entry.begin > range.begin || entry.end < range.end ||
+            (attributes & (0x8000000000000000ull | 0x20000 | 0x2000 | 0x1000)))
+            return false;
+        covered = true;
+    }
+    return covered;
+}
+
 uint64_t BootInfo::ram_end() const {
     uint64_t end = 0;
     for (size_t i = 0; i < region_count(); ++i) {

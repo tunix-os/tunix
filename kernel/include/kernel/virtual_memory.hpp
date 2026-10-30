@@ -82,7 +82,7 @@ struct DeviceMapping {
 };
 
 // Any CPU, process/boot context. Owns VA/tables, borrows device frames. Page aligned.
-DeviceMapping map_device(PhysicalAddress pa, size_t count);
+DeviceMapping map_device(PhysicalAddress pa, size_t count, Access access = Access::read_write);
 // Live firmware pages use the immutable boot memory cache policy. This grants
 // mapping ownership only; callers must separately own the firmware resource.
 // Never aliases allocator/loader/kernel memory. Released with unmap_device.

@@ -157,8 +157,8 @@ occurrences. Step 2 also exposed and fixed a different issue: simultaneous NMI
 reporters could freeze ordinary output while the fatal renderer was busy. The
 reserved status band passed that case. Step 2 evidence is under
 `build/diagnostic-stage2` and `build/diagnostic/screen-results`.
-The first physical deployment and boot attempt are recorded below; full
-initialization has not passed.
+The physical deployment attempts and subsequent successful initialization are
+recorded below.
 
 ## Hardware overview
 
@@ -296,7 +296,8 @@ The deployed EFI hash for this adapter is
 The previous payload is retained on TUNIX as
 `tunix/diagnostic/tunix-diagnostic.efi.before-ecam-adapter`.
 
-Third-boot screenshots are retained in `build/linkr/recording-1aw2s2q0`.
+Third-boot screenshot transcriptions are retained in
+`build/linkr/recording-1aw2s2q0/screenshots.txt`; original images were removed.
 The original GMIO/PXCS and CWAR failures no longer appear; the DSDT and
 xh_adl_N table-load errors are gone. The interpreter reports 14 AML blobs with
 two errors rather than four. Frames 122/125 show the remaining BGNV/ITNV
@@ -356,3 +357,41 @@ AUTO and masked-fallback service runs also passed sequentially. AUTO recorded
 masking WAITPKG/MWAITX/PCID produced zero hardware attempts and exercised the
 software fallback. Logs are `build/linkr/readonly-service-{mwaitx,auto,fallback}.log`.
 These are AMD-host KVM results, not N100 WAITPKG qualification.
+
+## Common-clock and IOMMU admission survey
+
+Diagnostic boots now preserve TSC calibration extrema, each CPU's local rate and
+reference bracket, and the first common-clock rejection reason with its CPU,
+round and raw timestamps. The 50-us remote-sample/epoch bounds and rate admission
+policy are unchanged. A slow sample and a clock disagreement are reported
+separately; neither silently qualifies the clock.
+
+PID 1 reports the existing libc startup fault probe's usable wait mask alongside
+CPUID features and the common TSC frequency. If WAITPKG is usable, it executes
+32 bounded UMONITOR/UMWAIT helper calls with the production 500-ns/4096-tick cap.
+This proves CPL3 execution only: it does not establish residency, useful latency
+or monitored-store wake behavior. An unqualified clock skips these calls.
+
+The IOMMU survey prints copied DRHD/RMRR records and each enumerated function's
+bus-master snapshot and production scope-resolution result. It does not read
+engine MMIO, alter PCI configuration, quiesce devices or grant ownership. In
+particular, the current resolver rejects reserved-memory obligations globally;
+a `reserved-memory` result is a policy refusal, not evidence that the endpoint
+is physically unroutable. Physical activation still requires a reviewed provider.
+
+
+Screenshot retention: the user requested text extraction followed by image
+removal. Existing Linkr recordings now contain `screenshots.txt` and frame/hash
+metadata; historical JPEG names identify transcript sections. Raw OCR can
+misread console glyphs, so key measurements are manually checked separately in
+`build/linkr/verified-results.txt`. Remove obsolete transfer copies and staging
+data once their evidence is preserved.
+
+
+The subsequent native WAITPKG workload tests expired and increasing deadlines,
+the immutable OS cap and cross-core monitored stores. It reports PASSED only
+with sufficient non-migrating samples, a post-store global-visibility fence and
+an early-return distribution relative to the timer baseline. Insufficient
+hardware/sample evidence reports INCONCLUSIVE or SKIPPED. Normal boots retain
+the production wait policy and do not run this workload. See the final native
+qualification and VT-d survey in [the hardware report](n100-hardware.md).

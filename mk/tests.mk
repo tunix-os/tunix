@@ -1371,3 +1371,13 @@ $(BUILD_DIR)/tests/acpi_memory_region_test: tests/acpi_memory_region_test.cpp ke
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Ithird_party/uacpi/include \
 	  -DTUNIX_ACPI_NAMESPACE=1 -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/acpi_memory_region_test.cpp kernel/firmware/acpi_memory_region.cpp kernel/pci/discovery.cpp -o "$@"
+
+.PHONY: test-iommu-survey
+test: test-iommu-survey
+test-iommu-survey: $(BUILD_DIR)/tests/iommu_survey_test
+	$<
+$(BUILD_DIR)/tests/iommu_survey_test: tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/include/kernel/iommu_survey.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/iommu_survey_test.cpp kernel/iommu/survey.cpp -o "$@"

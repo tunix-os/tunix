@@ -18,9 +18,11 @@ extern "C" {
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 int tunix_sync_set_wait(int);
 void tunix_sync_get_stats(struct tunix_sync_stats*, int reset);
-uint64_t tunix_sync_usable_waits(void);
 void tunix_thread_runtime_stats(struct tunix_runtime_stats*);
 #endif
+/* Fault-contained startup execution result, gated by a qualified common TSC.
+ * This does not prove useful sleep duration or monitored-store wake behavior. */
+uint64_t tunix_sync_usable_waits(void);
 #ifdef __cplusplus
 }
 #endif

@@ -8,11 +8,12 @@ qualification. USB/input implementation is explicitly deferred to the next proje
 **The diagnostic profile reaches userspace; physical DMA protection remains unqualified.**
 On 2026-10-30 the screenshot-first UEFI boot completed after adding checked AML
 ECAM access and read-only firmware views. See [physical diagnostic results](diagnostic-uefi.md#first-complete-physical-diagnostic-boot).
-The successful boot used the reference common clock; native WAITPKG execution
-still needs common-TSC/CPL3 qualification.
+Later repeat boots qualified common TSC at 806.4 MHz and executed 32/32 bounded
+CPL3 WAITPKG calls. Subsequent bounded timer and post-store-fence cross-core wake
+checks passed (results below); power-state residency remains unqualified.
 The initial survey reproduced an early ACPI parser rejection. The preparation
-changes below fix that rejection and extend VT-d format handling. Physical AML
-execution and device ownership/handoff remain unqualified.
+changes below fix that rejection and extend VT-d format handling. Physical AML initialization now completes; device ownership/handoff remains
+unqualified.
 The observations below are inputs to generic mechanisms and bounded quirks,
 not permission to replace firmware discovery with N100 addresses or device IDs.
 
@@ -372,3 +373,196 @@ input is not expected yet. It runs normal ACPI initialization methods and is not
 a promise of a read-only firmware boot. Neither image was deployed to a physical
 disk or booted on the board. `build/n100-hardware/implementation-manifest.json`
 records final source/image hashes and the retained validation artifacts.
+
+## Native clock/wait and handoff survey (2026-10-30)
+
+The diagnostic payload `134cd8ddeceda84e2ce465ad979428b6b99f52cfba40fac3e15c58aefff0f8c5`
+booted through the existing one-time GRUB entry. Transcribed screenshot evidence
+is in `build/linkr/recording-tgtfmwbq/screenshots.txt`; frame identifiers
+`frame-000105.jpg` and `frame-000161.jpg` identify common-clock admission and the
+completed ring-3 workload. Original images were removed after transcription.
+
+All four local TSCs were admitted. The unchanged common-clock checks passed at
+806400000 Hz; the worst remote round trip was 11678 ticks against the 40320-tick
+(50-us) limit. Libc's fault-contained CPL3 probe reported advertised/usable masks
+both equal to 2 (WAITPKG), and all 32 bounded UMONITOR/UMWAIT calls completed with
+403-tick budgets. This establishes native execution, not wait residency or
+monitored-store latency. The previous native common-clock fallback has not been
+reproduced with rejection diagnostics; do not infer its cause from a different
+machine. A local AMD KVM diagnostic boot did reject a 294722-tick round trip
+against its 214546-tick limit, with the remote timestamp inside the bracket.
+No clock bounds or retry policy were changed.
+
+The copied firmware confirms two DRHDs and the graphics RMRR spanning
+0x7c000000 through 0x807fffff inclusive. The production scope resolver reports
+`reserved-memory` for every function because its current policy rejects RMRR
+obligations globally. This is distinct from the earlier physical-platform gate,
+which also remains closed. PCI command snapshots include enabled bus masters;
+firmware handoff cannot be modeled as an already-quiescent collection of devices.
+No IOMMU register access, device reset, configuration write or identity mapping
+was added by this survey. Next physical activation work must address reserved
+memory, firmware/display ownership and per-device drain/interrupt quiescence;
+it cannot safely consist of bypassing the KVM/provider check.
+
+After the successful workload and first overview, Linkr began returning HTTP
+responses containing `{"code":1,"message":"snapshot failed"}` instead of JPEGs.
+The recorder retains these failures; the completion and clock evidence above
+predates them. A capture failure does not establish whether Tunix stopped or
+whether the remote video path failed. Re-establish screen capture before the
+next physical test.
+
+Local validation for this survey passed diagnostic UEFI boots both without an
+IOMMU and with emulated VT-d (including resolved scope output), the 169-object
+GPR audit, sanitizer scope tests, and sequential required-MWAITX/AUTO/masked
+service-execution runs. Required and AUTO modes recorded hardware helper calls
+without PAUSE fallback; masked mode recorded zero hardware calls. These remain
+AMD-host emulator results, independent of the native WAITPKG evidence.
+
+After the user restarted the system, Linkr capture recovered. A second boot of
+that same payload again passed common-TSC admission at 806400000 Hz and completed
+32/32 CPL3 WAITPKG calls (`build/linkr/recording-6rtk5xtg/frame-000070.jpg`).
+The repeat recorder requests two frames/second instead of five. The replay reached
+page 15/16 with snapshot start=0, dropped=0 and limited=0; capture remained usable
+past the previous failure point. This does not identify the cause of the earlier
+Linkr failure or establish long-term clock/wait qualification.
+The 150-second recording finished with 285 successful captures and six failed
+requests. A subsequent live screenshot showed replay cycle 3, page 1/16, still
+with no transcript drops or truncation. The N100 remains running this diagnostic
+payload; the Linux default boot selection is unchanged.
+
+## Evidence retention
+
+At the user's request, all 640 Linkr screenshot/response files were transcribed
+and then deleted. Each recording's `screenshots.txt` retains frame-labelled OCR;
+`build/linkr/ocr-index.jsonl` retains hashes, extraction type and confidence.
+OCR is approximate, particularly hexadecimal addresses and zeroes. Consult
+`build/linkr/verified-results.txt` for manually checked key values, including
+6943 ticks versus the 40320-tick common-TSC limit in the repeat boot.
+Duplicate transfer payloads, the redundant AML archive, temporary OCR data and
+obsolete staging files were also removed. Extracted AML and relevant regression
+logs remain. Historical `.jpg` references now identify transcript sections,
+not files that still exist. Future captures should follow the same extract,
+verify and delete policy instead of accumulating image archives.
+
+## WAITPKG timing and VT-d register survey
+
+The diagnostic workload now checks expired deadlines, 1024/4096-tick deadlines,
+the unchanged 4096-tick OS cap with a longer requested deadline, prechanged words,
+and bounded cross-core store handshakes. It reports sample counts, migration
+filtering and inconclusive results. The final store qualification requires a
+post-store MFENCE/timestamp before the wait-return timestamp. This measures
+functional timing/wakeup behavior, not C-state residency or power consumption.
+The probe uses the existing libc execution gate; unavailable hardware skips it.
+The control/CF semantics follow Intel's
+[UMWAIT instruction description](https://cdrdv2-public.intel.com/789573/252046-sdm-change-document.pdf).
+
+The first timing payload, SHA-256
+`c4b2a9912bc96e268633a82590185635ec6b10f2915bad6c6b3847ebc5a7adca`,
+produced these native medians in `build/linkr/recording-gn8wz40c/screenshots.txt`:
+expired 94 ticks, 1024-tick deadline 1057, 4096-tick deadline 4144, and a
+65536-tick request capped at 4165 (CF set in all 128 samples). Prechanged words
+returned in 20 ticks. There were 127 different-core, stable-CPU store observations,
+all earlier than the timer baseline, median 1197 ticks. Those initial store
+observations used a pre-store timestamp; the tightened post-store test must be
+validated separately before using it as the final store-completion evidence.
+
+The read-only VT-d survey uses a reader with no write operation and UC mappings
+whose PTEs are checked read-only. Optional queue/interrupt registers are read
+only when advertised. Status and table pointers are sampled again and must be
+stable; no tables, fault records or queue entries are followed. The register
+layout follows the [Intel VT-d specification](https://cdrdv2-public.intel.com/831418/vt-directed-io-spec.pdf).
+Observed on the same physical boot:
+
+| Unit | Version | CAP | ECAP | GSTS / RTADDR / FSTS / IQA / IRTA |
+| --- | --- | --- | --- | --- |
+| Graphics, `0xfed90000` | `0x40` | `0x01c0000c40660462` | `0x029a00f0505e` | All zero |
+| Default, `0xfed91000` | `0x50` | `0x00d2008c40660462` | `0x00f050da` | All zero |
+
+Both engines were inactive on this boot. This observation does not prove devices
+are idle or that a future boot will have the same state.
+
+`inspect_intel_route` now exposes observed engine/requester routing and exact
+half-open RMRR extents, including reservations inherited through conventional
+requester aliases. It publishes no valid result on missing scope paths, unknown
+scope kinds, invalid extents or output overflow. It is an observation API only:
+`resolve` and `TakeoverPlan` retain the global RMRR refusal. Physical activation
+still needs reserved-memory ownership, group closure, graphics preservation and
+controller-specific drain/interrupt quiescence. The native catalog currently has
+one conservative isolation group, so graphics/default-engine independence must
+not be assumed merely from distinct DRHD addresses.
+
+### Final post-store qualification
+
+Payload `3aafbe1fd461b5a280e716c62505ff70f7494048c07cf063765b5cb0e872d218`
+passed the tightened test on the N100. In
+`build/linkr/recording-_xj6_jdx/screenshots.txt`, frame `frame-000079.jpg`
+records 128 samples per timer case: expired median 94 ticks, 1024 deadline 1057,
+4096 deadline 4144, capped 65536 request 4165 (128 OS-cap indications), and
+prechanged median 19. All 127 eligible cross-core store samples confirmed the
+post-store fence timestamp before wait return; all returned before the timer
+baseline, median 1186 ticks. The reported timing and store-wake results both
+passed. This completes the bounded native WAITPKG functional qualification for
+this profile; it is not a power/residency benchmark or exhaustive stress result.
+
+The same boot's observational routing identified graphics requester 0x10 on
+0xfed90000 with exactly [0x7c000000,0x80800000). Other inspected requesters
+route to 0xfed91000 without an RMRR obligation. Original activation still refuses
+reserved firmware: these observations do not establish safe unit/group takeover.
+
+Host sanitizer tests cover read failures, changing register controls, missing
+hardware, optional-register absence, RMRR scope errors, range overflow and
+requester aliases. Existing takeover/refusal tests pass. KVM UEFI boots validate
+read-only register PTEs and routing output; required MWAITX, AUTO and masked
+fallback service tests pass sequentially. The final kernel GPR audit covers 170
+production objects. Native results above are separate from emulator coverage.
+
+
+## Firmware graphics layout survey (2026-10-30)
+
+Native payload `58c07651114e5064a5c990e73f46d696544861433109e7cf1fb500e0c96043ab`
+completed userspace and retained the display. The GPU and host-bridge configuration
+samples were stable across repeated reads. Manually verified captures are
+transcribed under `build/linkr/recording-c2wkxvw4`; screenshots were deleted.
+
+| Evidence | Value |
+| --- | --- |
+| Host and GPU GGC | `0x2c1` |
+| Host/GPU BDSM | `0x7c800001` (GPU high DWORD zero) |
+| Host BGSM | `0x7c000001` |
+| Host TSEGMB / TOLUD | `0x7b000001` / `0x80800001` |
+| GPU command | `0x7` |
+| Assigned BAR0 / BAR2, including flags | `0x6000000004` / `0x400000000c` |
+| Data stolen extent | `[0x7c800000,0x80800000)` (64 MiB) |
+| Firmware RMRR | `[0x7c000000,0x80800000)` (72 MiB) |
+
+Both DSM and the full RMRR pass the production predicate requiring reserved
+coverage in both boot memory maps. The register layout accounts for an 8-MiB GTT
+reservation followed by 64 MiB of data backing. This is necessary layout evidence,
+not proof of live translations, firmware release, isolation or DMA ownership.
+The approved temporary design retains this graphics state under kernel ownership;
+the eventual replacement is a native driver with Tunix userspace service isolation.
+No physical IOMMU activation or graphics configuration writes occurred.
+
+
+The follow-up native payload
+`188a8d1252f178f9d652ca1375aeaf4a019c05e018d7a21f02936283098de825`
+completed the read-only 8-MiB GGTT scan and reached userspace with the display
+intact. All 16,384 present entries were within the reserved extent; no unsupported
+entries or absent framebuffer mappings were reported. The scan double-reads each
+entry and has a 10-second bound; it does not claim an atomic snapshot or prevent
+later firmware changes. Evidence is transcribed in
+`build/linkr/recording-1iz1tpgj`, with manually verified results in JSON.
+The later host-tested reserved-bit rejection tightening has not had another
+physical boot; it accepts the recorded register values.
+
+This boot independently rejected common TSC at CPU 2, round 7: the round trip was
+52,946 ticks against the unchanged 40,320-tick limit. Before/remote/after were
+14,493,345,778 / 14,493,398,551 / 14,493,398,724. Clock selection fell back to
+ACPI-PM and WAITPKG correctly skipped. The rejection precedes the GGTT survey;
+it is not evidence of a graphics-probe effect. Earlier passing bounded WAITPKG
+runs remain functional evidence, not a claim that every boot qualifies.
+
+Remaining handoff work: retained whole-group ownership and firmware obligations,
+controller-specific drain/IRQ quiescence, and an activation path that installs
+the restricted graphics domain before translation. The existing empty-root
+initialization and physical-platform refusal remain unchanged.

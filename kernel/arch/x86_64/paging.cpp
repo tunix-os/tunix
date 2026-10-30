@@ -937,7 +937,10 @@ static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmwar
                 flags &= ~writable;
             }
         } else {
-            allowed = borrowed_allowed(physical, Access::read_write, Cache::uncached);
+            const auto device_access = access == FirmwareAccess::read_only ? Access::read_only : Access::read_write;
+            allowed = borrowed_allowed(physical, device_access, Cache::uncached);
+            if (device_access == Access::read_only)
+                flags &= ~writable;
         }
         if (!allowed ||
             !insert(base + done * page_size, physical,
@@ -954,8 +957,9 @@ static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmwar
     return {};
 }
 
-DeviceMapping map_device(PhysicalAddress pa, size_t count) {
-    return map_borrowed(pa, count, false);
+DeviceMapping map_device(PhysicalAddress pa, size_t count, Access access) {
+    return map_borrowed(pa, count, false, access == Access::read_only ?
+                        FirmwareAccess::read_only : FirmwareAccess::read_write);
 }
 
 DeviceMapping map_firmware(PhysicalAddress pa, size_t count, FirmwareAccess access) {

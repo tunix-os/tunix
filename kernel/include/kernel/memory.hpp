@@ -62,6 +62,12 @@ public:
     // Page-granular live firmware access. Rejects allocator RAM, modules,
     // framebuffer pages and ambiguous/unsupported EFI attributes.
     bool firmware_memory(Range range, FirmwareMemory& output) const;
+    // Necessary memory-map evidence for preserved firmware DMA, not ownership
+    // or proof of DRAM. Requires explicit reserved coverage in both boot maps;
+    // unlike firmware_memory(), unlisted apertures and ACPI/runtime RAM refuse.
+    // A trusted device provider must still prove the exact graphics backing,
+    // exclude hardware apertures/kernel storage and retain its complete group.
+    bool reserved_dma_memory(Range range) const;
 
     const Framebuffer& framebuffer() const {
         return framebuffer_;

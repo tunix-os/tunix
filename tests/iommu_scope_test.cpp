@@ -220,6 +220,50 @@ int main() {
     amd.records[0].length = 52;
     assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::topology);
 
+    // Physical handoff inspection exposes the exact reservation without relaxing
+    // the production admission gate. A PCIe-to-PCI alias inherits it as well.
+    reset();
+    dmar();
+    auto& reserved = firmware.dmar;
+    reserved.count = 2;
+    reserved.length = 96;
+    reserved.records[1] = {64, 32, 1};
+    auto* rmrr = reserved.bytes + 64;
+    put(rmrr + 8, 0x7c000000, 8);
+    put(rmrr + 16, 0x807fffff, 8);
+    rmrr[24] = 1; rmrr[25] = 8; rmrr[29] = 2; rmrr[30] = 1;
+    iommu::ReservedMemory ranges[2];
+    size_t ranges_count = 99;
+    assert(iommu::inspect_intel_route(firmware, inventory, config, 1, result,
+                                    ranges, 2, ranges_count) == iommu::ScopeError::none);
+    assert(ranges_count == 1 && ranges[0].begin == 0x7c000000 && ranges[0].end == 0x80800000);
+    assert(result.requester == 0x200 && result.registers == 0xfed90000);
+    assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::reserved);
+    assert(iommu::inspect_intel_route(firmware, inventory, config, 1, result,
+                                    nullptr, 0, ranges_count) == iommu::ScopeError::unsupported);
+    assert(ranges_count == 0 && !result.registers);
+    inventory.count = 3;
+    inventory.functions[2] = inventory.functions[1];
+    inventory.functions[2].address.device = 2;
+    assert(iommu::inspect_intel_route(firmware, inventory, config, 2, result,
+                                    ranges, 2, ranges_count) == iommu::ScopeError::none);
+    assert(ranges_count == 1); // Same conventional-bus requester alias.
+    bridge_type = 4 << 4; // Native PCIe path: no requester alias.
+    assert(iommu::inspect_intel_route(firmware, inventory, config, 2, result,
+                                    ranges, 2, ranges_count) == iommu::ScopeError::none);
+    assert(ranges_count == 0);
+    rmrr[30] = 5; // A missing scoped requester blocks inspection.
+    assert(iommu::inspect_intel_route(firmware, inventory, config, 2, result,
+                                    ranges, 2, ranges_count) == iommu::ScopeError::topology);
+    rmrr[30] = 1;
+    put(rmrr + 16, UINT64_MAX, 8);
+    assert(iommu::inspect_intel_route(firmware, inventory, config, 1, result,
+                                    ranges, 2, ranges_count) == iommu::ScopeError::unsupported);
+    put(rmrr + 16, 0x807fffff, 8);
+    rmrr[24] = 3; // Interrupt scopes are not DMA reservations.
+    assert(iommu::inspect_intel_route(firmware, inventory, config, 1, result,
+                                    ranges, 2, ranges_count) == iommu::ScopeError::unsupported);
+
     device::Event event;
     using iommu::QueueSpace;
     for (unsigned head = 0; head < 4096; head += 16) {

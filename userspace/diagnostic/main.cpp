@@ -1,6 +1,11 @@
 #include <tunix.h>
 #include <tunix/service.h>
 #include <string.h>
+#include <stdio.h>
+#include <tunix/sync.h>
+
+extern "C" void diagnostic_waitpkg();
+extern "C" int __tunix_umwait(uint32_t*, uint32_t, uint32_t);
 
 namespace {
 
@@ -18,6 +23,38 @@ void print(const char* text) {
         text += count;
         remaining -= size_t(count);
     }
+}
+
+// Use the same qualified assembly helper as libc. No instruction is attempted
+// when the startup fault probe or common-clock admission failed.
+void wait_report() {
+    tunix_wait_info info{};
+    if (tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0) ||
+        info.version != 1 || info.bytes != sizeof(info)) {
+        print("diagnostic: wait information unavailable\r\n");
+        return;
+    }
+    const auto usable = tunix_sync_usable_waits();
+    char line[192];
+    snprintf(line, sizeof(line), "diagnostic: wait advertised=%llu CPL3-usable=%llu TSC-Hz=%llu\r\n",
+             (unsigned long long)info.features, (unsigned long long)usable,
+             (unsigned long long)info.tsc_hz);
+    print(line);
+    if (!(usable & TU_WAIT_WAITPKG)) {
+        print("diagnostic: WAITPKG skipped: common clock or execution unqualified\r\n");
+        return;
+    }
+    alignas(64) uint32_t word = 0;
+    unsigned completed = 0;
+    // Keep production's <=500 ns/4096-tick limit, even on bare metal.
+    const auto budget = info.tsc_hz / 2000000;
+    const unsigned ticks = budget ? (budget > 4096 ? 4096 : unsigned(budget)) : 1;
+    for (unsigned i = 0; i < 32; ++i)
+        completed += __tunix_umwait(&word, 0, ticks) != 0;
+    snprintf(line, sizeof(line), "diagnostic: WAITPKG CPL3 attempts=32 completed=%u ticks=%u\r\n",
+             completed, ticks);
+    print(line);
+    print("diagnostic: execution only; residency/store-wake timing not qualified\r\n");
 }
 
 bool sleep_once() {
@@ -60,9 +97,12 @@ extern "C" int main(int argc, char** argv, char**) {
         fail("monotonic clock or timer sleep");
     print("diagnostic: monotonic clock and timer sleep ready\r\n");
 
+    wait_report();
+    diagnostic_waitpkg();
+
     // Do not start services, a shell, or an input loop. Physical USB input and
     // storage are not prerequisites for observing this first bring-up stage.
-    // Hardware reports and automatic page replay are separate follow-up stages.
+    // The kernel replay worker preserves these reports for screenshot capture.
     print("diagnostic: hardware discovery results are in the boot output above\r\n");
     print("diagnostic: no disk logging; physical DMA protection is not qualified\r\n");
     print("diagnostic: preflight workload complete; remaining online\r\n");

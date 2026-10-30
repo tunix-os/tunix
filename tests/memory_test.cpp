@@ -231,6 +231,70 @@ void firmware_memory_tests() {
     assert(!info.firmware_memory({0x200000, 0x201000}, policy));
 }
 
+// Reserved graphics backing needs positive evidence in both maps. These tests
+// exercise the production predicate without claiming device ownership or DMA.
+void reserved_dma_tests() {
+    Fixture f;
+    f.map({{0x7c000000, 0x4800000, 2}});
+    const auto tag = f.bytes.size();
+    f.bytes.resize(tag + 64);
+    f.put32(tag, 17);
+    f.put32(tag + 4, 64);
+    f.put32(tag + 8, 48);
+    f.put32(tag + 12, 1);
+    f.put32(tag + 16, 0); // EfiReservedMemoryType.
+    f.put64(tag + 24, 0x7c000000);
+    f.put64(tag + 40, 0x4800);
+    f.finish();
+    BootInfo info;
+    const Range backing{0x7c000000, 0x80800000};
+    assert(f.parse(info) && info.reserved_dma_memory(backing));
+    assert(!info.reserved_dma_memory({backing.begin - 4096, backing.end}));
+    assert(!info.reserved_dma_memory({backing.begin, backing.end + 4096}));
+    assert(!info.reserved_dma_memory({backing.begin + 1, backing.end}));
+    assert(!info.reserved_dma_memory({backing.end, backing.begin}));
+    assert(!info.reserved_dma_memory({0x1000, 0x2000}));
+
+    for (unsigned type = 1; type <= 15; ++type) {
+        auto bad = f;
+        bad.put32(tag + 16, type);
+        assert(bad.parse(info) && !info.reserved_dma_memory(backing));
+    }
+    for (uint64_t attribute : {0x1000ull, 0x2000ull, 0x20000ull, 0x8000000000000000ull}) {
+        auto bad = f;
+        bad.put64(tag + 48, attribute);
+        assert(bad.parse(info) && !info.reserved_dma_memory(backing));
+    }
+    for (unsigned type : {1u, 3u, 4u, 5u}) {
+        auto bad = f;
+        bad.put32(40, type); // E820 entry type.
+        assert(bad.parse(info) && !info.reserved_dma_memory(backing));
+    }
+    auto module = f;
+    module.bytes.resize(module.bytes.size() - 8);
+    module.module(backing.begin, backing.begin + 4096);
+    module.finish();
+    assert(module.parse(info) && !info.reserved_dma_memory(backing));
+
+    auto conflict = f;
+    conflict.bytes.resize(conflict.bytes.size() - 8);
+    conflict.bytes.resize(tag + 112);
+    for (size_t i = 0; i < 48; ++i)
+        conflict.bytes[tag + 64 + i] = conflict.bytes[tag + 16 + i];
+    conflict.put32(tag + 4, 112);
+    conflict.put32(tag + 64, 7); // Contradictory EFI conventional RAM.
+    conflict.finish();
+    assert(conflict.parse(info) && !info.reserved_dma_memory(backing));
+
+    auto missing = f;
+    missing.put64(tag + 24, 0x90000000);
+    assert(missing.parse(info) && !info.reserved_dma_memory(backing));
+    Fixture bios;
+    bios.map({{backing.begin, backing.end - backing.begin, 2}});
+    bios.finish();
+    assert(bios.parse(info) && !info.reserved_dma_memory(backing));
+}
+
 void parser_tests() {
     BootInfo info;
     Fixture valid;
@@ -512,6 +576,7 @@ int main() {
     efi_tests();
     firmware_tests();
     firmware_memory_tests();
+    reserved_dma_tests();
     allocator_tests();
     expanded_allocator_tests();
     sharded_concurrency_tests();

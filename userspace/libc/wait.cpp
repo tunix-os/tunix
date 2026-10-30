@@ -187,7 +187,9 @@ extern "C" void tunix_sync_get_stats(tunix_sync_stats* out, int reset) {
     out->pauses = sample(&counters.pauses);
 }
 
+#endif
+
+// Read-only startup result; diagnostics need not enable test counters or policy overrides.
 extern "C" uint64_t tunix_sync_usable_waits() {
     return usable;
 }
-#endif

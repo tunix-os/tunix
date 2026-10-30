@@ -82,7 +82,7 @@ $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	$(CC) -m64 -g -c "$<" -o "$@"
 # A diagnostic PID 1 has no interactive/service or self-test startup path.
 ifeq ($(DIAGNOSTIC_BOOT),1)
-$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/diagnostic/main.o
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/diagnostic/main.o $(BUILD_DIR)/userspace/diagnostic/wait.o
 else
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/device_queue.o $(BUILD_DIR)/userspace/tests/device_retirement.o $(BUILD_DIR)/userspace/tests/device.o $(BUILD_DIR)/userspace/init/main.o \
   $(BUILD_DIR)/userspace/tests/libc_port.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
@@ -121,7 +121,7 @@ $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S 
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
 	  -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \
 	  -DTUNIX_KEYTEST_ELF='"$(abspath $(word 3,$(USER_ELFS)))"' -c "$<" -o "$@"
--include $(BUILD_DIR)/userspace/diagnostic/main.d
+-include $(BUILD_DIR)/userspace/diagnostic/main.d $(BUILD_DIR)/userspace/diagnostic/wait.d
 -include $(USER_COMMON:.o=.d) $(BUILD_DIR)/userspace/init/main.d \
   $(BUILD_DIR)/userspace/tests/child.d $(BUILD_DIR)/userspace/keytest/main.d \
   $(BUILD_DIR)/userspace/ldso/main.d $(BUILD_DIR)/userspace/tests/pthread.d \

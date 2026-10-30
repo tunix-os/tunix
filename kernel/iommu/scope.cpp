@@ -51,7 +51,8 @@ bool path(const pci::Inventory& inv, uint16_t segment, const uint8_t* s, size_t&
     return true;
 }
 
-ScopeError intel(const acpi::IoTable& table, const pci::Inventory& inv, size_t target, Scope& out) {
+ScopeError intel(const acpi::IoTable& table, const pci::Inventory& inv, size_t target, Scope& out,
+                 bool inspect_reserved = false) {
     const auto segment = inv.functions[target].address.segment;
     bool specific = false, fallback = false;
     Scope exact{}, all{};
@@ -61,6 +62,8 @@ ScopeError intel(const acpi::IoTable& table, const pci::Inventory& inv, size_t t
         // Reserved mappings and firmware-managed transactions need a reviewed
         // ownership/handoff policy. No identity mappings are invented here.
         if (record.type == 1) {
+            if (inspect_reserved)
+                continue; // Observation only; caller separately collects the obligations.
             return ScopeError::reserved;
         }
         if (record.type != 0) {
@@ -206,8 +209,8 @@ ScopeError amd(const acpi::IoTable& table, const pci::Inventory& inv, size_t tar
 }
 }
 
-ScopeError resolve(const acpi::IoFirmware& fw, const pci::Inventory& inv, pci::Config config,
-                   size_t index, Scope& output) {
+static ScopeError resolve_impl(const acpi::IoFirmware& fw, const pci::Inventory& inv, pci::Config config,
+                               size_t index, Scope& output, bool inspect_reserved) {
     output = {};
     if (index >= inv.count || !config.read) {
         return ScopeError::topology;
@@ -249,7 +252,7 @@ ScopeError resolve(const acpi::IoFirmware& fw, const pci::Inventory& inv, pci::C
     Scope result{};
     ScopeError error = ScopeError::absent;
     if (fw.dmar.length) {
-        error = fw.dmar.understood ? intel(fw.dmar, inv, index, result) : ScopeError::unsupported;
+        error = fw.dmar.understood ? intel(fw.dmar, inv, index, result, inspect_reserved) : ScopeError::unsupported;
         result.requester = source;
     } else if (fw.ivrs.length) {
         error =
@@ -259,6 +262,69 @@ ScopeError resolve(const acpi::IoFirmware& fw, const pci::Inventory& inv, pci::C
         output = result;
     }
     return error;
+}
+
+ScopeError resolve(const acpi::IoFirmware& fw, const pci::Inventory& inv, pci::Config config,
+                   size_t index, Scope& output) {
+    return resolve_impl(fw, inv, config, index, output, false);
+}
+
+ScopeError inspect_intel_route(const acpi::IoFirmware& fw, const pci::Inventory& inv,
+                               pci::Config config, size_t index, Scope& output,
+                               ReservedMemory* ranges, size_t capacity, size_t& count) {
+    output = {};
+    count = 0;
+    if (!fw.dmar.length)
+        return ScopeError::absent;
+    if (capacity && !ranges)
+        return ScopeError::unsupported;
+    Scope route;
+    const auto error = resolve_impl(fw, inv, config, index, route, true);
+    if (error != ScopeError::none)
+        return error;
+    size_t used = 0;
+    for (size_t r = 0; r < fw.dmar.count; ++r) {
+        const auto& record = fw.dmar.records[r];
+        if (record.type != 1)
+            continue;
+        const auto* p = fw.dmar.bytes + record.offset;
+        const auto segment = get(p + 6, 2);
+        if (segment != route.segment)
+            continue;
+        const auto begin = get(p + 8, 8), inclusive_end = get(p + 16, 8);
+        if (begin > inclusive_end || inclusive_end == UINT64_MAX || (begin & 4095) ||
+            ((inclusive_end + 1) & 4095))
+            return ScopeError::unsupported;
+        bool needed = false;
+        for (size_t offset = 24; offset < record.length; offset += p[offset + 1]) {
+            const auto* entry = p + offset;
+            if (entry[0] != 1 && entry[0] != 2)
+                return ScopeError::unsupported;
+            size_t target;
+            if (!path(inv, uint16_t(segment), entry, target))
+                return ScopeError::topology;
+            if ((entry[0] == 1 && (inv.functions[target].header & 0x7f) != 0) ||
+                (entry[0] == 2 && (inv.functions[target].header & 0x7f) != 1))
+                return ScopeError::topology;
+            Scope reserved_route;
+            const auto result = resolve_impl(fw, inv, config, target, reserved_route, true);
+            if (result != ScopeError::none)
+                return result;
+            // Conventional bridge aliases carry the same reservation obligation.
+            needed |= target == index || (entry[0] == 2 && ancestor(inv, index, target)) ||
+                      (reserved_route.registers == route.registers &&
+                       reserved_route.requester == route.requester);
+        }
+        if (needed) {
+            if (used == capacity)
+                return ScopeError::unsupported;
+            ranges[used++] = {begin, inclusive_end + 1};
+        }
+    }
+    // Failed calls leave count/output unpublished; scratch entries are not evidence.
+    output = route;
+    count = used;
+    return ScopeError::none;
 }
 }
 

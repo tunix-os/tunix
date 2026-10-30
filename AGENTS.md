@@ -84,6 +84,12 @@ See `docs/intel-validation.md`, `docs/amd-validation.md` and
 `docs/synchronization.md` for qualification and limits.
 Before physical N100 bring-up, read `docs/n100-hardware.md`: the board survey
 and parser replays identify boot/admission gaps not covered by KVM qualification.
+The diagnostic PID 1 includes bounded WAITPKG deadline/OS-cap/store-wake probes;
+normal boots do not run them. `test-iommu-survey` checks the read-only VT-d register
+snapshot and `test-iommu-scope` checks observational RMRR/alias reporting while
+retaining activation refusals. Follow docs/n100-handoff-work.md for pending
+physical handoff work. Transcribe/verify Linkr captures, then delete the images
+and obsolete transfer staging as requested by the user.
 `make -j2 diagnostic-uefi` builds the separate `build/diagnostic` profile with a
 signed, noninteractive diagnostic init, full ACPI/PCI discovery and normal
 IOMMU admission, without test/lab/storage startup. `test-diagnostic-uefi` checks
