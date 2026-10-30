@@ -1,11 +1,10 @@
 # VFS ownership and cache foundations
 
-These are the Step 2 foundations from [the filesystem plan](filesystem-plan.md):
-owning paths, a bounded mutable namespace manager, kernel mount publication and
-a shared cache with reserved block I/O resources. Normal boot still uses the
-immutable embedded root/devfs. The new mutation and mount APIs are trusted kernel
-interfaces; public mutation syscalls come later. Step 3 now uses these interfaces
-for [read-only FAT32](fat32.md) and [ext2](ext2.md) mounts.
+The VFS provides owning paths, a bounded mutable namespace manager, kernel mount
+publication and a shared cache with reserved block I/O resources. Normal boot
+uses the immutable embedded root/devfs; explicit [FAT32](fat32.md) and [ext2](ext2.md)
+mounts provide disk storage. Public mutation syscalls, writable mount admission
+and disk root are described in [writable filesystems](writable-filesystems.md).
 
 ## Owning paths
 
@@ -38,8 +37,8 @@ continues to share descriptor tables without sharing cwd between processes.
 Unknown node types are rejected. The shared resolver now provides bounded,
 confined traversal for ext2 disk symlinks. The in-memory managed inode factory
 still accepts only regular files and directories.
-Disk exec remains gated: `vfs::image` accepts only the permanent embedded backend,
-until the loader acquires coherent owning image snapshots in Step 4.
+`vfs::image` supports permanent embedded backing and owning immutable ext2
+snapshots; see [disk execution](disk-exec.md) for leases and authorization.
 
 ## Namespace synchronization and publication
 
@@ -56,7 +55,7 @@ The manager represents complete directories, with at most 4096 children each,
 64 hash buckets and an ordered cookie list. Each change advances a directory
 revision. A prepared link may require the observed revision and fail with EAGAIN
 if stale; no negative lookup cache is retained. This is not an on-disk transaction:
-future disk backends must integrate prepare/commit and coherent inode identity.
+disk backends implement their own bounded edits and coherent inode identity.
 Callers intern inode numbers and retain operation/data backing for the inode's
 lifetime. Namespace owners explicitly retire children before dropping roots;
 membership and ancestry pins otherwise keep the tree alive.
@@ -78,8 +77,8 @@ stacking, bind aliases and cycles, including ownership cycles through detached
 covers. Detach removes the visible edge while retaining existing path pins;
 `..` clamps at the detached root and getcwd fails with ENOENT. The mount keeps
 its former cover alive until final reclamation. This is not ordinary userspace
-unmount admission: busy checks, child retirement and cache/backing teardown still
-belong to the filesystem owner and future mount policy.
+unmount admission: filesystem owners implement busy checks, child retirement
+and cache/backing teardown; general userspace mount policy remains unsupported.
 
 ## Native pathname ABI
 
@@ -93,7 +92,7 @@ translation for old binaries.
 Ordinary file syscalls and exec pathnames accept up to 4095 bytes. Components
 are checked in the resolver itself. `getcwd` constructs the result backward in
 bounded caller storage instead of imposing a separate depth-16 pointer array.
-The ELF interpreter field remains limited to 127 bytes pending loader work.
+The ELF interpreter field remains limited to 127 bytes.
 
 ## Shared cache
 
@@ -107,9 +106,9 @@ Embedded immutable files continue reading their permanent bytes directly.
 The initial pool contains 128 pages (512 KiB), indexed by a 64-bucket hash table.
 A short IRQ-safe index lock protects identity and pins. Per-page sleeping mutexes
 serialize contents; I/O and backend destruction occur outside the index lock.
-Miss replacement scans a bounded clock-hand order. There is no background
-writeback yet. Clean unpinned pages can be reclaimed explicitly; dirty, pinned or
-failed objects cannot be discarded.
+Miss replacement scans a bounded clock-hand order. A background worker flushes
+one backing object per iteration with epoch revalidation. Clean unpinned pages
+can be reclaimed explicitly; dirty, pinned or failed objects cannot be discarded.
 
 Ordinary file data may occupy at most 120 entries. Eight slots remain available
 for metadata. Exhaustion returns EAGAIN instead of initiating hidden writeback
@@ -134,8 +133,8 @@ Neither a page write nor QEMU termination alone substitutes for a device flush.
 Backend EAGAIN explicitly means no publication and allows a later explicit retry.
 Other write/fence errors become sticky, retain dirty data and reject further
 access/writeback; uncertain writes are never replayed automatically. Failed reads
-publish no lease and may be retried. Recovery/reset and error-reporting semantics
-for filesystem fsync are later work.
+publish no lease and may be retried. Filesystem fsync propagates sticky writeback
+errors; automatic device recovery and reset remain unsupported.
 
 `cache::freeze` adds a stable read epoch to a backing identity. It returns EBUSY
 instead of waiting behind a writeback owner. Under the writeback mutex it acquires
@@ -151,8 +150,9 @@ The block adapter returns one shared, boot-owned metadata identity per registere
 device. It copies whole 4-KiB pages through the kernel block API and propagates
 ATA cache flush. Its freeze callbacks acquire/release physical-media read leases;
 `ReadOnlyView` and its slices hold frozen owners. Device sector counts must be
-page-aligned. Writable filesystem mount claims and metadata-versus-file-data alias
-rules remain integration work; this adapter grants no userspace raw disk authority.
+page-aligned. Writable mounts acquire exclusive whole-medium epochs and share
+the physical cache identity; see [writable filesystems](writable-filesystems.md).
+This adapter grants no userspace raw disk authority.
 
 ## Validation
 

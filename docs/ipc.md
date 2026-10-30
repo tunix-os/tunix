@@ -91,9 +91,9 @@ priority queues, and SysV shared attachments/typed messages/atomic semaphore set
 with SEM_UNDO. Later sections define each acceptance point, quota and limit.
 
 This is not full POSIX/XSI or Linux binary compatibility. Pathname-bound sockets
-and FIFOs still require mutable owning VFS nodes; native scoped discovery does not
-pretend to provide those pathname APIs. Live mapped-object truncation, mq_notify,
-realtime clocks/timestamps and general endpoint transfer remain follow-up work.
+and FIFOs still need integration with the mutable VFS; native scoped discovery
+does not provide those pathname APIs. Live mapped-object truncation, mq_notify,
+realtime IPC waits/timestamps and general endpoint transfer remain follow-up work.
 Capability mode is explicit, inherited descriptors retain authority, and closing
 one handle does not revoke independently held references or mappings.
 
@@ -120,25 +120,26 @@ Credentials are process-wide (all pthreads share them), copied under a short
 lock at fork, and retained across exec. Real/effective/saved UID/GID, setuid/setgid,
 seteuid/setegid, setres/getres IDs and up to 16 supplementary groups are supported.
 UID 0 may set identities/groups; unprivileged changes obey saved-ID rules. Exec
-resets saved IDs to effective IDs; set-ID executables, account databases, sessions
-and user namespaces are not implemented. Permission checks use value snapshots;
+commits effective/saved IDs with the image, including authorized set-ID
+transitions. Sessions are implemented; persistent account databases and user
+namespaces remain unsupported. Permission checks use value snapshots;
 no credential lock spans user copies, allocation or blocking. The existing native
 siginfo structure still has no si_uid member; peer credentials for IPC remain to
 be defined with the transport ABI.
 
 VFS checks search permission while walking directories, read/write access on
 open, and execute permission for executable images and their interpreter. Node
-ownership is explicitly stored (currently root-owned immutable nodes). Console
+ownership is explicitly stored; ext2 imports and updates persistent IDs/modes/ACLs. Console
 and tty nodes are 0600; null/zero remain 0666. Existing descriptors keep their
 open authority after a UID change. Signal sends check caller real/effective UID
 against target real/saved UID, or effective root; group sends require at least one
-permitted target. Sessions and the same-session SIGCONT exception are deferred.
+permitted target. Same-session SIGCONT is also permitted.
 
 `tunix_cap_enter()` is irreversible and inherited. Global path APIs, ambient cwd,
 path-based exec, foreign PID signals/group lookups and group mutation are denied.
 Explicit-directory openat/fstatat can traverse descendants but reject absolute
-paths and every `..` component. Symlinks do not exist; adding them requires a
-beneath-directory resolver before enabling them here. Native fexecve is pending,
+paths and every `..` component, including within each expanded symlink target.
+Native fexecve remains unsupported,
 so services enter capability mode after exec/startup. Existing descriptors and
 explicit device grants remain usable. `tunix_device_rights_limit()` only reduces
 the inherited device mask; UID changes do not implicitly revoke granted devices.
@@ -392,7 +393,7 @@ operations with EIDRM. Type and payload are copied before enqueue; no user point
 is retained. Storage is preallocated per queue and charged until the final active
 operation releases the removed object.
 
-IPC_STAT time fields currently remain zero because CLOCK_REALTIME does not exist;
+IPC_STAT time fields remain zero; RTC-backed CLOCK_REALTIME is not integrated here;
 boot-relative seconds are not substituted for epoch timestamps. These APIs do not
 claim complete XSI conformance. Named POSIX objects and SysV shared attachments
 have their own limits below.

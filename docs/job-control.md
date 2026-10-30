@@ -7,9 +7,7 @@ byte transformations, termios state and signal-character recognition. The previo
 kernel line discipline has been removed. Kernel logs and the controlled init and
 terminal roles' diagnostic output remain independent of the service.
 
-## Delivery status and remaining work
-
-Implemented:
+## Supported behavior
 
 1. Sessions, setsid/getsid, transactional setpgid and same-session SIGCONT permission.
 2. Controlling-terminal acquisition, O_NOCTTY, /dev/tty, foreground queries/handoff,
@@ -19,15 +17,13 @@ Implemented:
    readiness, service retirement, explicit restart after reclamation, and hangup.
 5. SIGTTIN/SIGTTOU data/control admission, ISIG/NOFLSH/TOSTOP, orphan transitions,
    and stopped-process reporting after all live threads reach the userspace gate.
-6. Native BusyBox job control in the disposable ext2 fixture, including PS/2
+6. Native BusyBox job control, including PS/2
    Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and shell/job terminal-mode restoration.
-
 7. Direct shared read/write transport with transparent libc dispatch, process-bound
    enrollment, descriptor/foreground/exec retirement and mediated fallback.
 
-The job-control/physical-terminal detour is implemented. BusyBox stages 5–6 now
-install the applets and select sh by default; Bash remains an explicit build profile. PTYs, extra terminals and
-additional termios modes remain separate future work. See [terminal-direct.md](terminal-direct.md)
+BusyBox sh is the default shell; Bash remains an explicit build profile. PTYs,
+extra terminals and additional termios modes remain future work. See [terminal-direct.md](terminal-direct.md)
 for protocol bounds, read expiry and uncertainty, lifetime hooks and qualification.
 
 Fork children inherit permanently closed terminal mappings at the same virtual
@@ -155,8 +151,7 @@ output. `make test-busybox` uses a disposable ext2 root and drives the interacti
 ash job-control cases through QMP key injection. The maintained BusyBox fork has
 a TUNIX_NATIVE-only per-job termios preservation change; normal upstream behavior
 is unchanged. The host runner accepts Tunix's signal-name job statuses (TSTP/TTIN)
-as well as the word Stopped. Initial qualification caught that runner assumption;
-the retained retry passes the full interactive sequence.
+as well as the word Stopped.
 
 Run required MWAITX, AUTO and masked service-execution checks sequentially, plus
 BIOS/UEFI, production, Bash and device regressions. Preserve logs under BUILD_DIR.

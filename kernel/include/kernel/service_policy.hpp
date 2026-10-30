@@ -67,7 +67,7 @@ const DeviceRule* eligible_device(const Profile&, uint64_t policy_id,
 bool may_use_endpoint(const Profile&, const EndpointRule& requested);
 
 // Pure admission arithmetic, no reservation/publication or implicit locking.
-// The later live authority owner must serialize check+charge at BOTH scopes and
+// The live authority owner must serialize check+charge at BOTH scopes and
 // keep charges through rollback/retirement. Zero ceilings mean deny, not unlimited.
 bool fits(const Budget& used, const Budget& addition, const Budget& ceiling);
 bool instance_fits(uint32_t retained, const Profile&);

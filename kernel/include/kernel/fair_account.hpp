@@ -6,7 +6,7 @@
 namespace kernel::sched {
 class FairAccount;
 
-// Accounting membership is independent of runnable/tree membership. A future
+// Accounting membership is independent of runnable/tree membership. The
 // scheduler owner must retain delayed sleepers until remove() succeeds.
 class FairEntity {
 public:

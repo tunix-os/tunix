@@ -1,6 +1,6 @@
 # Kernelspace and userspace architecture
 
-Tunix will combine kernel-owned storage and memory management with isolated
+Tunix combines kernel-owned storage and memory management with isolated
 userspace I/O services. The goal is a small set of explicit ownership boundaries,
 efficient communication, and failures that can be contained without sacrificing
 memory protection or scheduler fairness.
@@ -8,10 +8,10 @@ memory protection or scheduler fairness.
 This document records the current architectural direction. It
 separates that direction from existing implementation and experiments that still
 need qualification. It does not define new syscall numbers or authorize starting
-all of the subsystems below. Persistent filesystems, networking, and hardware
-support remain separately scheduled implementation tasks.
+all of the subsystems below. Network protocols and additional hardware services
+remain separate implementation tasks.
 
-## Existing foundations and planned ownership
+## Subsystem ownership
 
 The kernel currently provides scheduling, memory management, an immutable
 embedded VFS root/devfs, credentials and descriptor rights, IPC transports,
@@ -20,11 +20,13 @@ record rings and qualified bounded hardware waits followed by kernel parking.
 The PIT bootstrap IRQ API and opt-in VT-d/EDU grants are implemented; general
 physical PCI/MMIO/DMA assignment remains gated. The boot display and PS/2 input remain in-kernel.
 An opt-in [kernel block/AHCI backend](storage.md) implements the initial storage
-transport, alongside the reviewed userspace NIC service. A unified disk page cache,
-persistent filesystems, general physical PCI/IOMMU assignment and GPU services
-remain future work.
+transport, alongside the reviewed userspace NIC service. The shared block cache,
+writable FAT32/ext2 and optional ext2 root are implemented. A signed userspace
+terminal service handles line processing while the kernel controls sessions and
+foreground authority. General physical PCI/IOMMU assignment, network protocols
+and GPU services remain future work.
 
-The table describes intended ownership as those facilities are implemented:
+The table records ownership for implemented components and proposed extensions:
 
 | Subsystem | Domain | Ownership and responsibility |
 | --- | --- | --- |
@@ -34,7 +36,7 @@ The table describes intended ownership as those facilities are implemented:
 | Block drivers | Kernel | Storage queues, device-specific commands, DMA submission/completion, and storage error handling |
 | Platform and device protection | Kernel | PCI discovery, assignment boundaries, IOMMU and interrupt remapping, restricted MMIO mappings, reset/revocation, and privileged platform operations |
 | IPC authority and waiting | Kernel | Authenticated endpoints, rights, shared-memory objects, quotas, readiness, blocking, and peer-lifetime notifications |
-| Initial service authority | Kernel | Build-authenticated service roles, compiled permission ceilings and controlled launch; role profiles and launch integration are upcoming |
+| Initial service authority | Kernel | Build-authenticated service roles, compiled permission ceilings and controlled launch |
 | Service supervision and future delegation | Userspace within kernel authority | Startup/restart supervision; a later policy service may delegate within an explicit kernel ceiling |
 | Network protocols | Userspace | TCP/IP, UDP, routing, connection state, and packet processing; application socket integration is deferred |
 | NIC drivers | Userspace | Device-specific queue operations and packet-buffer submission within a kernel-enforced grant |
@@ -61,16 +63,14 @@ This provides kernel-local file-backed fault resolution and lets reclaim,
 writeback, and filesystem metadata coordinate through ordinary kernel interfaces.
 It avoids a mandatory userspace service round trip on the storage path.
 
-A file-backed cache miss still requires validation, allocation, synchronization,
-and possibly storage I/O. The faulting thread normally blocks while an
-asynchronous device operation completes; it does not busy-wait in an exception
-handler. No ordinary spinlock or retained VM pointer may span that wait. The
-specific fault, truncate, dirty-page, writeback, and reclaim contracts must be
-designed with the future page cache. This is not a zero-overhead `mmap` claim.
+Current executable faults read owning immutable image snapshots without disk
+I/O. General demand-paged file mmap remains unimplemented: its fault/truncate
+protocol must coordinate with the existing cache and writeback ownership. No
+ordinary spinlock or retained VM pointer may span a storage wait.
 
-Kernel-owned storage can eventually load a root filesystem directly. The
-existing embedded root remains a useful bootstrap and recovery source; this
-architecture does not require removing it or prescribe a filesystem format.
+Kernel-owned storage can supply an ext2 root through `ROOT_DISK=1` or `make demo`.
+The embedded namespace retains authenticated init, service images and recovery.
+See [writable filesystems](writable-filesystems.md) for mount and durability rules.
 
 This placement deliberately includes filesystem parsers and storage drivers in
 the kernel's trusted computing base. Malformed metadata and driver bugs can
@@ -92,10 +92,10 @@ A device grant is an owning kernel object associated with an authorized driver
 process and a hardware isolation boundary. Initially the kernel is the chief
 grant authority: an Ed25519-signed executable identity selects a compiled role
 profile, and a controlled launch path authorizes the running instance. SHA-512
-binds the complete executable bytes to that role. Signature verification is
-implemented; profiles and launch-time grants are separate upcoming steps. An
-ordinary exec of a signed binary must not acquire OS service authority.
-The [service identity plan](service-identity.md) defines this sequence. A later
+binds the complete executable bytes to that role. Signature verification,
+compiled profiles and controlled grants are implemented. Ordinary exec of a
+signed binary does not acquire OS service authority.
+The [service identity contract](service-identity.md) defines these checks. A later
 userspace policy service can receive bounded delegation authority; no manager
 hierarchy is needed for the initial first-party services. PIDs, pathnames and
 service-name strings alone remain insufficient authorization.
@@ -314,38 +314,20 @@ reliably publish a shared-ring closure, so control-connection lifetime and kerne
 notifications remain necessary. Unmapping one process does not revoke another
 process's retained mapping.
 
-## Implementation sequence and acceptance gates
+## Extension and acceptance gates
 
-The first software milestone is specified in [the service execution contract](service-execution.md),
-including protocol contracts, coverage and acceptance tests.
+The [service execution contract](service-execution.md) defines the implemented
+copied/shared runtime, acceptance/completion, quotas, shutdown and restart rules.
+The [NIC service](nic.md) supplies reviewed raw Ethernet; network protocols and
+application socket integration remain separate work.
 
-This sequence describes dependencies for future work, not a request to implement
-all stages now. Kernel storage work can proceed independently when requested;
-networking is not a prerequisite for adding a filesystem.
-
-1. **Software contracts implemented.** Preserve service/worker association,
-   request acceptance/completion, buffer transitions, quotas, shutdown, and
-   restart generations. Preserve the existing IPC and scheduler contracts.
-2. **Software runtime and baseline implemented.** Copied/shared services use
-   ordinary EEVDF. Maintain coverage for malformed peers, full queues,
-   enrollment/publication races, cancellation, client/service death, and cleanup.
-   Keep copied/shared baselines and their open measurement work separate from handoff.
-3. **Device protection in progress.** General discovery/control mechanisms and
-   the bounded VT-d laboratory are implemented. Complete reviewed group authority,
-   physical handoff and remaining vendor qualification before general assignment. Admit bus mastering only after
-   protection and failure paths are validated.
-4. **Bring up one userspace NIC service.** Choose a supported device with a
-   documented programming/reset model. Validate packet flow, bounded resource
-   use, driver death, and supported restart or quarantine. Decide the deferred
-   socket boundary as part of network-stack design.
-5. **Measure optional handoff.** Use an endpoint-aware experiment only after the
-   baseline is functional. Model accounting and lifetime races, then compare
-   latency, CPU consumption, throughput, fairness, and migration against ordinary
-   wakes. Keep the optimization optional unless evidence supports adoption.
-6. **Expand device services and revisit donation.** Apply proven ownership rules
-   to peripherals and graphics. Design GPU-specific memory, command validation,
-   reset, and display ownership separately. Transitive donation remains deferred
-   until the simpler mechanisms demonstrate a need.
+- Physical assignment needs machine-specific handoff and isolation qualification.
+  Emulator group/DMA/IRQ tests do not authorize an unknown physical device.
+- Optional scheduler handoff needs accounting and lifetime models, then latency,
+  CPU cost, throughput, fairness and migration comparisons against ordinary wakes.
+- Additional peripheral/GPU services need device-specific memory, command
+  validation, reset and display ownership contracts. Transitive donation remains
+  deferred until measurements establish a need.
 
 Validation must cover hardware waits enabled and disabled, single-CPU progress,
 multiple clients, cross-CPU operation, resource exhaustion, and retirement after

@@ -56,10 +56,13 @@ Existing kernel building blocks include fork/exec/wait, signals, pipes,
 poll/select, descriptor duplication, directory traversal, credentials and
 limits. The port observes these constraints:
 
-- Immutable files and no pathname mutation or symlinks.
-- Monotonic time only; do not report boot-relative time as CLOCK_REALTIME.
-- No sessions, foreground process groups or terminal-generated job-control
-  signals. Disabling Bash job control does not implement those kernel semantics.
+- The default Bash regression image has an immutable root. Writable ext2 and
+  symlinks are available with an explicit disk-root profile.
+- Bash uses its private monotonic elapsed-time helper; its wall-time features
+  remain disabled despite the kernel's RTC-backed CLOCK_REALTIME support.
+- The reduced Bash build disables job control. Kernel sessions, foreground
+  process groups and terminal-generated signals are implemented and exercised
+  by BusyBox.
 - Bounded argument/environment transfer (currently 64 strings and 8192 bytes).
 - Explicit TLS errno, atfork ordering and active shadow stacks.
 

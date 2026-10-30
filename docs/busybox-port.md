@@ -1,6 +1,6 @@
 # Native BusyBox port
 
-Stages 1–6 are implemented. Normal init launches BusyBox `sh`, with 27 reviewed
+Normal init launches BusyBox `sh`, with 27 reviewed
 applet names installed alongside `/bin/busybox`. The result is a static x86-64
 ET_EXEC with CET shadow stacks, no unresolved symbols and no host libraries.
 Init retains signed service authority; the ordinary shell child receives none.
@@ -16,7 +16,6 @@ are build choices, not a new guest configuration service.
 1.36.1. Source changes live in the fork; there is no tarball or patch series.
 The superproject pins a commit. Local commits are allowed during development;
 publish tested fork commits before publishing a superproject reference to them.
-The preparation commits are BusyBox `337f7a9d9` and Tunix `772bbc6`.
 
 Run `make busybox-source` to check the checkout and print its path, or
 `make busybox-build` to build the port. The build never changes branches or pulls.
@@ -66,7 +65,7 @@ head, kill, ln, ls, mkdir, mv, printf, pwd, rm, rmdir, sed, sh, tail, test, touc
 true and wc. Ash uses normal PATH lookup and fork/exec, with internal globbing
 and canonical terminal input. Plain executable scripts fall back to `/bin/sh`;
 BusyBox's own re-exec path is `/bin/busybox`, since `/proc/self/exe` is unavailable.
-The native profile now enables job control. The terminal detour adds a signed
+The native profile enables job control through a signed
 userspace line discipline and kernel foreground/signal authority; the disposable
 fixture exercises Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and terminal-mode restoration.
 A TUNIX_NATIVE-only ash change saves stopped-job termios and restores it on fg,
@@ -156,7 +155,7 @@ operating on FAT32 data. Ext2 remains the supported writable disk root. Embedded
 root commands can inspect/read the OS, but writes to that immutable root fail;
 select a writable disk root for persistent files.
 
-Stage 6 targets:
+Installation and startup tests:
 
 - `make test-busybox-default` and `test-busybox-default-uefi`: default installation,
   alias identity/modes, ordinary-child authority, PATH applets/pipelines, actual
@@ -173,9 +172,9 @@ Stage 6 targets:
 
 The earlier `test-busybox` fixture retains broader scripts, permissions, signals
 and job-control coverage. Bash remains an explicit regression profile. Results
-and hashes for this stage are recorded under `build/busybox-stages56-results.json`.
+and hashes are recorded under `build/busybox-stages56-results.json`.
 
-## Job-control detour
+## Job control
 
 `CONFIG_ASH_JOB_CONTROL=y` is now part of the reviewed profile. The guest fixture
 creates an interactive session and explicitly acquires its controlling terminal.

@@ -1,6 +1,6 @@
 # Userspace service components
 
-The kernel remains mostly monolithic. The first hybrid milestone follows the
+The userspace runtime follows the
 [service execution contract](../../docs/service-execution.md).
 
 `reference/protocol.{hpp,cpp}` and `reference/state.{hpp,cpp}` implement private,
@@ -9,8 +9,9 @@ freestanding code, tested directly by `make test-service-state` (also in `make t
 That target runs ASan/UBSan host tests and compiles the same helpers with native
 userspace flags. `reference/runtime.{hpp,cpp}` now supplies the copied-control
 dispatcher, fixed worker pool and authenticated setup. Init's SELF_TESTS sequence
-exercises it through `tests/service_execution.cpp`; normal production startup
-does not launch a service unless `SERVICE_DEMO=1` selects the demo. `reference/client.{hpp,cpp}` supplies bounded pending
+exercises it through `tests/service_execution.cpp`; `SERVICE_DEMO=1` selects its
+reference demo at boot. Normal startup separately launches the signed terminal
+and eligible NIC services. `reference/client.{hpp,cpp}` supplies bounded pending
 request tokens over copied or shared payloads. `reference/pool.{hpp,cpp}` owns
 attenuated shared objects, mappings, and OFFER transfer/validation.
 
@@ -263,7 +264,7 @@ closing its shutdown pipe, joins it, and verifies the operation counts and empty
 logical credits. This is a functional demonstration, not a benchmark.
 
 ```sh
-# In native Bash:
+# In the native shell:
 /bin/service-demo
 /bin/service-demo copied
 /bin/service-demo shared
@@ -275,9 +276,10 @@ make -j2 test-service-demo-uefi
 make -j2 test-service-demo USER_TEST_CPU=host,migratable=off,waitpkg=off
 ```
 
-`SERVICE_DEMO` defaults to zero and does not change BASH selection. Init checks
+`SERVICE_DEMO` defaults to zero and does not change shell selection. Init checks
 and reaps the demo before starting its usual interactive child. The executable
-always exists, so it can also be launched manually from Bash. It closes inherited
+always exists in the embedded namespace, so it can also be launched manually
+from the shell (under /recovery on a disk root). It closes inherited
 nonstandard FDs using the current native 256-descriptor bound before creating its
 scope. Server setup closes unneeded pipe/scope/stdin handles, attenuates diagnostic
 FDs to existing WRITE/STAT rights, drops device rights and enters capability mode.

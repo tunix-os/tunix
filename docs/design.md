@@ -21,20 +21,20 @@ data disks, asynchronous reads/writes and cache flush. Owning VFS paths and
 [bounded namespace/cache foundations](vfs-foundations.md) are implemented,
 including kernel link/unlink/rename and reserved writeback resources. Disk
 partition discovery and read-only MBR/GPT views with enforced media write exclusion
-are implemented. A [read-only FAT32 backend](fat32.md) now provides disk files through
-the VFS, including long names and fragmented reads. Normal boot retains the
-embedded root. [Read-only ext2](ext2.md) now adds native ownership/modes, access ACLs,
-hard links and confined symlinks. [Disk executable snapshots](disk-exec.md) support
+are implemented. [FAT32](fat32.md) provides long names and fragmented files;
+[ext2](ext2.md) provides native ownership/modes, access ACLs, hard links
+and confined symlinks. Both support writable mounts. Normal `make run` retains
+the embedded root; `make demo` selects ext2. [Disk executable snapshots](disk-exec.md) support
 static/dynamic programs with stable main/interpreter/DSO bytes. Public mutation syscalls, native ACL updates and privileged exec are implemented;
 see [writable filesystems](writable-filesystems.md).
 
-The planned split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
+The subsystem split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
 The initial service authority uses compiled kernel role policy, with
 build-signed executable identity and controlled launch. A userspace policy daemon
-and manager hierarchy are deferred. The first implemented stage verifies
-Ed25519/SHA-512 identity records for immutable embedded init and EDU images before
+and manager hierarchy are deferred. The kernel verifies Ed25519/SHA-512 identity records for immutable embedded
+init, EDU, NIC and terminal-service images before
 userspace starts; compiled role ceilings are also validated before startup.
-Controlled launch binds init/EDU instances to process/image lifetimes and enforces
+Controlled launch binds service instances to process/image lifetimes and enforces
 retained-instance and device-resource limits. Ordinary exec/fork acquires no role.
 The controlled EDU hardware entry receives an operating handle and private
 publication scope, bound to its process/image. Resource charges survive quarantine;
@@ -478,7 +478,7 @@ This remains the default BIOS image, `images/tunix.img`.
 configuration embedded. Firmware/GRUB read FAT; tunix needs no disk filesystem.
 OVMF runners use a private temporary variable store and the ordinary disk boot
 path, never QEMU's direct kernel loader. `make test-uefi QEMU_CPUS=2` reaches
-Bash (or keytest with `BASH=0`), while `test-keyboard-uefi` injects PS/2 keys and
+BusyBox (or Bash/keytest with `BASH=1`/`BUSYBOX=0`), while `test-keyboard-uefi` injects PS/2 keys and
 checks actual screenshot pixels. Secure Boot, EFI runtime services and USB input
 are not implemented.
 
@@ -548,5 +548,5 @@ Off-stack retirement transfers user task ownership into CPU-local intrusive
 queues. Pinned ordinary workers drain at most 32 items before yielding and park
 on event predicates. The last task owns finalization, with a BSP queue phase for
 IRQ controllers before publishing status. No polling timer or process-wide scan
-is needed to find cleanup work. See task-scalability-plan.md for the remaining
+is needed to find cleanup work. See task-scalability-plan.md for
 H1, VM and libc scaling limits and qualification evidence.

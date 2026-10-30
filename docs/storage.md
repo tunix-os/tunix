@@ -1,15 +1,9 @@
 # Kernel block I/O and AHCI
 
-Current writable mounts, ACL updates, privileged execution, durability and disk-root
-contracts are in [Writable filesystems](writable-filesystems.md). The reader and
-read-only fixture contracts below remain applicable to those explicit profiles.
-
-
-The first storage milestone provides kernel block requests and a bounded AHCI
-backend. Explicit kernel mounts now expose [read-only FAT32](fat32.md) and
-[ext2](ext2.md) files
-through the VFS. Raw userspace disk descriptors are not exposed. Writable filesystems, ACLs and
-privileged disk execution are implemented; see [the filesystem plan](filesystem-plan.md).
+Kernel block requests and the bounded AHCI backend support [FAT32](fat32.md)
+and [ext2](ext2.md) through explicit VFS mounts. Raw userspace disk descriptors
+are not exposed. See [writable filesystems](writable-filesystems.md) for writable
+mount admission, ACL changes, privileged execution, durability and disk root.
 
 ## Admission and boot
 
@@ -182,8 +176,7 @@ AHCI tests require retained uncertain mutations to reject read admission.
 `test-media-gate` exercises concurrent reader/mutation exclusion under sanitizers;
 `test-block-device` checks the integrated backend call and request-charge lifecycle.
 Evidence is under `BUILD_DIR/partition/results`; util-linux reports are under
-`BUILD_DIR/partition/tools`. The separate [FAT32 checkpoint](fat32.md) now uses
-these views, as does the subsequent [ext2 checkpoint](ext2.md).
+`BUILD_DIR/partition/tools`. The [FAT32](fat32.md) and [ext2](ext2.md) read-only backends use these views.
 
 ## Block transport validation
 

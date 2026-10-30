@@ -1,7 +1,7 @@
 # tunix
 
 A mostly C++ UNIX-like hobby kernel for the common AMD Zen 3 / Intel Tiger Lake
-feature baseline, with x86_64 assembly entry code and future userspace services.
+feature baseline, with x86_64 assembly entry code and isolated userspace services.
 It boots through BIOS or UEFI GRUB, prints to VGA text or an RGB framebuffer
 and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.
@@ -50,10 +50,10 @@ data disks, asynchronous reads/writes and cache flush. Owning VFS paths and
 [bounded namespace/cache foundations](docs/vfs-foundations.md) are in place,
 including kernel link/unlink/rename and reserved writeback resources. Disk
 partition discovery and read-only MBR/GPT views with enforced media write exclusion
-are implemented. A [read-only FAT32 backend](docs/fat32.md) now provides disk files through
-the VFS, including long names and fragmented reads. Normal boot retains the
-embedded root. [Read-only ext2](docs/ext2.md) now adds native ownership/modes, access ACLs,
-hard links and confined symlinks. [Disk executable snapshots](docs/disk-exec.md) support
+are implemented. [FAT32](docs/fat32.md) provides long names and fragmented files;
+[ext2](docs/ext2.md) provides native ownership/modes, access ACLs, hard links
+and confined symlinks. Both support writable mounts. Normal `make run` retains
+the embedded root; `make demo` selects ext2. [Disk executable snapshots](docs/disk-exec.md) support
 static/dynamic programs with stable main/interpreter/DSO bytes. Public mutation syscalls, native ACL updates and privileged exec are implemented;
 see [writable filesystems](docs/writable-filesystems.md).
 
@@ -312,16 +312,16 @@ kernel/arch/x86_64/   Boot/CPU policy, APICs, clocks, descriptors, paging, state
 kernel/mm/           Physical/virtual allocation, heap and scheduling checkpoints
 kernel/proc/         Process ownership, EEVDF/FIFO schedulers, preemption and waits
 kernel/irq/          Timers and CPU-affine deferred work
-kernel/firmware/     Validated ACPI discovery
-kernel/drivers/      VGA/RGB display, COM1 and PS/2 keyboard
+kernel/firmware/     ACPI discovery, runtime and embedded-controller support
+kernel/drivers/      VGA/RGB display, COM1, PS/2 keyboard and kernel AHCI
 kernel/fs/           Kernel VFS, embedded root, devfs and descriptor ownership
-kernel/tty/          Terminal editing, input waits and termios subset
+kernel/tty/          Terminal authority, service broker and direct mappings
 kernel/include/      Kernel interfaces and hardware policies
 kernel/tests/        Boot self-tests and opt-in performance measurements
 kernel/sys/         Syscall entry dispatch and user interfaces
 kernel/ipc/          Copied transports, socket pairs and readiness
 include/tunix/       Shared syscall, signal and IRQ ABI
-userspace/           Static init/libc, native Bash tests; future services
+userspace/           Init/libc, native shell integration, signed services and tests
 mk/, tools/, tests/  Make fragments, disk/VM tools, host tests
 ```
 
@@ -332,7 +332,7 @@ submits it or ends input when empty. Output appears on the boot display and seri
 in the serial terminal does not feed the PS/2 keyboard; headless input can use QMP.
 
 [docs/vfs.md](docs/vfs.md) describes the VFS/device/terminal interfaces, ownership,
-future service boundaries, keyboard tests and current limits.
+service boundaries, keyboard tests and current limits.
 
 [docs/userspace.md](docs/userspace.md) describes the process ABI, ownership,
 signal semantics, driver API, validation, and current POSIX limits.

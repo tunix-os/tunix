@@ -187,7 +187,7 @@ AVX in userspace and tests the available SSE state instead.
 | `setsid`, `getsid` | Session creation/query, leader restrictions and retained SID identity |
 | `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | Controlling-terminal session queries and foreground handoff |
 | `futex` | Targeted WAIT/WAKE, relative WAIT timeout or native absolute-monotonic WAIT, atomic check/enqueue handshake |
-| `clock_gettime` | CLOCK_MONOTONIC nanoseconds since boot; other clock IDs rejected |
+| `clock_gettime` | CLOCK_MONOTONIC since boot; CLOCK_REALTIME from validated boot RTC plus elapsed time |
 | `nanosleep`, `sched_yield` | Interruptible sleep with remaining time; explicit scheduling yield |
 | `read`, `write`, `close`, `dup`, `dup2`, `fcntl` | Bootstrap console descriptors; F_GETFD/F_SETFD/CLOEXEC |
 
@@ -203,10 +203,10 @@ and mapped until zero is observed with acquire ordering. TID pointers must be
 four-byte aligned. An invalid/unmapped completion word cannot provide notification.
 Exec clears the old image's completion word separately during replacement; this
 is not a joinable pthread exit and must not be interpreted as one. Threads
-are not individually waitpid children. Full pthread lifecycle/cancellation,
-vfork and namespaces are deferred. Sessions and terminal job control are implemented
-with a signed userspace line-processing service; see [the terminal-service plan](job-control.md)
-for the remaining direct-transport work and current qualification.
+are not individually waitpid children. Pthread lifecycle is implemented; cancellation,
+vfork and namespaces remain deferred. Sessions and terminal job control use a
+signed userspace line-processing service with [direct terminal transport](terminal-direct.md)
+and mediated fallback; see [job control](job-control.md) for authority and qualification.
 
 User task creator references transfer to CPU-local retirement queues only after
 execution leaves the active stack and root. Each CPU has an ordinary pinned worker;
@@ -867,16 +867,16 @@ blocked, ignored or returning handler. The marker is
 `userspace: libc account/sleep/terminal/abort passed`.
 
 Public headers expose supported signal names as preprocessor constants, signed
-64-bit time_t/clock_t, and single-byte C-locale MB_CUR_MAX/MB_LEN_MAX. Type
-availability does not imply wall-clock acquisition or full POSIX conformance.
-UTC calendar conversion is implemented as described below.
+64-bit time_t/clock_t, and single-byte C-locale MB_CUR_MAX/MB_LEN_MAX.
+CLOCK_REALTIME and libc time use a validated boot RTC sample plus monotonic
+elapsed time; this does not imply full POSIX time conformance. UTC calendar
+conversion is described below.
 
 
 access/faccessat now use native kernel path/permission checks; see docs/vfs.md
 for real/effective IDs and capability confinement. sys/time.h owns timeval,
-shared by sys/select.h so either include order is valid. This adds a public
-layout, not gettimeofday or realtime support. Mode-test constants describe node
-encodings without enabling their creation. bcopy uses overlap-safe movement and
+shared by sys/select.h so either include order is valid. Mode-test constants
+describe node encodings without enabling their creation. bcopy uses overlap-safe movement and
 bzero clears exactly the requested range. The expanded libc tests include these
 helpers and path access.
 
@@ -900,8 +900,9 @@ legacy timezone globals remain deferred.
 
 strftime uses the C locale, including calendar names, composite formats, ISO
 week numbers and numeric UTC offsets. It formats supplied timestamps and does
-not read a clock. This addition does **not** implement time/gettimeofday,
-CLOCK_REALTIME or alarm timers. CLOCK_MONOTONIC retains its existing meaning.
+not read a clock. CLOCK_REALTIME and time are provided separately by the
+RTC-backed clock path; alarm timers remain unsupported. CLOCK_MONOTONIC retains
+its existing meaning.
 
 `make test-libc-time` compares production calendar arithmetic and the formatting
 algorithm with host libc over 30,031 cases, including negative and distant dates,

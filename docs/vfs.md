@@ -64,25 +64,27 @@ Future userspace device adapters need IPC, authenticated service handles,
 cancellation and server-death handling. Filesystems and the page cache remain
 kernel-owned under the [hybrid architecture](userspace-kernelspace-split.md). The interfaces can block and
 return errors, and no descriptor-table spinlock spans a backend call. They do
-not yet implement remote services. Trusted kernel APIs now provide bounded
+not implement general remote filesystem/device adapters; the terminal uses its
+own authenticated userspace broker. Trusted kernel APIs now provide bounded
 mutable namespaces, directory revisions, link/unlink/rename and mount publication.
-Normal root/devfs remain immutable; disk transaction integration is still pending.
+Embedded root/devfs remain immutable; disk backends provide bounded persistent edits.
 Exec obtains an owning immutable `vfs::Image` after VFS permission checks.
 Embedded spans remain permanent; ext2 snapshots retain source/media ownership
 through lazy VM and fork lifetimes. See [disk execution](disk-exec.md) for the
 image callback, reclaimer, quotas and native `O_TUNIX_IMAGE` dependency opens.
 
-Explicit kernel mounts support [read-only FAT32](fat32.md) and
-[ext2 with modes, ACLs and symlinks](ext2.md). There are no
-writable regular files, public creation/unlink/rename,
-or user mount/unmount calls. FAT32/ext2 use the bounded shared block cache
+Explicit kernel mounts support [FAT32](fat32.md) and
+[ext2 with modes, ACLs and symlinks](ext2.md), including writable files and public
+creation/unlink/rename APIs. See [writable filesystems](writable-filesystems.md)
+for mutation, permissions, ACLs and durability. General userspace mount/unmount
+calls remain unsupported. FAT32/ext2 use the bounded shared block cache
 for file data and metadata over the opt-in [kernel block/AHCI backend](storage.md);
 embedded reads still use permanent bytes directly. Immutable nodes are root-owned
 with fixed modes; process credentials now enforce search/open/execute permissions.
-Console/tty nodes are 0600, while null/zero are 0666. Account databases and mutable
-ownership/mode APIs remain pending. Major/minor device IDs use `(major << 32) | minor` in tunix's
-own ABI. Stat timestamps are zero because immutable embedded files have no
-persistent timestamps.
+Console/tty nodes are 0600, while null/zero are 0666. Persistent account databases
+remain unsupported; ext2 supports mutable ownership and modes. Major/minor device IDs use `(major << 32) | minor` in tunix's
+own ABI. Immutable embedded files report zero timestamps; disk backends supply
+their persisted timestamps.
 
 ## File and process semantics
 
@@ -116,7 +118,7 @@ terminal input, rather than receiving duplicate keystrokes.
 Checked transfer adapters keep raw user pointers out of backends. A failed
 terminal copy leaves its staged input available; failed directory copying does
 not advance that entry's cookie. Character devices reject lseek with ESPIPE.
-Unsupported creation/truncation fails with EROFS. Pathnames (including exec) are limited to 4095
+Creation/truncation on immutable mounts fails with EROFS. Pathnames (including exec) are limited to 4095
 bytes, components to 255 bytes, and tables to 256 descriptors
 (32 inline slots, doubling on demand).
 Tunix's fixed-width stat, dirent and termios layouts are not Linux binary ABI.
@@ -276,8 +278,9 @@ Open resolves the path before rejecting mutation. O_CREAT on an existing node
 requires no namespace mutation; O_CREAT|O_EXCL returns EEXIST. O_TRUNC is ignored
 for existing device nodes, allowing native fopen("/dev/null", "w"). Immutable
 regular files still reject write access/truncation with EROFS, and creating a
-missing path still fails with EROFS. Directory write/create/truncate requests
-fail with EISDIR. This does not add a writable filesystem.
+missing path on an immutable mount fails with EROFS. Writable disk backends
+implement regular-file creation/truncation. Directory write/create/truncate
+requests fail with EISDIR.
 
 
 ## Path access queries
@@ -286,9 +289,9 @@ access and faccessat resolve paths using a snapshot of process credentials with
 real UID/GID substituted by default. AT_EACCESS selects effective IDs instead;
 supplementary groups remain in the snapshot. Both directory traversal and final
 mode checks use that selection. Root still requires some execute bit on ordinary
-files. W_OK on an otherwise permitted non-device node returns EROFS because the
-embedded/devfs namespace is immutable; writable character devices retain their
-mode checks. F_OK tests existence after authorized traversal.
+files. W_OK on an otherwise permitted non-device node returns EROFS when its
+mount is read-only; writable disk files and character devices retain their
+permission checks. F_OK tests existence after authorized traversal.
 
 Capability mode rejects ambient access queries. faccessat may use a delegated
 directory with LOOKUP rights, but rejects absolute names, AT_FDCWD and parent
@@ -306,10 +309,11 @@ read-only files, path/buffer/flag errors, delegated lookup and rights removal.
 
 ## Disk authorization and symlink resolution
 
-Read-only ext2 adds cached backend authorization and metadata callbacks to the
+Ext2 supplies cached backend authorization and metadata callbacks to the
 common Filesystem interface. Search, open, access/faccessat and chdir/fchdir use
 `vfs::permitted`; do not bypass it with a direct mode-only Credentials check.
-Callbacks consume immutable published metadata without I/O or allocation. Access
+Callbacks consume cached metadata without I/O or allocation; writable mounts
+serialize updates with inode metadata ownership. Access
 still selects real IDs unless AT_EACCESS requests effective IDs. An existing open
 description keeps admitted access after credentials change.
 
