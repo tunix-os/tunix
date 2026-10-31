@@ -249,3 +249,26 @@ produced zero hardware attempts and exercised PAUSE/park fallback. Logs are
 These checks include actual GPR-only kernel builds and sanitizer publication
 coverage. They do not establish overhead, steal-time correction or new physical
 N100 qualification.
+
+## Native commands
+
+`ps` (or `ps -A`/`ps -e`) lists all visible processes. `ps -p PID` selects one.
+Columns show PID, PPID, effective UID, lifecycle, accumulated user+kernel CPU
+milliseconds, resident KiB and a sanitized executable basename. This initial
+native default differs from POSIX terminal/effective-UID selection; full format
+and selection options remain on the compatibility roadmap.
+
+`top -b -n 3 -d 1` prints three CPU-sorted snapshots one second apart. Bare `top`
+prints one batch after a one-second measurement interval. `-p PID` filters rows.
+CPU percentage uses user+kernel deltas matched by incarnation, with 100% meaning
+one CPU; multithreaded processes may exceed 100%. New or unavailable samples show
+`-`, not zero. No interactive escape sequences are emitted. Full-screen controls
+belong to Stage #4. Delay accepts integer seconds 1..3600; counts and PID selectors
+accept positive integers up to 1000000. Unsupported options return status 2.
+
+Snapshots are bounded to 4096 records and fail explicitly on overflow. Incarnation
+matching uses a sorted linear merge; rendering sorts by CPU percentage with PID
+as a tie-breaker. Both tools are embedded and installed into newly created ext2
+root images; existing persistent images must be updated explicitly. The production
+observation tests exec both tools, check columns and repeated samples, and reject
+an invalid zero sample count. These utilities do not claim POSIX conformance.

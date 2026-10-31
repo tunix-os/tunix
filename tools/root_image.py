@@ -47,6 +47,9 @@ def create(path, programs, shell="keytest"):
         for name in ('reboot', 'shutdown'):
             shutil.copyfile(programs / 'power.elf', tree / 'bin' / name)
             (tree / 'bin' / name).chmod(0o755)
+        for name in ('ps', 'top'):
+            shutil.copyfile(programs / 'process.elf', tree / 'bin' / name)
+            (tree / 'bin' / name).chmod(0o755)
         if shell == 'busybox':
             busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
         if shell == 'bash':

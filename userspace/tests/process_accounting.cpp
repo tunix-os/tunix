@@ -210,5 +210,46 @@ extern "C" void process_accounting_tests() {
         _exit(254);
     }
     collect(exec_child);
+    for (unsigned command = 0; command < 3; ++command) {
+        int output[2];
+        check(!pipe(output), "utility output pipe");
+        const auto tool = fork();
+        check(tool >= 0, "utility fork");
+        if (!tool) {
+            close(output[0]);
+            check(dup2(output[1], 1) == 1, "utility stdout");
+            close(output[1]);
+            char* ps[] = {const_cast<char*>("ps"), const_cast<char*>("-A"), nullptr};
+            char* top[] = {const_cast<char*>("top"), const_cast<char*>("-b"),
+                           const_cast<char*>("-n"), const_cast<char*>("2"), nullptr};
+            char* bad[] = {const_cast<char*>("top"), const_cast<char*>("-n"),
+                           const_cast<char*>("0"), nullptr};
+            char* env[] = {nullptr};
+            execve(command ? "/bin/top" : "/bin/ps", command == 2 ? bad : command ? top : ps, env);
+            _exit(254);
+        }
+        close(output[1]);
+        char text[8192];
+        size_t used = 0;
+        for (;;) {
+            check(used + 1 < sizeof(text), "utility bounded output");
+            const auto got = read(output[0], text + used, sizeof(text) - used - 1);
+            check(got >= 0, "utility read");
+            if (!got)
+                break;
+            used += got;
+        }
+        text[used] = 0;
+        close(output[0]);
+        int status;
+        check(waitpid(tool, &status, 0) == tool && WIFEXITED(status) &&
+                  WEXITSTATUS(status) == (command == 2 ? 2 : 0),
+              "utility status");
+        if (command != 2)
+            check(strstr(text, "RSS-KiB") && strstr(text, "init") &&
+                      (!command || strstr(text, "sample 2")),
+                  "utility columns and samples");
+    }
+    print("userspace: native ps and batch top passed\n");
     print("userspace: CPU attribution, RSS, thread retirement and exec accounting passed\n");
 }
