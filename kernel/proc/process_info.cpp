@@ -1,0 +1,115 @@
+#include "user_internal.hpp"
+#include <kernel/clock.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/smp.hpp>
+#include <kernel/frame_cache.hpp>
+#include <new>
+
+namespace kernel::user {
+long system_query(uintptr_t address) {
+    auto& caller = *current_task()->process;
+    if (capability_mode(caller))
+        return -TU_EPERM;
+    tunix_system_info out{};
+    uint32_t header[2];
+    if (!copy_from(*caller.space, header, address, sizeof(header)))
+        return -TU_EFAULT;
+    if (header[0] != 1 || header[1] != sizeof(out))
+        return -TU_EINVAL;
+    out.version = 1;
+    out.bytes = sizeof(out);
+    out.sampled_ns = clock::now();
+    out.free_pages = memory::pages.free_pages();
+    out.cached_pages = memory::cached_frames();
+    out.page_bytes = 4096;
+    out.online_cpus = smp::online_count();
+    static_assert(x86::max_cpus <= TU_SYSTEM_INFO_CPUS);
+    for (unsigned cpu = 0; cpu < out.online_cpus; ++cpu) {
+        out.cpus[cpu].cpu = cpu;
+        out.cpus[cpu].valid =
+            process::cpu_execution_time(cpu, out.sampled_ns, out.cpus[cpu].scheduled_ns);
+    }
+    return copy_to(*caller.space, address, &out, sizeof(out)) ? 0 : -TU_EFAULT;
+}
+
+long process_query(uintptr_t address) {
+    auto& caller = *current_task()->process;
+    // A fixed-size bounce buffer bounds memory and keeps copyout outside every
+    // process/VM lock. On EFAULT the user buffer may have been partially written.
+    auto* buffer = static_cast<struct tunix_process_query*>(
+        memory::allocate(sizeof(struct tunix_process_query), alignof(struct tunix_process_query)));
+    if (!buffer)
+        return -TU_ENOMEM;
+
+    struct Free {
+        void* p;
+
+        ~Free() {
+            memory::deallocate(p);
+        }
+    } free{buffer};
+
+    if (!copy_from(*caller.space, buffer, address, sizeof(*buffer)))
+        return -TU_EFAULT;
+    if (buffer->version != TU_PROCESS_INFO_VERSION || buffer->bytes != sizeof(*buffer) ||
+        buffer->pid < 0 || buffer->after == UINT64_MAX || buffer->reserved[0] ||
+        buffer->reserved[1])
+        return -TU_EINVAL;
+    if (capability_mode(caller) && buffer->pid != caller.pid)
+        return -TU_EPERM;
+    const auto after = buffer->after;
+    const auto limit = buffer->limit;
+    const auto pid = buffer->pid;
+    *buffer = {};
+    buffer->version = TU_PROCESS_INFO_VERSION;
+    buffer->bytes = sizeof(*buffer);
+    buffer->after = after;
+    buffer->limit = limit;
+    buffer->pid = pid;
+    while (buffer->count < TU_PROCESS_INFO_BATCH) {
+        auto& out = buffer->records[buffer->count];
+        auto* p = observed_process(buffer->after, buffer->limit, pid, out);
+        if (!p)
+            break;
+        buffer->after = out.incarnation;
+        out.sampled_ns = clock::now();
+        if (process::execution_time(*p->kernel_owner, out.sampled_ns, out.scheduled_ns))
+            out.valid |= TU_PROCESS_TIME_VALID;
+        {
+            LockedIrq guard(p->authority_lock);
+            out.ruid = p->credentials.user.real;
+            out.euid = p->credentials.user.effective;
+            out.rgid = p->credentials.group.real;
+            out.egid = p->credentials.group.effective;
+        }
+        {
+            LockedIrq guard(p->tasks_lock);
+            const auto state = __atomic_load_n(&p->state, __ATOMIC_ACQUIRE);
+            out.state = state == State::zombie    ? TU_PROCESS_ZOMBIE
+                        : state == State::exiting ? TU_PROCESS_EXITING
+                        : p->stopped              ? TU_PROCESS_STOPPED
+                                                  : TU_PROCESS_LIVE;
+            out.threads = p->live_tasks;
+        }
+        // Never wait on another process's exec just to observe it.
+        // Unavailable fields remain zero with their validity bit clear.
+        if (p->image_lock.try_lock()) {
+            out.image_epoch = p->image_epoch;
+            __builtin_memcpy(out.name, p->observed_name, sizeof(out.name));
+            out.valid |= TU_PROCESS_NAME_VALID;
+            if (p->space && p->space->topology.lock()) {
+                out.virtual_bytes = p->space->regions.bytes();
+                out.backing_bytes = __atomic_load_n(&p->space->page_count, __ATOMIC_RELAXED) * 4096;
+                out.valid |= TU_PROCESS_MEMORY_VALID;
+                p->space->topology.unlock();
+            }
+            p->image_lock.unlock();
+        }
+        put(*p);
+        ++buffer->count;
+        if (pid)
+            break;
+    }
+    return copy_to(*caller.space, address, buffer, sizeof(*buffer)) ? 0 : -TU_EFAULT;
+}
+}

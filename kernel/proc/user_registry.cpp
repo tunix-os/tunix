@@ -2,6 +2,7 @@
 #include "user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/terminal.hpp>
+#include <kernel/clock.hpp>
 #include <new>
 
 namespace kernel::user {
@@ -149,6 +150,34 @@ Process* selected_child(Process& parent, int32_t pid, unsigned options, bool cla
 }
 }
 
+// Pin one visible process and copy relationship fields under their owner lock.
+Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info& out) {
+    for (;;) {
+        LockedIrq guard(relationships);
+        if (!limit || limit >= next_incarnation)
+            limit = next_incarnation - 1;
+        for (unsigned budget = 0; budget < 8; ++budget) {
+            auto* node = processes.lower_bound(after + 1);
+            if (!node || node->key > limit)
+                return nullptr;
+            after = node->key;
+            auto& p = *static_cast<Process*>(node->object);
+            if ((!pid || pid == p.pid) &&
+                __atomic_load_n(&p.state, __ATOMIC_ACQUIRE) != State::building) {
+                retain(p);
+                out.pid = p.pid;
+                out.ppid = p.parent;
+                out.pgid = p.group;
+                out.sid = p.session;
+                out.incarnation = p.incarnation;
+                out.started_ns = p.started_ns;
+                out.has_terminal = p.group_owner && p.group_owner->session->terminal != nullptr;
+                return &p;
+            }
+        }
+    }
+}
+
 bool register_process(Process& process, Process* parent, task_resource::Error* error) {
     auto result = identities.reserve();
     if (result.error != IdentityIndex::Error::none) {
@@ -174,6 +203,7 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
             process.identity = result.identity;
             process.pid = int32_t(result.identity.number);
             process.incarnation = next_incarnation++;
+            process.started_ns = clock::now();
             process.parent_owner = parent;
             if (parent) {
                 retain(*parent);

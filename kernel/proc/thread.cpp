@@ -1050,7 +1050,9 @@ bool run_one() {
 #if TUNIX_SCHED_GROUP_LLC
     const auto group_start = clock::now();
 #endif
+    process::execution_begin(*t->process, x86::current_cpu().id.value, clock::now());
     x86_switch_context(&s.idle, &t->machine);
+    process::execution_end(*t->process, x86::current_cpu().id.value, clock::now());
 #if TUNIX_SCHED_GROUP_LLC
     const auto group_now = clock::now();
     process::observe_execution(*t->process, x86::current_cpu().id.value, group_now,

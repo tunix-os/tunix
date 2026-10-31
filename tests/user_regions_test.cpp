@@ -105,12 +105,16 @@ void randomized() {
             assert(validate(index.root()).count == oracle.size());
         }
         assert(index.count() == oracle.size());
+        size_t expected_bytes = 0;
+        for (const auto& [address, region] : oracle)
+            expected_bytes += region->end - address;
+        assert(index.bytes() == expected_bytes);
     }
     for (const auto& [address, node] : oracle) {
         assert(index.remove(address) == node);
         validate(index.root());
     }
-    assert(index.count() == 0 && !index.root());
+    assert(index.count() == 0 && !index.root() && !index.bytes());
 }
 
 void ordered_and_fragmented() {

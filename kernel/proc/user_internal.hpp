@@ -3,6 +3,7 @@
 #include <kernel/user_memory.hpp>
 #include <kernel/userspace.hpp>
 #include <tunix/abi.h>
+#include <tunix/process_info.h>
 #include <kernel/vfs.hpp>
 #include <kernel/credentials.hpp>
 #include <kernel/service_instance.hpp>
@@ -103,6 +104,9 @@ struct Process {
     UserIdentity identity;
     uint64_t incarnation = 0;
     uint64_t image_epoch = 1;
+    uint64_t started_ns = 0;
+    char observed_name[TU_PROCESS_INFO_NAME] = "userspace"; // image_lock
+
     service_instance::Lease service; // Never inherited; serialized by service_lock.
     unsigned device_claims = 0;
     bool registered = false, waitable = false;
@@ -217,6 +221,9 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
 long wait_child(int32_t pid, uintptr_t status, unsigned options);
 [[noreturn]] void exit_task(int status, bool group);
 void terminate(Process& process, int status);
+long process_query(uintptr_t address);
+long system_query(uintptr_t address);
+Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&);
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
 bool service_device_charge(Process&, uint64_t policy, const device::DeviceLimits&,

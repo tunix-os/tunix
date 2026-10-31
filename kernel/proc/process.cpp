@@ -3,6 +3,8 @@
 #include <kernel/debug.hpp>
 #include <kernel/scheduler_placement.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/execution_account.hpp>
+#include <kernel/clock.hpp>
 #include <new>
 
 namespace kernel::process {
@@ -14,6 +16,7 @@ struct Process {
     Id identity{};
     const AddressSpace* space = nullptr;
     char label[32]{};
+    account::Execution execution[x86::max_cpus];
     unsigned references = 1;
     SpinLock lock;
     thread::Thread* threads = nullptr;
@@ -27,6 +30,7 @@ namespace {
 constinit AddressSpace kernel_space{AddressSpace::Kind::kernel};
 alignas(Process) uint8_t kernel_storage[sizeof(Process)];
 Process* kernel_owner;
+account::Execution cpu_execution[x86::max_cpus];
 
 bool management_context() {
     const auto& cpu = x86::current_cpu();
@@ -68,6 +72,31 @@ void set_address_space(Process& p, const AddressSpace& space) {
 #if TUNIX_SCHED_GROUP_LLC
     p.cache.reset(); // Exec replaces the working set, not service entitlement.
 #endif
+}
+
+void execution_begin(Process& p, unsigned cpu, uint64_t now) {
+    p.execution[cpu].begin(now);
+    cpu_execution[cpu].begin(now);
+}
+
+void execution_end(Process& p, unsigned cpu, uint64_t now) {
+    p.execution[cpu].end(now);
+    cpu_execution[cpu].end(now);
+}
+
+bool cpu_execution_time(unsigned cpu, uint64_t now, uint64_t& total) {
+    return cpu < x86::max_cpus && cpu_execution[cpu].read(now, total);
+}
+
+bool execution_time(const Process& p, uint64_t now, uint64_t& total) {
+    total = 0;
+    for (const auto& shard : p.execution) {
+        uint64_t value;
+        if (!shard.read(now, value))
+            return false;
+        total += value;
+    }
+    return true;
 }
 
 uint64_t preferred_cpus(const Process& p) {

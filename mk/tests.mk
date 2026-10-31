@@ -1578,3 +1578,19 @@ test-power test-power-uefi test-power-unsupported test-power-root test-power-roo
 	  $(if $(findstring unsupported,$@),--unsupported) \
 	  $(if $(findstring root,$@),--programs "$(BUILD_DIR)/power-root/userspace") \
 	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
+
+.PHONY: test-execution-account
+test: test-execution-account
+test-execution-account: $(BUILD_DIR)/tests/execution_account_test
+	"$<"
+$(BUILD_DIR)/tests/execution_account_test: tests/execution_account_test.cpp kernel/include/kernel/execution_account.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -Ikernel/include "$<" -o "$@"
+
+.PHONY: test-process-info
+test-process-info: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/process-info" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 BASH=0 PROCESS_INFO_TEST=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/process-info/images/tunix.img" \
+	  --accel kvm --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" --cpus 2 --timeout 90 \
+	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  --expect 'keytest: ready>' --require 'userspace: process observation and production accounting passed'

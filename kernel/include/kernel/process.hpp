@@ -48,5 +48,9 @@ bool destroy(Process& process); // Success invalidates the pointer; false while 
 void set_address_space(Process& process, const AddressSpace& space);
 uint64_t
 preferred_cpus(const Process& process); // Approximate cache hint, owning reference required.
+void execution_begin(Process&, unsigned cpu, uint64_t now);
+void execution_end(Process&, unsigned cpu, uint64_t now);
+bool cpu_execution_time(unsigned cpu, uint64_t now, uint64_t& total);
+bool execution_time(const Process&, uint64_t now, uint64_t& total);
 void observe_execution(Process& process, unsigned cpu, uint64_t now, uint64_t elapsed);
 }

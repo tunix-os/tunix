@@ -939,3 +939,10 @@ memcpy is unchanged. Demand/COW faults resolve normally; only audited data-copy
 faults recover, without replacing application signal handlers or weakening PKU
 or CET. See [checked-copy.md](checked-copy.md) for the ABI and tests. This does
 not itself enable direct terminal transport or authenticate a shared request.
+
+## Process observation
+
+The production native process/system query APIs and precise statistics semantics
+are described in [process observation](process-observation.md). They are separate
+from task-admission budget usage; scheduled time is not POSIX user/system time,
+and mapped backing bytes are not RSS.

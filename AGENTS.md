@@ -112,6 +112,14 @@ and protected xHCI diagnostic keyboard report/slot retirement. Persistent USB
 service/shell qualification is tracked separately there. These results do not
 qualify general physical assignment, native storage or NVMe.
 
+## Process observation
+
+Read docs/process-observation.md before changing process queries or accounting.
+The native v1 queries use bounded process pins and per-CPU execution publications.
+Do not relabel scheduled time as POSIX user/system time or backing bytes as RSS.
+Run test-process-info for production coverage and make test for publication/index
+coverage, plus the required service-execution profiles for scheduler changes.
+
 ## Power control
 
 Read docs/power.md before extending reboot/shutdown or writable-mount retirement.

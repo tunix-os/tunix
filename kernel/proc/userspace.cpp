@@ -214,6 +214,19 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
     if (!p)
         return nullptr;
     p->charge = static_cast<task_resource::Ticket&&>(metadata);
+    const char* observed = controlled_service ? controlled_service->executable
+                           : parent           ? parent->observed_name
+                                              : "init";
+    for (const char* at = observed; *at; ++at)
+        if (*at == '/')
+            observed = at + 1;
+    unsigned name_bytes = 0;
+    while (name_bytes + 1 < sizeof(p->observed_name) && observed[name_bytes]) {
+        p->observed_name[name_bytes] = observed[name_bytes];
+        ++name_bytes;
+    }
+    p->observed_name[name_bytes] = 0;
+
     p->kernel_owner = process::create_kernel("userspace", error, task_resource::Origin::user);
     if (!p->kernel_owner) {
         destroy_process_storage(p);
@@ -949,8 +962,12 @@ void reap_task(Task& task) {
     p.files = nullptr;
     release_files(files);
     set_directory(p, {});
-    release_owned_space(*p.space);
+    if (!p.image_lock.lock())
+        debug::panic("process-info", "retirement image lock");
+    auto* retired_space = p.space;
     p.space = nullptr;
+    p.image_lock.unlock();
+    release_owned_space(*retired_space);
     terminal_owner_exit(p);
     reparent_children(p);
     // Transfer the final task's process pin through the BSP controller phase.
@@ -1505,6 +1522,14 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         debug::panic("device", "image epoch exhausted");
     }
     __atomic_add_fetch(&p.image_epoch, uint64_t(1), __ATOMIC_RELEASE);
+    const char* command = name;
+    for (const char* at = name; *at; ++at)
+        if (*at == '/')
+            command = at + 1;
+    unsigned observed = 0;
+    for (; observed + 1 < sizeof(p.observed_name) && command[observed]; ++observed)
+        p.observed_name[observed] = command[observed];
+    p.observed_name[observed] = 0;
     if (replacement_files) {
         auto* old_files = p.files;
         p.files = replacement_files;

@@ -199,6 +199,7 @@ bool RegionIndex::insert(Region& region) {
     region.left = region.right = nullptr;
     root_ = add(root_, &region);
     ++count_;
+    bytes_ += region.end - region.begin;
     return true;
 }
 
@@ -209,6 +210,7 @@ Region* RegionIndex::remove(uintptr_t begin) {
         removed->left = removed->right = nullptr;
         update(*removed);
         --count_;
+        bytes_ -= removed->end - removed->begin;
     }
     return removed;
 }

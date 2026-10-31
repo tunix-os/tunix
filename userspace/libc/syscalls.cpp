@@ -12,6 +12,7 @@
 #include <tunix/ipc.h>
 #include <tunix/service.h>
 #include <tunix/power.h>
+#include <tunix/process_info.h>
 #include <tunix/terminal_service.h>
 #include <poll.h>
 #include <sys/select.h>
@@ -1135,4 +1136,12 @@ extern "C" long tunix_input_service(unsigned operation, void* message) {
 
 extern "C" int tunix_power(uint32_t operation) {
     return call(TU_POWER_CONTROL, operation);
+}
+
+extern "C" int tunix_process_query(struct tunix_process_query* query) {
+    return call(TU_PROCESS_QUERY, (long)query);
+}
+
+extern "C" int tunix_system_query(struct tunix_system_info* info) {
+    return call(TU_SYSTEM_QUERY, (long)info);
 }

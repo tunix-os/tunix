@@ -41,6 +41,10 @@ public:
     uintptr_t find_gap(uintptr_t begin, uintptr_t end, size_t bytes,
                        size_t* visited = nullptr) const;
 
+    size_t bytes() const {
+        return bytes_;
+    }
+
     size_t count() const {
         return count_;
     }
@@ -51,6 +55,6 @@ public:
 
 private:
     Region* root_ = nullptr;
-    size_t count_ = 0;
+    size_t count_ = 0, bytes_ = 0;
 };
 }

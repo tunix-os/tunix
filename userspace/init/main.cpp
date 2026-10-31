@@ -6,6 +6,7 @@ extern "C" void service_launch_tests();
 #include <tunix/service.h>
 #include <tunix/input_service.h>
 #include <tunix/power.h>
+#include <tunix/process_info.h>
 #include <tunix/terminal_service.h>
 #include <stdio.h>
 #include <string.h>
@@ -1326,6 +1327,91 @@ extern "C" int main(int argc, char** argv, char**) {
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
+#if TUNIX_SELF_TESTS || TUNIX_PROCESS_INFO_TEST
+    {
+        struct tunix_process_query query{};
+        check(tunix_process_query(&query) == -1 && errno == EINVAL, "process query version");
+        query.version = TU_PROCESS_INFO_VERSION;
+        query.bytes = sizeof(query);
+        query.pid = getpid();
+        check(!tunix_process_query(&query) && query.count == 1, "process query self");
+        struct tunix_system_info system{};
+        system.version = 1;
+        system.bytes = sizeof(system);
+        check(!tunix_system_query(&system) && system.online_cpus && system.page_bytes == 4096,
+              "system observation");
+        auto original = query.records[0];
+        check(original.pid == getpid() && original.incarnation && original.threads &&
+                  (original.valid & TU_PROCESS_TIME_VALID) && original.name[0],
+              "process query identity and counters");
+        for (unsigned spin = 0; spin < 1000000; ++spin)
+            asm volatile("" ::: "memory");
+        query.after = query.limit = 0;
+        check(!tunix_process_query(&query) && query.count == 1 &&
+                  query.records[0].scheduled_ns >= original.scheduled_ns,
+              "process query monotonic time");
+        query = {};
+        query.version = 1;
+        query.bytes = sizeof(query);
+        uint64_t last = 0;
+        unsigned batches = 0;
+        do {
+            check(!tunix_process_query(&query), "process enumeration");
+            for (unsigned i = 0; i < query.count; ++i) {
+                check(query.records[i].incarnation > last, "process continuation ordering");
+                last = query.records[i].incarnation;
+            }
+            check(++batches < 1000, "process enumeration bound");
+        } while (query.count);
+        int gate[2];
+        check(!pipe(gate), "observation churn gate");
+        pid_t observed_children[20];
+        for (auto& pid : observed_children) {
+            pid = fork();
+            check(pid >= 0, "observation churn fork");
+            if (!pid) {
+                close(gate[1]);
+                char byte;
+                _exit(read(gate[0], &byte, 1) == 0 ? 0 : 1);
+            }
+        }
+        close(gate[0]);
+        query = {};
+        query.version = 1;
+        query.bytes = sizeof(query);
+        unsigned seen = 0;
+        do {
+            check(!tunix_process_query(&query), "observation multi-batch");
+            for (unsigned i = 0; i < query.count; ++i)
+                for (auto pid : observed_children)
+                    seen += query.records[i].pid == pid;
+        } while (query.count);
+        check(seen == 20, "observation complete continuation");
+        close(gate[1]);
+        for (auto pid : observed_children) {
+            int status;
+            check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status),
+                  "observation churn collection");
+        }
+        const auto child = fork();
+        check(child >= 0, "process query fork");
+        if (!child) {
+            if (tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0))
+                _exit(1);
+            query = {};
+            query.version = 1;
+            query.bytes = sizeof(query);
+            if (tunix_process_query(&query) != -1 || errno != EPERM)
+                _exit(2);
+            query.pid = getpid();
+            _exit(!tunix_process_query(&query) && query.count == 1 ? 0 : 3);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+              "process query confinement");
+        print("userspace: process observation and production accounting passed\n");
+    }
+#endif
 #if TUNIX_POWER_TEST
     check(tunix_power(0) == -1 && errno == EINVAL, "power invalid operation");
     check(tunix_syscall6(TU_POWER_CONTROL, TU_POWER_OFF, 1, 0, 0, 0, 0) == -TU_EINVAL,
