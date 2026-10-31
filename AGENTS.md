@@ -115,9 +115,13 @@ qualify general physical assignment, native storage or NVMe.
 ## Process observation
 
 Read docs/process-observation.md before changing process queries or accounting.
-The native v1 queries use bounded process pins and per-CPU execution publications.
-Do not relabel scheduled time as POSIX user/system time or backing bytes as RSS.
-Run test-process-info for production coverage and make test for publication/index
+The native v1/v2 queries use bounded process pins and per-CPU publications.
+V2 adds user/kernel/IRQ/idle attribution and resident RAM, preserving v1 layouts.
+Mode writers require IF clear and cannot run from NMI/MC/DF. Device providers must
+explicitly classify borrowed DMA RAM; cache type does not identify resident RAM.
+Do not relabel v1 scheduled time as user/system time or mapped backing as RSS.
+Run test-process-info and test-process-info-uefi sequentially for production
+coverage and make test for publication/index
 coverage, plus the required service-execution profiles for scheduler changes.
 
 ## Power control

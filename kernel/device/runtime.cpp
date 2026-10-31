@@ -1061,7 +1061,7 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     g.mmio = user::reserve_device(*g.space, d.physical + region.offset, region.bytes,
                                   memory::Cache::uncached, &g);
     g.arena = user::reserve_device(*g.space, g.physical, arena_pages(d) * 4096,
-                                   memory::Cache::write_back, &g);
+                                   memory::Cache::write_back, &g, true);
     // Reserve stable handler/vector storage before any device-visible setup.
     if (g.mmio && g.arena && irq::create_message(d.message, interrupt, &d)) {
         d.routed = &g;

@@ -10,14 +10,17 @@ long system_query(uintptr_t address) {
     auto& caller = *current_task()->process;
     if (capability_mode(caller))
         return -TU_EPERM;
-    tunix_system_info out{};
+    tunix_system_info_v2 buffer{};
+    auto& out = buffer.base;
     uint32_t header[2];
     if (!copy_from(*caller.space, header, address, sizeof(header)))
         return -TU_EFAULT;
-    if (header[0] != 1 || header[1] != sizeof(out))
+    const bool extended = header[0] == 2;
+    const auto bytes = extended ? sizeof(buffer) : sizeof(out);
+    if ((header[0] != 1 && !extended) || header[1] != bytes)
         return -TU_EINVAL;
-    out.version = 1;
-    out.bytes = sizeof(out);
+    out.version = header[0];
+    out.bytes = bytes;
     out.sampled_ns = clock::now();
     out.free_pages = memory::pages.free_pages();
     out.cached_pages = memory::cached_frames();
@@ -27,17 +30,52 @@ long system_query(uintptr_t address) {
     for (unsigned cpu = 0; cpu < out.online_cpus; ++cpu) {
         out.cpus[cpu].cpu = cpu;
         out.cpus[cpu].valid =
-            process::cpu_execution_time(cpu, out.sampled_ns, out.cpus[cpu].scheduled_ns);
+            process::cpu_execution_time(cpu, out.sampled_ns, out.cpus[cpu].scheduled_ns)
+                ? TU_CPU_SCHEDULED_VALID
+                : 0;
+        account::Times time;
+        if (extended && process::cpu_times(cpu, out.sampled_ns, time)) {
+            buffer.times[cpu] = {time.user, time.kernel, time.irq, time.idle};
+            out.cpus[cpu].valid |= TU_CPU_MODES_VALID;
+        }
     }
-    return copy_to(*caller.space, address, &out, sizeof(out)) ? 0 : -TU_EFAULT;
+    return copy_to(*caller.space, address, &buffer, bytes) ? 0 : -TU_EFAULT;
 }
 
-long process_query(uintptr_t address) {
+namespace {
+tunix_process_info& base_record(tunix_process_info& out) {
+    return out;
+}
+
+tunix_process_info& base_record(tunix_process_info_v2& out) {
+    return out.base;
+}
+
+void sample_time(tunix_process_info&, process::Process&, uint64_t) {}
+
+void sample_time(tunix_process_info_v2& out, process::Process& owner, uint64_t now) {
+    account::Times time;
+    if (process::execution_times(owner, now, time)) {
+        out.user_ns = time.user;
+        out.kernel_ns = time.kernel;
+        out.irq_ns = time.irq;
+        out.base.valid |= TU_PROCESS_CPU_VALID;
+    }
+}
+
+void sample_memory(tunix_process_info&, const Space&) {}
+
+void sample_memory(tunix_process_info_v2& out, const Space& space) {
+    out.resident_bytes = space.resident_pages() * 4096;
+    out.base.valid |= TU_PROCESS_RSS_VALID;
+}
+
+template <class Query, unsigned Version> long query_version(uintptr_t address) {
+
     auto& caller = *current_task()->process;
     // A fixed-size bounce buffer bounds memory and keeps copyout outside every
     // process/VM lock. On EFAULT the user buffer may have been partially written.
-    auto* buffer = static_cast<struct tunix_process_query*>(
-        memory::allocate(sizeof(struct tunix_process_query), alignof(struct tunix_process_query)));
+    auto* buffer = static_cast<Query*>(memory::allocate(sizeof(Query), alignof(Query)));
     if (!buffer)
         return -TU_ENOMEM;
 
@@ -51,9 +89,8 @@ long process_query(uintptr_t address) {
 
     if (!copy_from(*caller.space, buffer, address, sizeof(*buffer)))
         return -TU_EFAULT;
-    if (buffer->version != TU_PROCESS_INFO_VERSION || buffer->bytes != sizeof(*buffer) ||
-        buffer->pid < 0 || buffer->after == UINT64_MAX || buffer->reserved[0] ||
-        buffer->reserved[1])
+    if (buffer->version != Version || buffer->bytes != sizeof(*buffer) || buffer->pid < 0 ||
+        buffer->after == UINT64_MAX || buffer->reserved[0] || buffer->reserved[1])
         return -TU_EINVAL;
     if (capability_mode(caller) && buffer->pid != caller.pid)
         return -TU_EPERM;
@@ -61,13 +98,14 @@ long process_query(uintptr_t address) {
     const auto limit = buffer->limit;
     const auto pid = buffer->pid;
     *buffer = {};
-    buffer->version = TU_PROCESS_INFO_VERSION;
+    buffer->version = Version;
     buffer->bytes = sizeof(*buffer);
     buffer->after = after;
     buffer->limit = limit;
     buffer->pid = pid;
     while (buffer->count < TU_PROCESS_INFO_BATCH) {
-        auto& out = buffer->records[buffer->count];
+        auto& record = buffer->records[buffer->count];
+        auto& out = base_record(record);
         auto* p = observed_process(buffer->after, buffer->limit, pid, out);
         if (!p)
             break;
@@ -75,6 +113,7 @@ long process_query(uintptr_t address) {
         out.sampled_ns = clock::now();
         if (process::execution_time(*p->kernel_owner, out.sampled_ns, out.scheduled_ns))
             out.valid |= TU_PROCESS_TIME_VALID;
+        sample_time(record, *p->kernel_owner, out.sampled_ns);
         {
             LockedIrq guard(p->authority_lock);
             out.ruid = p->credentials.user.real;
@@ -101,6 +140,7 @@ long process_query(uintptr_t address) {
                 out.virtual_bytes = p->space->regions.bytes();
                 out.backing_bytes = __atomic_load_n(&p->space->page_count, __ATOMIC_RELAXED) * 4096;
                 out.valid |= TU_PROCESS_MEMORY_VALID;
+                sample_memory(record, *p->space);
                 p->space->topology.unlock();
             }
             p->image_lock.unlock();
@@ -111,5 +151,17 @@ long process_query(uintptr_t address) {
             break;
     }
     return copy_to(*caller.space, address, buffer, sizeof(*buffer)) ? 0 : -TU_EFAULT;
+}
+} // namespace
+
+long process_query(uintptr_t address) {
+    uint32_t header[2];
+    if (!copy_from(*current_task()->process->space, header, address, sizeof(header)))
+        return -TU_EFAULT;
+    if (header[0] == 1 && header[1] == sizeof(struct tunix_process_query))
+        return query_version<struct tunix_process_query, 1>(address);
+    if (header[0] == 2 && header[1] == sizeof(struct tunix_process_query_v2))
+        return query_version<struct tunix_process_query_v2, 2>(address);
+    return -TU_EINVAL;
 }
 }

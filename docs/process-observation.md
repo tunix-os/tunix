@@ -1,6 +1,6 @@
 # Process observation and accounting
 
-The native v1 interface in `include/tunix/process_info.h` supplies observational
+The native v1/v2 interface in `include/tunix/process_info.h` supplies observational
 records for future `ps` and `top`. It is available in production builds and does
 not depend on SELF_TESTS, SCHED_DEBUG or PERF_TESTS. Utilities and an interactive
 screen renderer are separate work.
@@ -89,6 +89,70 @@ so memory queries do not traverse all mappings. Existing allocator/resource
 statistics remain available through `tunix_get_task_usage`; their budget charges
 are deliberately kept separate from these VM measurements.
 
+## V2 CPU attribution and resident RAM
+
+`tunix_process_query_v2()` and `tunix_system_query_v2()` use the same syscall
+numbers with version 2 and the exact v2 structure size. V1 requests remain
+supported with their original layout and semantics. The process record embeds
+its original fields in `base`; the system structure embeds its original record
+in `base` and adds a parallel CPU-times array. Initialize `base.version=2` and
+`base.bytes=sizeof(the entire structure)` for a system request. Process query
+headers remain at the top level. Continuation, visibility and error rules are
+identical across versions.
+
+Process v2 adds `user_ns`, `kernel_ns`, `irq_ns`, and `resident_bytes`.
+`base.valid & TU_PROCESS_CPU_VALID` qualifies the three CPU counters together;
+`TU_PROCESS_RSS_VALID` qualifies resident bytes. System v2 adds user, kernel,
+IRQ and idle nanoseconds per online CPU; `base.cpus[i].valid` separately carries
+`TU_CPU_SCHEDULED_VALID` and `TU_CPU_MODES_VALID`. All counters are cumulative;
+utilities compute deltas between samples with the same incarnation. A process
+can accumulate more than one second per wall second across concurrent threads.
+
+The CPU modes follow actual scheduler and privilege transitions:
+
+- Dispatch starts kernel time; syscall and recoverable user-fault entry change
+  user to kernel time. The final return-to-user hook starts user time, including
+  the short assembly return interval. Context-switch assembly belongs to kernel
+  time. Signal delivery and fault resolution are kernel time, handlers user time.
+- Maskable interrupt dispatch has its own bucket. Nested dispatch restores the
+  previous category. Its entry/return assembly is charged to the adjacent mode.
+  NMI, double-fault and machine-check handlers do not mutate these single-writer
+  accounts; their time remains in the interrupted category. This avoids a nested
+  writer corrupting an interrupted sequence publication.
+- Descheduling freezes thread/process accounts. CPU time outside a scheduled
+  thread is called idle here, including scheduler selection/retirement overhead;
+  it is not a hardware C-state residency measurement. Each CPU's mode timeline
+  starts at its local scheduler initialization, not at reset.
+- Process totals include exited threads and survive exec and zombie retention.
+  Fork receives a fresh owner/account. Per-thread timelines are retained through
+  kernel thread retirement as groundwork for thread clocks; there is no public
+  per-thread enumeration or CPU-clock syscall yet. IRQ time is observable but
+  excluded from the user-plus-kernel CPU time intended for `ps` TIME.
+
+Counters use Tunix's qualified common TSC or its normal reference-clock fallback.
+They still include host descheduling while a guest interval is active; there is
+no steal-time source. CPU/process/thread publications are independently sampled,
+not one globally consistent transaction. Eight failed publication retries clear
+validity rather than spin indefinitely. All shared fields are atomic; release/
+acquire sequence publication uses CPU-local stores without locked increments on
+x86. No lock, allocation, IPI or process-wide shared increment is added to the
+mode transition. Clock fallback retains its existing synchronization needs.
+This implementation has functional coverage, not an overhead benchmark.
+
+Resident RAM is the existing resident leaf-reference count minus explicitly
+classified MMIO leaves. This adds no extra shared increment to ordinary page
+faults. Lazy reservations do not count until faulted; PROT_NONE backing does.
+COW counts in each address space before and after copying. Each mapped shared
+alias counts separately, so summed RSS is not unique physical memory. User CET
+shadow pages, helper pages, borrowed terminal rings and trusted device DMA RAM
+count; page tables, kernel stacks, unmapped cache pages and device registers do
+not. The device provider explicitly marks DMA RAM at reservation; cache type
+alone is not evidence of RAM. Activation/revocation maintains the MMIO subset
+under exclusive VM topology ownership. A query takes that same topology lease
+and performs constant-time reads; it never scans PTEs. Processes sharing one VM
+report the same VM totals. Retired VMs have no RSS-valid bit; peak RSS and an
+account retained across exec are not implemented.
+
 ## POSIX evolution and remaining statistics
 
 Fixed-width IDs, byte units, monotonic nanoseconds, explicit validity and lifecycle
@@ -96,9 +160,8 @@ ownership allow future POSIX wrappers without adopting Linux `/proc` or BSD
 `kinfo_proc` layouts. Version 1 requires its exact size; extending records requires
 an explicit version negotiation/update while preserving v1 support.
 
-Still needed for complete POSIX-oriented accounting: separate user/system CPU
-time and interrupt attribution, child/waited usage, getrusage/times/CPU clocks,
-proper resident-RAM counters, per-thread enumeration, runnable/sleeping state,
+Still needed for complete POSIX-oriented accounting: child/waited usage,
+getrusage/times/CPU clocks, peak resident usage, per-thread enumeration, runnable/sleeping state,
 terminal device identity, and load averages. None is synthesized from a vaguely
 similar counter. `ps`/`top` must initially label the supported measurements honestly
 or wait for these extensions before offering their corresponding standard columns.
@@ -110,8 +173,8 @@ not a process-table syscall or `top`. Keep this versioned transport independent
 of libc's public POSIX structures. Compatibility wrappers must convert units and
 check overflow rather than expose kernel layouts as `struct rusage` or `tms`.
 
-1. Attribute running intervals to user and kernel execution, with interrupts
-   reported separately. Sum all threads, including already exited threads, in
+1. V2 now attributes running intervals to user and kernel execution, with interrupts
+   reported separately, and sums all threads, including already exited threads, in
    the process owner. Fork starts fresh counters; exec preserves them. Sleeping
    and stopped intervals contribute nothing. These counters, rather than v1
    scheduled time, become the source for standard CPU-time interfaces.
@@ -127,10 +190,9 @@ check overflow rather than expose kernel layouts as `struct rusage` or `tms`.
    their resolution, and `clock()` with its `CLOCKS_PER_SEC` conversion. Thread
    clocks require retained thread identity and safe lookup across thread exit;
    a process-wide counter is not an acceptable substitute.
-4. Track actual resident RAM separately from VA reservations, mapped device
+4. V2 tracks actual resident RAM separately from VA reservations, mapped device
    memory and resource-budget charges. Count resident COW/shared mappings in
-   each address space that maps them, and document that summing RSS is not unique
-   physical usage. POSIX's required `getrusage` fields are user/system time;
+   each address space that maps them. Summing RSS is not unique physical usage. POSIX's required `getrusage` fields are user/system time;
    additional memory fields and their units need an explicit compatibility
    contract rather than assuming Linux's KiB convention is universal.
 5. Implement the selected POSIX `ps` options and output rules on the native
@@ -153,18 +215,37 @@ and [POSIX ps](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/ps.htm
 
 ## Validation
 
-`make -j2 test-process-info` boots two KVM CPUs with production kernel settings
+`make -j2 test-process-info` and `test-process-info-uefi` boot two KVM CPUs
+sequentially with production kernel settings and 512 MiB of guest RAM
+(the 128 MiB smoke-runner default cannot load this UEFI payload)
 and opt-in init probes: invalid version, identity, monotonic execution, system
 statistics, multiple batches across twenty concurrent children, collection and
-capability-mode self-only access. Normal builds do not run those probes.
+capability-mode self-only access for both ABI versions. V2 additionally exercises
+user/syscall/sleep attribution, two worker threads and retained exit totals,
+CPU mode validity, demand faults, COW, PROT_NONE, shared aliases, unmap, zombie
+counters and successful exec preservation. Normal builds do not run those probes.
 `test-userspace` also runs them. `make test-execution-account` checks active and
-completed intervals and concurrent publication under sanitizers. `make test`
+completed intervals, nested IRQ mode changes, inactive periods and concurrent
+publication under sanitizers. Kernel VM self-tests check explicit MMIO versus
+DMA RAM classification and borrowed/closed terminal RSS. `make test`
 includes it and region-index byte-total checks against a randomized interval oracle.
 Scheduler changes additionally require the host-appropriate service-execution
 hardware, AUTO and masked-fallback runs described in AGENTS.md.
 
-Validation on the AMD development host: production `test-process-info`, the host
+Initial-layer validation (commit `993b357`) on the AMD development host:
+production `test-process-info`, the host
 suite, and required MWAITX/AUTO/explicitly masked service-execution profiles passed.
 The required MWAITX run qualified common TSC and recorded 1165 worker hardware
 attempts, 98 dispatcher hardware attempts and zero PAUSE fallbacks. These are
 functional results, not a scheduler-overhead benchmark or native N100 qualification.
+
+Stage #2 validation on the AMD host passed the host suite, production BIOS and
+OVMF observation tests, four-CPU `test-userspace`, and sequential required
+MWAITX/AUTO/masked-fallback service execution. Required MWAITX qualified common
+TSC and recorded 1423 worker hardware attempts, 173 dispatcher attempts and zero
+PAUSE fallbacks. AUTO also used hardware waits; masking both wait extensions
+produced zero hardware attempts and exercised PAUSE/park fallback. Logs are
+`build/stage2-{host,production,production-uefi,userspace,service-mwaitx,service-auto,service-masked}.log`.
+These checks include actual GPR-only kernel builds and sanitizer publication
+coverage. They do not establish overhead, steal-time correction or new physical
+N100 qualification.

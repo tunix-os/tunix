@@ -624,5 +624,7 @@ void return_to_user(x86::InterruptFrame& frame) {
     }
     sanitize(frame);
     x86::disable_interrupts();
+    if (frame.vector != 2 && frame.vector != 8 && frame.vector != 18)
+        process::execution_mode(account::Mode::user);
 }
 }

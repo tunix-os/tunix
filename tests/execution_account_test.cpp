@@ -15,6 +15,43 @@ int main() {
     assert(value.read(99, total) && total == 20);
     value.end(120);
     assert(value.read(130, total) && total == 40);
+    using namespace kernel::account;
+    Timeline timeline;
+    Times times;
+    assert(timeline.read(100, times) && !times.user && !times.kernel);
+    timeline.change(Mode::kernel, 0); // Timestamp zero is a valid active start.
+    timeline.change(Mode::user, 10);
+    auto interrupted = timeline.change(Mode::irq, 30);
+    auto nested = timeline.change(Mode::irq, 35);
+    timeline.change(nested, 40);
+    timeline.change(interrupted, 45);
+    assert(timeline.read(50, times) && times.user == 25 && times.kernel == 10 && times.irq == 15);
+    timeline.change(Mode::inactive, 55);
+    assert(timeline.read(1000, times) && times.user == 30 && times.kernel == 10 && times.irq == 15);
+    timeline.change(Mode::kernel, 2000);
+    assert(timeline.read(1999, times) && times.kernel == 10); // Stale remote sample.
+    timeline.change(Mode::inactive, 2010);
+    assert(timeline.read(3000, times) && times.kernel == 20);
+
+    Timeline concurrent;
+    std::atomic<bool> modes_done{false};
+    std::thread mode_writer([&] {
+        for (unsigned i = 0; i < 100000; ++i) {
+            concurrent.change(Mode::user, i * 2);
+            concurrent.change(Mode::kernel, i * 2 + 1);
+            concurrent.change(Mode::inactive, i * 2 + 2);
+        }
+        modes_done = true;
+    });
+    while (!modes_done) {
+        if (concurrent.read(0, times)) {
+            assert(times.user == times.kernel || times.user == times.kernel + 1);
+            assert(!times.irq && !times.idle);
+        }
+    }
+    mode_writer.join();
+    assert(concurrent.read(300000, times) && times.user == 100000 && times.kernel == 100000);
+
     std::atomic<bool> done{false};
     std::thread writer([&] {
         for (unsigned i = 0; i < 100000; ++i) {

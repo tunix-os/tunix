@@ -44,6 +44,7 @@ struct Backing {
     void* device_owner = nullptr;
     uint64_t device_physical = 0;
     memory::Cache device_cache = memory::Cache::write_back;
+    bool device_ram = false; // Trusted provider declaration; cache type is not RAM evidence.
     bool terminal_retired = false;
     uint64_t* terminal_closed = nullptr; // Prepared owned frames, until close commits.
 };
@@ -909,7 +910,8 @@ void release_space(Space& space) {
 }
 
 static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
-                                  memory::Cache cache, void* owner, RegionKind kind) {
+                                  memory::Cache cache, void* owner, RegionKind kind,
+                                  bool resident_ram = true) {
     if (!owner || !physical || (physical & 4095) || !bytes || (bytes & 4095) ||
         bytes > 2 * 1024 * 1024 || physical > address_mask - bytes ||
         (cache != memory::Cache::write_back && cache != memory::Cache::uncached)) {
@@ -937,6 +939,7 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
     region->backing->device_owner = owner;
     region->backing->device_physical = physical;
     region->backing->device_cache = cache;
+    region->backing->device_ram = resident_ram;
     insert_region(space, *region);
     if (kind == RegionKind::terminal)
         ++space.terminal_reservations;
@@ -968,6 +971,8 @@ static bool activate_borrowed(Space& space, uintptr_t address, void* owner,
                            ((permissions & write) ? writable : 0);
         __atomic_store_n(entry, physical | flags, __ATOMIC_RELEASE);
         ++space.page_count;
+        if (!region->backing->device_ram)
+            ++space.mmio_pages;
     }
     region->permissions = permissions;
     if (kind == RegionKind::terminal)
@@ -999,6 +1004,8 @@ static bool revoke_borrowed(Space& space, uintptr_t address, void* owner, Region
                 }
                 addresses[count++] = cursor;
                 --space.page_count;
+                if (!region->backing->device_ram)
+                    --space.mmio_pages;
             }
         }
         if (count) {
@@ -1014,9 +1021,9 @@ static bool revoke_borrowed(Space& space, uintptr_t address, void* owner, Region
     return true;
 }
 
-uintptr_t reserve_device(Space& space, uint64_t physical, size_t bytes,
-                         memory::Cache cache, void* owner) {
-    return reserve_borrowed(space, physical, bytes, cache, owner, RegionKind::device);
+uintptr_t reserve_device(Space& space, uint64_t physical, size_t bytes, memory::Cache cache,
+                         void* owner, bool resident_ram) {
+    return reserve_borrowed(space, physical, bytes, cache, owner, RegionKind::device, resident_ram);
 }
 bool activate_device(Space& space, uintptr_t address, void* owner) {
     return activate_borrowed(space, address, owner, RegionKind::device, read | write);
@@ -1830,6 +1837,34 @@ uint64_t root_mapping(uint64_t root, uintptr_t address) {
     }
 }
 
+// The trusted provider identifies RAM independently of cache attributes. Use
+// actual allocated backing for both classifications; never touch real MMIO here.
+bool resident_mapping_self_test() {
+    auto* space = create_space();
+    const auto physical = new_frame();
+    if (!space || !physical) {
+        if (space)
+            release_space(*space);
+        if (physical)
+            release_frame(physical);
+        return false;
+    }
+    int owner;
+    const auto mmio = reserve_device(*space, physical, 4096, memory::Cache::write_back, &owner);
+    const auto dma =
+        reserve_device(*space, physical, 4096, memory::Cache::write_back, &owner, true);
+    bool ok = mmio && dma && !space->resident_pages() && !space->page_count &&
+              activate_device(*space, mmio, &owner) && space->page_count == 1 &&
+              !space->resident_pages() && activate_device(*space, dma, &owner) &&
+              space->page_count == 2 && space->resident_pages() == 1 &&
+              revoke_device(*space, mmio, &owner) && space->resident_pages() == 1 &&
+              !space->mmio_pages && revoke_device(*space, dma, &owner) && !space->page_count &&
+              !space->resident_pages();
+    release_space(*space);
+    release_frame(physical);
+    return ok;
+}
+
 bool terminal_mapping_self_test() {
     auto* space = create_space();
     const auto physical = new_frame();
@@ -1852,7 +1887,8 @@ bool terminal_mapping_self_test() {
     const auto entry = root_mapping(space->root, address);
     ok = ok && (entry & (present | user | borrowed | nx)) == (present | user | borrowed | nx) &&
          !(entry & writable) && !protect(*space, address, 4096, read | write) &&
-         !unmap(*space, address, 4096) && space->live_terminal_mappings == 1;
+         !unmap(*space, address, 4096) && space->live_terminal_mappings == 1 &&
+         space->resident_pages() == 1;
 
     uint32_t value = 0;
     FutexKey key;
@@ -1870,10 +1906,9 @@ bool terminal_mapping_self_test() {
     const auto closed = child ? root_mapping(child->root, address) : 0;
     ok = ok && child && child->regions.find(address) &&
          (closed & (present | user | nx)) == (present | user | nx) &&
-         !(closed & (writable | borrowed | cow)) &&
-         (closed & address_mask) != physical && !table(closed & address_mask)[0] &&
-         !child->live_terminal_mappings &&
-         !activate_terminal(*child, address, &owner, read) &&
+         !(closed & (writable | borrowed | cow)) && (closed & address_mask) != physical &&
+         !table(closed & address_mask)[0] && !child->live_terminal_mappings &&
+         child->resident_pages() == 1 && !activate_terminal(*child, address, &owner, read) &&
          !activate_terminal(*child, address, nullptr, read) &&
          !revoke_terminal(*child, address, nullptr) &&
          !copy_from(*child, &value, address, sizeof(value));
@@ -2188,7 +2223,7 @@ bool memory_self_test() {
     memory::drain_frame_caches();
     const auto before = memory::pages.free_pages();
     if (!region_self_test() || !demand_self_test() || !isolation_self_test() ||
-        !terminal_mapping_self_test()) {
+        !terminal_mapping_self_test() || !resident_mapping_self_test()) {
         return false;
     }
     auto* parent = create_space();

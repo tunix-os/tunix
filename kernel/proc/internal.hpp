@@ -77,6 +77,7 @@ struct Thread {
     task_resource::Ticket charge;
     process::Process* process = nullptr;
     Id identity{};
+    account::Timeline cpu_time; // Execution lifetime; retained through thread retirement.
     uint64_t clock_floor = 0; // Running owner only, preserved across migration.
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
     uint64_t execution_start = 0, scheduled_ns = 0, dispatches = 0;

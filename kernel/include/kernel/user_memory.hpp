@@ -41,7 +41,12 @@ struct Space {
     unsigned terminal_reservations = 0; // Includes inert addresses; bounded until VM teardown.
     unsigned live_terminal_mappings = 0; // Topology lock; excludes inert retired rings.
     uintptr_t hint = 0x10000000;
-    size_t page_count = 0;
+    size_t page_count = 0; // Resident leaf references, including inactive PROT_NONE.
+    size_t mmio_pages = 0; // Topology-exclusive; excludes DMA RAM and terminal RAM.
+
+    size_t resident_pages() const {
+        return __atomic_load_n(&page_count, __ATOMIC_RELAXED) - mmio_pages;
+    }
     uint32_t active_cpus = 0;
     uintptr_t image_entry = 0, image_phdr = 0, image_base = 0, interpreter_base = 0;
     unsigned image_phnum = 0;
@@ -52,7 +57,8 @@ struct Space {
 
 // Trusted device adapter only: caller owns the physical claim/backing and its
 // cache-compatible kernel alias. One fixed region; no COW, generic copies or futex.
-uintptr_t reserve_device(Space&, uint64_t physical, size_t bytes, memory::Cache, void* owner);
+uintptr_t reserve_device(Space&, uint64_t physical, size_t bytes, memory::Cache, void* owner,
+                         bool resident_ram = false);
 bool activate_device(Space&, uintptr_t address, void* owner);
 bool revoke_device(Space&, uintptr_t address, void* owner);
 

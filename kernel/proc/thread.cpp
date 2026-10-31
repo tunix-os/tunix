@@ -617,6 +617,7 @@ void prepare_cpu_shadows(x86::CpuLocal& cet_cpu) {
 }
 
 void initialize_local() {
+    process::initialize_accounting(x86::current_cpu().id.value, clock::now());
     x86::current_cpu().handlers[apic::call_vector] = reschedule_interrupt;
     auto& s = scheduler();
     s.idle_top = x86::current_cpu().tss.rsp[0];
@@ -1050,7 +1051,7 @@ bool run_one() {
 #if TUNIX_SCHED_GROUP_LLC
     const auto group_start = clock::now();
 #endif
-    process::execution_begin(*t->process, x86::current_cpu().id.value, clock::now());
+    process::execution_begin(*t->process, x86::current_cpu().id.value, clock::now(), t->cpu_time);
     x86_switch_context(&s.idle, &t->machine);
     process::execution_end(*t->process, x86::current_cpu().id.value, clock::now());
 #if TUNIX_SCHED_GROUP_LLC

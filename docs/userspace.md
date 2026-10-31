@@ -944,5 +944,6 @@ not itself enable direct terminal transport or authenticate a shared request.
 
 The production native process/system query APIs and precise statistics semantics
 are described in [process observation](process-observation.md). They are separate
-from task-admission budget usage; scheduled time is not POSIX user/system time,
-and mapped backing bytes are not RSS.
+from task-admission budget usage. V2 adds user/kernel/IRQ CPU time and resident
+RAM while preserving v1 scheduled-time and mapped-backing measurements. The
+documented roadmap covers future POSIX accounting wrappers and `ps` semantics.

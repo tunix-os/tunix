@@ -17,6 +17,7 @@ struct Process {
     const AddressSpace* space = nullptr;
     char label[32]{};
     account::Execution execution[x86::max_cpus];
+    account::Timeline times[x86::max_cpus];
     unsigned references = 1;
     SpinLock lock;
     thread::Thread* threads = nullptr;
@@ -31,6 +32,15 @@ constinit AddressSpace kernel_space{AddressSpace::Kind::kernel};
 alignas(Process) uint8_t kernel_storage[sizeof(Process)];
 Process* kernel_owner;
 account::Execution cpu_execution[x86::max_cpus];
+
+struct alignas(64) CpuAccounting {
+    account::Timeline times;
+    Process* owner = nullptr;
+    account::Timeline* thread = nullptr;
+    bool initialized = false;
+};
+
+CpuAccounting cpu_accounting[x86::max_cpus];
 
 bool management_context() {
     const auto& cpu = x86::current_cpu();
@@ -74,14 +84,63 @@ void set_address_space(Process& p, const AddressSpace& space) {
 #endif
 }
 
-void execution_begin(Process& p, unsigned cpu, uint64_t now) {
+void initialize_accounting(unsigned cpu, uint64_t now) {
+    auto& local = cpu_accounting[cpu];
+    local.times.change(account::Mode::idle, now);
+    local.initialized = true;
+}
+
+account::Mode execution_mode(account::Mode next) {
+    auto& local = cpu_accounting[x86::current_cpu().id.value];
+    if (!local.initialized)
+        return account::Mode::inactive;
+    const auto now = clock::now();
+    const auto previous = local.times.change(next, now);
+    if (local.owner) {
+        local.owner->times[x86::current_cpu().id.value].change(next, now);
+        local.thread->change(next, now);
+    }
+    return previous;
+}
+
+void execution_begin(Process& p, unsigned cpu, uint64_t now, account::Timeline& thread) {
+    auto& local = cpu_accounting[cpu];
+    local.owner = &p;
+    local.thread = &thread;
+    local.times.change(account::Mode::kernel, now);
+    p.times[cpu].change(account::Mode::kernel, now);
+    thread.change(account::Mode::kernel, now);
     p.execution[cpu].begin(now);
     cpu_execution[cpu].begin(now);
 }
 
 void execution_end(Process& p, unsigned cpu, uint64_t now) {
+    auto& local = cpu_accounting[cpu];
+    local.thread->change(account::Mode::inactive, now);
+    p.times[cpu].change(account::Mode::inactive, now);
+    local.owner = nullptr;
+    local.thread = nullptr;
+    local.times.change(account::Mode::idle, now);
     p.execution[cpu].end(now);
     cpu_execution[cpu].end(now);
+}
+
+bool cpu_times(unsigned cpu, uint64_t now, account::Times& out) {
+    return cpu < x86::max_cpus && cpu_accounting[cpu].times.read(now, out);
+}
+
+bool execution_times(const Process& p, uint64_t now, account::Times& out) {
+    account::Times total;
+    for (const auto& shard : p.times) {
+        account::Times value;
+        if (!shard.read(now, value))
+            return false;
+        total.user += value.user;
+        total.kernel += value.kernel;
+        total.irq += value.irq;
+    }
+    out = total;
+    return true;
 }
 
 bool cpu_execution_time(unsigned cpu, uint64_t now, uint64_t& total) {

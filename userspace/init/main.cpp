@@ -1,4 +1,5 @@
 extern "C" void device_tests();
+extern "C" void process_accounting_tests();
 extern "C" void nic_tests();
 extern "C" void service_launch_tests();
 #include <tunix.h>
@@ -1387,6 +1388,17 @@ extern "C" int main(int argc, char** argv, char**) {
                     seen += query.records[i].pid == pid;
         } while (query.count);
         check(seen == 20, "observation complete continuation");
+        struct tunix_process_query_v2 extended{};
+        extended.version = 2;
+        extended.bytes = sizeof(extended);
+        seen = 0;
+        do {
+            check(!tunix_process_query_v2(&extended), "v2 multi-batch");
+            for (unsigned i = 0; i < extended.count; ++i)
+                for (auto pid : observed_children)
+                    seen += extended.records[i].base.pid == pid;
+        } while (extended.count);
+        check(seen == 20, "v2 complete continuation");
         close(gate[1]);
         for (auto pid : observed_children) {
             int status;
@@ -1409,6 +1421,7 @@ extern "C" int main(int argc, char** argv, char**) {
         int status;
         check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
               "process query confinement");
+        process_accounting_tests();
         print("userspace: process observation and production accounting passed\n");
     }
 #endif

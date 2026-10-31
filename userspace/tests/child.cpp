@@ -1,6 +1,7 @@
 #include <tunix/checked_copy.h>
 #include <sys/auxv.h>
 #include <tunix.h>
+#include <tunix/process_info.h>
 #include <pthread.h>
 #include <tunix/capability.h>
 
@@ -48,6 +49,28 @@ extern "C" int main(int argc, char** argv, char** envp) {
     asm volatile("stmxcsr %0; fnstcw %1" : "=m"(mxcsr), "=m"(control));
     if (mxcsr != 0x1f80 || control != 0x037f)
         return 3;
+#if TUNIX_SELF_TESTS || TUNIX_PROCESS_INFO_TEST
+    if (argc == 2 && equal(argv[1], "accounting")) {
+        tunix_process_info_v2 before{};
+        if (read(197, &before, sizeof(before)) != sizeof(before))
+            return 97;
+        close(197);
+        struct tunix_process_query_v2 query{};
+        query.version = 2;
+        query.bytes = sizeof(query);
+        query.pid = getpid();
+        if (tunix_process_query_v2(&query) || query.count != 1)
+            return 98;
+        const auto& after = query.records[0];
+        return (after.base.valid & TU_PROCESS_CPU_VALID) &&
+                       after.base.incarnation == before.base.incarnation &&
+                       after.base.started_ns == before.base.started_ns &&
+                       after.base.image_epoch > before.base.image_epoch &&
+                       after.user_ns >= before.user_ns && after.kernel_ns >= before.kernel_ns
+                   ? 0
+                   : 99;
+    }
+#endif
 #if TUNIX_SELF_TESTS
     if (argc == 2 && equal(argv[1], "checked-copy")) {
         char result[8];

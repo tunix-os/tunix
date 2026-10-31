@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <kernel/execution_account.hpp>
 #include <stddef.h>
 #include <kernel/task_resources.hpp>
 
@@ -48,7 +49,12 @@ bool destroy(Process& process); // Success invalidates the pointer; false while 
 void set_address_space(Process& process, const AddressSpace& space);
 uint64_t
 preferred_cpus(const Process& process); // Approximate cache hint, owning reference required.
-void execution_begin(Process&, unsigned cpu, uint64_t now);
+// IF clear, ordinary maskable execution only. No NMI/MC publication.
+void initialize_accounting(unsigned cpu, uint64_t now);
+void execution_begin(Process&, unsigned cpu, uint64_t now, account::Timeline& thread);
+account::Mode execution_mode(account::Mode);
+bool cpu_times(unsigned cpu, uint64_t now, account::Times&);
+bool execution_times(const Process&, uint64_t now, account::Times&);
 void execution_end(Process&, unsigned cpu, uint64_t now);
 bool cpu_execution_time(unsigned cpu, uint64_t now, uint64_t& total);
 bool execution_time(const Process&, uint64_t now, uint64_t& total);

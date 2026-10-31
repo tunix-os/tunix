@@ -44,11 +44,44 @@ struct tunix_system_info {
     uint32_t online_cpus, page_bytes;
     struct tunix_cpu_info cpus[TU_SYSTEM_INFO_CPUS];
 };
+
+// V2 extends measurements without changing v1 record strides or callers.
+#define TU_PROCESS_INFO_VERSION_2 2
+
+enum { TU_PROCESS_CPU_VALID = 8, TU_PROCESS_RSS_VALID = 16 };
+
+enum { TU_CPU_SCHEDULED_VALID = 1, TU_CPU_MODES_VALID = 2 };
+
+struct tunix_process_info_v2 {
+    struct tunix_process_info base;
+    uint64_t user_ns, kernel_ns, irq_ns, resident_bytes;
+};
+
+struct tunix_process_query_v2 {
+    uint32_t version, bytes;
+    uint64_t after, limit;
+    int32_t pid;
+    uint32_t count;
+    uint64_t reserved[2];
+    struct tunix_process_info_v2 records[TU_PROCESS_INFO_BATCH];
+};
+
+struct tunix_cpu_times {
+    uint64_t user_ns, kernel_ns, irq_ns, idle_ns;
+};
+
+struct tunix_system_info_v2 {
+    // Initialize base.version=2 and base.bytes=sizeof(the entire v2 structure).
+    struct tunix_system_info base;
+    struct tunix_cpu_times times[TU_SYSTEM_INFO_CPUS];
+};
 #ifdef __cplusplus
 extern "C" {
 #endif
 int tunix_process_query(struct tunix_process_query*);
 int tunix_system_query(struct tunix_system_info*);
+int tunix_process_query_v2(struct tunix_process_query_v2*);
+int tunix_system_query_v2(struct tunix_system_info_v2*);
 #ifdef __cplusplus
 }
 #endif

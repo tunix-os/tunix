@@ -5,6 +5,7 @@
 #include <kernel/apic.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/userspace.hpp>
+#include <kernel/process.hpp>
 #include <stddef.h>
 
 extern "C" char stack_top[];
@@ -197,7 +198,27 @@ bool interrupts_self_test() {
 // return hook considers preemption. Unexpected vectors remain fatal.
 extern "C" void x86_interrupt_dispatch(kernel::x86::InterruptFrame& frame) {
     using namespace kernel::x86;
-    // Assembly established trusted CPU GS, including paranoid IST transitions.
+    // Assembly established trusted CPU GS. IST exceptions may interrupt a
+    // publication with IF clear; leave their time in the interrupted category.
+    const bool emergency = frame.vector == 2 || frame.vector == 8 || frame.vector == 18;
+    if (!emergency && frame.cs == user_code_selector)
+        kernel::process::execution_mode(kernel::account::Mode::kernel);
+
+    struct IrqTime {
+        bool active;
+        kernel::account::Mode previous;
+
+        explicit IrqTime(bool enabled)
+            : active(enabled), previous(kernel::account::Mode::inactive) {
+            if (active)
+                previous = kernel::process::execution_mode(kernel::account::Mode::irq);
+        }
+
+        ~IrqTime() {
+            if (active && previous != kernel::account::Mode::inactive)
+                kernel::process::execution_mode(previous);
+        }
+    } irq_time(!emergency && frame.vector >= 32 && frame.vector < 256);
     if (frame.vector == 256 && frame.cs == user_code_selector) {
         kernel::user::syscall(frame);
         return;

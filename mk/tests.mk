@@ -1587,10 +1587,11 @@ $(BUILD_DIR)/tests/execution_account_test: tests/execution_account_test.cpp kern
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -Ikernel/include "$<" -o "$@"
 
-.PHONY: test-process-info
-test-process-info: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/process-info" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 BASH=0 PROCESS_INFO_TEST=1
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/process-info/images/tunix.img" \
-	  --accel kvm --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" --cpus 2 --timeout 90 \
+.PHONY: test-process-info test-process-info-uefi
+test-process-info test-process-info-uefi: check-qemu
+	$(MAKE) $(if $(filter test-process-info-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/process-info" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 BASH=0 PROCESS_INFO_TEST=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/process-info/images/tunix$(if $(filter test-process-info-uefi,$@),-uefi).img" \
+	  $(if $(filter test-process-info-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --accel kvm --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" --cpus 2 --memory 512M --timeout 90 \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  --expect 'keytest: ready>' --require 'userspace: process observation and production accounting passed'
