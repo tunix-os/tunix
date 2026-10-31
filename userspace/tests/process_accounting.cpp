@@ -4,6 +4,11 @@
 #include <pthread.h>
 #include <tunix/ipc.h>
 #include <stdio.h>
+#include <sys/resource.h>
+#include <sys/times.h>
+#include <time.h>
+#include <unistd.h>
+#include <tunix/usage.h>
 #include <string.h>
 
 namespace {
@@ -60,7 +65,309 @@ void collect(pid_t pid) {
 }
 }
 
+namespace {
+tunix_usage usage(unsigned kind = TU_USAGE_PROCESS) {
+    tunix_usage value{TU_USAGE_VERSION, sizeof(value), kind, 0, 0, 0, 0, 0, 0, 0};
+    check(!tunix_usage_query(&value), "authoritative usage query");
+    return value;
+}
+
+uint64_t ns(const timespec& value) {
+    return uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
+}
+
+uint64_t us(const timeval& value) {
+    return uint64_t(value.tv_sec) * 1000000 + value.tv_usec;
+}
+
+tunix_process_info_v2 zombie_sample(pid_t pid) {
+    for (unsigned retry = 0; retry < 100; ++retry) {
+        auto result = sample(pid);
+        if (result.base.state == TU_PROCESS_ZOMBIE)
+            return result;
+        sleep_interval();
+    }
+    check(false, "POSIX zombie deadline");
+    return {};
+}
+
+struct Waiter {
+    pid_t pid;
+    int result = 0, error = 0;
+};
+
+void* competing_waiter(void* pointer) {
+    auto& waiter = *static_cast<Waiter*>(pointer);
+    int status;
+    waiter.result = waitpid(waiter.pid, &status, 0);
+    waiter.error = errno;
+    return nullptr;
+}
+
+void* clock_worker(void*) {
+    timespec thread_before{}, thread_after{}, process_after{};
+    check(!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &thread_before), "worker CPU clock");
+    busy();
+    check(!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &thread_after) &&
+              !clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &process_after),
+          "worker clock sample");
+    check(ns(thread_after) > ns(thread_before) && ns(process_after) >= ns(thread_after),
+          "thread CPU clock measures actual worker");
+    return nullptr;
+}
+
+void posix_accounting_tests() {
+    auto invalid = usage();
+    invalid.reserved = 1;
+    check(tunix_usage_query(&invalid) == -1 && errno == EINVAL, "usage reserved validation");
+    invalid = usage();
+    invalid.version = 9;
+    check(tunix_usage_query(&invalid) == -1 && errno == EINVAL, "usage version validation");
+    invalid = usage();
+    --invalid.bytes;
+    check(tunix_usage_query(&invalid) == -1 && errno == EINVAL, "usage size validation");
+    invalid = usage();
+    invalid.kind = 2;
+    check(tunix_usage_query(&invalid) == -1 && errno == EINVAL, "usage kind validation");
+    check(tunix_usage_query(reinterpret_cast<tunix_usage*>(1)) == -1 && errno == EFAULT,
+          "usage inaccessible pointer");
+    check(tunix_syscall6(TU_USAGE_QUERY, uintptr_t(&invalid), 1, 0, 0, 0, 0) == -TU_EINVAL,
+          "usage extra argument validation");
+    check(sysconf(_SC_CLK_TCK) == 100 && CLOCKS_PER_SEC == 1000000, "POSIX clock units");
+    check(sysconf(-1) == -1 && errno == EINVAL, "unknown sysconf selector");
+    rusage resource{};
+    check(getrusage(77, &resource) == -1 && errno == EINVAL, "rusage invalid selector");
+    check(getrusage(RUSAGE_SELF, nullptr) == -1 && errno == EFAULT, "rusage null pointer");
+    check(times(nullptr) == -1 && errno == EFAULT, "times null pointer");
+    const clockid_t clocks[] = {CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_PROCESS_CPUTIME_ID,
+                                CLOCK_THREAD_CPUTIME_ID};
+    for (auto id : clocks) {
+        timespec resolution{};
+        check(!clock_getres(id, &resolution) && ns(resolution) > 0 &&
+                  resolution.tv_nsec < 1000000000 && !clock_getres(id, nullptr),
+              "clock resolution and optional output");
+    }
+    check(clock_getres(99, nullptr) == -1 && errno == EINVAL, "unknown resolution clock");
+    check(clock_gettime(CLOCK_THREAD_CPUTIME_ID, reinterpret_cast<timespec*>(1)) == -1 &&
+              errno == EFAULT,
+          "CPU clock copyout fault");
+    const auto before = usage();
+    const auto clock_before = clock();
+    timespec cpu_before{}, cpu_after{};
+    check(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu_before), "process CPU clock");
+    busy();
+    for (unsigned i = 0; i < 3000; ++i)
+        (void)getpid();
+    check(!getrusage(RUSAGE_SELF, &resource), "rusage self");
+    struct tms ticks{};
+    const auto elapsed = times(&ticks);
+    const auto clock_after = clock();
+    check(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu_after), "process CPU clock after");
+    const auto after = usage();
+    check(after.user_ns > before.user_ns && after.kernel_ns > before.kernel_ns &&
+              ns(cpu_after) > ns(cpu_before) && clock_after > clock_before,
+          "POSIX user and kernel CPU accumulation");
+    check(us(resource.ru_utime) >= before.user_ns / 1000 &&
+              us(resource.ru_utime) <= after.user_ns / 1000 &&
+              us(resource.ru_stime) >= before.kernel_ns / 1000 &&
+              us(resource.ru_stime) <= after.kernel_ns / 1000,
+          "normalized rusage conversion");
+    check(ticks.tms_utime >= clock_t(before.user_ns / 10000000) &&
+              ticks.tms_utime <= clock_t(after.user_ns / 10000000) &&
+              elapsed >= clock_t(before.sampled_ns / 10000000) &&
+              elapsed <= clock_t(after.sampled_ns / 10000000),
+          "times CPU and boot origin");
+    timespec thread_before{}, thread_after{};
+    check(!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &thread_before), "caller thread clock");
+    pthread_t thread;
+    check(!pthread_create(&thread, nullptr, clock_worker, nullptr) &&
+              !pthread_join(thread, nullptr),
+          "CPU clock worker lifecycle");
+    check(!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &thread_after), "caller clock after join");
+    const auto thread_usage = usage(TU_USAGE_THREAD);
+    check(thread_usage.user_ns + thread_usage.kernel_ns >= ns(thread_after) &&
+              !thread_usage.children_user_ns && !thread_usage.children_kernel_ns,
+          "current thread native totals");
+
+    // Collect a child which has itself collected a busy descendant. Compare
+    // exact native counters, not timing thresholds, across rollback and commit.
+    int report[2];
+    check(!pipe(report), "descendant report pipe");
+    const auto children_before = usage();
+    const auto child = fork();
+    check(child >= 0, "POSIX accounting fork");
+    if (!child) {
+        close(report[0]);
+        auto fresh = usage();
+        check(!fresh.children_user_ns && !fresh.children_kernel_ns, "fork fresh child account");
+        const auto grandchild = fork();
+        check(grandchild >= 0, "accounting descendant fork");
+        if (!grandchild) {
+            busy();
+            _exit(0);
+        }
+        collect(grandchild);
+        busy();
+        auto collected = usage();
+        check(collected.children_user_ns > 0, "descendant CPU included");
+        check(write(report[1], &collected, sizeof(collected)) == sizeof(collected),
+              "descendant usage report");
+        _exit(0);
+    }
+    close(report[1]);
+    tunix_usage descendant;
+    check(read(report[0], &descendant, sizeof(descendant)) == sizeof(descendant),
+          "descendant report received");
+    close(report[0]);
+    const auto final = zombie_sample(child);
+    auto observed = usage();
+    check(observed.children_user_ns == children_before.children_user_ns &&
+              observed.children_kernel_ns == children_before.children_kernel_ns,
+          "observing zombie does not collect usage");
+    check(waitpid(child, reinterpret_cast<int*>(1), 0) == -1 && errno == EFAULT,
+          "wait copyout rollback");
+    auto rollback = usage();
+    check(rollback.children_user_ns == observed.children_user_ns &&
+              rollback.children_kernel_ns == observed.children_kernel_ns,
+          "failed wait leaves children account unchanged");
+    collect(child);
+    auto collected = usage();
+    check(collected.children_user_ns - children_before.children_user_ns ==
+                  final.user_ns + descendant.children_user_ns &&
+              collected.children_kernel_ns - children_before.children_kernel_ns ==
+                  final.kernel_ns + descendant.children_kernel_ns,
+          "child and waited descendant transferred exactly once");
+    check(!getrusage(RUSAGE_CHILDREN, &resource) &&
+              us(resource.ru_utime) == collected.children_user_ns / 1000 &&
+              us(resource.ru_stime) == collected.children_kernel_ns / 1000,
+          "rusage children conversion");
+    check(times(&ticks) >= 0 &&
+              ticks.tms_cutime == clock_t(collected.children_user_ns / 10000000) &&
+              ticks.tms_cstime == clock_t(collected.children_kernel_ns / 10000000),
+          "times collected children conversion");
+    check(waitpid(child, nullptr, WNOHANG) == -1 && errno == ECHILD, "no repeated child reap");
+    auto repeated = usage();
+    check(repeated.children_user_ns == collected.children_user_ns &&
+              repeated.children_kernel_ns == collected.children_kernel_ns,
+          "no duplicate charge");
+
+    const auto race = fork();
+    check(race >= 0, "competing wait fork");
+    if (!race) {
+        busy();
+        _exit(0);
+    }
+    const auto race_final = zombie_sample(race);
+    const auto race_before = usage();
+    Waiter waiters[2]{{race}, {race}};
+    pthread_t joins[2];
+    for (unsigned i = 0; i < 2; ++i)
+        check(!pthread_create(&joins[i], nullptr, competing_waiter, &waiters[i]), "create waiter");
+    for (auto join : joins)
+        check(!pthread_join(join, nullptr), "join waiter");
+    check((waiters[0].result == race && waiters[1].result == -1 && waiters[1].error == ECHILD) ||
+              (waiters[1].result == race && waiters[0].result == -1 && waiters[0].error == ECHILD),
+          "one successful concurrent collector");
+    const auto race_after = usage();
+    check(race_after.children_user_ns - race_before.children_user_ns == race_final.user_ns &&
+              race_after.children_kernel_ns - race_before.children_kernel_ns ==
+                  race_final.kernel_ns,
+          "concurrent waiters charge once");
+
+    // Job-control reports are observable without collecting the child's account.
+    const auto stopped = fork();
+    check(stopped >= 0, "stopped child fork");
+    if (!stopped) {
+        check(!kill(getpid(), SIGSTOP), "self stop");
+        busy();
+        _exit(0);
+    }
+    const auto stop_before = usage();
+    int stopped_status;
+    check(waitpid(stopped, &stopped_status, WUNTRACED) == stopped && WIFSTOPPED(stopped_status),
+          "wait for stopped child");
+    check(waitpid(stopped, nullptr, WNOHANG) == 0, "nonblocking wait has no termination");
+    const auto stop_after = usage();
+    check(stop_before.children_user_ns == stop_after.children_user_ns &&
+              stop_before.children_kernel_ns == stop_after.children_kernel_ns,
+          "stop and WNOHANG do not collect CPU usage");
+    check(!kill(stopped, SIGCONT), "continue stopped child");
+    collect(stopped);
+
+    // PID 1 adopts an uncollected grandchild. Only the adopting wait charges it;
+    // the exiting intermediate parent contributes its own CPU time separately.
+    int adopted_report[2], release[2];
+    check(!pipe(adopted_report) && !pipe(release), "adoption pipes");
+    const auto adopt_before = usage();
+    const auto intermediate = fork();
+    check(intermediate >= 0, "intermediate fork");
+    if (!intermediate) {
+        close(adopted_report[0]);
+        close(release[1]);
+        const auto adopted = fork();
+        check(adopted >= 0, "adopted child fork");
+        if (!adopted) {
+            char byte;
+            check(read(release[0], &byte, 1) == 1, "adopted release gate");
+            busy();
+            _exit(0);
+        }
+        check(write(adopted_report[1], &adopted, sizeof(adopted)) == sizeof(adopted),
+              "report adopted identity");
+        _exit(0);
+    }
+    close(adopted_report[1]);
+    close(release[0]);
+    pid_t adopted;
+    check(read(adopted_report[0], &adopted, sizeof(adopted)) == sizeof(adopted),
+          "read adopted identity");
+    close(adopted_report[0]);
+    const auto intermediate_final = zombie_sample(intermediate);
+    collect(intermediate);
+    const auto adopt_middle = usage();
+    check(adopt_middle.children_user_ns - adopt_before.children_user_ns ==
+                  intermediate_final.user_ns &&
+              adopt_middle.children_kernel_ns - adopt_before.children_kernel_ns ==
+                  intermediate_final.kernel_ns,
+          "unwaited descendants excluded from original parent");
+    check(write(release[1], "x", 1) == 1, "release adopted child");
+    close(release[1]);
+    const auto adopted_final = zombie_sample(adopted);
+    check(adopted_final.base.ppid == getpid(), "adopted parent identity");
+    collect(adopted);
+    const auto adopt_after = usage();
+    check(adopt_after.children_user_ns - adopt_middle.children_user_ns == adopted_final.user_ns &&
+              adopt_after.children_kernel_ns - adopt_middle.children_kernel_ns ==
+                  adopted_final.kernel_ns,
+          "adopting parent collects usage exactly once");
+
+    for (unsigned policy = 0; policy < 2; ++policy) {
+        struct sigaction action{}, previous{};
+        action.sa_handler = policy ? SIG_DFL : SIG_IGN;
+        action.sa_flags = policy ? SA_NOCLDWAIT : 0;
+        check(!sigaction(SIGCHLD, &action, &previous), "set automatic collection policy");
+        const auto auto_before = usage();
+        const auto discarded = fork();
+        check(discarded >= 0, "automatic collection fork");
+        if (!discarded) {
+            busy();
+            _exit(0);
+        }
+        int status;
+        check(waitpid(discarded, &status, 0) == -1 && errno == ECHILD,
+              "discarded child has no wait status");
+        const auto auto_after = usage();
+        check(auto_before.children_user_ns == auto_after.children_user_ns &&
+                  auto_before.children_kernel_ns == auto_after.children_kernel_ns,
+              "automatic collection discards usage");
+        check(!sigaction(SIGCHLD, &previous, nullptr), "restore child disposition");
+    }
+    print("userspace: POSIX usage/clocks/child accounting passed\n");
+}
+}
+
 extern "C" void process_accounting_tests() {
+    posix_accounting_tests();
     tunix_terminal_message forbidden_cells{};
     check(tunix_terminal_service(TU_TERMINAL_CELLS, &forbidden_cells) == -1 && errno == EPERM,
           "ordinary process cannot render cells");
@@ -175,6 +482,8 @@ extern "C" void process_accounting_tests() {
 
         check(!tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0), "capability entry");
         check(sample().base.pid == getpid(), "v2 confined self");
+        (void)usage();
+        (void)usage(TU_USAGE_THREAD);
         struct tunix_process_query_v2 forbidden{};
         forbidden.version = 2;
         forbidden.bytes = sizeof(forbidden);

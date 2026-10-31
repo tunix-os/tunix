@@ -1,0 +1,85 @@
+#include <tunix/usage.h>
+#include <cassert>
+#include <cerrno>
+#include <cstdint>
+#include <ctime>
+
+// Mirror only the public POSIX time fields across translation units. The tested
+// implementation is compiled against Tunix headers, not hosted libc headers.
+struct Timeval {
+    int64_t seconds, microseconds;
+};
+
+struct Usage {
+    Timeval user, system;
+};
+
+struct Ticks {
+    int64_t user, system, child_user, child_system;
+};
+
+extern "C" int tested_getrusage(int, Usage*);
+extern "C" int64_t tested_times(Ticks*);
+extern "C" int64_t tested_clock();
+extern "C" long tested_sysconf(int);
+
+static tunix_usage sample;
+static timespec cpu;
+static bool fail;
+
+extern "C" int tunix_usage_query(tunix_usage* out) {
+    assert(out->version == 1 && out->bytes == sizeof(*out) && out->kind == TU_USAGE_PROCESS &&
+           !out->reserved);
+    if (fail) {
+        errno = EIO;
+        return -1;
+    }
+    *out = sample;
+    return 0;
+}
+
+extern "C" int tested_clock_gettime(int id, timespec* out) {
+    assert(id == 2);
+    if (fail) {
+        errno = EIO;
+        return -1;
+    }
+    *out = cpu;
+    return 0;
+}
+
+int main() {
+    assert(tested_sysconf(1) == 100);
+    assert(tested_sysconf(-1) == -1 && errno == EINVAL);
+    Usage usage;
+    Ticks ticks;
+    assert(tested_getrusage(5, &usage) == -1 && errno == EINVAL);
+    assert(tested_getrusage(0, nullptr) == -1 && errno == EFAULT);
+    assert(tested_times(nullptr) == -1 && errno == EFAULT);
+    sample.user_ns = 1999999999;
+    sample.kernel_ns = 999;
+    sample.children_user_ns = UINT64_MAX;
+    sample.children_kernel_ns = 10000000;
+    sample.sampled_ns = UINT64_MAX;
+    assert(!tested_getrusage(0, &usage));
+    assert(usage.user.seconds == 1 && usage.user.microseconds == 999999);
+    assert(usage.system.seconds == 0 && usage.system.microseconds == 0);
+    assert(!tested_getrusage(-1, &usage));
+    assert(usage.user.seconds == int64_t(UINT64_MAX / 1000000000));
+    assert(usage.user.microseconds == int64_t((UINT64_MAX % 1000000000) / 1000));
+    assert(tested_times(&ticks) == int64_t(UINT64_MAX / 10000000));
+    assert(ticks.user == 199 && ticks.system == 0 && ticks.child_system == 1);
+    assert(ticks.child_user == int64_t(UINT64_MAX / 10000000));
+    cpu = {1, 999999999};
+    assert(tested_clock() == 1999999);
+    cpu = {INT64_MAX / 1000000, (INT64_MAX % 1000000) * 1000};
+    assert(tested_clock() == INT64_MAX);
+    cpu.tv_nsec += 1000;
+    assert(tested_clock() == -1);
+    cpu = {INT64_MAX / 1000000 + 1, 0};
+    assert(tested_clock() == -1);
+    fail = true;
+    assert(tested_getrusage(0, &usage) == -1 && errno == EIO);
+    assert(tested_times(&ticks) == -1 && errno == EIO);
+    assert(tested_clock() == -1);
+}

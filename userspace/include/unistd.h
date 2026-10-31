@@ -1,6 +1,9 @@
 #pragma once
 #include <tunix.h>
 
+// ABI conversion units, independent of scheduler tick frequency.
+#define _SC_CLK_TCK 1
+
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
@@ -13,6 +16,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+long sysconf(int name);
 extern char** environ;
 int execv(const char*, char* const[]);
 int execvp(const char*, char* const[]);

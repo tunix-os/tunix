@@ -117,6 +117,13 @@ qualify general physical assignment, native storage or NVMe.
 Read docs/process-observation.md before changing process queries or accounting.
 The native v1/v2 queries use bounded process pins and per-CPU publications.
 V2 adds user/kernel/IRQ/idle attribution and resident RAM, preserving v1 layouts.
+The separate native usage query backs libc getrusage/times/clock and self process/
+thread CPU clocks. Contended process samples use owning-CPU RPC outside locks;
+current-thread reads mask interrupts. Final child usage transfers exactly once
+with successful registry removal under the relationship lock. Preserve failed
+copyout, automatic-collection and reparenting semantics. test-libc-usage covers
+production libc conversion/error boundaries; test-process-info covers live POSIX
+accounting. Scheduler self-tests force the sampling RPC on every online CPU.
 Mode writers require IF clear and cannot run from NMI/MC/DF. Device providers must
 explicitly classify borrowed DMA RAM; cache type does not identify resident RAM.
 Do not relabel v1 scheduled time as user/system time or mapped backing as RSS.

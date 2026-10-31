@@ -57,6 +57,22 @@ struct alignas(64) Execution {
 // IST handlers must never enter this single-writer publication protocol.
 enum class Mode : uint64_t { user, kernel, irq, idle, inactive };
 
+// Cold-path usage aggregation. Overflow is sticky, so collection never wraps
+// a parent's accumulated CPU time into an apparently small valid measurement.
+struct Usage {
+    uint64_t user = 0, kernel = 0;
+    bool overflow = false;
+
+    void add(const Usage& other) {
+        overflow = overflow || other.overflow || UINT64_MAX - user < other.user ||
+                   UINT64_MAX - kernel < other.kernel;
+        if (!overflow) {
+            user += other.user;
+            kernel += other.kernel;
+        }
+    }
+};
+
 struct Times {
     uint64_t user = 0, kernel = 0, irq = 0, idle = 0;
 };

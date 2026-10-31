@@ -1606,3 +1606,18 @@ $(BUILD_DIR)/tests/terminal_screen_test: tests/terminal_screen_test.cpp userspac
 test-top test-top-uefi: busybox-default-images
 	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter test-top-uefi,$@),-uefi).img" --busybox --top --memory 512M --timeout 180 --cpus 2 --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  $(if $(filter test-top-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
+
+.PHONY: test-libc-usage
+test: test-libc-usage
+test-libc-usage: $(BUILD_DIR)/tests/libc_usage_test
+	"$<"
+$(BUILD_DIR)/tests/libc_usage.o: userspace/libc/usage.cpp include/tunix/usage.h include/tunix/abi.h include/tunix/resource.h \
+  userspace/include/sys/resource.h userspace/include/sys/time.h userspace/include/sys/times.h \
+  userspace/include/time.h userspace/include/unistd.h userspace/include/tunix.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -ffreestanding -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+	  -nostdinc -isystem "$(shell $(HOST_CXX) -print-file-name=include)" -Iuserspace/include -Iinclude \
+	  -Dgetrusage=tested_getrusage -Dtimes=tested_times -Dclock=tested_clock \
+	  -Dsysconf=tested_sysconf -Dclock_gettime=tested_clock_gettime -c "$<" -o "$@"
+$(BUILD_DIR)/tests/libc_usage_test: tests/libc_usage_test.cpp $(BUILD_DIR)/tests/libc_usage.o
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude $^ -o "$@"

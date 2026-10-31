@@ -1,6 +1,8 @@
 #pragma once
 #include <tunix.h>
 
+#define CLOCKS_PER_SEC 1000000L
+
 struct tm {
     int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year;
     int tm_wday, tm_yday, tm_isdst;
@@ -11,6 +13,8 @@ struct tm {
 #ifdef __cplusplus
 extern "C" {
 #endif
+clock_t clock(void);
+int clock_getres(clockid_t, struct timespec*);
 struct tm* gmtime(const time_t*);
 struct tm* gmtime_r(const time_t*, struct tm*);
 struct tm* localtime(const time_t*);

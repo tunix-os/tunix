@@ -130,6 +130,9 @@ struct Process {
     bool stop_event = false, continue_event = false, stop_reported = false;
     int stop_signal = TU_SIGSTOP;
     bool wait_claimed = false;
+    // Final self usage is frozen before zombie publication; children usage is
+    // serialized by the registry relationship lock and survives exec.
+    account::Usage final_usage, children_usage;
     uint64_t pending = 0;
     tunix_siginfo info[65]{};
     Actions* actions = nullptr;
@@ -196,7 +199,8 @@ private:
 };
 
 bool register_process(Process&, Process*, task_resource::Error*);
-void remove_process(Process&);
+bool remove_process(Process&, Process* collector = nullptr);
+account::Usage collected_usage(Process&);
 Process* lookup_parent(Process&);
 void reparent_children(Process&);
 void refresh_waitable(Process&);
@@ -223,6 +227,8 @@ long wait_child(int32_t pid, uintptr_t status, unsigned options);
 void terminate(Process& process, int status);
 long process_query(uintptr_t address);
 long system_query(uintptr_t address);
+long usage_query(uintptr_t address);
+long cpu_clock(unsigned kind, uint64_t& value);
 Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&);
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);

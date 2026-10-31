@@ -2,6 +2,7 @@
 #include <sys/auxv.h>
 #include <tunix.h>
 #include <tunix/process_info.h>
+#include <tunix/usage.h>
 #include <pthread.h>
 #include <tunix/capability.h>
 
@@ -61,6 +62,10 @@ extern "C" int main(int argc, char** argv, char** envp) {
         query.pid = getpid();
         if (tunix_process_query_v2(&query) || query.count != 1)
             return 98;
+        tunix_usage usage{TU_USAGE_VERSION, sizeof(usage), TU_USAGE_PROCESS, 0, 0, 0, 0, 0, 0, 0};
+        if (tunix_usage_query(&usage) || usage.user_ns < before.user_ns ||
+            usage.kernel_ns < before.kernel_ns)
+            return 96;
         const auto& after = query.records[0];
         return (after.base.valid & TU_PROCESS_CPU_VALID) &&
                        after.base.incarnation == before.base.incarnation &&

@@ -1,0 +1,59 @@
+#include "user_internal.hpp"
+#include <kernel/clock.hpp>
+#include <tunix/usage.h>
+
+namespace kernel::user {
+namespace {
+bool self_times(unsigned kind, account::Usage& out) {
+    auto& task = *current_task();
+    if (kind == TU_USAGE_PROCESS)
+        return process::usage_times(*task.process->kernel_owner, out);
+    // A current-thread sample cannot migrate or be interrupted during its read.
+    x86::IrqGuard guard;
+    account::Times value;
+    if (!task.thread->cpu_time.read(clock::now(), value))
+        return false;
+    out = {value.user, value.kernel};
+    return true;
+}
+}
+
+long usage_query(uintptr_t address) {
+    auto& caller = *current_task()->process;
+    tunix_usage out;
+    if (!copy_from(*caller.space, &out, address, sizeof(out)))
+        return -TU_EFAULT;
+    if (out.version != TU_USAGE_VERSION || out.bytes != sizeof(out) || out.reserved ||
+        out.kind > TU_USAGE_THREAD)
+        return -TU_EINVAL;
+    const auto kind = out.kind;
+    out = {TU_USAGE_VERSION, sizeof(out), kind, 0, 0, clock::resolution_ns(), 0, 0, 0, 0};
+    account::Usage self;
+    if (!self_times(kind, self))
+        return -TU_EIO; // Invalid internal context; publication contention uses RPC.
+    if (self.overflow)
+        return -TU_EOVERFLOW;
+    out.user_ns = self.user;
+    out.kernel_ns = self.kernel;
+    if (kind == TU_USAGE_PROCESS) {
+        const auto children = collected_usage(caller);
+        if (children.overflow)
+            return -TU_EOVERFLOW;
+        out.children_user_ns = children.user;
+        out.children_kernel_ns = children.kernel;
+    }
+    out.sampled_ns = clock::now();
+    // No owner/registry lock survives into faultable copyout.
+    return copy_to(*caller.space, address, &out, sizeof(out)) ? 0 : -TU_EFAULT;
+}
+
+long cpu_clock(unsigned kind, uint64_t& value) {
+    account::Usage self;
+    if (!self_times(kind == TU_CLOCK_PROCESS_CPUTIME ? TU_USAGE_PROCESS : TU_USAGE_THREAD, self))
+        return -TU_EIO;
+    if (self.overflow || UINT64_MAX - self.user < self.kernel)
+        return -TU_EOVERFLOW;
+    value = self.user + self.kernel;
+    return 0;
+}
+}

@@ -72,6 +72,7 @@ void stress(void* pointer) {
     check(process != nullptr);
     auto* child = create(*process, [](void*) { yield(); }, nullptr);
     check(child && join(*child, clock::now() + 2000000000) == WaitResult::ready);
+    check(process::usage_sampling_self_test(*process));
     check(reap(*child) && process::destroy(*process));
     __atomic_add_fetch(&test.done, 1u, __ATOMIC_RELEASE);
 }

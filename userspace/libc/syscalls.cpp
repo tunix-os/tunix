@@ -13,6 +13,8 @@
 #include <tunix/service.h>
 #include <tunix/power.h>
 #include <tunix/process_info.h>
+#include <tunix/usage.h>
+#include <time.h>
 #include <tunix/terminal_service.h>
 #include <poll.h>
 #include <sys/select.h>
@@ -1083,6 +1085,14 @@ void* memmove(void* d, const void* s, size_t n) {
 
 extern "C" int shadow_stack_status(uint64_t* status) {
     return int(call(TU_ARCH_PRCTL, TU_ARCH_SHSTK_STATUS, pointer(status)));
+}
+
+extern "C" int tunix_usage_query(struct tunix_usage* value) {
+    return call(TU_USAGE_QUERY, pointer(value));
+}
+
+int clock_getres(clockid_t clock, timespec* value) {
+    return call(TU_CLOCK_GETRES, clock, pointer(value));
 }
 
 int clock_gettime(clockid_t clock, timespec* value) {

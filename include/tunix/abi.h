@@ -15,6 +15,8 @@ enum tunix_syscall {
     TU_POWER_CONTROL = 545,
     TU_PROCESS_QUERY = 546,
     TU_SYSTEM_QUERY = 547,
+    TU_USAGE_QUERY = 548,
+    TU_CLOCK_GETRES = 229,
     TU_READ = 0,
     TU_WRITE = 1,
     TU_OPEN = 2,
@@ -230,7 +232,12 @@ enum {
 
 enum { TU_UTIME_NOW = 1073741823, TU_UTIME_OMIT = 1073741822 };
 
-enum { TU_CLOCK_REALTIME = 0, TU_CLOCK_MONOTONIC = 1 };
+enum {
+    TU_CLOCK_REALTIME = 0,
+    TU_CLOCK_MONOTONIC = 1,
+    TU_CLOCK_PROCESS_CPUTIME = 2,
+    TU_CLOCK_THREAD_CPUTIME = 3
+};
 
 /* Hardware enumeration common to every online CPU; not execution authorization. */
 enum {

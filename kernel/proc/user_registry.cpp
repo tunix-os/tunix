@@ -234,12 +234,26 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
     return registered;
 }
 
-void remove_process(Process& process) {
+account::Usage collected_usage(Process& process) {
+    LockedIrq guard(relationships);
+    return process.children_usage;
+}
+
+bool remove_process(Process& process, Process* collector) {
     Group* group = nullptr;
     bool removed = false;
     {
         LockedIrq guard(relationships);
-        if (process.registered) {
+        if (process.registered && (!collector || process.parent_owner == collector)) {
+            if (collector) {
+                // A successful wait commits both removal and usage transfer.
+                // Automatic collection and failed copyout never enter this path.
+                LockedIrq task_guard(process.tasks_lock);
+                require(__atomic_load_n(&process.state, __ATOMIC_ACQUIRE) == State::zombie &&
+                        process.wait_claimed);
+                collector->children_usage.add(process.final_usage);
+                collector->children_usage.add(process.children_usage);
+            }
             process.registered = false;
             require(processes.remove(process.global_node));
             if (auto* parent = process.parent_owner) {
@@ -266,6 +280,7 @@ void remove_process(Process& process) {
             process.parent_owner->events.wake_all();
         put(process);
     }
+    return removed;
 }
 
 Process* lookup(int32_t pid) {

@@ -187,7 +187,8 @@ AVX in userspace and tests the available SSE state instead.
 | `setsid`, `getsid` | Session creation/query, leader restrictions and retained SID identity |
 | `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | Controlling-terminal session queries and foreground handoff |
 | `futex` | Targeted WAIT/WAKE, relative WAIT timeout or native absolute-monotonic WAIT, atomic check/enqueue handshake |
-| `clock_gettime` | CLOCK_MONOTONIC since boot; CLOCK_REALTIME from validated boot RTC plus elapsed time |
+| `clock_gettime`, `clock_getres` | Monotonic, realtime, current process and current thread CPU clocks; clocksource granularity |
+| `getrusage`, `times`, `clock`, `sysconf(_SC_CLK_TCK)` | Self and collected-child user/system CPU time; 100 ticks/second for times, 1,000,000 units/second for clock; see [process accounting](process-observation.md) |
 | `nanosleep`, `sched_yield` | Interruptible sleep with remaining time; explicit scheduling yield |
 | `read`, `write`, `close`, `dup`, `dup2`, `fcntl` | Bootstrap console descriptors; F_GETFD/F_SETFD/CLOEXEC |
 
@@ -946,4 +947,4 @@ The production native process/system query APIs and precise statistics semantics
 are described in [process observation](process-observation.md). They are separate
 from task-admission budget usage. V2 adds user/kernel/IRQ CPU time and resident
 RAM while preserving v1 scheduled-time and mapped-backing measurements. The
-documented roadmap covers future POSIX accounting wrappers and `ps` semantics.
+documented contracts cover POSIX accounting wrappers and the remaining clock-lookup/`ps` roadmap.

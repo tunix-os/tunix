@@ -1,6 +1,15 @@
 #pragma once
 #include <tunix.h>
 #include <tunix/resource.h>
+#include <sys/time.h>
+
+#define RUSAGE_SELF 0
+#define RUSAGE_CHILDREN (-1)
+
+// POSIX requires these two fields; BSD/Linux extra statistics are not invented.
+struct rusage {
+    struct timeval ru_utime, ru_stime;
+};
 
 typedef uint64_t rlim_t;
 #define RLIM_INFINITY TU_RLIM_INFINITY
@@ -15,6 +24,7 @@ struct rlimit {
 #ifdef __cplusplus
 extern "C" {
 #endif
+int getrusage(int who, struct rusage* usage);
 int getrlimit(int resource, struct rlimit* limit);
 int setrlimit(int resource, const struct rlimit* limit);
 int tunix_get_task_usage(struct tunix_task_usage* usage);

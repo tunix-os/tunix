@@ -21,7 +21,12 @@ typedef struct tunix_context ucontext_t;
 
 typedef int clockid_t;
 
-enum { CLOCK_REALTIME = TU_CLOCK_REALTIME, CLOCK_MONOTONIC = TU_CLOCK_MONOTONIC };
+enum {
+    CLOCK_REALTIME = TU_CLOCK_REALTIME,
+    CLOCK_MONOTONIC = TU_CLOCK_MONOTONIC,
+    CLOCK_PROCESS_CPUTIME_ID = TU_CLOCK_PROCESS_CPUTIME,
+    CLOCK_THREAD_CPUTIME_ID = TU_CLOCK_THREAD_CPUTIME
+};
 
 struct timespec {
     int64_t tv_sec, tv_nsec;

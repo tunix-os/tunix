@@ -41,6 +41,7 @@ constexpr bool valid_tsc_sample(uint64_t before, uint64_t remote, uint64_t after
 // migration; reference_now supplies the shared reference for strict ordering.
 uint64_t now();
 uint64_t reference_now();
+uint64_t resolution_ns(); // Clocksource granularity, not accuracy or read overhead.
 uint64_t tsc();
 void delay(uint64_t ns);           // Bounded reference-counter polling, boot/control paths.
 void arm_event(uint64_t deadline); // Owner CPU, IF clear; timer core only.

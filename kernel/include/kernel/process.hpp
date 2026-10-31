@@ -55,6 +55,13 @@ void execution_begin(Process&, unsigned cpu, uint64_t now, account::Timeline& th
 account::Mode execution_mode(account::Mode);
 bool cpu_times(unsigned cpu, uint64_t now, account::Times&);
 bool execution_times(const Process&, uint64_t now, account::Times&);
+// Authoritative sampling for accounting calls. Caller owns a process reference
+// and holds no locks/preemption exclusion; contended shards use an owning-CPU
+// RPC. Unlike observational reads, publication contention does not omit data.
+bool usage_times(const Process&, account::Usage&);
+#if TUNIX_SELF_TESTS
+bool usage_sampling_self_test(const Process&);
+#endif
 void execution_end(Process&, unsigned cpu, uint64_t now);
 bool cpu_execution_time(unsigned cpu, uint64_t now, uint64_t& total);
 bool execution_time(const Process&, uint64_t now, uint64_t& total);

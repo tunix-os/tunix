@@ -982,6 +982,11 @@ void finalize_process(Process& p) {
         enqueue_process(p, p.finalize_cpu);
         return;
     }
+    // All user threads have been reaped: the process owner has no writers.
+    account::Usage final;
+    if (!process::usage_times(*p.kernel_owner, final))
+        debug::panic("account", "cannot freeze retired process usage");
+    p.final_usage = final;
     auto* parent = lookup_parent(p);
     if (parent && no_zombie(*parent))
         remove_process(p);
@@ -1363,13 +1368,16 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
                         selected->continue_event = false;
                 }
             }
+            bool collected = true;
             if (copied && reap)
-                remove_process(*selected);
+                collected = remove_process(*selected, &parent);
             else
                 refresh_waitable(*selected);
             put(*selected);
             parent.events.wake_all();
-            return copied ? child_pid : -TU_EFAULT;
+            // An automatic collector may have removed the pinned zombie while
+            // copyout slept. Report no child instead of a second successful reap.
+            return !copied ? -TU_EFAULT : collected ? child_pid : -TU_ECHILD;
         }
         if (!any)
             return -TU_ECHILD;

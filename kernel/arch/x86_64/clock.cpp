@@ -244,6 +244,11 @@ uint64_t now() {
     return thread::clamp_time(value);
 }
 
+uint64_t resolution_ns() {
+    const auto hz = common_tsc() ? tsc_hz : reference_hz;
+    return hz ? (1000000000ull + hz - 1) / hz : 1000000000ull;
+}
+
 uint64_t common_tsc_frequency() {
     return common_tsc() ? tsc_hz : 0;
 }

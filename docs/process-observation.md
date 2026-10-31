@@ -126,8 +126,8 @@ The CPU modes follow actual scheduler and privilege transitions:
   starts at its local scheduler initialization, not at reset.
 - Process totals include exited threads and survive exec and zombie retention.
   Fork receives a fresh owner/account. Per-thread timelines are retained through
-  kernel thread retirement as groundwork for thread clocks; there is no public
-  per-thread enumeration or CPU-clock syscall yet. IRQ time is observable but
+  kernel thread retirement. Current-thread CPU clocks expose those counters;
+  public per-thread enumeration and lookup of other threads' clocks remain pending. IRQ time is observable but
   excluded from the user-plus-kernel CPU time intended for `ps` TIME.
 
 Counters use Tunix's qualified common TSC or its normal reference-clock fallback.
@@ -157,62 +157,92 @@ account retained across exec are not implemented.
 ## POSIX evolution and remaining statistics
 
 Fixed-width IDs, byte units, monotonic nanoseconds, explicit validity and lifecycle
-ownership allow future POSIX wrappers without adopting Linux `/proc` or BSD
+ownership support POSIX wrappers without adopting Linux `/proc` or BSD
 `kinfo_proc` layouts. Version 1 requires its exact size; extending records requires
 an explicit version negotiation/update while preserving v1 support.
 
-Still needed for complete POSIX-oriented accounting: child/waited usage,
-getrusage/times/CPU clocks, peak resident usage, per-thread enumeration, runnable/sleeping state,
-terminal device identity, and load averages. None is synthesized from a vaguely
+Remaining extensions include clock lookup for other processes/threads, peak
+resident usage, per-thread enumeration, runnable/sleeping state, terminal device
+identity, and load averages. Self/collected-child usage and current process/thread
+CPU clocks are implemented as described below. None is synthesized from a vaguely
 similar counter. `ps`/`top` must initially label the supported measurements honestly
 or wait for these extensions before offering their corresponding standard columns.
 
-## Path to POSIX compatibility
+## Native usage and POSIX accounting
 
-The native enumeration ABI is a Tunix interface: POSIX specifies `ps` behavior,
-not a process-table syscall or `top`. Keep this versioned transport independent
-of libc's public POSIX structures. Compatibility wrappers must convert units and
-check overflow rather than expose kernel layouts as `struct rusage` or `tms`.
+`tunix_usage_query()` (syscall 548, `include/tunix/usage.h`) is a separate native
+v1 interface. Initialize `version=TU_USAGE_VERSION`, `bytes=sizeof(tunix_usage)`,
+`kind=TU_USAGE_PROCESS` or `TU_USAGE_THREAD`, and `reserved=0`. It returns self
+user/kernel nanoseconds, collected-child user/kernel nanoseconds (zero for THREAD),
+a monotonic completion timestamp, and clocksource resolution. Requests are self
+only and allowed in capability mode. The calling task pins its process/owner.
+No allocation or global process enumeration is needed. Version, size, selector,
+reserved and trailing arguments are checked; inaccessible buffers return EFAULT.
+Copyout runs without account/registry locks and can partially modify the buffer
+on EFAULT. The snapshot's independently sampled fields are not a simultaneous
+machine-wide transaction.
 
-1. V2 now attributes running intervals to user and kernel execution, with interrupts
-   reported separately, and sums all threads, including already exited threads, in
-   the process owner. Fork starts fresh counters; exec preserves them. Sleeping
-   and stopped intervals contribute nothing. These counters, rather than v1
-   scheduled time, become the source for standard CPU-time interfaces.
-2. Retain final usage through the zombie lifetime. On successful wait/reap,
-   transfer a child's own and already-waited descendant usage to its parent's
-   children account exactly once. Failed copyout, competing waiters, reparenting
-   and automatic collection need explicit tests; observing a zombie must not
-   transfer usage. This supplies `getrusage(RUSAGE_SELF/RUSAGE_CHILDREN)` user and
-   system time and the child fields of `times()`.
-3. Add libc `getrusage()`, `times()` and `_SC_CLK_TCK`, converting nanoseconds to
-   the documented clock-tick unit. Define the arbitrary elapsed-time origin of
-   `times()` separately from CPU time. Implement process/thread CPU clocks and
-   their resolution, and `clock()` with its `CLOCKS_PER_SEC` conversion. Thread
-   clocks require retained thread identity and safe lookup across thread exit;
-   a process-wide counter is not an acceptable substitute.
-4. V2 tracks actual resident RAM separately from VA reservations, mapped device
-   memory and resource-budget charges. Count resident COW/shared mappings in
-   each address space that maps them. Summing RSS is not unique physical usage. POSIX's required `getrusage` fields are user/system time;
-   additional memory fields and their units need an explicit compatibility
-   contract rather than assuming Linux's KiB convention is universal.
-5. Implement the selected POSIX `ps` options and output rules on the native
-   snapshot API: identity/credential selection, controlling-terminal selection,
-   format selection and CPU time. Default selection needs effective UID and an
-   actual terminal identity, not merely a terminal-presence bit. Separate stable
-   process identity from PID reuse, escape untrusted names, and distinguish
-   missing measurements from zero. Realtime start dates require a defined
-   monotonic-to-realtime conversion. Declare any remaining option limitations.
+Process sampling retains the bounded per-CPU publication fast path. If a shard
+is contended, the existing synchronous RPC samples on its owning CPU with IF
+clear. This guarantees a stable publication without an unbounded reader spin or
+an unavailable/zero measurement. The caller holds no spinlock or preemption
+exclusion; it retains its owner for the whole RPC. Current-thread reads briefly
+mask interrupts to prevent migration or an accounting writer during the read.
+Neither path changes the hot mode-transition protocol. The existing RPC has a
+bounded fail-stop timeout for an unresponsive CPU. Invalid internal sampling
+context returns EIO; ordinary publication contention does not become EAGAIN.
 
-Validation must include busy versus sleeping threads, thread exit, fork/exec,
-wait rollback and descendant rollup, PID reuse, counter conversion/overflow,
-page faults, COW, shared mappings, protection changes and unmap. Production
-builds must exercise the same accounting as self-test builds. These are future
-compatibility requirements, not a claim that the current ABI is POSIX compliant.
+Final self usage is frozen after all user threads retire and before zombie
+publication. A successful terminating wait transfers self and previously
+collected descendant usage under the relationship lock, atomically with registry
+removal. Failed status copyout, WNOHANG without a result, stop/continue reports,
+and mere zombie observation transfer nothing. Competing collectors charge at
+most once. If automatic collection wins while a wait is copying status, that
+wait returns ECHILD rather than falsely reporting a second successful reap.
+Reparenting transfers collection authority, not accumulated child charges.
+SIGCHLD ignore and SA_NOCLDWAIT discard uncollected usage. Fork starts fresh
+self/child accounts; exec preserves them. Checked aggregation records
+sticky overflow and reports EOVERFLOW instead of wrapped totals.
 
-Reference contracts: [POSIX getrusage](https://pubs.opengroup.org/onlinepubs/9799919799/functions/getrusage.html),
-[POSIX times](https://pubs.opengroup.org/onlinepubs/9799919799/functions/times.html),
-and [POSIX ps](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/ps.html).
+Libc provides:
+
+| Interface | Contract |
+| --- | --- |
+| `getrusage(RUSAGE_SELF/RUSAGE_CHILDREN)` | Required `ru_utime`/`ru_stime`, normalized timeval values truncated to microseconds |
+| `times()` | Self/collected-child `tms` counters; return value is elapsed ticks since boot |
+| `sysconf(_SC_CLK_TCK)` | 100, independent of scheduling frequency; other selectors currently return EINVAL |
+| `clock()` | Self user+kernel time since process creation; `CLOCKS_PER_SEC=1000000`; unavailable/unrepresentable values return -1 |
+| `clock_gettime()` | Adds `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` alongside existing realtime/monotonic clocks |
+| `clock_getres()` | All four clocks; NULL output validates the ID without writing |
+
+Time and clock types remain signed 64-bit. Native uint64 nanoseconds divided by
+10^7 always fit `clock_t`; the `clock()` seconds/fraction conversion checks its
+signed result. CPU clock summation and child/process aggregation check overflow.
+`struct rusage` intentionally contains only POSIX's required time fields; BSD/Linux
+RSS, fault and context-switch fields are not synthesized. No RUSAGE_THREAD or
+wait4 extension is claimed. Standard output structures are libc-owned layouts,
+not aliases of the native query. Callers must supply writable output objects.
+
+Resolution is the selected clocksource period rounded up to an integer
+nanosecond, not a read-overhead or accuracy guarantee. Kernel/IRQ attribution,
+clocksource calibration, cross-CPU sampling and host descheduling retain the
+limits described above. CPU clocks exclude IRQ time. Userspace-service execution
+is charged to that service, not added to its clients. Thread clocks have no public
+cross-thread lookup yet; CPU timers, clock setting and CPU-time resource limits
+remain unsupported. Do not infer full POSIX CPU-time option support from these
+functions; no complete-option feature macro is advertised.
+
+Remaining compatibility work is safe `clock_getcpuclockid`/`pthread_getcpuclockid`
+lookup and standard `ps` metadata, selection and formatting. Preserve v1/v2
+observation layouts when adding those fields. POSIX specifies `ps` behavior, not
+Tunix's process-table transport or `top`. Argument disclosure and terminal
+identity need explicit contracts; unsupported measurements must not become zero.
+
+Reference contracts: [POSIX getrusage](https://man7.org/linux/man-pages/man3/getrusage.3p.html),
+[POSIX times](https://man7.org/linux/man-pages/man3/times.3p.html),
+[POSIX clock](https://man7.org/linux/man-pages/man3/clock.3p.html), and
+[POSIX clock_getres](https://man7.org/linux/man-pages/man3/clock_getres.3p.html).
+These are the POSIX.1-2017 standard text reproductions, not Linux syscall contracts.
 
 ## Validation
 
@@ -250,6 +280,25 @@ produced zero hardware attempts and exercised PAUSE/park fallback. Logs are
 These checks include actual GPR-only kernel builds and sanitizer publication
 coverage. They do not establish overhead, steal-time correction or new physical
 N100 qualification.
+
+POSIX accounting validation additionally covers native usage request validation,
+current-thread versus process CPU clocks, timeval/tick conversion, wait-copyout
+rollback, exact descendant rollup, concurrent collectors, stopped/nonblocking
+waits, adoption, and SIGCHLD ignore/SA_NOCLDWAIT. These tests run inside the existing
+production process-info targets and self-test userspace startup. The scheduler
+self-tests force the production sampling RPC on every online CPU, independently
+of whether natural publication contention occurs. `test-libc-usage` compiles the
+actual libc implementation against Tunix headers and supplies host mocks for
+boundary/overflow/error tests under ASan/UBSan; it is included in `make test`.
+
+The stages 1–3 accounting delivery passed on the AMD Ryzen 9 9950X: full host
+suite, production BIOS/OVMF process-info tests, and sequential required MWAITX,
+AUTO and masked-fallback service execution. The required run qualified common
+TSC and recorded 1594 worker hardware attempts, 215 dispatcher attempts and zero
+PAUSE fallbacks. AUTO used hardware waits; the masked profile exposed neither
+wait extension and used PAUSE/park fallback. Logs are
+`build/posix-{host-suite,production,production-uefi,service-mwaitx,service-auto,service-masked}.log`.
+This is functional emulator qualification, not overhead or physical N100 evidence.
 
 ## Native commands
 

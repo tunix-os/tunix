@@ -5,6 +5,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/execution_account.hpp>
 #include <kernel/clock.hpp>
+#include <kernel/smp.hpp>
 #include <new>
 
 namespace kernel::process {
@@ -142,6 +143,55 @@ bool execution_times(const Process& p, uint64_t now, account::Times& out) {
     out = total;
     return true;
 }
+
+namespace {
+bool sample_usage(const Process& p, account::Usage& out, bool force_rpc) {
+    account::Usage total;
+    for (unsigned cpu = 0; cpu < x86::max_cpus; ++cpu) {
+        struct Sample {
+            const account::Timeline* shard;
+            account::Times value;
+            bool valid = false;
+        } sample{&p.times[cpu], {}};
+
+        sample.valid = !(force_rpc && cpu < smp::online_count()) &&
+                       sample.shard->read(clock::now(), sample.value);
+        if (!sample.valid) {
+            // Only this destination can write its shard. The callback runs with
+            // IF clear, so a single read must succeed, even under heavy churn.
+            // Offline shards never have writers and cannot need this fallback.
+            if (!smp::call(
+                    x86::CpuId{cpu},
+                    [](void* pointer) {
+                        auto& s = *static_cast<Sample*>(pointer);
+                        s.valid = s.shard->read(clock::now(), s.value);
+                    },
+                    &sample))
+                return false;
+            if (!sample.valid)
+                debug::panic("account", "owning CPU publication remained unstable");
+        }
+        total.add({sample.value.user, sample.value.kernel});
+    }
+    out = total;
+    return true;
+}
+
+}
+
+bool usage_times(const Process& p, account::Usage& out) {
+    return sample_usage(p, out, false);
+}
+
+#if TUNIX_SELF_TESTS
+bool usage_sampling_self_test(const Process& p) {
+    account::Usage before, forced, after;
+    return sample_usage(p, before, false) && sample_usage(p, forced, true) &&
+           sample_usage(p, after, false) && !before.overflow && !forced.overflow &&
+           !after.overflow && forced.user >= before.user && forced.kernel >= before.kernel &&
+           after.user >= forced.user && after.kernel >= forced.kernel;
+}
+#endif
 
 bool cpu_execution_time(unsigned cpu, uint64_t now, uint64_t& total) {
     return cpu < x86::max_cpus && cpu_execution[cpu].read(now, total);

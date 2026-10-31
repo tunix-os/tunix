@@ -16,6 +16,17 @@ int main() {
     value.end(120);
     assert(value.read(130, total) && total == 40);
     using namespace kernel::account;
+    Usage sum{10, 20};
+    sum.add({30, 40});
+    assert(!sum.overflow && sum.user == 40 && sum.kernel == 60);
+    sum.add({UINT64_MAX, 0});
+    assert(sum.overflow && sum.user == 40 && sum.kernel == 60);
+    sum.add({0, 0});
+    assert(sum.overflow); // Collection cannot erase an earlier overflow.
+    Usage inherited;
+    inherited.add(sum);
+    assert(inherited.overflow);
+
     Timeline timeline;
     Times times;
     assert(timeline.read(100, times) && !times.user && !times.kernel);
