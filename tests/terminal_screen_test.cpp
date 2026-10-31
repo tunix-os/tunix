@@ -1,0 +1,40 @@
+#include "../userspace/services/terminal/screen.hpp"
+#include <cassert>
+#include <cstring>
+using terminal_service::Screen;
+
+void feed(Screen& s, const char* text) {
+    s.feed(reinterpret_cast<const uint8_t*>(text), strlen(text));
+}
+
+int main() {
+    Screen s;
+    feed(s, "hello\033[2;3H!");
+    assert((s.cells[82] & 255) == '!' && s.row == 1 && s.column == 3);
+    feed(s, "\033[31mR\033[0m");
+    assert((s.cells[83] >> 8) == 4);
+    feed(s, "\033[?1049h\033[2Jnew\033[?25l");
+    assert(s.alternate && !s.visible && (s.cells[0] & 255) == 'n');
+    feed(s, "\033[?25h\033[?1049l");
+    assert(!s.alternate && s.visible && (s.cells[0] & 255) == 'h');
+    feed(s, "\033[");
+    feed(s, "999999999;99999999H");
+    assert(s.row == 24 && s.column == 79);
+    feed(s, "xY");
+    assert(s.row == 24 && s.column == 1 && (s.cells[1920] & 255) == 'Y');
+    feed(s, "\033[H\033[2J");
+    for (auto c : s.cells)
+        assert((c & 255) == ' ');
+    // Every byte boundary may be a separate service output packet.
+    const char* sequence = "\033[10;20H\033[92mZ\033[K";
+    for (const char* p = sequence; *p; ++p)
+        s.feed(reinterpret_cast<const uint8_t*>(p), 1);
+    assert((s.cells[9 * 80 + 19] >> 8) == 10 && (s.cells[9 * 80 + 19] & 255) == 'Z');
+    uint32_t random = 7;
+    for (unsigned i = 0; i < 100000; ++i) {
+        random = random * 1664525 + 1013904223;
+        auto c = uint8_t(random >> 24);
+        s.feed(&c, 1);
+        assert(s.row < 25 && s.column < 80 && s.parameter < 8);
+    }
+}

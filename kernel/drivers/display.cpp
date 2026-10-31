@@ -25,20 +25,22 @@ void pixel(unsigned x, unsigned y, uint32_t color) {
         target[byte] = uint8_t(color >> (byte * 8));
 }
 
-void paint_glyph(unsigned cell, uint8_t character, uint32_t foreground, bool cursor) {
+void paint_glyph(unsigned cell, uint8_t character, uint32_t foreground, bool cursor,
+                 uint32_t background = 0) {
     if (character >= 128)
         character = '?';
     for (unsigned y = 0; y < 16; ++y) {
         const auto bits = font8x8_basic[character][y / 2];
         for (unsigned x = 0; x < 8; ++x) {
-            const auto color = (bits & (1u << x)) || (cursor && y >= 14) ? foreground : 0;
+            const auto color = (bits & (1u << x)) || (cursor && y >= 14) ? foreground : background;
             pixel((cell % columns) * 8 + x, (cell / columns) * 16 + y, color);
         }
     }
 }
 
 void paint(unsigned cell, bool cursor) {
-    paint_glyph(cell, uint8_t(cells[cell]), palette[(cells[cell] >> 8) & 15], cursor);
+    paint_glyph(cell, uint8_t(cells[cell]), palette[(cells[cell] >> 8) & 15], cursor,
+                palette[(cells[cell] >> 12) & 15]);
     painted[cell] = cells[cell];
 }
 
@@ -145,6 +147,38 @@ bool initialize(const memory::BootInfo& boot) {
 
 void write(const char* text, console::Color color) {
     render(text, color, true);
+}
+
+bool update_cells(unsigned first, const uint16_t* source, unsigned count, unsigned cursor) {
+    if (!ready || first > columns * rows || count > columns * rows - first || cursor > 2000)
+        return false;
+    if (!graphics)
+        return vga::update_cells(first, source, count, cursor);
+    x86::IrqGuard guard;
+    if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
+        return false;
+    if (__atomic_load_n(&frozen, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
+        return false;
+    }
+    if (previous_cursor < columns * rows)
+        paint(previous_cursor, false);
+    for (unsigned i = 0; i < count; ++i) {
+        // Redraw only changed glyphs; a userspace row update often changes just
+        // a counter or a few typed characters, not all eighty cells.
+        if (cells[first + i] != source[i]) {
+            cells[first + i] = source[i];
+            paint(first + i, false);
+        }
+    }
+    if (cursor < columns * rows) {
+        row = cursor / columns;
+        column = cursor % columns;
+        paint(cursor, true);
+    }
+    previous_cursor = cursor;
+    __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
+    return true;
 }
 
 void write_terminal(const char* text) {

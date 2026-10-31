@@ -16,6 +16,9 @@ enum {
     TU_TERMINAL_WAKE = 9, // Signed service only; notification conveys no data authority.
     TU_TERMINAL_NEXT_NOWAIT = 10,
     TU_TERMINAL_NEXT_TIMED = 11,
+    // Signed terminal owner only: argument=first cell, size=even byte count,
+    // data=uint16 ASCII/attribute cells; token=cursor cell or 2000 (hidden).
+    TU_TERMINAL_CELLS = 12,
     // Worker message operations occupy a separate namespace from syscall commands.
     TU_TERMINAL_INPUT = 1,
     TU_TERMINAL_READ = 2,

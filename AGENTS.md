@@ -1610,3 +1610,7 @@ availability and preserve the approved fail-stop policy for unexpected firmware 
 Read `docs/hardware-delegation.md` when placing hardware drivers in services:
 qualify direct grants at actual isolation boundaries, retain mediated backends,
 and distinguish DMA containment from independent reset/reuse qualification.
+
+Read docs/terminal-screen.md before changing terminal rendering. ANSI state lives
+in the signed terminal service; the kernel accepts bounded copied cell updates.
+Run test-terminal-screen and sequential test-top/test-top-uefi for screen changes.

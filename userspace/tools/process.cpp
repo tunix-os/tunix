@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
+#include <poll.h>
 
 namespace {
 constexpr unsigned limit = 4096;
@@ -15,6 +17,45 @@ struct Row {
 
 Row rows[limit], previous[limit];
 unsigned count, previous_count;
+bool interactive = false, memory_sort = false;
+volatile sig_atomic_t interrupted = 0;
+
+void signal_event(int signal) {
+    interrupted = signal;
+}
+
+struct Terminal {
+    termios saved{};
+    bool active = false;
+
+    bool enter() {
+        if (tcgetpgrp(0) != getpgrp() || tcgetattr(0, &saved))
+            return false;
+        auto raw = saved;
+        raw.c_lflag &= ~(ICANON | ECHO);
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        if (tcsetattr(0, TCSANOW, &raw))
+            return false;
+        active = true;
+        printf("\033[?1049h\033[?25l");
+        fflush(stdout);
+        return true;
+    }
+
+    void leave() {
+        if (!active)
+            return;
+        printf("\033[?25h\033[?1049l");
+        fflush(stdout);
+        tcsetattr(0, TCSANOW, &saved);
+        active = false;
+    }
+
+    ~Terminal() {
+        leave();
+    }
+};
 
 bool snapshot() {
     struct tunix_process_query_v2 query{};
@@ -40,17 +81,22 @@ bool snapshot() {
 void output(bool top, int pid) {
     puts(top ? "  PID  PPID   UID STATE     CPU%    RSS-KiB COMMAND"
              : "  PID  PPID   UID STATE   CPU-ms    RSS-KiB COMMAND");
+    unsigned shown = 0;
     for (unsigned i = 0; i < count; ++i) {
         auto& r = rows[i];
         auto& p = r.info.base;
         if (pid && p.pid != pid)
             continue;
+        if (interactive && shown++ == 21)
+            break;
         // Executable basenames are untrusted bytes. Never emit terminal controls.
         char name[TU_PROCESS_INFO_NAME];
         unsigned n = 0;
         for (; n + 1 < sizeof(name) && p.name[n]; ++n)
             name[n] = p.name[n] >= 32 && p.name[n] <= 126 ? p.name[n] : '?';
         name[n] = 0;
+        if (interactive)
+            name[20] = 0;
         const char* state = p.state == TU_PROCESS_ZOMBIE    ? "zombie"
                             : p.state == TU_PROCESS_STOPPED ? "stop"
                             : p.state == TU_PROCESS_EXITING ? "exit"
@@ -90,6 +136,14 @@ int identity(const void* a, const void* b) {
 int rank(const void* a, const void* b) {
     const auto& x = *static_cast<const Row*>(a);
     const auto& y = *static_cast<const Row*>(b);
+    if (memory_sort) {
+        const bool a = x.info.base.valid & TU_PROCESS_RSS_VALID,
+                   b = y.info.base.valid & TU_PROCESS_RSS_VALID;
+        if (a != b)
+            return a ? -1 : 1;
+        if (a && x.info.resident_bytes != y.info.resident_bytes)
+            return x.info.resident_bytes > y.info.resident_bytes ? -1 : 1;
+    }
     if (x.measured != y.measured)
         return x.measured ? -1 : 1;
     if (x.permille != y.permille)
@@ -103,7 +157,14 @@ extern "C" int main(int argc, char** argv) {
     name = name ? name + 1 : argv[0];
     const bool top = !strcmp(name, "top");
     unsigned iterations = 1, delay = 1, pid = 0;
+    bool batch = false, specified = false;
     for (int i = 1; i < argc; ++i) {
+        if (top && !strcmp(argv[i], "-b")) {
+            batch = true;
+            continue;
+        }
+        if (top && !strcmp(argv[i], "-n"))
+            specified = true;
         if ((!top && (!strcmp(argv[i], "-A") || !strcmp(argv[i], "-e"))) ||
             (top && !strcmp(argv[i], "-b")))
             continue;
@@ -117,6 +178,24 @@ extern "C" int main(int argc, char** argv) {
             return 2;
         }
     }
+    interactive = top && !batch && isatty(0) && isatty(1);
+    Terminal terminal;
+    if (interactive) {
+        struct sigaction action{};
+        action.sa_handler = signal_event;
+        const int signals[] = {SIGINT, SIGTERM, SIGHUP, SIGTSTP};
+        for (int signal : signals)
+            if (sigaction(signal, &action, nullptr))
+                return 1;
+        if (!terminal.enter()) {
+            perror("top terminal");
+            return 1;
+        }
+        if (!specified)
+            iterations = UINT32_MAX;
+        printf("\033[H\033[2Jtop: sampling; q quit, space refresh, P CPU, M memory\n");
+        fflush(stdout);
+    }
     if (!snapshot())
         return 1;
     if (!top) {
@@ -127,7 +206,40 @@ extern "C" int main(int argc, char** argv) {
         previous_count = count;
         memcpy(previous, rows, count * sizeof(Row));
         qsort(previous, previous_count, sizeof(Row), identity);
-        timespec remaining{delay, 0};
+        if (interactive) {
+            pollfd input{0, POLLIN, 0};
+            auto ready = interrupted ? -1 : poll(&input, 1, int(delay * 1000));
+            const int wait_error = errno;
+            if (interrupted == SIGTSTP) {
+                terminal.leave();
+                interrupted = 0;
+                signal(SIGTSTP, SIG_DFL);
+                raise(SIGTSTP);
+                struct sigaction resume_action{};
+                resume_action.sa_handler = signal_event;
+                sigaction(SIGTSTP, &resume_action, nullptr);
+                if (!terminal.enter())
+                    return 1;
+                ready = 0;
+            } else if (interrupted)
+                return 128 + interrupted;
+            if (ready < 0 && wait_error != EINTR)
+                return 1;
+            if (input.revents & (POLLHUP | POLLERR | POLLNVAL))
+                return 0;
+            if (input.revents & POLLIN) {
+                char key;
+                if (read(0, &key, 1) == 1) {
+                    if (key == 'q' || key == 'Q')
+                        return 0;
+                    if (key == 'm' || key == 'M')
+                        memory_sort = true;
+                    if (key == 'p' || key == 'P')
+                        memory_sort = false;
+                }
+            }
+        }
+        timespec remaining{interactive ? 0 : delay, 0};
         while (nanosleep(&remaining, &remaining))
             if (errno != EINTR) {
                 perror("sleep");
@@ -159,7 +271,10 @@ extern "C" int main(int argc, char** argv) {
             }
         }
         qsort(rows, count, sizeof(Row), rank);
-        printf("top: sample %u (100%% = one CPU; IRQ excluded)\n", sample + 1);
+        if (interactive)
+            printf("\033[H\033[2J");
+        printf("top: sample %u (100%% = one CPU; IRQ excluded)%s\n", sample + 1,
+               interactive ? " q quit P/M sort" : "");
         output(true, pid);
         if (fflush(stdout))
             return 1;

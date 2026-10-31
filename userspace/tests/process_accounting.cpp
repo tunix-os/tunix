@@ -1,5 +1,6 @@
 #include <tunix.h>
 #include <tunix/process_info.h>
+#include <tunix/terminal_service.h>
 #include <pthread.h>
 #include <tunix/ipc.h>
 #include <stdio.h>
@@ -60,6 +61,9 @@ void collect(pid_t pid) {
 }
 
 extern "C" void process_accounting_tests() {
+    tunix_terminal_message forbidden_cells{};
+    check(tunix_terminal_service(TU_TERMINAL_CELLS, &forbidden_cells) == -1 && errno == EPERM,
+          "ordinary process cannot render cells");
     auto before = sample();
     busy();
     auto active = sample();

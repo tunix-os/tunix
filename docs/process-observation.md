@@ -2,8 +2,9 @@
 
 The native v1/v2 interface in `include/tunix/process_info.h` supplies observational
 records for future `ps` and `top`. It is available in production builds and does
-not depend on SELF_TESTS, SCHED_DEBUG or PERF_TESTS. Utilities and an interactive
-screen renderer are separate work.
+not depend on SELF_TESTS, SCHED_DEBUG or PERF_TESTS. Native `ps`, batch `top`, and
+interactive `top` consume these records; the screen
+renderer lives in the userspace terminal service.
 
 ## Calls and continuation
 
@@ -258,12 +259,13 @@ milliseconds, resident KiB and a sanitized executable basename. This initial
 native default differs from POSIX terminal/effective-UID selection; full format
 and selection options remain on the compatibility roadmap.
 
-`top -b -n 3 -d 1` prints three CPU-sorted snapshots one second apart. Bare `top`
-prints one batch after a one-second measurement interval. `-p PID` filters rows.
+`top -b -n 3 -d 1` prints three CPU-sorted snapshots one second apart. On redirected output, bare `top` prints one batch after a one-second measurement
+interval. On a terminal it now starts interactive mode. `-p PID` filters rows.
 CPU percentage uses user+kernel deltas matched by incarnation, with 100% meaning
 one CPU; multithreaded processes may exceed 100%. New or unavailable samples show
-`-`, not zero. No interactive escape sequences are emitted. Full-screen controls
-belong to Stage #4. Delay accepts integer seconds 1..3600; counts and PID selectors
+`-`, not zero. Batch mode emits no interactive escape sequences. See
+[terminal screen](terminal-screen.md) for interactive controls and restoration.
+Delay accepts integer seconds 1..3600; counts and PID selectors
 accept positive integers up to 1000000. Unsupported options return status 2.
 
 Snapshots are bounded to 4096 records and fail explicitly on overflow. Incarnation

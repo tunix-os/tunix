@@ -29,6 +29,11 @@ interactive ash on the PS/2 terminal. `make run BASH=1` selects the optional
 [native Bash port](docs/bash-port.md); `BUSYBOX=0` (or legacy `BASH=0`) selects
 keytest. Fresh ext2 root images install the same BusyBox suite without rewriting
 existing images. `make test-busybox-default` validates normal shell startup.
+Native `ps` reports process identity, CPU time and RSS. `top` refreshes interactively
+on a terminal (`q` quits, `P`/`M` select CPU/memory sorting); `top -b -n 3` prints
+batch samples. See [process observation](docs/process-observation.md) and the
+[userspace terminal screen](docs/terminal-screen.md) for semantics and limits.
+
 Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/power.md),
 with writable filesystems frozen and flushed before reset or S5.
 

@@ -19,6 +19,7 @@ LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qe
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--top', action='store_true', help='exercise interactive top lifecycle')
     parser.add_argument('--usb', action='store_true', help='use xHCI keyboard with PS/2 disabled')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--qemu', default=str(LOCAL_QEMU))
@@ -139,6 +140,13 @@ def main():
                 if expected not in screen:
                     raise RuntimeError(f'expected text missing from RGB display: {screen!r}')
 
+            def wait_new(marker, previous):
+                while time.monotonic() < deadline:
+                    if transcript().count(marker) > previous:
+                        return
+                    time.sleep(0.02)
+                raise RuntimeError('missing new marker: ' + marker)
+
             def key(name):
                 # QEMU generates make/break bytes through the emulated keyboard,
                 # not a kernel injection hook or a serial-input substitution.
@@ -175,21 +183,54 @@ def main():
                     keys(['p', 'w', 'd', 'ret'])
                     wait('\n/\r\n')
                     display_contains('native-' + shell_name)
+                    if args.top:
+                        keys(['t', 'o', 'p', 'ret'])
+                        wait('top: sample 1')
+                        display_contains('top: sample')
+                        keys(['m', 'spc', 'p'])
+                        stopped = transcript().count('TSTP')
+                        prompts = transcript().count('tunix$ ')
+                        key('ctrl-z')
+                        wait_new('TSTP', stopped)
+                        wait_new('tunix$ ', prompts)
+                        entered = transcript().count('\x1b[?1049h')
+                        keys(['f', 'g', 'ret'])
+                        wait_new('\x1b[?1049h', entered)
+                        prompts = transcript().count('tunix$ ')
+                        key('q')
+                        wait_new('tunix$ ', prompts)
+                        keys(['e','c','h','o','spc','t','o','p','minus','q','ret'])
+                        wait('\ntop-q\r\n')
+                        keys(['t','o','p','ret'])
+                        time.sleep(1.3)
+                        prompts = transcript().count('tunix$ ')
+                        key('ctrl-c')
+                        wait_new('tunix$ ', prompts)
+                        keys(['e','c','h','o','spc','t','o','p','minus','i','n','t','ret'])
+                        wait('\ntop-int\r\n')
+                        display_contains('top-int')
                     if args.busybox:
                         keys(['l', 's', 'spc', 'slash', 'b', 'i', 'n', 'spc', 'shift-backslash',
                               'spc', 'g', 'r', 'e', 'p', 'spc', 'b', 'u', 's', 'y', 'b', 'o', 'x', 'ret'])
                         wait('\nbusybox\r\n')
                         keys(['c', 'a', 't', 'ret'])
                         time.sleep(0.1)
+                        stopped = transcript().count('TSTP')
+                        prompts = transcript().count('tunix$ ')
                         key('ctrl-z')
-                        wait('TSTP')
+                        wait_new('TSTP', stopped)
+                        wait_new('tunix$ ', prompts)
+                        resumed = transcript().count('\ncat\r\n')
                         keys(['f', 'g', 'ret'])
+                        wait_new('\ncat\r\n', resumed)
                         time.sleep(0.1)
+                        prompts = transcript().count('tunix$ ')
                         key('ctrl-c')
-                        time.sleep(0.1)
+                        wait_new('tunix$ ', prompts)
                         # EOF exits with the last command status; clear cat's SIGINT status.
+                        prompts = transcript().count('tunix$ ')
                         keys(['t', 'r', 'u', 'e', 'ret'])
-                        time.sleep(0.1)
+                        wait_new('tunix$ ', prompts)
                     key('ctrl-d')
                     wait('init: BusyBox sh exited cleanly' if args.busybox else 'init: Bash exited cleanly')
                     print(transcript().strip())

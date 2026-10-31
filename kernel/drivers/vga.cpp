@@ -85,6 +85,28 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
     __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
 }
 
+bool update_cells(unsigned first, const uint16_t* cells, unsigned count, unsigned cursor) {
+    if (first > width * height || count > width * height - first || cursor > 2000)
+        return false;
+    x86::IrqGuard guard;
+    if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
+        return false;
+    for (unsigned i = 0; i < count; ++i)
+        screen[first + i] = cells[i];
+    x86::out8(0x3d4, 0x0a);
+    x86::out8(0x3d5, cursor == 2000 ? 0x20 : 14);
+    if (cursor < width * height) {
+        row = cursor / width;
+        column = cursor % width;
+        x86::out8(0x3d4, 0x0f);
+        x86::out8(0x3d5, uint8_t(cursor));
+        x86::out8(0x3d4, 0x0e);
+        x86::out8(0x3d5, uint8_t(cursor >> 8));
+    }
+    __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
+    return true;
+}
+
 void write(const char* text, console::Color color) {
     render(text, color, true);
 }

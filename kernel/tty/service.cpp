@@ -128,7 +128,7 @@ void output(const uint8_t* bytes, size_t size) {
     for (size_t i = 0; i < size; ++i) {
         if (!bytes[i] || used == TU_TERMINAL_TRANSFER) {
             text[used] = 0;
-            display::write_terminal(text);
+
             serial::write_raw(text);
             used = 0;
         }
@@ -136,7 +136,7 @@ void output(const uint8_t* bytes, size_t size) {
             text[used++] = char(bytes[i]);
     }
     text[used] = 0;
-    display::write_terminal(text);
+
     serial::write_raw(text);
 }
 
@@ -279,8 +279,8 @@ long control(uint64_t operation, uintptr_t buffer) {
     }
     const bool next = operation == TU_TERMINAL_NEXT || operation == TU_TERMINAL_NEXT_NOWAIT ||
                       operation == TU_TERMINAL_NEXT_TIMED;
-    if (!next && operation != TU_TERMINAL_REPLY &&
-        operation != TU_TERMINAL_EMIT && operation != TU_TERMINAL_SIGNAL)
+    if (!next && operation != TU_TERMINAL_REPLY && operation != TU_TERMINAL_EMIT &&
+        operation != TU_TERMINAL_CELLS && operation != TU_TERMINAL_SIGNAL)
         return -TU_EINVAL;
     tunix_terminal_message message{};
     if (!next &&
@@ -295,7 +295,8 @@ long control(uint64_t operation, uintptr_t buffer) {
             if (owner != &process || !connected ||
                 user::active_service_role(process) != service_image::Role::terminal)
                 return -TU_EIO;
-            if (operation == TU_TERMINAL_EMIT || operation == TU_TERMINAL_SIGNAL) {
+            if (operation == TU_TERMINAL_EMIT || operation == TU_TERMINAL_CELLS ||
+                operation == TU_TERMINAL_SIGNAL) {
                 found = true;
             } else if (operation == TU_TERMINAL_REPLY) {
                 for (auto& slot : requests) {
@@ -360,6 +361,17 @@ long control(uint64_t operation, uintptr_t buffer) {
                     message.argument != TU_SIGTSTP)
                     return -TU_EINVAL;
                 signal_foreground(int(message.argument));
+            } else if (operation == TU_TERMINAL_CELLS) {
+                if (message.size % 2 || message.argument > 2000 ||
+                    message.size / 2 > 2000 - message.argument || message.token > 2000)
+                    return -TU_EINVAL;
+                uint16_t cells[TU_TERMINAL_TRANSFER / 2];
+                __builtin_memcpy(cells, message.data, message.size);
+                console::Record record;
+                return display::update_cells(message.argument, cells, message.size / 2,
+                                             message.token)
+                           ? 0
+                           : -TU_EAGAIN;
             } else if (operation == TU_TERMINAL_EMIT) {
                 output(message.data, message.size);
             } else {

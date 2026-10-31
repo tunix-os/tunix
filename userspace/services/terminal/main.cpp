@@ -1,4 +1,5 @@
 #include "transactions.hpp"
+#include "screen.hpp"
 #include "../input/link.hpp"
 #include <tunix/terminal_service.h>
 #include <tunix/terminal_direct.h>
@@ -11,14 +12,43 @@
 namespace {
 terminal_service::Transactions terminal;
 bool tostop = false;
+constinit terminal_service::Screen screen;
 
 bool drain() {
     tunix_terminal_message message{};
     while ((message.size = terminal.output(message.data, sizeof(message.data)))) {
+        screen.feed(message.data, message.size);
         if (tunix_terminal_service(TU_TERMINAL_EMIT, &message) < 0 ||
             !terminal.consume_output(message.size))
             return false;
     }
+    static unsigned last_cursor = 2001;
+    bool painted = false;
+    for (unsigned row = 0; row < 25; ++row) {
+        if (!screen.dirty[row])
+            continue;
+        message = {};
+        message.argument = row * 80;
+        message.size = 160;
+        message.token = screen.visible ? screen.row * 80 + screen.column : 2000;
+        memcpy(message.data, screen.cells + row * 80, 160);
+        long result;
+        for (unsigned retry = 0; retry < 8; ++retry) {
+            result = tunix_terminal_service(TU_TERMINAL_CELLS, &message);
+            if (result != -1 || errno != EAGAIN)
+                break;
+        }
+        if (result < 0)
+            return false;
+        screen.dirty[row] = false;
+        painted = true;
+    }
+    message = {};
+    message.token = screen.visible ? screen.row * 80 + screen.column : 2000;
+    if (!painted && message.token != last_cursor &&
+        tunix_terminal_service(TU_TERMINAL_CELLS, &message) < 0)
+        return false;
+    last_cursor = message.token;
     return true;
 }
 
@@ -272,6 +302,21 @@ extern "C" int main(int argc, char** argv) {
         return 1;
     if (tunix_terminal_service(TU_TERMINAL_BIND, nullptr) < 0)
         return 1;
+#if TUNIX_SELF_TESTS
+    tunix_terminal_message invalid{};
+    invalid.argument = 2000;
+    invalid.size = 2;
+    if (tunix_terminal_service(TU_TERMINAL_CELLS, &invalid) != -1 || errno != EINVAL)
+        return 9;
+    invalid = {};
+    invalid.token = 2001;
+    if (tunix_terminal_service(TU_TERMINAL_CELLS, &invalid) != -1 || errno != EINVAL)
+        return 9;
+    invalid = {};
+    invalid.size = 1;
+    if (tunix_terminal_service(TU_TERMINAL_CELLS, &invalid) != -1 || errno != EINVAL)
+        return 9;
+#endif
     unsigned idle = 0;
     for (;;) {
         bool progress;
