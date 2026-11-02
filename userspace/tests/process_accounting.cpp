@@ -1,6 +1,9 @@
 #include <tunix.h>
 #include <tunix/process_info.h>
 #include <tunix/hardware_info.h>
+#include <tunix/kernel_log.h>
+#include <tunix/capability.h>
+#include <poll.h>
 #include <tunix/terminal_service.h>
 #include <pthread.h>
 #include <tunix/ipc.h>
@@ -61,7 +64,8 @@ tunix_process_info_v3 metadata(pid_t pid = 0) {
 void metadata_tests() {
     const auto own = metadata();
     check((own.base.base.valid & TU_PROCESS_RUN_STATE_VALID) &&
-          own.run_state == TU_PROCESS_RUNNABLE, "current process runnable evidence");
+              own.run_state == TU_PROCESS_RUNNABLE,
+          "current process runnable evidence");
     check((own.base.base.valid & TU_PROCESS_ARGS_VALID) && own.args[0] &&
               own.args[sizeof(own.args) - 1] == 0,
           "v3 own arguments");
@@ -588,6 +592,87 @@ void posix_accounting_tests() {
 }
 
 namespace {
+void kernel_log_tests() {
+    check(tunix_log_open(~0u) == -1 && errno == EINVAL, "log flags");
+    const int fd = tunix_log_open(0), comparison = tunix_log_open(0);
+    check(fd >= 0 && comparison >= 0, "log snapshot open");
+    check(fcntl(fd, F_GETFD) & FD_CLOEXEC, "log mandatory CLOEXEC");
+    uint64_t rights;
+    check(!tunix_fd_rights_get(fd, &rights) &&
+              rights == (TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT | TU_RIGHT_SETFL),
+          "log read-only authority");
+    tunix_log_record first{}, same{};
+    check(read(fd, &first, sizeof(first) - 1) == -1 && errno == EMSGSIZE, "log record boundary");
+    check(read(fd, nullptr, sizeof(first)) == -1 && errno == EFAULT, "log failed copyout");
+    check(read(fd, &first, sizeof(first)) == sizeof(first) &&
+              read(comparison, &same, sizeof(same)) == sizeof(same) &&
+              !memcmp(&first, &same, sizeof(first)),
+          "log copyout preserves cursor");
+    close(comparison);
+    unsigned records = 1;
+    bool early = first.flags & TU_LOG_EARLY;
+    for (;;) {
+        const auto n = read(fd, &same, sizeof(same));
+        check(n >= 0, "log snapshot read");
+        if (!n)
+            break;
+        check(n == sizeof(same) && same.version == TU_LOG_VERSION && same.bytes == sizeof(same) &&
+                  same.ring <= 32 && same.text_bytes <= sizeof(same.text) &&
+                  same.component_bytes <= sizeof(same.component) && ++records < 8192,
+              "log record layout");
+        early |= same.flags & TU_LOG_EARLY;
+    }
+    check(early && records > 3, "early log retention");
+    const auto child = fork();
+    check(child >= 0, "log privilege fork");
+    if (!child) {
+        check(!setuid(1234), "log drop privilege");
+        check(read(fd, &same, sizeof(same)) == -1 && errno == EPERM,
+              "inherited log privilege recheck");
+        check(tunix_log_open(0) == -1 && errno == EPERM, "unprivileged log open");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "log privilege child");
+    close(fd);
+    int descriptors[32];
+    for (auto& descriptor : descriptors)
+        check((descriptor = tunix_log_open(0)) >= 0, "log quota fill");
+    check(tunix_log_open(0) == -1 && errno == EMFILE, "log view quota");
+    for (auto descriptor : descriptors)
+        close(descriptor);
+    const int follow = tunix_log_open(TU_LOG_FOLLOW | TU_LOG_NONBLOCK);
+    check(follow >= 0, "log follow open");
+    for (unsigned i = 0;; ++i) {
+        check(i < 8192, "log follow initial bound");
+        const auto n = read(follow, &same, sizeof(same));
+        if (n == -1) {
+            check(errno == EAGAIN, "log nonblocking follow");
+            break;
+        }
+        check(n == sizeof(same), "log follow record");
+    }
+#if TUNIX_LOG_TEST
+    pollfd pending{follow, POLLIN, 0};
+    check(poll(&pending, 1, 2000) == 1 && (pending.revents & POLLIN),
+          "log worker poll notification");
+    bool probe = false;
+    for (unsigned i = 0; i < 8192; ++i) {
+        const auto n = read(follow, &same, sizeof(same));
+        if (n < 0) {
+            check(errno == EAGAIN, "log follow drain");
+            break;
+        }
+        check(n == sizeof(same), "log probe read");
+        probe |= same.component_bytes == 8 && !memcmp(same.component, "log-test", 8);
+    }
+    check(probe, "log retained worker probe");
+#endif
+    close(follow);
+    print("userspace: kernel log snapshot, permissions, copyout, quotas and follow passed\n");
+}
+
 void hardware_observation_tests() {
     for (unsigned kind = TU_HARDWARE_CPU; kind <= TU_HARDWARE_PARTITION; ++kind) {
         struct tunix_hardware_query query{};
@@ -622,10 +707,11 @@ void hardware_observation_tests() {
                     check(disk.identity == seen + i + 1 && disk.sectors && disk.sector_bytes,
                           "block geometry publication");
                 } else if (kind == TU_HARDWARE_BLOCK_MEDIA) {
-                    check(query.records.media[i].identity == seen+i+1, "block medium identity");
+                    check(query.records.media[i].identity == seen + i + 1, "block medium identity");
                 } else if (kind == TU_HARDWARE_PARTITION) {
                     const auto& p = query.records.partitions[i];
-                    check(p.identity && p.disk && p.lease && p.number && p.sectors && p.sector_bytes,
+                    check(p.identity && p.disk && p.lease && p.number && p.sectors &&
+                              p.sector_bytes,
                           "partition publication");
                 } else if (kind == TU_HARDWARE_USB) {
                     const auto& usb = query.records.usb[i];
@@ -660,6 +746,7 @@ void hardware_observation_tests() {
 }
 
 extern "C" void process_accounting_tests() {
+    kernel_log_tests();
     hardware_observation_tests();
     posix_accounting_tests();
     metadata_tests();
@@ -776,8 +863,11 @@ extern "C" void process_accounting_tests() {
         check(released.resident_bytes + 4 * 4096 == aliased.resident_bytes, "shared RSS release");
 
         check(!tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0), "capability entry");
+        check(tunix_log_open(0) == -1 && errno == EPERM, "confined ambient log open");
         struct tunix_hardware_query hardware{};
-        hardware.version = 1; hardware.bytes = sizeof(hardware); hardware.kind = TU_HARDWARE_CPU;
+        hardware.version = 1;
+        hardware.bytes = sizeof(hardware);
+        hardware.kind = TU_HARDWARE_CPU;
         check(tunix_hardware_query(&hardware) == -1 && errno == EPERM, "hardware confined query");
         check(sample().base.pid == getpid(), "v2 confined self");
         (void)usage();
@@ -825,7 +915,7 @@ extern "C" void process_accounting_tests() {
         _exit(254);
     }
     collect(exec_child);
-    for (unsigned command = 0; command < 15; ++command) {
+    for (unsigned command = 0; command < 16; ++command) {
         int output[2];
         check(!pipe(output), "utility output pipe");
         const auto tool = fork();
@@ -855,7 +945,10 @@ extern "C" void process_accounting_tests() {
                           : command == 4 ? missing
                           : command == 5 ? invalid
                                          : full;
-            if (command >= 7) {
+            if (command == 15) {
+                char* log_args[] = {const_cast<char*>("dmesg"), nullptr};
+                execve("/bin/dmesg", log_args, env);
+            } else if (command >= 7) {
                 const char* name = command < 9    ? "lscpu"
                                    : command < 11 ? "lspci"
                                    : command < 13 ? "lsblk"
@@ -873,7 +966,7 @@ extern "C" void process_accounting_tests() {
             _exit(254);
         }
         close(output[1]);
-        char text[8192];
+        static char text[262144];
         size_t used = 0;
         for (;;) {
             check(used + 1 < sizeof(text), "utility bounded output");
@@ -887,9 +980,9 @@ extern "C" void process_accounting_tests() {
         close(output[0]);
         int status;
         check(waitpid(tool, &status, 0) == tool && WIFEXITED(status) &&
-                  WEXITSTATUS(status) == (command == 2 || command == 5    ? 2
-                                          : command == 4 || command >= 13 ? 1
-                                                                          : 0),
+                  WEXITSTATUS(status) == (command == 2 || command == 5                     ? 2
+                                          : command == 4 || command == 13 || command == 14 ? 1
+                                                                                           : 0),
               "utility status");
         if (command == 0 || command == 1)
             check(strstr(text, command ? "RSS-KiB" : "TIME") && strstr(text, "init") &&
@@ -898,7 +991,9 @@ extern "C" void process_accounting_tests() {
         if (command == 3)
             check(!strncmp(text, "ps -p ", 6) && !strstr(text, "COMMAND"),
                   "ps header suppression and exec argv");
-        if (command >= 13)
+        if (command == 15)
+            check(strstr(text, "cpu=") && strstr(text, "[info]"), "dmesg native output");
+        else if (command >= 13)
             check(strstr(text, "unavailable"), "USB disabled inventory status");
         else if (command >= 7)
             check(strstr(text, command % 2 == 0 ? "\"status\":\"complete\""

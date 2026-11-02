@@ -47,7 +47,7 @@ def create(path, programs, shell="keytest"):
         for name in ('reboot', 'shutdown'):
             shutil.copyfile(programs / 'power.elf', tree / 'bin' / name)
             (tree / 'bin' / name).chmod(0o755)
-        for name in ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb'):
+        for name in ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg'):
             shutil.copyfile(programs / 'process.elf', tree / 'bin' / name)
             (tree / 'bin' / name).chmod(0o755)
         if shell == 'busybox':

@@ -1,3 +1,4 @@
+#include <kernel/log.hpp>
 #include "../proc/user_internal.hpp"
 #include <kernel/console.hpp>
 #include <kernel/ipc.hpp>
@@ -37,6 +38,10 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
+    case TU_LOG_OPEN:
+        if (b || c || d || e || frame.r9 || a > UINT32_MAX)
+            return -TU_EINVAL;
+        return logging::open(unsigned(a));
     case TU_HARDWARE_QUERY:
         if (b || c || d || e || frame.r9)
             return -TU_EINVAL;

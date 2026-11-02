@@ -79,13 +79,15 @@ full host tests, process-query BIOS/UEFI tests, MBR/GPT I/O invalidation tests,
 mounted ext2 root checks, and ext2/FAT32 busy-unmount/retained-file tests.
 Evidence is under build/partition-observation-*.log.
 
-Checkpoints 3–7 remain pending. In particular there is no dmesg retention API,
-less port, dlopen/dlclose or compatibility filesystem service yet. Preserve this
+Checkpoint 3 implements bounded per-CPU retention, privileged snapshot/follow
+descriptors and native dmesg; see kernel-log.md. Checkpoints 4–7 remain pending:
+there is no less port, dlopen/dlclose or compatibility filesystem service yet. Preserve this
 order: inventory, logging/pager, dynamic loading, then compatibility adapters.
 Each checkpoint needs host tests, relevant sequential KVM tests and documented
 limits. Physical N100 testing follows emulator qualification. Demo recovery fixes
 and the initial CPU/PCI slice were committed separately as 1ed009e and f1670e2.
-No new commit authorization is inferred solely from checkpoint completion.
+The user subsequently authorized commits between completed stages and continued
+autonomous implementation.
 
 Current validation: CPU/PCI/block production BIOS/UEFI checks and managed USB
 runtime checks on both emulated IOMMU vendors passed. USB runs include both

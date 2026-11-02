@@ -1,3 +1,5 @@
+#include <kernel/log.hpp>
+#include <kernel/format.hpp>
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/cpu.hpp>
@@ -73,6 +75,13 @@ void initialize() {}
 
 void write(const char* text, Color color) {
     serial_spans.push_back({text, color});
+}
+}
+
+namespace kernel::logging {
+void capture(unsigned, const char*, const char* format, va_list args) {
+    // Consume the copied va_list: console output must still see the full body.
+    kernel::format::write(format, args, [](char) { return true; });
 }
 }
 

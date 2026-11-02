@@ -33,7 +33,7 @@ namespace kernel::vfs {
 namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
 // immutable; the common topology lease still protects temporary mount covers.
-constexpr const char* native_tools[]{"ps", "top", "lscpu", "lspci", "lsblk", "lsusb"};
+constexpr const char* native_tools[]{"ps", "top", "lscpu", "lspci", "lsblk", "lsusb", "dmesg"};
 constexpr unsigned native_tools_count = sizeof(native_tools) / sizeof(native_tools[0]);
 constexpr unsigned base_nodes = 23 + TUNIX_BASH + native_tools_count;
 #if TUNIX_BUSYBOX

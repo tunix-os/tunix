@@ -101,7 +101,7 @@ $(BUILD_DIR)/tests/ps2_decoder_test: tests/ps2_decoder_test.cpp kernel/include/k
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
 
-$(BUILD_DIR)/tests/console_test: tests/console_test.cpp kernel/console.cpp kernel/debug.cpp \
+$(BUILD_DIR)/tests/console_test: tests/console_test.cpp kernel/console.cpp kernel/debug.cpp kernel/include/kernel/format.hpp kernel/include/kernel/log.hpp \
   kernel/include/kernel/diagnostic.hpp \
   kernel/include/kernel/console.hpp kernel/include/kernel/color.hpp kernel/include/kernel/debug.hpp \
   kernel/include/kernel/cpu.hpp kernel/include/kernel/spinlock.hpp
@@ -1662,3 +1662,23 @@ test-block-observation: $(BUILD_DIR)/tests/block_observation_test
 $(BUILD_DIR)/tests/block_observation_test: tests/block_observation_test.cpp kernel/include/kernel/block_observation.hpp include/tunix/hardware_info.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -Ikernel/include "$<" -o "$@"
+
+.PHONY: test-log-ring
+test: test-log-ring
+test-log-ring: $(BUILD_DIR)/tests/log_ring_test
+	"$<"
+$(BUILD_DIR)/tests/log_ring_test: tests/log_ring_test.cpp kernel/include/kernel/log_ring.hpp kernel/include/kernel/format.hpp include/tunix/kernel_log.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -Iinclude -Ikernel/include "$<" -o "$@"
+
+.PHONY: test-kernel-log test-kernel-log-uefi
+test-kernel-log test-kernel-log-uefi:
+	$(MAKE) $(if $(filter test-kernel-log-uefi,$@),test-process-info-uefi,test-process-info) LOG_TEST=1
+
+.PHONY: test-kernel-log-command
+test: test-kernel-log-command
+test-kernel-log-command: $(BUILD_DIR)/tests/kernel_log_command_test
+	"$<"
+$(BUILD_DIR)/tests/kernel_log_command_test: tests/kernel_log_command_test.cpp userspace/tools/kernel_log.cpp include/tunix/kernel_log.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"

@@ -1,0 +1,88 @@
+# Structured kernel log delivery
+
+The native v1 descriptor API and `/bin/dmesg` are implemented. See
+hardware-observation-plan.md for the larger sequence.
+
+Retain bounded structured records in one early ring and per-CPU runtime rings.
+Records carry CPU, local sequence, severity, component, message, timestamp validity,
+truncation and loss. Writers allocate nothing and never acquire a reader-owned
+lock: a contended ring drops the record and counts the loss. Console mirroring
+remains separate; existing fatal/NMI output never waits on ordinary log state.
+Early messages and unqualified clocks carry an explicit unknown timestamp.
+Qualified common-TSC time permits approximate merge order, not causality.
+
+A native root-only open returns a read-only, mandatory-CLOEXEC descriptor. Reads
+recheck effective UID; entering capability mode cannot create ambient log access.
+Snapshot mode captures per-ring ends at open and reaches EOF; follow mode waits
+for later records and supports nonblocking read/poll. Descriptor inheritance is
+ordinary open-file-description sharing, with serialized consumption and no
+consumption on failed copyout. Records are copied into bounded kernel staging
+before user access; no ring or descriptor-table lock survives copyout/wait.
+
+A worker coalesces readiness notifications. Appending a record never walks poll
+subscribers or takes their locks. Readers may overrun: report overwritten records
+and contention losses explicitly, including after snapshot creation. Opening a
+view does not pin ring slots or stop writers. Reader/view counts are bounded.
+
+Native dmesg gathers a bounded snapshot and sorts timestamped records with stable
+CPU/sequence tie breaks. Unknown-time early records retain ring order. Follow uses
+a bounded reorder window, flushes on a deadline, and identifies records arriving
+behind its emitted time watermark. It never promises strict cross-CPU ordering.
+Messages are escaped for terminal safety; arbitrary kernel bytes must not become
+terminal control instructions. There is no destructive clear/write-log API.
+
+## Bounds and operation
+
+`include/tunix/kernel_log.h` defines the fixed record and `tunix_log_open`.
+Each of 32 possible CPUs has 128 slots, plus a 128-slot early ring. A record
+holds up to 32 component bytes and 384 message bytes. There are at most 32 open
+views system-wide. Readers get one complete record per read; short buffers fail
+with EMSGSIZE, and nonblocking empty follow reads fail with EAGAIN. A snapshot's
+ends are captured independently, not as one global atomic instant. Duplicated
+or inherited descriptors share consumption; new opens have independent cursors.
+No transfer right is granted. Already-open views remain subject to effective-UID
+checks. Capability mode prevents new ambient opens, but does not revoke existing
+explicit descriptor authority.
+
+`LOG_LEVEL` selects retained structured KLOG severity. `LOG_MIRROR=0` suppresses
+ordinary KLOG console output without disabling retention; its default is 1.
+Unstructured printf, fatal output and userspace output are not captured by this
+API. NMI/MC/DF fatal output keeps its independent emergency path. The existing
+diagnostic RAM transcript serves a different purpose and remains unchanged.
+
+The notification worker wakes every 10 ms only while a follow view exists.
+It coalesces cursor changes; this is a latency bound under normal scheduling,
+not a real-time guarantee. Log writers never wait for reader-owned locks, though
+contended loss accounting uses an atomic saturating update. Per-ring sequence
+numbers never wrap. Timestamps use qualified common-TSC nanoseconds; otherwise
+they remain explicitly unknown.
+
+`dmesg` sorts a snapshot in a bounded 8192-record buffer. `dmesg -w` (also
+`--follow`) uses at most 256 records and a 10-ms reorder interval. Capacity flushes
+may shorten that interval. Loss/unknown-time records sort before timestamped
+records; timestamp ties use ring/sequence/arrival order. Later batches below the
+emitted timestamp watermark are marked `[late]`. Control bytes and non-ASCII
+bytes are escaped, so messages cannot inject terminal commands. Filtering and
+JSON output are not implemented.
+
+## Validation
+
+`make test-log-ring` exercises wraparound, snapshot overruns, failed-copyout retry
+and concurrent append/read loss accounting under ASan/UBSan. The production
+formatter is shared with the console; `test-kernel-log-command` exercises actual
+command parsing/rendering with native records through host pipes. It checks
+ordering, control escaping, loss/truncation, follow EOF and malformed records.
+Both are in `make test`.
+
+`test-kernel-log` and `test-kernel-log-uefi` run production process tests with a
+bounded test-only notification source (`LOG_TEST=1`). They exercise permissions,
+CLOEXEC/rights, quota cleanup, snapshot EOF, failed copyout, nonblocking follow,
+poll wakeup and actual `/bin/dmesg` execution. Normal builds have no test source.
+Repeat with `LOG_MIRROR=0` to prove delivery independent of console mirroring.
+These are emulator functional checks; they do not establish logging throughput
+or native-hardware latency.
+
+The 9950X validation passed BIOS/UEFI live tests, a BIOS LOG_MIRROR=0 run,
+the full host suite and AUTO/MWAITX/masked service execution. Evidence is under
+`build/kernel-log-{uefi,no-mirror,full-host,service,host}.log`. Native N100 logging
+has not been qualified in this stage.

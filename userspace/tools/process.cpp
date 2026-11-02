@@ -151,6 +151,7 @@ int rank(const void* a, const void* b) {
 
 int posix_ps(int, char**);
 
+int kernel_log_main(int, char**);
 int hardware_main(int, char**, unsigned);
 
 extern "C" int main(int argc, char** argv) {
@@ -163,6 +164,8 @@ extern "C" int main(int argc, char** argv) {
         return hardware_main(argc, argv, TU_HARDWARE_USB);
     if (!strcmp(name, "lsblk"))
         return hardware_main(argc, argv, TU_HARDWARE_BLOCK);
+    if (!strcmp(name, "dmesg"))
+        return kernel_log_main(argc, argv);
     const bool top = !strcmp(name, "top");
     if (!top)
         return posix_ps(argc, argv);

@@ -1,0 +1,261 @@
+#include "user_internal.hpp"
+#include <kernel/log.hpp>
+#include <kernel/log_ring.hpp>
+#include <kernel/format.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/debug.hpp>
+#include <new>
+
+namespace kernel::logging {
+namespace {
+constexpr unsigned ring_count = x86::max_cpus + 1, ring_capacity = 128, max_views = 32;
+constinit Ring<ring_capacity> rings[ring_count];
+constinit ipc::PollSource events;
+constinit thread::WaitQueue changed, observers;
+unsigned views = 0, followers = 0;
+bool initialized = false;
+
+struct Reader {
+    SpinLock lock;
+    Cursor cursor[ring_count]{};
+    End limit[ring_count]{};
+    unsigned next = 0;
+    bool follow = false;
+};
+
+bool privileged() {
+    return user::credentials(*user::current_task()->process).user.effective == 0;
+}
+
+void notify() {
+    changed.wake_all();
+    events.notify();
+}
+
+void worker(void*) {
+    End last[ring_count]{};
+#if TUNIX_LOG_TEST
+    unsigned ticks = 0;
+#endif
+    for (;;) {
+        observers.wait([](void*) { return __atomic_load_n(&followers, __ATOMIC_ACQUIRE) != 0; },
+                       nullptr);
+#if TUNIX_LOG_TEST
+        // Bounded isolated-fixture pulses qualify the real poll/wait path.
+        if (ticks < 640 && ++ticks % 10 == 0)
+            KLOG(info, "log-test", "follow notification probe=%u", uint64_t(ticks / 10));
+#endif
+        bool pending = false;
+        for (unsigned i = 0; i < ring_count; ++i) {
+            const auto now = rings[i].end();
+            if (now.sequence != last[i].sequence || now.dropped != last[i].dropped)
+                pending = true;
+            last[i] = now;
+        }
+        if (pending)
+            notify();
+        thread::sleep_until(clock::now() + 10000000);
+    }
+}
+
+unsigned available(vfs::File& file) {
+    if (file.closing())
+        return TU_POLLHUP;
+    auto& reader = *static_cast<Reader*>(file.context);
+    LockedIrq guard(reader.lock);
+    for (unsigned i = 0; i < ring_count; ++i)
+        if (rings[i].ready(reader.cursor[i], reader.limit[i]))
+            return TU_POLLIN;
+    return reader.follow ? 0 : TU_POLLIN; // A snapshot's EOF is readable.
+}
+
+unsigned readiness(vfs::File& file) {
+    return privileged() ? available(file) : unsigned(TU_POLLERR);
+}
+
+long read(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
+    if (!privileged())
+        return -TU_EPERM;
+    if (bytes < sizeof(tunix_log_record))
+        return -TU_EMSGSIZE;
+    int64_t position;
+    if (!vfs::position_begin(file, position))
+        return -TU_EINTR;
+
+    struct Finish {
+        vfs::File& file;
+
+        ~Finish() {
+            vfs::position_end(file, 0);
+        }
+    } finish{file};
+
+    auto& reader = *static_cast<Reader*>(file.context);
+    for (;;) {
+        if (!privileged())
+            return -TU_EPERM;
+        bool busy = false;
+        for (unsigned checked = 0; checked < ring_count; ++checked) {
+            unsigned index;
+            Cursor cursor, next;
+            End limit;
+            {
+                LockedIrq guard(reader.lock);
+                index = (reader.next + checked) % ring_count;
+                cursor = reader.cursor[index];
+                limit = reader.limit[index];
+            }
+            tunix_log_record record{};
+            Read result;
+            {
+                x86::IrqGuard guard;
+                result = rings[index].read(cursor, limit, record, next);
+            }
+            if (result == Read::busy) {
+                busy = true;
+                continue;
+            }
+            if (result != Read::record)
+                continue;
+            record.ring = index;
+            if (record.flags & TU_LOG_LOSS) {
+                record.cpu = index ? index - 1 : UINT32_MAX;
+                record.level = 1;
+                if (!index)
+                    record.flags |= TU_LOG_EARLY;
+            }
+            // Only the logical consumption reservation survives this copy.
+            // Faulting userspace cannot block ring writers or consume a record.
+            if (!transfer.out(transfer.context, 0, &record, sizeof(record)))
+                return -TU_EFAULT;
+            {
+                LockedIrq guard(reader.lock);
+                reader.cursor[index] = next;
+                reader.next = (index + 1) % ring_count;
+            }
+            return sizeof(record);
+        }
+        if (file.closing())
+            return 0;
+        if (!reader.follow && !busy)
+            return 0;
+        if (__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK)
+            return -TU_EAGAIN;
+        const auto result = changed.wait(
+            [](void* context) { return available(*static_cast<vfs::File*>(context)) != 0; }, &file,
+            UINT64_MAX, true);
+        if (result != thread::WaitResult::ready)
+            return -TU_EINTR;
+    }
+}
+
+void release(vfs::File& file) {
+    auto* reader = static_cast<Reader*>(file.context);
+    if (reader->follow)
+        __atomic_sub_fetch(&followers, 1u, __ATOMIC_ACQ_REL);
+    reader->~Reader();
+    memory::deallocate(reader);
+    __atomic_sub_fetch(&views, 1u, __ATOMIC_ACQ_REL);
+}
+
+void stat(vfs::File&, tunix_stat& out) {
+    out = {};
+    out.st_mode = TU_S_IFCHR | 0400;
+    out.st_nlink = 1;
+}
+
+const vfs::Operations operations{read,      nullptr,
+                                 nullptr,   release,
+                                 readiness, [](vfs::File&) { return &events; },
+                                 stat,      false,
+                                 false,     [](vfs::File&) { notify(); },
+                                 true};
+}
+
+void capture(unsigned level, const char* component, const char* text, va_list args) {
+    x86::IrqGuard guard;
+    const auto cpu = x86::current_cpu().id.value;
+    const bool runtime = __atomic_load_n(&initialized, __ATOMIC_ACQUIRE);
+    const unsigned index = runtime && cpu < x86::max_cpus ? cpu + 1 : 0;
+    tunix_log_record record{};
+    record.version = TU_LOG_VERSION;
+    record.bytes = sizeof(record);
+    record.ring = index;
+    record.cpu = cpu;
+    record.level = level;
+    if (!index)
+        record.flags |= TU_LOG_EARLY;
+    if (runtime && clock::common_tsc()) {
+        record.timestamp_ns = clock::now();
+        record.flags |= TU_LOG_TIMESTAMP;
+    }
+    if (!component)
+        component = "(null)";
+    while (*component && record.component_bytes < sizeof(record.component))
+        record.component[record.component_bytes++] = *component++;
+    if (*component)
+        record.flags |= TU_LOG_TRUNCATED;
+    if (!kernel::format::write(text, args, [&](char value) {
+            if (record.text_bytes == sizeof(record.text))
+                return false;
+            record.text[record.text_bytes++] = value;
+            return true;
+        }))
+        record.flags |= TU_LOG_TRUNCATED;
+    rings[index].append(record);
+}
+
+bool initialize() {
+    if (!thread::create(worker, nullptr, {0}))
+        return false;
+    __atomic_store_n(&initialized, true, __ATOMIC_RELEASE);
+    return true;
+}
+
+long open(unsigned flags) {
+    if (flags & ~(TU_LOG_FOLLOW | TU_LOG_NONBLOCK))
+        return -TU_EINVAL;
+    auto& process = *user::current_task()->process;
+    if (!privileged() || user::capability_mode(process))
+        return -TU_EPERM;
+    if (__atomic_fetch_add(&views, 1u, __ATOMIC_ACQ_REL) >= max_views) {
+        __atomic_sub_fetch(&views, 1u, __ATOMIC_ACQ_REL);
+        return -TU_EMFILE;
+    }
+    auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
+    auto* context = memory::allocate(sizeof(Reader), alignof(Reader));
+    if (!storage || !context) {
+        memory::deallocate(storage);
+        memory::deallocate(context);
+        __atomic_sub_fetch(&views, 1u, __ATOMIC_ACQ_REL);
+        return -TU_ENOMEM;
+    }
+    auto* file = new (storage) vfs::File{};
+    auto* reader = new (context) Reader;
+    reader->follow = flags & TU_LOG_FOLLOW;
+    if (reader->follow) {
+        __atomic_add_fetch(&followers, 1u, __ATOMIC_RELEASE);
+        observers.wake_one();
+    } else
+        for (unsigned i = 0; i < ring_count; ++i)
+            reader->limit[i] = rings[i].end();
+    file->context = reader;
+    file->operations = &operations;
+    file->flags = TU_O_RDONLY | ((flags & TU_LOG_NONBLOCK) ? TU_O_NONBLOCK : 0);
+    vfs::Descriptor descriptor{file, TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT | TU_RIGHT_SETFL,
+                               true};
+    int slot = -1;
+    const auto installed = vfs::install_received(
+        *process.files, &descriptor, 1, true,
+        [](void* context, const int* slots, unsigned count) {
+            if (count != 1)
+                return false;
+            *static_cast<int*>(context) = slots[0];
+            return true;
+        },
+        &slot);
+    vfs::put(file);
+    return installed < 0 ? installed : slot;
+}
+}

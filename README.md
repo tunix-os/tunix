@@ -423,3 +423,8 @@ implemented; physical handoff remains gated.
 [Platform adapters and controller protocols](docs/platform-drivers.md) describe
 where board-specific handoff and firmware quirks belong, including the opt-in
 AZW N100 diagnostic provider.
+
+Kernel logs are available to root through `/bin/dmesg`; `dmesg -w` follows new
+records with bounded timestamp reordering and explicit loss notices. Structured
+retention remains enabled with `LOG_MIRROR=0` (console mirroring defaults on).
+See [docs/kernel-log.md](docs/kernel-log.md) for permissions, limits and tests.

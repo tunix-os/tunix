@@ -1,3 +1,4 @@
+#include <kernel/log.hpp>
 #include <kernel/console.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/interrupts.hpp>
@@ -73,6 +74,8 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     kernel::diagnostic::checkpoint("16 deferred workers");
     if (!kernel::thread::start_workers())
         kernel::debug::panic("thread", "worker startup failed");
+    if (!kernel::logging::initialize())
+        kernel::debug::panic("log", "notification worker startup failed");
     if (TUNIX_SELF_TESTS && !kernel::x86::hardware_self_test())
         kernel::debug::panic("hardware", "feature test failed");
     if (TUNIX_SELF_TESTS && !kernel::thread::multitasking_self_test())

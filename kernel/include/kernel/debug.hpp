@@ -9,6 +9,9 @@ enum class Level : unsigned { error, warning, info, debug, trace };
 void log(Level level, const char* component, const char* format, ...);
 [[noreturn]] void panic(const char* component, const char* message);
 }
+#ifndef TUNIX_LOG_MIRROR
+#define TUNIX_LOG_MIRROR 1
+#endif
 #ifndef TUNIX_LOG_LEVEL
 #define TUNIX_LOG_LEVEL 2
 #endif

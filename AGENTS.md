@@ -1655,3 +1655,13 @@ ext2/FAT32 writable-mount tests, and sequential USB runtime profiles on both
 IOMMU vendors/firmwares, and production process-info BIOS/UEFI tests
 after query/presentation changes. Preserve existing persistent roots; new utilities
 remain accessible under /recovery/bin there.
+
+## Kernel log retention
+
+Read docs/kernel-log.md before changing KLOG capture or native log descriptors.
+Writers allocate nothing and never wait on reader-owned locks; a separate worker
+notifies readers. Preserve explicit unknown timestamps, loss/truncation, snapshot
+EOF, failed-copyout retry and privilege rechecks. Fatal/NMI output remains separate.
+`test-log-ring` and `test-kernel-log-command` are in `make test`; run
+`test-kernel-log` and `test-kernel-log-uefi` sequentially for live descriptor/command
+coverage, and repeat with LOG_MIRROR=0 for console-independent retention.
