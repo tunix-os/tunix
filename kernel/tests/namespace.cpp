@@ -80,6 +80,19 @@ void namespace_mutation_test() {
         auto a = make_directory(root, root, "a", 2);
         auto b = make_directory(root, root, "b", 3);
         auto child = make_directory(root, a, "child", 4);
+        MountView view{};
+        view.backing = root->node->mount;
+        view.root = root.get();
+        retain(*view.root);
+        view.destroy = [](MountView*) {}; // Stack-owned fixture; release still drops its root.
+        {
+            Path scoped(view, root.get()), rejected;
+            require(resolve(scoped, ".", rejected) == -TU_ENOTSUP);
+            MountBinding rejected_binding;
+            require(rejected_binding.attach(cover, scoped) == -TU_ENOTSUP);
+        }
+        release(&view);
+
         char visible[TU_PATH_MAX];
         require(path(*child, visible, sizeof(visible)) > 0 && equal(visible, "/lib/a/child"));
         auto* node = namespace_inode(root, 5, TU_S_IFREG | 0444, &contents, &a_data, 1);

@@ -24,6 +24,28 @@ void retain(Mount& mount) {
     increment(mount.references);
 }
 
+void retain(MountView& view) {
+    increment(view.references);
+}
+
+void release(MountView* view) {
+    // Detaching a nested mount tree can leave one last cwd/open-file pin. Drain
+    // its covered-view chain iteratively, just like detached dentry ancestry.
+    while (view && decrement(view->references)) {
+        if (!view->destroy)
+            debug::panic("vfs", "mount view lost its owner");
+        auto* root = view->root;
+        auto* covered_entry = view->covered.entry_;
+        auto* covered_view = view->covered.view_;
+        view->covered.entry_ = nullptr;
+        view->covered.view_ = nullptr;
+        view->destroy(view);
+        release(root);
+        release(covered_entry);
+        view = covered_view;
+    }
+}
+
 void retain(Node& node) {
     increment(node.references);
 }
@@ -71,7 +93,24 @@ Path::Path(Dentry* entry) : entry_(entry) {
         retain(*entry_);
 }
 
-Path::Path(const Path& other) : Path(other.entry_) {}
+Path::Path(MountView& view, Dentry* entry) {
+    if (!entry)
+        return;
+    if (!view.root || !view.backing || entry->node->mount != view.backing ||
+        view.root->node->mount != view.backing)
+        debug::panic("vfs", "path crosses mount view backing");
+    retain(view);
+    retain(*entry);
+    entry_ = entry;
+    view_ = &view;
+}
+
+Path::Path(const Path& other) : entry_(other.entry_), view_(other.view_) {
+    if (view_)
+        retain(*view_);
+    if (entry_)
+        retain(*entry_);
+}
 
 Path::Path(Path&& other) {
     swap(other);
@@ -79,6 +118,7 @@ Path::Path(Path&& other) {
 
 Path::~Path() {
     release(entry_);
+    release(view_);
 }
 
 Path& Path::operator=(const Path& other) {
@@ -97,6 +137,9 @@ void Path::swap(Path& other) {
     auto* old = entry_;
     entry_ = other.entry_;
     other.entry_ = old;
+    auto* old_view = view_;
+    view_ = other.view_;
+    other.view_ = old_view;
 }
 
 void Path::reset() {
@@ -109,4 +152,17 @@ Path Path::adopt(Dentry* entry) {
     result.entry_ = entry;
     return result;
 }
+
+Path Path::adopt(MountView& view, Dentry* entry) {
+    Path result(view, entry);
+    // The constructor validates and pins both objects. Transfer the caller's
+    // entry pin while retaining the independent attachment reference.
+    release(entry);
+    return result;
+}
+
+Path Path::within(Dentry* entry) const {
+    return view_ ? Path(*view_, entry) : Path(entry);
+}
+
 }

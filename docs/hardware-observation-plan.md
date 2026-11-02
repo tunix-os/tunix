@@ -163,7 +163,9 @@ retirement and retained-backing quotas. Kernel-thread-provider self-tests cover
 live VFS/queue/lifetime behavior; userspace authority/transport and supervision
 are still pending. The user chose per-process mount namespaces before connecting compatibility
 publication and requested a plan/design review. See mount-namespaces-plan.md;
-namespace semantics and authority choices remain proposed, not implemented.
+the user approved process-wide views, single-thread-only switching, shared/slave
+propagation and scoped delegation. Implementation has begun; the APIs remain
+unimplemented until the namespace stages are validated.
 
 Backend validation passed in full host tests and BIOS/UEFI userspace self-tests,
 including a real five-second expiry and late-reply rejection. Evidence:

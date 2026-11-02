@@ -193,6 +193,18 @@ visually checked and deleted after retaining concise evidence.
 - Keep changes readable, document material limits, and distinguish functional
   emulator results from hardware performance measurements.
 
+## Mount namespace work
+
+Follow `docs/mount-namespaces-plan.md`. Approved scope: all threads in a Process
+share its filesystem view; switching requires exactly one kernel-visible thread
+and must serialize with thread creation/retirement (including libc helpers).
+Implement shared/slave propagation and scoped capability delegation. Do not fall
+back to private-only propagation or independent per-thread views without review.
+Explicit MountView/Path ownership is the first implemented slice. Legacy resolver
+and mount publication reject scoped paths until their topology migration; no
+namespace syscall or propagation is exposed yet. Preserve attachment identity,
+retained directory-FD semantics and iterative reclamation of detached ancestry.
+
 ## Repository map
 
 | Path | Responsibility |

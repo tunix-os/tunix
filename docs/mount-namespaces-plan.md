@@ -1,7 +1,8 @@
-# Per-process mount namespaces: proposed design
+# Per-process mount namespaces: implementation plan
 
 The user chose per-process mount namespaces before wiring the optional /proc and
-/sys compatibility provider. This document is a proposal, not implemented ABI.
+/sys compatibility provider. The user approved the choices below; new APIs remain unimplemented until their
+stages are validated.
 The runtime loader and optional observation adapters are committed. The servicefs
 backend has live kernel-provider coverage; authenticated userspace publication
 and compatibility views wait for this namespace design.
@@ -28,7 +29,7 @@ Linux mount namespaces provide useful source-compatibility semantics, but these
 APIs are not POSIX. Native descriptor capabilities remain authoritative; Linux
 clone/unshare/setns wrappers should expose only the qualified subset.
 
-## Proposed stages
+## Implementation stages
 
 1. Refactor Path and mount ownership while preserving a single boot namespace.
    Remove global dentry cover links from resolution. Move covered-root traversal,
@@ -36,7 +37,9 @@ clone/unshare/setns wrappers should expose only the qualified subset.
    root/devfs/recovery boot behavior, owning paths and detached-directory lifetime.
 2. Add namespace objects and transactional bounded topology cloning. Share
    filesystem backing; use independent attachment trees and per-namespace
-   topology locks. Keep filesystem directory mutation locks distinct. Audit
+   topology locks. Add peer groups, acyclic master/slave relationships and atomic
+   multi-namespace propagation transactions before exposing shared mounts.
+   Keep filesystem directory mutation locks distinct. Audit
    rename/unlink of mountpoints across namespaces and lock ordering. Start with
    an indexed mountpoint lookup and bounded eager topology copies; optimize
    copying only after evidence. Do not hold topology locks across service RPC.
@@ -44,8 +47,8 @@ clone/unshare/setns wrappers should expose only the qualified subset.
    create/query/enter operations. Prepare the full context before atomic switch;
    failure preserves namespace, root and cwd. Remap root/cwd into copied views
    using attachment identity, not reconstructed path strings. Define inaccessible
-   root/cwd behavior for namespace entry explicitly. Initial switching should be
-   single-threaded, with unsafe shared FS contexts rejected. Support relevant
+   root/cwd behavior for namespace entry explicitly. Switching requires
+   exactly one live process thread, serialized against creation/retirement. Support relevant
    clone/unshare/setns wrappers without claiming complete Linux behavior.
 4. Add scoped namespace/mount capabilities and strict read-only/noexec/nosuid/nodev
    attachment policies for compatibility services. Creating a namespace does not
@@ -68,21 +71,27 @@ clone/unshare/setns wrappers should expose only the qualified subset.
    UEFI production, root-filesystem, service-execution and bridge tests. Finally
    exercise actual ported utilities against the selected compatibility views.
 
-## Proposed initial boundaries and decisions
+## Approved decisions
 
 - Inheritance: share the namespace on ordinary fork; copy topology explicitly.
-  All threads in a native process share its filesystem view. Recommend
-  single-threaded namespace switching initially; per-thread FS-context switching
-  and CLONE_FS interactions require a separate expansion if requested now.
-- Propagation: recommend private mounts only initially. Do not implement Linux
-  shared/slave propagation, recursive bind, overlay or automount behavior until
-  separately designed. No silent propagation between independently copied views.
-- Authority: recommend ordinary unconfined processes may clone their current
+  All threads in a Process share one filesystem view. A process must reduce to
+  one kernel-visible thread before switching, then may spawn threads again. This
+  is the native contract, not merely an initial per-thread implementation limit.
+  Serialize switch admission with thread creation and actual retirement. Libc's
+  hidden reaper must quiesce too; do not exempt userspace helpers from the kernel
+  count. Independent per-thread filesystem views are outside the approved scope.
+- Propagation: implement private, shared and slave mounts, including shared peer
+  groups that receive one-way propagation from a master group. Namespace copying
+  preserves explicitly shared relationships; requesting an isolated view makes
+  them private or slave as appropriate. Peer/group membership is explicit authority,
+  not a side effect of possessing an observation ID. Receiving propagated events
+  does not grant permission to originate events into the upstream group. Recursive bind, overlay and
+  automount are separate extensions, not prerequisites for shared/slave events.
+- Authority: ordinary unconfined processes may clone their current
   view, but attachment rights must be explicitly delegated for a particular
   namespace and subtree/provider. Initial init/supervisor policy grants only
   compatibility views. A namespace handle needs distinct inspect/clone/join/
   manage rights; transferring a handle must not silently grant all of them.
-  Root-only namespace administration is a smaller alternative to decide on.
 - Existing open FDs remain valid and pinned to their original mounts; namespace
   switching does not revoke previously granted file access. This is view
   isolation, not a complete sandbox. Confined code must not gain pathname or
@@ -93,13 +102,53 @@ clone/unshare/setns wrappers should expose only the qualified subset.
   compatibility mounts cannot enable privileged execution. Define secure-exec
   behavior before permitting untrusted attachment changes.
 
-Decisions pending: initial process/thread switching semantics, mount propagation
-scope and delegation versus root-only namespace administration. Do not implement
-namespace mutation or compatibility mount publication until this review resolves
-the requested scope.
+## Propagation transaction requirements
+
+Shared mount/unmount events reach peer attachments and their downstream slave
+attachments; slave-originated events never flow upstream. A shared slave group
+can forward events to its own peers and slaves. Reject master-chain cycles and
+never use reused identities to reconnect retired peer groups.
+
+Plan the full event closure, validate destination coverage and delegated authority,
+reserve every attachment/backing charge, then commit under an ordered set of
+namespace topology locks. Allocation, service calls and callbacks remain outside
+those locks. Revalidate topology revisions before commit; a conflict or allocation
+failure leaves every destination unchanged. Retain existing readonly/nosuid/noexec/
+nodev restrictions at every propagated destination. Detach removes topology edges
+while open paths keep their original attachment/backing alive.
+
+Separate directory mutation from mount topology: a shared inode's rename can
+interact with mountpoints in several namespaces. Cross-namespace mountpoint
+bookkeeping must be coherent without a global lock on ordinary pathname walks.
+Include unauthorized upstream changes, quota failure midway through fanout,
+concurrent namespace exit, stale handles and master retirement in validation.
+
+## Progress
+
+Decisions approved: process-wide view with single-thread-only switches;
+shared/slave propagation; scoped capability delegation. Implementation starts
+with explicit mount-view path ownership while the boot namespace remains the
+only live topology. New scoped paths must not be passed through legacy resolvers
+that would discard their attachment identity.
 
 References: Linux mount_namespaces(7), unshare(2) and setns(2) from the Linux
 man-pages project. They guide wrapper semantics, not native authority policy:
 https://man7.org/linux/man-pages/man7/mount_namespaces.7.html
 https://man7.org/linux/man-pages/man2/unshare.2.html
 https://man7.org/linux/man-pages/man2/setns.2.html
+
+The first ownership slice adds MountView and attachment-aware Path copy/move/
+adoption with same-location comparison. A view retains its root/backing and the
+exact covered parent path. Reclamation drains detached view ancestry iteratively.
+Host sanitizer tests cover concurrent pins, two views of the same dentry, parent
+retention and 20,000-view teardown. Legacy resolution/publication explicitly reject
+scoped paths with ENOTSUP until namespace-aware topology replaces their global
+edges; kernel namespace tests exercise these guards. Normal boot paths remain
+legacy paths, and namespace syscalls/propagation are not yet exposed.
+
+Ownership-slice validation on the 9950X: full host tests, the expanded ASan/UBSan
+path/view tests, normal userspace self-tests, required MWAITX/AUTO/masked-fallback
+service execution, and AMD-Vi UEFI ext2-root execution passed. Evidence is under
+build/namespace-path-{foundation,host,reviewed-live,service,service-auto,
+service-masked,root-uefi}.log. This qualifies the legacy boot topology with the
+new ownership machinery; it is not yet namespace isolation/propagation coverage.

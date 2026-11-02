@@ -592,6 +592,10 @@ long resolve(const Path& base, const char* name, Path& result,
 long resolve_locked(const Path& base, const char* name, Path& result,
                     const security::Credentials* credentials, bool confined, bool follow_final,
                     Path* missing_parent, char* leaf, bool secure) {
+    // Mount-view ownership is available before the namespace resolver. Never
+    // silently reinterpret a scoped path in the legacy global mount topology.
+    if (base.view())
+        return -TU_ENOTSUP;
     if (!name || !*name)
         return -TU_ENOENT;
     size_t total = 0;

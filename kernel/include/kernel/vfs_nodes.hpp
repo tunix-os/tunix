@@ -34,6 +34,20 @@ struct Mount {
     bool nosuid = true; // Privileged exec needs explicit mount policy, never stored bits alone.
 };
 
+// One attachment can outlive its namespace publication through an open Path.
+// Root owns the backing filesystem indirectly via its inode. covered retains
+// the exact parent attachment, not just its dentry. These ownership edges are
+// immutable after construction; a publisher separately owns visibility/state.
+// Legacy boot mounts still use Mount's topology fields until resolver migration.
+struct MountView {
+    Mount* backing = nullptr; // Borrowed through root; never inferred from covered.
+    Dentry* root = nullptr;   // One owned reference, acquired before publication.
+    Path covered;
+    uint64_t identity = 0;
+    unsigned references = 1;
+    void (*destroy)(MountView*) = nullptr;
+};
+
 struct Node {
     Mount* mount;
     uint64_t inode;

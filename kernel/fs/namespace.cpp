@@ -240,6 +240,8 @@ MountBinding::~MountBinding() {
 }
 
 long MountBinding::attach(const Path& covered, const Path& root) {
+    if (covered.view() || root.view())
+        return -TU_ENOTSUP; // Scoped publication requires the namespace topology owner.
     if (!covered || !root || !directory(*covered) || !directory(*root))
         return -TU_ENOTDIR;
     NamespaceWrite topology;
