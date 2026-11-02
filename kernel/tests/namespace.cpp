@@ -13,11 +13,40 @@ void require(bool okay, unsigned line = __builtin_LINE()) {
     }
 }
 
-const Operations contents{
+constexpr Operations contents{
     [](File& file, Transfer& transfer, size_t bytes) -> long {
         return !bytes ? 0 : transfer.out(transfer.context, 0, file.node->data, 1) ? 1 : -TU_EFAULT;
     },
     nullptr, nullptr, nullptr};
+struct DeferredOpen {
+    unsigned prepared = 0, released = 0;
+    bool fail = false;
+};
+
+constexpr Operations deferred_contents = [] {
+    Operations operations = contents;
+    operations.open = [](File& file, unsigned) -> long {
+        file.context = const_cast<uint8_t*>(file.node->data);
+        return 0;
+    };
+    operations.open_unlocked = [](File& file, unsigned, const security::Credentials& credentials) -> long {
+        auto& state = *static_cast<DeferredOpen*>(file.context);
+        // Taking the writer here would deadlock if open retained its topology
+        // read lease. Admission pins the object, not a namespace-wide lock.
+        {
+            NamespaceWrite topology;
+            ++state.prepared;
+        }
+        thread::yield();
+        return state.fail ? -TU_EINTR : credentials.user.effective == 123 ? 0 : -TU_EACCES;
+    };
+    operations.release = [](File& file) {
+        if (file.context)
+            ++static_cast<DeferredOpen*>(file.context)->released;
+    };
+    return operations;
+}();
+
 const uint8_t a_data = 'a', b_data = 'b';
 
 Path make_directory(const Path& root, const Path& parent, const char* name, uint64_t inode) {
@@ -68,6 +97,23 @@ void namespace_mutation_test() {
         require(metadata.st_nlink == 2);
         auto* files = create_files();
         require(files);
+        DeferredOpen deferred;
+        auto* deferred_node = namespace_inode(root, 8, TU_S_IFREG | 0444, &deferred_contents,
+                                              reinterpret_cast<const uint8_t*>(&deferred));
+        require(deferred_node && !namespace_link(a, "deferred", *deferred_node));
+        security::Credentials opener;
+        opener.user.effective = 123;
+        deferred.fail = true;
+        for (unsigned attempt = 0; attempt < max_descriptors + 1; ++attempt)
+            require(open(*files, a, "deferred", TU_O_RDONLY, &opener) == -TU_EINTR);
+        require(deferred.prepared == max_descriptors + 1 &&
+                deferred.released == deferred.prepared);
+        deferred.fail = false;
+        const auto prepared_fd = open(*files, a, "deferred", TU_O_RDONLY, &opener);
+        require(prepared_fd == 0); // Failed preparations returned the reserved slot.
+        require(!namespace_unlink(a, "deferred"));
+        release(deferred_node);
+        require(!close(*files, prepared_fd) && deferred.released == deferred.prepared);
         const auto old_fd = open(*files, b, "target", TU_O_RDONLY);
         const auto file_fd = open(*files, a, "file", TU_O_RDONLY);
         require(old_fd >= 0 && file_fd >= 0);

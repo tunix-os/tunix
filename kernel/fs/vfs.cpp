@@ -1093,11 +1093,10 @@ unsigned ready(File& file) {
 void stat(File& file, tunix_stat& output) {
     if (file.node)
         stat(*file.node, output);
-    else {
+    else
         output = {};
-        if (file.operations->stat)
-            file.operations->stat(file, output);
-    }
+    if (file.operations->stat)
+        file.operations->stat(file, output);
 }
 
 long get(Files& files, int fd, uint64_t required, File*& result) {
@@ -1239,6 +1238,8 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         NamespaceRead topology;
         error = prepare();
     }
+    if (!error && file->operations->open_unlocked)
+        error = file->operations->open_unlocked(*file, flags, authority);
     const auto fd = reservation.slots[0];
     Descriptor description{file, TU_RIGHT_ALL, bool(flags & TU_O_CLOEXEC)};
     if (!error && !commit_descriptors(files, reservation, &description))
@@ -1474,7 +1475,7 @@ long seek(File& file, int64_t offset, int origin) {
     if (!position_begin(file, old))
         return -TU_EINTR;
     tunix_stat metadata;
-    stat(*file.node, metadata);
+    stat(file, metadata);
     const int64_t base = origin == TU_SEEK_SET   ? 0
                          : origin == TU_SEEK_CUR ? old
                          : origin == TU_SEEK_END ? metadata.st_size

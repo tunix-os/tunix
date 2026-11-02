@@ -149,3 +149,23 @@ Production BIOS/UEFI loader tests exercise the adapter and confinement; host
 sanitizer tests cover size/error translation. See observation-compatibility.md.
 The userspace filesystem bridge, supervised provider and selected /proc/sys
 views remain to implement; this slice is not a full source-port qualification.
+
+Bridge groundwork: VFS now has fallible open_unlocked preparation before FD
+publication and outside topology locks. The kernel namespace self-test acquires
+the topology writer from that hook, yields, and checks credential forwarding,
+257 interrupted preparation rollbacks, FD-slot reuse and retained-node cleanup.
+The immutable-manifest/per-open-snapshot design is recorded in
+observation-compatibility.md. No remote filesystem is published yet.
+
+The servicefs trusted backend is now implemented, with bounded immutable manifests,
+per-open snapshots, interruptible deadlines, late-reply rejection, explicit mount
+retirement and retained-backing quotas. Kernel-thread-provider self-tests cover
+live VFS/queue/lifetime behavior; userspace authority/transport and supervision
+are still pending. The user chose per-process mount namespaces before connecting compatibility
+publication and requested a plan/design review. See mount-namespaces-plan.md;
+namespace semantics and authority choices remain proposed, not implemented.
+
+Backend validation passed in full host tests and BIOS/UEFI userspace self-tests,
+including a real five-second expiry and late-reply rejection. Evidence:
+build/servicefs-{host-final,final-namespace,uefi}.log. These use a kernel-thread
+provider and do not qualify an authenticated userspace transport.

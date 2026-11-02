@@ -84,6 +84,8 @@ struct Operations {
     void (*release)(File&);
     unsigned (*ready)(File&) = nullptr;
     ipc::PollSource* (*source)(File&) = nullptr;
+    // Overrides node metadata for per-open snapshots; also supplies anonymous metadata.
+    // Must not block or mutate the file position.
     void (*stat)(File&, tunix_stat&) = nullptr;
     bool write_empty = false;  // Message sockets may enqueue an empty record.
     bool transferable = false; // Anonymous leaf objects only; no outgoing file references.
@@ -99,6 +101,12 @@ struct Operations {
     // Nonfailing post-publication notification, outside namespace/table locks.
     // Unlike open(), this never runs for a descriptor installation rollback.
     void (*opened)(File&, unsigned) = nullptr;
+    // Fallible preparation after pathname authorization/topology unlock, before
+    // descriptor publication. The owning Path pins the resolved object across
+    // rename/detach. Service backends may wait here without namespace/table locks;
+    // release() must reclaim partial state on any failure. Unlike opened(), this
+    // runs before the descriptor is visible and cannot report success early.
+    long (*open_unlocked)(File&, unsigned, const security::Credentials&) = nullptr;
 };
 
 struct File {

@@ -37,7 +37,12 @@ descriptor transfer, scoped
 services, shared backing/rings and bounded POSIX/SysV IPC subsets are implemented;
 writable FAT32/ext2 are implemented; the extensions listed in docs/ipc.md remain
 future work. Native BusyBox sh and its reviewed applets run by default with `make run`;
-`BASH=1` selects Bash, and `BUSYBOX=0` or legacy `BASH=0` selects keytest. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/userspace.md` for the
+`BASH=1` selects Bash, and `BUSYBOX=0` or legacy `BASH=0` selects keytest. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/observation-compatibility.md`
+before changing servicefs: its trusted backend has bounded immutable manifests,
+per-open snapshots and mount retirement; userspace publication is not connected yet.
+Service RPC belongs in fallible open_unlocked preparation, outside topology/table
+locks and before FD publication. Retained old directories cannot reconnect to a
+replacement mount. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
 ## Development hosts (2026-10-29)

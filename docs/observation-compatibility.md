@@ -45,3 +45,55 @@ and selected /proc and /sys views. It must use fixed publication authority,
 credential-filtered observations, bounded per-open snapshots and explicit peer
 retirement. It must not put userspace IPC beneath VFS namespace or descriptor
 locks. Full upstream source-port validation follows those views.
+
+## Filesystem bridge integration boundary
+
+The bridge will publish a bounded immutable directory manifest for each provider
+incarnation. Lookup and enumeration use cached kernel objects. A regular-file
+open obtains an immutable per-open text snapshot from the provider, then read,
+pread, seek and stat use that snapshot without further IPC. There will be no
+executable mapping, symlink, mutation or device authority through this bridge.
+
+`vfs::Operations::open_unlocked` is the fallible preparation boundary after
+pathname resolution/permission checking and namespace unlock, before descriptor
+publication. It receives the opener's credential snapshot and retains the owning
+Path. Namespace rename/detach cannot free that object while a request waits.
+A failed preparation invokes normal File release and returns the reserved FD slot.
+The existing `open` callback still runs under topology protection; it must not
+perform service RPC. The nonfailing `opened` callback remains post-publication.
+
+For a provider incarnation, pending requests need bounded slots, deadlines,
+interruptible cancellation and non-reused request IDs. A reply after cancellation
+must not complete a newer request. Provider exit detaches its mount, rejects new
+requests, and wakes pending opens with an error. Already completed immutable file
+snapshots remain readable, but neither an old directory nor a pending request may
+silently attach to a replacement provider. Replacement publishes a new mount and
+new identity. Manifest and snapshot backing remain charged until final path/file
+retirement, including retained directory descriptors.
+
+Initial views will contain public hardware inventory only. Private process data
+must wait for a request-scoped kernel authorization design; the service will not
+receive blanket authority to impersonate callers or read foreign argv/credentials.
+Normal boot will not implicitly enable the optional compatibility provider.
+
+The trusted backend is implemented in `kernel/fs/servicefs.cpp`, with its internal
+API in `kernel/include/kernel/servicefs.hpp`. It is not yet exposed to userspace
+or connected to a signed provider. Its immutable manifests admit 32 nodes, with
+parents preceding children and no symlinks or writable/executable nodes. Each
+instance permits eight pending opens, 32 retained snapshots of at most 64 KiB,
+and eight transient reply buffers; at most eight instances may remain retained.
+These are explicit bounds, not claims of a general-purpose FUSE implementation.
+
+Open waits are interruptible with a five-second deadline. Transport copyout can
+requeue the same fetched request. Replies are allocated and copied outside the
+broker lock, then published only if the exact pending identity still exists.
+Duplicate, cancelled and retired replies cannot affect later opens. File metadata
+and SEEK_END use the description's snapshot length, while pathname metadata has
+no materialized snapshot length. Completed snapshots retain their mount backing.
+
+Kernel self-tests exercise the production backend with a kernel-thread provider:
+request/requeue/reply, failed read copyout, snapshot fstat/seek/read, timeout and
+late reply, queue/instance limits, provider retirement during open, retained data,
+and replacement mounts with stale directory handles. This qualifies the backend
+lifetime machinery, not userspace authentication, supervisor restart, or /proc/sys
+format compatibility. Those integrations remain pending.

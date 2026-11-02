@@ -1,3 +1,4 @@
+#include <kernel/servicefs.hpp>
 #include <tunix/loader_handoff.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <tunix/checked_copy.h>
@@ -1908,6 +1909,7 @@ bool start() {
 #if TUNIX_SELF_TESTS
                    vfs::namespace_self_test();
                    vfs::namespace_mutation_test();
+                   servicefs::self_test();
                    cache::self_test();
 #endif
                    fat32::boot_test();
