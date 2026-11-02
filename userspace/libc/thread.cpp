@@ -319,8 +319,18 @@ void complete(Control* c) {
     __builtin_trap();
 }
 
+// Capture before unmasking application signals or entering application code.
+// A TCB pin alone cannot stop the kernel from retiring/reusing a numeric TID.
+void capture_clock_identity(Control& c) {
+    if (raw(TU_CLOCK_REFERENCE, TU_CLOCK_IDENTITY, uintptr_t(&c.clock_target)))
+        _exit(127);
+    __atomic_store_n(&c.clock_ready, 1u, __ATOMIC_RELEASE);
+    wake(&c.clock_ready);
+}
+
 int child(void* argument) {
     auto* c = static_cast<Control*>(argument);
+    capture_clock_identity(*c);
     raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&c->signal_mask), 0, sizeof(sigset_t));
     pthread_exit(c->start(c->argument));
 }
@@ -466,6 +476,7 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
     c->references = 0;
     c->life = Life::running;
     c->kernel_tid = gettid();
+    capture_clock_identity(*c);
     if (!prepare_slot() || !publish(c))
         _exit(127);
     if (raw(TU_ARCH_PRCTL, 0x1002, uintptr_t(c)) ||
@@ -587,6 +598,32 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     if (last)
         exit(0);
     thread_exit();
+}
+
+int pthread_getcpuclockid(pthread_t id, clockid_t* result) {
+    if (!result)
+        return EINVAL;
+    registry.lock();
+    auto* c = lookup(id);
+    if (!c || c->life == Life::exiting || c->life == Life::exited) {
+        registry.unlock();
+        return ESRCH;
+    }
+    __atomic_add_fetch(&c->references, 1u, __ATOMIC_RELAXED);
+    registry.unlock();
+    while (!__atomic_load_n(&c->clock_ready, __ATOMIC_ACQUIRE))
+        wait(&c->clock_ready, 0);
+    const auto value = raw(TU_CLOCK_REFERENCE, TU_CLOCK_LOOKUP, uintptr_t(&c->clock_target));
+    registry.lock();
+    __atomic_sub_fetch(&c->references, 1u, __ATOMIC_RELEASE);
+    wake(&c->references);
+    queue_candidate(c);
+    registry.unlock();
+    notify_reaper();
+    if (value < 0)
+        return int(-value);
+    *result = int(value);
+    return 0;
 }
 
 int pthread_join(pthread_t id, void** result) {
@@ -797,6 +834,7 @@ extern "C" void __tunix_thread_postfork(long result) {
         if (survivor->reclaimer == Reclaimer::join_claimed)
             survivor->reclaimer = Reclaimer::joinable;
         survivor->kernel_tid = gettid();
+        capture_clock_identity(*survivor);
         // POSIX preserves the calling thread's identity across fork. All other
         // slots retain their generation counters so vanished identities stay stale.
         const unsigned index = survivor->identity & (capacity - 1);

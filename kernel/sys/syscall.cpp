@@ -37,13 +37,21 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
+    case TU_CLOCK_REFERENCE:
+        if (c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return clock_reference(a, b);
     case TU_USAGE_QUERY:
         if (b || c || d || e || frame.r9)
             return -TU_EINVAL;
         return usage_query(a);
     case TU_CLOCK_GETRES: {
-        if (a > TU_CLOCK_THREAD_CPUTIME)
-            return -TU_EINVAL;
+        if (a > TU_CLOCK_THREAD_CPUTIME) {
+            if (a > INT32_MAX)
+                return -TU_EINVAL;
+            if (auto error = referenced_clock(int32_t(a), nullptr))
+                return error;
+        }
         const auto ns = clock::resolution_ns();
         const tunix_timespec resolution{int64_t(ns / 1000000000), int64_t(ns % 1000000000)};
         return !b || copy_to(*p.space, b, &resolution, sizeof(resolution)) ? 0 : -TU_EFAULT;
@@ -244,8 +252,12 @@ long dispatch(x86::InterruptFrame& frame) {
         } else if (a == TU_CLOCK_PROCESS_CPUTIME || a == TU_CLOCK_THREAD_CPUTIME) {
             if (auto error = cpu_clock(unsigned(a), now))
                 return error;
-        } else
-            return -TU_EINVAL;
+        } else {
+            if (a > INT32_MAX)
+                return -TU_EINVAL;
+            if (auto error = referenced_clock(int32_t(a), &now))
+                return error;
+        }
         const tunix_timespec time{int64_t(now / 1000000000), int64_t(now % 1000000000)};
         return copy_to(*p.space, b, &time, sizeof(time)) ? 0 : -TU_EFAULT;
     }

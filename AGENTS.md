@@ -56,6 +56,7 @@ native MWAITX, INVPCID, AVX-512 and CET but no PCID in the validated profile.
 Its same-LLC placement is vCPUs 1/2, split-LLC 1/9, SMT siblings 1/17,
 and helpers 0,8,16,24. These CPU numbers apply only on the 9950X.
 
+Use `-j32` for ordinary builds on the 9950X; reselect build parallelism on other hosts.
 Run directly on the host. Performance VMs use two vCPUs and run sequentially,
 without concurrent builds or stress. Recheck topology when switching systems.
 Preserve affinity reports. Pinning prevents migration, not unrelated host work.
@@ -124,6 +125,12 @@ with successful registry removal under the relationship lock. Preserve failed
 copyout, automatic-collection and reparenting semantics. test-libc-usage covers
 production libc conversion/error boundaries; test-process-info covers live POSIX
 accounting. Scheduler self-tests force the sampling RPC on every online CPU.
+CPU-clock lookup uses a 256-entry process-bound weak-reference table, inherited
+on fork and retained by exec. Tokens never wrap/reuse; task references include
+the kernel thread incarnation, not only TID slot generation. Permissions are
+rechecked on reads. Remote sampling pins placement only after observing on-stack
+ownership, then drops locks before RPC. test-clock-references covers cache/floor/
+capacity policy; production tests cover stale IDs, exec rekey and authority.
 Mode writers require IF clear and cannot run from NMI/MC/DF. Device providers must
 explicitly classify borrowed DMA RAM; cache type does not identify resident RAM.
 Do not relabel v1 scheduled time as user/system time or mapped backing as RSS.

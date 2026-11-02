@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <tunix/usage.h>
+#include <tunix/cpu_clock.h>
 #include <string.h>
 
 namespace {
@@ -116,7 +117,150 @@ void* clock_worker(void*) {
     return nullptr;
 }
 
+struct ClockWorker {
+    uint32_t stop = 0;
+    tunix_clock_target identity{};
+};
+
+void* clock_target_worker(void* pointer) {
+    auto& worker = *static_cast<ClockWorker*>(pointer);
+    check(!tunix_syscall6(TU_CLOCK_REFERENCE, TU_CLOCK_IDENTITY, uintptr_t(&worker.identity), 0, 0,
+                          0, 0),
+          "worker clock identity");
+    while (!__atomic_load_n(&worker.stop, __ATOMIC_ACQUIRE)) {
+        for (unsigned i = 0; i < 10000; ++i)
+            asm volatile("" ::: "memory");
+        tunix_syscall6(TU_YIELD, 0, 0, 0, 0, 0, 0);
+    }
+    return nullptr;
+}
+
+void* clock_exec_worker(void*) {
+    char* args[] = {const_cast<char*>("child"), const_cast<char*>("clock-thread-rekey"), nullptr};
+    char* env[] = {nullptr};
+    execve("/bin/child", args, env);
+    _exit(254);
+}
+
+void clock_reference_tests() {
+    clockid_t self, again;
+    errno = EBUSY;
+    check(!clock_getcpuclockid(0, &self) && errno == EBUSY, "self clock lookup direct error ABI");
+    check(!clock_getcpuclockid(getpid(), &again) && self == again, "clock reference deduplication");
+    check(clock_getcpuclockid(-1, &again) == EINVAL && errno == EBUSY, "clock negative PID");
+    check(clock_getcpuclockid(0, nullptr) == EINVAL, "clock null result");
+    timespec value{}, resolution{};
+    check(!clock_gettime(self, &value) && !clock_getres(self, &resolution),
+          "referenced process clock");
+    clockid_t previous_clock = 0;
+    tunix_clock_target previous_target{};
+    for (unsigned round = 0; round < 12; ++round) {
+        ClockWorker worker;
+        pthread_t thread;
+        check(!pthread_create(&thread, nullptr, clock_target_worker, &worker),
+              "clock target create");
+        clockid_t clock_id;
+        errno = EBUSY;
+        check(!pthread_getcpuclockid(thread, &clock_id) && errno == EBUSY,
+              "pthread clock captures startup generation");
+        check(!pthread_getcpuclockid(thread, &again) && again == clock_id, "pthread clock dedup");
+        if (previous_clock) {
+            check(clock_gettime(previous_clock, &value) == -1 && errno == EINVAL,
+                  "old thread clock never retargets after reuse");
+            check(tunix_syscall6(TU_CLOCK_REFERENCE, TU_CLOCK_LOOKUP, uintptr_t(&previous_target),
+                                 0, 0, 0, 0) == -TU_ESRCH,
+                  "old native generation never aliases a new thread");
+        }
+        uint64_t last = 0;
+        for (unsigned sample = 0; sample < 100; ++sample) {
+            const auto error = clock_gettime(clock_id, &value);
+            if (error || ns(value) < last)
+                printf("clock-reference: error=%d errno=%d before=%llu after=%llu\n", error, errno,
+                       (unsigned long long)last, (unsigned long long)ns(value));
+            check(!error && ns(value) >= last, "remote thread clock monotonic during migration");
+            last = ns(value);
+        }
+        __atomic_store_n(&worker.stop, 1u, __ATOMIC_RELEASE);
+        check(!pthread_join(thread, nullptr), "clock target join");
+        previous_clock = clock_id;
+        previous_target = worker.identity;
+        check(clock_gettime(clock_id, &value) == -1 && errno == EINVAL,
+              "retired thread clock stale");
+        check(clock_getres(clock_id, nullptr) == -1 && errno == EINVAL, "stale clock resolution");
+        check(pthread_getcpuclockid(thread, &again) == ESRCH, "stale pthread clock lookup");
+        check(tunix_syscall6(TU_CLOCK_REFERENCE, TU_CLOCK_LOOKUP, uintptr_t(&worker.identity), 0, 0,
+                             0, 0) == -TU_ESRCH,
+              "retired kernel thread generation stale");
+    }
+    for (unsigned round = 0; round < 4; ++round) {
+        int gate[2];
+        check(!pipe(gate), "clock child gate");
+        auto child = fork();
+        check(child >= 0, "clock child fork");
+        if (!child) {
+            close(gate[1]);
+            check(!clock_gettime(self, &value), "fork inherits parent reference");
+            char byte;
+            check(read(gate[0], &byte, 1) == 1, "clock child release");
+            _exit(0);
+        }
+        close(gate[0]);
+        clockid_t child_clock;
+        check(!clock_getcpuclockid(child, &child_clock) && !clock_gettime(child_clock, &value),
+              "live foreign process clock");
+        check(write(gate[1], "x", 1) == 1, "release clock child");
+        close(gate[1]);
+        collect(child);
+        check(clock_gettime(child_clock, &value) == -1 && errno == EINVAL,
+              "dead process clock stale");
+    }
+    const auto confined = fork();
+    check(confined >= 0, "clock confined fork");
+    if (!confined) {
+        check(!tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0), "clock capability entry");
+        check(clock_gettime(self, &value) == -1 && errno == EPERM,
+              "inherited clock loses authority");
+        check(clock_getcpuclockid(getppid(), &again) == EPERM, "confined foreign clock lookup");
+        check(!clock_getcpuclockid(0, &again) && !clock_gettime(again, &value),
+              "confined own clock");
+        _exit(0);
+    }
+    collect(confined);
+    const auto unprivileged = fork();
+    check(unprivileged >= 0, "clock credential fork");
+    if (!unprivileged) {
+        check(!setuid(1234), "clock drop credentials");
+        check(clock_gettime(self, &value) == -1 && errno == EPERM,
+              "read rechecks changed credentials");
+        check(clock_getcpuclockid(getppid(), &again) == EPERM, "lookup permission denial");
+        check(!clock_getcpuclockid(0, &again) && !clock_gettime(again, &value),
+              "unprivileged own clock");
+        _exit(0);
+    }
+    collect(unprivileged);
+    const auto rekey = fork();
+    check(rekey >= 0, "thread rekey fork");
+    if (!rekey) {
+        clockid_t leader;
+        check(!pthread_getcpuclockid(pthread_self(), &leader), "original leader clock");
+        int transfer[2];
+        check(!pipe(transfer), "leader clock transfer");
+        check(write(transfer[1], &leader, sizeof(leader)) == sizeof(leader), "save leader clock");
+        check(dup2(transfer[0], 198) == 198, "leader clock inherited descriptor");
+        close(transfer[0]);
+        close(transfer[1]);
+        pthread_t worker;
+        check(!pthread_create(&worker, nullptr, clock_exec_worker, nullptr),
+              "nonleader exec worker");
+        for (;;)
+            sleep_interval();
+    }
+    collect(rekey);
+    print("userspace: process-bound CPU clock references passed\n");
+}
+
 void posix_accounting_tests() {
+    clock_reference_tests();
     auto invalid = usage();
     invalid.reserved = 1;
     check(tunix_usage_query(&invalid) == -1 && errno == EINVAL, "usage reserved validation");
@@ -514,6 +658,10 @@ extern "C" void process_accounting_tests() {
         int channel[2];
         check(!pipe(channel), "exec observation pipe");
         check(write(channel[1], &saved, sizeof(saved)) == sizeof(saved), "save exec counters");
+        clockid_t saved_clock;
+        check(!clock_getcpuclockid(0, &saved_clock), "create exec-persistent clock");
+        check(write(channel[1], &saved_clock, sizeof(saved_clock)) == sizeof(saved_clock),
+              "save exec clock reference");
         check(dup2(channel[0], 197) == 197, "exec inherited descriptor");
         close(channel[0]);
         close(channel[1]);

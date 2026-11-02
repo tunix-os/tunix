@@ -888,12 +888,13 @@ void rekey_task(Task& task) {
     __atomic_store_n(&task.visible, true, __ATOMIC_RELEASE);
 }
 
-Task* lookup_task(int32_t pid, int32_t tid) {
+Task* lookup_task(int32_t pid, int32_t tid, uint64_t incarnation) {
     Task* result = nullptr;
     identities.visit(uint32_t(tid), [&](IdRecord& record) {
         auto* task = record.task;
         if (task && task->process->pid == pid &&
             __atomic_load_n(&task->visible, __ATOMIC_ACQUIRE) &&
+            (!incarnation || thread::id(*task->thread).value == incarnation) &&
             __atomic_load_n(&task->process->state, __ATOMIC_ACQUIRE) != State::building) {
             auto refs = __atomic_load_n(&task->references, __ATOMIC_RELAXED);
             do {

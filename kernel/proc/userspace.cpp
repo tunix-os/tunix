@@ -241,6 +241,12 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         return nullptr;
     }
     if (parent && !controlled_service) {
+        if (!parent->clock_lock.lock()) {
+            put(*p);
+            return nullptr;
+        }
+        p->clocks = parent->clocks;
+        parent->clock_lock.unlock();
         {
             LockedIrq guard(parent->authority_lock);
             p->credentials = parent->credentials;

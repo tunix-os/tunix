@@ -126,8 +126,8 @@ The CPU modes follow actual scheduler and privilege transitions:
   starts at its local scheduler initialization, not at reset.
 - Process totals include exited threads and survive exec and zombie retention.
   Fork receives a fresh owner/account. Per-thread timelines are retained through
-  kernel thread retirement. Current-thread CPU clocks expose those counters;
-  public per-thread enumeration and lookup of other threads' clocks remain pending. IRQ time is observable but
+  kernel thread retirement. Current-thread and referenced thread clocks expose
+  those counters; public per-thread enumeration remains pending. IRQ time is observable but
   excluded from the user-plus-kernel CPU time intended for `ps` TIME.
 
 Counters use Tunix's qualified common TSC or its normal reference-clock fallback.
@@ -161,8 +161,7 @@ ownership support POSIX wrappers without adopting Linux `/proc` or BSD
 `kinfo_proc` layouts. Version 1 requires its exact size; extending records requires
 an explicit version negotiation/update while preserving v1 support.
 
-Remaining extensions include clock lookup for other processes/threads, peak
-resident usage, per-thread enumeration, runnable/sleeping state, terminal device
+Remaining extensions include peak resident usage, per-thread enumeration, runnable/sleeping state, terminal device
 identity, and load averages. Self/collected-child usage and current process/thread
 CPU clocks are implemented as described below. None is synthesized from a vaguely
 similar counter. `ps`/`top` must initially label the supported measurements honestly
@@ -227,13 +226,12 @@ Resolution is the selected clocksource period rounded up to an integer
 nanosecond, not a read-overhead or accuracy guarantee. Kernel/IRQ attribution,
 clocksource calibration, cross-CPU sampling and host descheduling retain the
 limits described above. CPU clocks exclude IRQ time. Userspace-service execution
-is charged to that service, not added to its clients. Thread clocks have no public
-cross-thread lookup yet; CPU timers, clock setting and CPU-time resource limits
-remain unsupported. Do not infer full POSIX CPU-time option support from these
+is charged to that service, not added to its clients. CPU timers, clock setting
+and CPU-time resource limits remain unsupported. Do not infer full POSIX CPU-time option support from these
 functions; no complete-option feature macro is advertised.
 
-Remaining compatibility work is safe `clock_getcpuclockid`/`pthread_getcpuclockid`
-lookup and standard `ps` metadata, selection and formatting. Preserve v1/v2
+Remaining compatibility work includes standard `ps` metadata, selection and
+formatting. Preserve v1/v2
 observation layouts when adding those fields. POSIX specifies `ps` behavior, not
 Tunix's process-table transport or `top`. Argument disclosure and terminal
 identity need explicit contracts; unsupported measurements must not become zero.
@@ -243,6 +241,63 @@ Reference contracts: [POSIX getrusage](https://man7.org/linux/man-pages/man3/get
 [POSIX clock](https://man7.org/linux/man-pages/man3/clock.3p.html), and
 [POSIX clock_getres](https://man7.org/linux/man-pages/man3/clock_getres.3p.html).
 These are the POSIX.1-2017 standard text reproductions, not Linux syscall contracts.
+
+## Process-bound CPU clock references
+
+`clock_getcpuclockid(pid, &clock)` and `pthread_getcpuclockid(thread, &clock)`
+return zero or an error number directly; they do not set errno. The resulting
+signed 32-bit clock IDs work with `clock_gettime` and `clock_getres`, whose normal
+-1/errno convention is unchanged. PID zero selects the caller's process. Invalid
+PIDs/thread lifetimes return ESRCH, forbidden targets EPERM, and null output
+pointers EINVAL. The existing built-in self-clock constants need no table entry.
+
+IDs are process-bound weak references. Each process owns a fixed 256-entry table,
+charged as part of its metadata; lookup/read is bounded and adds no persistent
+process/task pin. Repeated lookup of the same target returns the same ID. Fork
+copies the table, token sequence and observation floors; exec preserves them.
+Copying an integer to an unrelated process does not transfer its interpretation
+or permissions. Same-process threads share the table; cross-process CLONE_VM
+children receive an independent copy. Controlled service launches start empty.
+
+A reference contains the PID plus process identity generation, and optionally a
+TID plus the kernel thread's unique 64-bit incarnation. Slot generation alone is
+insufficient: exec by a non-leader can reuse the leader's TID/identity reservation
+for a different kernel thread. Libc captures the calling thread identity before
+application code starts and refreshes it after fork; a pthread registry pin keeps
+that capture alive through lookup but does not pretend to pin the kernel TID.
+Task-index lookup tests visibility before accessing the kernel-thread pointer.
+
+Every lookup and read checks current authority. The caller may always inspect
+itself and its own threads. An unconfined effective-root caller may inspect other
+processes; another unconfined caller needs its effective UID to match all three
+real/effective/saved target UIDs. Foreign-thread clocks are not exposed. Capability
+mode allows only the caller's process/threads, including after inheriting a foreign
+reference. Permission is a snapshot at lookup/read, not a persistent grant.
+
+Zombie processes and exiting/retired threads are expired targets. Stale/unknown
+clock reads and resolution queries return EINVAL. Exec preserves references to
+surviving identities, but references to terminated or rekeyed threads expire.
+A full table sweeps dead targets before refusing new identities with EAGAIN;
+permission loss alone does not reclaim a live target. Tokens begin at 16, increase
+monotonically, and never wrap or reuse a stale ID. Exhausting the process's 31-bit
+token space returns EOVERFLOW. Existing references remain usable. These are explicit
+resource limits, not a claim to implement the complete POSIX CPU-time options.
+
+Thread sampling uses the atomic bounded publication fast path. A contended reader
+locks the thread briefly: an off-stack thread can be sampled directly; an on-stack
+thread receives a temporary migration pin before the reader releases the lock and
+calls its owning CPU. Acquiring that pin while on-stack excludes a previously
+detached migration. The callback samples with IF clear; pin release restores
+scheduler eligibility. The caller holds a temporary task lease, and no registry or
+clock-table lock spans the RPC. No lock or shared increment was added to hot mode
+transitions. Per-reference observation floors prevent backward returned values
+from bounded cross-CPU clock skew or differently timed IRQ attribution. This does
+not improve clock accuracy or remove the VM host-descheduling limitation.
+
+Native syscall 549 (`TU_CLOCK_REFERENCE`) provides current identity copyout and
+checked identity lookup (`include/tunix/cpu_clock.h`). Lookup returns the clock ID
+in the syscall result, so failed input copy cannot leave a partially published
+output handle. All temporary pins retire before `clock_gettime/getres` copyout.
 
 ## Validation
 
@@ -299,6 +354,21 @@ PAUSE fallbacks. AUTO used hardware waits; the masked profile exposed neither
 wait extension and used PAUSE/park fallback. Logs are
 `build/posix-{host-suite,production,production-uefi,service-mwaitx,service-auto,service-masked}.log`.
 This is functional emulator qualification, not overhead or physical N100 evidence.
+
+Clock-reference validation passed on the 9950X: production BIOS and OVMF,
+full host suite, required MWAITX/AUTO/masked service execution, and masked
+service execution under FIFO and shared-LLC EEVDF. The tests cover immediate
+pthread lookup during startup, dead/reused identities, non-leader exec replacing
+the leader TID, inherited process clocks, permission loss and capability entry.
+Scheduler tests force local/remote sampling with affinity changes. Host policy
+tests cover table exhaustion, token overflow, fork snapshots and observation
+floors. Required MWAITX recorded 1869 worker/220 dispatcher hardware attempts
+with zero PAUSE fallbacks. Logs are `build/clock4-*.log`.
+
+The first OVMF run with CPU-PM enabled stalled before kernel entry; its log is
+`build/clock4-production-uefi-cpu-pm-stall.log`. The successful UEFI run used
+`QEMU_WAIT=none` (CPU-PM disabled). BIOS service profiles separately qualify
+MWAITX. These are functional checks, not performance or physical-hardware results.
 
 ## Native commands
 

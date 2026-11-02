@@ -11,6 +11,7 @@
 #include <kernel/object_index.hpp>
 #include "user_resources.hpp"
 #include <kernel/terminal_control.hpp>
+#include <kernel/clock_references.hpp>
 
 namespace kernel::user {
 constexpr unsigned max_signal_depth = 4;
@@ -133,6 +134,8 @@ struct Process {
     // Final self usage is frozen before zombie publication; children usage is
     // serialized by the registry relationship lock and survives exec.
     account::Usage final_usage, children_usage;
+    thread::Mutex clock_lock;
+    account::ClockReferences clocks;
     uint64_t pending = 0;
     tunix_siginfo info[65]{};
     Actions* actions = nullptr;
@@ -216,7 +219,7 @@ bool job_orphaned(Process&);
 bool register_task(Task&, task_resource::Error*);
 void unregister_task(Task&);
 void rekey_task(Task&);
-Task* lookup_task(int32_t pid, int32_t tid);
+Task* lookup_task(int32_t pid, int32_t tid, uint64_t incarnation = 0);
 void put_task(Task&);
 void retain(Process& process); // Caller already owns a pin; never revive a raw pointer.
 void put(Process& process);
@@ -229,6 +232,8 @@ long process_query(uintptr_t address);
 long system_query(uintptr_t address);
 long usage_query(uintptr_t address);
 long cpu_clock(unsigned kind, uint64_t& value);
+long clock_reference(uint64_t operation, uintptr_t address);
+long referenced_clock(int32_t id, uint64_t* value);
 Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&);
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);

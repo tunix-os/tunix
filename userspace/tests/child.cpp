@@ -3,6 +3,7 @@
 #include <tunix.h>
 #include <tunix/process_info.h>
 #include <tunix/usage.h>
+#include <time.h>
 #include <pthread.h>
 #include <tunix/capability.h>
 
@@ -51,10 +52,24 @@ extern "C" int main(int argc, char** argv, char** envp) {
     if (mxcsr != 0x1f80 || control != 0x037f)
         return 3;
 #if TUNIX_SELF_TESTS || TUNIX_PROCESS_INFO_TEST
+    if (argc == 2 && equal(argv[1], "clock-thread-rekey")) {
+        clockid_t old_leader;
+        timespec value;
+        if (read(198, &old_leader, sizeof(old_leader)) != sizeof(old_leader))
+            return 94;
+        close(198);
+        return clock_gettime(old_leader, &value) == -1 && errno == EINVAL ? 0 : 93;
+    }
     if (argc == 2 && equal(argv[1], "accounting")) {
         tunix_process_info_v2 before{};
         if (read(197, &before, sizeof(before)) != sizeof(before))
             return 97;
+        clockid_t inherited_clock;
+        timespec time;
+        if (read(197, &inherited_clock, sizeof(inherited_clock)) != sizeof(inherited_clock) ||
+            clock_gettime(inherited_clock, &time) ||
+            uint64_t(time.tv_sec) * 1000000000 + time.tv_nsec < before.user_ns + before.kernel_ns)
+            return 95;
         close(197);
         struct tunix_process_query_v2 query{};
         query.version = 2;

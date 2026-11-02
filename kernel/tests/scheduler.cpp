@@ -73,6 +73,9 @@ void stress(void* pointer) {
     auto* child = create(*process, [](void*) { yield(); }, nullptr);
     check(child && join(*child, clock::now() + 2000000000) == WaitResult::ready);
     check(process::usage_sampling_self_test(*process));
+    account::Usage sampled;
+    check(usage_times(*child, sampled, true));
+    check(usage_times(*current(), sampled, true));
     check(reap(*child) && process::destroy(*process));
     __atomic_add_fetch(&test.done, 1u, __ATOMIC_RELEASE);
 }
@@ -433,6 +436,37 @@ void orchestrate(void*) {
         check(reap(*tasks[i]));
     }
     check(test.counter == cpus * 12 && test.done == cpus);
+    if (cpus > 1) {
+        struct ClockProbe {
+            unsigned running = 0, stop = 0;
+        } probe;
+
+        auto* target = create(
+            [](void* pointer) {
+                auto& probe = *static_cast<ClockProbe*>(pointer);
+                __atomic_store_n(&probe.running, 1u, __ATOMIC_RELEASE);
+                while (!__atomic_load_n(&probe.stop, __ATOMIC_ACQUIRE))
+                    x86::pause();
+            },
+            &probe, {1});
+        check(target);
+        const auto deadline = clock::now() + 2000000000;
+        while (!__atomic_load_n(&probe.running, __ATOMIC_ACQUIRE)) {
+            check(clock::now() < deadline);
+            yield();
+        }
+        account::Usage previous;
+        for (unsigned i = 0; i < 32; ++i) {
+            account::Usage sampled;
+            check(usage_times(*target, sampled, true));
+            check(sampled.kernel >= previous.kernel);
+            previous = sampled;
+            check(set_affinity(*target, cpus == 64 ? UINT64_MAX : (1ull << cpus) - 1));
+        }
+        __atomic_store_n(&probe.stop, 1u, __ATOMIC_RELEASE);
+        check(join(*target, clock::now() + 2000000000) == WaitResult::ready);
+        check(reap(*target));
+    }
     check(memory::scaling_self_test());
     steal_test(cpus);
 #if (TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST) || TUNIX_SCHED_SHARED

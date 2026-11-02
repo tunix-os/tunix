@@ -1611,13 +1611,22 @@ test-top test-top-uefi: busybox-default-images
 test: test-libc-usage
 test-libc-usage: $(BUILD_DIR)/tests/libc_usage_test
 	"$<"
-$(BUILD_DIR)/tests/libc_usage.o: userspace/libc/usage.cpp include/tunix/usage.h include/tunix/abi.h include/tunix/resource.h \
+$(BUILD_DIR)/tests/libc_usage.o: userspace/libc/usage.cpp include/tunix/usage.h include/tunix/cpu_clock.h include/tunix/abi.h include/tunix/resource.h \
   userspace/include/sys/resource.h userspace/include/sys/time.h userspace/include/sys/times.h \
   userspace/include/time.h userspace/include/unistd.h userspace/include/tunix.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -ffreestanding -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -nostdinc -isystem "$(shell $(HOST_CXX) -print-file-name=include)" -Iuserspace/include -Iinclude \
 	  -Dgetrusage=tested_getrusage -Dtimes=tested_times -Dclock=tested_clock \
+	  -Dclock_getcpuclockid=tested_clock_getcpuclockid \
 	  -Dsysconf=tested_sysconf -Dclock_gettime=tested_clock_gettime -c "$<" -o "$@"
 $(BUILD_DIR)/tests/libc_usage_test: tests/libc_usage_test.cpp $(BUILD_DIR)/tests/libc_usage.o
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude $^ -o "$@"
+
+.PHONY: test-clock-references
+test: test-clock-references
+test-clock-references: $(BUILD_DIR)/tests/clock_references_test
+	"$<"
+$(BUILD_DIR)/tests/clock_references_test: tests/clock_references_test.cpp kernel/include/kernel/clock_references.hpp include/tunix/cpu_clock.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Ikernel/include -Iinclude "$<" -o "$@"

@@ -188,6 +188,7 @@ AVX in userspace and tests the available SSE state instead.
 | `tcgetpgrp`, `tcsetpgrp`, `tcgetsid` | Controlling-terminal session queries and foreground handoff |
 | `futex` | Targeted WAIT/WAKE, relative WAIT timeout or native absolute-monotonic WAIT, atomic check/enqueue handshake |
 | `clock_gettime`, `clock_getres` | Monotonic, realtime, current process and current thread CPU clocks; clocksource granularity |
+| `clock_getcpuclockid`, `pthread_getcpuclockid` | Process-bound weak references; fork inheritance, exec preservation, current permission checks and stale identity rejection |
 | `getrusage`, `times`, `clock`, `sysconf(_SC_CLK_TCK)` | Self and collected-child user/system CPU time; 100 ticks/second for times, 1,000,000 units/second for clock; see [process accounting](process-observation.md) |
 | `nanosleep`, `sched_yield` | Interruptible sleep with remaining time; explicit scheduling yield |
 | `read`, `write`, `close`, `dup`, `dup2`, `fcntl` | Bootstrap console descriptors; F_GETFD/F_SETFD/CLOEXEC |

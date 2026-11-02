@@ -1,4 +1,5 @@
 #include <tunix/usage.h>
+#include <tunix/cpu_clock.h>
 #include <cassert>
 #include <cerrno>
 #include <cstdint>
@@ -26,6 +27,15 @@ extern "C" long tested_sysconf(int);
 static tunix_usage sample;
 static timespec cpu;
 static bool fail;
+extern "C" int tested_clock_getcpuclockid(int, int*);
+
+extern "C" long tunix_syscall6(long op, uintptr_t command, uintptr_t address, uintptr_t c,
+                               uintptr_t d, uintptr_t e, uintptr_t f) {
+    assert(op == 549 && command == TU_CLOCK_LOOKUP && !c && !d && !e && !f);
+    const auto& target = *reinterpret_cast<const tunix_clock_target*>(address);
+    assert(!target.tid && !target.process_generation && !target.thread_incarnation);
+    return fail ? -EPERM : 17;
+}
 
 extern "C" int tunix_usage_query(tunix_usage* out) {
     assert(out->version == 1 && out->bytes == sizeof(*out) && out->kind == TU_USAGE_PROCESS &&
@@ -49,6 +59,13 @@ extern "C" int tested_clock_gettime(int id, timespec* out) {
 }
 
 int main() {
+    int clock_id = 0;
+    errno = EDOM;
+    assert(!tested_clock_getcpuclockid(42, &clock_id) && clock_id == 17 && errno == EDOM);
+    assert(tested_clock_getcpuclockid(42, nullptr) == EINVAL && errno == EDOM);
+    fail = true;
+    assert(tested_clock_getcpuclockid(42, &clock_id) == EPERM && errno == EDOM);
+    fail = false;
     assert(tested_sysconf(1) == 100);
     assert(tested_sysconf(-1) == -1 && errno == EINVAL);
     Usage usage;

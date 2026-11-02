@@ -29,6 +29,9 @@ void notify(Thread& thread); // IRQ-safe reschedule kick; caller owns its lifeti
 // Asynchronous: pending waits finish timer cleanup on their previous CPU.
 // Workers reject affinity changes. Callers must own a live reference.
 bool set_affinity(Thread& thread, CpuMask mask);
+// Caller owns the thread lifetime. Sleepable context, no locks held. The slow
+// path pins placement only while the target is running, then samples via RPC.
+bool usage_times(Thread&, account::Usage&, bool force_rpc = false);
 CpuMask affinity(const Thread& thread);
 x86::CpuId assigned_cpu(Thread& thread);
 void reschedule();           // Scheduler checkpoint, including preemptible deferred workers.

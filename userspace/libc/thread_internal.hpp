@@ -2,6 +2,7 @@
 #include <pthread.h>
 #include <tunix/tls.h>
 #include <tunix/tls_layout.hpp>
+#include <tunix/cpu_clock.h>
 
 namespace tunix::thread {
 // Runtime-owned TCB. A registry match against the bootstrap prefix is required
@@ -14,6 +15,8 @@ struct Control {
     uint32_t version = TUNIX_PTHREAD_ABI_VERSION;
     uint32_t bytes = sizeof(Control);
     pthread_t identity = 0;
+    tunix_clock_target clock_target{};
+    uint32_t clock_ready = 0;
     uint32_t kernel_tid = 0; // Kernel clears only after retirement and shadow cleanup.
     Life life = Life::preparing;
     Reclaimer reclaimer = Reclaimer::joinable;

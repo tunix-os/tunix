@@ -41,18 +41,9 @@ typedef struct {
 
 typedef uint32_t pthread_once_t;
 
-#define PTHREAD_MUTEX_INITIALIZER                                                                  \
-    {                                                                                              \
-        { 0 }                                                                                      \
-    }
-#define PTHREAD_COND_INITIALIZER                                                                   \
-    {                                                                                              \
-        { 0 }                                                                                      \
-    }
-#define PTHREAD_RWLOCK_INITIALIZER                                                                 \
-    {                                                                                              \
-        { 0 }                                                                                      \
-    }
+#define PTHREAD_MUTEX_INITIALIZER {{0}}
+#define PTHREAD_COND_INITIALIZER {{0}}
+#define PTHREAD_RWLOCK_INITIALIZER {{0}}
 #define PTHREAD_ONCE_INIT 0
 #define PTHREAD_STACK_MIN 16384
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4
@@ -79,6 +70,7 @@ extern "C" {
 #endif
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 pthread_t pthread_self(void);
+int pthread_getcpuclockid(pthread_t, clockid_t*);
 int pthread_equal(pthread_t, pthread_t);
 void pthread_exit(void*) __attribute__((noreturn));
 int pthread_join(pthread_t, void**);

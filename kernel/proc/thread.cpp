@@ -1415,6 +1415,66 @@ x86::CpuId assigned_cpu(Thread& t) {
     return t.cpu;
 }
 
+bool usage_times(Thread& t, account::Usage& out, bool force_rpc) {
+    account::Times sample;
+    if (!force_rpc && t.cpu_time.read(clock::now(), sample)) {
+        out = {sample.user, sample.kernel};
+        return true;
+    }
+    x86::CpuId cpu;
+    {
+        LockedIrq guard(t.lock);
+        if (!t.on_cpu) {
+            // A dispatch must take this lock before becoming a writer.
+            if (!t.cpu_time.read(clock::now(), sample))
+                debug::panic("account", "inactive thread publication unstable");
+            out = {sample.user, sample.kernel};
+            return true;
+        }
+        cpu = t.cpu;
+        __atomic_add_fetch(&t.migration_pins, 1u, __ATOMIC_RELAXED);
+#if TUNIX_SCHED_SHARED
+        shared_affinity(t);
+#endif
+    }
+
+    struct Request {
+        Thread* thread;
+        account::Times value;
+        bool valid = false;
+    } request{&t, {}};
+
+    const bool called = smp::call(
+        cpu,
+        [](void* pointer) {
+            auto& request = *static_cast<Request*>(pointer);
+            auto& target = *request.thread;
+            LockedIrq guard(target.lock);
+            // The pin was acquired on-stack, before any subsequent enqueue/steal.
+            // No pending detached migration can predate that ownership point.
+            if (target.on_cpu && target.cpu.value != x86::current_cpu().id.value)
+                debug::panic("account", "sampled thread migrated while pinned");
+            request.valid = target.cpu_time.read(clock::now(), request.value);
+        },
+        &request);
+    {
+        LockedIrq guard(t.lock);
+        __atomic_sub_fetch(&t.migration_pins, 1u, __ATOMIC_RELAXED);
+#if TUNIX_SCHED_SHARED
+        shared_affinity(t);
+#elif TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+        QueueGuard queue(schedulers[t.fair_cpu]);
+        if (t.fair_linked)
+            update_mobile(schedulers[t.fair_cpu], t);
+#endif
+    }
+    if (called && !request.valid)
+        debug::panic("account", "pinned thread publication unstable");
+    if (called)
+        out = {request.value.user, request.value.kernel};
+    return called;
+}
+
 // Changing affinity requests a handoff; it does not move an executing stack.
 // Pinned timed waiters complete cancellation on their previous CPU first.
 bool set_affinity(Thread& t, CpuMask mask) {

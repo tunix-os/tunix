@@ -3,6 +3,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <tunix/usage.h>
+#include <tunix/cpu_clock.h>
 
 namespace {
 bool query(tunix_usage& value) {
@@ -66,4 +67,16 @@ extern "C" clock_t clock(void) {
     const auto seconds = value.tv_sec * CLOCKS_PER_SEC;
     const auto fraction = value.tv_nsec / 1000;
     return seconds > INT64_MAX - fraction ? -1 : seconds + fraction;
+}
+
+extern "C" int clock_getcpuclockid(pid_t pid, clockid_t* result) {
+    if (!result)
+        return EINVAL;
+    const tunix_clock_target target{pid, 0, 0, 0};
+    const auto id =
+        tunix_syscall6(TU_CLOCK_REFERENCE, TU_CLOCK_LOOKUP, uintptr_t(&target), 0, 0, 0, 0);
+    if (id < 0)
+        return int(-id);
+    *result = int(id);
+    return 0;
 }

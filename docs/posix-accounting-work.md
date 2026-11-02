@@ -9,17 +9,18 @@ process/thread CPU clocks and resolution. The current contracts and validation
 are maintained in [process observation](process-observation.md), rather than
 repeated as an implementation plan here.
 
-The remaining approved delivery groups are:
+Original stage 4 is implemented: process-bound weak clock references, libc
+process/pthread clock lookup, permission/lifetime checks and remote thread
+sampling. Its contracts and explicit capacity/token limits are also recorded in
+[process observation](process-observation.md).
 
-1. Original stage 4: safe `clock_getcpuclockid` and `pthread_getcpuclockid` lookup,
-   with generation/lifetime and permission checks. Preserve the 32-bit clockid_t
-   ABI and avoid indefinitely pinning an object per lookup. Document and commit.
-2. Original stages 5–7: versioned observation metadata for controlling-terminal
-   identity and standard output fields, POSIX `ps` selection/formatting, and the
-   associated validation matrix. Define bounded argument disclosure policy and
-   meaningful EEVDF fields; do not fabricate missing statistics. Document and
-   commit after sequential production and required service profile checks.
+The remaining approved delivery group is original stages 5–7: versioned metadata
+for controlling-terminal identity and standard output fields, POSIX `ps`
+selection/formatting, and the associated validation matrix. Define bounded
+argument disclosure and meaningful EEVDF fields; do not fabricate missing
+statistics. Document and commit after sequential production and required
+service profile checks.
 
 CPU timers, clock setting, CPU-time resource limits, peak RSS and additional
-BSD/Linux rusage fields are separate extensions; do not advertise a complete
-POSIX CPU-time option or full compatibility from the implemented subset.
+BSD/Linux rusage fields are separate extensions. Do not advertise complete POSIX
+CPU-time options or whole-OS compatibility from this implemented subset.
