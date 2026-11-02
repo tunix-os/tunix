@@ -27,6 +27,12 @@ void self_test() {
     for (unsigned disk = 0; disk < 2; ++disk) {
         ReadOnlyView whole, first, alias, second;
         const auto& device = *block::device(disk);
+        auto metadata = [&] {
+            struct tunix_hardware_query query{};
+            query.kind = TU_HARDWARE_BLOCK_MEDIA;
+            require(!block::observation::query(query) && query.count > disk);
+            return query.records.media[disk];
+        };
         auto* backing = cache::block_object(device);
         require(backing);
         constexpr uint64_t scratch_lba = 16384, scratch_page = scratch_lba / 8;
@@ -66,7 +72,14 @@ void self_test() {
         require(!cache::acquire(*backing, scratch_page, page) && !page.writable());
         page.reset();
         require(cache::flush(*backing) == -TU_EROFS && !backing->failure);
-        require(discover(whole.reader(), state->workspace, state->catalog) == Error::none);
+        require(whole.discover(state->workspace, state->catalog) == Error::none);
+        const auto read_lease = metadata().lease;
+        require(read_lease && !(metadata().flags & TU_MEDIA_WRITE_OWNER));
+        ReadOnlyView peer;
+        require(!peer.open_disk(device) && peer.discover(state->workspace, state->catalog) == Error::none);
+        require(metadata().lease == read_lease);
+        peer.reset();
+        require(metadata().lease == read_lease);
         const auto& catalog = state->catalog;
         require(catalog.count == 2 && catalog.format == (disk ? Format::mbr : Format::gpt));
         require(catalog.entries[0].first == 2049 && catalog.entries[0].sectors == 17 &&
@@ -76,6 +89,7 @@ void self_test() {
         require(!whole.slice(catalog.entries[1], second));
         // Slices retain the physical cache identity after their parent closes.
         whole.reset();
+        require(metadata().lease == read_lease);
         for (unsigned i = 0; i < 2; ++i) {
             auto& view = i ? second : first;
             require(!view.read(1, state->bytes, sizeof(state->bytes)));
@@ -95,7 +109,9 @@ void self_test() {
         second.reset();
         require(block::submit(device, {block::Operation::flush, 0, 0, 0}, nullptr, refused) ==
                 block::Error::busy); // The final slice still owns admission.
+        require(metadata().lease == read_lease);
         alias.reset();
+        require(!metadata().flags);
 
         // Last-owner release permits writes again. Restore the disposable sector
         // and fence it; the host still requires byte-for-byte unchanged media.
@@ -119,12 +135,6 @@ void self_test() {
                 block::Error::busy);
         require(block::submit(device, {block::Operation::flush, 0, 0, 0}, nullptr, refused) ==
                 block::Error::busy);
-        auto metadata = [&] {
-            struct tunix_hardware_query query{};
-            query.kind = TU_HARDWARE_BLOCK_MEDIA;
-            require(!block::observation::query(query) && query.count > disk);
-            return query.records.media[disk];
-        };
         require(writer.discover(state->workspace, state->catalog) == Error::none);
         require(metadata().flags & TU_MEDIA_CATALOG_KNOWN);
         const auto first_lease = metadata().lease;

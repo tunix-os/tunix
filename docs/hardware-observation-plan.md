@@ -67,7 +67,8 @@ Status (2026-11-02): checkpoints 1 and 2 are in progress. CPU/PCI base and
 additive detail queries, registered block geometry and a general managed-USB2
 inventory are implemented. lscpu/lspci/lsblk/lsusb provide text/JSON output.
 Remaining inventory work: live PCI provider binding, selectable columns/filters,
-shared-read-only catalog publication, arbitrary mount paths, and USB interface summaries.
+read-only filesystem/mount associations, arbitrary mount paths, and USB interface summaries.
+Shared read-only catalog publication and final-reader invalidation are implemented.
 Writable views now publish partition/filesystem/mount associations with invalidation
 before mutation/release and truthful detach-versus-retained-file lifetimes. CPU
 features are a documented bounded summary, not every CPUID leaf. USB coverage is
@@ -99,8 +100,8 @@ and Intel UEFI. Evidence: build/hardware-{final-*,usb-*,service-execution,observ
 
 ## Next inventory integration
 
-Extend catalog publication to shared read-only views without letting one view's
-retirement invalidate another owner's current metadata. Arbitrary mount paths
+Extend filesystem/mount associations to shared read-only views without assuming
+that a partition has only one mount incarnation. Arbitrary mount paths
 must follow current namespace topology, not cached names that can survive rename.
 No observer may probe media or hold descriptor locks across backend work.
 
@@ -108,3 +109,6 @@ Live PCI binding needs publication by actual acquisition/grant/retirement owners
 not a lookup of matching policy or firmware reservations. Keep mutable binding
 observations separate from the immutable PCI discovery kinds and preserve stale
 incarnation detection. Device authority and observation IDs remain distinct.
+
+Shared-reader catalog validation passed under ASan/UBSan, MBR/GPT BIOS/UEFI I/O,
+and ext2/FAT32 writable transition tests (build/block-readonly-*.log).

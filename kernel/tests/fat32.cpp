@@ -26,7 +26,7 @@ void boot_test() {
     partition::ReadOnlyView whole;
     auto* disk = block::device(0);
     require(disk && !whole.open_disk(*disk));
-    require(partition::discover(whole.reader(), scratch->work, scratch->catalog) ==
+    require(whole.discover(scratch->work, scratch->catalog) ==
             partition::Error::none);
     require(scratch->catalog.count == 1);
     vfs::Path covered;

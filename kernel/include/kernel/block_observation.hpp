@@ -6,17 +6,38 @@
 
 namespace kernel::block::observation {
 // Copied descriptive state, externally serialized. A catalog is published only
-// from a fully validated parser result while a trusted view excludes whole-medium mutation. The view withdraws before
-// returning that exclusion. Observational leases never authorize disk access.
+// from a fully validated parser result while trusted views exclude whole-medium
+// mutation. Each view withdraws its reference before returning that exclusion.
+// Observational leases never authorize disk access.
 class Registry {
 public:
-    uint64_t publish(unsigned disk, const Geometry& geometry, const partition::Catalog& table) {
-        if (disk >= max_devices || table.count > partition::capacity || media_[disk].lease ||
-            next_id_ > UINT64_MAX - table.count - 1 || !advance())
+    uint64_t publish(unsigned disk, const Geometry& geometry, const partition::Catalog& table,
+                     bool writable = true) {
+        if (disk >= max_devices || table.count > partition::capacity)
+            return 0;
+        if (media_[disk].lease) {
+            if (writable || (media_[disk].flags & TU_MEDIA_WRITE_OWNER) ||
+                media_[disk].partitions != table.count)
+                return 0;
+            // Independent frozen readers share the same immutable epoch. Compare
+            // all exposed fields before sharing an existing publication.
+            for (unsigned i = 0; i < table.count; ++i) {
+                const auto& a = entries_[disk][i];
+                const auto& b = table.entries[i];
+                if (a.number != b.number || a.first != b.first || a.sectors != b.sectors ||
+                    a.sector_bytes != geometry.sector_bytes ||
+                    a.format !=
+                        (table.format == partition::Format::mbr ? TU_PART_MBR : TU_PART_GPT))
+                    return 0;
+            }
+            return retain(media_[disk].lease) ? media_[disk].lease : 0;
+        }
+        if (next_id_ > UINT64_MAX - table.count - 1 || !advance())
             return 0;
         const auto lease = ++next_id_;
         media_[disk] = {disk + 1, lease, table.count,
-                        TU_MEDIA_CATALOG_KNOWN | TU_MEDIA_WRITE_OWNER};
+                        uint32_t(TU_MEDIA_CATALOG_KNOWN | (writable ? TU_MEDIA_WRITE_OWNER : 0))};
+        references_[disk] = 1;
         for (unsigned i = 0; i < table.count; ++i) {
             const auto& e = table.entries[i];
             entries_[disk][i] = {++next_id_,
@@ -35,11 +56,25 @@ public:
         return lease;
     }
 
+    bool retain(uint64_t lease) {
+        for (unsigned disk = 0; disk < max_devices; ++disk)
+            if (lease && media_[disk].lease == lease &&
+                !(media_[disk].flags & TU_MEDIA_WRITE_OWNER)) {
+                if (references_[disk] == UINT32_MAX)
+                    return false;
+                ++references_[disk];
+                return true;
+            }
+        return false;
+    }
+
     bool withdraw(uint64_t lease) {
-        for (auto& medium : media_)
-            if (lease && medium.lease == lease) {
-                (void)advance(); // Withdrawal must precede owner reuse even at exhaustion.
-                medium = {};
+        for (unsigned disk = 0; disk < max_devices; ++disk)
+            if (lease && media_[disk].lease == lease) {
+                if (--references_[disk])
+                    return true;
+                (void)advance(); // Still clear claims when generation space is exhausted.
+                media_[disk] = {};
                 return true;
             }
         return false;
@@ -148,13 +183,15 @@ private:
         return true;
     }
 
+    unsigned references_[max_devices]{};
     tunix_block_media media_[max_devices]{};
     tunix_partition_record entries_[max_devices][partition::capacity]{};
     uint64_t generation_ = 1, next_id_ = 0;
     bool exhausted_ = false;
 };
 
-uint64_t publish(const Device&, const partition::Catalog&);
+uint64_t publish(const Device&, const partition::Catalog&, bool writable = true);
+bool retain(uint64_t lease);
 void withdraw(uint64_t lease);
 uint64_t select(uint64_t lease, const partition::Entry&);
 void filesystem(uint64_t id, unsigned type, uint64_t mount_device);

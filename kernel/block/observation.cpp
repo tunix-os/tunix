@@ -7,14 +7,19 @@ constinit Registry registry;
 constinit SpinLock lock;
 }
 
-uint64_t publish(const Device& device, const partition::Catalog& catalog) {
+uint64_t publish(const Device& device, const partition::Catalog& catalog, bool writable) {
     unsigned index = 0;
     while (index < device_count() && block::device(index) != &device)
         ++index;
     if (index == device_count())
         return 0;
     LockedIrq guard(lock);
-    return registry.publish(index, device.geometry, catalog);
+    return registry.publish(index, device.geometry, catalog, writable);
+}
+
+bool retain(uint64_t lease) {
+    LockedIrq guard(lock);
+    return registry.retain(lease);
 }
 
 void withdraw(uint64_t lease) {

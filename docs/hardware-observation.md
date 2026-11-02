@@ -80,7 +80,11 @@ identity. Both mutable kinds use one shared generation so callers can collect a
 consistent combined snapshot. Unknown catalogs are not reported as empty disks.
 
 WritableView discovers and publishes while its existing exclusive media owner
-keeps the whole disk stable. A whole-medium write withdraws metadata before cache
+keeps the whole disk stable. ReadOnlyView can publish under its whole-medium
+freeze; independent frozen readers and their slices share reference-counted catalog
+identities. Releasing one reader leaves the catalog intact until the final
+publishing reader/slice retires. Repeated discovery in the same frozen epoch
+preserves IDs. An unscanned view does not invent metadata. A whole-medium write withdraws metadata before cache
 mutation. Once the view selects an exact validated catalog entry, bounded writes
 cannot reach the table and metadata can remain published. Close withdraws before
 returning ownership; failed close/poison can retain metadata with a failure flag.
@@ -93,9 +97,10 @@ partition type codes. VFS mount attach/detach updates the mounted flag during th
 actual topology transition. Busy unmount leaves it set; detach with retained files
 clears it while preserving catalog ownership until those files retire. Boot-root
 publication marks `/`; other mounts expose their native st_dev identity and an
-attached flag. Arbitrary mount paths and publication from shared read-only views
-remain pending. Currently unowned or read-only-only disks therefore have unknown
-catalogs even if an earlier temporary parser observed them. No historical scan
+attached flag. Arbitrary mount paths and filesystem/mount associations for shared read-only
+views remain pending; their partition catalogs are supported. Currently unowned
+or unscanned disks have unknown catalogs even if an earlier temporary parser
+observed them. No historical scan
 is presented as a current table.
 
 `lsblk` takes a bounded generation-consistent metadata snapshot before output,
@@ -149,7 +154,7 @@ The live process-info suite exercises all query kinds, invalid requests,
 confinement and command exec. The disk-root test exercises BLOCK/MEDIA/PARTITION, verifies the root st_dev
 association, and executes lsblk while ext2 owns the medium. `test-block-observation`
 checks the production metadata registry under sanitizers. Partition-I/O tests
-check whole-disk mutation and owner-release invalidation; ext2/FAT32 write tests
+check shared-reader/slice retention, whole-disk mutation and final-owner invalidation; ext2/FAT32 write tests
 check publication, busy unmount, detach with retained files and final withdrawal. USB runtime tests run lsusb before and after
 three unplug/replug cycles, checking hubs and fresh observation IDs.
 

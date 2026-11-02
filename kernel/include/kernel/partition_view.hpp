@@ -15,6 +15,7 @@ public:
     ReadOnlyView(const ReadOnlyView&) = delete;
     ReadOnlyView& operator=(const ReadOnlyView&) = delete;
     long open_disk(const block::Device&);
+    Error discover(Workspace&, Catalog&);
     long slice(const Entry&, ReadOnlyView& output) const;
     long read(uint64_t byte_offset, void*, size_t) const;
     Reader reader() const;
@@ -24,6 +25,8 @@ private:
     cache::Object* backing_ = nullptr;
     Extent extent_{};
     uint32_t sector_bytes_ = 0;
+    const block::Device* device_ = nullptr;
+    uint64_t observation_ = 0;
 };
 
 // One externally serialized writer owns the entire physical medium. Discover

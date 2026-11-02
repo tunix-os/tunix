@@ -8,6 +8,9 @@ ReadOnlyView::~ReadOnlyView() {
 }
 
 void ReadOnlyView::reset() {
+    block::observation::withdraw(observation_);
+    observation_ = 0;
+    device_ = nullptr;
     auto* old = backing_;
     backing_ = nullptr;
     extent_ = {};
@@ -35,7 +38,24 @@ long ReadOnlyView::open_disk(const block::Device& device) {
     extent_ = {0, g.sectors * g.sector_bytes};
     sector_bytes_ = g.sector_bytes;
     backing_ = backing;
+    device_ = &device;
     return 0;
+}
+
+Error ReadOnlyView::discover(Workspace& scratch, Catalog& output) {
+    if (!backing_ || extent_.offset || extent_.bytes != device_->geometry.sectors * sector_bytes_)
+        return Error::invalid; // A slice is not the whole-disk discovery source.
+    const auto error = partition::discover(reader(), scratch, output);
+    uint64_t next = 0;
+    if (error == Error::none)
+        next = block::observation::publish(*device_, output, false);
+    else
+        block::observation::failed(observation_);
+    // Acquire the new shared reference before returning the old one, preserving
+    // IDs when the same frozen epoch is described repeatedly.
+    block::observation::withdraw(observation_);
+    observation_ = next;
+    return error;
 }
 
 long ReadOnlyView::slice(const Entry& entry, ReadOnlyView& output) const {
@@ -50,10 +70,16 @@ long ReadOnlyView::slice(const Entry& entry, ReadOnlyView& output) const {
     const auto error = cache::freeze(*backing_);
     if (error)
         return error;
+    if (observation_ && !block::observation::retain(observation_)) {
+        cache::thaw(*backing_);
+        return -TU_EOVERFLOW;
+    }
     cache::retain(*backing_);
     output.extent_ = {absolute, relative.bytes};
     output.sector_bytes_ = sector_bytes_;
     output.backing_ = backing_;
+    output.device_ = device_;
+    output.observation_ = observation_;
     return 0;
 }
 

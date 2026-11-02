@@ -68,4 +68,25 @@ int main() {
         seen += q.count;
     } while (q.count);
     assert(seen == partition::capacity && q.total == seen);
+    table.count = 2;
+    const auto shared = registry.publish(0, geometry, table, false);
+    assert(shared && !registry.publish(0, geometry, table));
+    q = {};
+    q.kind = TU_HARDWARE_BLOCK_MEDIA;
+    assert(!registry.query(q, 2) && !(q.records.media[0].flags & TU_MEDIA_WRITE_OWNER));
+    const auto stable_generation = q.generation;
+    assert(registry.publish(0, geometry, table, false) == shared);
+    assert(registry.retain(shared)); // Slice retains the same frozen epoch.
+    ++table.entries[0].first;
+    assert(!registry.publish(0, geometry, table, false));
+    --table.entries[0].first;
+    assert(registry.withdraw(shared) && registry.withdraw(shared));
+    q.cursor = 0;
+    assert(!registry.query(q, 2) && q.generation == stable_generation &&
+           q.records.media[0].lease == shared);
+    assert(registry.withdraw(shared) && !registry.retain(shared));
+    assert(registry.query(q, 2) == -TU_EAGAIN);
+    q = {};
+    q.kind = TU_HARDWARE_BLOCK_MEDIA;
+    assert(!registry.query(q, 2) && !q.records.media[0].flags);
 }

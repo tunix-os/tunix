@@ -1644,8 +1644,9 @@ Follow docs/hardware-observation-plan.md for the approved ongoing sequence and
 docs/hardware-observation.md for implemented contracts. Native syscall 550 reads
 boot-published CPU/PCI/block geometry and generation-checked USB2 and media catalogs.
 Writable views publish partition metadata only under media exclusion; mutation and
-owner release invalidate it. VFS publication owns mount flags. Read-only views do
-not publish catalogs yet. BLOCK_MEDIA and PARTITION share a snapshot generation.
+owner release invalidate it. Shared read-only discovery/slices retain one catalog
+until their final reference retires. VFS publication owns writable-mount flags;
+read-only mount associations are pending. BLOCK_MEDIA and PARTITION share a generation.
 Detail kinds preserve the v1 request and base record layouts; queries confer no device authority.
 Basic unconfined queries are allowed; confined queries fail until explicit delegation
 is implemented. lscpu/lspci/lsblk/lsusb are aliases of the native utility ELF. Run
