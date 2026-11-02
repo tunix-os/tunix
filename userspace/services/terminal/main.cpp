@@ -388,6 +388,14 @@ extern "C" int main(int argc, char** argv) {
         case TU_TERMINAL_WRITE:
             m.result = terminal.write(m.data, m.size);
             break;
+        case TU_TERMINAL_SIZE: {
+            // Report the service's logical viewport, not GOP pixel dimensions.
+            const tunix_winsize size{terminal_service::Screen::height,
+                                     terminal_service::Screen::width, 0, 0};
+            memcpy(m.data, &size, sizeof(size));
+            m.size = sizeof(size);
+            break;
+        }
         case TU_TERMINAL_GET:
             m.settings = exported();
             break;

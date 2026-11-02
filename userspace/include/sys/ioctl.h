@@ -5,3 +5,6 @@
 #define TIOCGPGRP TU_TIOCGPGRP
 #define TIOCSPGRP TU_TIOCSPGRP
 #define TIOCGSID TU_TIOCGSID
+
+#define TIOCGWINSZ TU_TIOCGWINSZ
+#define winsize tunix_winsize

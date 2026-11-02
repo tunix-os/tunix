@@ -10,7 +10,7 @@ complete VT100/xterm emulator: Unicode, resize, scrollback, scrolling regions,
 OSC commands and terminal query responses are not implemented.
 
 Supported controls include CR/LF/BS/tab, CSI H/f and A/B/C/D, erase J/K (0/1/2),
-SGR reset/bold/basic foreground and background/bright foreground, private cursor
+SGR reset/bold/reverse-video/basic foreground and background/bright foreground, private cursor
 visibility 25 and alternate-screen 1049. Alternate exit restores saved cells and
 cursor. Applications must sanitize untrusted text; escape handling is intentional
 terminal behavior. A newly started service owns a fresh blank screen. It does
@@ -63,3 +63,14 @@ The final functional logs are `build/stage4-{host,screen,top,top-uefi}.log`.
 Production `test-process-info` also passed (`build/stage4-production.log`),
 including batch tools and rejection of unauthorized cell submissions.
 These results do not qualify new bare-metal behavior or display performance.
+
+## Viewport query
+
+`ioctl(fd, TIOCGWINSZ, &size)` is backed by a copied TU_TERMINAL_SIZE request to
+the signed terminal service. It reports the Screen viewport (currently 25 rows,
+80 columns), not firmware framebuffer resolution; pixel fields are zero. The
+existing message layout is unchanged. The kernel validates reply size and nonzero
+rows/columns before copyout. Background queries are read-only and do not signal
+SIGTTOU. Nonterminal descriptors return ENOTTY, invalid destinations EFAULT,
+and service-loss errors follow the existing broker lifecycle. TIOCSWINSZ and
+SIGWINCH resize publication remain unsupported. This adds no PTY allocation ABI.

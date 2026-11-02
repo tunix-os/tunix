@@ -1682,3 +1682,8 @@ test-kernel-log-command: $(BUILD_DIR)/tests/kernel_log_command_test
 $(BUILD_DIR)/tests/kernel_log_command_test: tests/kernel_log_command_test.cpp userspace/tools/kernel_log.cpp include/tunix/kernel_log.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
+
+.PHONY: test-less test-less-uefi
+test-less test-less-uefi: busybox-default-images
+	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter test-less-uefi,$@),-uefi).img" --busybox --less --require-busybox-tests --memory 4G --timeout 180 --cpus 2 --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  $(if $(filter test-less-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")

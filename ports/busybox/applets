@@ -10,6 +10,7 @@ false
 grep
 head
 kill
+less
 ln
 ls
 mkdir

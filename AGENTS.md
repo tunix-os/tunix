@@ -1528,7 +1528,7 @@ These are host-local functional evidence, not physical/performance qualification
 The `busybox/` submodule uses `tunix_1_36` (upstream 1.36.1). Edit source in the
 fork and pin tested commits; publish the fork commit before publishing a new
 superproject gitlink. Read `docs/busybox-port.md`.
-Default builds embed BusyBox with 27 reviewed applet aliases sharing one immutable
+Default builds embed BusyBox with 28 reviewed applet aliases sharing one immutable
 inode/backing. Fresh ROOT_DISK images install hard links to a mode-0755 binary;
 never rewrite existing data images on rebuild. Older disk roots missing sh can
 use /recovery/bin/sh and its PATH aliases. Init retains signed role authority;
@@ -1665,3 +1665,12 @@ EOF, failed-copyout retry and privilege rechecks. Fatal/NMI output remains separ
 `test-log-ring` and `test-kernel-log-command` are in `make test`; run
 `test-kernel-log` and `test-kernel-log-uefi` sequentially for live descriptor/command
 coverage, and repeat with LOG_MIRROR=0 for console-independent retention.
+
+## Pager and terminal viewport
+
+BusyBox less is a reviewed applet; see docs/busybox-port.md. Its bounded display
+cache reports exhaustion, and raw escape passthrough/resize remain disabled.
+TIOCGWINSZ queries the signed terminal service's actual logical viewport; it is
+not a hardcoded libc success. Preserve unchanged private message layout and
+read-only background semantics. Run test-less and test-less-uefi sequentially,
+plus test-terminal-screen and test-busybox-host after pager/fork changes.

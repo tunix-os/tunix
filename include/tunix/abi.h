@@ -444,12 +444,17 @@ enum {
     TU_TIOCGPGRP = 0x540f,
     TU_TIOCSPGRP = 0x5410,
     TU_TIOCGSID = 0x5429,
+    TU_TIOCGWINSZ = 0x5413,
     TU_TCSANOW = 0,
     TU_TCSADRAIN = 1,
     TU_TCSAFLUSH = 2,
     TU_TCIFLUSH = 0,
     TU_TCOFLUSH = 1,
     TU_TCIOFLUSH = 2
+};
+
+struct tunix_winsize {
+    uint16_t ws_row, ws_col, ws_xpixel, ws_ypixel;
 };
 
 struct tunix_termios {

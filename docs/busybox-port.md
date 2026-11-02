@@ -1,6 +1,6 @@
 # Native BusyBox port
 
-Normal init launches BusyBox `sh`, with 27 reviewed
+Normal init launches BusyBox `sh`, with 28 reviewed
 applet names installed alongside `/bin/busybox`. The result is a static x86-64
 ET_EXEC with CET shadow stacks, no unresolved symbols and no host libraries.
 Init retains signed service authority; the ordinary shell child receives none.
@@ -61,7 +61,7 @@ terminal-management, UUID, chroot, vfork and time-setting helpers are excluded.
 The regular library selection remains unchanged when the option is off.
 
 The selected names are `[`, ash, cat, chmod, chown, cp, echo, env, false, grep,
-head, kill, ln, ls, mkdir, mv, printf, pwd, rm, rmdir, sed, sh, tail, test, touch,
+head, kill, less, ln, ls, mkdir, mv, printf, pwd, rm, rmdir, sed, sh, tail, test, touch,
 true and wc. Ash uses normal PATH lookup and fork/exec, with internal globbing
 and canonical terminal input. Plain executable scripts fall back to `/bin/sh`;
 BusyBox's own re-exec path is `/bin/busybox`, since `/proc/self/exe` is unavailable.
@@ -185,3 +185,57 @@ commands between stop and fg exercise restoration of the shell's canonical mode.
 These tests continue using a disposable ext2 root, not the user's normal images.
 Direct terminal transport is now enabled and qualified; see terminal-direct.md.
 Publish tested BusyBox fork commits before publishing their superproject reference.
+
+## Pager
+
+`less` is installed alongside the native inventory commands and `dmesg` in new
+embedded/disposable root images. Existing persistent roots are not automatically
+repopulated. `dmesg | less` opens `/dev/tty` independently for keyboard input.
+Space/b page, `/` searches, n repeats, and q quits. Marks, bracket matching,
+line numbers at startup, -m/-M status and -S truncation are enabled. Redirected
+stdout uses BusyBox's ordinary cat behavior. The port adds no Linux procfs
+requirement: optional line counting falls back to reopening named files, while
+pipes acquire their count as data arrives.
+
+The maintained fork enables its real terminal-size/raw-mode helpers for the
+supported native termios subset. Broader raw-input conversion requests fail with
+ENOTSUP. `TIOCGWINSZ` obtains the signed terminal service's 80x25 logical viewport;
+zero pixel dimensions mean unspecified. Terminal resize, cursor-query fallback,
+raw control passthrough, environment options and interactive option changes are
+disabled. Untrusted control input is displayed visibly, not executed as terminal
+commands. Reverse-video highlighting is implemented by the service screen parser.
+
+The cache retains at most 16,384 wrapped display lines. Reaching that limit emits
+an explicit status notice; remaining input is not claimed to have been displayed.
+The upstream width policy honors bounded LINES/COLUMNS overrides. The normal
+80-column viewport uses small bounded line allocations; a user-selected larger
+width increases memory use and allocation failure remains fatal. This is a
+bounded in-memory pager, not disk-backed arbitrary-size scrollback.
+
+Native SIGTSTP handling defers terminal I/O out of the signal handler, restores
+modes before stopping, then restores pager modes and redraws after foreground
+resume. A bounded input poll covers a suspend arriving just before wait entry.
+Quit and handled fatal signals restore terminal modes/descriptor flags. SIGKILL
+and terminal-service failure cannot promise application cleanup.
+
+`test-less` and `test-less-uefi` exercise real keyboard input, pipe paging, search,
+page movement, suspension/resume, quit, interrupt recovery, safe control display
+and a long-line buffer-limit case; UEFI checks actual framebuffer glyphs.
+Installed BusyBox tests additionally cover redirected pager output. Terminal tests
+check size queries, background queries, invalid copyout and nonterminal rejection.
+`test-terminal-screen` covers reverse-video state and colors under ASan/UBSan.
+`test-busybox-host` checks both native-subset and networking-enabled Linux builds;
+these host binaries do not qualify the Tunix ABI.
+
+Validation on the 9950X passed the full host suite, both Linux fork profiles,
+BIOS and UEFI pager tests, including actual UEFI pixels and the buffer-limit case.
+The final repeated UEFI launch stalled in OVMF before any Tunix boot output;
+the same image passed on retry. Both results are retained in
+`build/less-final-uefi{,-retry}.log`, with the retry command/image hash under
+`build/less-uefi-evidence`. Other evidence is `build/less-final-{bios,host,host-port}.log`.
+This does not qualify the N100 or resolve the existing intermittent OVMF startup
+issue documented in terminal-screen.md.
+
+AUTO/MWAITX/masked service execution also passed (`build/less-service.log`). The
+BusyBox fork change is committed locally as `12a71f8ff`; it must be published
+before publishing a superproject reference for use on another machine.

@@ -80,8 +80,10 @@ mounted ext2 root checks, and ext2/FAT32 busy-unmount/retained-file tests.
 Evidence is under build/partition-observation-*.log.
 
 Checkpoint 3 implements bounded per-CPU retention, privileged snapshot/follow
-descriptors and native dmesg; see kernel-log.md. Checkpoints 4–7 remain pending:
-there is no less port, dlopen/dlclose or compatibility filesystem service yet. Preserve this
+descriptors and native dmesg; see kernel-log.md. Checkpoint 4 implements the
+service-backed terminal-size query and reviewed BusyBox less; see busybox-port.md.
+Checkpoints 5–7 remain pending: there is no dlopen/dlclose or compatibility
+filesystem service yet. Preserve this
 order: inventory, logging/pager, dynamic loading, then compatibility adapters.
 Each checkpoint needs host tests, relevant sequential KVM tests and documented
 limits. Physical N100 testing follows emulator qualification. Demo recovery fixes
@@ -114,3 +116,23 @@ incarnation detection. Device authority and observation IDs remain distinct.
 
 Shared-reader catalog validation passed under ASan/UBSan, MBR/GPT BIOS/UEFI I/O,
 and ext2/FAT32 writable transition tests (build/block-readonly-*.log).
+
+## Runtime-loader design gate
+
+The unload policy needs an explicit choice before runtime lifetime work: final
+`dlclose` can reclaim code after handle/dependency/TLS-destructor references end,
+with the application responsible for quiescing calls and stale function pointers;
+or the first implementation can retain loaded code/state until process exit.
+The former is the proposed conventional contract. Neither registry locks nor
+reference-counted handles can detect arbitrary application function-pointer use.
+This question was presented while finishing pager validation; no answer is assumed.
+
+Independent loader groundwork is error-returning ELF staging and rollback, bounded
+object identities/dependencies, and separation from fatal startup diagnostics.
+Runtime TLS must preserve the immutable startup/initial-exec offsets while giving
+existing and future libc threads per-module dynamic storage. Raw CLONE_VM callers
+cannot be silently treated as full libc TCBs. Constructor/finalizer calls must run
+outside registry locks; fork hooks must cover loader and TLS publication before
+reclaiming vanished sibling runtime mappings. Runtime library loading must reject
+active signed service roles and preserve secure-exec source rules. Existing static
+BusyBox/tools must not accidentally gain a second libc runtime through a plugin.

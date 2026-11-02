@@ -1,5 +1,6 @@
 #include <tunix.h>
 #include <termios.h>
+#include <sys/ioctl.h>
 #include <pthread.h>
 #include <tunix/capability.h>
 #if TUNIX_SELF_TESTS
@@ -33,6 +34,15 @@ void reap(pid_t child) {
 void data_access_tests(int fd) {
     check(killpg(-1, 0) == -1 && errno == EINVAL, "negative killpg rejected");
     check(!killpg(0, 0) && !killpg(getpgrp(), 0), "killpg group selectors");
+    winsize viewport{};
+    check(!ioctl(fd, TIOCGWINSZ, &viewport) && viewport.ws_row == 25 && viewport.ws_col == 80 &&
+              !viewport.ws_xpixel && !viewport.ws_ypixel,
+          "service viewport");
+    check(ioctl(fd, TIOCGWINSZ, nullptr) == -1 && errno == EFAULT, "viewport copyout validation");
+    int nonterminal = open("/dev/null", O_RDONLY);
+    check(nonterminal >= 0 && ioctl(nonterminal, TIOCGWINSZ, &viewport) == -1 && errno == ENOTTY,
+          "viewport requires terminal");
+    close(nonterminal);
     termios original{};
     check(!tcgetattr(fd, &original), "data settings snapshot");
     auto raw = original;
@@ -43,6 +53,7 @@ void data_access_tests(int fd) {
     check(job >= 0, "background read fork");
     if (!job) {
         check(!setpgid(0, 0), "background read group");
+        check(!ioctl(fd, TIOCGWINSZ, &viewport), "background viewport query");
         char byte;
         // Even an empty immediate-mode read must perform foreground admission.
         check(read(fd, &byte, 1) == 0, "foreground resumed read");
@@ -50,7 +61,8 @@ void data_access_tests(int fd) {
     }
     int status;
     check(waitpid(job, &status, WUNTRACED) == job && WIFSTOPPED(status) &&
-              WSTOPSIG(status) == SIGTTIN, "background read stops");
+              WSTOPSIG(status) == SIGTTIN,
+          "background read stops");
     check(!tcsetpgrp(fd, job) && !kill(job, SIGCONT), "foreground read resume");
     reap(job);
     auto previous = signal(SIGTTOU, SIG_IGN);
@@ -77,7 +89,8 @@ void data_access_tests(int fd) {
         _exit(0);
     }
     check(waitpid(job, &status, WUNTRACED) == job && WIFSTOPPED(status) &&
-              WSTOPSIG(status) == SIGTTOU, "TOSTOP background write stops");
+              WSTOPSIG(status) == SIGTTOU,
+          "TOSTOP background write stops");
     check(!tcsetpgrp(fd, job) && !kill(job, SIGCONT), "foreground write resume");
     reap(job);
     previous = signal(SIGTTOU, SIG_IGN);
@@ -94,15 +107,23 @@ void stopped_threads_test() {
     const auto child = fork();
     check(child >= 0, "thread stop fork");
     if (!child) {
-        struct Worker { int fd; bool done = false; } state{stream[1]};
+        struct Worker {
+            int fd;
+            bool done = false;
+        } state{stream[1]};
+
         pthread_t worker;
-        check(!pthread_create(&worker, nullptr, [](void* pointer) -> void* {
-            auto& state = *static_cast<Worker*>(pointer);
-            char byte = 'w';
-            while (!__atomic_load_n(&state.done, __ATOMIC_ACQUIRE))
-                write(state.fd, &byte, 1);
-            return nullptr;
-        }, &state), "thread stop worker");
+        check(!pthread_create(
+                  &worker, nullptr,
+                  [](void* pointer) -> void* {
+                      auto& state = *static_cast<Worker*>(pointer);
+                      char byte = 'w';
+                      while (!__atomic_load_n(&state.done, __ATOMIC_ACQUIRE))
+                          write(state.fd, &byte, 1);
+                      return nullptr;
+                  },
+                  &state),
+              "thread stop worker");
         check(!raise(SIGSTOP), "thread stop self");
         __atomic_store_n(&state.done, true, __ATOMIC_RELEASE);
         check(!pthread_join(worker, nullptr), "thread stop join");
@@ -111,7 +132,8 @@ void stopped_threads_test() {
     int status;
     check(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status), "all threads stopped");
     char bytes[256];
-    while (read(stream[0], bytes, sizeof(bytes)) > 0) {}
+    while (read(stream[0], bytes, sizeof(bytes)) > 0) {
+    }
     timespec pause{0, 20000000};
     nanosleep(&pause, nullptr);
     check(read(stream[0], bytes, sizeof(bytes)) == -1 && errno == EAGAIN,
@@ -139,7 +161,8 @@ void orphan_transition_test() {
             _exit(0);
         }
         int status;
-        check(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status), "orphan job stopped");
+        check(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status),
+              "orphan job stopped");
         check(write(identity[1], &child, sizeof(child)) == sizeof(child), "orphan identity");
         _exit(0); // No controlling tty: only the orphan-group transition can resume the job.
     }

@@ -428,3 +428,7 @@ Kernel logs are available to root through `/bin/dmesg`; `dmesg -w` follows new
 records with bounded timestamp reordering and explicit loss notices. Structured
 retention remains enabled with `LOG_MIRROR=0` (console mirroring defaults on).
 See [docs/kernel-log.md](docs/kernel-log.md) for permissions, limits and tests.
+
+BusyBox `less` is available in new images: try `dmesg | less` or
+`lspci | less`. It supports paging/search and terminal restoration on quit,
+interrupt and suspend/resume, with a bounded cache and visible exhaustion notice.

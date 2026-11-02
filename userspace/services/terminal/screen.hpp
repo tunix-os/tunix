@@ -12,7 +12,14 @@ struct Screen {
     unsigned params[8]{}, parameter = 0, length = 0;
     uint8_t attribute = 7, state = 0;
     bool private_mode = false, visible = true, alternate = false, wrap = false;
+    bool reverse = false;
     bool dirty[25]{};
+
+    constexpr uint8_t cell_attribute() const {
+        // Store logical colors separately so repeated SGR 7 is idempotent and
+        // later color changes continue to apply while reverse video is active.
+        return reverse ? uint8_t((attribute << 4) | (attribute >> 4)) : attribute;
+    }
 
     constexpr Screen() {
         clear(0, 2000);
@@ -20,7 +27,7 @@ struct Screen {
 
     constexpr void clear(unsigned begin, unsigned end) {
         for (unsigned i = begin; i < end; ++i) {
-            cells[i] = uint16_t(attribute) << 8 | ' ';
+            cells[i] = uint16_t(cell_attribute()) << 8 | ' ';
             dirty[i / width] = true;
         }
     }
@@ -105,8 +112,13 @@ struct Screen {
             constexpr uint8_t colors[] = {0, 4, 2, 6, 1, 5, 3, 7};
             for (unsigned i = 0; i <= parameter; ++i) {
                 const auto p = params[i];
-                if (!p)
+                if (!p) {
                     attribute = 7;
+                    reverse = false;
+                } else if (p == 7)
+                    reverse = true;
+                else if (p == 27)
+                    reverse = false;
                 else if (p == 1)
                     attribute |= 8;
                 else if (p == 22)
@@ -190,7 +202,7 @@ struct Screen {
                     newline();
                     wrap = false;
                 }
-                cells[row * width + column] = uint16_t(attribute) << 8 | (c < 128 ? c : '?');
+                cells[row * width + column] = uint16_t(cell_attribute()) << 8 | (c < 128 ? c : '?');
                 dirty[row] = true;
                 if (column == width - 1)
                     wrap = true;

@@ -39,6 +39,7 @@ extern "C" void busybox_tests() {
             "set -e; test x = x; [ 7 -eq 7 ]; "
             "ls /bin | grep '^busybox$'; "
             "printf 'abc\\n' | cat | sed 's/abc/native-busybox/' | grep '^native-busybox$'; "
+            "printf 'pager-redirected\\n' | less | grep '^pager-redirected$'; "
             "env | grep '^PATH=/bin$'; /bin/true; "
             "if /bin/false; then exit 9; fi; "
             "echo busybox-installed-commands";

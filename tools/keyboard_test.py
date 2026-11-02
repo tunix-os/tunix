@@ -19,6 +19,7 @@ LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qe
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--less', action='store_true', help='exercise native pager lifecycle')
     parser.add_argument('--top', action='store_true', help='exercise interactive top lifecycle')
     parser.add_argument('--usb', action='store_true', help='use xHCI keyboard with PS/2 disabled')
     parser.add_argument('--output', type=Path)
@@ -183,6 +184,67 @@ def main():
                     keys(['p', 'w', 'd', 'ret'])
                     wait('\n/\r\n')
                     display_contains('native-' + shell_name)
+                    if args.less:
+                        keys(list('ls') + ['spc', 'slash'] + list('bin') +
+                             ['spc', 'shift-backslash', 'spc'] + list('less') + ['ret'])
+                        wait('busybox')
+                        time.sleep(0.3)
+                        display_contains('busybox')
+                        # Move down a page, return, then search using noncanonical
+                        # input through the ordinary service-owned line discipline.
+                        key('spc')
+                        key('b')
+                        keys(['slash'] + list('less') + ['ret'])
+                        time.sleep(0.2)
+                        stopped = transcript().count('TSTP')
+                        prompts = transcript().count('tunix$ ')
+                        key('ctrl-z')
+                        wait_new('TSTP', stopped)
+                        wait_new('tunix$ ', prompts)
+                        keys(['f', 'g', 'ret'])
+                        time.sleep(0.3)
+                        prompts = transcript().count('tunix$ ')
+                        key('q')
+                        wait_new('tunix$ ', prompts)
+                        keys(list('echo') + ['spc'] + list('pager') + ['minus'] + list('quit') + ['ret'])
+                        wait('\npager-quit\r\n')
+                        def shell_text(text):
+                            mapping = {' ': 'spc', '/': 'slash', '|': 'shift-backslash',
+                                       "'": 'apostrophe', '\\': 'backslash', ';': 'semicolon',
+                                       '=': 'equal', '[': 'bracket_left', ']': 'bracket_right',
+                                       '$': 'shift-4', '(': 'shift-9', ')': 'shift-0',
+                                       '+': 'shift-equal', '-': 'minus', '%': 'shift-5'}
+                            keys([mapping.get(c, 'shift-' + c.lower() if c.isupper() else c) for c in text] + ['ret'])
+
+                        shell_text("printf 'safe\\033[2Jtext\\n' | less")
+                        time.sleep(0.3)
+                        # The escaped input cannot execute its clear-screen command.
+                        # less renders ESC as a highlighted '[' followed by '[2J'.
+                        display_contains('safe')
+                        display_contains('2Jtext')
+                        prompts = transcript().count('tunix$ ')
+                        key('q')
+                        wait_new('tunix$ ', prompts)
+
+                        # A single long source line wraps into bounded display
+                        # lines. Force a complete read and check the visible cap.
+                        shell_text("printf '%1400000s' x | less")
+                        time.sleep(0.3)
+                        key('shift-g')
+                        wait('Input buffer limit reached; remaining data is not displayed')
+                        prompts = transcript().count('tunix$ ')
+                        key('q')
+                        wait_new('tunix$ ', prompts)
+                        # A snapshot piped to less must use /dev/tty for keys.
+                        keys(list('dmesg') + ['spc', 'shift-backslash', 'spc'] + list('less') + ['ret'])
+                        time.sleep(0.4)
+                        display_contains('cpu=')
+                        prompts = transcript().count('tunix$ ')
+                        key('ctrl-c')
+                        wait_new('tunix$ ', prompts)
+                        keys(list('echo') + ['spc'] + list('pager') + ['minus'] + list('int') + ['ret'])
+                        wait('\npager-int\r\n')
+                        display_contains('pager-int')
                     if args.top:
                         keys(['t', 'o', 'p', 'ret'])
                         wait('top: sample 1')

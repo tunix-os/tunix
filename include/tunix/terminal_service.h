@@ -32,6 +32,7 @@ enum {
     TU_TERMINAL_ATTACH = 10,
     TU_TERMINAL_DETACH = 11,
     TU_TERMINAL_DIRECT_POLL = 12,
+    TU_TERMINAL_SIZE = 13, // Reply data is a tunix_winsize; no pixel-size claim.
     TU_TERMINAL_TRANSFER = 256
 };
 

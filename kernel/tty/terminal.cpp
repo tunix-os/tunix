@@ -198,7 +198,9 @@ long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument) {
         return transfer.out(transfer.context, 0, &group, sizeof(group)) ? 0 : -TU_EFAULT;
     }
     tunix_terminal_message message{};
-    if (command == TU_TCGETS) {
+    if (command == TU_TIOCGWINSZ) {
+        message.operation = TU_TERMINAL_SIZE;
+    } else if (command == TU_TCGETS) {
         message.operation = TU_TERMINAL_GET;
     } else if (command == TU_TCFLSH) {
         if (argument > TU_TCIOFLUSH)
@@ -214,7 +216,7 @@ long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument) {
         return -TU_ENOTTY;
     }
     Admission admission;
-    if (command != TU_TCGETS) {
+    if (command != TU_TCGETS && command != TU_TIOCGWINSZ) {
         const auto access = user::terminal_access(authority, user::TerminalAccess::control);
         if (access)
             return access;
@@ -222,6 +224,15 @@ long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument) {
     const auto result = service::call(message);
     if (result < 0)
         return result;
+    if (command == TU_TIOCGWINSZ) {
+        tunix_winsize size{};
+        if (message.size != sizeof(size))
+            return -TU_EIO;
+        __builtin_memcpy(&size, message.data, sizeof(size));
+        if (!size.ws_row || !size.ws_col)
+            return -TU_EIO;
+        return transfer.out(transfer.context, 0, &size, sizeof(size)) ? 0 : -TU_EFAULT;
+    }
     if (command == TU_TCGETS &&
         !transfer.out(transfer.context, 0, &message.settings, sizeof(message.settings)))
         return -TU_EFAULT;

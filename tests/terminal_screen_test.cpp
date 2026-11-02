@@ -30,6 +30,13 @@ int main() {
     for (const char* p = sequence; *p; ++p)
         s.feed(reinterpret_cast<const uint8_t*>(p), 1);
     assert((s.cells[9 * 80 + 19] >> 8) == 10 && (s.cells[9 * 80 + 19] & 255) == 'Z');
+    Screen highlighted;
+    feed(highlighted, "\033[7mA\033[7mB\033[31mC\033[27mD\033[7;0mE");
+    assert((highlighted.cells[0] >> 8) == 0x70);
+    assert((highlighted.cells[1] >> 8) == 0x70);
+    assert((highlighted.cells[2] >> 8) == 0x40);
+    assert((highlighted.cells[3] >> 8) == 0x04);
+    assert((highlighted.cells[4] >> 8) == 0x07);
     uint32_t random = 7;
     for (unsigned i = 0; i < 100000; ++i) {
         random = random * 1664525 + 1013904223;
