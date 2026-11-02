@@ -141,10 +141,12 @@ relocations, installs TLS, enforces segment W^X and GNU_RELRO, and runs dependen
 constructors/finalizers. Compiler global-dynamic TLS uses its __tls_get_addr;
 local/initial-exec offsets use the same startup layout. It rejects text relocations,
 IFUNC, REL/RELR, symbol versions and unsupported relocation types. GNU-hash-only
-libraries, dlopen/dlclose, TLS expansion, audit/interposition controls, preinit arrays,
+libraries, audit/interposition controls, preinit arrays,
 cyclic dependency initialization and general ELF/Linux ABI compatibility remain
 outside this initial contract. Library image staging uses read plus anonymous
 mappings; main/interpreter segments use the kernel's demand-backed image API.
+Runtime `dlopen`/`dlsym`/`dlclose`, dynamic TLS and reclamation after application
+quiescence are described in [runtime-loader.md](runtime-loader.md).
 Argument/environment storage is limited to 8192 bytes and 64 combined strings.
 
 Fork shares reference-counted data frames and marks writable leaves COW in both
@@ -302,8 +304,9 @@ at most 16 modules with checked initialized/zero sizes, alignment (up to 4096),
 module IDs and variant-II negative thread-pointer offsets. Initializer bytes are
 copied into immutable template storage, after static/dynamic relocations and before
 constructors. Every pthread receives fresh templates and zeroed .tbss. ld.so's
-`__tls_get_addr` uses that same immutable layout; dlopen/dlclose and growing TLS
-remain unsupported. Dynamic constructors run after libc registers the initial
+`__tls_get_addr` uses that same immutable layout. Runtime-loaded modules use
+separate per-thread dynamic TLS blocks without changing startup offsets; see
+[runtime-loader.md](runtime-loader.md). Dynamic constructors run after libc registers the initial
 thread, so they can use pthread APIs. The initial bootstrap TLS mapping and the
 interpreter's superseded bootstrap descriptor are released during startup.
 
@@ -436,13 +439,11 @@ The kernel already provides clone, per-thread TLS/state, thread-only exit,
 clear-child-TID notification, and futex WAIT/WAKE. The following library work
 remains deferred; the VM/isolation/loader foundations are now available:
 
-- Extend the fixed startup TLS graph for future dynamic loading when that feature
-  is introduced; dlopen/dlclose and dynamic TLS expansion remain deferred.
 - Shared-backing futex keys and process-shared primitives are implemented.
   Robust-owner recovery, priority inheritance, requeue, cancellation, and full
   pthread/POSIX conformance remain separate extensions.
 - Extend the existing environment/stdio/malloc fork audit when adding new libc
-  state or dynamic loading;
+  state; the runtime loader participates in that transaction.
   arbitrary application lock state and asynchronous fork are not supported.
 
 These extensions are outside the implemented private/shared synchronization subset.

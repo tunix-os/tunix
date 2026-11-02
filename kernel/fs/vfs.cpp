@@ -1,3 +1,4 @@
+extern "C" const unsigned char tunix_loaderso_start[], tunix_loaderso_end[];
 #include <kernel/block_observation.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <kernel/vfs.hpp>
@@ -35,7 +36,7 @@ namespace {
 // immutable; the common topology lease still protects temporary mount covers.
 constexpr const char* native_tools[]{"ps", "top", "lscpu", "lspci", "lsblk", "lsusb", "dmesg"};
 constexpr unsigned native_tools_count = sizeof(native_tools) / sizeof(native_tools[0]);
-constexpr unsigned base_nodes = 24 + TUNIX_BASH + native_tools_count;
+constexpr unsigned base_nodes = 25 + TUNIX_BASH + native_tools_count;
 #if TUNIX_BUSYBOX
 constexpr const char* busybox_names[]{
 #include <busybox_applets.inc>
@@ -516,6 +517,10 @@ bool initialize() {
     nodes[poweroff] = {&root_mount, 99, TU_S_IFLNK | 0777, 0,
                        power_target, sizeof(power_target) - 1, &regular_ops};
     dentries[poweroff] = {"poweroff", &dentries[1], &nodes[poweroff]};
+    constexpr unsigned loader_fixture = 24 + TUNIX_BASH + native_tools_count;
+    nodes[loader_fixture] = {&root_mount, 98, TU_S_IFREG | 0555, 0,
+                            tunix_loaderso_start, size_t(tunix_loaderso_end - tunix_loaderso_start), &regular_ops};
+    dentries[loader_fixture] = {"libloader.so", &dentries[11], &nodes[loader_fixture]};
     if (!initialize_images())
         return false;
     initialized = true;

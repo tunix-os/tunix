@@ -1,0 +1,202 @@
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+namespace tunix::loader {
+// Checked mapped-object metadata shared by startup and runtime loading. Parsing
+// publishes neither object fields nor TLS layout changes on failure.
+struct Elf {
+    uint8_t ident[16];
+    uint16_t type, machine;
+    uint32_t version;
+    uint64_t entry, phoff, shoff;
+    uint32_t flags;
+    uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+};
+
+struct Phdr {
+    uint32_t type, flags;
+    uint64_t offset, address, physical, file_bytes, memory_bytes, alignment;
+};
+
+struct Dynamic {
+    int64_t tag;
+    uint64_t value;
+};
+
+struct Symbol {
+    uint32_t name;
+    uint8_t info, other;
+    uint16_t section;
+    uint64_t value, size;
+};
+
+struct Rela {
+    uint64_t offset, info;
+    int64_t addend;
+};
+
+static_assert(sizeof(Elf) == 64 && sizeof(Phdr) == 56 && sizeof(Symbol) == 24 &&
+              sizeof(Dynamic) == 16 && sizeof(Rela) == 24);
+
+struct Object {
+    uintptr_t base = 0;
+    size_t mapped_bytes = 0;
+    const Phdr* phdr = nullptr;
+    unsigned count = 0;
+    const Dynamic* dynamic = nullptr;
+    size_t dynamic_count = 0;
+    const Symbol* symbols = nullptr;
+    size_t symbol_count = 0;
+    const char* strings = nullptr;
+    size_t string_bytes = 0;
+    const Rela* rela = nullptr;
+    size_t rela_bytes = 0;
+    const Rela* plt = nullptr;
+    size_t plt_bytes = 0;
+    const Phdr* tls = nullptr;
+    size_t tls_offset = 0;
+    char name[96]{};
+    unsigned initialization = 0;
+};
+
+inline bool range(const Object& object, uintptr_t address, size_t bytes, unsigned flags = 4) {
+    if (address < object.base || bytes > UINTPTR_MAX - address)
+        return false;
+    const auto relative = address - object.base;
+    for (unsigned i = 0; i < object.count; ++i) {
+        const auto& p = object.phdr[i];
+        if (p.type == 1 && (p.flags & flags) == flags && relative >= p.address &&
+            relative - p.address <= p.memory_bytes &&
+            bytes <= p.memory_bytes - (relative - p.address))
+            return true;
+    }
+    return false;
+}
+
+#define VERIFY(condition, message)                                                                 \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            error = message;                                                                       \
+            return false;                                                                          \
+        }                                                                                          \
+    } while (0)
+
+inline bool inspect(Object& output, size_t& extent, const char*& error) {
+    Object object = output;
+    size_t tls_bytes = extent;
+    error = nullptr;
+    VERIFY(object.phdr && object.count && object.count <= 32, "program header count");
+    VERIFY(extent <= 16 * (65536 + 4096), "TLS extent");
+    for (unsigned i = 0; i < object.count; ++i) {
+        const auto& p = object.phdr[i];
+        if (p.type == 2) {
+            VERIFY(!object.dynamic && p.memory_bytes <= 65536 &&
+                       !(p.memory_bytes % sizeof(Dynamic)) && !(p.address % alignof(Dynamic)) &&
+                       range(object, (object.base + p.address), p.memory_bytes),
+                   "dynamic range");
+            object.dynamic = reinterpret_cast<const Dynamic*>((object.base + p.address));
+            object.dynamic_count = p.memory_bytes / sizeof(Dynamic);
+        }
+        if (p.type == 7) {
+            VERIFY(!object.tls && p.file_bytes <= p.memory_bytes && p.memory_bytes <= 65536 &&
+                       p.alignment <= 4096 &&
+                       (!p.alignment ||
+                        (!(p.alignment & (p.alignment - 1)) && !(p.address % p.alignment))) &&
+                       range(object, (object.base + p.address), p.file_bytes),
+                   "TLS range");
+            object.tls = &p;
+            const size_t alignment = p.alignment ? p.alignment : 1;
+            tls_bytes = (tls_bytes + p.memory_bytes + alignment - 1) & ~(alignment - 1);
+            VERIFY(tls_bytes <= 16 * (65536 + 4096), "TLS extent");
+            object.tls_offset = tls_bytes;
+        }
+    }
+    VERIFY(object.dynamic, "missing dynamic table");
+    uintptr_t hash = 0;
+    bool terminated = false;
+    for (size_t i = 0; i < object.dynamic_count; ++i) {
+        const auto d = object.dynamic[i];
+        if (!d.tag) {
+            terminated = true;
+            break;
+        }
+        switch (d.tag) {
+        case 4:
+            hash = (object.base + d.value);
+            break;
+        case 5:
+            object.strings = reinterpret_cast<const char*>((object.base + d.value));
+            break;
+        case 6:
+            object.symbols = reinterpret_cast<const Symbol*>((object.base + d.value));
+            break;
+        case 10:
+            object.string_bytes = d.value;
+            break;
+        case 11:
+            VERIFY(d.value == sizeof(Symbol), "symbol stride");
+            break;
+        case 7:
+            object.rela = reinterpret_cast<const Rela*>((object.base + d.value));
+            break;
+        case 8:
+            object.rela_bytes = d.value;
+            break;
+        case 9:
+            VERIFY(d.value == sizeof(Rela), "relocation stride");
+            break;
+        case 23:
+            object.plt = reinterpret_cast<const Rela*>((object.base + d.value));
+            break;
+        case 2:
+            object.plt_bytes = d.value;
+            break;
+        case 20:
+            VERIFY(d.value == 7, "PLT relocation format");
+            break;
+        case 30:
+            VERIFY(!(d.value & ~uint64_t(8 | 16)), "unsupported dynamic flags");
+            break;
+        case 0x6ffffffb: // DT_FLAGS_1: NOW and PIE only; no implicit NODELETE policy.
+            VERIFY(!(d.value & ~uint64_t(1 | 0x08000000)), "unsupported loader flags");
+            break;
+        case 15: // RPATH/RUNPATH and symbolic binding are outside the fixed /lib policy.
+        case 16:
+        case 29:
+        case 32: // Preinit arrays require a separate startup phase.
+        case 33:
+        case 17:
+        case 22:
+        case 35:
+        case 36:
+        case 0x6ffffff0:
+        case 0x6ffffffe:
+        case 0x6ffffffc:
+            return error = "unsupported relocation/version format", false;
+        default:
+            break;
+        }
+    }
+    VERIFY(terminated && object.symbols && object.strings && hash && !(hash % alignof(uint32_t)) &&
+               range(object, hash, 8),
+           "dynamic metadata");
+    object.symbol_count = reinterpret_cast<const uint32_t*>(hash)[1];
+    VERIFY(!(uintptr_t(object.symbols) % alignof(Symbol)) &&
+               !(uintptr_t(object.rela) % alignof(Rela)) &&
+               !(uintptr_t(object.plt) % alignof(Rela)) && object.symbol_count <= 65536 &&
+               object.string_bytes <= 1048576 &&
+               range(object, uintptr_t(object.symbols), object.symbol_count * sizeof(Symbol)) &&
+               range(object, uintptr_t(object.strings), object.string_bytes) &&
+               object.rela_bytes <= 1048576 && object.plt_bytes <= 1048576 &&
+               !(object.rela_bytes % sizeof(Rela)) && !(object.plt_bytes % sizeof(Rela)) &&
+               (!object.rela_bytes || range(object, uintptr_t(object.rela), object.rela_bytes)) &&
+               (!object.plt_bytes || range(object, uintptr_t(object.plt), object.plt_bytes)),
+           "dynamic table bounds");
+    output = object;
+    extent = tls_bytes;
+    return true;
+}
+
+#undef VERIFY
+}

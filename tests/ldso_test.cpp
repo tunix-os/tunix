@@ -3,6 +3,8 @@
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
+#include <cstdlib>
+#include <cerrno>
 
 template <class F> void rejected(F function) {
     bool failed = false;
@@ -84,6 +86,7 @@ int main() {
     assert(!resolve(object, 1).value); // Unresolved weak symbols resolve to zero.
     symbols[1].section = 1;
     symbols[1].info = 0x16;
+    symbols[1].size = 4;
     symbols[1].value = 0;
     relocation.info = (1ull << 32) | 18;
     relocation.addend = 0;
@@ -121,5 +124,69 @@ int main() {
         headers[2] = saved_header;
     }
     assert(!range(object, UINTPTR_MAX - 3, 8));
+    // Recoverable inspection does not publish a partly parsed object or consume
+    // static TLS offsets. Exercise the ordinary return path, not exception rescue.
+    for (unsigned mutation = 0; mutation < 4; ++mutation) {
+        auto candidate = fresh();
+        auto saved = headers[1];
+        const auto original = candidate;
+        const auto tag = dynamic[0];
+        if (mutation == 0)
+            headers[1].address++;
+        if (mutation == 1)
+            headers[1].memory_bytes--;
+        if (mutation == 2)
+            dynamic[0].value++;
+        if (mutation == 3)
+            dynamic[0].tag = 22;
+        size_t extent = 4096;
+        const char* reason = nullptr;
+        assert(!tunix::loader::inspect(candidate, extent, reason) && reason);
+        assert(extent == 4096 && candidate.base == original.base && !candidate.dynamic &&
+               !candidate.tls);
+        headers[1] = saved;
+        dynamic[0] = tag;
+    }
+    // A real opened source is closed on rejection, with unchanged output and
+    // extent. Repeating this catches publication/descriptor leaks on retry.
+    char temporary[] = "/tmp/tunix-loader-XXXXXX";
+    int source = mkstemp(temporary);
+    assert(source >= 0);
+    unlink(temporary);
+    assert(write(source, bytes, sizeof(bytes)) == sizeof(bytes));
+    for (unsigned retry = 0; retry < 64; ++retry) {
+        Object output;
+        output.base = 123;
+        size_t extent = 128;
+        const char* reason = nullptr;
+        int owned = -1;
+        assert(!tunix::loader::load_with_source(
+            "broken.so", output, extent, reason, [&](const char* path) {
+                assert(!strcmp(path, "/lib/broken.so"));
+                owned = dup(source);
+                assert(owned >= 0 && lseek(owned, 0, SEEK_SET) == 0);
+                return owned;
+            }));
+        assert(reason && output.base == 123 && extent == 128);
+        errno = 0;
+        assert(fcntl(owned, F_GETFD) == -1 && errno == EBADF);
+    }
+    close(source);
+    Phdr load_headers[1]{};
+    load_headers[0].type = 1;
+    load_headers[0].flags = 6;
+    load_headers[0].address = 0x3de0;
+    load_headers[0].memory_bytes = 0x218;
+    Object padded;
+    padded.phdr = load_headers;
+    padded.count = 1;
+    Phdr relro{};
+    relro.address = 0x3de0;
+    relro.memory_bytes = 0x220;
+    assert(tunix::loader::relro_range(padded, relro));
+    ++relro.memory_bytes;
+    assert(!tunix::loader::relro_range(padded, relro));
+    relro.address = UINTPTR_MAX - 8;
+    assert(!tunix::loader::relro_range(padded, relro));
     puts("ld.so production parser/relocation bounds and TLS tests passed");
 }

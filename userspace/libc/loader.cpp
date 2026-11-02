@@ -1,0 +1,773 @@
+#include <tunix.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <dlfcn.h>
+#include <tunix/service.h>
+#include <tunix/loader_handoff.hpp>
+#include "thread_internal.hpp"
+#include "../ldso/load.hpp"
+#include "../ldso/relocation.hpp"
+#include "../ldso/protection.hpp"
+#include "../ldso/callbacks.hpp"
+#include "../ldso/registry.hpp"
+
+extern "C" tunix::thread::Control* __tunix_loader_current();
+extern "C" void* __tls_get_addr(const size_t*);
+
+namespace {
+using namespace tunix::loader;
+using tunix::thread::Control;
+Registry registry;
+Object objects[Registry::capacity];
+Callbacks initializers[Registry::capacity], finalizers[Registry::capacity];
+bool global[Registry::capacity]{};
+unsigned startup_count;
+uint64_t published_tls[Registry::capacity]{};
+
+uint64_t tls_identity(unsigned slot) {
+    return slot < startup_count ? slot + 1 : (registry.module(slot).identity << 6) | slot;
+}
+
+uint64_t declared[Registry::capacity]{};
+pid_t owner_pid;
+uint32_t gate, changes;
+bool initialized, finishing;
+void finish_process();
+
+// The loader lock never covers application constructors/finalizers. Futex
+// publication also lets unrelated callers wait for a constructing incarnation.
+void lock() {
+    while (__atomic_exchange_n(&gate, 1u, __ATOMIC_ACQUIRE))
+        tunix_syscall6(TU_FUTEX, uintptr_t(&gate), TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, 1, 0, 0, 0);
+}
+
+void unlock() {
+    __atomic_store_n(&gate, 0u, __ATOMIC_RELEASE);
+    tunix_syscall6(TU_FUTEX, uintptr_t(&gate), TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, 1, 0, 0, 0);
+}
+
+void changed() {
+    __atomic_add_fetch(&changes, 1u, __ATOMIC_RELEASE);
+    tunix_syscall6(TU_FUTEX, uintptr_t(&changes), TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, INT32_MAX, 0, 0,
+                   0);
+}
+
+void await_change() {
+    const auto expected = __atomic_load_n(&changes, __ATOMIC_ACQUIRE);
+    unlock();
+    tunix_syscall6(TU_FUTEX, uintptr_t(&changes), TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, expected, 0, 0,
+                   0);
+    lock();
+}
+
+Control* caller() {
+    return __tunix_loader_current();
+}
+
+void error(const char* message) {
+    if (auto* c = caller())
+        c->loader_error = message;
+}
+
+uint64_t self() {
+    return pthread_self();
+}
+
+uint64_t bit(unsigned i) {
+    return uint64_t(1) << i;
+}
+
+int named(const char* text) {
+    for (unsigned i = 1; i < Registry::capacity; ++i)
+        if (registry.module(i).phase != Registry::Phase::empty && !strcmp(objects[i].name, text))
+            return int(i);
+    return -1;
+}
+
+bool initialize() {
+    if (initialized)
+        return owner_pid == getpid();
+    const auto* graph = reinterpret_cast<const Handoff*>(getauxval(auxiliary));
+    if (!graph || graph->version != 1 || graph->bytes != sizeof(*graph) || graph->reserved ||
+        !graph->count || graph->count > startup_capacity) {
+        error("runtime loading requires the native dynamic interpreter");
+        return false;
+    }
+    // Validate all imported edges before reserving slots or registering exit
+    // work. A rejected handoff must not poison a later loader call.
+    uint64_t startup_edges[startup_capacity]{};
+    for (unsigned i = 0; i < graph->count; ++i) {
+        const auto& object = graph->objects[i];
+        for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
+            const auto& entry = object.dynamic[j];
+            if (entry.tag != 1)
+                continue;
+            const auto* dependency = name(object, entry.value);
+            int target = -1;
+            if (dependency)
+                for (unsigned k = 1; k < graph->count; ++k)
+                    if (!strcmp(graph->objects[k].name, dependency)) {
+                        target = int(k);
+                        break;
+                    }
+            if (target < 0) {
+                error("startup dependency handoff");
+                return false;
+            }
+            startup_edges[i] |= bit(target);
+        }
+    }
+    if (atexit(finish_process)) {
+        error("exit callback capacity exhausted");
+        return false;
+    }
+    __atomic_store_n(&owner_pid, getpid(), __ATOMIC_RELEASE);
+    startup_count = graph->count;
+    for (unsigned i = 0; i < startup_count; ++i) {
+        if (registry.reserve(self(), true) != int(i))
+            _exit(127);
+        objects[i] = graph->objects[i];
+        declared[i] = startup_edges[i];
+        registry.module(i).phase = Registry::Phase::initializing;
+        if (!registry.ready(i))
+            _exit(127);
+        global[i] = true;
+        __atomic_store_n(&published_tls[i], uint64_t(i + 1), __ATOMIC_RELEASE);
+    }
+    initialized = true;
+    return true;
+}
+
+bool allowed() {
+    if (!caller())
+        return false;
+    if (tunix_service_role() != TU_ROLE_NONE) {
+        error("active service roles cannot load libraries");
+        return false;
+    }
+    if (__atomic_load_n(&owner_pid, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&owner_pid, __ATOMIC_RELAXED) != getpid()) {
+        error("shared-address-space process has no independent loader");
+        return false;
+    }
+    return true;
+}
+
+void release_image(unsigned i) {
+    auto& object = objects[i];
+    __atomic_store_n(&published_tls[i], uint64_t(0), __ATOMIC_RELEASE);
+    munmap(reinterpret_cast<void*>(object.base), object.mapped_bytes);
+    munmap(const_cast<Phdr*>(object.phdr), 4096);
+    object = {};
+    initializers[i] = finalizers[i] = {};
+    global[i] = false;
+    declared[i] = 0;
+}
+
+// Called with the gate held; retain the selected module and dependencies while
+// invoking its finalizers without the gate. Applications quiesce exported calls.
+void reclaim() {
+    const auto live = registry.reachable();
+    uint64_t retiring = 0;
+    for (unsigned i = 0; i < Registry::capacity; ++i)
+        if (registry.module(i).phase == Registry::Phase::ready && !(live & bit(i))) {
+            retiring |= bit(i);
+            registry.module(i).phase = Registry::Phase::finalizing;
+            registry.module(i).owner = self();
+        }
+    auto pending = retiring;
+    while (pending) {
+        int selected = -1;
+        for (unsigned i = 0; i < Registry::capacity; ++i)
+            if ((pending & bit(i)) && (selected < 0 || registry.module(i).initialized >
+                                                           registry.module(selected).initialized))
+                selected = int(i);
+        const auto calls = finalizers[selected];
+        unlock();
+        invoke(calls, true);
+        lock();
+        pending &= ~bit(selected);
+    }
+    // Keep the entire unreachable set mapped through every finalizer: symbol
+    // bindings can introduce provider cycles beyond acyclic DT_NEEDED edges.
+    for (unsigned i = 0; i < Registry::capacity; ++i)
+        if (retiring & bit(i)) {
+            const auto identity = registry.module(i).identity;
+            release_image(i);
+            if (!registry.retire(i, identity))
+                _exit(127);
+        }
+    if (retiring)
+        changed();
+}
+
+void finish_process() {
+    lock();
+    finishing = true;
+    uint64_t pending = 0;
+    for (unsigned i = startup_count; i < Registry::capacity; ++i)
+        if (registry.module(i).phase == Registry::Phase::ready) {
+            pending |= bit(i);
+            registry.module(i).phase = Registry::Phase::finalizing;
+            registry.module(i).owner = self();
+        }
+    while (pending) {
+        int selected = -1;
+        for (unsigned i = 0; i < Registry::capacity; ++i)
+            if ((pending & bit(i)) && (selected < 0 || registry.module(i).initialized >
+                                                           registry.module(selected).initialized))
+                selected = int(i);
+        const auto calls = finalizers[selected];
+        unlock();
+        invoke(calls, true);
+        lock();
+        pending &= ~bit(selected);
+    }
+    // Process exit runs finalizers even for handles still open. Keep mappings
+    // until kernel teardown; another application thread may still be retiring.
+    unlock();
+}
+
+uint64_t public_scope() {
+    uint64_t result = 0;
+    for (unsigned i = 0; i < Registry::capacity; ++i)
+        if (global[i] && registry.module(i).phase != Registry::Phase::empty &&
+            registry.module(i).phase != Registry::Phase::finalizing &&
+            (registry.module(i).phase == Registry::Phase::ready ||
+             registry.module(i).owner == self()))
+            result |= bit(i);
+    return result;
+}
+
+uint64_t search_closure(uint64_t roots) {
+    for (;;) {
+        auto next = roots;
+        for (unsigned i = 0; i < Registry::capacity; ++i)
+            if (roots & bit(i))
+                next |= declared[i];
+        if (next == roots)
+            return roots;
+        roots = next;
+    }
+}
+
+bool find_symbol(unsigned source, unsigned index, uint64_t scope, Definition& result,
+                 const char*& reason) {
+    auto& from = objects[source];
+    if (index >= from.symbol_count) {
+        reason = "symbol index";
+        return false;
+    }
+    const auto& requested = from.symbols[index];
+    if (requested.section && (!(requested.info >> 4) || (requested.other & 3)))
+        return definition(from, requested, tls_identity(source), source < startup_count, result);
+    const auto* text = name(from, requested.name);
+    if (!text) {
+        reason = "symbol name";
+        return false;
+    }
+    if (!strcmp(text, "__tls_get_addr")) {
+        result.value = uintptr_t(__tls_get_addr);
+        return true;
+    }
+    for (unsigned i = 0; i < Registry::capacity; ++i)
+        if (scope & bit(i)) {
+            const auto& object = objects[i];
+            for (size_t j = 1; j < object.symbol_count; ++j) {
+                const auto& symbol = object.symbols[j];
+                const auto* candidate = name(object, symbol.name);
+                if (!candidate) {
+                    reason = "symbol name";
+                    return false;
+                }
+                if (symbol.section && (symbol.info >> 4) && !(symbol.other & 3) &&
+                    !strcmp(text, candidate)) {
+                    if (!definition(object, symbol, tls_identity(i), i < startup_count, result)) {
+                        reason = "symbol definition bounds";
+                        return false;
+                    }
+                    // Resolved addresses create a real provider lifetime edge.
+                    if (source != i)
+                        registry.module(source).dependencies |= bit(i);
+                    return true;
+                }
+            }
+        }
+    if ((requested.info >> 4) == 2) {
+        result = {};
+        return true;
+    }
+    reason = "unresolved symbol";
+    return false;
+}
+
+bool stage(const char* text, uint64_t& created, int& result, const char*& reason) {
+    result = named(text);
+    if (result >= 0) {
+        const auto& m = registry.module(result);
+        if (m.phase == Registry::Phase::finalizing ||
+            (m.phase == Registry::Phase::initializing && m.owner != self())) {
+            reason = "dependency is changing";
+            return false;
+        }
+        return true;
+    }
+    result = registry.reserve(self());
+    if (result < 0) {
+        reason = "module capacity exhausted";
+        return false;
+    }
+    created |= bit(result);
+    if (registry.module(result).identity > (UINT64_MAX >> 6)) {
+        reason = "TLS identity exhausted";
+        return false;
+    }
+    // Runtime global-dynamic TLS does not change the fixed startup offsets.
+    size_t extent = 0;
+    if (!load(text, objects[result], extent, reason))
+        return false;
+    const auto& object = objects[result];
+    for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
+        if (object.dynamic[j].tag != 1)
+            continue;
+        const auto* dependency = name(object, object.dynamic[j].value);
+        int target;
+        if (!dependency) {
+            reason = "dependency name";
+            return false;
+        }
+        if (!stage(dependency, created, target, reason) || !registry.depend(result, target))
+            return false;
+        declared[result] |= bit(target);
+    }
+    return true;
+}
+
+void rollback(uint64_t created) {
+    for (unsigned i = 0; i < Registry::capacity; ++i)
+        if (created & bit(i)) {
+            const auto identity = registry.module(i).identity;
+            if (objects[i].base)
+                release_image(i);
+            if (!registry.retire(i, identity))
+                _exit(127);
+        }
+}
+
+struct ThreadData {
+    struct Block {
+        uint64_t identity;
+        void* memory;
+        size_t bytes;
+    } blocks[Registry::capacity]{};
+
+    struct Destructor {
+        void (*function)(void*);
+        void* argument;
+        unsigned slot;
+        uint64_t identity;
+    };
+
+    Destructor destructors[128]{};
+    unsigned count = 0;
+};
+
+constexpr size_t thread_bytes = (sizeof(ThreadData) + 4095) & ~size_t(4095);
+
+ThreadData* data(Control* c) {
+    if (!c->loader_tls) {
+        auto* storage =
+            mmap(nullptr, thread_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (storage == MAP_FAILED)
+            return nullptr;
+        c->loader_tls = storage;
+    }
+    return static_cast<ThreadData*>(c->loader_tls);
+}
+
+void* tls_address(unsigned i, size_t offset) {
+    const auto& object = objects[i];
+    auto* c = caller();
+    if (!c || !object.tls || offset >= object.tls->memory_bytes)
+        return nullptr;
+    if (i < startup_count)
+        return reinterpret_cast<void*>(uintptr_t(c) - object.tls_offset + offset);
+    auto* state = data(c);
+    if (!state)
+        return nullptr;
+    auto& block = state->blocks[i];
+    const auto identity = tls_identity(i);
+    if (block.identity != identity) {
+        if (block.memory)
+            munmap(block.memory, block.bytes);
+        block = {};
+        const size_t bytes = (object.tls->memory_bytes + 4095) & ~size_t(4095);
+        auto* memory =
+            mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED)
+            return nullptr;
+        memcpy(memory, reinterpret_cast<const void*>(object.base + object.tls->address),
+               object.tls->file_bytes);
+        block = {identity, memory, bytes};
+    }
+    return static_cast<char*>(block.memory) + offset;
+}
+}
+
+extern "C" void* dlopen(const char* path, int flags) {
+    error(nullptr);
+    if (!allowed())
+        return nullptr;
+    if (!(flags & RTLD_NOW) || (flags & ~(RTLD_NOW | RTLD_GLOBAL))) {
+        error("only eager RTLD_NOW with LOCAL or GLOBAL is supported");
+        return nullptr;
+    }
+    lock();
+    if (!initialize() || (finishing && path)) {
+        if (finishing)
+            error("process finalization has started");
+        unlock();
+        return nullptr;
+    }
+    const char* text = path;
+    if (text && !strncmp(text, "/lib/", 5))
+        text += 5;
+    int root = path ? named(text) : 0;
+    while (root >= 0 && (registry.module(root).phase == Registry::Phase::finalizing ||
+                         (registry.module(root).phase == Registry::Phase::initializing &&
+                          registry.module(root).owner != self()))) {
+        if (registry.module(root).owner == self()) {
+            error("cannot reopen a library from its finalizer");
+            unlock();
+            return nullptr;
+        }
+        await_change();
+        root = path ? named(text) : 0;
+    }
+    uint64_t created = 0;
+    const char* reason = nullptr;
+    if (root < 0 && !stage(text, created, root, reason)) {
+        rollback(created);
+        error(reason ? reason : "dependency admission");
+        unlock();
+        return nullptr;
+    }
+    uint64_t ordering = created;
+    while (ordering) {
+        const auto before = ordering;
+        for (unsigned i = 0; i < Registry::capacity; ++i)
+            if ((ordering & bit(i)) && !(registry.module(i).dependencies & ordering))
+                ordering &= ~bit(i);
+        if (ordering == before)
+            break;
+    }
+    if (ordering) {
+        rollback(created);
+        error("cyclic dependency initialization is unsupported");
+        unlock();
+        return nullptr;
+    }
+    uint64_t dependencies[Registry::capacity]{};
+    const auto scope = public_scope() | search_closure(bit(root));
+    bool okay = true;
+    for (unsigned i = 0; i < Registry::capacity && okay; ++i)
+        if (created & bit(i)) {
+            dependencies[i] = registry.module(i).dependencies;
+            auto& object = objects[i];
+            auto resolver = [&](unsigned index, Definition& out, const char*& why) {
+                return find_symbol(i, index, scope, out, why);
+            };
+            okay = relocate(object, object.rela, object.rela_bytes, tls_identity(i), false,
+                            resolver, reason) &&
+                   relocate(object, object.plt, object.plt_bytes, tls_identity(i), false, resolver,
+                            reason) &&
+                   callbacks(object, false, initializers[i]) &&
+                   callbacks(object, true, finalizers[i]) && protect(object, reason);
+        }
+    if (!okay) {
+        rollback(created);
+        error(reason ? reason : "initializer/finalizer bounds");
+        unlock();
+        return nullptr;
+    }
+    for (unsigned i = 0; i < Registry::capacity; ++i)
+        if (created & bit(i)) {
+            registry.module(i).phase = Registry::Phase::initializing;
+            __atomic_store_n(&published_tls[i], tls_identity(i), __ATOMIC_RELEASE);
+        }
+    const auto handle = registry.open(root, self());
+    if (!handle) {
+        for (unsigned i = 0; i < Registry::capacity; ++i)
+            if (created & bit(i))
+                registry.module(i).phase = Registry::Phase::staging;
+        rollback(created);
+        error("loader handle capacity exhausted");
+        unlock();
+        return nullptr;
+    }
+    if (flags & RTLD_GLOBAL) {
+        const auto promoted = search_closure(bit(root));
+        for (unsigned i = 0; i < Registry::capacity; ++i)
+            if (promoted & bit(i))
+                global[i] = true;
+    }
+    auto pending = created;
+    while (pending) {
+        for (unsigned i = 0; i < Registry::capacity; ++i) {
+            if (!(pending & bit(i)) || (dependencies[i] & pending))
+                continue;
+            const auto calls = initializers[i];
+            unlock();
+            invoke(calls, false);
+            lock();
+            if (!registry.ready(i))
+                _exit(127);
+            pending &= ~bit(i);
+            changed();
+        }
+    }
+    unlock();
+    return reinterpret_cast<void*>(handle);
+}
+
+extern "C" void* dlsym(void* handle, const char* text) {
+    error(nullptr);
+    if (!allowed())
+        return nullptr;
+    if (!text || handle == RTLD_NEXT) {
+        error("invalid symbol request or unsupported RTLD_NEXT");
+        return nullptr;
+    }
+    lock();
+    if (!initialize()) {
+        unlock();
+        return nullptr;
+    }
+    const int root = handle ? registry.lookup(uintptr_t(handle)) : 0;
+    if (root < 0) {
+        error("stale or invalid loader handle");
+        unlock();
+        return nullptr;
+    }
+    const auto scope = handle && root ? search_closure(bit(root)) : public_scope();
+    unsigned order[Registry::capacity]{}, count = 0;
+    uint64_t queued = 0;
+    auto append = [&](unsigned slot) {
+        if (!(queued & bit(slot))) {
+            queued |= bit(slot);
+            order[count++] = slot;
+        }
+    };
+    if (handle && root) {
+        append(unsigned(root));
+        // A handle searches its root first, then DT_NEEDED in breadth-first
+        // declaration order, regardless of which dependency was loaded first.
+        for (unsigned n = 0; n < count; ++n) {
+            const auto& object = objects[order[n]];
+            for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j)
+                if (object.dynamic[j].tag == 1) {
+                    const auto* dependency = name(object, object.dynamic[j].value);
+                    const int target = dependency ? named(dependency) : -1;
+                    if (target >= 0 && (scope & bit(target)))
+                        append(unsigned(target));
+                }
+        }
+    } else {
+        // Slot reuse must not move a newly loaded global ahead of older ones.
+        while (queued != scope) {
+            int next = -1;
+            for (unsigned i = 0; i < Registry::capacity; ++i)
+                if ((scope & ~queued & bit(i)) &&
+                    (next < 0 || registry.module(i).identity < registry.module(next).identity))
+                    next = int(i);
+            append(unsigned(next));
+        }
+    }
+    for (unsigned n = 0; n < count; ++n) {
+        const auto i = order[n];
+
+        const auto& object = objects[i];
+        const auto& module = registry.module(i);
+        if (module.phase != Registry::Phase::ready &&
+            !(module.phase == Registry::Phase::initializing && module.owner == self()))
+            continue;
+        for (size_t j = 1; j < object.symbol_count; ++j) {
+            const auto& symbol = object.symbols[j];
+            const auto* candidate = name(object, symbol.name);
+            if (!candidate || !symbol.section || !(symbol.info >> 4) || (symbol.other & 3) ||
+                strcmp(candidate, text))
+                continue;
+            Definition found;
+            if (!definition(object, symbol, tls_identity(i), i < startup_count, found)) {
+                error("invalid symbol definition");
+                unlock();
+                return nullptr;
+            }
+            void* result =
+                found.tls ? tls_address(i, found.tls_value) : reinterpret_cast<void*>(found.value);
+            if (found.tls && !result)
+                error("TLS allocation failed");
+            unlock();
+            return result;
+        }
+    }
+    error("symbol not found");
+    unlock();
+    return nullptr;
+}
+
+extern "C" int dlclose(void* handle) {
+    error(nullptr);
+    if (!allowed())
+        return -1;
+    lock();
+    if (!initialize() || !registry.close(uintptr_t(handle))) {
+        error("stale or invalid loader handle");
+        unlock();
+        return -1;
+    }
+    reclaim();
+    unlock();
+    return 0;
+}
+
+extern "C" char* dlerror() {
+    auto* c = caller();
+    if (!c)
+        return const_cast<char*>("loader requires a registered libc thread");
+    const auto* message = c->loader_error;
+    c->loader_error = nullptr;
+    return const_cast<char*>(message);
+}
+
+extern "C" void* __tls_get_addr(const size_t* index) {
+    auto* c = caller();
+    if (!c)
+        _exit(127);
+    const auto id = index[0];
+    const unsigned slot = id && id <= startup_capacity ? unsigned(id - 1) : unsigned(id & 63);
+    // Cache hits touch only per-thread data and an acquire publication. Final
+    // close requires application quiescence; cached storage conveys no code pin.
+    if (id && __atomic_load_n(&published_tls[slot], __ATOMIC_ACQUIRE) == id) {
+        const auto& object = objects[slot];
+        if (!object.tls || index[1] >= object.tls->memory_bytes)
+            _exit(127);
+        if (slot < startup_count)
+            return reinterpret_cast<void*>(uintptr_t(c) - object.tls_offset + index[1]);
+        auto* state = static_cast<ThreadData*>(c->loader_tls);
+        if (state && state->blocks[slot].identity == id)
+            return static_cast<char*>(state->blocks[slot].memory) + index[1];
+    }
+    if (__atomic_load_n(&owner_pid, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&owner_pid, __ATOMIC_RELAXED) != getpid())
+        _exit(127);
+    lock();
+    if (!initialize() || !id || __atomic_load_n(&published_tls[slot], __ATOMIC_ACQUIRE) != id)
+        _exit(127);
+    auto* result = tls_address(slot, index[1]);
+    unlock();
+    if (!result)
+        _exit(127);
+    return result;
+}
+
+extern "C" int __cxa_thread_atexit_impl(void (*function)(void*), void* argument, void* dso) {
+    auto* c = caller();
+    if (!c || !function)
+        return -1;
+    lock();
+    if (!initialize()) {
+        unlock();
+        return -1;
+    }
+    int slot = -1;
+    for (unsigned i = 0; i < Registry::capacity; ++i)
+        if (registry.module(i).phase != Registry::Phase::empty &&
+            range(objects[i], uintptr_t(dso), 1) && range(objects[i], uintptr_t(function), 1, 5)) {
+            slot = int(i);
+            break;
+        }
+    auto* state = slot >= 0 ? data(c) : nullptr;
+    if (!state || state->count == 128 || !registry.pin_tls(slot)) {
+        unlock();
+        return -1;
+    }
+    state->destructors[state->count++] = {function, argument, unsigned(slot),
+                                          registry.module(slot).identity};
+    unlock();
+    return 0;
+}
+
+extern "C" void __tunix_loader_thread_exit(Control* c) {
+    auto* state = static_cast<ThreadData*>(c->loader_tls);
+    if (!state)
+        return;
+    // Pop before calling: destructors may register more thread-local objects.
+    while (state->count) {
+        const auto call = state->destructors[--state->count];
+        call.function(call.argument);
+        lock();
+        if (!registry.unpin_tls(call.slot, call.identity))
+            _exit(127);
+        reclaim();
+        unlock();
+    }
+}
+
+extern "C" void __tunix_loader_thread_discard(Control* c) {
+    auto* state = static_cast<ThreadData*>(c->loader_tls);
+    if (!state)
+        return;
+    // Normal retirement has no callbacks left. Fork's child owns the loader
+    // gate and discards vanished siblings without invoking their callbacks.
+    for (unsigned n = 0; n < state->count; ++n) {
+        const auto& call = state->destructors[n];
+        if (!registry.unpin_tls(call.slot, call.identity))
+            _exit(127);
+    }
+    for (auto& block : state->blocks)
+        if (block.memory)
+            munmap(block.memory, block.bytes);
+    munmap(state, thread_bytes);
+    c->loader_tls = nullptr;
+}
+
+// Fork must not strand constructors/finalizers owned by vanished siblings.
+// Return a retryable resource error rather than waiting while user callbacks
+// might themselves be waiting for this caller. The caller holds no libc locks.
+extern "C" int __tunix_loader_prefork() {
+    lock();
+    if (__atomic_load_n(&owner_pid, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&owner_pid, __ATOMIC_RELAXED) != getpid()) {
+        unlock();
+        return EAGAIN;
+    }
+    for (unsigned i = 0; i < Registry::capacity; ++i) {
+        const auto& m = registry.module(i);
+        if ((m.phase == Registry::Phase::initializing || m.phase == Registry::Phase::finalizing) &&
+            m.owner != self()) {
+            unlock();
+            return EAGAIN;
+        }
+    }
+    return 0;
+}
+
+extern "C" void __tunix_loader_postfork(long result) {
+    if (!result) {
+        __atomic_store_n(&owner_pid, getpid(), __ATOMIC_RELEASE);
+        changes = 0;
+    }
+    unlock();
+}
+
+extern "C" void __tunix_loader_exit() {
+    if (auto* c = caller())
+        __tunix_loader_thread_exit(c);
+}
+
+extern "C" void __tunix_loader_startup() {
+    // Bind before constructors can create CLONE_VM peers. Only libc's fork
+    // transaction may rekey an inherited private copy to the child's process.
+    __atomic_store_n(&owner_pid, getpid(), __ATOMIC_RELEASE);
+}

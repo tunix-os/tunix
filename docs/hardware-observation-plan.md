@@ -82,9 +82,9 @@ Evidence is under build/partition-observation-*.log.
 Checkpoint 3 implements bounded per-CPU retention, privileged snapshot/follow
 descriptors and native dmesg; see kernel-log.md. Checkpoint 4 implements the
 service-backed terminal-size query and reviewed BusyBox less; see busybox-port.md.
-Checkpoints 5–7 remain pending: there is no dlopen/dlclose or compatibility
-filesystem service yet. Preserve this
-order: inventory, logging/pager, dynamic loading, then compatibility adapters.
+Checkpoint 5 implements native runtime loading and reclamation after application
+quiescence; see runtime-loader.md. Checkpoints 6–7 remain pending: compatibility
+adapters and the filesystem service bridge. Preserve this order: inventory, logging/pager, dynamic loading, then compatibility adapters.
 Each checkpoint needs host tests, relevant sequential KVM tests and documented
 limits. Physical N100 testing follows emulator qualification. Demo recovery fixes
 and the initial CPU/PCI slice were committed separately as 1ed009e and f1670e2.
@@ -119,17 +119,11 @@ and ext2/FAT32 writable transition tests (build/block-readonly-*.log).
 
 ## Runtime-loader design gate
 
-The unload policy needs an explicit choice before runtime lifetime work: final
-`dlclose` can reclaim code after handle/dependency/TLS-destructor references end,
-with the application responsible for quiescing calls and stale function pointers;
-or the first implementation can retain loaded code/state until process exit.
-The former is the proposed conventional contract. Neither registry locks nor
-reference-counted handles can detect arbitrary application function-pointer use.
 The user selected reclamation after application quiescence. Final close must
 respect dependency and registered TLS-destructor pins; application callers must
 stop using exported function pointers before releasing the final handle.
 
-Independent loader groundwork is error-returning ELF staging and rollback, bounded
+Implemented loader groundwork includes error-returning ELF staging and rollback, bounded
 object identities/dependencies, and separation from fatal startup diagnostics.
 Runtime TLS must preserve the immutable startup/initial-exec offsets while giving
 existing and future libc threads per-module dynamic storage. Raw CLONE_VM callers
@@ -138,3 +132,13 @@ outside registry locks; fork hooks must cover loader and TLS publication before
 reclaiming vanished sibling runtime mappings. Runtime library loading must reject
 active signed service roles and preserve secure-exec source rules. Existing static
 BusyBox/tools must not accidentally gain a second libc runtime through a plugin.
+
+
+Checkpoint 5 validation: full host tests, production process-info BIOS/UEFI,
+SELF_TESTS userspace, disk-backed dynamic/static execution and privileged exec
+BIOS/UEFI, and AUTO/required MWAITX/masked-fallback service execution passed on
+the 9950X. Evidence: build/loader-{reviewed-host,reviewed-bios,reviewed-uefi,final-userspace,
+disk-*,privileged-*,service-execution}.log. One intermediate OVMF boot stopped
+before Tunix output; the final BIOS/UEFI reruns passed. Physical N100 loading remains untested.
+The loader suite includes repeated late staging rejection and confined pathname
+denial as well as lifecycle, TLS and actual code reclamation.

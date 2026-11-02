@@ -9,6 +9,7 @@
 #include <tunix/capability.h>
 
 extern "C" int shared_answer();
+extern "C" void loader_tests();
 __attribute__((used)) int (*const linked_function)() = shared_answer;
 
 namespace {
@@ -43,6 +44,10 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 2 && equal(argv[1], "loader-test")) {
+        loader_tests();
+        return 0;
+    }
     uint32_t pkru, unused;
     asm volatile("rdpkru" : "=a"(pkru), "=d"(unused) : "c"(0));
     if (pkru)
@@ -118,10 +123,11 @@ extern "C" int main(int argc, char** argv, char** envp) {
 #if TUNIX_SELF_TESTS
     if (argc == 2 && equal(argv[1], "checked-copy")) {
         char result[8];
-        return getauxval(TU_AT_CHECKED_COPY_V1) &&
-                       !tunix_copy_checked(result, "exec", 5) && equal(result, "exec") &&
+        return getauxval(TU_AT_CHECKED_COPY_V1) && !tunix_copy_checked(result, "exec", 5) &&
+                       equal(result, "exec") &&
                        tunix_copy_checked(result, reinterpret_cast<void*>(1), 1) == 1
-                   ? 43 : 99;
+                   ? 43
+                   : 99;
     }
     if (argc == 2 && equal(argv[1], "credentials")) {
         uid_t real, effective, saved;
@@ -163,5 +169,9 @@ extern "C" int main(int argc, char** argv, char** envp) {
         pthread_join(thread, &result) || result != &tls_anchor || executable_tls != 33 ||
         executable_zero[0] != 34 || executable_pointer)
         return 6;
+
+#if TUNIX_SELF_TESTS
+    loader_tests();
+#endif
     return linked_function();
 }

@@ -32,6 +32,8 @@ struct Control {
     void* (*start)(void*) = nullptr;
     void* argument = nullptr;
     sigset_t signal_mask = 0;
+    void* loader_tls = nullptr;
+    const char* loader_error = nullptr;
 
     struct Specific {
         uint64_t generation;

@@ -116,3 +116,10 @@ tunix_power_end:
 tunix_process_start:
 .incbin TUNIX_PROCESS_ELF
 tunix_process_end:
+
+.section .rodata.user_images,"a"
+.balign 16
+.global tunix_loaderso_start, tunix_loaderso_end
+tunix_loaderso_start:
+.incbin TUNIX_LOADERSO_ELF
+tunix_loaderso_end:

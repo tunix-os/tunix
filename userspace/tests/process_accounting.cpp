@@ -141,9 +141,11 @@ void sleep_interval() {
 }
 
 void collect(pid_t pid) {
-    int status;
-    check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status),
-          "child status");
+    int status = 0;
+    const auto waited = waitpid(pid, &status, 0);
+    if (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status))
+        dprintf(2, "accounting: child=%d waited=%d status=%x\n", pid, waited, status);
+    check(waited == pid && WIFEXITED(status) && !WEXITSTATUS(status), "child status");
 }
 }
 
@@ -915,7 +917,7 @@ extern "C" void process_accounting_tests() {
         _exit(254);
     }
     collect(exec_child);
-    for (unsigned command = 0; command < 16; ++command) {
+    for (unsigned command = 0; command < 17; ++command) {
         int output[2];
         check(!pipe(output), "utility output pipe");
         const auto tool = fork();
@@ -945,7 +947,11 @@ extern "C" void process_accounting_tests() {
                           : command == 4 ? missing
                           : command == 5 ? invalid
                                          : full;
-            if (command == 15) {
+            if (command == 16) {
+                char* loader_args[] = {const_cast<char*>("child"), const_cast<char*>("loader-test"),
+                                       nullptr};
+                execve("/bin/child", loader_args, env);
+            } else if (command == 15) {
                 char* log_args[] = {const_cast<char*>("dmesg"), nullptr};
                 execve("/bin/dmesg", log_args, env);
             } else if (command >= 7) {
@@ -991,7 +997,10 @@ extern "C" void process_accounting_tests() {
         if (command == 3)
             check(!strncmp(text, "ps -p ", 6) && !strstr(text, "COMMAND"),
                   "ps header suppression and exec argv");
-        if (command == 15)
+        if (command == 16)
+            check(strstr(text, "runtime loader scopes/TLS/fork/destructors/reclamation passed"),
+                  "runtime loader command");
+        else if (command == 15)
             check(strstr(text, "cpu=") && strstr(text, "[info]"), "dmesg native output");
         else if (command >= 13)
             check(strstr(text, "unavailable"), "USB disabled inventory status");

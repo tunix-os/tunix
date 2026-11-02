@@ -23,6 +23,9 @@
 #include <sys/socket.h>
 
 extern "C" void __signal_restorer();
+extern "C" int __tunix_loader_prefork() __attribute__((weak));
+extern "C" void __tunix_loader_postfork(long) __attribute__((weak));
+extern "C" void __tunix_loader_exit() __attribute__((weak));
 extern "C" void __tunix_terminal_reset(int);
 extern "C" void __tunix_environment_prefork() __attribute__((weak));
 extern "C" void __tunix_environment_postfork(long) __attribute__((weak));
@@ -130,8 +133,13 @@ pid_t fork() {
     sigfillset(&all);
     const auto masked = pthread_sigmask(SIG_SETMASK, &all, &previous);
     long result = -masked;
-    if (!masked) {
-        // Lock order: runtime transactions/registry -> once -> named cache ->
+    const int loader_error = !masked && __tunix_loader_prefork ? __tunix_loader_prefork() : 0;
+    if (loader_error) {
+        result = -loader_error;
+        pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    }
+    if (!masked && !loader_error) {
+        // Lock order: loader -> runtime transactions/registry -> once -> named cache ->
         // environment -> stdio registry/streams -> allocator -> atexit -> atfork.
         // Signals cannot run application callbacks while these are held.
         if (__tunix_thread_prefork)
@@ -164,6 +172,8 @@ pid_t fork() {
             __tunix_sync_postfork(result);
         if (__tunix_thread_postfork)
             __tunix_thread_postfork(result);
+        if (__tunix_loader_postfork)
+            __tunix_loader_postfork(result);
         if (!result)
             __tunix_terminal_reset(-1);
         pthread_sigmask(SIG_SETMASK, &previous, nullptr);
@@ -291,6 +301,7 @@ pid_t waitpid(pid_t pid, int* s, int options) {
 }
 
 [[noreturn]] void exit(int s) {
+    if (__tunix_loader_exit) __tunix_loader_exit();
     for (;;) {
         lock_exit();
         if (!exit_count) {

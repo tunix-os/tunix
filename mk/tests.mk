@@ -271,7 +271,7 @@ $(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/user_regions_test.cpp kernel/mm/user_regions.cpp -o "$@"
 
-$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp include/tunix/elf_properties.hpp include/tunix/tls_layout.hpp
+$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp userspace/ldso/load.hpp userspace/ldso/relocation.hpp userspace/ldso/protection.hpp include/tunix/loader_object.hpp include/tunix/elf_properties.hpp include/tunix/tls_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all -Iinclude "$<" -o "$@"
@@ -1687,3 +1687,11 @@ $(BUILD_DIR)/tests/kernel_log_command_test: tests/kernel_log_command_test.cpp us
 test-less test-less-uefi: busybox-default-images
 	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter test-less-uefi,$@),-uefi).img" --busybox --less --require-busybox-tests --memory 4G --timeout 180 --cpus 2 --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  $(if $(filter test-less-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
+
+.PHONY: test-loader-registry
+test: test-loader-registry
+test-loader-registry: $(BUILD_DIR)/tests/loader_registry_test
+	"$<"
+$(BUILD_DIR)/tests/loader_registry_test: tests/loader_registry_test.cpp userspace/ldso/registry.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined "$<" -o "$@"

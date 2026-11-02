@@ -6,6 +6,9 @@ extern "C" void __tunix_once_abandon();
 
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
 
+extern "C" void __tunix_loader_startup() __attribute__((weak));
+extern "C" void __tunix_loader_thread_exit(tunix::thread::Control*) __attribute__((weak));
+extern "C" void __tunix_loader_thread_discard(tunix::thread::Control*) __attribute__((weak));
 namespace {
 using namespace tunix::thread;
 constexpr unsigned slot_bits = 20, capacity = 1u << slot_bits;
@@ -303,6 +306,7 @@ Control* allocate_tls() {
 }
 
 void destroy(Control* c) {
+    if (__tunix_loader_thread_discard) __tunix_loader_thread_discard(c);
     void* tls = c->tls_mapping;
     const size_t bytes = c->tls_bytes;
     unmap(c->stack_mapping, c->stack_bytes);
@@ -483,12 +487,15 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
         raw(TU_SET_TID_ADDRESS, uintptr_t(&c->kernel_tid)) < 0)
         _exit(127);
     unmap(reinterpret_cast<void*>(layout->bootstrap), layout->bootstrap_bytes, false);
+    if (__tunix_loader_startup) __tunix_loader_startup();
     if (__tunix_environment_startup)
         __tunix_environment_startup(environment);
     tunix::sync::initialize_wait();
     if (__tunix_stdio_startup)
         __tunix_stdio_startup();
 }
+
+extern "C" tunix::thread::Control* __tunix_loader_current() { return current(); }
 
 extern "C" {
 uint32_t __tunix_thread_tid() {
@@ -580,7 +587,10 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     if (!c)
         thread_exit();
     __tunix_once_abandon();
+    if (__tunix_loader_thread_exit) __tunix_loader_thread_exit(c);
     destructors(c);
+    // A pthread-key destructor may have instantiated a thread-local object.
+    if (__tunix_loader_thread_exit) __tunix_loader_thread_exit(c);
     // No thread-key callbacks after publication. Completion remains the kernel's
     // release store after both ordinary execution and shadow retirement.
     sigset_t blocked;

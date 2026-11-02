@@ -853,6 +853,15 @@ contract documented in docs/userspace.md. Child is a dynamic PIE using libtest.s
 keytest is a static PIE with compiler TLS. ASLR uses a non-cryptographic mixed
 counter/TSC generator; no security-strength entropy claim is made.
 
+Read `docs/runtime-loader.md` before changing runtime loading or libc TLS/fork hooks.
+Runtime loading requires the native dynamic interpreter, eagerly resolves fixed
+/lib sources, rejects active service roles, and runs callbacks outside its gate.
+Final dlclose requires application quiescence; dependency/provider/TLS-destructor
+pins retain mappings. IDs never reuse, startup TLS offsets never change, and libc
+fork returns EAGAIN for a foreign unfinished loader callback. Process-info BIOS/UEFI
+tests run the runtime-loader suite in production builds; retain disk/privileged-exec
+and required service-execution regressions for shared loader/lifecycle changes.
+
 Host tests include the production interpreter parser/relocation validation.
 Userspace tests require demand/COW race and KPTI/ELF markers. Use a boot requiring
 keytest: ready> to include static PIE/TLS coverage. Preserve the active-PCID N100

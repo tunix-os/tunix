@@ -1,3 +1,4 @@
+#include <tunix/loader_handoff.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <tunix/checked_copy.h>
 #include <kernel/fat32_vfs.hpp>
@@ -900,7 +901,7 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     const auto strings = frame.rsp - args.used;
     if (!copy_to(space, strings, args.data, args.used))
         return false;
-    uint64_t words[96]{};
+    uint64_t words[100]{};
     unsigned n = 0;
     words[n++] = args.argc;
     for (unsigned i = 0; i < args.argc; ++i)
@@ -933,6 +934,8 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     words[n++] = secure; // AT_SECURE is a kernel decision.
     words[n++] = TU_AT_CHECKED_COPY_V1;
     words[n++] = space.checked_copy;
+    words[n++] = tunix::loader::auxiliary;
+    words[n++] = 0; // Filled only by the native interpreter.
     words[n++] = tunix::tls::auxiliary;
     words[n++] = space.tls_layout;
     words[n++] = 0;

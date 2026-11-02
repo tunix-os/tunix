@@ -30,3 +30,5 @@ __attribute__((destructor)) static void finish() {
 extern "C" int shared_answer() {
     return ++shared_tls + 3;
 }
+
+extern "C" int loader_scope_value() { return 31; }
