@@ -205,9 +205,13 @@ compatibility path can use per-thread references without redesigning topology.
 That extension is not implemented; reject unsupported thread-local operations
 rather than silently changing the process-wide view. Process now owns a separate
 root/cwd/umask context; fork snapshots it, threads share it and exec retains it.
-Explicit MountView/Path ownership is the first implemented topology slice. Legacy resolver
-and mount publication reject scoped paths until their topology migration; no
-namespace syscall or propagation is exposed yet. Preserve attachment identity,
+MountTopology indexes up to 64 owning attachment publications; scoped resolver/
+getcwd helpers preserve view identity and stop detached-root escape. Edits require
+NamespaceWrite, walks NamespaceRead; drop transferred publication pins after
+unlocking and empty tables before destruction. Shared dentry cover counts protect
+mountpoints across views. Ordinary boot/process traversal and mount publication
+remain legacy and reject explicit paths; no namespace syscall or propagation is
+exposed yet. Preserve attachment identity,
 retained directory-FD semantics and iterative reclamation of detached ancestry.
 
 ## Repository map

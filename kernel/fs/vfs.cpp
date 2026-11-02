@@ -589,12 +589,12 @@ long resolve(const Path& base, const char* name, Path& result,
     return resolve_locked(base, name, result, credentials, confined, follow_final);
 }
 
-long resolve_locked(const Path& base, const char* name, Path& result,
-                    const security::Credentials* credentials, bool confined, bool follow_final,
-                    Path* missing_parent, char* leaf, bool secure) {
-    // Mount-view ownership is available before the namespace resolver. Never
-    // silently reinterpret a scoped path in the legacy global mount topology.
-    if (base.view())
+static long resolve_view_locked(const MountTopology* views, const Path& base, const char* name,
+                                Path& result, const security::Credentials* credentials,
+                                bool confined, bool follow_final, Path* missing_parent,
+                                char* leaf, bool secure) {
+    // Never silently reinterpret attachment identity using global cover links.
+    if (bool(base.view()) != bool(views))
         return -TU_ENOTSUP;
     if (!name || !*name)
         return -TU_ENOENT;
@@ -626,7 +626,7 @@ long resolve_locked(const Path& base, const char* name, Path& result,
     } expansion;
 
     unsigned links = 0;
-    auto node = *name == '/' ? root() : base;
+    auto node = *name == '/' ? (views ? views->root() : root()) : base;
     if (!node)
         return -TU_ENOENT;
     while (*name) {
@@ -655,7 +655,7 @@ long resolve_locked(const Path& base, const char* name, Path& result,
                 return -TU_EACCES;
             if (confined)
                 return -TU_EPERM;
-            node = Path(parent_of(*node));
+            node = views ? views->parent(node) : Path(parent_of(*node));
             continue;
         }
         Path child;
@@ -670,7 +670,13 @@ long resolve_locked(const Path& base, const char* name, Path& result,
         }
         if (!child)
             return -TU_EIO;
-        child = Path(follow_mount(child.get()));
+        if (views) {
+            if (child->node->mount != node.view()->backing)
+                return -TU_EIO; // Backend lookup must return a local dentry.
+            child = views->cross(node.within(child.get()));
+        } else {
+            child = Path(follow_mount(child.get()));
+        }
         const auto type = child->node->mode & TU_S_IFMT;
         if (secure && (!trusted(*child->node) || type == TU_S_IFLNK))
             return -TU_EACCES;
@@ -704,7 +710,7 @@ long resolve_locked(const Path& base, const char* name, Path& result,
             if (expanded[0] == '/') {
                 if (confined)
                     return -TU_EPERM;
-                node = root();
+                node = views ? views->root() : root();
             }
             // Relative targets start in the containing directory. The ordinary
             // component loop applies search permissions and confinement again.
@@ -719,15 +725,77 @@ long resolve_locked(const Path& base, const char* name, Path& result,
     return 0;
 }
 
-long path(Dentry& node, char* output, size_t capacity) {
+long resolve_locked(const Path& base, const char* name, Path& result,
+                    const security::Credentials* credentials, bool confined, bool follow_final,
+                    Path* missing_parent, char* leaf, bool secure) {
+    return resolve_view_locked(nullptr, base, name, result, credentials, confined, follow_final,
+                               missing_parent, leaf, secure);
+}
+
+long resolve_scoped_locked(const MountTopology& views, const Path& base, const char* name,
+                           Path& result, const security::Credentials* credentials, bool confined,
+                           bool follow_final, Path* missing_parent, char* leaf, bool secure) {
+    return resolve_view_locked(&views, base, name, result, credentials, confined, follow_final,
+                               missing_parent, leaf, secure);
+}
+
+long resolve_scoped(const MountTopology& views, const Path& base, const char* name, Path& result,
+                    const security::Credentials* credentials, bool confined, bool follow_final) {
     NamespaceRead topology;
+    return resolve_scoped_locked(views, base, name, result, credentials, confined, follow_final);
+}
+
+long path_scoped(const MountTopology& views, const Path& node, char* output, size_t capacity) {
+    NamespaceRead topology;
+    if (!node || !node.view())
+        return -TU_EINVAL;
+    if (!output || !capacity)
+        return -TU_ERANGE;
+    const auto limit = capacity < TU_PATH_MAX ? capacity : TU_PATH_MAX;
+    size_t cursor = limit - 1;
+    output[cursor] = 0;
+    const auto root_path = views.root();
+    for (auto part = node; !part.same_location(root_path);) {
+        if (!__atomic_load_n(&part->linked, __ATOMIC_ACQUIRE))
+            return -TU_ENOENT;
+        auto visible = views.visible(part);
+        auto parent = views.parent(part);
+        if (!parent || parent.same_location(part) ||
+            !__atomic_load_n(&visible->linked, __ATOMIC_ACQUIRE))
+            return -TU_ENOENT; // Detached/foreign path is not reachable here.
+        const auto count = length(visible->name);
+        if (count + 1 > cursor)
+            return capacity < TU_PATH_MAX ? -TU_ERANGE : -TU_ENAMETOOLONG;
+        cursor -= count;
+        for (size_t i = 0; i < count; ++i)
+            output[cursor + i] = visible->name[i];
+        output[--cursor] = '/';
+        part = static_cast<Path&&>(parent);
+    }
+    if (cursor == limit - 1) {
+        if (!cursor)
+            return -TU_ERANGE;
+        output[--cursor] = '/';
+    }
+    const auto bytes = limit - cursor;
+    for (size_t i = 0; i < bytes; ++i)
+        output[i] = output[cursor + i];
+    return long(bytes);
+}
+
+long path(const Path& node, char* output, size_t capacity) {
+    NamespaceRead topology;
+    if (!node)
+        return -TU_EINVAL;
+    if (node.view())
+        return -TU_ENOTSUP; // Explicit views require path_scoped, never global cover links.
     if (!output || !capacity)
         return -TU_ERANGE;
     const auto limit = capacity < TU_PATH_MAX ? capacity : TU_PATH_MAX;
     size_t cursor = limit - 1;
     output[cursor] = 0;
     auto root_path = root();
-    for (auto* part = &node; part != root_path.get(); part = parent_of(*part)) {
+    for (auto* part = node.get(); part != root_path.get(); part = parent_of(*part)) {
         if (!__atomic_load_n(&part->linked, __ATOMIC_ACQUIRE))
             return -TU_ENOENT;
         const auto& mount = *part->node->mount;

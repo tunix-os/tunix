@@ -955,7 +955,7 @@ long Filesystem::close() {
             if (__atomic_load_n(&s.mount.references, __ATOMIC_ACQUIRE) != s.count + 1)
                 return -TU_EBUSY;
             auto references = [&](vfs::Dentry& d, unsigned owners) {
-                if (d.mounted)
+                if (vfs::mountpoint(d))
                     return false;
                 for (auto* e = s.entries; e; e = e->next)
                     if (e->entry.parent == &d)

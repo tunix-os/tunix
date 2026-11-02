@@ -11,6 +11,7 @@ namespace kernel::vfs {
 struct Directory;
 struct Filesystem;
 struct Operations;
+class MountTopology;
 
 // Type, mount and operation identity stay immutable. Dynamic metadata uses
 // metadata_lock; names/ancestry use NamespaceRead and the rename writer lease.
@@ -46,6 +47,8 @@ struct MountView {
     uint64_t identity = 0;
     unsigned references = 1;
     void (*destroy)(MountView*) = nullptr;
+    const MountTopology* publication = nullptr; // Borrowed while indexed; cleared before retirement.
+    bool published_once = false; // Ancestry writer protected; never republish a retired view.
 };
 
 struct Node {
@@ -75,6 +78,7 @@ struct Dentry {
     Dentry* hash_next = nullptr;
     uint64_t cookie = 0;
     bool linked = true;
+    unsigned mount_views = 0; // Published covers across namespaces; ancestry writer protected.
     char* mutable_name = nullptr; // Private inline storage in managed dentries.
 };
 

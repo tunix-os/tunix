@@ -179,3 +179,39 @@ execution with persistent mutation and clean e2fsck. The required MWAITX run
 recorded hardware attempts with zero PAUSE fallback. Evidence is under
 build/namespace-context-{host,live,service,auto,masked,root-uefi}.log. These tests
 qualify context ownership in the existing boot topology, not namespace isolation.
+
+The attachment-traversal slice adds MountTopology, a bounded 64-attachment index
+with exact (parent view, covered dentry) keys and constant-time view membership.
+It owns publication pins; removal transfers the pin for release after topology
+exclusion. Entries are preallocated, edits do not allocate or call backends, and
+failed admission preserves the revision and all ownership. A view has one
+publication lifetime. Mounted descendants prevent parent removal; retained paths
+cannot reconnect to a replacement attachment or escape a detached root via `..`.
+
+Scoped resolver/getcwd entry points consume this index and preserve attachment
+identity through child lookup, mount crossing, `..` and missing-final-component
+results. Absolute paths and absolute symlink targets use the supplied table root.
+The legacy resolver remains in service for ordinary boot/process paths and still
+rejects explicit views. Legacy getcwd now accepts an owning Path and rejects
+explicit views too, rather than silently discarding their attachment identity. Scoped open/enumeration and process namespace selection
+are not yet wired. The scoped table is currently a trusted kernel interface, not
+mount authority or a userspace ABI; attachment restrictions and propagation are
+still pending. The index uses the existing global ancestry read/write lease for
+now; per-namespace locking must accompany namespace cloning/publication.
+
+A shared dentry now counts scoped covers across all views. Managed directories,
+VFS mutation admission and disk-backend retirement honor that count alongside
+legacy mountpoints. This prevents unlink/rename or backing retirement from
+ignoring a cover visible only in another view. It does not authorize new mounts
+or update public block-device mount observations before normal publication is
+migrated.
+
+Attachment-slice validation on the 9950X passed: ASan/UBSan index/lifetime/capacity
+checks and the full host suite; BIOS userspace self-tests with actual scoped VFS
+lookups, nested `..`, independent covers, getcwd, missing components, cross-view
+mountpoint mutation refusal and retained detached paths; required MWAITX/AUTO/
+masked-fallback service execution; and AMD-Vi UEFI ext2-root mutation/persistence
+with clean e2fsck. Required MWAITX recorded hardware attempts and zero PAUSE
+fallback. Evidence: build/namespace-topology-{host,full-host,reviewed-live,
+service,auto,masked,root-uefi}.log. This qualifies trusted attachment traversal,
+not process-visible namespace switching or propagation.

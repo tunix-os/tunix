@@ -348,7 +348,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     }
     if (operation == TU_GETCWD) {
         char name[TU_PATH_MAX];
-        const auto result = vfs::path(*current_directory(process), name, sizeof(name));
+        const auto result = vfs::path(current_directory(process), name, sizeof(name));
         if (result < 0)
             return result;
         if (uint64_t(result) > b)

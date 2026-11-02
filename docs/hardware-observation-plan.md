@@ -175,5 +175,6 @@ provider and do not qualify an authenticated userspace transport.
 The accepted compatibility compromise keeps filesystem contexts independently
 reference counted, while native namespace membership stays process-wide. Future
 Linux per-thread views can reuse the topology layer; unsupported thread-local
-operations must fail explicitly today. The context ownership refactor is underway
-before namespace cloning, propagation and provider publication.
+operations must fail explicitly today. The context ownership refactor is implemented. An explicit attachment index and
+scoped resolver/getcwd now have kernel coverage; process namespace selection,
+cloning, propagation and provider publication remain pending.

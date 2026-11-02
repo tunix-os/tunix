@@ -57,7 +57,7 @@ long writable(const Path& directory, const security::Credentials& credentials) {
 
 long removable(const Path& directory, const Path& victim,
                const security::Credentials& credentials) {
-    if (victim->mounted || victim.get() == victim->node->mount->root)
+    if (mountpoint(*victim) || victim.get() == victim->node->mount->root)
         return -TU_EBUSY;
     if (auto error = writable(directory, credentials))
         return error;

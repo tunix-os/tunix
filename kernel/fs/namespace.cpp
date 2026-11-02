@@ -420,7 +420,7 @@ long namespace_unlink(const Path& parent, const char* name, bool remove_director
         auto* entry = find(children, name);
         if (!entry)
             return -TU_ENOENT;
-        if (entry->mounted)
+        if (mountpoint(*entry))
             return -TU_EBUSY;
         if (directory(*entry) != remove_directory)
             return remove_directory ? -TU_ENOTDIR : -TU_EISDIR;
@@ -465,7 +465,7 @@ long namespace_rename(const Path& source, const char* old_name, const Path& dest
         auto* target = find(to, new_name);
         if (!entry)
             return -TU_ENOENT;
-        if (entry->mounted || (target && target->mounted))
+        if (mountpoint(*entry) || (target && mountpoint(*target)))
             return -TU_EBUSY;
         if (entry == target || (target && entry->node == target->node))
             return 0;

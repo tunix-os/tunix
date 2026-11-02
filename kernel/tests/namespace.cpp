@@ -65,10 +65,124 @@ bool equal(const char* a, const char* b) {
     }
     return *a == *b;
 }
+
+// Stack fixture owns the initial view pin; table pins and all returned Paths
+// must be gone before it releases that owner. The production release routine
+// still drops the real dentry/backing and covered-path references.
+struct ScopedView {
+    MountView view;
+    ScopedView(const Path& root, const Path& covered, uint64_t identity) {
+        view.backing = root->node->mount;
+        view.root = root.get();
+        retain(*view.root);
+        view.covered = covered;
+        view.identity = identity;
+        view.destroy = [](MountView*) {};
+    }
+    ~ScopedView() {
+        require(view.references == 1);
+        release(&view);
+    }
+};
+
+void publish(MountTopology& table, MountView& view) {
+    NamespaceWrite topology;
+    require(!table.insert(view));
+}
+
+void detach(MountTopology& table, MountView& view) {
+    MountView* retired = nullptr;
+    {
+        NamespaceWrite topology;
+        require(!table.remove(view, retired));
+    }
+    release(retired);
+}
+
+void scoped_topology_test() {
+    auto a = namespace_root(75), b = namespace_root(76), c = namespace_root(77);
+    require(a && b && c);
+    auto slot = make_directory(a, a, "slot", 2);
+    auto inside = make_directory(b, b, "inside", 2);
+    auto leaf = make_directory(c, c, "leaf", 2);
+    ScopedView first(a, {}, 1), second(a, {}, 2);
+    ScopedView mounted(b, Path(first.view, slot.get()), 3);
+    ScopedView nested(c, Path(mounted.view, inside.get()), 4);
+    ScopedView replacement(b, Path(first.view, slot.get()), 5);
+    MountTopology left, right;
+    publish(left, first.view);
+    publish(right, second.view);
+    publish(left, mounted.view);
+    publish(left, nested.view);
+    auto base = left.root(), other = right.root();
+    Path result, held;
+    require(!resolve_scoped(left, base, "/slot/inside/leaf", held));
+    require(held.get() == leaf.get() && held.view() == &nested.view);
+    require(!resolve_scoped(right, other, "/slot", result));
+    require(result.get() == slot.get() && result.view() == &second.view);
+    require(resolve_scoped(right, other, "/slot/inside", result) == -TU_ENOENT);
+    require(!resolve_scoped(left, held, "../../..", result) && result.same_location(base));
+    require(!resolve_scoped(left, base, "/../../", result) && result.same_location(base));
+    require(resolve_scoped(left, base, "..", result, nullptr, true) == -TU_EPERM);
+    require(resolve_scoped(left, base, "/slot", result, nullptr, true) == -TU_EPERM);
+    char name[128];
+    require(path(held, name, sizeof(name)) == -TU_ENOTSUP);
+    require(path_scoped(left, held, name, sizeof(name)) > 0 && equal(name, "/slot/inside/leaf"));
+    require(path_scoped(right, held, name, sizeof(name)) == -TU_ENOENT);
+    require(path_scoped(left, held, name, 2) == -TU_ERANGE);
+    {
+        NamespaceRead topology;
+        Path missing;
+        char leaf_name[TU_NAME_MAX + 1];
+        require(resolve_scoped_locked(left, base, "/slot/inside/absent", result, nullptr,
+                                      false, true, &missing, leaf_name) == -TU_ENOENT);
+        require(missing.view() == &nested.view && missing.get() == c.get() &&
+                equal(leaf_name, "absent"));
+    }
+    // Covers in another view still protect shared dentries from mutation.
+    require(namespace_unlink(a, "slot", true) == -TU_EBUSY);
+    require(namespace_rename(a, "slot", a, "moved") == -TU_EBUSY);
+    MountView* retired = nullptr;
+    {
+        NamespaceWrite topology;
+        require(left.remove(mounted.view, retired) == -TU_EBUSY && !retired);
+    }
+    detach(left, nested.view);
+    require(path_scoped(left, held, name, sizeof(name)) == -TU_ENOENT);
+    require(!resolve_scoped(left, held, "..", result) && result.get() == c.get());
+    require(!resolve_scoped(left, result, "..", result) && result.get() == c.get());
+    detach(left, mounted.view);
+    publish(left, replacement.view);
+    require(!resolve_scoped(left, base, "/slot/inside", result) &&
+            result.view() == &replacement.view && result.get() == inside.get());
+    require(path_scoped(left, held, name, sizeof(name)) == -TU_ENOENT);
+    require(resolve(base, "/dev", result) == -TU_ENOTSUP);
+    {
+        // Use the real boot filesystem, whose dev dentry has a legacy cover.
+        // An explicit view without that attachment must see the covered dir.
+        ScopedView boot(vfs::root(), {}, 6);
+        MountTopology isolated;
+        publish(isolated, boot.view);
+        Path legacy_dev, scoped_dev;
+        require(!resolve(vfs::root(), "/dev", legacy_dev));
+        require(!resolve_scoped(isolated, isolated.root(), "/dev", scoped_dev));
+        require(scoped_dev.get() != legacy_dev.get() && scoped_dev.view() == &boot.view);
+        require(resolve_scoped(isolated, isolated.root(), "/dev/null", scoped_dev) == -TU_ENOENT);
+        detach(isolated, boot.view);
+    }
+    detach(left, replacement.view);
+    detach(left, first.view);
+    detach(right, second.view);
+    require(!namespace_unlink(a, "slot", true));
+    require(!namespace_unlink(b, "inside", true));
+    require(!namespace_unlink(c, "leaf", true));
+    console::write("vfs: scoped attachment traversal, independent views and detach passed\n");
+}
 }
 
 void namespace_mutation_test() {
     const auto before = namespace_statistics();
+    scoped_topology_test();
     {
         auto root = namespace_root(71);
         auto other = namespace_root(72);
@@ -94,7 +208,7 @@ void namespace_mutation_test() {
         release(&view);
 
         char visible[TU_PATH_MAX];
-        require(path(*child, visible, sizeof(visible)) > 0 && equal(visible, "/lib/a/child"));
+        require(path(child, visible, sizeof(visible)) > 0 && equal(visible, "/lib/a/child"));
         auto* node = namespace_inode(root, 5, TU_S_IFREG | 0444, &contents, &a_data, 1);
         auto* target = namespace_inode(root, 6, TU_S_IFREG | 0444, &contents, &b_data, 1);
         require(node && target);
@@ -261,7 +375,7 @@ void namespace_mutation_test() {
                 auto& state = *static_cast<Walking*>(p);
                 for (unsigned i = 0; i < 1000; ++i) {
                     char name[128];
-                    const auto count = path(*state.child, name, sizeof(name));
+                    const auto count = path(state.child, name, sizeof(name));
                     if (count <= 0 ||
                         (!equal(name, "/lib/a/child") && !equal(name, "/lib/b/moved")))
                         state.failed = true;
@@ -281,16 +395,16 @@ void namespace_mutation_test() {
         require(thread::join(*walker) == thread::WaitResult::ready && !walking.failed);
         require(thread::reap(*walker));
         require(!namespace_rename(a, "child", b, "moved"));
-        require(path(*child, visible, sizeof(visible)) > 0 && equal(visible, "/lib/b/moved"));
+        require(path(child, visible, sizeof(visible)) > 0 && equal(visible, "/lib/b/moved"));
         binding.detach();
-        require(path(*child, visible, sizeof(visible)) == -TU_ENOENT);
+        require(path(child, visible, sizeof(visible)) == -TU_ENOENT);
         Path original_library;
         require(!resolve(vfs::root(), "/lib/ld-tunix.so", original_library));
         Path parent;
         require(!resolve(child, "..", parent) && parent.get() == b.get());
         require(!namespace_unlink(b, "moved", true));
         char name[64];
-        require(path(*child, name, sizeof(name)) == -TU_ENOENT);
+        require(path(child, name, sizeof(name)) == -TU_ENOENT);
         require(!namespace_unlink(root, "a", true));
         require(!namespace_unlink(root, "b", true));
     }

@@ -28,6 +28,13 @@ or the automated keyboard test.
 
 ## Namespace and backends
 
+The trusted scoped traversal API uses MountTopology (at most 64 attachments),
+with exact view+dentry mountpoint lookup, owning results and namespace-root
+bounded `..`. Scoped getcwd rejects detached/foreign locations rather than
+inventing a path. These helpers are kernel-tested but not yet selected by process
+syscalls. Legacy boot traversal remains active during migration. Shared dentry
+cover counts protect mountpoints even when published in a different view.
+
 Each userspace Process owns a separately reference-counted filesystem context.
 Its root/cwd paths and umask are snapshotted together on fork; native threads
 share the context and exec retains it. Cwd replacement drops displaced owning

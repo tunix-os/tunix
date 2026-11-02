@@ -162,7 +162,7 @@ long resolve(const Path& base, const char* path, Path& result,
              const security::Credentials* credentials = nullptr, bool confined = false,
              bool follow_final = true);
 bool permitted(const Node& node, const security::Credentials& credentials, unsigned access);
-long path(Dentry& node, char* output, size_t capacity);
+long path(const Path& node, char* output, size_t capacity);
 bool directory(const Node& node);
 bool directory(const Dentry& entry);
 long image(const Path& base, const char* path, Image&,

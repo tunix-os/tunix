@@ -16,6 +16,7 @@ test-userspace test-user-irqs:
 	  --require 'tunix: userspace process and IRQ tests passed' \
 	  --require 'vfs: open/unlink, close-during-I/O and namespace reclamation passed' \
 	  --require 'vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed' \
+	  --require 'vfs: scoped attachment traversal, independent views and detach passed' \
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: filesystem context thread/fork/exec ownership passed' \
@@ -1704,3 +1705,11 @@ test-compat-observe: $(BUILD_DIR)/tests/compat_observe_test
 $(BUILD_DIR)/tests/compat_observe_test: tests/compat_observe_test.cpp userspace/compat/observe.cpp userspace/compat/include/sys/sysctl.h userspace/compat/include/sys/sysinfo.h include/tunix/hardware_info.h include/tunix/checked_copy.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iuserspace/compat/include -Iinclude $(filter %.cpp,$^) -o "$@"
+
+.PHONY: test-vfs-topology
+test: test-vfs-topology
+test-vfs-topology: $(BUILD_DIR)/tests/vfs_topology_test $(BUILD_DIR)/kernel/fs/topology.o
+	$(BUILD_DIR)/tests/vfs_topology_test
+$(BUILD_DIR)/tests/vfs_topology_test: tests/vfs_topology_test.cpp kernel/fs/topology.cpp kernel/fs/path.cpp kernel/include/kernel/vfs_topology.hpp kernel/include/kernel/vfs_nodes.hpp kernel/include/kernel/vfs_path.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/vfs_topology_test.cpp kernel/fs/topology.cpp kernel/fs/path.cpp -o "$@"

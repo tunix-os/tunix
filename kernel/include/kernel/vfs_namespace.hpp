@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
+#include <kernel/vfs_topology.hpp>
 
 namespace kernel::vfs {
 // Read-side topology leases coexist with disjoint directory mutations. Rename
@@ -28,6 +29,18 @@ public:
 long resolve_locked(const Path&, const char*, Path&, const security::Credentials*, bool confined,
                     bool follow_final, Path* missing_parent = nullptr, char* leaf = nullptr,
                     bool secure = false);
+
+// Scoped traversal uses the supplied attachment index exclusively. Caller holds
+// NamespaceRead/Write and keeps the table stable for resolve_scoped_locked.
+// The unlocked wrappers acquire the current ancestry read lease themselves.
+long resolve_scoped_locked(const MountTopology&, const Path&, const char*, Path&,
+                           const security::Credentials* = nullptr, bool confined = false,
+                           bool follow_final = true, Path* missing_parent = nullptr,
+                           char* leaf = nullptr, bool secure = false);
+long resolve_scoped(const MountTopology&, const Path&, const char*, Path&,
+                    const security::Credentials* = nullptr, bool confined = false,
+                    bool follow_final = true);
+long path_scoped(const MountTopology&, const Path&, char*, size_t);
 
 // Kernel mount publication only. This is not a userspace unmount operation:
 // detach preserves existing pins, and the filesystem owner still retires children
