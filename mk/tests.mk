@@ -1646,3 +1646,11 @@ test-hardware-commands: $(BUILD_DIR)/tests/hardware_command_test
 $(BUILD_DIR)/tests/hardware_command_test: tests/hardware_command_test.cpp userspace/tools/hardware.cpp include/tunix/hardware_info.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
+
+.PHONY: test-usb-inventory
+test: test-usb-inventory
+test-usb-inventory: $(BUILD_DIR)/tests/usb_inventory_test
+	"$<"
+$(BUILD_DIR)/tests/usb_inventory_test: tests/usb_inventory_test.cpp kernel/include/kernel/usb/inventory.hpp include/tunix/hardware_info.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -Ikernel/include "$<" -o "$@"

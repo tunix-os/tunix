@@ -63,10 +63,45 @@ libraries nor filesystem views imply Linux/BSD binary compatibility.
 6. Compatibility libraries and read-only filesystem service bridge.
 7. Selected compatibility views and actual source-port validation.
 
-Status: checkpoint 1 in progress. Initial CPU/PCI typed queries and lscpu/lspci
-text/JSON commands are implemented; see hardware-observation.md for exact limits.
-Full CPU model/features/qualification, PCI capabilities/provider binding and
-selectable columns still remain in checkpoint 1. Remaining checkpoints pending. Each checkpoint
-needs host tests, relevant sequential KVM tests and documented limits. Physical
-N100 testing follows emulator qualification. Demo recovery fixes are tracked in a separate commit. No new commit authorization
-is inferred solely from completion of a checkpoint.
+Status (2026-11-02): checkpoints 1 and 2 are in progress. CPU/PCI base and
+additive detail queries, registered block geometry and a general managed-USB2
+inventory are implemented. lscpu/lspci/lsblk/lsusb provide text/JSON output.
+Remaining inventory work: live PCI provider binding, selectable columns/filters,
+block partition/filesystem/mount publication, and USB interface summaries. CPU
+features are a documented bounded summary, not every CPUID leaf. USB coverage is
+managed USB2 transports, not a claim about unowned controllers or USB3 ports.
+See hardware-observation.md for exact contracts.
+
+Checkpoints 3–7 remain pending. In particular there is no dmesg retention API,
+less port, dlopen/dlclose or compatibility filesystem service yet. Preserve this
+order: inventory, logging/pager, dynamic loading, then compatibility adapters.
+Each checkpoint needs host tests, relevant sequential KVM tests and documented
+limits. Physical N100 testing follows emulator qualification. Demo recovery fixes
+and the initial CPU/PCI slice were committed separately as 1ed009e and f1670e2.
+No new commit authorization is inferred solely from checkpoint completion.
+
+Current validation: CPU/PCI/block production BIOS/UEFI checks and managed USB
+runtime checks on both emulated IOMMU vendors passed. USB runs include both
+firmwares, hubs, real shell command execution and three unplug/replug cycles.
+Explicit MWAITX/AUTO/masked-fallback service-execution checks passed on the 9950X.
+Full `make -j32 test`, expanded production process-info BIOS/UEFI tests, and
+mounted ext2 block-observation tests (AMD BIOS and Intel UEFI) passed. The root
+fixture exercises two admitted disks and executes lsblk from the mounted filesystem.
+USB keyboard and BusyBox shell regressions passed on both vendors and firmwares;
+nonpersistent xHCI descriptor/report/retirement tests passed with hubs on AMD BIOS
+and Intel UEFI. Evidence: build/hardware-{final-*,usb-*,service-execution,observation-host,block-*}.log.
+
+## Next inventory integration
+
+Publish partition metadata only from an admitted whole-medium view, with a
+lifetime/generation tied to that view or its write owner. Raw mutation, owner
+retirement and failed media admission must invalidate observational claims before
+reuse. A remembered parse is not proof that a table is still current. Mount
+associations should follow actual VFS publication/retirement; copying a bounded
+path under namespace exclusion must not perform disk I/O or hold descriptor locks.
+Do not make the query itself open a view or scan the partition table.
+
+Live PCI binding needs publication by actual acquisition/grant/retirement owners,
+not a lookup of matching policy or firmware reservations. Keep mutable binding
+observations separate from the immutable PCI discovery kinds and preserve stale
+incarnation detection. Device authority and observation IDs remain distinct.

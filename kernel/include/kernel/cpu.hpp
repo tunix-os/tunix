@@ -24,6 +24,10 @@ struct ApicId {
 
 struct CpuCapabilities {
     char vendor[13]{};
+    // Immutable boot observation, never a substitute for enabled-state checks.
+    char brand[48]{};
+    uint64_t observation_features = 0;
+    bool brand_known = false;
     uint32_t signature = 0;
     uint32_t tsc_denominator = 0, tsc_numerator = 0, crystal_hz = 0;
     bool apic = false, x2apic = false, tsc_deadline = false;

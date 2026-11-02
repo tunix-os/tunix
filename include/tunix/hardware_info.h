@@ -4,7 +4,14 @@
 #define TU_HARDWARE_VERSION 1
 #define TU_HARDWARE_BATCH 8
 
-enum { TU_HARDWARE_CPU = 1, TU_HARDWARE_PCI = 2 };
+enum {
+    TU_HARDWARE_CPU = 1,
+    TU_HARDWARE_PCI = 2,
+    TU_HARDWARE_CPU_DETAIL = 3,
+    TU_HARDWARE_PCI_DETAIL = 4,
+    TU_HARDWARE_BLOCK = 5,
+    TU_HARDWARE_USB = 6
+};
 
 enum { TU_HARDWARE_COMPLETE = 1, TU_HARDWARE_PARTIAL = 2, TU_HARDWARE_UNAVAILABLE = 3 };
 
@@ -39,6 +46,70 @@ struct tunix_pci_record {
 
 enum { TU_PCI_PARENT_VALID = 1, TU_PCI_DIAGNOSTIC_ONLY = 2 };
 
+// Additive detail kinds preserve the original CPU/PCI strides and request size.
+// Brand bytes are fixed-width CPUID text, not necessarily NUL terminated.
+struct tunix_cpu_detail {
+    uint32_t cpu, valid;
+    char brand[48];
+    uint64_t advertised, xstate_enabled, common_tsc_hz, reserved;
+};
+
+enum { TU_CPU_BRAND_KNOWN = 1, TU_CPU_COMMON_TSC = 2 };
+
+enum {
+    TU_DETAIL_AVX = 1,
+    TU_DETAIL_AVX2 = 2,
+    TU_DETAIL_AVX512F = 4,
+    TU_DETAIL_BMI1 = 8,
+    TU_DETAIL_BMI2 = 16,
+    TU_DETAIL_ADX = 32,
+    TU_DETAIL_FSGSBASE = 64,
+    TU_DETAIL_PKU = 128,
+    TU_DETAIL_SHSTK = 256,
+    TU_DETAIL_RDPID = 512,
+    TU_DETAIL_ERMS = 1024,
+    TU_DETAIL_FSRM = 2048,
+    TU_DETAIL_XSAVEC = 4096,
+    TU_DETAIL_AES = 8192,
+    TU_DETAIL_SHA = 16384
+};
+
+struct tunix_pci_detail {
+    uint64_t identity;
+    uint32_t capabilities, ambiguous;
+};
+
+// Presence means a unique, parsed capability, never active use or driver binding.
+enum {
+    TU_PCI_PM = 1,
+    TU_PCI_MSI = 2,
+    TU_PCI_MSIX = 4,
+    TU_PCI_PCIE = 8,
+    TU_PCI_ACS = 16,
+    TU_PCI_ARI = 32,
+    TU_PCI_ATS = 64,
+    TU_PCI_PASID = 128,
+    TU_PCI_PRI = 256,
+    TU_PCI_SRIOV = 512
+};
+
+struct tunix_block_record {
+    uint64_t identity, sectors;
+    uint32_t sector_bytes, max_sectors, flags, reserved;
+};
+
+enum { TU_BLOCK_WRITABLE = 1, TU_BLOCK_FLUSH = 2 };
+
+// Descriptors copied by managed USB2 transports. No serial strings or handles.
+struct tunix_usb_record {
+    uint64_t identity;
+    uint32_t controller, route, flags, speed_kbps;
+    uint16_t vendor, product, revision, usb_version;
+    uint8_t root_port, slot, depth, device_class, subclass, protocol, configurations, reserved;
+};
+
+enum { TU_USB_DESCRIPTOR = 1, TU_USB_READY = 2, TU_USB_HUB = 4, TU_USB_RETAINED = 8 };
+
 // Zero the entire request, set version/bytes/kind. generation=cursor=0 starts
 // traversal. Reuse returned header for continuation; count=0 marks the end.
 // PCI completeness is discovery-wide. No hardware access is triggered by reads.
@@ -51,9 +122,15 @@ struct tunix_hardware_query {
     union {
         struct tunix_cpu_record cpus[TU_HARDWARE_BATCH];
         struct tunix_pci_record pci[TU_HARDWARE_BATCH];
+        struct tunix_cpu_detail cpu_details[TU_HARDWARE_BATCH];
+        struct tunix_pci_detail pci_details[TU_HARDWARE_BATCH];
+        struct tunix_block_record blocks[TU_HARDWARE_BATCH];
+        struct tunix_usb_record usb[TU_HARDWARE_BATCH];
     } records;
 };
 #ifdef __cplusplus
+static_assert(sizeof(tunix_cpu_record) == 88 && sizeof(tunix_cpu_detail) == 88);
+static_assert(sizeof(tunix_pci_record) == 32 && sizeof(tunix_hardware_query) == 760);
 extern "C" {
 #endif
 int tunix_hardware_query(struct tunix_hardware_query*);

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 program=Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as directory:
-    for name in ('lscpu','lspci'):
+    for name in ('lscpu','lspci','lsblk','lsusb'):
         link=Path(directory)/name
         link.symlink_to(program)
         result=subprocess.run([str(link),'--json'],check=True,capture_output=True,text=True)
@@ -15,10 +16,28 @@ with tempfile.TemporaryDirectory() as directory:
         if name=='lscpu':
             assert [r['cpu'] for r in value['records']]==[0,1]
             assert value['records'][0]['vendor']=='bad???'
+            assert len(value['records'][0]['brand']) == 48 and value['records'][0]['brand'][3] == '?'
+            assert value['records'][0]['features'] == 20
+        elif name=='lsusb':
+            assert value['scope']=='managed-usb2' and value['records'][0]['speed_kbps']==1500
+        elif name=='lsblk':
+            assert [r['name'] for r in value['records']]==['disk0','disk1']
+            assert value['records'][0]['sector_bytes']==512
         else:
+            assert value['records'][0]['capabilities']==10
+            assert value['records'][0]['parent'] is None
             assert [r['segment'] for r in value['records']]==[0,1]
             assert value['records'][0]['vendor']==0x1234
         output=subprocess.run([str(link)],check=True,capture_output=True,text=True).stdout
         assert 'complete, 2 records' in output
         assert subprocess.run([str(link),'--invalid'],capture_output=True).returncode==2
+        partial=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='partial'),capture_output=True,text=True)
+        assert partial.returncode==1 and json.loads(partial.stdout)['status']=='partial'
+        denied=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='fail'),capture_output=True,text=True)
+        assert denied.returncode==1 and not denied.stdout
+        if name=='lsusb':
+            retry=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='retry'),capture_output=True,text=True)
+            assert retry.returncode==0 and len(json.loads(retry.stdout)['records'])==2
+            churn=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='churn'),capture_output=True,text=True)
+            assert churn.returncode==1 and not churn.stdout and 'changed repeatedly' in churn.stderr
 print('PASS: native inventory command pagination, JSON, text sanitization and options')

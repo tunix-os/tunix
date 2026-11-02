@@ -7,10 +7,13 @@
 #include <kernel/usb/transport.hpp>
 #include <kernel/usb/configuration.hpp>
 #include <kernel/usb/runtime.hpp>
+#include <kernel/usb/inventory.hpp>
 
 namespace kernel::usb::xhci::detail {
 constexpr unsigned max_controllers = 2, max_scratchpads = 64, max_slots = 8, max_hids = 4,
                    device_pages = 4 + max_hids * 4;
+static_assert(max_controllers == inventory::Registry::controllers &&
+              max_slots == inventory::Registry::slots);
 
 struct Controller {
     size_t index = 0, pages = 0;
@@ -39,6 +42,7 @@ struct Controller {
         DeviceRoute route{};
         Speed rate = Speed::unknown;
         bool published = false, hub = false;
+        uint64_t observation = 0;
         unsigned depth = 0, hub_ports = 0;
         bool multiple_tt = false;
 

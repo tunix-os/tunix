@@ -1,4 +1,5 @@
 #include <kernel/cpu.hpp>
+#include <tunix/hardware_info.h>
 #include <kernel/irq_state.hpp>
 #include <kernel/preempt.hpp>
 #include <kernel/xstate.hpp>
@@ -77,6 +78,31 @@ void initialize_cpu_local(CpuLocal& cpu) {
     if (!supports_baseline({leaf1.c, leaf1.d, seven.b, seven.c, extended_features.c,
                             extended_features.d, state.a | uint64_t(state.d) << 32}))
         debug::panic("cpu", "Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK) required");
+    // Copy model text on its owning CPU before publication. Runtime inventory
+    // queries never execute CPUID on whichever CPU happens to service a caller.
+    if (extended_max >= 0x80000004) {
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto text = cpuid(0x80000002 + i);
+            __builtin_memcpy(caps.brand + i * 16, &text, 16);
+        }
+        caps.brand_known = true;
+    }
+    caps.observation_features =
+        ((leaf1.c & (1u << 28)) ? TU_DETAIL_AVX : 0) |
+        ((seven.b & (1u << 5)) ? TU_DETAIL_AVX2 : 0) |
+        ((seven.b & (1u << 16)) ? TU_DETAIL_AVX512F : 0) |
+        ((seven.b & (1u << 3)) ? TU_DETAIL_BMI1 : 0) |
+        ((seven.b & (1u << 8)) ? TU_DETAIL_BMI2 : 0) |
+        ((seven.b & (1u << 19)) ? TU_DETAIL_ADX : 0) |
+        ((seven.b & 1) ? TU_DETAIL_FSGSBASE : 0) |
+        ((seven.c & (1u << 3)) ? TU_DETAIL_PKU : 0) |
+        ((seven.c & (1u << 7)) ? TU_DETAIL_SHSTK : 0) |
+        ((seven.c & (1u << 22)) ? TU_DETAIL_RDPID : 0) |
+        ((seven.b & (1u << 9)) ? TU_DETAIL_ERMS : 0) |
+        ((seven.d & (1u << 4)) ? TU_DETAIL_FSRM : 0) |
+        ((cpuid(0xd, 1).a & 2) ? TU_DETAIL_XSAVEC : 0) |
+        ((leaf1.c & (1u << 25)) ? TU_DETAIL_AES : 0) |
+        ((seven.b & (1u << 29)) ? TU_DETAIL_SHA : 0);
     // Establish a known CET policy before CR4.CET is enabled after paging.
     // Native user shadow stacks are always on; only PL3_SSP varies by thread.
     wrmsr(0x6a2, 0); // Supervisor activation uses a fresh bootstrap continuation.

@@ -589,7 +589,7 @@ void posix_accounting_tests() {
 
 namespace {
 void hardware_observation_tests() {
-    for (unsigned kind = TU_HARDWARE_CPU; kind <= TU_HARDWARE_PCI; ++kind) {
+    for (unsigned kind = TU_HARDWARE_CPU; kind <= TU_HARDWARE_USB; ++kind) {
         struct tunix_hardware_query query{};
         query.version = 1;
         query.bytes = sizeof(query);
@@ -597,18 +597,39 @@ void hardware_observation_tests() {
         unsigned seen = 0;
         do {
             check(!tunix_hardware_query(&query), "hardware query");
-            check(query.generation == 1 && query.count <= TU_HARDWARE_BATCH &&
-                  query.cursor == seen + query.count, "hardware continuation");
+            check(query.generation && query.count <= TU_HARDWARE_BATCH &&
+                      (kind == TU_HARDWARE_USB
+                           ? query.cursor >= seen + query.count
+                           : query.generation == 1 && query.cursor == seen + query.count),
+                  "hardware continuation");
             for (unsigned i = 0; i < query.count; ++i) {
                 if (kind == TU_HARDWARE_CPU) {
                     const auto& cpu = query.records.cpus[i];
-                    check(cpu.cpu == seen+i && cpu.vendor[0] &&
-                          (cpu.siblings & (1ull << cpu.cpu)) &&
-                          (cpu.enabled & TU_ENABLED_CET), "CPU publication");
+                    check(cpu.cpu == seen + i && cpu.vendor[0] &&
+                              (cpu.siblings & (1ull << cpu.cpu)) && (cpu.enabled & TU_ENABLED_CET),
+                          "CPU publication");
+                } else if (kind == TU_HARDWARE_CPU_DETAIL) {
+                    const auto& cpu = query.records.cpu_details[i];
+                    check(cpu.cpu == seen + i && (cpu.valid & TU_CPU_BRAND_KNOWN) &&
+                              (cpu.advertised & TU_DETAIL_SHSTK) && (cpu.xstate_enabled & 3) == 3,
+                          "CPU detail publication");
+                } else if (kind == TU_HARDWARE_PCI_DETAIL) {
+                    const auto& pci = query.records.pci_details[i];
+                    check(pci.identity == seen + i + 1 && !(pci.capabilities & pci.ambiguous),
+                          "PCI detail publication");
+                } else if (kind == TU_HARDWARE_BLOCK) {
+                    const auto& disk = query.records.blocks[i];
+                    check(disk.identity == seen + i + 1 && disk.sectors && disk.sector_bytes,
+                          "block geometry publication");
+                } else if (kind == TU_HARDWARE_USB) {
+                    const auto& usb = query.records.usb[i];
+                    check(usb.identity && usb.root_port && usb.slot && usb.speed_kbps,
+                          "USB descriptor publication");
                 } else {
                     const auto& pci = query.records.pci[i];
-                    check(pci.identity == seen+i+1 && pci.slot < 32 && pci.function < 8 &&
-                          pci.vendor != 0xffff, "PCI publication");
+                    check(pci.identity == seen + i + 1 && pci.slot < 32 && pci.function < 8 &&
+                              pci.vendor != 0xffff,
+                          "PCI publication");
                 }
             }
             seen += query.count;
@@ -616,14 +637,19 @@ void hardware_observation_tests() {
         check(seen == query.total && (kind != TU_HARDWARE_CPU || seen), "hardware total");
         query.cursor = UINT64_MAX;
         check(tunix_hardware_query(&query) == -1 && errno == EINVAL, "hardware cursor bounds");
-        query.cursor = 0; query.generation = 2;
-        check(tunix_hardware_query(&query) == -1 && errno == EINVAL, "hardware generation");
-        query.generation = 0; query.reserved[0] = 1;
+        query.cursor = 0;
+        query.generation = UINT64_MAX;
+        check(tunix_hardware_query(&query) == -1 &&
+                  errno == (kind == TU_HARDWARE_USB ? EAGAIN : EINVAL),
+              "hardware generation");
+        query.generation = 0;
+        query.reserved[0] = 1;
         check(tunix_hardware_query(&query) == -1 && errno == EINVAL, "hardware reserved");
-        query.reserved[0] = 0; --query.bytes;
+        query.reserved[0] = 0;
+        --query.bytes;
         check(tunix_hardware_query(&query) == -1 && errno == EINVAL, "hardware exact size");
     }
-    print("userspace: CPU/PCI observation queries passed\n");
+    print("userspace: CPU/PCI/block/USB observation queries passed\n");
 }
 }
 
@@ -793,7 +819,7 @@ extern "C" void process_accounting_tests() {
         _exit(254);
     }
     collect(exec_child);
-    for (unsigned command = 0; command < 11; ++command) {
+    for (unsigned command = 0; command < 15; ++command) {
         int output[2];
         check(!pipe(output), "utility output pipe");
         const auto tool = fork();
@@ -824,10 +850,18 @@ extern "C" void process_accounting_tests() {
                           : command == 5 ? invalid
                                          : full;
             if (command >= 7) {
-                const bool cpu = command < 9;
-                char* inventory[] = {const_cast<char*>(cpu ? "lscpu" : "lspci"),
-                                     command % 2 == 0 ? const_cast<char*>("--json") : nullptr, nullptr};
-                execve(cpu ? "/bin/lscpu" : "/bin/lspci", inventory, env);
+                const char* name = command < 9    ? "lscpu"
+                                   : command < 11 ? "lspci"
+                                   : command < 13 ? "lsblk"
+                                                  : "lsusb";
+                const char* path = command < 9    ? "/bin/lscpu"
+                                   : command < 11 ? "/bin/lspci"
+                                   : command < 13 ? "/bin/lsblk"
+                                                  : "/bin/lsusb";
+                char* inventory[] = {const_cast<char*>(name),
+                                     command % 2 == 0 ? const_cast<char*>("--json") : nullptr,
+                                     nullptr};
+                execve(path, inventory, env);
             } else
                 execve(command == 1 || command == 2 ? "/bin/top" : "/bin/ps", args, env);
             _exit(254);
@@ -847,9 +881,9 @@ extern "C" void process_accounting_tests() {
         close(output[0]);
         int status;
         check(waitpid(tool, &status, 0) == tool && WIFEXITED(status) &&
-                  WEXITSTATUS(status) == (command == 2 || command == 5 ? 2
-                                          : command == 4               ? 1
-                                                                       : 0),
+                  WEXITSTATUS(status) == (command == 2 || command == 5    ? 2
+                                          : command == 4 || command >= 13 ? 1
+                                                                          : 0),
               "utility status");
         if (command == 0 || command == 1)
             check(strstr(text, command ? "RSS-KiB" : "TIME") && strstr(text, "init") &&
@@ -858,9 +892,14 @@ extern "C" void process_accounting_tests() {
         if (command == 3)
             check(!strncmp(text, "ps -p ", 6) && !strstr(text, "COMMAND"),
                   "ps header suppression and exec argv");
-        if (command >= 7)
-            check(strstr(text, command % 2 == 0 ? "\"status\":\"complete\"" :
-                         command < 9 ? "CPU: complete" : "PCI: complete"), "inventory command output");
+        if (command >= 13)
+            check(strstr(text, "unavailable"), "USB disabled inventory status");
+        else if (command >= 7)
+            check(strstr(text, command % 2 == 0 ? "\"status\":\"complete\""
+                               : command < 9    ? "CPU: complete"
+                               : command < 11   ? "PCI: complete"
+                                                : "BLOCK: complete"),
+                  "inventory command output");
         if (command == 6)
             check(strstr(text, "STIME") && strstr(text, "ps -Af"), "ps full listing");
     }

@@ -5,6 +5,11 @@ and [ext2](ext2.md) through explicit VFS mounts. Raw userspace disk descriptors
 are not exposed. See [writable filesystems](writable-filesystems.md) for writable
 mount admission, ACL changes, privileged execution, durability and disk root.
 
+The native BLOCK observation query and `lsblk` list registered whole-device geometry
+without issuing I/O or acquiring a raw descriptor. They remain usable while a
+filesystem holds write ownership. Partition/mount publication is pending; see
+[hardware observation](hardware-observation.md). Registry names are not /dev nodes.
+
 ## Admission and boot
 
 `AHCI_BOOT=1` explicitly enables the reviewed virtual provider. It defaults to

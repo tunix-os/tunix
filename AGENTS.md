@@ -1642,9 +1642,11 @@ Run test-terminal-screen and sequential test-top/test-top-uefi for screen change
 
 Follow docs/hardware-observation-plan.md for the approved ongoing sequence and
 docs/hardware-observation.md for implemented contracts. Native syscall 550 reads
-boot-published CPU/PCI inventories with bounded continuation and no device authority.
+boot-published CPU/PCI/block metadata and a generation-checked managed USB2 inventory.
+Detail kinds preserve the v1 request and base record layouts; queries confer no device authority.
 Basic unconfined queries are allowed; confined queries fail until explicit delegation
-is implemented. lscpu/lspci are aliases of the native utility ELF. Run
-test-hardware-commands and sequential production process-info BIOS/UEFI tests
+is implemented. lscpu/lspci/lsblk/lsusb are aliases of the native utility ELF. Run
+test-hardware-commands, test-usb-inventory, sequential USB runtime profiles on both
+IOMMU vendors/firmwares, and production process-info BIOS/UEFI tests
 after query/presentation changes. Preserve existing persistent roots; new utilities
 remain accessible under /recovery/bin there.

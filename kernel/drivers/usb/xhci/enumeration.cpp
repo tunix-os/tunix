@@ -68,6 +68,27 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
         return false;
     const auto vendor = uint16_t(data[8] | unsigned(data[9]) << 8);
     const auto product = uint16_t(data[10] | unsigned(data[11]) << 8);
+    // Publish even devices with no supported class driver. Descriptor bytes are
+    // copied before the next transfer reuses this DMA staging page.
+    tunix_usb_record observed{};
+    observed.controller = c.ordinal;
+    observed.route = route.route;
+    observed.root_port = d.port;
+    observed.slot = slot;
+    observed.depth = depth;
+    observed.vendor = vendor;
+    observed.product = product;
+    observed.usb_version = data[2] | uint16_t(data[3]) << 8;
+    observed.revision = data[12] | uint16_t(data[13]) << 8;
+    observed.device_class = data[4];
+    observed.subclass = data[5];
+    observed.protocol = data[6];
+    observed.configurations = data[17];
+    observed.speed_kbps = rate == Speed::high ? 480000 : rate == Speed::full ? 12000 : 1500;
+    observed.flags = TU_USB_DESCRIPTOR;
+    d.observation = inventory::publish(observed);
+    if (!d.observation)
+        return false;
     if (!data[17] || !descriptor(c, d, 0x200, 9, actual) || actual != 9 || data[0] != 9 ||
         data[1] != 2)
         return false;
@@ -85,6 +106,9 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     if (c.persistent) {
         if (!prepare_hid(c, d, configuration_data))
             return false;
+        if (!inventory::update(d.observation,
+                               TU_USB_DESCRIPTOR | TU_USB_READY | (d.hub ? TU_USB_HUB : 0)))
+            return false;
         d.published = true;
         return true;
     }
@@ -100,6 +124,8 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     // There are no external references in this diagnostic. Only proven Disable
     // Slot completion permits reconstruction and storage reuse. Runtime clients
     // will additionally require generation-bound handles and closed admission.
+    if (!inventory::withdraw(d.observation))
+        return false;
     d.~Device();
     new (&d) Controller::Device;
     return true;

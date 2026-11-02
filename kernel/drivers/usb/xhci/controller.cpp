@@ -248,7 +248,8 @@ bool startup_test() {
             return false;
         KLOG(info, "xhci", "controller=%u command completion and remapped IRQ passed ports=%u",
              uint64_t(i), uint64_t(c.capability.ports));
-        if (!enumerate(c))
+        if (!inventory::controller(c.ordinal, false) || !enumerate(c) ||
+            !inventory::controller(c.ordinal, true))
             return false;
         if (c.persistent) {
             if (!thread::create(worker, &c, {0}))

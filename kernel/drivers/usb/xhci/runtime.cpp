@@ -158,6 +158,9 @@ bool retire(Controller& c, Controller::Device& d) {
     if (!d.slot)
         return true;
     d.retiring = true;
+    if (d.observation)
+        inventory::update(d.observation,
+                          TU_USB_DESCRIPTOR | TU_USB_RETAINED | (d.hub ? TU_USB_HUB : 0));
     for (auto& h : d.hid)
         if (h.active)
             runtime::withdraw(h.handle);
@@ -167,6 +170,8 @@ bool retire(Controller& c, Controller::Device& d) {
     reinterpret_cast<uint64_t*>(page(c, 0))[d.slot] = 0;
     KLOG(info, "usb", "slot retired controller=%u slot=%u route=%x", uint64_t(c.ordinal),
          uint64_t(d.slot), uint64_t(d.route.route));
+    if (d.observation && !inventory::withdraw(d.observation))
+        return false;
     d.~Device();
     new (&d) Controller::Device;
     return true;
@@ -327,6 +332,11 @@ void worker(void* context) {
             },
             &c, clock::now() + 100000000);
     }
+    inventory::controller(c.ordinal, false);
+    for (auto& d : c.devices)
+        if (d.observation)
+            inventory::update(d.observation,
+                              TU_USB_DESCRIPTOR | TU_USB_RETAINED | (d.hub ? TU_USB_HUB : 0));
     // Unknown completion or uncertain retirement closes all interface authority.
     // Keep every DMA page, domain and IRQ object: failure never means reuse.
     for (auto& d : c.devices)

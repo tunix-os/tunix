@@ -2,6 +2,10 @@
 #include <tunix/hardware_info.h>
 #include <kernel/smp.hpp>
 #include <kernel/pci.hpp>
+#include <kernel/xstate.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/block_device.hpp>
+#include <kernel/usb/inventory.hpp>
 
 namespace kernel::user {
 long hardware_query(uintptr_t address) {
@@ -13,10 +17,17 @@ long hardware_query(uintptr_t address) {
         return -TU_EFAULT;
     if (request.version != TU_HARDWARE_VERSION || request.bytes != sizeof(request) ||
         request.reserved[0] || request.reserved[1] ||
-        (request.kind != TU_HARDWARE_CPU && request.kind != TU_HARDWARE_PCI) ||
-        (request.generation && request.generation != 1) || (!request.generation && request.cursor))
+        (request.kind < TU_HARDWARE_CPU || request.kind > TU_HARDWARE_USB) ||
+        (request.kind != TU_HARDWARE_USB && request.generation && request.generation != 1) ||
+        (!request.generation && request.cursor))
         return -TU_EINVAL;
-    // Both inventories are boot-published and immutable before userspace starts.
+    if (request.kind == TU_HARDWARE_USB) {
+        const auto error = usb::inventory::query(request);
+        if (error)
+            return error;
+        return copy_to(*caller.space, address, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+    }
+    // CPU/PCI inventories and block registrations are immutable before userspace starts.
     // Generation 1 is scoped to this boot, not persistent machine identity.
     const auto kind = request.kind;
     const auto cursor = request.cursor;
@@ -27,10 +38,14 @@ long hardware_query(uintptr_t address) {
     request.generation = 1;
     request.cursor = cursor;
     const auto& discovery = pci::platform_discovery();
-    request.total = kind == TU_HARDWARE_CPU ? smp::online_count() : discovery.inventory.count;
+    const bool cpu_kind = kind == TU_HARDWARE_CPU || kind == TU_HARDWARE_CPU_DETAIL;
+    const bool pci_kind = kind == TU_HARDWARE_PCI || kind == TU_HARDWARE_PCI_DETAIL;
+    request.total = cpu_kind   ? smp::online_count()
+                    : pci_kind ? discovery.inventory.count
+                               : block::device_count();
     if (cursor > request.total)
         return -TU_EINVAL;
-    request.status = kind == TU_HARDWARE_CPU || discovery.state == pci::DiscoveryState::complete
+    request.status = !pci_kind || discovery.state == pci::DiscoveryState::complete
                          ? TU_HARDWARE_COMPLETE
                      : discovery.state == pci::DiscoveryState::partial ? TU_HARDWARE_PARTIAL
                                                                        : TU_HARDWARE_UNAVAILABLE;
@@ -67,6 +82,46 @@ long hardware_query(uintptr_t address) {
                              (cap.clflushopt ? TU_HW_CLFLUSHOPT : 0) |
                              (cap.prefetchw ? TU_HW_PREFETCHW : 0);
             __builtin_memcpy(out.vendor, cap.vendor, sizeof(cap.vendor));
+        } else if (kind == TU_HARDWARE_CPU_DETAIL) {
+            const auto& cap = x86::cpu_at({uint32_t(index)}).capabilities;
+            auto& out = request.records.cpu_details[request.count];
+            out.cpu = index;
+            out.valid = (cap.brand_known ? TU_CPU_BRAND_KNOWN : 0) |
+                        (clock::common_tsc() ? TU_CPU_COMMON_TSC : 0);
+            __builtin_memcpy(out.brand, cap.brand, sizeof(out.brand));
+            out.advertised = cap.observation_features;
+            out.xstate_enabled = x86::xstate::mask();
+            out.common_tsc_hz = clock::common_tsc_frequency();
+        } else if (kind == TU_HARDWARE_PCI_DETAIL) {
+            const auto& f = discovery.inventory.functions[index];
+            auto& out = request.records.pci_details[request.count];
+            out.identity = index + 1;
+
+            // Explicit pairs keep public bit numbers independent of enum order.
+            constexpr struct {
+                pci::Capability capability;
+                uint32_t bit;
+            } mappings[] = {{pci::pm, TU_PCI_PM},     {pci::msi, TU_PCI_MSI},
+                            {pci::msix, TU_PCI_MSIX}, {pci::pcie, TU_PCI_PCIE},
+                            {pci::acs, TU_PCI_ACS},   {pci::ari, TU_PCI_ARI},
+                            {pci::ats, TU_PCI_ATS},   {pci::pasid, TU_PCI_PASID},
+                            {pci::pri, TU_PCI_PRI},   {pci::sriov, TU_PCI_SRIOV}};
+
+            static_assert(sizeof(mappings) / sizeof(mappings[0]) == pci::Capability::count);
+            for (const auto& mapping : mappings) {
+                if (f.capabilities[mapping.capability])
+                    out.capabilities |= mapping.bit;
+                if (f.ambiguous_capabilities & (1u << mapping.capability))
+                    out.ambiguous |= mapping.bit;
+            }
+        } else if (kind == TU_HARDWARE_BLOCK) {
+            const auto& g = block::device(index)->geometry;
+            auto& out = request.records.blocks[request.count];
+            out.identity = index + 1;
+            out.sectors = g.sectors;
+            out.sector_bytes = g.sector_bytes;
+            out.max_sectors = g.max_sectors;
+            out.flags = (g.writable ? TU_BLOCK_WRITABLE : 0) | (g.flush ? TU_BLOCK_FLUSH : 0);
         } else {
             const auto& f = discovery.inventory.functions[index];
             auto& out = request.records.pci[request.count];

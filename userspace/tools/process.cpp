@@ -1,3 +1,4 @@
+#include <tunix/hardware_info.h>
 #include <tunix.h>
 #include <tunix/process_info.h>
 #include <stdio.h>
@@ -149,13 +150,19 @@ int rank(const void* a, const void* b) {
 }
 
 int posix_ps(int, char**);
-int hardware_main(int, char**, bool);
+
+int hardware_main(int, char**, unsigned);
 
 extern "C" int main(int argc, char** argv) {
     const char* name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
     if (!strcmp(name, "lscpu") || !strcmp(name, "lspci"))
-        return hardware_main(argc, argv, !strcmp(name, "lscpu"));
+        return hardware_main(argc, argv,
+                             !strcmp(name, "lscpu") ? TU_HARDWARE_CPU : TU_HARDWARE_PCI);
+    if (!strcmp(name, "lsusb"))
+        return hardware_main(argc, argv, TU_HARDWARE_USB);
+    if (!strcmp(name, "lsblk"))
+        return hardware_main(argc, argv, TU_HARDWARE_BLOCK);
     const bool top = !strcmp(name, "top");
     if (!top)
         return posix_ps(argc, argv);

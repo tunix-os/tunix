@@ -73,6 +73,29 @@ def main():
                 initial = generations(transcript)
                 if len(initial) != 1: raise RuntimeError('missing unique keyboard generation')
                 qmp = work / 'qmp'
+                def key(code):
+                    qmp_commands(qmp, [('human-monitor-command', {'command-line': f'sendkey {code} 20'})])
+                    time.sleep(.05)
+
+                def inventory():
+                    start = len(text())
+                    key('ctrl-u')
+                    for code in ['l','s','u','s','b','spc','minus','minus','j','s','o','n','ret']:
+                        key(code)
+                    transcript = wait(lambda t: ']}\n' in t[start:].replace('\r', '') or
+                                      ']}\r\n' in t[start:])
+                    candidates = re.findall(r'\{"version":1,"scope":"managed-usb2".*?\]\}',
+                                            transcript[start:])
+                    if len(candidates) != 1:
+                        raise RuntimeError('missing unique lsusb JSON snapshot')
+                    value = json.loads(candidates[0])
+                    if value['status'] != 'complete' or value['total'] != (3 if args.hub else 2):
+                        raise RuntimeError('incomplete managed USB inventory')
+                    if args.hub and not any(r['flags'] & 4 for r in value['records']):
+                        raise RuntimeError('hub missing from general USB inventory')
+                    return value
+
+                first_inventory = inventory()
                 for round in range(3):
                     generation = generations(text())[-1]
                     marker = f'report generation={generation} bytes=8 '
@@ -93,14 +116,21 @@ def main():
                 # No emulated PS/2 controller exists in this VM. Shell command
                 # execution therefore requires the USB -> signed HID -> private
                 # shared input link -> terminal discipline path.
-                def key(code):
-                    qmp_commands(qmp, [('human-monitor-command', {'command-line': f'sendkey {code} 20'})])
-                    time.sleep(.05)
                 key('ctrl-u')
                 for code in ['e','c','h','o','spc','u','s','b','minus','o','k','ret']:
                     key(code)
                 wait(lambda t: '\nusb-ok\r\n' in t or '\nusb-ok\n' in t)
                 wait(lambda t: 'input-test: LED completion generation=' in t)
+                last_inventory = inventory()
+                def keyboard_id(value):
+                    rows = [r for r in value['records'] if r['root_port'] == 5 and
+                            r['route'] == (1 if args.hub else 0)]
+                    if len(rows) != 1: raise RuntimeError('ambiguous keyboard observation')
+                    return rows[0]['identity']
+                if keyboard_id(last_inventory) <= keyboard_id(first_inventory):
+                    raise RuntimeError('USB observation identity reused after slot retirement')
+                evidence['inventory_before'] = first_inventory
+                evidence['inventory_after'] = last_inventory
                 evidence['usb_only_shell'] = not args.ps2
                 if args.ps2:
                     qmp_commands(qmp, [('device_del', {'id': 'keys'})])

@@ -32,7 +32,9 @@ namespace kernel::vfs {
 namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
 // immutable; the common topology lease still protects temporary mount covers.
-constexpr unsigned base_nodes = 27 + TUNIX_BASH;
+constexpr const char* native_tools[]{"ps", "top", "lscpu", "lspci", "lsblk", "lsusb"};
+constexpr unsigned native_tools_count = sizeof(native_tools) / sizeof(native_tools[0]);
+constexpr unsigned base_nodes = 23 + TUNIX_BASH + native_tools_count;
 #if TUNIX_BUSYBOX
 constexpr const char* busybox_names[]{
 #include <busybox_applets.inc>
@@ -491,14 +493,13 @@ bool initialize() {
                         tunix_power_start, size_t(tunix_power_end - tunix_power_start), &regular_ops};
         dentries[index] = {i ? "shutdown" : "reboot", &dentries[1], &nodes[index]};
     }
-    for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned i = 0; i < native_tools_count; ++i) {
         const unsigned index = 23 + TUNIX_BASH + i;
         nodes[index] = {&root_mount,         32 + i,
                         TU_S_IFREG | 0555,   0,
                         tunix_process_start, size_t(tunix_process_end - tunix_process_start),
                         &regular_ops};
-        constexpr const char* names[]{"ps", "top", "lscpu", "lspci"};
-        dentries[index] = {names[i], &dentries[1], &nodes[index]};
+        dentries[index] = {native_tools[i], &dentries[1], &nodes[index]};
     }
     if (!initialize_images())
         return false;

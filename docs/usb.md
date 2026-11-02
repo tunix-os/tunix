@@ -14,6 +14,12 @@ containment and message-slot allocation with those grants need separate review.
 It does not bypass device-group ownership or assign the physical xHCI controller
 to userspace. See [hardware delegation](hardware-delegation.md).
 
+The separate [hardware observation inventory](hardware-observation.md) copies device
+metadata for `lsusb`, including hubs and devices without supported class drivers.
+It covers managed USB2 transports only and grants no access to input reports,
+USB controls or transport handles. Observation IDs are distinct from report handles;
+slot reuse gets a new ID and generation changes invalidate paginated queries.
+
 ## Boundaries and lifetime
 
 Hard IRQ work acknowledges the controller and wakes its permanent BSP worker.

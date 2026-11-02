@@ -1,12 +1,31 @@
 // Use the actual command implementation with deterministic multi-page providers.
 #include "../userspace/tools/hardware.cpp"
 #include <cassert>
+#include <cstdlib>
+
+extern "C" uint64_t tunix_sync_usable_waits() {
+    return 0;
+}
 
 extern "C" int tunix_hardware_query(struct tunix_hardware_query* q) {
     assert(q->version == 1 && q->bytes == sizeof(*q));
     assert(q->cursor <= 2);
+    const char* mode = getenv("HW_TEST_MODE");
+    static bool changed = false;
+    if (mode && !strcmp(mode, "fail")) {
+        errno = EPERM;
+        return -1;
+    }
+    if (mode && q->kind == TU_HARDWARE_USB && q->cursor &&
+        ((!strcmp(mode, "retry") && !changed) || !strcmp(mode, "churn"))) {
+        changed = true;
+        errno = EAGAIN;
+        return -1;
+    }
     q->generation = 1;
     q->status = TU_HARDWARE_COMPLETE;
+    if (mode && !strcmp(mode, "partial"))
+        q->status = TU_HARDWARE_PARTIAL;
     q->total = 2;
     q->count = q->cursor < 2 ? 1 : 0;
     if (!q->count)
@@ -21,6 +40,27 @@ extern "C" int tunix_hardware_query(struct tunix_hardware_query* q) {
         r.llc_cpus = 3;
         strcpy(r.vendor, "bad\"\\\n");
         r.enabled = TU_ENABLED_CET;
+    } else if (q->kind == TU_HARDWARE_CPU_DETAIL) {
+        auto& r = q->records.cpu_details[0];
+        r.cpu = id;
+        memset(r.brand, 'x', sizeof(r.brand)); // Deliberately no NUL.
+        r.brand[3] = '\n';
+        r.valid = TU_CPU_BRAND_KNOWN;
+        r.advertised = TU_DETAIL_AVX512F | TU_DETAIL_BMI2;
+        r.xstate_enabled = 0x2e7;
+    } else if (q->kind == TU_HARDWARE_PCI_DETAIL) {
+        q->records.pci_details[0] = {id + 1, TU_PCI_PCIE | TU_PCI_MSI, TU_PCI_ACS};
+    } else if (q->kind == TU_HARDWARE_BLOCK) {
+        q->records.blocks[0] = {id + 1, 10000, 512, 128, TU_BLOCK_WRITABLE | TU_BLOCK_FLUSH, 0};
+    } else if (q->kind == TU_HARDWARE_USB) {
+        auto& r = q->records.usb[0];
+        r.identity = id + 1;
+        r.vendor = 0x1234;
+        r.product = 0x5678;
+        r.root_port = 2;
+        r.slot = id + 1;
+        r.speed_kbps = 1500;
+        r.flags = TU_USB_DESCRIPTOR | TU_USB_READY;
     } else {
         auto& r = q->records.pci[0];
         r.identity = id + 1;
@@ -36,5 +76,9 @@ extern "C" int tunix_hardware_query(struct tunix_hardware_query* q) {
 }
 
 int main(int argc, char** argv) {
-    return hardware_main(argc, argv, strstr(argv[0], "cpu") != nullptr);
+    return hardware_main(argc, argv,
+                         strstr(argv[0], "cpu")   ? TU_HARDWARE_CPU
+                         : strstr(argv[0], "blk") ? TU_HARDWARE_BLOCK
+                         : strstr(argv[0], "usb") ? TU_HARDWARE_USB
+                                                  : TU_HARDWARE_PCI);
 }
