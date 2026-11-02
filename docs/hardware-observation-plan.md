@@ -171,3 +171,9 @@ Backend validation passed in full host tests and BIOS/UEFI userspace self-tests,
 including a real five-second expiry and late-reply rejection. Evidence:
 build/servicefs-{host-final,final-namespace,uefi}.log. These use a kernel-thread
 provider and do not qualify an authenticated userspace transport.
+
+The accepted compatibility compromise keeps filesystem contexts independently
+reference counted, while native namespace membership stays process-wide. Future
+Linux per-thread views can reuse the topology layer; unsupported thread-local
+operations must fail explicitly today. The context ownership refactor is underway
+before namespace cloning, propagation and provider publication.

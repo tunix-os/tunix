@@ -852,6 +852,42 @@ int cwd_racer(void*) {
     return 0;
 }
 
+int filesystem_context_thread(void*) {
+    check(umask(0071) == 0027, "thread shares creation mask");
+    check(!chdir("/dev"), "thread shares filesystem cwd");
+    return 0;
+}
+
+void filesystem_context_tests() {
+    const auto saved = umask(0027);
+    check(!chdir("/"), "filesystem context initial cwd");
+    TestThread worker;
+    worker.start(filesystem_context_thread, nullptr);
+    worker.join();
+    char cwd[64];
+    check(getcwd(cwd, sizeof(cwd)) == cwd && !strcmp(cwd, "/dev"),
+          "parent observes thread cwd");
+    check(umask(0071) == 0071, "parent observes thread mask");
+
+    const auto child = fork();
+    check(child >= 0, "filesystem context fork");
+    if (!child) {
+        check(getcwd(cwd, sizeof(cwd)) == cwd && !strcmp(cwd, "/dev"),
+              "fork inherits cwd");
+        check(umask(0037) == 0071 && !chdir("/"), "fork independent filesystem context");
+        char name[] = "/bin/child", mode[] = "filesystem-context";
+        char* arguments[] = {name, mode, nullptr};
+        char* environment[] = {nullptr};
+        execve(name, arguments, environment);
+        _exit(99);
+    }
+    check(WEXITSTATUS(collect(child)) == 0, "exec retains filesystem context");
+    check(getcwd(cwd, sizeof(cwd)) == cwd && !strcmp(cwd, "/dev") && umask(saved) == 0071,
+          "child context changes stay independent");
+    check(!chdir("/"), "filesystem context restore");
+    print("userspace: filesystem context thread/fork/exec ownership passed\n");
+}
+
 void vfs_tests() {
     // Shared-table coverage runs as an ordinary process. Authorized role
     // instances deliberately forbid CLONE_FILES into a separate process.
@@ -861,6 +897,7 @@ void vfs_tests() {
         check(WEXITSTATUS(collect(runner)) == 0, "VFS ordinary process completion");
         return;
     }
+    filesystem_context_tests();
     struct stat status;
     check(stat("/", &status) == 0 && S_ISDIR(status.st_mode), "root stat");
     check(stat("/dev/tty0", &status) == 0 && S_ISCHR(status.st_mode) && status.st_rdev,

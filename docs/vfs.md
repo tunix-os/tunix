@@ -28,6 +28,15 @@ or the automated keyboard test.
 
 ## Namespace and backends
 
+Each userspace Process owns a separately reference-counted filesystem context.
+Its root/cwd paths and umask are snapshotted together on fork; native threads
+share the context and exec retains it. Cwd replacement drops displaced owning
+paths after the context lock is released. File, named-memory and message-queue
+creation read umask from this context, independently of credential locking.
+The root pin prepares namespace ownership; current absolute lookup still uses
+the boot root. See [the namespace plan](mount-namespaces-plan.md) for pending
+attachment-aware traversal, process-wide namespace switches and propagation.
+
 The embedded root contains `/bin/init`, `/bin/child`, `/bin/keytest`, and
 `/bin/service-demo` as
 read-only executable regular files. The default installs `/bin/busybox` and its reviewed aliases sharing one inode.

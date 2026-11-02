@@ -44,6 +44,11 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 2 && equal(argv[1], "filesystem-context")) {
+        char cwd[64];
+        return getcwd(cwd, sizeof(cwd)) == cwd && equal(cwd, "/") && umask(0037) == 0037
+                   ? 0 : 97;
+    }
     if (argc == 2 && equal(argv[1], "loader-test")) {
         loader_tests();
         return 0;

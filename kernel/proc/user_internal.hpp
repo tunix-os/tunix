@@ -95,6 +95,25 @@ private:
 using Files = vfs::Files;
 enum class State { building, live, exiting, zombie };
 
+// Independently owned filesystem state. Native threads share their Process's
+// reference; fork copies the state. Keep membership out of task/credential
+// objects so future compatibility can choose a different sharing policy.
+// The pointer is stable for the process lifetime until namespace switching is
+// implemented with task-creation/retirement serialization.
+struct FsContext {
+    FsContext() = default;
+    FsContext(const FsContext&) = delete;
+    FsContext& operator=(const FsContext&) = delete;
+
+    unsigned references = 1;
+    SpinLock lock; // Snapshot/swap only; release displaced paths after unlocking.
+    vfs::Path root, cwd;
+    unsigned creation_mask = 0022;
+};
+
+void retain_fs_context(FsContext&);
+void release_fs_context(FsContext*);
+
 struct Process {
     task_resource::Ticket charge;
     UserAccount* resource_owner = nullptr;
@@ -143,11 +162,9 @@ struct Process {
     tunix_siginfo info[65]{};
     Actions* actions = nullptr;
     Files* files = nullptr;
-    SpinLock cwd_lock; // Pin/swap only; final path release occurs after unlocking.
-    vfs::Path cwd;
+    FsContext* filesystem = nullptr; // One owning reference; shared by all threads.
     SpinLock authority_lock;
     security::Credentials credentials;
-    unsigned creation_mask = 0022;
     bool no_new_privileges = false, secure_exec = false;
     bool capability_mode = false; // Irreversible, inherited by every child.
     uint64_t capabilities = 0;    // Explicit device authority, independent of UID.
@@ -156,16 +173,28 @@ struct Process {
 
 // Threads share cwd, while fork takes an independent owning snapshot.
 inline vfs::Path current_directory(Process& process) {
-    LockedIrq guard(process.cwd_lock);
-    return process.cwd;
+    LockedIrq guard(process.filesystem->lock);
+    return process.filesystem->cwd;
 }
 
 inline void set_directory(Process& process, const vfs::Path& path) {
     vfs::Path replacement(path);
     {
-        LockedIrq guard(process.cwd_lock);
-        process.cwd.swap(replacement);
+        LockedIrq guard(process.filesystem->lock);
+        process.filesystem->cwd.swap(replacement);
     }
+}
+
+inline unsigned creation_mask(Process& process) {
+    LockedIrq guard(process.filesystem->lock);
+    return process.filesystem->creation_mask;
+}
+
+inline unsigned exchange_creation_mask(Process& process, unsigned mask) {
+    LockedIrq guard(process.filesystem->lock);
+    const auto previous = process.filesystem->creation_mask;
+    process.filesystem->creation_mask = mask & 0777;
+    return previous;
 }
 
 // Queue lifetime extends through deregistration under tasks_lock. Signal/exit

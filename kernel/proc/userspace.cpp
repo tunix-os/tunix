@@ -28,6 +28,30 @@
 extern "C" [[noreturn]] void x86_enter_user(kernel::x86::InterruptFrame*);
 
 namespace kernel::user {
+
+void retain_fs_context(FsContext& context) {
+    auto old = __atomic_load_n(&context.references, __ATOMIC_RELAXED);
+    do {
+        if (!old || old == UINT32_MAX)
+            debug::panic("vfs", "invalid filesystem context reference");
+    } while (!__atomic_compare_exchange_n(&context.references, &old, old + 1, false,
+                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+
+void release_fs_context(FsContext* context) {
+    if (!context)
+        return;
+    const auto old = __atomic_fetch_sub(&context->references, 1u, __ATOMIC_ACQ_REL);
+    if (!old)
+        debug::panic("vfs", "filesystem context reference underflow");
+    if (old == 1) {
+        // Final owning paths may reclaim backend storage; callers hold no
+        // context or publication spinlock here.
+        context->~FsContext();
+        memory::deallocate(context);
+    }
+}
+
 namespace {
 static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::init) == TU_ROLE_INIT &&
@@ -127,7 +151,7 @@ void destroy_process_storage(Process* process) {
     }
     auto charge = static_cast<task_resource::Ticket&&>(process->charge);
     auto* account = process->resource_owner;
-    process->cwd.reset();
+    release_fs_context(process->filesystem);
     memory::deallocate(process);
     release_user_process(account);
 }
@@ -206,7 +230,8 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         *error = task_resource::Error::memory;
     task_resource::Ticket metadata;
     const auto denied = task_resource::reserve(metadata, task_resource::Kind::metadata,
-                                               task_resource::Origin::user, sizeof(Process));
+                                               task_resource::Origin::user,
+                                               sizeof(Process) + sizeof(FsContext));
     if (denied != task_resource::Error::none) {
         if (error)
             *error = denied;
@@ -242,7 +267,8 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         *error = task_resource::Error::memory;
     p->actions = object<Actions>();
     p->files = vfs::create_files();
-    if (!p->actions || !p->files) {
+    p->filesystem = object<FsContext>();
+    if (!p->actions || !p->files || !p->filesystem) {
         put(*p);
         return nullptr;
     }
@@ -257,13 +283,19 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             LockedIrq guard(parent->authority_lock);
             p->credentials = parent->credentials;
             p->resource_limits = parent->resource_limits;
-            p->creation_mask = parent->creation_mask;
             p->capability_mode = parent->capability_mode;
             p->no_new_privileges = parent->no_new_privileges;
             p->secure_exec = parent->secure_exec;
             p->capabilities = parent->capabilities;
         }
-        p->cwd = current_directory(*parent);
+        {
+            // One coherent snapshot, including umask. The unpublished child
+            // starts empty, so acquiring these pins cannot reclaim old paths.
+            LockedIrq guard(parent->filesystem->lock);
+            p->filesystem->root = parent->filesystem->root;
+            p->filesystem->cwd = parent->filesystem->cwd;
+            p->filesystem->creation_mask = parent->filesystem->creation_mask;
+        }
         if (flags & TU_CLONE_SIGHAND) {
             release_actions(p->actions);
             p->actions = parent->actions;
@@ -288,7 +320,8 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             }
         }
     } else {
-        p->cwd = vfs::root();
+        p->filesystem->root = vfs::root();
+        p->filesystem->cwd = p->filesystem->root;
         if (!vfs::attach_console(*p->files)) {
             put(*p);
             return nullptr;
@@ -299,7 +332,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             const auto uid = controlled_service->uid, gid = controlled_service->gid;
             p->credentials.user = {uid, uid, uid};
             p->credentials.group = {gid, gid, gid};
-            p->creation_mask = controlled_service->umask;
+            p->filesystem->creation_mask = controlled_service->umask;
             vfs::close(*p->files, 0);
             for (int fd = 1; fd <= 2; ++fd) {
                 if (vfs::rights_limit(*p->files, fd, TU_RIGHT_WRITE | TU_RIGHT_STAT)) {

@@ -105,10 +105,7 @@ long dispatch(x86::InterruptFrame& frame) {
         return ipc::named_memory_unlink(a, bool(b));
     case TU_UMASK: {
         auto& process = *current_task()->process;
-        LockedIrq guard(process.authority_lock);
-        const auto previous = process.creation_mask;
-        process.creation_mask = unsigned(a) & 0777;
-        return previous;
+        return exchange_creation_mask(process, unsigned(a));
     }
     case TU_MQ_OPEN:
         return ipc::posix_queue_open(a, unsigned(b), unsigned(c), d);

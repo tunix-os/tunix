@@ -82,11 +82,10 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     auto& process = *current_task()->process;
     auto& files = *process.files;
     const bool capability = capability_mode(process);
-    unsigned mask;
+    const auto mask = creation_mask(process);
     bool secure;
     {
         LockedIrq guard(process.authority_lock);
-        mask = process.creation_mask;
         secure = process.secure_exec;
     }
     auto at_base = [&](int fd, uintptr_t pointer, char* name, vfs::Path& base,

@@ -79,11 +79,7 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
     if (error)
         return error;
     const auto credentials = user::credentials(process);
-    unsigned mask;
-    {
-        LockedIrq guard(process.authority_lock);
-        mask = process.creation_mask;
-    }
+    const auto mask = user::creation_mask(process);
     // A sleeping namespace transaction serializes create/unlink/truncate.
     // It never spans a service call or wait on another process. File-slot
     // reservation happens before publishing a new name, with rollback on failure.

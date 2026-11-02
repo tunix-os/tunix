@@ -208,11 +208,7 @@ long posix_queue_open(uintptr_t address, unsigned flags, unsigned mode, uintptr_
     file.operations = &operations;
     file.flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK);
     const auto credentials = user::credentials(process);
-    unsigned mask;
-    {
-        LockedIrq guard(process.authority_lock);
-        mask = process.creation_mask;
-    }
+    const auto mask = user::creation_mask(process);
 
     struct Context {
         Queue* candidate;

@@ -23,11 +23,22 @@ visible only in the copied namespace. Inode/dentry identity and disk cache/backi
 remain shared. Normal fork should share the namespace and copy the calling
 process's root/cwd/umask context, preserving current independent-cwd semantics.
 Explicit unshare or clone-with-new-namespace creates a private topology. Exec
-preserves the process's namespace. Threads normally share their process's context.
+preserves the process's namespace. Threads share their process's context.
 
 Linux mount namespaces provide useful source-compatibility semantics, but these
 APIs are not POSIX. Native descriptor capabilities remain authoritative; Linux
 clone/unshare/setns wrappers should expose only the qualified subset.
+
+## Compatibility boundary
+
+The approved compromise keeps the filesystem context independently reference
+counted. Native membership remains process-wide, with single-thread-only switches.
+A future Linux compatibility implementation could attach context references to
+individual threads without redesigning mount topology or propagation. That is an
+extension point, not current per-thread namespace support. Unsupported thread-local
+operations must fail explicitly; a wrapper must never silently switch every thread.
+Ports that require worker-local namespace entry need a helper process or that
+future extension. Libc cannot safely tear down and recreate arbitrary app threads.
 
 ## Implementation stages
 
@@ -152,3 +163,19 @@ service execution, and AMD-Vi UEFI ext2-root execution passed. Evidence is under
 build/namespace-path-{foundation,host,reviewed-live,service,service-auto,
 service-masked,root-uefi}.log. This qualifies the legacy boot topology with the
 new ownership machinery; it is not yet namespace isolation/propagation coverage.
+
+The filesystem-context slice moves root/cwd/umask into a separately reference-counted
+object owned by Process. Fork snapshots all three under one short lock; native
+threads share the object and exec retains it. Controlled service launch still
+starts with the boot root and its configured mask. Metadata charging includes the
+context allocation, and failed construction drops it through normal process cleanup.
+The root pin is preparatory: absolute lookup still uses the single boot topology.
+No namespace switching or per-thread compatibility is exposed by this slice.
+
+Context-slice validation on the 9950X passed: full host tests, BIOS userspace
+(including explicit thread sharing, fork independence and exec preservation),
+required MWAITX/AUTO/masked-fallback service execution, and AMD-Vi UEFI ext2-root
+execution with persistent mutation and clean e2fsck. The required MWAITX run
+recorded hardware attempts with zero PAUSE fallback. Evidence is under
+build/namespace-context-{host,live,service,auto,masked,root-uefi}.log. These tests
+qualify context ownership in the existing boot topology, not namespace isolation.

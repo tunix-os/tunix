@@ -200,7 +200,12 @@ share its filesystem view; switching requires exactly one kernel-visible thread
 and must serialize with thread creation/retirement (including libc helpers).
 Implement shared/slave propagation and scoped capability delegation. Do not fall
 back to private-only propagation or independent per-thread views without review.
-Explicit MountView/Path ownership is the first implemented slice. Legacy resolver
+Keep filesystem contexts independently reference counted so a future Linux
+compatibility path can use per-thread references without redesigning topology.
+That extension is not implemented; reject unsupported thread-local operations
+rather than silently changing the process-wide view. Process now owns a separate
+root/cwd/umask context; fork snapshots it, threads share it and exec retains it.
+Explicit MountView/Path ownership is the first implemented topology slice. Legacy resolver
 and mount publication reject scoped paths until their topology migration; no
 namespace syscall or propagation is exposed yet. Preserve attachment identity,
 retained directory-FD semantics and iterative reclamation of detached ancestry.
