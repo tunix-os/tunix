@@ -1630,3 +1630,11 @@ test-clock-references: $(BUILD_DIR)/tests/clock_references_test
 $(BUILD_DIR)/tests/clock_references_test: tests/clock_references_test.cpp kernel/include/kernel/clock_references.hpp include/tunix/cpu_clock.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Ikernel/include -Iinclude "$<" -o "$@"
+
+.PHONY: test-ps
+test: test-ps
+test-ps: $(BUILD_DIR)/tests/ps_test
+	"$<"
+$(BUILD_DIR)/tests/ps_test: tests/ps_test.cpp userspace/tools/ps.cpp include/tunix/process_info.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"

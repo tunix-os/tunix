@@ -75,12 +75,47 @@ struct tunix_system_info_v2 {
     struct tunix_system_info base;
     struct tunix_cpu_times times[TU_SYSTEM_INFO_CPUS];
 };
+
+// V3 carries bounded observation metadata; v1/v2 layouts remain unchanged.
+#define TU_PROCESS_INFO_VERSION_3 3
+#define TU_PROCESS_INFO_ARGS 512
+#define TU_PROCESS_INFO_TTY 32
+
+enum {
+    TU_PROCESS_ARGS_VALID = 32,
+    TU_PROCESS_ARGS_TRUNCATED = 64,
+    TU_PROCESS_RUN_STATE_VALID = 128,
+    TU_PROCESS_START_VALID = 256,
+    TU_PROCESS_NICE_VALID = 512
+};
+
+enum { TU_PROCESS_RUNNABLE = 1, TU_PROCESS_SLEEPING = 2 };
+
+struct tunix_process_info_v3 {
+    struct tunix_process_info_v2 base;
+    uint64_t terminal_id;         // Stable device identity, zero means no controlling tty.
+    uint64_t started_realtime_ns; // UTC at creation, only when START_VALID is set.
+    uint32_t run_state;
+    int32_t nice;                       // Current userspace policy starts at POSIX neutral zero.
+    char terminal[TU_PROCESS_INFO_TTY]; // Device basename, not a kernel address.
+    char args[TU_PROCESS_INFO_ARGS];    // Exec-time argv only, space joined, NUL terminated.
+};
+
+struct tunix_process_query_v3 {
+    uint32_t version, bytes;
+    uint64_t after, limit;
+    int32_t pid;
+    uint32_t count;
+    uint64_t reserved[2];
+    struct tunix_process_info_v3 records[TU_PROCESS_INFO_BATCH];
+};
 #ifdef __cplusplus
 extern "C" {
 #endif
 int tunix_process_query(struct tunix_process_query*);
 int tunix_system_query(struct tunix_system_info*);
 int tunix_process_query_v2(struct tunix_process_query_v2*);
+int tunix_process_query_v3(struct tunix_process_query_v3*);
 int tunix_system_query_v2(struct tunix_system_info_v2*);
 #ifdef __cplusplus
 }

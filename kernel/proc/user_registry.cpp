@@ -151,7 +151,8 @@ Process* selected_child(Process& parent, int32_t pid, unsigned options, bool cla
 }
 
 // Pin one visible process and copy relationship fields under their owner lock.
-Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info& out) {
+Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info& out,
+                          tunix_process_info_v3* extended) {
     for (;;) {
         LockedIrq guard(relationships);
         if (!limit || limit >= next_incarnation)
@@ -172,6 +173,22 @@ Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_pr
                 out.incarnation = p.incarnation;
                 out.started_ns = p.started_ns;
                 out.has_terminal = p.group_owner && p.group_owner->session->terminal != nullptr;
+                if (extended) {
+                    extended->started_realtime_ns = p.started_realtime_ns;
+                    if (p.started_realtime_valid)
+                        out.valid |= TU_PROCESS_START_VALID;
+                    // User tasks have neutral policy; no nice-changing syscall exists.
+                    extended->nice = 0;
+                    out.valid |= TU_PROCESS_NICE_VALID;
+                }
+                if (extended && out.has_terminal) {
+                    const auto& terminal = *p.group_owner->session->terminal;
+                    extended->terminal_id = terminal.device_id;
+                    unsigned i = 0;
+                    for (; i + 1 < sizeof(extended->terminal) && terminal.device_name[i]; ++i)
+                        extended->terminal[i] = terminal.device_name[i];
+                    extended->terminal[i] = 0;
+                }
                 return &p;
             }
         }
@@ -204,6 +221,7 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
             process.pid = int32_t(result.identity.number);
             process.incarnation = next_incarnation++;
             process.started_ns = clock::now();
+            process.started_realtime_valid = clock::realtime(process.started_realtime_ns);
             process.parent_owner = parent;
             if (parent) {
                 retain(*parent);

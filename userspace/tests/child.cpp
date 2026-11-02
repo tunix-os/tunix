@@ -4,6 +4,7 @@
 #include <tunix/process_info.h>
 #include <tunix/usage.h>
 #include <time.h>
+#include <string.h>
 #include <pthread.h>
 #include <tunix/capability.h>
 
@@ -52,6 +53,29 @@ extern "C" int main(int argc, char** argv, char** envp) {
     if (mxcsr != 0x1f80 || control != 0x037f)
         return 3;
 #if TUNIX_SELF_TESTS || TUNIX_PROCESS_INFO_TEST
+    if (argc == 3 && equal(argv[1], "metadata-args")) {
+        struct tunix_process_query_v3 query{};
+        query.version = 3;
+        query.bytes = sizeof(query);
+        query.pid = getpid();
+        if (tunix_process_query_v3(&query) || query.count != 1)
+            return 90;
+        const auto snapshot = query.records[0];
+        if (!(snapshot.base.base.valid & TU_PROCESS_ARGS_VALID) ||
+            !(snapshot.base.base.valid & TU_PROCESS_ARGS_TRUNCATED) ||
+            strlen(snapshot.args) != TU_PROCESS_INFO_ARGS - 1 ||
+            strncmp(snapshot.args, "child metadata-args ", 20) || strstr(snapshot.args, "SECRET") ||
+            snapshot.base.base.image_epoch < 2)
+            return 91;
+        argv[2][0] = 'y'; // Observation is an installed-image snapshot, not live pointer chasing.
+        char* bad_args[] = {const_cast<char*>("failed-exec"), nullptr};
+        execve("/no-such-image", bad_args, envp);
+        query.after = query.limit = 0;
+        if (tunix_process_query_v3(&query) || query.count != 1 ||
+            strcmp(query.records[0].args, snapshot.args))
+            return 92;
+        return 0;
+    }
     if (argc == 2 && equal(argv[1], "clock-thread-rekey")) {
         clockid_t old_leader;
         timespec value;

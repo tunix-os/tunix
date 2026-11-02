@@ -1,7 +1,7 @@
 # Process observation and accounting
 
-The native v1/v2 interface in `include/tunix/process_info.h` supplies observational
-records for future `ps` and `top`. It is available in production builds and does
+The versioned interface in `include/tunix/process_info.h` supplies observational
+records for `ps` and `top`. It is available in production builds and does
 not depend on SELF_TESTS, SCHED_DEBUG or PERF_TESTS. Native `ps`, batch `top`, and
 interactive `top` consume these records; the screen
 renderer lives in the userspace terminal service.
@@ -161,11 +161,11 @@ ownership support POSIX wrappers without adopting Linux `/proc` or BSD
 `kinfo_proc` layouts. Version 1 requires its exact size; extending records requires
 an explicit version negotiation/update while preserving v1 support.
 
-Remaining extensions include peak resident usage, per-thread enumeration, runnable/sleeping state, terminal device
-identity, and load averages. Self/collected-child usage and current process/thread
-CPU clocks are implemented as described below. None is synthesized from a vaguely
-similar counter. `ps`/`top` must initially label the supported measurements honestly
-or wait for these extensions before offering their corresponding standard columns.
+Remaining extensions include peak resident usage, per-thread enumeration and
+load averages. Self/collected-child usage, process/thread CPU clocks, bounded
+runnable/sleeping state and terminal device identity are implemented below.
+Unavailable measurements retain explicit validity rather than being synthesized
+from a vaguely similar counter.
 
 ## Native usage and POSIX accounting
 
@@ -230,11 +230,9 @@ is charged to that service, not added to its clients. CPU timers, clock setting
 and CPU-time resource limits remain unsupported. Do not infer full POSIX CPU-time option support from these
 functions; no complete-option feature macro is advertised.
 
-Remaining compatibility work includes standard `ps` metadata, selection and
-formatting. Preserve v1/v2
-observation layouts when adding those fields. POSIX specifies `ps` behavior, not
-Tunix's process-table transport or `top`. Argument disclosure and terminal
-identity need explicit contracts; unsupported measurements must not become zero.
+The v3 interface and POSIX-style `ps` metadata, selection and formatting are
+described below. V1/v2 observation layouts remain supported. POSIX specifies
+`ps` behavior, not Tunix's process-table transport or `top`.
 
 Reference contracts: [POSIX getrusage](https://man7.org/linux/man-pages/man3/getrusage.3p.html),
 [POSIX times](https://man7.org/linux/man-pages/man3/times.3p.html),
@@ -372,11 +370,8 @@ MWAITX. These are functional checks, not performance or physical-hardware result
 
 ## Native commands
 
-`ps` (or `ps -A`/`ps -e`) lists all visible processes. `ps -p PID` selects one.
-Columns show PID, PPID, effective UID, lifecycle, accumulated user+kernel CPU
-milliseconds, resident KiB and a sanitized executable basename. This initial
-native default differs from POSIX terminal/effective-UID selection; full format
-and selection options remain on the compatibility roadmap.
+`ps` uses the v3 metadata and POSIX-style selection/formatting described below.
+`top` continues to consume the native v2 measurements.
 
 `top -b -n 3 -d 1` prints three CPU-sorted snapshots one second apart. On redirected output, bare `top` prints one batch after a one-second measurement
 interval. On a terminal it now starts interactive mode. `-p PID` filters rows.
@@ -393,3 +388,76 @@ as a tie-breaker. Both tools are embedded and installed into newly created ext2
 root images; existing persistent images must be updated explicitly. The production
 observation tests exec both tools, check columns and repeated samples, and reject
 an invalid zero sample count. These utilities do not claim POSIX conformance.
+
+## V3 metadata and POSIX-style ps
+
+Observation ABI v3 adds stable controlling-terminal device identity and basename,
+UTC creation time when the boot RTC is available, neutral niceness, a bounded
+runnable/sleeping sample, and an installed-image argument snapshot. It leaves v1
+and v2 sizes, strides, validity and query behavior unchanged. The initial terminal
+is device 1 (`tty0`); authority generations are not device identities. Future
+terminal providers must allocate distinct nonzero observation IDs.
+
+Process metadata is charged with the process object. Arguments hold at most 511
+bytes plus NUL, joining argv with spaces, with an explicit truncation bit. Empty
+arguments and quoting cannot be reconstructed from this display snapshot. It
+never includes envp, follows fork, changes only at successful exec, and is also
+initialized for controlled services and init. Later writes to user argv do not
+change it. Access is allowed to self, effective UID 0, or a caller whose effective
+UID matches all three target user IDs when the target is not a secure exec.
+Image/credential checks precede disclosure under the existing locks. Other callers
+receive no argument bytes or validity bit; basic process metadata retains its
+existing visibility. Capability mode still permits only an explicit self query.
+
+Runnable evidence scans at most 32 task nodes under membership protection, using
+published scheduler states without adding hot accounting counters. One runnable
+witness suffices; an incomplete all-sleeping scan stays unknown. Lifecycle stop,
+exit and zombie states take precedence in the utility. User scheduling currently
+has neutral nice 0 and no nice-changing syscall. EEVDF does not supply a static
+POSIX priority number: PRI, flags, kernel addresses and wait channels display `-`
+rather than fabricated values or kernel pointers.
+
+`ps` defaults to matching its effective UID and controlling-terminal identity;
+without a controlling terminal it matches other terminal-less processes of that
+UID. `-A`/`-e` selects all, `-a` terminal-associated non-session-leaders, and `-d`
+non-session-leaders. Repeatable list selectors are combined by union: `-p` PIDs,
+`-g` session IDs (not process groups), `-G` real groups, `-u` effective users,
+`-U` real users, and `-t` terminal basenames or `/dev/` names. Account names use
+libc's current account database; unknown output names fall back to numeric IDs.
+Lists accept comma/blank separators, with at most 256 total selector entries.
+
+Default columns are PID, TT, TIME and COMMAND. `-f` adds user, parent, lifetime
+CPU percentage, UTC start and arguments; `-l` adds state, memory and scheduling
+columns. Repeatable `-o` accepts up to 32 fields, custom headers up to 127 bytes,
+and empty headers; all-empty headers suppress the header line. After `=`, the
+remainder of that single argument is the header, so use separate `-o` arguments
+for additional columns. Supported fields are `ruser,user,rgroup,group,pid,ppid,
+pgid,pcpu,vsz,nice,etime,time,tty,comm,args`, plus `sid,uid,gid,rss,stat,nlwp,pri,
+addr,wchan,flags,stime`. `uid`/`gid` are effective numeric IDs. VSZ/RSS are KiB,
+TIME is cumulative user+kernel time, ELAPSED is wall time since creation, and
+%CPU is lifetime average with one CPU equal to 100%; top retains interval deltas.
+Unavailable values show `-`, absent terminals `?`, denied arguments `[basename]`,
+and truncated arguments end in `...`. All displayed untrusted bytes are sanitized.
+
+Exit statuses are 0 for selected output, 1 for no selected rows or runtime/output
+failure, and 2 for invalid options. Snapshots remain bounded to 4096 processes.
+This is the documented POSIX-oriented subset, not full utility conformance:
+`-n` namelist files, locale-dependent/multibyte rendering, historical BSD syntax,
+and configurable scheduler niceness/priority remain unsupported. Dates are UTC.
+The [POSIX ps specification](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/ps.html)
+is the interface reference; no procfs or Linux procps dependency was introduced.
+
+`test-ps` exercises the production parser/selection/rendering under sanitizers.
+Production process-info tests cover all observation ABI versions, argument
+privacy, fork inheritance, successful/failed exec snapshots, truncation, actual
+ps selection/header/argv output, no-match/error statuses, and existing top samples.
+
+Stages 5–7 passed on the Ryzen 9 9950X with `-j32` builds and sequential two-vCPU
+KVM runs: full `make test`, final `test-ps`, production `test-process-info` and
+`test-process-info-uefi QEMU_WAIT=none`, plus `test-top USER_TEST_CPU_PM=1`.
+Service execution passed required MWAITX (1592 worker/179 dispatcher hardware
+attempts, zero pauses), AUTO (1493/260, zero pauses), and AUTO with both wait
+extensions masked (zero hardware attempts, 2134 pauses, 411 worker/121 dispatcher
+parks). Logs are `build/posix57-{host,ps-final,production-final,production-uefi,
+service-mwaitx,service-auto,service-masked,top}.log`. These are functional emulator
+results, not overhead benchmarks or new physical-hardware qualification.

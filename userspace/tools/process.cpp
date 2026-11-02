@@ -78,9 +78,8 @@ bool snapshot() {
     return true;
 }
 
-void output(bool top, int pid) {
-    puts(top ? "  PID  PPID   UID STATE     CPU%    RSS-KiB COMMAND"
-             : "  PID  PPID   UID STATE   CPU-ms    RSS-KiB COMMAND");
+void output(int pid) {
+    puts("  PID  PPID   UID STATE     CPU%    RSS-KiB COMMAND");
     unsigned shown = 0;
     for (unsigned i = 0; i < count; ++i) {
         auto& r = rows[i];
@@ -102,12 +101,9 @@ void output(bool top, int pid) {
                             : p.state == TU_PROCESS_EXITING ? "exit"
                                                             : "live";
         char cpu[32] = "-", rss[32] = "-";
-        if (top && r.measured)
+        if (r.measured)
             snprintf(cpu, sizeof(cpu), "%llu.%llu", (unsigned long long)(r.permille / 10),
                      (unsigned long long)(r.permille % 10));
-        if (!top && (p.valid & TU_PROCESS_CPU_VALID))
-            snprintf(cpu, sizeof(cpu), "%llu",
-                     (unsigned long long)((r.info.user_ns + r.info.kernel_ns) / 1000000));
         if (p.valid & TU_PROCESS_RSS_VALID)
             snprintf(rss, sizeof(rss), "%llu", (unsigned long long)(r.info.resident_bytes / 1024));
         printf("%5d %5d %5u %-6s %8s %10s %s\n", p.pid, p.ppid, p.euid, state, cpu, rss,
@@ -152,33 +148,33 @@ int rank(const void* a, const void* b) {
 }
 }
 
+int posix_ps(int, char**);
+
 extern "C" int main(int argc, char** argv) {
     const char* name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
     const bool top = !strcmp(name, "top");
+    if (!top)
+        return posix_ps(argc, argv);
     unsigned iterations = 1, delay = 1, pid = 0;
     bool batch = false, specified = false;
     for (int i = 1; i < argc; ++i) {
-        if (top && !strcmp(argv[i], "-b")) {
+        if (!strcmp(argv[i], "-b")) {
             batch = true;
             continue;
         }
-        if (top && !strcmp(argv[i], "-n"))
+        if (!strcmp(argv[i], "-n"))
             specified = true;
-        if ((!top && (!strcmp(argv[i], "-A") || !strcmp(argv[i], "-e"))) ||
-            (top && !strcmp(argv[i], "-b")))
-            continue;
-        unsigned* value = !strcmp(argv[i], "-p")          ? &pid
-                          : top && !strcmp(argv[i], "-n") ? &iterations
-                          : top && !strcmp(argv[i], "-d") ? &delay
-                                                          : nullptr;
+        unsigned* value = !strcmp(argv[i], "-p")   ? &pid
+                          : !strcmp(argv[i], "-n") ? &iterations
+                          : !strcmp(argv[i], "-d") ? &delay
+                                                   : nullptr;
         if (!value || ++i == argc || !number(argv[i], *value) || delay > 3600) {
-            fprintf(stderr,
-                    "usage: ps [-A|-e] [-p PID] | top [-b] [-n samples] [-d seconds] [-p PID]\n");
+            fprintf(stderr, "usage: top [-b] [-n samples] [-d seconds] [-p PID]\n");
             return 2;
         }
     }
-    interactive = top && !batch && isatty(0) && isatty(1);
+    interactive = !batch && isatty(0) && isatty(1);
     Terminal terminal;
     if (interactive) {
         struct sigaction action{};
@@ -198,10 +194,6 @@ extern "C" int main(int argc, char** argv) {
     }
     if (!snapshot())
         return 1;
-    if (!top) {
-        output(false, pid);
-        return fflush(stdout) ? 1 : 0;
-    }
     for (unsigned sample = 0; sample < iterations; ++sample) {
         previous_count = count;
         memcpy(previous, rows, count * sizeof(Row));
@@ -275,7 +267,7 @@ extern "C" int main(int argc, char** argv) {
             printf("\033[H\033[2J");
         printf("top: sample %u (100%% = one CPU; IRQ excluded)%s\n", sample + 1,
                interactive ? " q quit P/M sort" : "");
-        output(true, pid);
+        output(pid);
         if (fflush(stdout))
             return 1;
     }

@@ -105,8 +105,11 @@ struct Process {
     UserIdentity identity;
     uint64_t incarnation = 0;
     uint64_t image_epoch = 1;
-    uint64_t started_ns = 0;
+    uint64_t started_ns = 0, started_realtime_ns = 0;
+    bool started_realtime_valid = false;
     char observed_name[TU_PROCESS_INFO_NAME] = "userspace"; // image_lock
+    char observed_args[TU_PROCESS_INFO_ARGS]{}; // image_lock; no environment disclosure.
+    uint32_t observed_args_flags = 0;
 
     service_instance::Lease service; // Never inherited; serialized by service_lock.
     unsigned device_claims = 0;
@@ -234,7 +237,8 @@ long usage_query(uintptr_t address);
 long cpu_clock(unsigned kind, uint64_t& value);
 long clock_reference(uint64_t operation, uintptr_t address);
 long referenced_clock(int32_t id, uint64_t* value);
-Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&);
+Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&,
+                          tunix_process_info_v3* = nullptr);
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
 bool service_device_charge(Process&, uint64_t policy, const device::DeviceLimits&,

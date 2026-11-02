@@ -949,3 +949,13 @@ are described in [process observation](process-observation.md). They are separat
 from task-admission budget usage. V2 adds user/kernel/IRQ CPU time and resident
 RAM while preserving v1 scheduled-time and mapped-backing measurements. The
 documented contracts cover POSIX accounting wrappers and the remaining clock-lookup/`ps` roadmap.
+
+### Process listing compatibility
+
+Native `tunix_process_query_v3` preserves the earlier observation layouts and adds
+terminal device identity, bounded exec-time argv with credential-based disclosure,
+creation UTC validity, neutral niceness and bounded runnable/sleeping evidence.
+`ps` consumes v3 for effective-UID/terminal defaults, cumulative POSIX selectors,
+full/long output and repeatable custom formats. `top` retains v2 interval sampling.
+See [process observation](process-observation.md#v3-metadata-and-posix-style-ps)
+for field units, error statuses, bounds, disclosure rules and compatibility limits.

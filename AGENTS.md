@@ -118,6 +118,10 @@ qualify general physical assignment, native storage or NVMe.
 Read docs/process-observation.md before changing process queries or accounting.
 The native v1/v2 queries use bounded process pins and per-CPU publications.
 V2 adds user/kernel/IRQ/idle attribution and resident RAM, preserving v1 layouts.
+V3 adds stable terminal identity, credential-restricted exec-time argv, creation
+UTC and bounded task-state sampling; preserve v1/v2 sizes and explicit validity.
+`ps` uses v3 POSIX-style selection/formatting; `top` retains v2 interval sampling.
+Run `test-ps` and the production process-info tests after metadata/utility changes.
 The separate native usage query backs libc getrusage/times/clock and self process/
 thread CPU clocks. Contended process samples use owning-CPU RPC outside locks;
 current-thread reads mask interrupts. Final child usage transfers exactly once

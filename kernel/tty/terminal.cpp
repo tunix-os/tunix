@@ -6,7 +6,7 @@
 
 namespace kernel::terminal {
 namespace {
-constinit user::TerminalAuthority authority;
+constinit user::TerminalAuthority authority{nullptr, nullptr, 1, 1, "tty0"};
 thread::RwLock authority_gate;
 
 class Admission {

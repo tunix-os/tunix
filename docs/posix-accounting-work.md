@@ -14,12 +14,13 @@ process/pthread clock lookup, permission/lifetime checks and remote thread
 sampling. Its contracts and explicit capacity/token limits are also recorded in
 [process observation](process-observation.md).
 
-The remaining approved delivery group is original stages 5–7: versioned metadata
-for controlling-terminal identity and standard output fields, POSIX `ps`
-selection/formatting, and the associated validation matrix. Define bounded
-argument disclosure and meaningful EEVDF fields; do not fabricate missing
-statistics. Document and commit after sequential production and required
-service profile checks.
+Original stages 5–7 are implemented: v3 metadata for controlling-terminal
+identity, bounded credential-restricted argv, UTC creation time and bounded task
+state; POSIX-style `ps` selection and formatting; and host/production validation.
+`top` retains its native interval display. The supported fields, explicit
+unavailable values, command limits and validation results are maintained in
+[process observation](process-observation.md#v3-metadata-and-posix-style-ps).
+The approved delivery sequence is complete within that documented subset.
 
 CPU timers, clock setting, CPU-time resource limits, peak RSS and additional
 BSD/Linux rusage fields are separate extensions. Do not advertise complete POSIX

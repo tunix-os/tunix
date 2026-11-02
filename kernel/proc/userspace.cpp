@@ -226,6 +226,10 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         ++name_bytes;
     }
     p->observed_name[name_bytes] = 0;
+    if (parent && !controlled_service) {
+        __builtin_memcpy(p->observed_args, parent->observed_args, sizeof(p->observed_args));
+        p->observed_args_flags = parent->observed_args_flags;
+    }
 
     p->kernel_owner = process::create_kernel("userspace", error, task_resource::Origin::user);
     if (!p->kernel_owner) {
@@ -839,6 +843,27 @@ struct Arguments {
     size_t offsets[64]{};
     unsigned argc = 0, envc = 0;
 };
+
+// Snapshot only the argument vector that will actually be installed. The caller
+// publishes this under image_lock after successful exec, or before first visibility.
+uint32_t observe_arguments(char (&out)[TU_PROCESS_INFO_ARGS], const Arguments& args) {
+    __builtin_memset(out, 0, sizeof(out));
+    unsigned used = 0;
+    for (unsigned i = 0; i < args.argc; ++i) {
+        const char* word = args.data + args.offsets[i];
+        if (i) {
+            if (used + 1 == sizeof(out))
+                return TU_PROCESS_ARGS_VALID | TU_PROCESS_ARGS_TRUNCATED;
+            out[used++] = ' ';
+        }
+        for (; *word; ++word) {
+            if (used + 1 == sizeof(out))
+                return TU_PROCESS_ARGS_VALID | TU_PROCESS_ARGS_TRUNCATED;
+            out[used++] = *word;
+        }
+    }
+    return TU_PROCESS_ARGS_VALID;
+}
 
 long arguments(Space& space, uintptr_t argv, uintptr_t envp, Arguments& result) {
     for (unsigned kind = 0; kind < 2; ++kind) {
@@ -1473,6 +1498,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         memory::deallocate(args);
         return space ? -TU_ENOMEM : load_error;
     }
+    char observed_args[TU_PROCESS_INFO_ARGS]{};
+    const auto observed_flags = observe_arguments(observed_args, *args);
     memory::deallocate(args);
     Files* replacement_files = nullptr;
     // An exec must unshare CLONE_FILES before close-on-exec, otherwise it
@@ -1544,6 +1571,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     for (; observed + 1 < sizeof(p.observed_name) && command[observed]; ++observed)
         p.observed_name[observed] = command[observed];
     p.observed_name[observed] = 0;
+    __builtin_memcpy(p.observed_args, observed_args, sizeof(observed_args));
+    p.observed_args_flags = observed_flags;
     if (replacement_files) {
         auto* old_files = p.files;
         p.files = replacement_files;
@@ -1805,6 +1834,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     child->space = load({data, data + bytes}, frame, tls, &child->credentials, role);
     const bool loaded =
         child->space && initial_stack(*child->space, frame, *args, child->credentials);
+    child->observed_args_flags = observe_arguments(child->observed_args, *args);
     memory::deallocate(args);
     if (!loaded) {
         remove_process(*child);
@@ -1924,6 +1954,7 @@ bool start() {
                        args.data[args.used++] = name[i];
                    ++args.used;
                    args.argc = 1;
+                   p->observed_args_flags = observe_arguments(p->observed_args, args);
                    if (!p->space || !initial_stack(*p->space, frame, args))
                        debug::panic("user", "init ELF invalid");
                    p->descriptor.root = p->space->root;

@@ -43,6 +43,82 @@ tunix_process_info_v2 sample(pid_t pid = 0) {
     return {};
 }
 
+tunix_process_info_v3 metadata(pid_t pid = 0) {
+    for (unsigned retry = 0; retry < 100; ++retry) {
+        struct tunix_process_query_v3 query{};
+        query.version = 3;
+        query.bytes = sizeof(query);
+        query.pid = pid ? pid : getpid();
+        check(!tunix_process_query_v3(&query) && query.count == 1, "v3 query");
+        if (query.records[0].base.base.valid & TU_PROCESS_NAME_VALID)
+            return query.records[0];
+    }
+    check(false, "v3 image snapshot progress");
+    return {};
+}
+
+void metadata_tests() {
+    const auto own = metadata();
+    check((own.base.base.valid & TU_PROCESS_RUN_STATE_VALID) &&
+          own.run_state == TU_PROCESS_RUNNABLE, "current process runnable evidence");
+    check((own.base.base.valid & TU_PROCESS_ARGS_VALID) && own.args[0] &&
+              own.args[sizeof(own.args) - 1] == 0,
+          "v3 own arguments");
+    check(bool(own.terminal_id) == bool(own.base.base.has_terminal) &&
+              (!own.terminal_id || !strcmp(own.terminal, "tty0")),
+          "v3 terminal identity");
+    check((own.base.base.valid & TU_PROCESS_NICE_VALID) && own.nice == 0,
+          "neutral user scheduling policy");
+    struct tunix_process_query_v3 malformed{};
+    malformed.version = 3;
+    malformed.bytes = sizeof(malformed) - 1;
+    check(tunix_process_query_v3(&malformed) == -1 && errno == EINVAL, "v3 exact stride");
+    malformed.bytes = sizeof(malformed);
+    malformed.reserved[0] = 1;
+    check(tunix_process_query_v3(&malformed) == -1 && errno == EINVAL, "v3 reserved fields");
+    struct tunix_process_query legacy{};
+    legacy.version = 1;
+    legacy.bytes = sizeof(legacy);
+    legacy.pid = getpid();
+    check(!tunix_process_query(&legacy) && legacy.count == 1 &&
+              legacy.records[0].incarnation == own.base.base.incarnation,
+          "v1 metadata preserved");
+    const pid_t parent = getpid();
+    const auto child = fork();
+    check(child >= 0, "metadata fork");
+    if (!child) {
+        const auto inherited = metadata();
+        check(!strcmp(inherited.args, own.args) && inherited.terminal_id == own.terminal_id &&
+                  inherited.base.base.incarnation != own.base.base.incarnation,
+              "fork metadata");
+        check(!setuid(1234), "metadata unprivileged caller");
+        const auto hidden = metadata(parent);
+        check(!(hidden.base.base.valid & TU_PROCESS_ARGS_VALID) && !hidden.args[0],
+              "foreign credential argument privacy");
+        check(metadata().base.base.valid & TU_PROCESS_ARGS_VALID, "self argument access");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "metadata child status");
+    const auto exec_child = fork();
+    check(exec_child >= 0, "metadata exec fork");
+    if (!exec_child) {
+        char long_argument[700];
+        memset(long_argument, 'x', sizeof(long_argument) - 1);
+        long_argument[sizeof(long_argument) - 1] = 0;
+        char* args[] = {const_cast<char*>("child"), const_cast<char*>("metadata-args"),
+                        long_argument, nullptr};
+        char* env[] = {const_cast<char*>("SECRET=must-not-be-observed"), nullptr};
+        execve("/bin/child", args, env);
+        _exit(254);
+    }
+    check(waitpid(exec_child, &status, 0) == exec_child && WIFEXITED(status) &&
+              !WEXITSTATUS(status),
+          "exec argument truncation and snapshot");
+    print("userspace: v3 process metadata and argument privacy passed\n");
+}
+
 void busy() {
     for (unsigned i = 0; i < 30000000; ++i)
         asm volatile("" ::: "memory");
@@ -512,6 +588,7 @@ void posix_accounting_tests() {
 
 extern "C" void process_accounting_tests() {
     posix_accounting_tests();
+    metadata_tests();
     tunix_terminal_message forbidden_cells{};
     check(tunix_terminal_service(TU_TERMINAL_CELLS, &forbidden_cells) == -1 && errno == EPERM,
           "ordinary process cannot render cells");
@@ -671,7 +748,7 @@ extern "C" void process_accounting_tests() {
         _exit(254);
     }
     collect(exec_child);
-    for (unsigned command = 0; command < 3; ++command) {
+    for (unsigned command = 0; command < 7; ++command) {
         int output[2];
         check(!pipe(output), "utility output pipe");
         const auto tool = fork();
@@ -686,7 +763,22 @@ extern "C" void process_accounting_tests() {
             char* bad[] = {const_cast<char*>("top"), const_cast<char*>("-n"),
                            const_cast<char*>("0"), nullptr};
             char* env[] = {nullptr};
-            execve(command ? "/bin/top" : "/bin/ps", command == 2 ? bad : command ? top : ps, env);
+            char id[24];
+            snprintf(id, sizeof(id), "%d", getpid());
+            char* custom[] = {const_cast<char*>("ps"), const_cast<char*>("-p"),    id,
+                              const_cast<char*>("-o"), const_cast<char*>("args="), nullptr};
+            char* missing[] = {const_cast<char*>("ps"), const_cast<char*>("-p2147483647"), nullptr};
+            char* invalid[] = {const_cast<char*>("ps"), const_cast<char*>("-o"),
+                               const_cast<char*>("invalid"), nullptr};
+            char* full[] = {const_cast<char*>("ps"), const_cast<char*>("-Af"), nullptr};
+            char** args = command == 0   ? ps
+                          : command == 1 ? top
+                          : command == 2 ? bad
+                          : command == 3 ? custom
+                          : command == 4 ? missing
+                          : command == 5 ? invalid
+                                         : full;
+            execve(command == 1 || command == 2 ? "/bin/top" : "/bin/ps", args, env);
             _exit(254);
         }
         close(output[1]);
@@ -704,12 +796,19 @@ extern "C" void process_accounting_tests() {
         close(output[0]);
         int status;
         check(waitpid(tool, &status, 0) == tool && WIFEXITED(status) &&
-                  WEXITSTATUS(status) == (command == 2 ? 2 : 0),
+                  WEXITSTATUS(status) == (command == 2 || command == 5 ? 2
+                                          : command == 4               ? 1
+                                                                       : 0),
               "utility status");
-        if (command != 2)
-            check(strstr(text, "RSS-KiB") && strstr(text, "init") &&
+        if (command == 0 || command == 1)
+            check(strstr(text, command ? "RSS-KiB" : "TIME") && strstr(text, "init") &&
                       (!command || strstr(text, "sample 2")),
                   "utility columns and samples");
+        if (command == 3)
+            check(!strncmp(text, "ps -p ", 6) && !strstr(text, "COMMAND"),
+                  "ps header suppression and exec argv");
+        if (command == 6)
+            check(strstr(text, "STIME") && strstr(text, "ps -Af"), "ps full listing");
     }
     print("userspace: native ps and batch top passed\n");
     print("userspace: CPU attribution, RSS, thread retirement and exec accounting passed\n");

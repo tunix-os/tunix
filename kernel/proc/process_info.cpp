@@ -1,4 +1,5 @@
 #include "user_internal.hpp"
+#include "internal.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/smp.hpp>
@@ -51,6 +52,18 @@ tunix_process_info& base_record(tunix_process_info_v2& out) {
     return out.base;
 }
 
+tunix_process_info& base_record(tunix_process_info_v3& out) {
+    return out.base.base;
+}
+
+template <class Record> tunix_process_info_v3* metadata(Record&) {
+    return nullptr;
+}
+
+tunix_process_info_v3* metadata(tunix_process_info_v3& out) {
+    return &out;
+}
+
 void sample_time(tunix_process_info&, process::Process&, uint64_t) {}
 
 void sample_time(tunix_process_info_v2& out, process::Process& owner, uint64_t now) {
@@ -68,6 +81,41 @@ void sample_memory(tunix_process_info&, const Space&) {}
 void sample_memory(tunix_process_info_v2& out, const Space& space) {
     out.resident_bytes = space.resident_pages() * 4096;
     out.base.valid |= TU_PROCESS_RSS_VALID;
+}
+
+void sample_time(tunix_process_info_v3& out, process::Process& owner, uint64_t now) {
+    sample_time(out.base, owner, now);
+}
+
+void sample_memory(tunix_process_info_v3& out, const Space& space) {
+    sample_memory(out.base, space);
+}
+
+// Bounded scan under membership protection. A runnable witness is sufficient;
+// an incomplete all-sleeping scan is unknown, never a fabricated sleeping state.
+void sample_run_state(tunix_process_info_v3& out, Process& p) {
+    auto* task = p.tasks;
+    unsigned budget = 32;
+    bool sleeping = true;
+    for (; task && budget--; task = task->next) {
+        if (!__atomic_load_n(&task->visible, __ATOMIC_ACQUIRE)) {
+            sleeping = false;
+            continue;
+        }
+        const auto state = __atomic_load_n(&task->thread->state, __ATOMIC_ACQUIRE);
+        if (state == thread::State::ready || state == thread::State::running ||
+            state == thread::State::yielding) {
+            out.run_state = TU_PROCESS_RUNNABLE;
+            out.base.base.valid |= TU_PROCESS_RUN_STATE_VALID;
+            return;
+        }
+        if (state != thread::State::sleeping)
+            sleeping = false;
+    }
+    if (!task && sleeping && p.live_tasks) {
+        out.run_state = TU_PROCESS_SLEEPING;
+        out.base.base.valid |= TU_PROCESS_RUN_STATE_VALID;
+    }
 }
 
 template <class Query, unsigned Version> long query_version(uintptr_t address) {
@@ -106,7 +154,7 @@ template <class Query, unsigned Version> long query_version(uintptr_t address) {
     while (buffer->count < TU_PROCESS_INFO_BATCH) {
         auto& record = buffer->records[buffer->count];
         auto& out = base_record(record);
-        auto* p = observed_process(buffer->after, buffer->limit, pid, out);
+        auto* p = observed_process(buffer->after, buffer->limit, pid, out, metadata(record));
         if (!p)
             break;
         buffer->after = out.incarnation;
@@ -129,6 +177,8 @@ template <class Query, unsigned Version> long query_version(uintptr_t address) {
                         : p->stopped              ? TU_PROCESS_STOPPED
                                                   : TU_PROCESS_LIVE;
             out.threads = p->live_tasks;
+            if (auto* extra = metadata(record))
+                sample_run_state(*extra, *p);
         }
         // Never wait on another process's exec just to observe it.
         // Unavailable fields remain zero with their validity bit clear.
@@ -136,6 +186,23 @@ template <class Query, unsigned Version> long query_version(uintptr_t address) {
             out.image_epoch = p->image_epoch;
             __builtin_memcpy(out.name, p->observed_name, sizeof(out.name));
             out.valid |= TU_PROCESS_NAME_VALID;
+            if (auto* extra = metadata(record)) {
+                uint32_t uid;
+                {
+                    LockedIrq guard(caller.authority_lock);
+                    uid = caller.credentials.user.effective;
+                }
+                // Recheck target credentials while holding its image lock so an
+                // exec cannot mix new arguments with old disclosure authority.
+                LockedIrq guard(p->authority_lock);
+                const auto& target = p->credentials.user;
+                if (p == &caller || uid == 0 ||
+                    (!p->secure_exec && uid == target.real && uid == target.effective &&
+                     uid == target.saved)) {
+                    __builtin_memcpy(extra->args, p->observed_args, sizeof(extra->args));
+                    out.valid |= p->observed_args_flags;
+                }
+            }
             if (p->space && p->space->topology.lock()) {
                 out.virtual_bytes = p->space->regions.bytes();
                 out.backing_bytes = __atomic_load_n(&p->space->page_count, __ATOMIC_RELAXED) * 4096;
@@ -162,6 +229,8 @@ long process_query(uintptr_t address) {
         return query_version<struct tunix_process_query, 1>(address);
     if (header[0] == 2 && header[1] == sizeof(struct tunix_process_query_v2))
         return query_version<struct tunix_process_query_v2, 2>(address);
+    if (header[0] == 3 && header[1] == sizeof(struct tunix_process_query_v3))
+        return query_version<struct tunix_process_query_v3, 3>(address);
     return -TU_EINVAL;
 }
 }

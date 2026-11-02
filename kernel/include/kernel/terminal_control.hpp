@@ -12,6 +12,9 @@ struct TerminalAuthority {
     Session* owner = nullptr;
     Group* foreground = nullptr;
     uint64_t generation = 1;
+    // Immutable observation identity; providers must assign distinct nonzero IDs.
+    uint64_t device_id = 0;
+    const char* device_name = "";
 };
 
 long terminal_acquire(TerminalAuthority&, bool explicit_request);
