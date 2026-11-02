@@ -1637,3 +1637,14 @@ and distinguish DMA containment from independent reset/reuse qualification.
 Read docs/terminal-screen.md before changing terminal rendering. ANSI state lives
 in the signed terminal service; the kernel accepts bounded copied cell updates.
 Run test-terminal-screen and sequential test-top/test-top-uefi for screen changes.
+
+## Hardware observation work
+
+Follow docs/hardware-observation-plan.md for the approved ongoing sequence and
+docs/hardware-observation.md for implemented contracts. Native syscall 550 reads
+boot-published CPU/PCI inventories with bounded continuation and no device authority.
+Basic unconfined queries are allowed; confined queries fail until explicit delegation
+is implemented. lscpu/lspci are aliases of the native utility ELF. Run
+test-hardware-commands and sequential production process-info BIOS/UEFI tests
+after query/presentation changes. Preserve existing persistent roots; new utilities
+remain accessible under /recovery/bin there.

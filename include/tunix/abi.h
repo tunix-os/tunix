@@ -17,6 +17,7 @@ enum tunix_syscall {
     TU_SYSTEM_QUERY = 547,
     TU_USAGE_QUERY = 548,
     TU_CLOCK_REFERENCE = 549,
+    TU_HARDWARE_QUERY = 550,
     TU_CLOCK_GETRES = 229,
     TU_READ = 0,
     TU_WRITE = 1,

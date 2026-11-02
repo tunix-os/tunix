@@ -37,6 +37,10 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
+    case TU_HARDWARE_QUERY:
+        if (b || c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return hardware_query(a);
     case TU_CLOCK_REFERENCE:
         if (c || d || e || frame.r9)
             return -TU_EINVAL;

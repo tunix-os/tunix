@@ -1,5 +1,6 @@
 #include <tunix.h>
 #include <tunix/process_info.h>
+#include <tunix/hardware_info.h>
 #include <tunix/terminal_service.h>
 #include <pthread.h>
 #include <tunix/ipc.h>
@@ -586,7 +587,48 @@ void posix_accounting_tests() {
 }
 }
 
+namespace {
+void hardware_observation_tests() {
+    for (unsigned kind = TU_HARDWARE_CPU; kind <= TU_HARDWARE_PCI; ++kind) {
+        struct tunix_hardware_query query{};
+        query.version = 1;
+        query.bytes = sizeof(query);
+        query.kind = kind;
+        unsigned seen = 0;
+        do {
+            check(!tunix_hardware_query(&query), "hardware query");
+            check(query.generation == 1 && query.count <= TU_HARDWARE_BATCH &&
+                  query.cursor == seen + query.count, "hardware continuation");
+            for (unsigned i = 0; i < query.count; ++i) {
+                if (kind == TU_HARDWARE_CPU) {
+                    const auto& cpu = query.records.cpus[i];
+                    check(cpu.cpu == seen+i && cpu.vendor[0] &&
+                          (cpu.siblings & (1ull << cpu.cpu)) &&
+                          (cpu.enabled & TU_ENABLED_CET), "CPU publication");
+                } else {
+                    const auto& pci = query.records.pci[i];
+                    check(pci.identity == seen+i+1 && pci.slot < 32 && pci.function < 8 &&
+                          pci.vendor != 0xffff, "PCI publication");
+                }
+            }
+            seen += query.count;
+        } while (query.count);
+        check(seen == query.total && (kind != TU_HARDWARE_CPU || seen), "hardware total");
+        query.cursor = UINT64_MAX;
+        check(tunix_hardware_query(&query) == -1 && errno == EINVAL, "hardware cursor bounds");
+        query.cursor = 0; query.generation = 2;
+        check(tunix_hardware_query(&query) == -1 && errno == EINVAL, "hardware generation");
+        query.generation = 0; query.reserved[0] = 1;
+        check(tunix_hardware_query(&query) == -1 && errno == EINVAL, "hardware reserved");
+        query.reserved[0] = 0; --query.bytes;
+        check(tunix_hardware_query(&query) == -1 && errno == EINVAL, "hardware exact size");
+    }
+    print("userspace: CPU/PCI observation queries passed\n");
+}
+}
+
 extern "C" void process_accounting_tests() {
+    hardware_observation_tests();
     posix_accounting_tests();
     metadata_tests();
     tunix_terminal_message forbidden_cells{};
@@ -702,6 +744,9 @@ extern "C" void process_accounting_tests() {
         check(released.resident_bytes + 4 * 4096 == aliased.resident_bytes, "shared RSS release");
 
         check(!tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0), "capability entry");
+        struct tunix_hardware_query hardware{};
+        hardware.version = 1; hardware.bytes = sizeof(hardware); hardware.kind = TU_HARDWARE_CPU;
+        check(tunix_hardware_query(&hardware) == -1 && errno == EPERM, "hardware confined query");
         check(sample().base.pid == getpid(), "v2 confined self");
         (void)usage();
         (void)usage(TU_USAGE_THREAD);
@@ -748,7 +793,7 @@ extern "C" void process_accounting_tests() {
         _exit(254);
     }
     collect(exec_child);
-    for (unsigned command = 0; command < 7; ++command) {
+    for (unsigned command = 0; command < 11; ++command) {
         int output[2];
         check(!pipe(output), "utility output pipe");
         const auto tool = fork();
@@ -778,7 +823,13 @@ extern "C" void process_accounting_tests() {
                           : command == 4 ? missing
                           : command == 5 ? invalid
                                          : full;
-            execve(command == 1 || command == 2 ? "/bin/top" : "/bin/ps", args, env);
+            if (command >= 7) {
+                const bool cpu = command < 9;
+                char* inventory[] = {const_cast<char*>(cpu ? "lscpu" : "lspci"),
+                                     command % 2 == 0 ? const_cast<char*>("--json") : nullptr, nullptr};
+                execve(cpu ? "/bin/lscpu" : "/bin/lspci", inventory, env);
+            } else
+                execve(command == 1 || command == 2 ? "/bin/top" : "/bin/ps", args, env);
             _exit(254);
         }
         close(output[1]);
@@ -807,6 +858,9 @@ extern "C" void process_accounting_tests() {
         if (command == 3)
             check(!strncmp(text, "ps -p ", 6) && !strstr(text, "COMMAND"),
                   "ps header suppression and exec argv");
+        if (command >= 7)
+            check(strstr(text, command % 2 == 0 ? "\"status\":\"complete\"" :
+                         command < 9 ? "CPU: complete" : "PCI: complete"), "inventory command output");
         if (command == 6)
             check(strstr(text, "STIME") && strstr(text, "ps -Af"), "ps full listing");
     }

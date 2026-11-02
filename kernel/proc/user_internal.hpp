@@ -232,6 +232,7 @@ long wait_child(int32_t pid, uintptr_t status, unsigned options);
 [[noreturn]] void exit_task(int status, bool group);
 void terminate(Process& process, int status);
 long process_query(uintptr_t address);
+long hardware_query(uintptr_t address);
 long system_query(uintptr_t address);
 long usage_query(uintptr_t address);
 long cpu_clock(unsigned kind, uint64_t& value);

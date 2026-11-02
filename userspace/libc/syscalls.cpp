@@ -1,3 +1,4 @@
+#include <tunix/hardware_info.h>
 #include <sys/shm.h>
 #include <sys/resource.h>
 #include <sys/mman.h>
@@ -1166,4 +1167,8 @@ extern "C" int tunix_process_query_v3(struct tunix_process_query_v3* query) {
 
 extern "C" int tunix_system_query_v2(struct tunix_system_info_v2* query) {
     return call(TU_SYSTEM_QUERY, reinterpret_cast<long>(query));
+}
+
+extern "C" int tunix_hardware_query(struct tunix_hardware_query* query) {
+    return call(TU_HARDWARE_QUERY, reinterpret_cast<long>(query));
 }

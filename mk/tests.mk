@@ -1638,3 +1638,11 @@ test-ps: $(BUILD_DIR)/tests/ps_test
 $(BUILD_DIR)/tests/ps_test: tests/ps_test.cpp userspace/tools/ps.cpp include/tunix/process_info.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
+
+.PHONY: test-hardware-commands
+test: test-hardware-commands
+test-hardware-commands: $(BUILD_DIR)/tests/hardware_command_test
+	$(PYTHON) tests/hardware_command_test.py "$<"
+$(BUILD_DIR)/tests/hardware_command_test: tests/hardware_command_test.cpp userspace/tools/hardware.cpp include/tunix/hardware_info.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"

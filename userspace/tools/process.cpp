@@ -149,10 +149,13 @@ int rank(const void* a, const void* b) {
 }
 
 int posix_ps(int, char**);
+int hardware_main(int, char**, bool);
 
 extern "C" int main(int argc, char** argv) {
     const char* name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
+    if (!strcmp(name, "lscpu") || !strcmp(name, "lspci"))
+        return hardware_main(argc, argv, !strcmp(name, "lscpu"));
     const bool top = !strcmp(name, "top");
     if (!top)
         return posix_ps(argc, argv);
