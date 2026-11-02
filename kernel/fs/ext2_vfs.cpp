@@ -1,3 +1,4 @@
+#include <tunix/hardware_info.h>
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/ext2.hpp>
 #include <kernel/ext2_mutation.hpp>
@@ -892,8 +893,7 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
 
     auto* discovery = allocate<Discovery>();
     long error = discovery ? s->writer.open_disk(device) : -TU_ENOMEM;
-    if (!error && partition::discover(s->writer.reader(), discovery->workspace,
-                                      discovery->catalog) != partition::Error::none)
+    if (!error && s->writer.discover(discovery->workspace, discovery->catalog) != partition::Error::none)
         error = -TU_EINVAL;
     if (!error) {
         const partition::Entry* selected = nullptr;
@@ -929,6 +929,7 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
         return error;
     }
     s->mount.root = root_.get();
+    s->mount.storage_observation = s->writer.describe_filesystem(TU_FS_EXT2, s->mount.device);
     {
         Exclusive io(s->io);
         s->power_ready = true;

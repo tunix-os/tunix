@@ -1642,11 +1642,15 @@ Run test-terminal-screen and sequential test-top/test-top-uefi for screen change
 
 Follow docs/hardware-observation-plan.md for the approved ongoing sequence and
 docs/hardware-observation.md for implemented contracts. Native syscall 550 reads
-boot-published CPU/PCI/block metadata and a generation-checked managed USB2 inventory.
+boot-published CPU/PCI/block geometry and generation-checked USB2 and media catalogs.
+Writable views publish partition metadata only under media exclusion; mutation and
+owner release invalidate it. VFS publication owns mount flags. Read-only views do
+not publish catalogs yet. BLOCK_MEDIA and PARTITION share a snapshot generation.
 Detail kinds preserve the v1 request and base record layouts; queries confer no device authority.
 Basic unconfined queries are allowed; confined queries fail until explicit delegation
 is implemented. lscpu/lspci/lsblk/lsusb are aliases of the native utility ELF. Run
-test-hardware-commands, test-usb-inventory, sequential USB runtime profiles on both
+test-hardware-commands, test-usb-inventory, test-block-observation, partition I/O,
+ext2/FAT32 writable-mount tests, and sequential USB runtime profiles on both
 IOMMU vendors/firmwares, and production process-info BIOS/UEFI tests
 after query/presentation changes. Preserve existing persistent roots; new utilities
 remain accessible under /recovery/bin there.

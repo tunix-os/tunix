@@ -30,6 +30,7 @@ struct Mount {
     void (*destroy)(Mount*) = nullptr;
     bool attached = true; // Topology-protected; detached roots cannot escape via covered.
     bool read_only = true;
+    uint64_t storage_observation = 0; // Copied partition identity; never disk authority.
     bool nosuid = true; // Privileged exec needs explicit mount policy, never stored bits alone.
 };
 

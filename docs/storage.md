@@ -7,8 +7,9 @@ mount admission, ACL changes, privileged execution, durability and disk root.
 
 The native BLOCK observation query and `lsblk` list registered whole-device geometry
 without issuing I/O or acquiring a raw descriptor. They remain usable while a
-filesystem holds write ownership. Partition/mount publication is pending; see
-[hardware observation](hardware-observation.md). Registry names are not /dev nodes.
+filesystem holds write ownership. Owner-published partition/filesystem/mount metadata is available for writable
+views, with explicit unknown coverage for other disks. See [hardware observation](hardware-observation.md).
+Registry names are not /dev nodes.
 
 ## Admission and boot
 

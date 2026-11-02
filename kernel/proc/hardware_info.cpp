@@ -5,6 +5,7 @@
 #include <kernel/xstate.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/block_device.hpp>
+#include <kernel/block_observation.hpp>
 #include <kernel/usb/inventory.hpp>
 
 namespace kernel::user {
@@ -17,12 +18,18 @@ long hardware_query(uintptr_t address) {
         return -TU_EFAULT;
     if (request.version != TU_HARDWARE_VERSION || request.bytes != sizeof(request) ||
         request.reserved[0] || request.reserved[1] ||
-        (request.kind < TU_HARDWARE_CPU || request.kind > TU_HARDWARE_USB) ||
-        (request.kind != TU_HARDWARE_USB && request.generation && request.generation != 1) ||
+        (request.kind < TU_HARDWARE_CPU || request.kind > TU_HARDWARE_PARTITION) ||
+        (request.kind < TU_HARDWARE_USB && request.generation && request.generation != 1) ||
         (!request.generation && request.cursor))
         return -TU_EINVAL;
     if (request.kind == TU_HARDWARE_USB) {
         const auto error = usb::inventory::query(request);
+        if (error)
+            return error;
+        return copy_to(*caller.space, address, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+    }
+    if (request.kind == TU_HARDWARE_BLOCK_MEDIA || request.kind == TU_HARDWARE_PARTITION) {
+        const auto error = block::observation::query(request);
         if (error)
             return error;
         return copy_to(*caller.space, address, &request, sizeof(request)) ? 0 : -TU_EFAULT;

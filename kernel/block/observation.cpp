@@ -1,0 +1,57 @@
+#include <kernel/block_observation.hpp>
+#include <kernel/spinlock.hpp>
+
+namespace kernel::block::observation {
+namespace {
+constinit Registry registry;
+constinit SpinLock lock;
+}
+
+uint64_t publish(const Device& device, const partition::Catalog& catalog) {
+    unsigned index = 0;
+    while (index < device_count() && block::device(index) != &device)
+        ++index;
+    if (index == device_count())
+        return 0;
+    LockedIrq guard(lock);
+    return registry.publish(index, device.geometry, catalog);
+}
+
+void withdraw(uint64_t lease) {
+    if (!lease)
+        return;
+    LockedIrq guard(lock);
+    registry.withdraw(lease);
+}
+
+uint64_t select(uint64_t lease, const partition::Entry& entry) {
+    LockedIrq guard(lock);
+    return registry.select(lease, entry);
+}
+
+void filesystem(uint64_t id, unsigned type, uint64_t device) {
+    if (!id)
+        return;
+    LockedIrq guard(lock);
+    registry.filesystem(id, type, device);
+}
+
+void mounted(uint64_t id, bool attached, bool root) {
+    if (!id)
+        return;
+    LockedIrq guard(lock);
+    registry.mounted(id, attached, root);
+}
+
+void failed(uint64_t lease) {
+    if (!lease)
+        return;
+    LockedIrq guard(lock);
+    registry.failed(lease);
+}
+
+long query(struct tunix_hardware_query& out) {
+    LockedIrq guard(lock);
+    return registry.query(out, device_count());
+}
+}

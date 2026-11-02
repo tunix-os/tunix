@@ -22,12 +22,22 @@ extern "C" int tunix_hardware_query(struct tunix_hardware_query* q) {
         errno = EAGAIN;
         return -1;
     }
+    if (mode && q->kind == TU_HARDWARE_PARTITION && !q->cursor &&
+        ((!strcmp(mode, "retry") && !changed) || !strcmp(mode, "churn"))) {
+        changed = true;
+        errno = EAGAIN;
+        return -1;
+    }
     q->generation = 1;
     q->status = TU_HARDWARE_COMPLETE;
     if (mode && !strcmp(mode, "partial"))
         q->status = TU_HARDWARE_PARTIAL;
     q->total = 2;
     q->count = q->cursor < 2 ? 1 : 0;
+    if (mode && !strcmp(mode, "unknown") && q->kind == TU_HARDWARE_PARTITION) {
+        q->count = q->total = 0;
+        return 0;
+    }
     if (!q->count)
         return 0;
     const unsigned id = q->cursor++;
@@ -52,6 +62,16 @@ extern "C" int tunix_hardware_query(struct tunix_hardware_query* q) {
         q->records.pci_details[0] = {id + 1, TU_PCI_PCIE | TU_PCI_MSI, TU_PCI_ACS};
     } else if (q->kind == TU_HARDWARE_BLOCK) {
         q->records.blocks[0] = {id + 1, 10000, 512, 128, TU_BLOCK_WRITABLE | TU_BLOCK_FLUSH, 0};
+    } else if (q->kind == TU_HARDWARE_BLOCK_MEDIA) {
+        q->records.media[0] = {id + 1, id + 20, 1, TU_MEDIA_CATALOG_KNOWN | TU_MEDIA_WRITE_OWNER};
+        if (mode && !strcmp(mode, "unknown"))
+            q->records.media[0] = {id + 1, 0, 0, 0};
+    } else if (q->kind == TU_HARDWARE_PARTITION) {
+        q->records.partitions[0] = {
+            id + 100,   id + 1,      2048,
+            4096,       id + 20,     1,
+            512,        TU_PART_MBR, TU_PART_SELECTED | TU_PART_MOUNTED | TU_PART_BOOT_ROOT,
+            TU_FS_EXT2, 0,           id + 300};
     } else if (q->kind == TU_HARDWARE_USB) {
         auto& r = q->records.usb[0];
         r.identity = id + 1;

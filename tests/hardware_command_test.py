@@ -23,6 +23,9 @@ with tempfile.TemporaryDirectory() as directory:
         elif name=='lsblk':
             assert [r['name'] for r in value['records']]==['disk0','disk1']
             assert value['records'][0]['sector_bytes']==512
+            assert value['records'][0]['partitions_known']
+            assert value['records'][0]['partitions'][0]['filesystem']==1
+            assert value['records'][0]['partitions'][0]['flags']==7
         else:
             assert value['records'][0]['capabilities']==10
             assert value['records'][0]['parent'] is None
@@ -35,9 +38,12 @@ with tempfile.TemporaryDirectory() as directory:
         assert partial.returncode==1 and json.loads(partial.stdout)['status']=='partial'
         denied=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='fail'),capture_output=True,text=True)
         assert denied.returncode==1 and not denied.stdout
-        if name=='lsusb':
+        if name in ('lsusb','lsblk'):
             retry=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='retry'),capture_output=True,text=True)
             assert retry.returncode==0 and len(json.loads(retry.stdout)['records'])==2
             churn=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='churn'),capture_output=True,text=True)
             assert churn.returncode==1 and not churn.stdout and 'changed repeatedly' in churn.stderr
+        if name=='lsblk':
+            unknown=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='unknown'),capture_output=True,text=True,check=True)
+            assert all(not r['partitions_known'] and not r['partitions'] for r in json.loads(unknown.stdout)['records'])
 print('PASS: native inventory command pagination, JSON, text sanitization and options')

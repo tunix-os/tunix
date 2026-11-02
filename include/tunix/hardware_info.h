@@ -10,7 +10,9 @@ enum {
     TU_HARDWARE_CPU_DETAIL = 3,
     TU_HARDWARE_PCI_DETAIL = 4,
     TU_HARDWARE_BLOCK = 5,
-    TU_HARDWARE_USB = 6
+    TU_HARDWARE_USB = 6,
+    TU_HARDWARE_BLOCK_MEDIA = 7,
+    TU_HARDWARE_PARTITION = 8
 };
 
 enum { TU_HARDWARE_COMPLETE = 1, TU_HARDWARE_PARTIAL = 2, TU_HARDWARE_UNAVAILABLE = 3 };
@@ -110,6 +112,27 @@ struct tunix_usb_record {
 
 enum { TU_USB_DESCRIPTOR = 1, TU_USB_READY = 2, TU_USB_HUB = 4, TU_USB_RETAINED = 8 };
 
+// Mutable, owner-published metadata. An unknown catalog is not an empty disk.
+struct tunix_block_media {
+    uint64_t identity, lease;
+    uint32_t partitions, flags;
+};
+
+enum { TU_MEDIA_CATALOG_KNOWN = 1, TU_MEDIA_WRITE_OWNER = 2, TU_MEDIA_FAILED = 4 };
+
+struct tunix_partition_record {
+    uint64_t identity, disk, first, sectors, lease;
+    uint32_t number, sector_bytes, format, flags;
+    uint32_t filesystem, reserved;
+    uint64_t mount_device;
+};
+
+enum { TU_PART_MBR = 1, TU_PART_GPT = 2 };
+
+enum { TU_PART_SELECTED = 1, TU_PART_MOUNTED = 2, TU_PART_BOOT_ROOT = 4, TU_PART_FAILED = 8 };
+
+enum { TU_FS_UNKNOWN = 0, TU_FS_EXT2 = 1, TU_FS_FAT32 = 2 };
+
 // Zero the entire request, set version/bytes/kind. generation=cursor=0 starts
 // traversal. Reuse returned header for continuation; count=0 marks the end.
 // PCI completeness is discovery-wide. No hardware access is triggered by reads.
@@ -126,6 +149,8 @@ struct tunix_hardware_query {
         struct tunix_pci_detail pci_details[TU_HARDWARE_BATCH];
         struct tunix_block_record blocks[TU_HARDWARE_BATCH];
         struct tunix_usb_record usb[TU_HARDWARE_BATCH];
+        struct tunix_block_media media[TU_HARDWARE_BATCH];
+        struct tunix_partition_record partitions[TU_HARDWARE_BATCH];
     } records;
 };
 #ifdef __cplusplus

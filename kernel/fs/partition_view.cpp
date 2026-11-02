@@ -1,4 +1,5 @@
 #include <kernel/partition_view.hpp>
+#include <kernel/block_observation.hpp>
 #include <tunix/abi.h>
 
 namespace kernel::partition {
@@ -93,6 +94,7 @@ WritableView::~WritableView() {
         // A failed/uncertain writer is not a read-only mount. The boot-owned
         // cache identity keeps the exclusive epoch and all dirty bytes retained.
         cache::poison(*backing_, -TU_EIO);
+        block::observation::failed(observation_);
         cache::release(backing_);
     }
 }
@@ -115,10 +117,27 @@ long WritableView::open_disk(const block::Device& device) {
         return error;
     }
     backing_ = backing;
+    device_ = &device;
     owner_ = owner;
     extent_ = {0, g.sectors * g.sector_bytes};
     sector_bytes_ = g.sector_bytes;
     return 0;
+}
+
+Error WritableView::discover(Workspace& scratch, Catalog& output) {
+    if (!backing_ || selected_)
+        return Error::invalid;
+    block::observation::withdraw(observation_);
+    observation_ = 0;
+    const auto error = partition::discover(reader(), scratch, output);
+    if (error == Error::none)
+        observation_ = block::observation::publish(*device_, output);
+    return error;
+}
+
+uint64_t WritableView::describe_filesystem(unsigned type, uint64_t mount_device) {
+    block::observation::filesystem(selected_observation_, type, mount_device);
+    return selected_observation_;
 }
 
 long WritableView::select(const Entry& entry) {
@@ -127,6 +146,12 @@ long WritableView::select(const Entry& entry) {
     Extent relative;
     if (extent(reader(), entry, relative) != Error::none)
         return -TU_EINVAL;
+    selected_observation_ = block::observation::select(observation_, entry);
+    if (observation_ && !selected_observation_) {
+        // A manually supplied extent must not attach a different catalog row.
+        block::observation::withdraw(observation_);
+        observation_ = 0;
+    }
     extent_ = relative;
     selected_ = true;
     return 0;
@@ -156,6 +181,12 @@ long WritableView::write(uint64_t offset, const void* input, size_t bytes) {
     uint64_t absolute;
     if (!backing_ || (!input && bytes) || !translate(extent_, offset, bytes, absolute))
         return -TU_EINVAL;
+    if (bytes && !selected_) {
+        // Whole-medium writers can change partition metadata. Invalidate before
+        // the first cache mutation; selected views cannot reach the table.
+        block::observation::withdraw(observation_);
+        observation_ = 0;
+    }
     const auto* source = static_cast<const uint8_t*>(input);
     while (bytes) {
         cache::Lease page;
@@ -182,8 +213,13 @@ long WritableView::flush() {
 long WritableView::close() {
     if (!backing_)
         return 0;
-    if (auto error = flush())
+    if (auto error = flush()) {
+        block::observation::failed(observation_);
         return error;
+    }
+    // Clear descriptive claims before another writer can acquire this medium.
+    block::observation::withdraw(observation_);
+    observation_ = selected_observation_ = 0;
     if (auto error = cache::unclaim(*backing_, owner_))
         return error;
     auto* old = backing_;
@@ -192,11 +228,13 @@ long WritableView::close() {
     extent_ = {};
     sector_bytes_ = 0;
     selected_ = false;
+    device_ = nullptr;
     cache::release(old);
     return 0;
 }
 
 void WritableView::poison(long error) {
+    block::observation::failed(observation_);
     if (backing_)
         cache::poison(*backing_, error);
 }

@@ -1,4 +1,5 @@
 #include <kernel/partition_view.hpp>
+#include <kernel/block_observation.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
@@ -118,7 +119,21 @@ void self_test() {
                 block::Error::busy);
         require(block::submit(device, {block::Operation::flush, 0, 0, 0}, nullptr, refused) ==
                 block::Error::busy);
-        require(discover(writer.reader(), state->workspace, state->catalog) == Error::none);
+        auto metadata = [&] {
+            struct tunix_hardware_query query{};
+            query.kind = TU_HARDWARE_BLOCK_MEDIA;
+            require(!block::observation::query(query) && query.count > disk);
+            return query.records.media[disk];
+        };
+        require(writer.discover(state->workspace, state->catalog) == Error::none);
+        require(metadata().flags & TU_MEDIA_CATALOG_KNOWN);
+        const auto first_lease = metadata().lease;
+        // A whole-disk write invalidates even when it rewrites identical bytes.
+        require(!writer.read(scratch_lba * 512, state->bytes, 1));
+        require(!writer.write(scratch_lba * 512, state->bytes, 1));
+        require(!metadata().flags);
+        require(writer.discover(state->workspace, state->catalog) == Error::none);
+        require(metadata().lease != first_lease && (metadata().flags & TU_MEDIA_CATALOG_KNOWN));
         require(!writer.select(state->catalog.entries[0]));
         require(writer.select(state->catalog.entries[0]) == -TU_EINVAL);
         for (unsigned i = 0; i < sizeof(state->bytes); ++i)
@@ -127,6 +142,7 @@ void self_test() {
         require(!writer.write(17 * 512, nullptr, 0));
         require(!writer.write(1, state->bytes, sizeof(state->bytes)) && !writer.flush());
         require(!writer.close());
+        require(!metadata().flags);
         require(!whole.open_disk(device) && !whole.slice(state->catalog.entries[0], first));
         require(!first.read(1, state->bytes, sizeof(state->bytes)));
         for (unsigned i = 0; i < sizeof(state->bytes); ++i)

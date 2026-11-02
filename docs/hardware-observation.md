@@ -12,13 +12,14 @@ is opaque: USB continuation can skip empty slots and need not equal the number
 of records returned.
 
 CPU, CPU_DETAIL, PCI, PCI_DETAIL and BLOCK inventories are immutable after boot
-publication and use generation 1. USB is a copied mutable registry; publication,
-state changes and withdrawal advance its generation. A changed USB traversal
+publication and use generation 1. USB and BLOCK_MEDIA/PARTITION are copied mutable
+registries; publication, state changes and withdrawal advance their generations.
+A changed mutable traversal
 returns EAGAIN without copying an inconsistent page. Restart with generation and
 cursor zero. Identities are boot-local observations, never persistent identities
-or device authority. USB slot reuse receives a fresh identity; IDs never wrap.
+or device authority. USB slot reuse and new media-view lifetimes receive fresh identities; IDs never wrap.
 The original CPU/PCI strides and 760-byte query layout are preserved; detail and
-block/USB kinds are additive union members.
+block/USB/partition kinds are additive union members.
 
 Malformed sizes, versions, kinds, reserved fields and out-of-range cursors return
 EINVAL; failed user copies return EFAULT and may partially modify output.
@@ -69,9 +70,40 @@ logical sector size, maximum request size, writable support and flush support.
 `disk0` labels registry entry zero; it does not promise a `/dev/disk0` node.
 Writable support is geometry, not permission to write, mount state, or health.
 The inventory includes only admitted block backends, not firmware-owned disks.
-No query reads sectors or bypasses whole-medium admission. Partition catalog,
-filesystem and mount associations remain pending owner-side publication; `lsblk`
-currently lists whole disks only. It remains usable while ext2 holds write ownership.
+No query reads sectors or bypasses whole-medium admission.
+
+BLOCK_MEDIA gives each registered disk an explicit catalog-known flag and an
+observational lease identity. PARTITION lists copied MBR/GPT entries from those
+known catalogs: original partition numbers (including holes), sector extents,
+logical sector size, format, selected-view state, filesystem kind and mount device
+identity. Both mutable kinds use one shared generation so callers can collect a
+consistent combined snapshot. Unknown catalogs are not reported as empty disks.
+
+WritableView discovers and publishes while its existing exclusive media owner
+keeps the whole disk stable. A whole-medium write withdraws metadata before cache
+mutation. Once the view selects an exact validated catalog entry, bounded writes
+cannot reach the table and metadata can remain published. Close withdraws before
+returning ownership; failed close/poison can retain metadata with a failure flag.
+That flag reports a known view failure, not comprehensive drive-health telemetry.
+Identity and generation exhaustion cannot wrap: exhausted generation reads fail
+with EOVERFLOW, and withdrawal still clears claims before medium reuse.
+
+Ext2/FAT32 publish filesystem kind only after successful open, not from guessed
+partition type codes. VFS mount attach/detach updates the mounted flag during the
+actual topology transition. Busy unmount leaves it set; detach with retained files
+clears it while preserving catalog ownership until those files retire. Boot-root
+publication marks `/`; other mounts expose their native st_dev identity and an
+attached flag. Arbitrary mount paths and publication from shared read-only views
+remain pending. Currently unowned or read-only-only disks therefore have unknown
+catalogs even if an earlier temporary parser observed them. No historical scan
+is presented as a current table.
+
+`lsblk` takes a bounded generation-consistent metadata snapshot before output,
+retrying changes up to four times. JSON nests partition records under each disk
+and distinguishes `partitions_known:false` from a known empty table. Human output
+shows `disk0p1`, filesystem kind and `/` for the actual boot root. Names remain
+observational labels, not device nodes. The command supports up to 16 disks and
+2048 partition records; exceeding its bounds fails rather than truncating output.
 
 USB reports all validated device descriptors from managed xHCI USB2 transports,
 independently of the privileged HID report interface. Hubs and devices without
@@ -114,8 +146,11 @@ model strings, denied/partial queries, USB restart/churn and option errors.
 `test-usb-inventory` checks the production metadata registry's bounds, pagination,
 stale generations/identities, slot reuse, controller state and withdrawal.
 The live process-info suite exercises all query kinds, invalid requests,
-confinement and command exec. The disk-root test exercises BLOCK and executes
-lsblk while ext2 owns the medium. USB runtime tests run lsusb before and after
+confinement and command exec. The disk-root test exercises BLOCK/MEDIA/PARTITION, verifies the root st_dev
+association, and executes lsblk while ext2 owns the medium. `test-block-observation`
+checks the production metadata registry under sanitizers. Partition-I/O tests
+check whole-disk mutation and owner-release invalidation; ext2/FAT32 write tests
+check publication, busy unmount, detach with retained files and final withdrawal. USB runtime tests run lsusb before and after
 three unplug/replug cycles, checking hubs and fresh observation IDs.
 
 These are functional emulator results. New queries do not qualify physical

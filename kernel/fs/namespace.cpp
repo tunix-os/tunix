@@ -1,3 +1,4 @@
+#include <kernel/block_observation.hpp>
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
@@ -263,6 +264,7 @@ long MountBinding::attach(const Path& covered, const Path& root) {
     mount.covered = covered.get();
     mount.attached = true;
     covered->mounted = &mount;
+    block::observation::mounted(mount.storage_observation, true);
     return 0;
 }
 
@@ -284,6 +286,7 @@ long MountBinding::detach_if(long (*prepare)(void*, unsigned), void* context) {
             debug::panic("namespace", "mount publication ownership lost");
         mount.covered->mounted = nullptr;
         mount.attached = false;
+        block::observation::mounted(mount.storage_observation, false);
         retired.swap(root_);
     }
     return 0;

@@ -1,3 +1,4 @@
+#include <kernel/block_observation.hpp>
 #include <kernel/fat32_vfs.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
@@ -100,11 +101,27 @@ void boot_test() {
     require(block::wait(blocked) == block::Error::none && block::release(blocked));
 #if TUNIX_FAT32_WRITE_TEST
     {
+        auto observation = [&] {
+            struct tunix_hardware_query query{};
+            query.kind = TU_HARDWARE_PARTITION;
+            do {
+                require(!block::observation::query(query));
+                for (unsigned i = 0; i < query.count; ++i)
+                    if (query.records.partitions[i].disk == 1 && query.records.partitions[i].number == 1)
+                        return query.records.partitions[i];
+            } while (query.count);
+            return tunix_partition_record{};
+        };
         Filesystem temporary;
-        require(!temporary.open_writable(*disk, 1) && !temporary.attach(covered));
+        require(!temporary.open_writable(*disk, 1));
+        require(observation().identity && observation().filesystem == TU_FS_FAT32 &&
+                !(observation().flags & TU_PART_MOUNTED));
+        require(!temporary.attach(covered));
+        require(observation().flags & TU_PART_MOUNTED);
         vfs::Path held;
         require(!vfs::resolve(vfs::root(), "/mnt/hello.txt", held));
         require(temporary.close() == -TU_EBUSY);
+        require(observation().flags & TU_PART_MOUNTED);
         held.reset();
         auto* opened = vfs::create_files();
         require(opened);
@@ -113,6 +130,20 @@ void boot_test() {
         require(!vfs::close(*opened, descriptor));
         vfs::release(opened);
         require(!temporary.close());
+        require(!observation().identity);
+        // Namespace withdrawal is earlier than final file/media retirement.
+        require(!temporary.open_writable(*disk, 1) && !temporary.attach(covered));
+        auto* detached_files = vfs::create_files();
+        require(detached_files);
+        const auto detached_fd = vfs::open(*detached_files, vfs::root(), "/mnt/hello.txt", TU_O_RDONLY);
+        require(detached_fd >= 0);
+        const auto retained_identity = observation().identity;
+        temporary.reset();
+        require(observation().identity == retained_identity &&
+                !(observation().flags & TU_PART_MOUNTED));
+        require(!vfs::close(*detached_files, detached_fd));
+        vfs::release(detached_files);
+        require(!observation().identity);
         partition::ReadOnlyView checked;
         require(!checked.open_disk(*disk));
         Filesystem clean;

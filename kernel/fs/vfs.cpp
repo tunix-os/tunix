@@ -1,3 +1,4 @@
+#include <kernel/block_observation.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
@@ -537,6 +538,7 @@ long publish_boot_root(const Path& new_root) {
     recovery->mounted = &root_mount;
     mount.attached = true;
     runtime_root = new_root.get();
+    block::observation::mounted(mount.storage_observation, true, true);
     return 0;
 }
 

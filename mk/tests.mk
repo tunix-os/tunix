@@ -1654,3 +1654,11 @@ test-usb-inventory: $(BUILD_DIR)/tests/usb_inventory_test
 $(BUILD_DIR)/tests/usb_inventory_test: tests/usb_inventory_test.cpp kernel/include/kernel/usb/inventory.hpp include/tunix/hardware_info.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -Ikernel/include "$<" -o "$@"
+
+.PHONY: test-block-observation
+test: test-block-observation
+test-block-observation: $(BUILD_DIR)/tests/block_observation_test
+	"$<"
+$(BUILD_DIR)/tests/block_observation_test: tests/block_observation_test.cpp kernel/include/kernel/block_observation.hpp include/tunix/hardware_info.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -Ikernel/include "$<" -o "$@"

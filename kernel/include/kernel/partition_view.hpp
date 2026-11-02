@@ -37,7 +37,10 @@ public:
     WritableView(const WritableView&) = delete;
     WritableView& operator=(const WritableView&) = delete;
     long open_disk(const block::Device&);
+    // Discover while exclusive admission is held, publishing copied metadata.
+    Error discover(Workspace&, Catalog&);
     long select(const Entry&);
+    uint64_t describe_filesystem(unsigned type, uint64_t mount_device);
     long read(uint64_t, void*, size_t) const;
     long write(uint64_t, const void*, size_t);
     long flush();
@@ -51,6 +54,8 @@ private:
     uint32_t sector_bytes_ = 0;
     uint64_t owner_ = 0;
     bool selected_ = false;
+    const block::Device* device_ = nullptr;
+    uint64_t observation_ = 0, selected_observation_ = 0;
 };
 
 void self_test();

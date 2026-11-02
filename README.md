@@ -35,8 +35,8 @@ batch samples. See [process observation](docs/process-observation.md) and the
 [userspace terminal screen](docs/terminal-screen.md) for semantics and limits.
 
 `lscpu`, `lspci`, `lsblk` and `lsusb` expose [native hardware inventory](docs/hardware-observation.md)
-in text or `--json` form. Block output covers registered whole disks; USB output
-covers managed USB2 transports. Observation grants no device-control authority.
+in text or `--json` form. Block output covers registered disks and owner-published
+partition/mount metadata; USB output covers managed USB2 transports. Observation grants no device-control authority.
 
 Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/power.md),
 with writable filesystems frozen and flushed before reset or S5.

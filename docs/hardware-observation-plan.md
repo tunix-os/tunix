@@ -67,10 +67,16 @@ Status (2026-11-02): checkpoints 1 and 2 are in progress. CPU/PCI base and
 additive detail queries, registered block geometry and a general managed-USB2
 inventory are implemented. lscpu/lspci/lsblk/lsusb provide text/JSON output.
 Remaining inventory work: live PCI provider binding, selectable columns/filters,
-block partition/filesystem/mount publication, and USB interface summaries. CPU
+shared-read-only catalog publication, arbitrary mount paths, and USB interface summaries.
+Writable views now publish partition/filesystem/mount associations with invalidation
+before mutation/release and truthful detach-versus-retained-file lifetimes. CPU
 features are a documented bounded summary, not every CPUID leaf. USB coverage is
 managed USB2 transports, not a claim about unowned controllers or USB3 ports.
-See hardware-observation.md for exact contracts.
+See hardware-observation.md for exact contracts. The inventory foundation is
+committed as bc5b896. The following writable-storage observation slice passed
+full host tests, process-query BIOS/UEFI tests, MBR/GPT I/O invalidation tests,
+mounted ext2 root checks, and ext2/FAT32 busy-unmount/retained-file tests.
+Evidence is under build/partition-observation-*.log.
 
 Checkpoints 3–7 remain pending. In particular there is no dmesg retention API,
 less port, dlopen/dlclose or compatibility filesystem service yet. Preserve this
@@ -93,13 +99,10 @@ and Intel UEFI. Evidence: build/hardware-{final-*,usb-*,service-execution,observ
 
 ## Next inventory integration
 
-Publish partition metadata only from an admitted whole-medium view, with a
-lifetime/generation tied to that view or its write owner. Raw mutation, owner
-retirement and failed media admission must invalidate observational claims before
-reuse. A remembered parse is not proof that a table is still current. Mount
-associations should follow actual VFS publication/retirement; copying a bounded
-path under namespace exclusion must not perform disk I/O or hold descriptor locks.
-Do not make the query itself open a view or scan the partition table.
+Extend catalog publication to shared read-only views without letting one view's
+retirement invalidate another owner's current metadata. Arbitrary mount paths
+must follow current namespace topology, not cached names that can survive rename.
+No observer may probe media or hold descriptor locks across backend work.
 
 Live PCI binding needs publication by actual acquisition/grant/retirement owners,
 not a lookup of matching policy or firmware reservations. Keep mutable binding

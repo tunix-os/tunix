@@ -589,7 +589,7 @@ void posix_accounting_tests() {
 
 namespace {
 void hardware_observation_tests() {
-    for (unsigned kind = TU_HARDWARE_CPU; kind <= TU_HARDWARE_USB; ++kind) {
+    for (unsigned kind = TU_HARDWARE_CPU; kind <= TU_HARDWARE_PARTITION; ++kind) {
         struct tunix_hardware_query query{};
         query.version = 1;
         query.bytes = sizeof(query);
@@ -598,7 +598,7 @@ void hardware_observation_tests() {
         do {
             check(!tunix_hardware_query(&query), "hardware query");
             check(query.generation && query.count <= TU_HARDWARE_BATCH &&
-                      (kind == TU_HARDWARE_USB
+                      (kind >= TU_HARDWARE_USB
                            ? query.cursor >= seen + query.count
                            : query.generation == 1 && query.cursor == seen + query.count),
                   "hardware continuation");
@@ -621,6 +621,12 @@ void hardware_observation_tests() {
                     const auto& disk = query.records.blocks[i];
                     check(disk.identity == seen + i + 1 && disk.sectors && disk.sector_bytes,
                           "block geometry publication");
+                } else if (kind == TU_HARDWARE_BLOCK_MEDIA) {
+                    check(query.records.media[i].identity == seen+i+1, "block medium identity");
+                } else if (kind == TU_HARDWARE_PARTITION) {
+                    const auto& p = query.records.partitions[i];
+                    check(p.identity && p.disk && p.lease && p.number && p.sectors && p.sector_bytes,
+                          "partition publication");
                 } else if (kind == TU_HARDWARE_USB) {
                     const auto& usb = query.records.usb[i];
                     check(usb.identity && usb.root_port && usb.slot && usb.speed_kbps,
@@ -640,7 +646,7 @@ void hardware_observation_tests() {
         query.cursor = 0;
         query.generation = UINT64_MAX;
         check(tunix_hardware_query(&query) == -1 &&
-                  errno == (kind == TU_HARDWARE_USB ? EAGAIN : EINVAL),
+                  errno == (kind >= TU_HARDWARE_USB ? EAGAIN : EINVAL),
               "hardware generation");
         query.generation = 0;
         query.reserved[0] = 1;

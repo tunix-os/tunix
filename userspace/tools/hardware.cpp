@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <stdlib.h>
 
 // libc's fault-contained startup probe result, local to this process. This
 // reports successful execution, not timing or monitored-store qualification.
@@ -94,19 +95,143 @@ void pci_record(const tunix_pci_record& r, const tunix_pci_detail& d, bool json)
     putchar('\n');
 }
 
-void block_record(const tunix_block_record& r, bool json) {
-    // Names label the observation registry. They do not promise a /dev node.
+const char* filesystem_name(unsigned type) {
+    return type == TU_FS_EXT2 ? "ext2" : type == TU_FS_FAT32 ? "fat32" : "?";
+}
+
+void block_record(const tunix_block_record& r, const tunix_block_media& media,
+                  const tunix_partition_record* parts, unsigned count, bool json) {
     if (json)
         printf("{\"identity\":%llu,\"name\":\"disk%llu\",\"sectors\":%llu,"
-               "\"sector_bytes\":%u,\"max_sectors\":%u,\"flags\":%u}",
+               "\"sector_bytes\":%u,\"max_sectors\":%u,\"flags\":%u,"
+               "\"partitions_known\":%s,\"media_flags\":%u,\"partitions\":[",
                (unsigned long long)r.identity, (unsigned long long)(r.identity - 1),
-               (unsigned long long)r.sectors, r.sector_bytes, r.max_sectors, r.flags);
-    else
+               (unsigned long long)r.sectors, r.sector_bytes, r.max_sectors, r.flags,
+               media.flags & TU_MEDIA_CATALOG_KNOWN ? "true" : "false", media.flags);
+    else {
         printf("disk%-5llu %10llu %12u %8u %5u\n", (unsigned long long)(r.identity - 1),
                (unsigned long long)r.sectors, r.sector_bytes,
                unsigned(bool(r.flags & TU_BLOCK_WRITABLE)),
                unsigned(bool(r.flags & TU_BLOCK_FLUSH)));
+        if (!(media.flags & TU_MEDIA_CATALOG_KNOWN))
+            puts("    partition catalog: unknown");
+    }
+    bool first = true;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& p = parts[i];
+        if (p.disk != r.identity)
+            continue;
+        if (json) {
+            if (!first)
+                putchar(',');
+            printf("{\"identity\":%llu,\"number\":%u,\"first\":%llu,\"sectors\":%llu,"
+                   "\"sector_bytes\":%u,\"format\":%u,\"flags\":%u,\"filesystem\":%u,"
+                   "\"mount_device\":%llu}",
+                   (unsigned long long)p.identity, p.number, (unsigned long long)p.first,
+                   (unsigned long long)p.sectors, p.sector_bytes, p.format, p.flags, p.filesystem,
+                   (unsigned long long)p.mount_device);
+        } else
+            printf("  disk%llup%u sectors=%llu first=%llu fs=%s mount=%s device=%llu%s\n",
+                   (unsigned long long)(r.identity - 1), p.number, (unsigned long long)p.sectors,
+                   (unsigned long long)p.first, filesystem_name(p.filesystem),
+                   p.flags & TU_PART_BOOT_ROOT ? "/"
+                   : p.flags & TU_PART_MOUNTED ? "attached"
+                                               : "-",
+                   (unsigned long long)p.mount_device, p.flags & TU_PART_FAILED ? " failed" : "");
+        first = false;
+    }
+    if (json)
+        fputs("]}", stdout);
 }
+
+bool snapshot(unsigned kind, void* output, size_t stride, unsigned capacity, uint64_t& generation,
+              unsigned& count, unsigned& status) {
+    struct tunix_hardware_query q{};
+    q.version = TU_HARDWARE_VERSION;
+    q.bytes = sizeof(q);
+    q.kind = kind;
+    q.generation = generation;
+    count = 0;
+    do {
+        if (tunix_hardware_query(&q))
+            return false;
+        if (q.count > TU_HARDWARE_BATCH || q.total > capacity || count + q.count > capacity) {
+            errno = EOVERFLOW;
+            return false;
+        }
+        memcpy(static_cast<char*>(output) + count * stride, &q.records, q.count * stride);
+        count += q.count;
+        status = q.status;
+    } while (q.count);
+    if (count != q.total) {
+        errno = EIO;
+        return false;
+    }
+    generation = q.generation;
+    return true;
+}
+
+int block_main(bool json) {
+    constexpr unsigned max_disks = 16, max_parts = 2048;
+    tunix_block_record disks[max_disks]{};
+    tunix_block_media media[max_disks]{};
+    auto* parts =
+        static_cast<tunix_partition_record*>(malloc(max_parts * sizeof(tunix_partition_record)));
+    if (!parts) {
+        perror("block snapshot");
+        return 1;
+    }
+
+    struct Release {
+        void* pointer;
+
+        ~Release() {
+            free(pointer);
+        }
+    } release{parts};
+
+    unsigned disk_count, media_count, part_count, status;
+    uint64_t generation = 0;
+    if (!snapshot(TU_HARDWARE_BLOCK, disks, sizeof(*disks), max_disks, generation, disk_count,
+                  status)) {
+        perror("block inventory");
+        return 1;
+    }
+    bool complete = false;
+    for (unsigned retry = 0; retry < 4 && !complete; ++retry) {
+        generation = 0;
+        if (!snapshot(TU_HARDWARE_BLOCK_MEDIA, media, sizeof(*media), max_disks, generation,
+                      media_count, status) ||
+            !snapshot(TU_HARDWARE_PARTITION, parts, sizeof(*parts), max_parts, generation,
+                      part_count, status)) {
+            if (errno == EAGAIN)
+                continue;
+            perror("block metadata");
+            return 1;
+        }
+        complete = media_count == disk_count;
+    }
+    if (!complete) {
+        fputs("block metadata changed repeatedly; try again\n", stderr);
+        return 1;
+    }
+    if (json)
+        printf("{\"version\":1,\"status\":\"%s\",\"total\":%u,\"records\":[", state(status),
+               disk_count);
+    else {
+        printf("BLOCK: %s, %u records\n", state(status), disk_count);
+        puts("NAME       SECTORS SECTOR-BYTES WRITABLE FLUSH");
+    }
+    for (unsigned i = 0; i < disk_count; ++i) {
+        if (json && i)
+            putchar(',');
+        block_record(disks[i], media[i], parts, part_count, json);
+    }
+    if (json)
+        puts("]}");
+    return fflush(stdout) || ferror(stdout) || status != TU_HARDWARE_COMPLETE ? 1 : 0;
+}
+
 }
 
 namespace {
@@ -194,6 +319,8 @@ int hardware_main(int argc, char** argv, unsigned kind) {
     }
     if (kind == TU_HARDWARE_USB)
         return usb_main(json);
+    if (block)
+        return block_main(json);
     struct tunix_hardware_query q{};
     q.version = TU_HARDWARE_VERSION;
     q.bytes = sizeof(q);
@@ -240,8 +367,7 @@ int hardware_main(int argc, char** argv, unsigned kind) {
             first = false;
             if (cpu)
                 cpu_record(q.records.cpus[i], detail.records.cpu_details[i], json);
-            else if (block)
-                block_record(q.records.blocks[i], json);
+
             else
                 pci_record(q.records.pci[i], detail.records.pci_details[i], json);
         }

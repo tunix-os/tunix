@@ -32,6 +32,25 @@ int main() {
         disks.records.blocks[0].identity != 1 || !disks.records.blocks[0].sectors ||
         disks.records.blocks[0].sector_bytes != 512)
         return 7;
+    struct tunix_hardware_query media{};
+    media.version = TU_HARDWARE_VERSION;
+    media.bytes = sizeof(media);
+    media.kind = TU_HARDWARE_BLOCK_MEDIA;
+    if (tunix_hardware_query(&media) || !media.count ||
+        !(media.records.media[0].flags & TU_MEDIA_CATALOG_KNOWN))
+        return 10;
+    struct tunix_hardware_query parts{};
+    parts.version = TU_HARDWARE_VERSION;
+    parts.bytes = sizeof(parts);
+    parts.kind = TU_HARDWARE_PARTITION;
+    parts.generation = media.generation;
+    if (tunix_hardware_query(&parts) || !parts.count)
+        return 11;
+    const auto& partition = parts.records.partitions[0];
+    if (partition.disk != 1 || partition.number != 1 || partition.filesystem != TU_FS_EXT2 ||
+        !(partition.flags & TU_PART_BOOT_ROOT) || !(partition.flags & TU_PART_MOUNTED) ||
+        partition.mount_device != root.st_dev)
+        return 12;
     const auto child = fork();
     if (child < 0)
         return 8;
