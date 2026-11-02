@@ -59,6 +59,8 @@ extern "C" void loader_event(int event) {
     }
 }
 
+extern "C" void compatibility_tests();
+
 extern "C" void loader_tests() {
     check(!dlopen("missing-library.so", RTLD_NOW) && dlerror() && !dlerror(),
           "missing/error consumption");
@@ -178,5 +180,6 @@ extern "C" void loader_tests() {
     check(read(report[0], finished, sizeof(finished)) == 1 && finished[0] == 'f',
           "process exit runs finalizer once");
     close(report[0]);
+    compatibility_tests();
     puts("userspace: runtime loader scopes/TLS/fork/destructors/reclamation passed");
 }

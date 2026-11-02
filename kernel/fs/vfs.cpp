@@ -1,4 +1,5 @@
 extern "C" const unsigned char tunix_loaderso_start[], tunix_loaderso_end[];
+extern "C" const unsigned char tunix_observeso_start[], tunix_observeso_end[];
 #include <kernel/block_observation.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <kernel/vfs.hpp>
@@ -36,7 +37,7 @@ namespace {
 // immutable; the common topology lease still protects temporary mount covers.
 constexpr const char* native_tools[]{"ps", "top", "lscpu", "lspci", "lsblk", "lsusb", "dmesg"};
 constexpr unsigned native_tools_count = sizeof(native_tools) / sizeof(native_tools[0]);
-constexpr unsigned base_nodes = 25 + TUNIX_BASH + native_tools_count;
+constexpr unsigned base_nodes = 26 + TUNIX_BASH + native_tools_count;
 #if TUNIX_BUSYBOX
 constexpr const char* busybox_names[]{
 #include <busybox_applets.inc>
@@ -521,6 +522,11 @@ bool initialize() {
     nodes[loader_fixture] = {&root_mount, 98, TU_S_IFREG | 0555, 0,
                             tunix_loaderso_start, size_t(tunix_loaderso_end - tunix_loaderso_start), &regular_ops};
     dentries[loader_fixture] = {"libloader.so", &dentries[11], &nodes[loader_fixture]};
+    constexpr unsigned observer_library = loader_fixture + 1;
+    nodes[observer_library] = {&root_mount, 97, TU_S_IFREG | 0555, 0,
+                              tunix_observeso_start,
+                              size_t(tunix_observeso_end - tunix_observeso_start), &regular_ops};
+    dentries[observer_library] = {"libtunix-observe.so", &dentries[11], &nodes[observer_library]};
     if (!initialize_images())
         return false;
     initialized = true;

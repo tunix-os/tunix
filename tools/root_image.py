@@ -56,7 +56,7 @@ def create(path, programs, shell="keytest"):
         if shell == 'bash':
             shutil.copyfile(programs / 'bash.elf', tree / 'bin/bash')
             (tree / 'bin/bash').chmod(0o755)
-        for source, dest in [('ld.so','ld-tunix.so'), ('libtest.so','libtest.so'), ('libloader.so','libloader.so')]:
+        for source, dest in [('ld.so','ld-tunix.so'), ('libtest.so','libtest.so'), ('libloader.so','libloader.so'), ('libtunix-observe.so','libtunix-observe.so')]:
             shutil.copyfile(programs / source, tree / 'lib' / dest)
             (tree / 'lib' / dest).chmod(0o755)
         (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')

@@ -1695,3 +1695,11 @@ test-loader-registry: $(BUILD_DIR)/tests/loader_registry_test
 $(BUILD_DIR)/tests/loader_registry_test: tests/loader_registry_test.cpp userspace/ldso/registry.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined "$<" -o "$@"
+
+.PHONY: test-compat-observe
+test: test-compat-observe
+test-compat-observe: $(BUILD_DIR)/tests/compat_observe_test
+	"$<"
+$(BUILD_DIR)/tests/compat_observe_test: tests/compat_observe_test.cpp userspace/compat/observe.cpp userspace/compat/include/sys/sysctl.h userspace/compat/include/sys/sysinfo.h include/tunix/hardware_info.h include/tunix/checked_copy.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iuserspace/compat/include -Iinclude $(filter %.cpp,$^) -o "$@"

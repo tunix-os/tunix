@@ -123,3 +123,9 @@ tunix_process_end:
 tunix_loaderso_start:
 .incbin TUNIX_LOADERSO_ELF
 tunix_loaderso_end:
+
+.balign 16
+.global tunix_observeso_start, tunix_observeso_end
+tunix_observeso_start:
+.incbin TUNIX_OBSERVESO_ELF
+tunix_observeso_end:

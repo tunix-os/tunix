@@ -3,7 +3,7 @@ ifeq ($(BASH),1)
 USER_ELFS += $(BUILD_DIR)/userspace/bash.elf
 endif
 USER_ELFS += $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-driver.elf $(BUILD_DIR)/userspace/nic-driver.elf
-USER_ELFS += $(BUILD_DIR)/userspace/libloader.so
+USER_ELFS += $(BUILD_DIR)/userspace/libloader.so $(BUILD_DIR)/userspace/libtunix-observe.so
 USER_ELFS += $(BUILD_DIR)/userspace/process.elf $(BUILD_DIR)/userspace/power.elf
 USER_ELFS += $(BUILD_DIR)/userspace/terminal-service.elf $(BUILD_DIR)/userspace/input-service.elf
 ifeq ($(BUSYBOX),1)
@@ -99,7 +99,7 @@ $(BUILD_DIR)/userspace/libtest.so: $(BUILD_DIR)/userspace/tests/shared.o
 	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtest.so -o "$@" "$<"
 $(BUILD_DIR)/userspace/ld.so: $(BUILD_DIR)/userspace/ldso/main.o $(BUILD_DIR)/userspace/ldso/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
-$(BUILD_DIR)/userspace/child.elf: $(BUILD_DIR)/userspace/tests/loader.o $(BUILD_DIR)/userspace/tests/child.o $(USER_COMMON) $(BUILD_DIR)/userspace/libtest.so
+$(BUILD_DIR)/userspace/child.elf: $(BUILD_DIR)/userspace/tests/compat.o $(BUILD_DIR)/userspace/tests/loader.o $(BUILD_DIR)/userspace/tests/child.o $(USER_COMMON) $(BUILD_DIR)/userspace/libtest.so
 	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /lib/ld-tunix.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
 $(BUILD_DIR)/userspace/keytest.elf: $(BUILD_DIR)/userspace/keytest/main.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
@@ -121,7 +121,7 @@ $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S 
 	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_PROCESS_ELF='"$(abspath $(BUILD_DIR)/userspace/process.elf)"' -DTUNIX_POWER_ELF='"$(abspath $(BUILD_DIR)/userspace/power.elf)"' -DTUNIX_INPUT_ELF='"$(abspath $(BUILD_DIR)/userspace/input-service.elf)"' -DTUNIX_SERVICE_INPUT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/input.record)"' -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-service.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-driver.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-driver.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
 	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' \
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
-	  -DTUNIX_LOADERSO_ELF='"$(abspath $(BUILD_DIR)/userspace/libloader.so)"' -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \
+	  -DTUNIX_OBSERVESO_ELF='"$(abspath $(BUILD_DIR)/userspace/libtunix-observe.so)"' -DTUNIX_LOADERSO_ELF='"$(abspath $(BUILD_DIR)/userspace/libloader.so)"' -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \
 	  -DTUNIX_KEYTEST_ELF='"$(abspath $(word 3,$(USER_ELFS)))"' -c "$<" -o "$@"
 -include $(BUILD_DIR)/userspace/diagnostic/main.d $(BUILD_DIR)/userspace/diagnostic/wait.d
 -include $(USER_COMMON:.o=.d) $(BUILD_DIR)/userspace/init/main.d \
@@ -332,3 +332,18 @@ $(BUILD_DIR)/userspace/tests/loader_shared.o: userspace/tests/loader_shared.cpp 
 $(BUILD_DIR)/userspace/libloader.so: $(BUILD_DIR)/userspace/tests/loader_shared.o $(BUILD_DIR)/userspace/libtest.so
 	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libloader.so -o "$@" "$<" -L$(BUILD_DIR)/userspace -ltest
 -include $(BUILD_DIR)/userspace/tests/loader.d $(BUILD_DIR)/userspace/tests/loader_shared.d
+
+# Source-port adapters remain separate from libc. Applications may opt into the
+# static archive or load the native DSO; neither adds kernel authority.
+.PHONY: compat-observe
+compat-observe: $(BUILD_DIR)/userspace/libtunix-observe.so $(BUILD_DIR)/userspace/libtunix-observe.a
+$(BUILD_DIR)/userspace/compat/observe.o: userspace/compat/observe.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
+	@mkdir -p "$(@D)"
+	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/compat/include -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
+$(BUILD_DIR)/userspace/libtunix-observe.so: $(BUILD_DIR)/userspace/compat/observe.o
+	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtunix-observe.so -o "$@" "$<"
+$(BUILD_DIR)/userspace/libtunix-observe.a: $(BUILD_DIR)/userspace/compat/observe.o
+	$(AR) rcs "$@" "$<"
+-include $(BUILD_DIR)/userspace/compat/observe.d
+
+-include $(BUILD_DIR)/userspace/tests/compat.d

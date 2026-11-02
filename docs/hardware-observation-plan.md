@@ -142,3 +142,10 @@ disk-*,privileged-*,service-execution}.log. One intermediate OVMF boot stopped
 before Tunix output; the final BIOS/UEFI reruns passed. Physical N100 loading remains untested.
 The loader suite includes repeated late staging rejection and confined pathname
 denial as well as lifecycle, TLS and actual code reclamation.
+
+Checkpoint 6 first slice: optional libtunix-observe DSO/archive and separate port
+headers provide GNU get_nprocs and a read-only BSD sysctlbyname CPU subset.
+Production BIOS/UEFI loader tests exercise the adapter and confinement; host
+sanitizer tests cover size/error translation. See observation-compatibility.md.
+The userspace filesystem bridge, supervised provider and selected /proc/sys
+views remain to implement; this slice is not a full source-port qualification.
