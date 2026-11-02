@@ -9,7 +9,7 @@ extern "C" int main(int argc, char** argv) {
         if (*at == '/')
             name = at + 1;
     const bool reboot = !strcmp(name, "reboot");
-    if (argc != 1 || (!reboot && strcmp(name, "shutdown"))) {
+    if (argc != 1 || (!reboot && strcmp(name, "shutdown") && strcmp(name, "poweroff"))) {
         fprintf(stderr, "usage: reboot | shutdown (immediate; no options)\n");
         return 2;
     }

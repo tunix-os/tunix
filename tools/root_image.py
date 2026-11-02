@@ -50,6 +50,7 @@ def create(path, programs, shell="keytest"):
         for name in ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg'):
             shutil.copyfile(programs / 'process.elf', tree / 'bin' / name)
             (tree / 'bin' / name).chmod(0o755)
+        (tree / 'bin/poweroff').symlink_to('/bin/shutdown')
         if shell == 'busybox':
             busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
         if shell == 'bash':
@@ -118,9 +119,55 @@ def check(path, repair=False):
                     os.fsync(out.fileno())
 
 
+def update_tools(path, programs):
+    """Offline, atomic refresh of managed commands; preserve all other disk data."""
+    check(path)
+    programs = Path(programs).resolve()
+    with tempfile.TemporaryDirectory(prefix='root-update-', dir=path.parent) as temp:
+        temp = Path(temp)
+        volume = temp / 'volume'
+        with path.open('rb') as disk, volume.open('wb') as out:
+            header = disk.read(FIRST)
+            shutil.copyfileobj(disk, out)
+        commands = []
+        binaries = {name: 'process.elf' for name in
+                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg')}
+        binaries.update(reboot='power.elf', shutdown='power.elf')
+        for name, source in binaries.items():
+            staged = temp / name
+            shutil.copyfile(programs / source, staged)
+            commands += [f'rm /bin/{name}', f'write "{staged}" /bin/{name}',
+                         f'set_inode_field /bin/{name} mode 0100755',
+                         f'set_inode_field /bin/{name} uid 0',
+                         f'set_inode_field /bin/{name} gid 0']
+        commands += ['rm /bin/poweroff', 'symlink /bin/poweroff /bin/shutdown']
+        batch = temp / 'commands'
+        batch.write_text('\n'.join(commands) + '\n')
+        command('debugfs', '-w', '-f', str(batch), str(volume))
+        # debugfs can report command failures with exit status zero. Verify every
+        # installed byte before publishing the replacement disk.
+        for name, source in binaries.items():
+            result = command('debugfs', '-R', f'cat /bin/{name}', str(volume))
+            if result.stdout != (programs / source).read_bytes():
+                raise RuntimeError(f'failed to install {name}')
+        result = command('debugfs', '-R', 'stat /bin/poweroff', str(volume))
+        if b'"/bin/shutdown"' not in result.stdout:
+            raise RuntimeError('failed to install poweroff symlink')
+        command('e2fsck', '-fn', str(volume))
+        replacement = temp / 'image'
+        with replacement.open('wb') as out, volume.open('rb') as data:
+            out.write(header)
+            shutil.copyfileobj(data, out)
+            out.flush()
+            os.fsync(out.fileno())
+        replacement.chmod(stat.S_IMODE(path.stat().st_mode))
+        os.replace(replacement, path)
+        print(f'Updated managed commands in ext2 root: {path}')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('create','reset','check','repair'))
+    parser.add_argument('action',choices=('create','reset','check','repair','update-tools'))
     parser.add_argument('--image',type=Path,required=True)
     parser.add_argument('--programs',type=Path)
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
@@ -134,6 +181,9 @@ def main():
                 regular(args.image)
                 args.image.unlink()
             create(args.image,args.programs,args.shell)
+        elif args.action == 'update-tools':
+            if args.programs is None: parser.error('--programs required')
+            update_tools(args.image, args.programs)
         else: check(args.image,args.action=='repair')
 
 if __name__=='__main__':

@@ -125,7 +125,9 @@ with the application responsible for quiescing calls and stale function pointers
 or the first implementation can retain loaded code/state until process exit.
 The former is the proposed conventional contract. Neither registry locks nor
 reference-counted handles can detect arbitrary application function-pointer use.
-This question was presented while finishing pager validation; no answer is assumed.
+The user selected reclamation after application quiescence. Final close must
+respect dependency and registered TLS-destructor pins; application callers must
+stop using exported function pointers before releasing the final handle.
 
 Independent loader groundwork is error-returning ELF staging and rollback, bounded
 object identities/dependencies, and separation from fatal startup diagnostics.

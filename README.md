@@ -432,3 +432,8 @@ See [docs/kernel-log.md](docs/kernel-log.md) for permissions, limits and tests.
 BusyBox `less` is available in new images: try `dmesg | less` or
 `lspci | less`. It supports paging/search and terminal restoration on quit,
 interrupt and suspend/resume, with a bounded cache and visible exhaustion notice.
+
+Existing demo roots preserve their installed programs during normal builds.
+With the VM stopped, `make demo-update-tools` atomically refreshes the native
+inventory/process/log and power commands without replacing user files. New ext2
+roots include these commands and `/bin/poweroff -> /bin/shutdown` automatically.

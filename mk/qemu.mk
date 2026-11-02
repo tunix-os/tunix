@@ -165,3 +165,10 @@ demo:
 demo-check demo-repair:
 	$(MAKE) $(if $(filter demo-repair,$@),root-repair,root-check) \
 	  BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)"
+
+# Explicit offline update preserves user files and refreshes only managed tools.
+.PHONY: root-update-tools demo-update-tools
+root-update-tools: root-programs
+	$(PYTHON) tools/root_image.py update-tools --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace"
+demo-update-tools:
+	$(MAKE) root-update-tools BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" ROOT_DISK=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0

@@ -35,7 +35,7 @@ namespace {
 // immutable; the common topology lease still protects temporary mount covers.
 constexpr const char* native_tools[]{"ps", "top", "lscpu", "lspci", "lsblk", "lsusb", "dmesg"};
 constexpr unsigned native_tools_count = sizeof(native_tools) / sizeof(native_tools[0]);
-constexpr unsigned base_nodes = 23 + TUNIX_BASH + native_tools_count;
+constexpr unsigned base_nodes = 24 + TUNIX_BASH + native_tools_count;
 #if TUNIX_BUSYBOX
 constexpr const char* busybox_names[]{
 #include <busybox_applets.inc>
@@ -301,7 +301,16 @@ long immutable_entry(File& file, int64_t index, tunix_dirent& output) {
     return 1;
 }
 
-const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry, false, true};
+long immutable_readlink(const Node& node, char* target, size_t bytes) {
+    if ((node.mode & TU_S_IFMT) != TU_S_IFLNK)
+        return -TU_EINVAL;
+    if (bytes < node.bytes)
+        return -TU_ENAMETOOLONG;
+    __builtin_memcpy(target, node.data, node.bytes);
+    return long(node.bytes);
+}
+const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry, false, true,
+                             nullptr, nullptr, immutable_readlink};
 const Filesystem dev_fs{"devfs", immutable_lookup, immutable_entry, false, true};
 
 struct Device {
@@ -502,6 +511,11 @@ bool initialize() {
                         &regular_ops};
         dentries[index] = {native_tools[i], &dentries[1], &nodes[index]};
     }
+    constexpr unsigned poweroff = 23 + TUNIX_BASH + native_tools_count;
+    static constexpr uint8_t power_target[] = "/bin/shutdown";
+    nodes[poweroff] = {&root_mount, 99, TU_S_IFLNK | 0777, 0,
+                       power_target, sizeof(power_target) - 1, &regular_ops};
+    dentries[poweroff] = {"poweroff", &dentries[1], &nodes[poweroff]};
     if (!initialize_images())
         return false;
     initialized = true;
