@@ -102,6 +102,14 @@ def check(path, repair=False):
             result=subprocess.run(['e2fsck','-fy' if repair else '-fn',str(raw)])
             if result.returncode not in ((0,1) if repair else (0,)):
                 raise RuntimeError(f'filesystem check failed: {result.returncode}')
+            # e2fsck -fn can return success for a structurally sound image whose
+            # clean-shutdown flag is still clear. Tunix deliberately refuses it.
+            with raw.open('rb') as checked:
+                checked.seek(1024 + 56)
+                magic, state = struct.unpack('<HH', checked.read(4))
+            if magic != 0xef53 or state != 1:
+                raise RuntimeError(f'ext2 is not clean (state=0x{state:x}); '
+                                   'offline repair is required before Tunix can mount it')
             if repair:
                 with path.open('r+b') as out, raw.open('rb') as data:
                     out.seek(FIRST)

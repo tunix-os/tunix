@@ -23,7 +23,8 @@ void disk_root_boot() {
         (void)filesystem->close();
         filesystem->~Filesystem();
         memory::deallocate(filesystem);
-        KLOG(error, "root", "disk refused error=%d; using embedded recovery", error);
+        KLOG(error, "root", "disk refused error=-%u; using embedded recovery", uint64_t(-error));
+        KLOG(warning, "root", "check the data image offline; dirty ext2 requires explicit repair");
         return;
     }
     KLOG(info, "root",

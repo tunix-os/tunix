@@ -159,3 +159,9 @@ demo:
 	  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SERVICE_DEMO=0 \
 	  SERVICE_BENCHMARK=0 IPC_BENCHMARK=0 SCHED_BENCHMARK=0 TASK_SCALE_COUNT=0 \
 	  IOMMU_BOOT=1 ACPI_NAMESPACE=1 ACPI_RUNTIME=1 ACPI_HARDWARE=1 PCI_DISCOVERY=auto
+
+# Match demo's image selection, rather than the separate ROOT_IMAGE default.
+.PHONY: demo-check demo-repair
+demo-check demo-repair:
+	$(MAKE) $(if $(filter demo-repair,$@),root-repair,root-check) \
+	  BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)"

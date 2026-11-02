@@ -48,6 +48,14 @@ for example, `make demo QEMU_CPUS=2`. Data survives rebuilds, but `make clean` r
 the default build tree, including this image. Use a `DEMO_ROOT_IMAGE` outside that
 tree to retain it across clean builds.
 
+Exit a disk-root session with `shutdown` (or `/recovery/bin/shutdown` on older
+images), then close QEMU after the guest powers off. Closing the VM directly
+leaves ext2 marked dirty, even after `sync`; the next boot uses embedded recovery.
+With the VM stopped, `make demo-check` checks this exact image and
+`make demo-repair` runs offline e2fsck without recreating it. Back up valuable data
+before repair. Both shortcuts honor `DEMO_BUILD_DIR` and `DEMO_ROOT_IMAGE`;
+plain `make root-repair` targets the separate `build/data/root.img` by default.
+
 The bundled `/bin/service-demo [copied|shared|both]` exercises the reference service.
 `SERVICE_DEMO=1` runs it before the normal shell/keyboard program;
 `make -j2 test-service-demo` validates its production profile (also `test-service-demo-uefi`).

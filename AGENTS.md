@@ -1499,6 +1499,11 @@ AHCI, full ACPI/PCI discovery and IOMMU boot, while SELF_TESTS/SCHED_DEBUG/PERF_
 service demos, benchmark modes and task-scale runs are disabled. Defaults use
 build/demo and build/demo/data/root.img, overridable with DEMO_BUILD_DIR and
 DEMO_ROOT_IMAGE; normal QEMU overrides still apply. Preserve existing images.
+Use `make demo-check`/`make demo-repair` for this image, with the same overrides;
+plain root-check/root-repair use the separate ROOT_IMAGE default. Abrupt VM exit
+leaves ext2 dirty even after sync. Use guest shutdown (or /recovery/bin/shutdown
+on older disk images), then close QEMU after power-off. Never auto-repair or reset
+user data; check refuses a dirty clean-state flag even if read-only fsck succeeds.
 ROOT_BOOT_TEST defaults to zero: init must not run /bin/root-demo or append
 /var/persist during ordinary disk-root boot. Disk-root regression recipes opt in
 with ROOT_BOOT_TEST=1, independently of SELF_TESTS. Keep that opt-in when adding

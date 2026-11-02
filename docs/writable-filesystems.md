@@ -118,8 +118,9 @@ Trusted `Filesystem::close()` performs ordinary busy-unmount admission under
 namespace exclusion. Any open/cwd/image/orphan/child-mount pin returns `EBUSY`
 before detachment or clean marking. Success flushes, records clean shutdown,
 detaches and reclaims. `reset()` retains its separate lazy-detach ownership contract;
-surviving references continue to pin the medium. No general userspace mount syscall
-or shutdown/reboot orchestration is introduced.
+surviving references continue to pin the medium. The kernel power path also
+freezes and closes writable mounts before ACPI reboot/shutdown; see [power control](power.md). A general userspace mount syscall
+is not implemented.
 
 Neither filesystem has a journal. Runtime rename atomicity is **not power-loss
 atomicity**. Mounts mark media dirty durably before mutation; an abrupt VM stop
@@ -165,6 +166,15 @@ exec has no service role; controlled NIC launch retains the existing trust polic
 A missing, dirty or unsupported root falls back to embedded recovery, without
 silently repairing or recreating data. After an abrupt stop, `root-repair` is needed
 before the next writable root admission.
+
+`make demo` uses its own `build/demo/data/root.img` by default. Use
+`make demo-check` and `make demo-repair` for that image; they honor the same
+`DEMO_BUILD_DIR`/`DEMO_ROOT_IMAGE` overrides as the launch. Check also rejects a
+cleared ext2 clean flag when `e2fsck -fn` finds no structural errors. Repair is
+explicit and never runs automatically at boot or launch. Back up valuable data
+and stop QEMU before repair. Guest `shutdown` (or `/recovery/bin/shutdown` for an
+older persistent root) flushes and marks the filesystem clean before power-off;
+then the QEMU window can be closed safely. `sync` alone leaves a live mount dirty.
 
 ## Validation
 
