@@ -47,6 +47,9 @@ class Pool {
     SpinLock index_lock_;
     thread::WaitQueue completions_;
     uint64_t next_identity_ = 2;
+#if TUNIX_SELF_TESTS
+    bool test_no_backing_ = false; // Bootstrap-only physical allocation refusal.
+#endif
 
     struct Wait {
         Pool* pool;
@@ -62,6 +65,9 @@ class Pool {
 
 public:
     constexpr explicit Pool(const Backend& backend) : backend_(backend) {}
+#if TUNIX_SELF_TESTS
+    static void self_test();
+#endif
 
     uint32_t interface() const {
         return backend_.interface;

@@ -196,12 +196,11 @@ visually checked and deleted after retaining concise evidence.
 
 ## Mount namespace work
 
-The approved general libc dispatch work is recorded in
-`docs/service-dispatch-plan.md`. Stage 1 includes an authority/protocol audit of
-permissions, capabilities, namespaces, service identities, lifetime and quotas;
-continue that audit at each implementation boundary. Consolidate duplicated
-mechanisms without merging distinct trust boundaries or weakening restrictions.
-The network stack and automatic service-supplied library loading are out of scope.
+The common libc dispatch implementation and authority audit are complete; their
+contracts live in `docs/service-dispatch.md` and `docs/service-authority-audit.md`.
+Follow `docs/service-notifications-plan.md` for approved notification, dependency
+and optional adapter-lifetime work. Preserve separate trust boundaries and keep
+hardware acceleration capability-gated. No networking or service-injected code.
 
 Follow `docs/mount-namespaces-plan.md`. Approved scope: all threads in a Process
 share its filesystem view; switching requires exactly one kernel-visible thread
@@ -279,6 +278,14 @@ Pin/classify the immutable file before taking the provider gate; a worker's
 unrelated I/O must not wait for its own attachment RPC. Detach must report whether
 the worker dropped pointers: uncertain server VAs stay inert and never recycle.
 The generic enrollment API and legacy terminal API use the same binding.
+The bootstrap binding matrix sweeps production enrollment allocation failures,
+checks exact reference/page recovery and retires with allocation disabled. Keep
+its failpoints under SELF_TESTS and before any userspace task starts; test-userspace
+and test-service-execution require its completion marker.
+Image authentication establishes launch identity, not continuous code integrity:
+active-role dlopen refusal is libc policy; native VM still allows anonymous
+executable mappings under W^X. Privileged operations must always enforce kernel
+role/grant ceilings independently of which code a service executes.
 Signed roles are init=1, EDU=2, NIC=3, terminal=4, input=5, compatibility=6
 and stream=7. The opt-in stream fixture uses the existing controlled provider
 and scoped connection-directory factory. Run test-service-stream[-uefi] for its

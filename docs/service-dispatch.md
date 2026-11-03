@@ -141,7 +141,10 @@ when STREAM_TEST=0.
 
 Terminal regression tests additionally cover raw CLONE_VM/CLONE_FILES, concurrent
 close/replacement, failed enrollment copyout, foreground transitions, reentrant
-signal reads and cancellation expiry. VM self-tests cover prepared retirement
-with allocation budgets at zero. Full validation also includes required MWAITX,
+signal reads and cancellation expiry. The boot binding matrix uses the production
+pool and VM code to sweep frame/metadata allocation failures, reject each peer
+publication step, and check exact reference/page accounting after rollback.
+Prepared retirement runs with allocation budgets at zero, including unconfirmed
+detach with retained inert server mappings. Full validation also includes required MWAITX,
 AUTO and masked service execution, USB shell, UEFI pixels and ext2-root persistence.
 These are functional emulator results, not physical-machine or performance claims.

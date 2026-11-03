@@ -232,7 +232,11 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
     b->process = &process;
     b->descriptor = int(descriptor);
     b->server = backend_.pin_owner(*file, b->incarnation);
+#if TUNIX_SELF_TESTS
+    b->physical = test_no_backing_ ? 0 : memory::pages.allocate(3);
+#else
     b->physical = memory::pages.allocate(3);
+#endif
     long result = -TU_ENOMEM;
     if (b->server && b->physical) {
         auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + b->physical);

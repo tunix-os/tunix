@@ -13,6 +13,14 @@ applications and private IPC services do not require OS-service endorsement.
 Device discovery, complete ownership, reviewed providers, resource budgets,
 IOMMU/IRQ protection and retirement remain mandatory after image authentication.
 
+Image authentication establishes the initial executable's identity, not continuous
+code integrity. The supported libc loader refuses runtime loads for active roles,
+but the kernel does not seal those processes against anonymous executable mappings
+or later writable-to-executable transitions. W^X and CET apply independently.
+Treat a compromised signed service as an adversarial holder of its existing grants;
+neither its signature nor its use of an approved client library substitutes for
+kernel authorization of each privileged operation.
+
 ## Authority layers
 
 1. **Image authentication:** Ed25519 verification of a domain-separated service

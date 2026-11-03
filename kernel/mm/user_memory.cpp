@@ -2294,3 +2294,12 @@ bool memory_self_test() {
 #endif
 }
 }
+
+#if TUNIX_SELF_TESTS
+namespace kernel::user {
+void test_vm_allocations(size_t frames, size_t metadata) {
+    frame_budget = frames;
+    metadata_budget = metadata;
+}
+}
+#endif

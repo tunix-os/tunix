@@ -24,7 +24,12 @@ of complete ELF interposition compatibility. Exported pointers do not themselves
 Libraries are named by a basename or `/lib/<basename>`; `DT_NEEDED` uses basenames.
 No environment paths or arbitrary directories are searched. Image sources use
 `O_TUNIX_IMAGE`, preserving filesystem permission checks and stable source bytes.
-Active authenticated service roles cannot load libraries. Confined callers cannot
+The libc loader refuses runtime loads for active authenticated service roles.
+This is a supported-loader policy, not kernel-enforced executable-code sealing:
+anonymous executable mappings and transitions from writable to executable memory
+remain possible through native VM calls, subject to W^X. A compromised role still
+has only its kernel-enforced grants and ceilings; image authentication does not
+attest every instruction subsequently executed by that process. Confined callers cannot
 open new pathname sources; loading does not create filesystem authority. The
 existing secure-exec search and credential rules also apply to runtime loads.
 Cross-process `CLONE_VM` peers cannot operate another process's loader registry.

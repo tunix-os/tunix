@@ -42,6 +42,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: libc string boundaries passed' \
 	  --require 'userspace: static PIE pthread TLS passed' \
 	  --require 'userspace: VM rollback/COW OOM passed' \
+	  --require 'userspace: service binding allocation/rollback matrix passed' \
 	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
 	  --require 'userspace: parallel demand/COW faults passed' \
 	  --require 'userspace: fork/COW/faults/wait passed' \
@@ -582,6 +583,7 @@ test-service-execution: check-qemu
 	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
 	  --expect-any 'service-execution: FAILED' \
 	  --expect 'keytest: ready>' --require 'userspace: bounded service execution passed' \
+	  --require 'userspace: service binding allocation/rollback matrix passed' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
 	  --require 'userspace: service client unknown/restart passed' \

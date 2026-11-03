@@ -163,3 +163,10 @@ void prepare_entry(Space& space);   // IF clear, publish before the CR3 load.
 void finish_leave();                // IF clear, called after the idle/kernel CR3 has loaded.
 void replace_current(Space& space); // IF clear, load a replacement root during exec.
 }
+
+#if TUNIX_SELF_TESTS
+namespace kernel::user {
+// Bootstrap test owner only, before any userspace threads exist. SIZE_MAX resets.
+void test_vm_allocations(size_t frames, size_t metadata);
+}
+#endif

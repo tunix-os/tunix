@@ -2071,6 +2071,7 @@ bool start() {
                    vfs::namespace_mutation_test();
                    servicefs::self_test();
                    cache::self_test();
+                   service_binding::Pool::self_test();
 #endif
                    fat32::boot_test();
                    ext2::boot_test();
