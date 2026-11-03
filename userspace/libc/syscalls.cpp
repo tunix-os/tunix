@@ -1,3 +1,4 @@
+#include "service_dispatch.hpp"
 #include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/hardware_info.h>
@@ -28,7 +29,6 @@ extern "C" void __signal_restorer();
 extern "C" int __tunix_loader_prefork() __attribute__((weak));
 extern "C" void __tunix_loader_postfork(long) __attribute__((weak));
 extern "C" void __tunix_loader_exit() __attribute__((weak));
-extern "C" void __tunix_terminal_reset(int);
 extern "C" void __tunix_environment_prefork() __attribute__((weak));
 extern "C" void __tunix_environment_postfork(long) __attribute__((weak));
 extern "C" void __tunix_stdio_prefork() __attribute__((weak));
@@ -64,14 +64,17 @@ extern "C" int* __errno_location() {
 }
 
 namespace {
-long call(long operation, uintptr_t a = 0, uintptr_t b = 0, uintptr_t c = 0, uintptr_t d = 0,
-          uintptr_t e = 0, uintptr_t f = 0) {
-    const auto result = tunix_syscall6(operation, a, b, c, d, e, f);
+long translate(long result) {
     if (result < 0 && result >= -4095) {
         errno = int(-result);
         return -1;
     }
     return result;
+}
+
+long call(long operation, uintptr_t a = 0, uintptr_t b = 0, uintptr_t c = 0, uintptr_t d = 0,
+          uintptr_t e = 0, uintptr_t f = 0) {
+    return translate(tunix_syscall6(operation, a, b, c, d, e, f));
 }
 
 uintptr_t pointer(const void* p) {
@@ -177,7 +180,7 @@ pid_t fork() {
         if (__tunix_loader_postfork)
             __tunix_loader_postfork(result);
         if (!result)
-            __tunix_terminal_reset(-1);
+            __tunix_service_reset(-1);
         pthread_sigmask(SIG_SETMASK, &previous, nullptr);
     }
     for (unsigned i = 0; i < count; ++i) {
@@ -331,20 +334,21 @@ int execve(const char* p, char* const a[], char* const e[]) {
     return call(TU_EXECVE, pointer(p), pointer(a), pointer(e));
 }
 
-bool __tunix_terminal_write(int, const void*, size_t, ssize_t*);
-ssize_t write(int fd, const void* p, size_t n) {
-    ssize_t result;
-    if (__tunix_terminal_write(fd, p, n, &result))
-        return result;
-    return call(TU_WRITE, fd, pointer(p), n);
+// Transport/bootstrap code can explicitly bypass dispatch without recursion.
+long __tunix_native_write(int fd, const void* p, size_t n) {
+    return tunix_syscall6(TU_WRITE, fd, pointer(p), n, 0, 0, 0);
 }
 
-bool __tunix_terminal_read(int, void*, size_t, ssize_t*);
+long __tunix_native_read(int fd, void* p, size_t n) {
+    return tunix_syscall6(TU_READ, fd, pointer(p), n, 0, 0, 0);
+}
+
+ssize_t write(int fd, const void* p, size_t n) {
+    return translate(__tunix_service_write(fd, p, n));
+}
+
 ssize_t read(int fd, void* p, size_t n) {
-    ssize_t result;
-    if (__tunix_terminal_read(fd, p, n, &result))
-        return result;
-    return call(TU_READ, fd, pointer(p), n);
+    return translate(__tunix_service_read(fd, p, n));
 }
 
 int pipe(int descriptors[2]) {
@@ -585,13 +589,13 @@ int close(int fd) {
 
 int dup(int fd) {
     const auto result = call(TU_DUP, fd);
-    if (result >= 0) __tunix_terminal_reset(int(result));
+    if (result >= 0) __tunix_service_reset(int(result));
     return result;
 }
 
 int dup2(int fd, int newfd) {
     const auto result = call(TU_DUP2, fd, newfd);
-    if (result >= 0) __tunix_terminal_reset(int(result));
+    if (result >= 0) __tunix_service_reset(int(result));
     return result;
 }
 
@@ -623,7 +627,7 @@ int open(const char* name, int flags, ...) {
         va_end(args);
     }
     const auto result = call(TU_OPEN, pointer(name), unsigned(flags), mode);
-    if (result >= 0) __tunix_terminal_reset(int(result));
+    if (result >= 0) __tunix_service_reset(int(result));
     return result;
 }
 
@@ -636,7 +640,7 @@ int openat(int fd, const char* name, int flags, ...) {
         va_end(args);
     }
     const auto result = call(TU_OPENAT, fd, pointer(name), unsigned(flags), mode);
-    if (result >= 0) __tunix_terminal_reset(int(result));
+    if (result >= 0) __tunix_service_reset(int(result));
     return result;
 }
 
@@ -825,7 +829,7 @@ int ioctl(int fd, unsigned long command, ...) {
     va_end(ap);
     const auto result = call(TU_IOCTL, fd, command, argument);
     if (!result && (command == TU_TIOCSCTTY || command == TU_TIOCSPGRP || command == TU_TCGETS))
-        __tunix_terminal_reset(-1);
+        __tunix_service_reset(-1);
     return result;
 }
 
@@ -841,7 +845,7 @@ pid_t tcgetsid(int fd) {
 
 int tcsetpgrp(int fd, pid_t group) {
     const auto result = call(TU_IOCTL, fd, TU_TIOCSPGRP, pointer(&group));
-    if (!result) __tunix_terminal_reset(-1);
+    if (!result) __tunix_service_reset(-1);
     return result;
 }
 

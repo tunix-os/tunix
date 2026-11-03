@@ -39,7 +39,8 @@ writable FAT32/ext2 are implemented; the extensions listed in docs/ipc.md remain
 future work. Native BusyBox sh and its reviewed applets run by default with `make run`;
 `BASH=1` selects Bash, and `BUSYBOX=0` or legacy `BASH=0` selects keytest. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/observation-compatibility.md`
 before changing servicefs: its trusted backend has bounded immutable manifests,
-per-open snapshots and mount retirement; userspace publication is not connected yet.
+per-open snapshots and mount retirement; the signed compatibility provider supplies
+scoped userspace publication through the bounded broker.
 Service RPC belongs in fallible open_unlocked preparation, outside topology/table
 locks and before FD publication. Retained old directories cannot reconnect to a
 replacement mount. Read `docs/userspace.md` for the
@@ -194,6 +195,13 @@ visually checked and deleted after retaining concise evidence.
   emulator results from hardware performance measurements.
 
 ## Mount namespace work
+
+The approved general libc dispatch work is recorded in
+`docs/service-dispatch-plan.md`. Stage 1 includes an authority/protocol audit of
+permissions, capabilities, namespaces, service identities, lifetime and quotas;
+continue that audit at each implementation boundary. Consolidate duplicated
+mechanisms without merging distinct trust boundaries or weakening restrictions.
+The network stack and automatic service-supplied library loading are out of scope.
 
 Follow `docs/mount-namespaces-plan.md`. Approved scope: all threads in a Process
 share its filesystem view; switching requires exactly one kernel-visible thread

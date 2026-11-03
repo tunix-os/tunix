@@ -1,14 +1,11 @@
+#include "service_dispatch.hpp"
 #include <tunix/terminal_direct.h>
 #include <tunix/checked_copy.h>
 #include "wait_internal.hpp"
 
 namespace {
-// Cached addresses are permanent reservations, including after raw fork and
-// retirement. A closed control forces rediscovery; no inherited mutex or global
-// process-state ABI is needed. The actual request credit is shared by threads
-// enrolling the same descriptor and is always acquired with a try-only CAS.
-__thread tunix_terminal_control_page* cache[256];
-__thread uint32_t attempted[8];
+using tunix::dispatch::Result;
+using tunix::dispatch::State;
 #if TUNIX_SELF_TESTS
 __thread tunix_terminal_direct_stats statistics;
 #define COUNT(field) __atomic_fetch_add(&statistics.field, uint64_t(1), __ATOMIC_RELAXED)
@@ -38,38 +35,13 @@ bool await(tunix_terminal_control_page* control, const tunix_terminal_response_p
     return opened(control) && __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) == sequence;
 }
 
-tunix_terminal_control_page* connection(unsigned fd) {
-    auto* control = __atomic_load_n(&cache[fd], __ATOMIC_ACQUIRE);
-    if (control && opened(control))
-        return control;
-    const auto mask = uint32_t(1) << (fd % 32);
-    if (control) {
-        // Raw fork retains closed pages at these addresses. No atfork handler
-        // or inherited libc lock is required to discard this cached enrollment.
-        __atomic_store_n(&cache[fd], static_cast<tunix_terminal_control_page*>(nullptr),
-                         __ATOMIC_RELEASE);
-        __atomic_fetch_and(&attempted[fd / 32], ~mask, __ATOMIC_RELAXED);
-    }
-    if (__atomic_fetch_or(&attempted[fd / 32], mask, __ATOMIC_RELAXED) & mask)
-        return nullptr;
+void* enroll(unsigned fd) {
     tunix_terminal_message message{};
     message.argument = fd;
     if (tunix_terminal_service(TU_TERMINAL_ENROLL, &message))
         return nullptr;
-    control = reinterpret_cast<tunix_terminal_control_page*>(message.token);
-    __atomic_store_n(&cache[fd], control, __ATOMIC_RELEASE);
-    return opened(control) ? control : nullptr;
+    return reinterpret_cast<void*>(message.token);
 }
-}
-
-extern "C" void __tunix_terminal_reset(int fd) {
-    if (fd < 0) {
-        for (auto& bits : attempted)
-            __atomic_store_n(&bits, 0u, __ATOMIC_RELAXED);
-    } else if (fd < 256) {
-        __atomic_fetch_and(&attempted[unsigned(fd) / 32], ~(uint32_t(1) << (unsigned(fd) % 32)),
-                           __ATOMIC_RELAXED);
-    }
 }
 
 extern "C" void tunix_terminal_direct_statistics(struct tunix_terminal_direct_stats* output) {
@@ -85,30 +57,27 @@ extern "C" void tunix_terminal_direct_statistics(struct tunix_terminal_direct_st
 #endif
 }
 
-extern "C" bool __tunix_terminal_write(int fd, const void* source, size_t bytes, ssize_t* result) {
-    if (fd < 0 || fd >= 256 || !bytes || bytes > INT64_MAX)
-        return false;
-    const int saved_errno = errno;
-    auto* control = connection(unsigned(fd));
-    errno = saved_errno;
+namespace {
+Result write(void* binding, const void* source, size_t bytes) {
+    auto* control = static_cast<tunix_terminal_control_page*>(binding);
     if (!control || !(control->rights & TU_RIGHT_WRITE))
-        return false;
+        return {};
     auto* request = reinterpret_cast<tunix_terminal_request_page*>(control->request_address);
     auto* response =
         reinterpret_cast<const tunix_terminal_response_page*>(control->response_address);
     if (!request || !response || !opened(control))
-        return false; // Closed fork/retirement pages contain only zeroes.
+        return {}; // Closed fork/retirement pages contain only zeroes.
     uint32_t expected = 0;
     if (!__atomic_compare_exchange_n(&request->busy, &expected, 1u, false, __ATOMIC_ACQUIRE,
                                      __ATOMIC_RELAXED))
-        return false; // Never wait for a writer interrupted by this signal handler.
+        return {}; // Never wait for a writer interrupted by this signal handler.
     size_t done = 0;
     while (done < bytes) {
         auto sequence = __atomic_load_n(&request->sequence, __ATOMIC_ACQUIRE);
         if (sequence == UINT32_MAX) {
             __atomic_store_n(&request->busy, 0u, __ATOMIC_RELEASE);
             if (!done)
-                return false;
+                return {};
             break;
         }
         const auto size =
@@ -117,17 +86,12 @@ extern "C" bool __tunix_terminal_write(int fd, const void* source, size_t bytes,
             COUNT(copy_faults);
             __atomic_store_n(&request->busy, 0u, __ATOMIC_RELEASE);
             if (done) {
-                *result = ssize_t(done);
-                return true;
+                return Result::completed(long(done));
             }
-            errno = EFAULT;
-            *result = -1;
-            return true;
+            return Result::completed(-EFAULT);
         }
         if (!opened(control)) {
-            errno = EIO;
-            *result = -1;
-            return true;
+            return Result::unknown();
         }
         request->operation = TU_TERMINAL_WRITE;
         request->size = unsigned(size);
@@ -136,61 +100,45 @@ extern "C" bool __tunix_terminal_write(int fd, const void* source, size_t bytes,
         if (!await(control, response, sequence)) {
             // A published timeout is uncertain. Poison this credit: no replay,
             // no reuse, and no fake short result hiding the risk.
-            errno = EIO;
-            *result = -1;
-            return true;
+            return Result::unknown();
         }
         const auto returned = response->result;
         if (!opened(control) ||
             __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) != sequence ||
             returned < -4095 || returned > long(size)) {
-            errno = EIO;
-            *result = -1;
-            return true;
+            return Result::unknown();
         }
         COUNT(completed);
         if (returned <= 0) {
             __atomic_store_n(&request->busy, 0u, __ATOMIC_RELEASE);
-            if (done)
-                *result = ssize_t(done);
-            else if (returned < 0) {
-                errno = int(-returned);
-                *result = -1;
-            } else
-                *result = 0;
-            return true;
+            return Result::completed(done ? long(done) : returned);
         }
         done += size_t(returned);
         if (returned < long(size))
             break;
     }
     __atomic_store_n(&request->busy, 0u, __ATOMIC_RELEASE);
-    *result = ssize_t(done);
-    return true;
+    return Result::completed(long(done));
 }
 
-extern "C" bool __tunix_terminal_read(int fd, void* destination, size_t bytes, ssize_t* result) {
-    if (fd < 0 || fd >= 256 || !bytes || bytes > INT64_MAX)
-        return false;
-    const int saved_errno = errno;
-    auto* control = connection(unsigned(fd));
-    errno = saved_errno;
+Result read(void* binding, void* destination, size_t bytes) {
+    auto* control = static_cast<tunix_terminal_control_page*>(binding);
     if (!control || !(control->rights & TU_RIGHT_READ))
-        return false;
+        return {};
     const auto flags = control->flags;
     auto* request = reinterpret_cast<tunix_terminal_request_page*>(control->request_address);
     auto* response =
         reinterpret_cast<const tunix_terminal_response_page*>(control->response_address);
     if (!request || !response || !opened(control))
-        return false;
+        return {};
     uint32_t expected = 0;
     if (!__atomic_compare_exchange_n(&request->busy, &expected, 1u, false, __ATOMIC_ACQUIRE,
                                      __ATOMIC_RELAXED))
-        return false;
+        return {};
     auto sequence = __atomic_load_n(&request->sequence, __ATOMIC_ACQUIRE);
     if (sequence > UINT32_MAX - 2) {
         __atomic_store_n(&request->busy, 0u, __ATOMIC_RELEASE);
-        return false;
+        return {};
     }
     const auto size = bytes < TU_TERMINAL_TRANSFER ? bytes : size_t(TU_TERMINAL_TRANSFER);
     request->operation = TU_TERMINAL_READ;
@@ -198,9 +146,7 @@ extern "C" bool __tunix_terminal_read(int fd, void* destination, size_t bytes, s
     __atomic_store_n(&request->sequence, ++sequence, __ATOMIC_RELEASE);
     COUNT(requests);
     if (!await(control, response, sequence)) {
-        errno = EIO;
-        *result = -1;
-        return true;
+        return Result::unknown();
     }
     const auto returned = response->result;
     const auto token = response->token;
@@ -209,13 +155,11 @@ extern "C" bool __tunix_terminal_read(int fd, void* destination, size_t bytes, s
         // Empty/busy input waits remain interruptible in the mediated path.
         COUNT(completed);
         __atomic_store_n(&request->busy, 0u, __ATOMIC_RELEASE);
-        return false;
+        return {State::rejected_without_effects, 0};
     }
     if (returned < 0 || returned > long(size) || !token || idle > 1 ||
         response->size != unsigned(returned)) {
-        errno = EIO;
-        *result = -1;
-        return true;
+        return Result::unknown();
     }
     COUNT(completed);
     COUNT(read_deliveries);
@@ -225,9 +169,7 @@ extern "C" bool __tunix_terminal_read(int fd, void* destination, size_t bytes, s
     // Retirement replaces pages in place. Only a still-open control proves
     // that the completed copy used the original response throughout.
     if (!opened(control)) {
-        errno = EIO;
-        *result = -1;
-        return true;
+        return Result::unknown();
     }
     request->operation = TU_TERMINAL_ACK;
     request->size = 0;
@@ -247,13 +189,17 @@ extern "C" bool __tunix_terminal_read(int fd, void* destination, size_t bytes, s
     if (!copied) {
         if (accepted)
             COUNT(read_cancellations);
-        errno = accepted ? EFAULT : EIO;
-        *result = -1;
-    } else if (!returned && idle && (flags & TU_O_NONBLOCK)) {
-        errno = EAGAIN;
-        *result = -1;
-    } else {
-        *result = returned;
+        return accepted ? Result::completed(-EFAULT) : Result::unknown();
     }
-    return true;
+    if (!returned && idle && (flags & TU_O_NONBLOCK))
+        return Result::completed(-EAGAIN);
+    return Result::completed(returned);
+}
+}
+
+namespace tunix::dispatch {
+const Adapter terminal_adapter{
+    enroll,
+    [](void* control) { return opened(static_cast<tunix_terminal_control_page*>(control)); }, read,
+    write};
 }

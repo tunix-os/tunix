@@ -6,6 +6,17 @@
 #include <cstdlib>
 #include <cerrno>
 
+// The interpreter must forward early I/O directly, without application TLS or
+// service enrollment. These stand-ins verify that bootstrap routing explicitly.
+extern "C" long __tunix_native_read(int fd, void*, size_t n) {
+    assert(fd == 17 && n == 9);
+    return -TU_EINTR;
+}
+extern "C" long __tunix_native_write(int fd, const void*, size_t n) {
+    assert(fd == 18 && n == 7);
+    return 3;
+}
+
 template <class F> void rejected(F function) {
     bool failed = false;
     try {
@@ -17,6 +28,9 @@ template <class F> void rejected(F function) {
 }
 
 int main() {
+    assert(__tunix_service_read(17, nullptr, 9) == -TU_EINTR);
+    assert(__tunix_service_write(18, nullptr, 7) == 3);
+    __tunix_service_reset(-1);
     uint8_t file[128]{};
     const auto put = [&](unsigned offset, uint64_t value, unsigned bytes) {
         for (unsigned i = 0; i < bytes; ++i)

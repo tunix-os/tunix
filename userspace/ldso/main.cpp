@@ -1,3 +1,4 @@
+#include "../libc/service_dispatch.hpp"
 #include <tunix/loader_handoff.hpp>
 #include <tunix/loader_object.hpp>
 #include <tunix/elf_properties.hpp>
@@ -338,12 +339,12 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
 
 // The interpreter's early diagnostics precede libc/TLS initialization. Its
 // deliberately minimal syscall object always uses checked kernel I/O.
-extern "C" bool __tunix_terminal_write(int, const void*, size_t, ssize_t*) {
-    return false;
+extern "C" long __tunix_service_write(int fd, const void* p, size_t n) {
+    return __tunix_native_write(fd, p, n);
 }
 
-extern "C" void __tunix_terminal_reset(int) {}
+extern "C" void __tunix_service_reset(int) {}
 
-extern "C" bool __tunix_terminal_read(int, void*, size_t, ssize_t*) {
-    return false;
+extern "C" long __tunix_service_read(int fd, void* p, size_t n) {
+    return __tunix_native_read(fd, p, n);
 }

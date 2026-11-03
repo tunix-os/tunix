@@ -1,0 +1,76 @@
+# Service dispatch authority audit
+
+This is a source-backed audit ledger for the approved work in
+[service-dispatch-plan.md](service-dispatch-plan.md), not a claim of whole-system
+security verification. Scope expands as each dispatch/lifetime path is changed.
+No new authority is granted by selecting a libc adapter.
+
+## Checked boundaries for the libc extraction
+
+| Boundary | Source and acceptance rule | Disposition / regression |
+| --- | --- | --- |
+| Mediated descriptor I/O | `kernel/sys/files.cpp` requires READ/WRITE when pinning the description; `vfs::read/write` enforce access mode and backend availability | Keep the native path authoritative; terminal direct tests cover attenuation and raw syscall fallback |
+| Direct enrollment | `kernel/tty/direct.cpp::enroll` takes the Files enrollment gate and terminal Transition, checks exclusive process ownership, foreground authority, terminal backend, access mode and per-FD rights | Shared cache supplies no permissions; existing direct tests cover foreign/shared contexts and flags |
+| Positive cached pointer | Kernel-written control word, process/image/descriptor enrollment and protected permanent reservations | Preserve live checks and inert fork inheritance; host dispatcher tests check closed controls force reenrollment |
+| Negative cached result | Libc hint only, reset by existing descriptor/fork/control wrappers | May reduce performance after raw FD changes, never bypass native checks; host cache tests cover resets |
+| Credential/confinement change | `kernel/proc/credentials.cpp` serializes changes with the image gate; existing descriptor access is not globally revoked by capability mode or credential changes | Intentional existing-handle authority, not a missing blanket revoke; keep future adapter admission distinct from open-FD operations |
+| Foreground/session changes | `terminal::Transition` and process job-control paths withdraw affected mappings before changing authority | Keep terminal-specific policy; common lifecycle must not omit these call sites |
+| FD attenuation/replacement/close | `vfs.cpp` uses FilesChange to close direct access before descriptor mutation | Consolidate the mechanism in the next slice; retain the enrollment gate and accepted-operation semantics |
+| F_SETFL on shared description | `vfs.cpp` withdraws every direct binding of the description under terminal authority before flag publication | Deliberately wider than per-FD invalidation; do not replace with resetting one libc cache |
+| Namespace-handle use | `kernel/sys/mount_namespace.cpp` checks outer IOCTL rights and inner INSPECT/COPY/JOIN rights; derivation preserves both ceilings | Intentional layering; libc registry introduces no namespace grant or pathname lookup |
+| Scoped connection/publication | `kernel/ipc/services.cpp::get_scope` checks descriptor rights before unwrapping a connection directory; publication additionally checks publisher identity | Preserve both checks; provider names and advertised interface IDs cannot replace either |
+| Controlled provider identity | Image verification, active role ledger and compiled launch ceilings are separate stages | Keep separate trust decisions; do not infer grants from the adapter's code identity |
+
+Authority checks do not make arbitrary shared peer bytes trustworthy. Each adapter
+must snapshot/validate protocol metadata and preserve its own acceptance rules.
+No client address from a service response becomes a trusted copy destination.
+
+## Lock and lifetime graph for the current terminal path
+
+Enrollment: process image gate -> Files enrollment gate -> terminal authority
+Transition -> VM topology. Descriptor mutation takes Files enrollment before
+terminal authority. Foreground/session changes already hold terminal authority
+and must not acquire the Files gate in reverse order. The short direct index lock
+covers control closure and indexes only, never service waits, VM operations or
+copyout. `F_SETFL` holds authority through description flag publication; releasing
+it between withdrawal and publication would allow a stale-flag reenrollment.
+
+The libc cache takes no locks and owns no destructible runtime object: it stores
+addresses whose reservations survive until VM teardown. The per-adapter cache
+rows prevent torn adapter/pointer pairing during signal reentry. Setting a probe
+bit before enrollment prevents recursive enrollment through an interrupted call.
+Request arbitration remains try-only in the adapter. Kernel mapping closure is
+authoritative even when callers bypass libc mutation/fork wrappers.
+
+## Protocol reconciliation in the first slice
+
+The terminal wire protocol remains unchanged. The dispatcher distinguishes:
+
+- Not submitted: native fallback is safe.
+- Rejected without effects: fallback is safe only because this adapter/protocol
+  explicitly proves no effects (terminal empty/busy read response).
+- Completed: return bytes or errno; never probe a second adapter.
+- Unknown completion: report EIO without replay, even if another route exists.
+
+Terminal READ/ACK ownership and poisoned credits remain terminal-specific.
+Already-copied input is returned even when ACK is lost; failed copy reports EFAULT
+only after confirmed cancellation. Published write uncertainty remains EIO.
+The reference ServiceClient retains its single-owner/no-signal contract; it is
+not installed beneath libc. Loader bootstrap uses explicit native I/O and cannot
+enter dispatch or require the application TLS cache before initialization.
+
+## Open work, not silently resolved
+
+- Extract kernel lifecycle hooks and mapping ownership without duplicating the
+  terminal registry, gates or counters. Preserve description-wide flag changes.
+- Qualify a second real backend; host adapters alone do not demonstrate IPC or
+  service-backed FD semantics.
+- Audit readiness publication/consumption, notification ordering and accepted
+  operations during close/revocation for that backend.
+- Trace endpoint/backing reference cycles before extending descriptor transfer.
+- Audit resource charges through partial setup, copyout failure, peer death and
+  retained mapping reclamation. Backend and role ceilings remain distinct.
+- Review and reconcile role/API documentation drift, including compatibility role
+  6 in the service identity tables. Do not treat stale prose as a new grant.
+- Add source-backed dispositions for other mechanisms only when actually traced;
+  device admission and loader policy are preserved, not comprehensively reaudited.

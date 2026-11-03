@@ -1,7 +1,7 @@
 # Direct terminal transport integration
 
-The physical console uses transparent libc read/write dispatch to the signed
-terminal service. This extends job-control.md and checked-copy.md; raw syscalls
+The physical console uses the common libc read/write dispatcher with a built-in
+terminal adapter to reach the signed terminal service. This extends job-control.md and checked-copy.md; raw syscalls
 retain the mediated route to the same service and line discipline.
 
 Each bounded connection has three pages: a client-writable request page,
@@ -94,3 +94,16 @@ EFAULT, distinguish EOF from VMIN=0, and exercise a signal handler's nested read
 while an exposed reservation expires. They reject a stale cancellation and check
 no replay of the earlier line. Production runs use the same protocol with counters
 disabled. The broader matrix is recorded under `build/terminal-direct-results.json`.
+
+## Common libc dispatch extraction
+
+`userspace/libc/service_dispatch.hpp` owns the bounded per-thread enrollment cache
+and routes explicit not-submitted, rejected-without-effects, completed and unknown
+results. `terminal_direct.cpp` retains only enrollment/protocol callbacks and
+terminal read/write/ACK semantics. Native syscall entry points bypass dispatch for
+bootstrap/transport use; the interpreter never needs the application cache/TLS.
+The built-in registry is constant-initialized and admits no provider callbacks.
+
+Kernel enrollment/lifetime is still terminal-specific at this checkpoint; this
+is not yet the complete general service-backed descriptor API. See
+[the dispatch plan](service-dispatch-plan.md) and [authority audit](service-authority-audit.md).

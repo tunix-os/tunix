@@ -1744,3 +1744,11 @@ test-compatibility-root test-compatibility-root-uefi: check-qemu
 	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --shell --shell-kind busybox --one-disk --compatibility \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --executables "$(BUILD_DIR)/compatibility-root/userspace" --disk "$(BUILD_DIR)/compatibility-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/compatibility-root/results"
+
+.PHONY: test-service-dispatch
+test: test-service-dispatch
+test-service-dispatch: $(BUILD_DIR)/tests/service_dispatch_test
+	$<
+$(BUILD_DIR)/tests/service_dispatch_test: tests/service_dispatch_test.cpp userspace/libc/service_dispatch.hpp include/tunix/abi.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude "$<" -o "$@"
