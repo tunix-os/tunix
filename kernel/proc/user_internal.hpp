@@ -5,6 +5,7 @@
 #include <tunix/abi.h>
 #include <tunix/process_info.h>
 #include <kernel/vfs.hpp>
+#include <kernel/mount_namespace.hpp>
 #include <kernel/credentials.hpp>
 #include <kernel/service_instance.hpp>
 #include <kernel/task_index.hpp>
@@ -108,6 +109,7 @@ struct FsContext {
     unsigned references = 1;
     SpinLock lock; // Snapshot/swap only; release displaced paths after unlocking.
     vfs::Path root, cwd;
+    vfs::MountNamespace* mounts = nullptr; // Owning namespace reference.
     unsigned creation_mask = 0022;
 };
 

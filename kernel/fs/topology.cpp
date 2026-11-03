@@ -81,7 +81,8 @@ MountView* MountTopology::covering(const Path& path) const {
 }
 
 long MountTopology::insert(MountView& view) {
-    if (!view.root || !view.backing || !view.identity || view.root->node->mount != view.backing ||
+    if ((view.restrictions & ~mount_restriction_mask) || !view.root || !view.backing ||
+        !view.identity || view.root->node->mount != view.backing ||
         view.backing->root != view.root || (view.root->node->mode & TU_S_IFMT) != TU_S_IFDIR)
         return -TU_EINVAL;
     if (view.published_once)
@@ -193,6 +194,14 @@ Path MountTopology::parent(const Path& path) const {
         return cover.within(cover->parent);
     }
     return path.within(path->parent);
+}
+
+unsigned mount_restrictions(const Path& path) {
+    if (!path)
+        return 0;
+    return (path.view() ? path.view()->restrictions : 0) |
+           (path->node->mount->read_only ? unsigned(mount_readonly) : 0u) |
+           (path->node->mount->nosuid ? unsigned(mount_nosuid) : 0u);
 }
 
 bool mountpoint(const Dentry& entry) {

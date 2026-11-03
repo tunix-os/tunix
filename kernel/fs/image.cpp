@@ -206,6 +206,8 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
               const security::Credentials* authority, unsigned access) {
     if (!images_ready || !source || !source->node->mount->filesystem->image_read)
         return -TU_EACCES;
+    if ((access & 1) && (mount_restrictions(source) & mount_noexec))
+        return -TU_EACCES;
     const auto& node = *source->node;
     const auto& fs = *node.mount->filesystem;
     ImageMetadata metadata;
@@ -232,8 +234,9 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
         if (authority && !permitted(node, *authority, access))
             return -TU_EACCES;
         metadata = {uint64_t(status.st_size), status.st_mode, status.st_uid, status.st_gid,
-                    node.mount->nosuid};
+                    bool(mount_restrictions(source) & mount_nosuid)};
     }
+    metadata.nosuid |= bool(mount_restrictions(source) & mount_nosuid);
     if ((metadata.mode & TU_S_IFMT) != TU_S_IFREG || ((access & 1) && !(metadata.mode & 0111)))
         return -TU_EACCES;
     const size_t size = metadata.bytes;

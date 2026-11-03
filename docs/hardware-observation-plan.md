@@ -178,4 +178,6 @@ Linux per-thread views can reuse the topology layer; unsupported thread-local
 operations must fail explicitly today. The context ownership refactor is implemented. An explicit attachment index and
 scoped resolver/getcwd now have kernel coverage. Trusted namespace lifetime and
 topology cloning are implemented with retained quotas and revision rollback;
-process namespace selection, propagation and provider publication remain pending.
+normal process traversal now carries the imported boot namespace and attachment
+policies. Namespace switching/delegation, propagation and provider publication
+remain pending.

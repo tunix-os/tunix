@@ -5,15 +5,15 @@ namespace kernel::vfs {
 long create_node_locked(const Path& parent, const char* name, uint32_t mode, unsigned mask,
                         const char* target, const security::Credentials&, Path&);
 long create_at(const Path&, const char*, uint32_t mode, unsigned mask, const char* target,
-               const security::Credentials&, bool confined);
+               const security::Credentials&, bool confined, MountNamespace* space = nullptr);
 long remove_at(const Path&, const char*, bool directory, const security::Credentials&,
-               bool confined);
+               bool confined, MountNamespace* space = nullptr);
 long link_at(const Path&, const char*, const Path&, const char*, bool follow,
-             const security::Credentials&, bool confined);
+             const security::Credentials&, bool confined, MountNamespace* space = nullptr);
 long rename_at(const Path&, const char*, const Path&, const char*, const security::Credentials&,
-               bool confined);
+               bool confined, MountNamespace* space = nullptr);
 long attributes_at(const Path&, const char*, const Attributes&, const security::Credentials&,
-                   bool confined, bool follow);
+                   bool confined, bool follow, MountNamespace* space = nullptr);
 long attributes_node(Node&, const Attributes&, const security::Credentials&);
 long truncate(File&, uint64_t);
 long sync(File&);

@@ -9,26 +9,31 @@ namespace kernel::vfs {
 // No upgrade/recursion. Backend lookup/entry callbacks inherit the caller's lease.
 class NamespaceRead {
 public:
-    NamespaceRead();
+    explicit NamespaceRead(MountNamespace* space = nullptr);
     ~NamespaceRead();
     NamespaceRead(const NamespaceRead&) = delete;
 
 private:
-    unsigned token_;
+    unsigned token_, scope_token_ = 0;
+    MountNamespace* scope_ = nullptr;
 };
 
 class NamespaceWrite {
 public:
-    NamespaceWrite();
+    explicit NamespaceWrite(MountNamespace* space = nullptr);
     ~NamespaceWrite();
     NamespaceWrite(const NamespaceWrite&) = delete;
+
+private:
+    unsigned scope_token_ = 0;
+    MountNamespace* scope_ = nullptr;
 };
 
 // Caller holds NamespaceRead or NamespaceWrite. Optional missing_parent/leaf
 // identify only a missing final component, including an expanded symlink target.
 long resolve_locked(const Path&, const char*, Path&, const security::Credentials*, bool confined,
                     bool follow_final, Path* missing_parent = nullptr, char* leaf = nullptr,
-                    bool secure = false);
+                    bool secure = false, MountNamespace* space = nullptr);
 
 // Scoped traversal uses the supplied attachment index exclusively. Caller holds
 // NamespaceRead/Write and keeps the table stable for resolve_scoped_locked.

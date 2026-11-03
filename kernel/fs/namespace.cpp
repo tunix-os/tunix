@@ -1,4 +1,5 @@
 #include <kernel/block_observation.hpp>
+#include <kernel/mount_namespace.hpp>
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
@@ -16,6 +17,7 @@ struct Directory {
 
 namespace {
 thread::RwLock topology;
+Mount* published_mounts;
 uint64_t mount_count, inode_count, dentry_count;
 constexpr unsigned max_children = 4096;
 
@@ -217,22 +219,45 @@ Entry* make_entry(const char* name, Dentry* parent, Node& node) {
 }
 }
 
-NamespaceWrite::NamespaceWrite() {
+NamespaceWrite::NamespaceWrite(MountNamespace* space) : scope_(space) {
     if (!topology.lock())
         debug::panic("namespace", "invalid mutation context");
+    if (scope_)
+        namespace_read_lock(*scope_, scope_token_);
 }
 
 NamespaceWrite::~NamespaceWrite() {
+    if (scope_)
+        namespace_read_unlock(*scope_, scope_token_);
     topology.unlock();
 }
 
-NamespaceRead::NamespaceRead() {
+NamespaceRead::NamespaceRead(MountNamespace* space) : scope_(space) {
     if (!topology.lock_shared(token_))
         debug::panic("namespace", "invalid traversal context");
+    if (scope_)
+        namespace_read_lock(*scope_, scope_token_);
 }
 
 NamespaceRead::~NamespaceRead() {
+    if (scope_)
+        namespace_read_unlock(*scope_, scope_token_);
     topology.unlock_shared(token_);
+}
+
+long append_legacy_mounts_locked(BootMount* output, unsigned capacity, unsigned& count) {
+    for (auto* mount = published_mounts; mount; mount = mount->legacy_next) {
+        bool duplicate = false;
+        for (unsigned i = 0; i < count; ++i)
+            duplicate |= output[i].root.get() == mount->root;
+        if (duplicate)
+            continue;
+        if (count == capacity)
+            return -TU_ENOSPC;
+        output[count].root = Path(mount->root);
+        output[count++].covered = Path(mount->covered);
+    }
+    return 0;
 }
 
 MountBinding::~MountBinding() {
@@ -266,6 +291,8 @@ long MountBinding::attach(const Path& covered, const Path& root) {
     mount.covered = covered.get();
     mount.attached = true;
     covered->mounted = &mount;
+    mount.legacy_next = published_mounts;
+    published_mounts = &mount;
     block::observation::mounted(mount.storage_observation, true);
     return 0;
 }
@@ -286,6 +313,13 @@ long MountBinding::detach_if(long (*prepare)(void*, unsigned), void* context) {
         auto& mount = *root_->node->mount;
         if (!mount.covered || mount.covered->mounted != &mount)
             debug::panic("namespace", "mount publication ownership lost");
+        auto** link = &published_mounts;
+        while (*link && *link != &mount)
+            link = &(*link)->legacy_next;
+        if (!*link)
+            debug::panic("namespace", "legacy registry lost publication");
+        *link = mount.legacy_next;
+        mount.legacy_next = nullptr;
         mount.covered->mounted = nullptr;
         mount.attached = false;
         block::observation::mounted(mount.storage_observation, false);

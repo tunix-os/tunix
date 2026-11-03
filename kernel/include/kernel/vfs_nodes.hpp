@@ -32,8 +32,19 @@ struct Mount {
     bool attached = true; // Topology-protected; detached roots cannot escape via covered.
     bool read_only = true;
     uint64_t storage_observation = 0; // Copied partition identity; never disk authority.
+    Mount* legacy_next = nullptr;     // Borrowed legacy publication registry; ancestry protected.
     bool nosuid = true; // Privileged exec needs explicit mount policy, never stored bits alone.
 };
+
+enum MountRestriction : unsigned {
+    mount_readonly = 1,
+    mount_nosuid = 2,
+    mount_noexec = 4,
+    mount_nodev = 8,
+    mount_restriction_mask = 15
+};
+
+unsigned mount_restrictions(const Path&);
 
 // One attachment can outlive its namespace publication through an open Path.
 // Root owns the backing filesystem indirectly via its inode. covered retains
@@ -45,6 +56,7 @@ struct MountView {
     Dentry* root = nullptr;   // One owned reference, acquired before publication.
     Path covered;
     uint64_t identity = 0;
+    unsigned restrictions = 0; // Immutable additive policy; backing limits still apply.
     unsigned references = 1;
     void (*destroy)(MountView*) = nullptr;
     const MountTopology* publication = nullptr; // Borrowed while indexed; cleared before retirement.

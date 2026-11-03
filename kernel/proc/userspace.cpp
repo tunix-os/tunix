@@ -47,8 +47,10 @@ void release_fs_context(FsContext* context) {
     if (old == 1) {
         // Final owning paths may reclaim backend storage; callers hold no
         // context or publication spinlock here.
+        auto* mounts = context->mounts;
         context->~FsContext();
         memory::deallocate(context);
+        vfs::release(mounts);
     }
 }
 
@@ -292,6 +294,8 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             // One coherent snapshot, including umask. The unpublished child
             // starts empty, so acquiring these pins cannot reclaim old paths.
             LockedIrq guard(parent->filesystem->lock);
+            p->filesystem->mounts = parent->filesystem->mounts;
+            vfs::retain(*p->filesystem->mounts);
             p->filesystem->root = parent->filesystem->root;
             p->filesystem->cwd = parent->filesystem->cwd;
             p->filesystem->creation_mask = parent->filesystem->creation_mask;
@@ -320,9 +324,11 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             }
         }
     } else {
-        p->filesystem->root = vfs::root();
+        p->filesystem->mounts = vfs::boot_mount_namespace();
+        vfs::retain(*p->filesystem->mounts);
+        p->filesystem->root = vfs::namespace_root(*p->filesystem->mounts);
         p->filesystem->cwd = p->filesystem->root;
-        if (!vfs::attach_console(*p->files)) {
+        if (!vfs::attach_console(*p->files, p->filesystem->mounts)) {
             put(*p);
             return nullptr;
         }
@@ -674,7 +680,8 @@ bool relocate_static(Space& space, const Loaded& object) {
 Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             const security::Credentials* authority = nullptr,
             service_image::Role required_role = service_image::Role::none,
-            long* load_error = nullptr, bool secure = false) {
+            long* load_error = nullptr, bool secure = false,
+            vfs::MountNamespace* filesystem = nullptr) {
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
@@ -705,7 +712,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         if (!main.phdr)
             goto fail;
         const auto error =
-            vfs::image(vfs::root(), main.interpreter, interpreter_image, authority, secure);
+            vfs::image(filesystem ? vfs::namespace_root(*filesystem) : vfs::root(),
+                       main.interpreter, interpreter_image, authority, secure, filesystem);
         if (error) {
             if (load_error)
                 *load_error = error;
@@ -1508,7 +1516,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     if (path_error)
         return path_error;
     Image image;
-    const auto lookup_error = vfs::image(current_directory(p), name, image, &authority);
+    const auto lookup_error =
+        vfs::image(current_directory(p), name, image, &authority, false, p.filesystem->mounts);
     if (lookup_error)
         return lookup_error;
     security::ExecIdentity identity;
@@ -1527,7 +1536,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     uintptr_t tls;
     long load_error;
     auto* space = load(image, replacement, tls, &identity.credentials, service_image::Role::none,
-                       &load_error, identity.secure);
+                       &load_error, identity.secure, p.filesystem->mounts);
     if (!space ||
         !initial_stack(*space, replacement, *args, identity.credentials, identity.secure)) {
         if (space)
@@ -1560,8 +1569,9 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
                 vfs::put(existing);
                 continue;
             }
-            const auto opened = vfs::open(*replacement_files, vfs::root(), "/dev/null",
-                                          fd ? TU_O_WRONLY : TU_O_RDONLY);
+            const auto opened = vfs::open(*replacement_files, p.filesystem->root, "/dev/null",
+                                          fd ? TU_O_WRONLY : TU_O_RDONLY, nullptr, false, 0666,
+                                          0022, false, p.filesystem->mounts);
             if (found != -TU_EBADF || opened != fd) {
                 release_files(replacement_files);
                 release_space(*space);
@@ -1948,6 +1958,8 @@ bool start() {
                    fat32::boot_test();
                    ext2::boot_test();
                    vfs::disk_root_boot();
+                   if (vfs::initialize_boot_namespace())
+                       debug::panic("vfs", "boot mount namespace import failed");
                    if (!cache::start_writeback())
                        debug::panic("cache", "writeback worker unavailable");
                    if (!service_image::initialize())

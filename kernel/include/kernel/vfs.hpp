@@ -10,6 +10,7 @@
 
 namespace kernel::vfs {
 struct Node;
+struct MountNamespace;
 struct Dentry;
 struct File;
 
@@ -160,13 +161,14 @@ void namespace_self_test();
 Path root();
 long resolve(const Path& base, const char* path, Path& result,
              const security::Credentials* credentials = nullptr, bool confined = false,
-             bool follow_final = true);
+             bool follow_final = true, MountNamespace* space = nullptr);
 bool permitted(const Node& node, const security::Credentials& credentials, unsigned access);
-long path(const Path& node, char* output, size_t capacity);
+long path(const Path& node, char* output, size_t capacity, MountNamespace* space = nullptr);
 bool directory(const Node& node);
 bool directory(const Dentry& entry);
 long image(const Path& base, const char* path, Image&,
-           const security::Credentials* credentials = nullptr, bool secure = false);
+           const security::Credentials* credentials = nullptr, bool secure = false,
+           MountNamespace* space = nullptr);
 void stat(const Node& node, tunix_stat& output);
 void stat(const Dentry& entry, tunix_stat& output);
 
@@ -174,7 +176,7 @@ Files* create_files();
 Files* copy_files(Files& source);
 void retain(Files& files);
 void release(Files* files);
-bool attach_console(Files& files);
+bool attach_console(Files& files, MountNamespace* space = nullptr);
 void close_exec(Files& files);
 // Check authority and pin in the same table transaction. A successful pin
 // admits the operation even if the slot is subsequently closed or restricted.
@@ -209,7 +211,8 @@ long rights_limit(Files& files, int descriptor, uint64_t rights);
 void put(File* file);
 long open(Files& files, const Path& base, const char* path, unsigned flags,
           const security::Credentials* credentials = nullptr, bool confined = false,
-          unsigned mode = 0666, unsigned mask = 0022, bool secure = false);
+          unsigned mode = 0666, unsigned mask = 0022, bool secure = false,
+          MountNamespace* space = nullptr);
 long close(Files& files, int descriptor);
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec);
 long fcntl(Files& files, int fd, int command, uint64_t value);
@@ -217,7 +220,7 @@ long read(File& file, Transfer& transfer, size_t bytes);
 long write(File& file, Transfer& transfer, size_t bytes);
 long ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t value);
 long seek(File& file, int64_t offset, int origin);
-long entries(File& file, Transfer& transfer, size_t bytes);
+long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space = nullptr);
 
 // Serialize offsets across I/O without holding a mutex across backend waits or
 // user copies. Caller pins the File and balances every successful reservation.

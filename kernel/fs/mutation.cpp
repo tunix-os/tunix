@@ -3,7 +3,7 @@
 namespace kernel::vfs {
 namespace {
 long parent(const Path& base, const char* name, const security::Credentials& credentials,
-            bool confined, Path& directory, char* leaf, bool& trailing) {
+            bool confined, Path& directory, char* leaf, bool& trailing, MountNamespace* space) {
     size_t length = 0;
     while (length < TU_PATH_MAX && name[length])
         ++length;
@@ -35,7 +35,8 @@ long parent(const Path& base, const char* name, const security::Credentials& cre
             path[i] = name[i];
         path[start] = 0;
     }
-    auto error = resolve_locked(base, path, directory, &credentials, confined, true);
+    auto error = resolve_locked(base, path, directory, &credentials, confined, true, nullptr,
+                                nullptr, false, space);
     if (error)
         return error;
     if (!vfs::directory(*directory))
@@ -46,7 +47,8 @@ long parent(const Path& base, const char* name, const security::Credentials& cre
 }
 
 long writable(const Path& directory, const security::Credentials& credentials) {
-    if (directory->node->mount->read_only || !directory->node->mount->filesystem->mutations)
+    if ((mount_restrictions(directory) & mount_readonly) ||
+        !directory->node->mount->filesystem->mutations)
         return -TU_EROFS;
     if (!permitted(*directory->node, credentials, 3))
         return -TU_EACCES;
@@ -84,17 +86,20 @@ long create_node_locked(const Path& parent, const char* name, uint32_t mode, uns
         mode &= ~02000u;
     if (!parent->node->mount->filesystem->mutations->create)
         return -TU_ENOTSUP;
-    return parent->node->mount->filesystem->mutations->create(
+    const auto error = parent->node->mount->filesystem->mutations->create(
         *parent, name, mode, credentials.user.effective, gid, mask, target, out);
+    if (!error && parent.view())
+        out = parent.within(out.get());
+    return error;
 }
 
 long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask, const char* target,
-               const security::Credentials& credentials, bool confined) {
-    NamespaceWrite topology;
+               const security::Credentials& credentials, bool confined, MountNamespace* space) {
+    NamespaceWrite topology(space);
     Path p, existing, made;
     char leaf[TU_NAME_MAX + 1];
     bool trailing;
-    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing))
+    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing, space))
         return error;
     if (trailing && (mode & TU_S_IFMT) != TU_S_IFDIR)
         return -TU_ENOENT;
@@ -107,12 +112,12 @@ long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask,
 }
 
 long remove_at(const Path& base, const char* name, bool directory,
-               const security::Credentials& credentials, bool confined) {
-    NamespaceWrite topology;
+               const security::Credentials& credentials, bool confined, MountNamespace* space) {
+    NamespaceWrite topology(space);
     Path p, victim;
     char leaf[TU_NAME_MAX + 1];
     bool trailing;
-    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing))
+    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing, space))
         return error;
     if (auto error = p->node->mount->filesystem->lookup(*p, leaf, victim))
         return error;
@@ -125,20 +130,22 @@ long remove_at(const Path& base, const char* name, bool directory,
 }
 
 long link_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
-             bool follow, const security::Credentials& credentials, bool confined) {
-    NamespaceWrite topology;
+             bool follow, const security::Credentials& credentials, bool confined,
+             MountNamespace* space) {
+    NamespaceWrite topology(space);
     Path source, p, victim, made;
     char leaf[TU_NAME_MAX + 1];
     bool trailing;
-    if (auto error = resolve_locked(base, name, source, &credentials, confined, follow))
+    if (auto error = resolve_locked(base, name, source, &credentials, confined, follow, nullptr,
+                                    nullptr, false, space))
         return error;
     if (vfs::directory(*source))
         return -TU_EPERM;
-    if (auto error = parent(new_base, new_name, credentials, confined, p, leaf, trailing))
+    if (auto error = parent(new_base, new_name, credentials, confined, p, leaf, trailing, space))
         return error;
     if (trailing)
         return -TU_ENOENT;
-    if (source->node->mount != p->node->mount)
+    if (source->node->mount != p->node->mount || source.view() != p.view())
         return -TU_EXDEV;
     if (auto error = writable(p, credentials))
         return error;
@@ -158,16 +165,17 @@ long link_at(const Path& base, const char* name, const Path& new_base, const cha
 }
 
 long rename_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
-               const security::Credentials& credentials, bool confined) {
-    NamespaceWrite topology;
+               const security::Credentials& credentials, bool confined, MountNamespace* space) {
+    NamespaceWrite topology(space);
     Path from, to, source, victim;
     char old_leaf[TU_NAME_MAX + 1], new_leaf[TU_NAME_MAX + 1];
     bool old_slash, new_slash;
-    if (auto error = parent(base, name, credentials, confined, from, old_leaf, old_slash))
+    if (auto error = parent(base, name, credentials, confined, from, old_leaf, old_slash, space))
         return error;
-    if (auto error = parent(new_base, new_name, credentials, confined, to, new_leaf, new_slash))
+    if (auto error =
+            parent(new_base, new_name, credentials, confined, to, new_leaf, new_slash, space))
         return error;
-    if (from->node->mount != to->node->mount)
+    if (from->node->mount != to->node->mount || from.view() != to.view())
         return -TU_EXDEV;
     if (auto error = from->node->mount->filesystem->lookup(*from, old_leaf, source))
         return error;
@@ -213,11 +221,15 @@ long attributes_node(Node& node, const Attributes& value,
 }
 
 long attributes_at(const Path& base, const char* name, const Attributes& value,
-                   const security::Credentials& credentials, bool confined, bool follow) {
-    NamespaceWrite topology;
+                   const security::Credentials& credentials, bool confined, bool follow,
+                   MountNamespace* space) {
+    NamespaceWrite topology(space);
     Path node;
-    if (auto error = resolve_locked(base, name, node, &credentials, confined, follow))
+    if (auto error = resolve_locked(base, name, node, &credentials, confined, follow, nullptr,
+                                    nullptr, false, space))
         return error;
+    if (mount_restrictions(node) & mount_readonly)
+        return -TU_EROFS;
     return attributes_node(*node->node, value, credentials);
 }
 
@@ -228,6 +240,8 @@ long truncate(File& file, uint64_t size) {
         return -TU_EBADF;
     if (!file.node || (file.node->mode & TU_S_IFMT) != TU_S_IFREG)
         return -TU_EINVAL;
+    if (mount_restrictions(file.entry) & mount_readonly)
+        return -TU_EROFS;
     return file.operations->truncate ? file.operations->truncate(file, size) : -TU_EROFS;
 }
 
@@ -246,6 +260,8 @@ long positioned(File& file, Transfer& transfer, size_t size, uint64_t offset, bo
         return -TU_ESPIPE;
     if (directory(*file.node))
         return -TU_EISDIR;
+    if (writing && (mount_restrictions(file.entry) & mount_readonly))
+        return -TU_EROFS;
     const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
     if (mode == (writing ? TU_O_RDONLY : TU_O_WRONLY))
         return -TU_EBADF;

@@ -133,6 +133,45 @@ void clone_test() {
     require(!namespace_unlink(c, "shared", true));
 }
 
+void policy_test() {
+    MountNamespace* restricted = nullptr;
+    require(!create_mount_namespace(vfs::root(), restricted, mount_noexec | mount_nosuid));
+    auto root = namespace_root(*restricted);
+    auto* files = create_files();
+    require(files);
+    Image executable;
+    require(image(root, "/bin/child", executable, nullptr, false, restricted) == -TU_EACCES);
+    require(open(*files, root, "/bin/child", TU_O_RDONLY | TU_O_IMAGE, nullptr, false, 0666, 0022,
+                 false, restricted) == -TU_EACCES);
+    const auto readable = open(*files, root, "/bin/child", TU_O_RDONLY, nullptr, false, 0666, 0022,
+                               false, restricted);
+    require(readable >= 0 && !close(*files, int(readable)));
+    MountNamespace* copy = nullptr;
+    Path copy_root, copy_cwd;
+    require(!clone_mount_namespace(*restricted, root, root, copy, copy_root, copy_cwd));
+    require((copy_root.view()->restrictions & (mount_noexec | mount_nosuid)) ==
+            (mount_noexec | mount_nosuid));
+    require(image(copy_root, "/bin/child", executable, nullptr, false, copy) == -TU_EACCES);
+    release(copy);
+    release(restricted);
+    Path dev;
+    require(!resolve(vfs::root(), "/dev", dev));
+    restricted = nullptr;
+    require(!create_mount_namespace(dev, restricted, mount_nodev));
+    auto dev_root = namespace_root(*restricted);
+    require(open(*files, dev_root, "/null", TU_O_WRONLY, nullptr, false, 0666, 0022, false,
+                 restricted) == -TU_EACCES);
+    release(restricted);
+    restricted = nullptr;
+    require(!create_mount_namespace(dev, restricted));
+    dev_root = namespace_root(*restricted);
+    const auto writable =
+        open(*files, dev_root, "/null", TU_O_WRONLY, nullptr, false, 0666, 0022, false, restricted);
+    require(writable >= 0 && !close(*files, int(writable)));
+    release(restricted);
+    release(files);
+}
+
 void namespace_quota_test() {
     auto backing = namespace_root(84);
     MountNamespace* spaces[max_mount_namespaces]{};
@@ -216,6 +255,8 @@ void mount_namespace_test() {
     clone_test();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
     clone_race_test();
+    require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
+    policy_test();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
     namespace_quota_test();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);

@@ -18,6 +18,7 @@ struct MountNamespace {
 namespace {
 unsigned namespace_count, view_count;
 uint64_t next_namespace = 1, next_view = 1;
+MountNamespace* boot_space;
 
 bool charge(unsigned& count, unsigned limit) {
     auto old = __atomic_load_n(&count, __ATOMIC_RELAXED);
@@ -81,7 +82,7 @@ MountNamespace* allocate_namespace() {
     return space;
 }
 
-MountView* allocate_view(const Path& root, const Path& covered) {
+MountView* allocate_view(const Path& root, const Path& covered, unsigned restrictions = 0) {
     if (!charge(view_count, max_retained_mount_views))
         return nullptr;
     auto* storage = memory::allocate(sizeof(MountView), alignof(MountView));
@@ -93,6 +94,7 @@ MountView* allocate_view(const Path& root, const Path& covered) {
     }
     auto* view = new (storage) MountView{};
     view->identity = id;
+    view->restrictions = restrictions | (covered.view() ? covered.view()->restrictions : 0);
     view->root = root.get();
     view->backing = root->node->mount;
     retain(*view->root);
@@ -158,6 +160,19 @@ void release(MountNamespace* space) {
     __atomic_sub_fetch(&namespace_count, 1u, __ATOMIC_RELEASE);
 }
 
+void namespace_read_lock(MountNamespace& space, unsigned& token) {
+    if (!space.lock.lock_shared(token))
+        debug::panic("mount-namespace", "invalid VFS lease context");
+}
+
+void namespace_read_unlock(MountNamespace& space, unsigned token) {
+    space.lock.unlock_shared(token);
+}
+
+const MountTopology& namespace_topology_locked(MountNamespace& space) {
+    return space.topology;
+}
+
 uint64_t namespace_identity(const MountNamespace& space) {
     return space.identity;
 }
@@ -167,14 +182,71 @@ MountNamespaceUsage mount_namespace_usage() {
             __atomic_load_n(&view_count, __ATOMIC_ACQUIRE)};
 }
 
-long create_mount_namespace(const Path& root, MountNamespace*& result) {
-    if (result || !backing_root(root))
+MountNamespace* boot_mount_namespace() {
+    return __atomic_load_n(&boot_space, __ATOMIC_ACQUIRE);
+}
+
+long initialize_boot_namespace() {
+    if (boot_mount_namespace())
+        return -TU_EBUSY;
+    BootMount mounts[MountTopology::capacity];
+    unsigned count = 0;
+    if (auto error = boot_mount_snapshot(mounts, MountTopology::capacity, count))
+        return error;
+    Prepared prepared;
+    prepared.space = allocate_namespace();
+    if (!prepared.space)
+        return -TU_ENOMEM;
+    unsigned order[MountTopology::capacity]{};
+    unsigned built = 0;
+    while (built < count) {
+        const auto before = built;
+        for (unsigned i = 0; i < count; ++i) {
+            if (prepared.views[i])
+                continue;
+            Path covered;
+            if (i) {
+                if (!mounts[i].covered)
+                    return -TU_EINVAL;
+                unsigned parent = 0;
+                while (parent < count &&
+                       (!prepared.views[parent] ||
+                        prepared.views[parent]->backing != mounts[i].covered->node->mount))
+                    ++parent;
+                if (parent == count)
+                    continue;
+                covered = Path(*prepared.views[parent], mounts[i].covered.get());
+            }
+            prepared.views[i] = allocate_view(mounts[i].root, covered);
+            if (!prepared.views[i])
+                return -TU_ENOMEM;
+            order[built++] = i;
+        }
+        if (before == built)
+            return -TU_EXDEV;
+    }
+    {
+        NamespaceWrite ancestry;
+        for (unsigned i = 0; i < count; ++i)
+            if (auto error = prepared.space->topology.insert(*prepared.views[order[i]])) {
+                prepared.retired_count = prepared.space->topology.drain(prepared.retired);
+                return error;
+            }
+    }
+    __atomic_store_n(&boot_space, prepared.space, __ATOMIC_RELEASE);
+    prepared.space = nullptr;
+    return 0;
+}
+
+long create_mount_namespace(const Path& root, MountNamespace*& result, unsigned restrictions) {
+    if ((restrictions & ~mount_restriction_mask) || result || !backing_root(root))
         return -TU_EINVAL;
     Prepared prepared;
     prepared.space = allocate_namespace();
     if (!prepared.space)
         return -TU_ENOMEM;
-    prepared.views[0] = allocate_view(root, {});
+    prepared.views[0] =
+        allocate_view(root, {}, restrictions | (root.view() ? root.view()->restrictions : 0));
     if (!prepared.views[0])
         return -TU_ENOMEM;
     {
@@ -193,13 +265,14 @@ Path namespace_root(MountNamespace& space) {
     return space.topology.root();
 }
 
-long namespace_attach(MountNamespace& space, const Path& covered, const Path& root, Path& result) {
-    if (result || !covered || !backing_root(root))
+long namespace_attach(MountNamespace& space, const Path& covered, const Path& root, Path& result,
+                      unsigned restrictions) {
+    if ((restrictions & ~mount_restriction_mask) || result || !covered || !backing_root(root))
         return -TU_EINVAL;
     if (!root->node->mount->filesystem->mountable || !covered->node->mount->filesystem->mountpoints)
         return -TU_ENOTSUP;
     Prepared prepared;
-    auto* view = prepared.views[0] = allocate_view(root, covered);
+    auto* view = prepared.views[0] = allocate_view(root, covered, restrictions);
     if (!view)
         return -TU_ENOMEM;
     {
@@ -280,7 +353,7 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
                 debug::panic("mount-namespace", "snapshot lost parent");
             covered = Path(*prepared.views[parent], original->covered.get());
         }
-        prepared.views[i] = allocate_view(Path(original->root), covered);
+        prepared.views[i] = allocate_view(Path(original->root), covered, original->restrictions);
         if (!prepared.views[i])
             return -TU_ENOMEM;
     }

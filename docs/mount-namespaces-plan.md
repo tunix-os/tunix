@@ -169,7 +169,7 @@ object owned by Process. Fork snapshots all three under one short lock; native
 threads share the object and exec retains it. Controlled service launch still
 starts with the boot root and its configured mask. Metadata charging includes the
 context allocation, and failed construction drops it through normal process cleanup.
-The root pin is preparatory: absolute lookup still uses the single boot topology.
+The later boot-integration slice uses this root/namespace ownership for lookup.
 No namespace switching or per-thread compatibility is exposed by this slice.
 
 Context-slice validation on the 9950X passed: full host tests, BIOS userspace
@@ -193,8 +193,7 @@ identity through child lookup, mount crossing, `..` and missing-final-component
 results. Absolute paths and absolute symlink targets use the supplied table root.
 The legacy resolver remains in service for ordinary boot/process paths and still
 rejects explicit views. Legacy getcwd now accepts an owning Path and rejects
-explicit views too, rather than silently discarding their attachment identity. Scoped open/enumeration and process namespace selection
-are not yet wired. The scoped table is currently a trusted kernel interface, not
+explicit views too, rather than silently discarding their attachment identity. The later boot-integration slice wires scoped open/enumeration to process contexts. The scoped table is currently a trusted kernel interface, not
 mount authority or a userspace ABI; attachment restrictions and propagation are
 still pending. The index uses the existing global ancestry read/write lease for
 now; per-namespace locking must accompany namespace cloning/publication.
@@ -246,9 +245,8 @@ These APIs are kernel-only preparation for the approved shared/slave design.
 There is no shared/slave configuration to copy yet: peer/master memberships and
 multi-namespace propagation transactions must be integrated before clone/join
 are exposed to userspace. This is not a decision to ship private-only namespaces.
-Ordinary boot/process filesystem contexts still use the legacy topology; boot
-import, scoped open/enumeration, process switching, authority and propagation
-remain pending.
+The subsequent boot-integration slice migrates normal traversal; process
+switching, authority and propagation remain pending.
 
 Namespace-owner validation on the 9950X passed: full host tests with sanitizer
 snapshot ordering/drain lifetime checks; BIOS kernel/userspace tests for real
@@ -262,3 +260,35 @@ build/namespace-clone-{host,full-host,reviewed-live,service,auto,masked,root-uef
 The preparation barrier is compiled only into self-test kernels; normal kernels
 have no test callback or pause. These results cover trusted cloning mechanics,
 not process namespace selection or shared/slave propagation.
+
+Normal boot now snapshots the legacy construction tree after root/storage
+selection and imports root, devfs, recovery and active storage attachments into
+a permanently owned boot namespace. Every Process context pins its namespace;
+ordinary fork shares it, threads share the context and exec preserves it.
+Controlled services continue to start with a fresh boot-view context under the
+existing launch policy. VFS lookup/open/mutation/getcwd/enumeration, ACL changes,
+executable lookup and interpreter loading carry the selected namespace explicitly.
+Service open waits still occur after topology leases are released.
+
+Backend directory records retain their cookies/names; the VFS corrects visible
+inode/type identity through the caller's attachment index, including `..` and
+foreign directory descriptors. A concurrent unlink may leave the already-copied
+record, as before. Cross-attachment hard links/renames return EXDEV even when the
+backing filesystem is shared. New files inherit their parent's owning view.
+
+Attachments have immutable readonly/nosuid/noexec/nodev restrictions. Effective
+policy includes backing readonly/nosuid limits; child attachments inherit explicit
+parent restrictions without making every submount of an immutable boot root
+readonly. Cloning preserves restrictions. File creation, metadata/ACL mutation,
+truncate/write, executable and dynamic-loader image snapshots enforce policy;
+image metadata retains nosuid even with a backend image lease. Nodev rejects
+new character-device opens; readonly alone does not prohibit device-content writes.
+Retained descriptors preserve their original admitted attachment policy.
+
+Boot-integration validation on the 9950X passed: full host tests; BIOS userspace
+with scoped paths and direct noexec/nodev/clone-policy tests; required MWAITX,
+AUTO and masked service execution; AMD-Vi UEFI ext2-root mutation/persistence
+with clean e2fsck; and UEFI ext2-root ACPI reboot/shutdown with filesystem
+retirement. Evidence: build/namespace-integration-{host,reviewed-live,service,
+auto,masked,root-uefi,power}.log. No namespace switch or propagation syscall is
+exposed by this integration stage.

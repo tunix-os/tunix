@@ -1,3 +1,4 @@
+#include <kernel/mount_namespace.hpp>
 extern "C" const unsigned char tunix_loaderso_start[], tunix_loaderso_end[];
 extern "C" const unsigned char tunix_observeso_start[], tunix_observeso_end[];
 #include <kernel/block_observation.hpp>
@@ -537,6 +538,20 @@ Path root() {
     return Path(initialized ? (runtime_root ? runtime_root : &dentries[0]) : nullptr);
 }
 
+long boot_mount_snapshot(BootMount* output, unsigned capacity, unsigned& count) {
+    if (!output || count || capacity < 3 || !initialized)
+        return -TU_EINVAL;
+    NamespaceRead topology;
+    output[count++].root = root();
+    if (output[0].root->node->mount != &root_mount) {
+        output[count].root = Path(root_mount.root);
+        output[count++].covered = Path(root_mount.covered);
+    }
+    output[count].root = Path(dev_mount.root);
+    output[count++].covered = Path(dev_mount.covered);
+    return append_legacy_mounts_locked(output, capacity, count);
+}
+
 long publish_boot_root(const Path& new_root) {
     if (!initialized || runtime_root || !new_root || !directory(*new_root))
         return -TU_EINVAL;
@@ -584,9 +599,11 @@ bool permitted(const Node& node, const security::Credentials& credentials, unsig
 }
 
 long resolve(const Path& base, const char* name, Path& result,
-             const security::Credentials* credentials, bool confined, bool follow_final) {
-    NamespaceRead topology;
-    return resolve_locked(base, name, result, credentials, confined, follow_final);
+             const security::Credentials* credentials, bool confined, bool follow_final,
+             MountNamespace* space) {
+    NamespaceRead topology(space);
+    return resolve_locked(base, name, result, credentials, confined, follow_final, nullptr, nullptr,
+                          false, space);
 }
 
 static long resolve_view_locked(const MountTopology* views, const Path& base, const char* name,
@@ -727,9 +744,10 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
 
 long resolve_locked(const Path& base, const char* name, Path& result,
                     const security::Credentials* credentials, bool confined, bool follow_final,
-                    Path* missing_parent, char* leaf, bool secure) {
-    return resolve_view_locked(nullptr, base, name, result, credentials, confined, follow_final,
-                               missing_parent, leaf, secure);
+                    Path* missing_parent, char* leaf, bool secure, MountNamespace* space) {
+    return resolve_view_locked(space ? &namespace_topology_locked(*space) : nullptr, base, name,
+                               result, credentials, confined, follow_final, missing_parent, leaf,
+                               secure);
 }
 
 long resolve_scoped_locked(const MountTopology& views, const Path& base, const char* name,
@@ -787,8 +805,10 @@ long path_scoped_locked(const MountTopology& views, const Path& node, char* outp
     return long(bytes);
 }
 
-long path(const Path& node, char* output, size_t capacity) {
-    NamespaceRead topology;
+long path(const Path& node, char* output, size_t capacity, MountNamespace* space) {
+    NamespaceRead topology(space);
+    if (space)
+        return path_scoped_locked(namespace_topology_locked(*space), node, output, capacity);
     if (!node)
         return -TU_EINVAL;
     if (node.view())
@@ -828,13 +848,15 @@ long path(const Path& node, char* output, size_t capacity) {
 }
 
 long image(const Path& base, const char* name, Image& output,
-           const security::Credentials* credentials, bool secure) {
-    NamespaceRead topology;
+           const security::Credentials* credentials, bool secure, MountNamespace* space) {
+    NamespaceRead topology(space);
     Path entry;
-    const auto error =
-        resolve_locked(base, name, entry, credentials, false, true, nullptr, nullptr, secure);
+    const auto error = resolve_locked(base, name, entry, credentials, false, true, nullptr, nullptr,
+                                      secure, space);
     if (error)
         return error;
+    if (mount_restrictions(entry) & mount_noexec)
+        return -TU_EACCES;
     auto* node = entry->node;
     if (node->mount->filesystem == &embedded_fs) {
         tunix_stat status;
@@ -845,7 +867,7 @@ long image(const Path& base, const char* name, Image& output,
         // Exact embedded addresses preserve build-authenticated role identity.
         output = Image(node->data, node->data + node->bytes,
                        {uint64_t(status.st_size), status.st_mode, status.st_uid, status.st_gid,
-                        node->mount->nosuid});
+                        bool(mount_restrictions(entry) & mount_nosuid)});
         return 0;
     }
     return snapshot(entry, credentials ? credentials->user.effective : 0, output, credentials, 1);
@@ -940,10 +962,14 @@ void release(Files* files) {
     memory::deallocate(files);
 }
 
-bool attach_console(Files& files) {
-    return open(files, root(), "/dev/console", TU_O_RDONLY) == 0 &&
-           open(files, root(), "/dev/console", TU_O_WRONLY) == 1 &&
-           open(files, root(), "/dev/console", TU_O_WRONLY) == 2;
+bool attach_console(Files& files, MountNamespace* space) {
+    auto base = space ? namespace_root(*space) : root();
+    return open(files, base, "/dev/console", TU_O_RDONLY, nullptr, false, 0666, 0022, false,
+                space) == 0 &&
+           open(files, base, "/dev/console", TU_O_WRONLY, nullptr, false, 0666, 0022, false,
+                space) == 1 &&
+           open(files, base, "/dev/console", TU_O_WRONLY, nullptr, false, 0666, 0022, false,
+                space) == 2;
 }
 
 long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer) {
@@ -1217,7 +1243,7 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
 
 long open(Files& files, const Path& base, const char* name, unsigned flags,
           const security::Credentials* credentials, bool confined, unsigned creation_mode,
-          unsigned mask, bool secure) {
+          unsigned mask, bool secure, MountNamespace* space) {
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
                                  TU_O_NOFOLLOW | TU_O_IMAGE | TU_O_NOCTTY;
@@ -1250,7 +1276,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         const bool exclusive = (flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL);
         auto error = resolve_locked(
             base, name, node, credentials, confined, !exclusive && !(flags & TU_O_NOFOLLOW),
-            flags & TU_O_CREAT ? &parent : nullptr, leaf, secure && (flags & TU_O_IMAGE));
+            flags & TU_O_CREAT ? &parent : nullptr, leaf, secure && (flags & TU_O_IMAGE), space);
         if (error) {
             if (error != -TU_ENOENT || !(flags & TU_O_CREAT) || !parent)
                 return error;
@@ -1264,12 +1290,16 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
             return -TU_EEXIST;
         if ((node->node->mode & TU_S_IFMT) == TU_S_IFLNK)
             return -TU_ELOOP;
+        const auto restrictions = mount_restrictions(node);
+        if (((flags & TU_O_IMAGE) && (restrictions & mount_noexec)) ||
+            ((node->node->mode & TU_S_IFMT) == TU_S_IFCHR && (restrictions & mount_nodev)))
+            return -TU_EACCES;
         if ((flags & TU_O_DIRECTORY) && !directory(*node))
             return -TU_ENOTDIR;
         if (directory(*node) &&
             ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & (TU_O_CREAT | TU_O_TRUNC))))
             return -TU_EISDIR;
-        if ((node->node->mode & TU_S_IFMT) == TU_S_IFREG && node->node->mount->read_only &&
+        if ((node->node->mode & TU_S_IFMT) == TU_S_IFREG && (restrictions & mount_readonly) &&
             ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & TU_O_TRUNC)))
             return -TU_EROFS;
         const auto mode = flags & TU_O_ACCMODE;
@@ -1308,10 +1338,10 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     };
     long error;
     if (flags & TU_O_CREAT) {
-        NamespaceWrite topology;
+        NamespaceWrite topology(space);
         error = prepare();
     } else {
-        NamespaceRead topology;
+        NamespaceRead topology(space);
         error = prepare();
     }
     if (!error && file->operations->open_unlocked)
@@ -1496,6 +1526,9 @@ long read(File& file, Transfer& transfer, size_t bytes) {
 }
 
 long write(File& file, Transfer& transfer, size_t bytes) {
+    if (file.node && (file.node->mode & TU_S_IFMT) == TU_S_IFREG &&
+        (mount_restrictions(file.entry) & mount_readonly))
+        return -TU_EROFS;
     if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_RDONLY)
         return -TU_EBADF;
     if (bytes > INT64_MAX)
@@ -1563,7 +1596,7 @@ long seek(File& file, int64_t offset, int origin) {
     return valid ? position : -TU_EINVAL;
 }
 
-long entries(File& file, Transfer& transfer, size_t bytes) {
+long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space) {
     if (!file.node || !directory(*file.node))
         return -TU_ENOTDIR;
     if (bytes < sizeof(tunix_dirent))
@@ -1576,8 +1609,37 @@ long entries(File& file, Transfer& transfer, size_t bytes) {
         tunix_dirent entry{};
         long result;
         {
-            NamespaceRead topology;
+            NamespaceRead topology(space);
             result = file.node->mount->filesystem->entry(file, position, entry);
+            if (result > 0 && space && file.entry.view()) {
+                // Backends supply cookies/names. Resolve directory identity in
+                // the caller's view, including retained foreign descriptors.
+                bool terminated = false;
+                for (auto c : entry.d_name)
+                    terminated |= c == 0;
+                if (!terminated)
+                    result = -TU_EIO;
+                else {
+                    const auto& views = namespace_topology_locked(*space);
+                    Path visible;
+                    if (equal(entry.d_name, "."))
+                        visible = file.entry;
+                    else if (equal(entry.d_name, ".."))
+                        visible = views.parent(file.entry);
+                    else {
+                        const auto error = file.node->mount->filesystem->lookup(
+                            *file.entry, entry.d_name, visible);
+                        if (error && error != -TU_ENOENT)
+                            result = error;
+                        else if (!error)
+                            visible = views.cross(file.entry.within(visible.get()));
+                    }
+                    if (result > 0 && visible) {
+                        entry.d_ino = visible->node->inode;
+                        entry.d_type = (visible->node->mode & TU_S_IFMT) >> 12;
+                    }
+                }
+            }
         }
         if (result <= 0) {
             position_end(file, position);

@@ -31,8 +31,8 @@ or the automated keyboard test.
 The trusted scoped traversal API uses MountTopology (at most 64 attachments),
 with exact view+dentry mountpoint lookup, owning results and namespace-root
 bounded `..`. Scoped getcwd rejects detached/foreign locations rather than
-inventing a path. These helpers are kernel-tested but not yet selected by process
-syscalls. Legacy boot traversal remains active during migration. Shared dentry
+inventing a path. Process syscalls now select these helpers through their filesystem context.
+Legacy topology remains for boot construction and kernel fixtures. Shared dentry
 cover counts protect mountpoints even when published in a different view.
 The trusted MountNamespace owner supplies reference lifetime and a local topology
 lock. Its clone operation pins a source snapshot, prepares new attachments and
@@ -47,8 +47,9 @@ Its root/cwd paths and umask are snapshotted together on fork; native threads
 share the context and exec retains it. Cwd replacement drops displaced owning
 paths after the context lock is released. File, named-memory and message-queue
 creation read umask from this context, independently of credential locking.
-The root pin prepares namespace ownership; current absolute lookup still uses
-the boot root. See [the namespace plan](mount-namespaces-plan.md) for pending
+The owning namespace selects absolute lookup, executable interpreters and
+directory enumeration; normal boot imports its selected root/devfs/recovery
+and storage attachments before starting processes. See [the namespace plan](mount-namespaces-plan.md) for pending
 attachment-aware traversal, process-wide namespace switches and propagation.
 
 The embedded root contains `/bin/init`, `/bin/child`, `/bin/keytest`, and

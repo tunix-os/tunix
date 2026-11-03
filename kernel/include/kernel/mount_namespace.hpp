@@ -11,12 +11,14 @@ constexpr unsigned max_retained_mount_views = 2048;
 // Final release is sleepable thread context, without external topology locks.
 // Every call requires an existing owning namespace reference. Namespace IDs are
 // observations, never join capabilities; identities are never recycled.
-long create_mount_namespace(const Path& backing_root, MountNamespace*& result);
+long create_mount_namespace(const Path& backing_root, MountNamespace*& result,
+                            unsigned restrictions = 0);
 void retain(MountNamespace&);
 void release(MountNamespace*);
 uint64_t namespace_identity(const MountNamespace&);
 Path namespace_root(MountNamespace&);
-long namespace_attach(MountNamespace&, const Path& covered, const Path& backing_root, Path& result);
+long namespace_attach(MountNamespace&, const Path& covered, const Path& backing_root, Path& result,
+                      unsigned restrictions = 0);
 long namespace_detach(MountNamespace&, const Path& attachment);
 long namespace_resolve(MountNamespace&, const Path& base, const char*, Path& result,
                        const security::Credentials* = nullptr, bool confined = false,
@@ -34,5 +36,21 @@ struct MountNamespaceUsage {
 };
 
 MountNamespaceUsage mount_namespace_usage(); // Quiescent accounting; concurrent fields may differ.
+
+// One-time boot import runs after root/storage selection and before processes.
+// The boot namespace keeps a permanent owner; callers borrow then retain it.
+struct BootMount {
+    Path root, covered;
+};
+
+long boot_mount_snapshot(BootMount*, unsigned capacity, unsigned& count);
+long append_legacy_mounts_locked(BootMount*, unsigned capacity, unsigned& count);
+long initialize_boot_namespace();
+MountNamespace* boot_mount_namespace();
+
+// Internal VFS lease integration; ancestry exclusion must already be held.
+void namespace_read_lock(MountNamespace&, unsigned& token);
+void namespace_read_unlock(MountNamespace&, unsigned token);
+const MountTopology& namespace_topology_locked(MountNamespace&);
 void mount_namespace_test();
 }
