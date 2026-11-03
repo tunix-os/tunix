@@ -22,6 +22,10 @@ class MountTopology;
 // retain its root until detachment; it cannot drop that pin while visible.
 // A root's self-parent is the sole non-owning ancestry edge. Destroy callbacks
 // reclaim only the object itself; release() retires the saved dependency pins.
+struct MountAncestry {
+    void (*destroy)(MountAncestry*);
+};
+
 struct Mount {
     Dentry* root;
     Dentry* covered;
@@ -34,6 +38,8 @@ struct Mount {
     uint64_t storage_observation = 0; // Copied partition identity; never disk authority.
     Mount* legacy_next = nullptr;     // Borrowed legacy publication registry; ancestry protected.
     bool nosuid = true; // Privileged exec needs explicit mount policy, never stored bits alone.
+    MountAncestry* ancestry = nullptr; // Lazily published before the first scoped view.
+
 };
 
 enum MountRestriction : unsigned {

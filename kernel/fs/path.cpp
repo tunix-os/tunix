@@ -60,6 +60,8 @@ void release(Mount* mount) {
     if (!mount->destroy)
         debug::panic("vfs", "bootstrap mount lost its owner");
     auto* covered = mount->covered;
+    if (mount->ancestry)
+        mount->ancestry->destroy(mount->ancestry);
     mount->destroy(mount);
     release(covered);
 }

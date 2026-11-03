@@ -16,7 +16,6 @@ struct Directory {
 };
 
 namespace {
-thread::RwLock topology;
 Mount* published_mounts;
 uint64_t mount_count, inode_count, dentry_count;
 constexpr unsigned max_children = 4096;
@@ -217,32 +216,6 @@ Entry* make_entry(const char* name, Dentry* parent, Node& node) {
     };
     return value;
 }
-}
-
-NamespaceWrite::NamespaceWrite(MountNamespace* space) : scope_(space) {
-    if (!topology.lock())
-        debug::panic("namespace", "invalid mutation context");
-    if (scope_)
-        namespace_read_lock(*scope_, scope_token_);
-}
-
-NamespaceWrite::~NamespaceWrite() {
-    if (scope_)
-        namespace_read_unlock(*scope_, scope_token_);
-    topology.unlock();
-}
-
-NamespaceRead::NamespaceRead(MountNamespace* space) : scope_(space) {
-    if (!topology.lock_shared(token_))
-        debug::panic("namespace", "invalid traversal context");
-    if (scope_)
-        namespace_read_lock(*scope_, scope_token_);
-}
-
-NamespaceRead::~NamespaceRead() {
-    if (scope_)
-        namespace_read_unlock(*scope_, scope_token_);
-    topology.unlock_shared(token_);
 }
 
 long append_legacy_mounts_locked(BootMount* output, unsigned capacity, unsigned& count) {
@@ -485,7 +458,7 @@ long namespace_rename(const Path& source, const char* old_name, const Path& dest
         return -TU_EXDEV;
     Path replaced, old_parent;
     {
-        NamespaceWrite topology;
+        NamespaceWrite topology(nullptr, source, destination);
         auto& from = *source->node->children;
         auto& to = *destination->node->children;
         // Rename owns the topology writer; no other directory mutation can

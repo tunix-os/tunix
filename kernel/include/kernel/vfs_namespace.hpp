@@ -4,30 +4,49 @@
 #include <kernel/vfs_topology.hpp>
 
 namespace kernel::vfs {
-// Read-side topology leases coexist with disjoint directory mutations. Rename
-// takes the writer lease; it cannot change ancestry during a resolver/getcwd walk.
-// No upgrade/recursion. Backend lookup/entry callbacks inherit the caller's lease.
-class NamespaceRead {
+// Admission briefly uses global ancestry exclusion. Scoped readers then keep
+// ordered local topology/backing leases, without a global lock across lookup or
+// filesystem I/O. Legacy/raw-table fixtures retain the global fallback.
+class NamespaceLease {
 public:
-    explicit NamespaceRead(MountNamespace* space = nullptr);
-    ~NamespaceRead();
-    NamespaceRead(const NamespaceRead&) = delete;
+    NamespaceLease(bool writer, MountNamespace*, const Path&, const Path&);
+    ~NamespaceLease();
+    NamespaceLease(const NamespaceLease&) = delete;
 
 private:
-    unsigned token_, scope_token_ = 0;
-    MountNamespace* scope_ = nullptr;
+    static constexpr unsigned scopes_limit = 3;
+    static constexpr unsigned backing_limit = scopes_limit * MountTopology::capacity + 2;
+    // Only count-delimited prefixes are initialized; avoid clearing kilobytes
+    // of unused capacity on every ordinary path lookup.
+    MountNamespace* scopes_[scopes_limit];
+    unsigned scope_tokens_[scopes_limit];
+    Mount* backings_[backing_limit];
+    unsigned backing_tokens_[backing_limit];
+    unsigned scope_count_ = 0, backing_count_ = 0, global_token_ = 0;
+    bool writer_, global_ = true;
+    void add_backing(Mount*);
+    void collect(MountNamespace*, const Path&, const Path&);
+};
+
+class NamespaceRead {
+public:
+    explicit NamespaceRead(MountNamespace* space = nullptr, const Path& first = {},
+                           const Path& second = {}) : lease_(false, space, first, second) {}
+    NamespaceRead(const NamespaceRead&) = delete;
+private:
+    NamespaceLease lease_;
 };
 
 class NamespaceWrite {
 public:
-    explicit NamespaceWrite(MountNamespace* space = nullptr);
-    ~NamespaceWrite();
+    explicit NamespaceWrite(MountNamespace* space = nullptr, const Path& first = {},
+                            const Path& second = {}) : lease_(true, space, first, second) {}
     NamespaceWrite(const NamespaceWrite&) = delete;
-
 private:
-    unsigned scope_token_ = 0;
-    MountNamespace* scope_ = nullptr;
+    NamespaceLease lease_;
 };
+
+bool prepare_mount_ancestry(Mount&); // Allocation outside all topology leases.
 
 // Caller holds NamespaceRead or NamespaceWrite. Optional missing_parent/leaf
 // identify only a missing final component, including an expanded symlink target.
@@ -35,9 +54,10 @@ long resolve_locked(const Path&, const char*, Path&, const security::Credentials
                     bool follow_final, Path* missing_parent = nullptr, char* leaf = nullptr,
                     bool secure = false, MountNamespace* space = nullptr);
 
-// Scoped traversal uses the supplied attachment index exclusively. Caller holds
-// NamespaceRead/Write and keeps the table stable for resolve_scoped_locked.
-// The unlocked wrappers acquire the current ancestry read lease themselves.
+// Absolute traversal uses the selected index; relative foreign-FD traversal
+// follows its original published index. Caller holds NamespaceRead/Write with
+// both the selected namespace and base path. Raw-table wrappers use the legacy
+// global lease; process paths use the namespace owner wrappers.
 long resolve_scoped_locked(const MountTopology&, const Path&, const char*, Path&,
                            const security::Credentials* = nullptr, bool confined = false,
                            bool follow_final = true, Path* missing_parent = nullptr,

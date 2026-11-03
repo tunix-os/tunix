@@ -601,7 +601,7 @@ bool permitted(const Node& node, const security::Credentials& credentials, unsig
 long resolve(const Path& base, const char* name, Path& result,
              const security::Credentials* credentials, bool confined, bool follow_final,
              MountNamespace* space) {
-    NamespaceRead topology(space);
+    NamespaceRead topology(space, base);
     return resolve_locked(base, name, result, credentials, confined, follow_final, nullptr, nullptr,
                           false, space);
 }
@@ -806,7 +806,7 @@ long path_scoped_locked(const MountTopology& views, const Path& node, char* outp
 }
 
 long path(const Path& node, char* output, size_t capacity, MountNamespace* space) {
-    NamespaceRead topology(space);
+    NamespaceRead topology(space, node);
     if (space)
         return path_scoped_locked(namespace_topology_locked(*space), node, output, capacity);
     if (!node)
@@ -849,7 +849,7 @@ long path(const Path& node, char* output, size_t capacity, MountNamespace* space
 
 long image(const Path& base, const char* name, Image& output,
            const security::Credentials* credentials, bool secure, MountNamespace* space) {
-    NamespaceRead topology(space);
+    NamespaceRead topology(space, base);
     Path entry;
     const auto error = resolve_locked(base, name, entry, credentials, false, true, nullptr, nullptr,
                                       secure, space);
@@ -1338,10 +1338,10 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     };
     long error;
     if (flags & TU_O_CREAT) {
-        NamespaceWrite topology(space);
+        NamespaceWrite topology(space, base);
         error = prepare();
     } else {
-        NamespaceRead topology(space);
+        NamespaceRead topology(space, base);
         error = prepare();
     }
     if (!error && file->operations->open_unlocked)
@@ -1609,11 +1609,11 @@ long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space
         tunix_dirent entry{};
         long result;
         {
-            NamespaceRead topology(space);
+            NamespaceRead topology(space, file.entry);
             result = file.node->mount->filesystem->entry(file, position, entry);
             if (result > 0 && space && file.entry.view()) {
                 // Backends supply cookies/names. Resolve directory identity in
-                // the caller's view, including retained foreign descriptors.
+                // the descriptor's original tree, including foreign descriptors.
                 bool terminated = false;
                 for (auto c : entry.d_name)
                     terminated |= c == 0;

@@ -77,6 +77,8 @@ MountNamespace* allocate_namespace() {
 }
 
 MountView* allocate_view(const Path& root, const Path& covered, unsigned restrictions = 0) {
+    if (!prepare_mount_ancestry(*root->node->mount))
+        return nullptr;
     if (!charge(view_count, max_retained_mount_views))
         return nullptr;
     auto* storage = memory::allocate(sizeof(MountView), alignof(MountView));
@@ -282,15 +284,13 @@ long namespace_detach(MountNamespace& space, const Path& attachment) {
 
 long namespace_resolve(MountNamespace& space, const Path& base, const char* name, Path& result,
                        const security::Credentials* credentials, bool confined, bool follow_final) {
-    NamespaceRead ancestry;
-    Read topology(space);
+    NamespaceRead ancestry(&space, base);
     return resolve_scoped_locked(space.topology, base, name, result, credentials, confined,
                                  follow_final);
 }
 
 long namespace_path(MountNamespace& space, const Path& path, char* output, size_t capacity) {
-    NamespaceRead ancestry;
-    Read topology(space);
+    NamespaceRead ancestry(&space, path);
     return path_scoped_locked(space.topology, path, output, capacity);
 }
 

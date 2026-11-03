@@ -185,7 +185,10 @@ void scoped_topology_test() {
 }
 }
 
+void namespace_lock_test();
+
 void namespace_mutation_test() {
+    namespace_lock_test();
     const auto before = namespace_statistics();
     scoped_topology_test();
     mount_namespace_test();

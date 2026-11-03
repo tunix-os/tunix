@@ -234,7 +234,14 @@ operations and future propagation. A readonly devfs still permits device-content
 writes unless nodev rejects the open. Backend enumeration supplies names/cookies;
 the VFS resolves visible inode identity in the descriptor's original published
 attachment tree. Foreign FDs retain that tree; detached roots never reconnect.
-Global ancestry exclusion still spans ordinary walks pending lock migration.
+Scoped walks release global admission before backend lookup/I/O. NamespaceRead
+must receive the base/foreign descriptor paths as well as the selected namespace;
+it pins up to three original trees, locks them by identity and acquires backing
+ancestry leases by address. Never reacquire global admission from a backend while
+holding these local leases. NamespaceWrite retains global publication admission
+and exclusive backing ancestry for mutation; legacy/raw-table fixtures keep the
+global fallback. Drop local locks before namespace pins. test-userspace checks
+peer publication during a paused walk and shared-backing rename exclusion.
 
 Namespace entry takes the process image gate and requires exactly one actual
 kernel task. Libc retires its hidden reaper; it never stops application siblings.

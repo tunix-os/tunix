@@ -131,7 +131,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             node = pin.file->entry;
         }
         // Serialize ACL replacement with pathname authorization and writable opens.
-        vfs::NamespaceWrite topology(mounts);
+        vfs::NamespaceWrite topology(mounts, base, node);
         if (b)
             if (auto error = vfs::resolve_locked(base, name, node, &authority, capability, true,
                                                  nullptr, nullptr, false, mounts))
@@ -269,7 +269,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                 value.fields |= vfs::Attributes::times_now;
         }
         if (timestamp_file.file) {
-            vfs::NamespaceWrite topology(mounts);
+            vfs::NamespaceWrite topology(mounts, timestamp_file.file->entry);
             if (vfs::mount_restrictions(timestamp_file.file->entry) & vfs::mount_readonly)
                 return -TU_EROFS;
             return vfs::attributes_node(*timestamp_file.file->node, value, authority);
@@ -456,7 +456,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             value.uid = uint32_t(b);
             value.gid = uint32_t(c);
         }
-        vfs::NamespaceWrite topology(mounts);
+        vfs::NamespaceWrite topology(mounts, pin.file->entry);
         if (vfs::mount_restrictions(pin.file->entry) & vfs::mount_readonly)
             return -TU_EROFS;
         return vfs::attributes_node(*pin.file->node, value, authority);

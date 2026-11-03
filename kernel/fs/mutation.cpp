@@ -95,7 +95,7 @@ long create_node_locked(const Path& parent, const char* name, uint32_t mode, uns
 
 long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask, const char* target,
                const security::Credentials& credentials, bool confined, MountNamespace* space) {
-    NamespaceWrite topology(space);
+    NamespaceWrite topology(space, base);
     Path p, existing, made;
     char leaf[TU_NAME_MAX + 1];
     bool trailing;
@@ -113,7 +113,7 @@ long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask,
 
 long remove_at(const Path& base, const char* name, bool directory,
                const security::Credentials& credentials, bool confined, MountNamespace* space) {
-    NamespaceWrite topology(space);
+    NamespaceWrite topology(space, base);
     Path p, victim;
     char leaf[TU_NAME_MAX + 1];
     bool trailing;
@@ -132,7 +132,7 @@ long remove_at(const Path& base, const char* name, bool directory,
 long link_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
              bool follow, const security::Credentials& credentials, bool confined,
              MountNamespace* space) {
-    NamespaceWrite topology(space);
+    NamespaceWrite topology(space, base, new_base);
     Path source, p, victim, made;
     char leaf[TU_NAME_MAX + 1];
     bool trailing;
@@ -166,7 +166,7 @@ long link_at(const Path& base, const char* name, const Path& new_base, const cha
 
 long rename_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
                const security::Credentials& credentials, bool confined, MountNamespace* space) {
-    NamespaceWrite topology(space);
+    NamespaceWrite topology(space, base, new_base);
     Path from, to, source, victim;
     char old_leaf[TU_NAME_MAX + 1], new_leaf[TU_NAME_MAX + 1];
     bool old_slash, new_slash;
@@ -223,7 +223,7 @@ long attributes_node(Node& node, const Attributes& value,
 long attributes_at(const Path& base, const char* name, const Attributes& value,
                    const security::Credentials& credentials, bool confined, bool follow,
                    MountNamespace* space) {
-    NamespaceWrite topology(space);
+    NamespaceWrite topology(space, base);
     Path node;
     if (auto error = resolve_locked(base, name, node, &credentials, confined, follow, nullptr,
                                     nullptr, false, space))

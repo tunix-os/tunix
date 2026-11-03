@@ -364,3 +364,31 @@ hardware attempts without PAUSE fallback. Evidence:
 build/namespace-api-{host,reviewed-live,service,auto,masked,root-uefi}.log.
 The remaining work is scoped compatibility publication, the signed provider and
 its port validation, plus removing global ancestry exclusion from ordinary walks.
+
+
+The walk-lock migration replaces the long global ancestry read lease on process
+paths with short admission and ordered local leases. A walk pins its selected
+namespace and up to two original directory-FD namespaces, locks those trees by
+identity, and locks their unique filesystem backings by address. Admission is
+released before backend lookup/readlink/image I/O. Detached paths retain their
+own backing ancestry lock. Namespace/backing sets are bounded and captured eagerly
+(up to 64 attachments per tree); no per-walk heap allocation is required.
+
+Backing ancestry locks are lazily installed before first scoped publication and
+reclaimed with their filesystem mount. Namespace mutation retains global writer
+admission for cover accounting and ordered exclusive backing ancestry leases;
+local readers never reacquire admission. Topology publication takes affected
+local writers without filesystem callbacks. Legacy raw-table/kernel fixtures
+retain global leases. Backend callbacks must not recurse into namespace admission.
+Final namespace pins are released only after all leases are dropped.
+
+The concurrency fixture holds a live scoped read lease while another private
+namespace mounts/unmounts the same shared backing. A concurrent rename of that
+backing remains blocked until the reader finishes; the original name stays stable
+inside the walk. This qualifies lock ordering/progress, not throughput performance.
+
+Walk-lock validation on the 9950X passed: full host tests, BIOS userspace and the
+explicit local-lease/peer-publication/rename fixture, required MWAITX/AUTO/masked
+service execution, and AMD-Vi UEFI ext2-root mutation/persistence with clean
+e2fsck. Required MWAITX recorded hardware attempts without PAUSE fallback.
+Evidence: build/namespace-lock-{host,reviewed-live,service,auto,masked,root-uefi}.log.

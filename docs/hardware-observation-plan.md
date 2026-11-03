@@ -180,5 +180,6 @@ scoped resolver/getcwd now have kernel coverage. Trusted namespace lifetime and
 topology cloning are implemented with retained quotas and revision rollback;
 normal process traversal now carries the imported boot namespace and attachment
 policies. Shared/slave propagation and descriptor-backed process namespace
-cloning/entry are now validated. Scoped mount delegation, provider publication
-and ordinary-walk lock migration remain pending.
+cloning/entry are now validated. Scoped mount delegation and provider publication remain pending. Process walks
+now release global admission before backend I/O and retain ordered namespace/
+backing ancestry leases.

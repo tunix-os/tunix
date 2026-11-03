@@ -19,6 +19,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: scoped attachment traversal, independent views and detach passed' \
 	  --require 'vfs: namespace cloning, identity remap, retained quotas and rollback passed' \
 	  --require 'vfs: shared/slave direction, atomic fanout, quotas and master retirement passed' \
+	  --require 'vfs: local walk leases permit peer publication and exclude backing rename passed' \
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: filesystem context thread/fork/exec ownership passed' \

@@ -52,7 +52,7 @@ creation read umask from this context, independently of credential locking.
 The owning namespace selects absolute lookup, executable interpreters and
 directory enumeration; normal boot imports its selected root/devfs/recovery
 and storage attachments before starting processes. See [the namespace plan](mount-namespaces-plan.md) for pending
-scoped mount authority and lock migration. Process-wide namespace switches
+scoped mount authority and provider publication. Process-wide namespace switches
 require one actual task; native inspect/copy/join handles attenuate independently. Relative directory-FD
 lookup follows the original published attachment tree; absolute lookup uses the
 selected namespace. Detached roots remain disconnected from replacements.
@@ -82,9 +82,10 @@ crossing. `..` at the devfs root returns to `/`; `..` at `/` stays there.
 The root and devfs are explicitly initialized before init. Directory entries,
 nodes and mounts keep boot-long initial owners and immutable metadata. Owning
 paths now protect lookup results, open files and cwd; dynamic objects use explicit
-reclamation callbacks. See [VFS foundations](vfs-foundations.md). Child lookup/enumeration scan the small bootstrap table. A shared topology lease
-protects walks against rename/mount changes; managed directories have individual
-mutation locks. Enumeration returns copied records and releases namespace locks
+reclamation callbacks. See [VFS foundations](vfs-foundations.md). Child lookup/enumeration scan the small bootstrap table. Scoped walks briefly pin the selected and original-FD namespaces under global
+admission, then retain ordered local topology and backing ancestry leases. They
+hold no global lock across backend lookup/I/O. Rename takes the backing writer;
+managed directories also retain individual mutation locks. Enumeration returns copied records and releases namespace locks
 before user copyout. `Filesystem` lookup/enumeration operations and
 file `Operations` are separate backend interfaces. A bootstrap device registry
 associates names and major/minor identifiers with character-device operations.

@@ -6,9 +6,9 @@ struct TopologySnapshot;
 
 // Attachment index for one namespace. This layer owns publication pins, not
 // filesystem contents. It deliberately has no allocator or backend callbacks.
-// MountNamespace supplies its local topology lock. During migration all callers
-// also serialize edits with NamespaceWrite and walks with NamespaceRead; this
-// protects shared dentry ancestry and cross-view cover accounting.
+// MountNamespace supplies its local topology lock. NamespaceRead pins selected
+// and original-FD trees and keeps backing ancestry stable after releasing global
+// admission. NamespaceWrite serializes edits and cross-view cover accounting.
 // Remove transfers the publication pin for release after unlocking. Empty the
 // table before destroying it: final backend reclamation must never occur inside
 // a topology transaction. Views have one publication lifetime, even after detach.
@@ -73,7 +73,7 @@ struct TopologySnapshot {
 };
 
 // Relative descriptor walks retain the original published attachment tree.
-// The ancestry lease protects the borrowed publication pointer through lookup.
+// Global admission or the pinned original namespace lease protects publication.
 // Once detached, a view cannot discover replacement mounts or escape its root.
 Path cross_published(const Path&);
 Path parent_published(const Path&);
