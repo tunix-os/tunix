@@ -102,34 +102,40 @@ but retain `-j2` for service-execution targets. Performance VMs stay sequential
 and isolated from builds. Record completed slices here without duplicating their
 contracts or leaving completed work described as pending.
 
-Step 1 is complete: the reference service uses a reusable process-private
-notification helper over nonblocking CLOEXEC pipes. An atomic pending latch
-coalesces publications; drain/clear precedes every covered-queue scan. Host tests
-use actual pipes to cover burst coalescing, saturation and concurrent publication
-against poll enrollment. Shared event enrollment, combined hardware waits,
-asynchronous dependencies and loadable adapters remain subsequent steps.
+Step 1 is complete: the reference service's pipe backend uses a reusable
+process-private notifier. An atomic pending latch coalesces publications;
+drain/clear precedes every covered-queue scan. ASan/UBSan host tests cover burst
+coalescing, saturation and concurrent publication against poll enrollment. Live
+required-MWAITX/AUTO/masked execution and the production demo passed; original
+evidence is under `build/notification-*.log`.
 
-Validation on the 9950X passed `test-service-notification` with ASan/UBSan,
-`test-service-execution` under required MWAITX, AUTO and masked fallback, and
-the production `test-service-demo`. Existing live enrollment/saturation and
-startup-quota rollback fixtures also passed. Required MWAITX recorded qualified
-common-TSC, 1751 worker/261 dispatcher hardware attempts and zero PAUSE fallback;
-these qualify existing synchronization helpers, not a new hardware notifier.
-Logs are under `build/notification-*.log`.
+Step 2's native [shared events](service-events.md) combine an owning shared
+futex-key subscription, ordinary poll descriptors and an absolute deadline. The
+cooperative helper integrates qualified hardware waits and arm/recheck without
+a separate endpoint/authority registry. Full host, BIOS userspace, required/AUTO/
+masked execution, required-MWAITX UEFI and production demo passed. The standalone
+combined-wait fixture recorded 1036 hardware attempts and zero pauses in required
+runs; masked AUTO recorded zero hardware attempts (`build/event-*.log`).
 
-Step 2 foundation is implemented: [shared events](service-events.md) combine an
-owning shared futex-key subscription, ordinary poll descriptors and an absolute
-deadline. The cooperative userspace helper integrates qualified hardware waits
-and an arm/recheck protocol. This avoids a separate endpoint/authority registry.
-The reference runtime retains its existing copied-control protocol and pipe
-completion notifier; cross-service shared-queue rollout remains to be integrated
-with step 3's dependent-request ownership and bounded resource policy. UINTR
-remains unavailable on this host and no performance result is implied.
+The reference dispatcher now defaults to a private shared completion event for
+its own workers, with an explicit coalescing-pipe configuration retained. It
+waits on event/listener/client/stop/deadline together. Clients retain separately
+authorized copied control; they never access the aggregate. The one shared page
+uses existing object quotas and survives until worker quiescence. Both backends
+have deterministic enrollment races and real startup-resource failure coverage.
+This is internal completion-queue integration, not a new cross-trust ring protocol.
 
-Step 2 foundation validation passed the full host suite, live BIOS userspace,
-required-MWAITX/AUTO/masked service execution, required-MWAITX UEFI service launch,
-and the production service demo. The combined-wait fixture itself recorded 1036
-hardware attempts and zero pauses in required BIOS/UEFI runs; masked AUTO recorded
-zero hardware attempts. Evidence is under `build/event-*.log`. This validates the
-native combined wait and cooperative helper, not a migrated multi-client protocol
-or physical N100 WAITPKG delivery.
+Runtime integration passed the full host suite, BIOS userspace,
+required-MWAITX/AUTO/masked BIOS service execution, required-MWAITX UEFI service
+launch, the production demo and
+AMD-Vi device-userspace execution. UEFI recorded 581 combined waits, 66 event-ready
+returns and 2496 dispatcher hardware-helper attempts with zero PAUSE fallback.
+Masked AUTO recorded zero hardware attempts in both workers and dispatcher.
+These counters establish execution, not latency or time actually parked. Evidence
+is under `build/completion-*.log`.
+
+Next: step 3's bounded asynchronous dependency/continuation ownership, then
+measurements and optional adapter code lifetime. Cross-provider shared controls
+need separate admitted lifetime and authority; no writable event is shared across
+untrusted providers. UINTR remains unavailable on this host, and these functional
+runs do not establish physical N100 WAITPKG behavior or a performance result.

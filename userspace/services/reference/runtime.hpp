@@ -40,6 +40,9 @@ struct Config {
     unsigned workers{worker_limit};
     unsigned slots{max_slots};
     unsigned setup_timeout_ms{2000};
+    // Private worker -> dispatcher event; clients cannot access its state.
+    // False selects the coalescing pipe backend explicitly (no auto fallback).
+    bool shared_completion_event{true};
     Usage budget{connection_limit * max_slots, 8 * 1024 * 1024, 2 * connection_limit* max_slots};
 #if TUNIX_SELF_TESTS
     bool fail_snapshot_allocation{};
@@ -51,6 +54,8 @@ struct Config {
 
 #if TUNIX_PERF_TESTS
 struct TransportStatistics {
+    // Poll attempts include the dispatcher's combined event/FD wait calls;
+    // neither count proves that the thread actually parked.
     uint64_t sends{}, receives{}, polls{}, sent_bytes{}, received_bytes{};
 };
 #endif
@@ -58,6 +63,7 @@ struct TransportStatistics {
 struct Statistics {
     uint64_t accepted{}, completed{}, cancelled{}, expired{}, rejected{}, disconnected{};
     uint64_t peak_requests{}, send_blocked{}, notification_full{}, counter{};
+    uint64_t completion_waits{}, completion_event_wakes{};
     Usage remaining{};
     unsigned workers_started{};
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS

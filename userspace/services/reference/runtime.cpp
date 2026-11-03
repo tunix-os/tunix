@@ -1,4 +1,4 @@
-#include "../notification.hpp"
+#include "../completion_notification.hpp"
 #include "runtime.hpp"
 #include <tunix/ipc.h>
 #include <sys/socket.h>
@@ -91,7 +91,7 @@ struct Server {
     pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
     pthread_cond_t work = PTHREAD_COND_INITIALIZER;
     Connection connections[connection_limit];
-    tunix::service::Notification notification;
+    tunix::service::CompletionNotification notification;
     bool stopping{};
     unsigned next_connection{};
     unsigned next_dispatch{};
@@ -586,19 +586,18 @@ int dispatch(Server& s, int listener, int stop_fd) {
 
         pollfd events[3 + connection_limit]{
             {listener, POLLIN, 0}, {stop_fd, POLLIN, 0}, {s.notification.reader(), POLLIN, 0}};
-        int timeout = -1;
+        uint64_t deadline = UINT64_MAX;
         for (unsigned i = 0; i < connection_limit; ++i) {
             auto& c = s.connections[i];
             if (c.fd >= 0 && c.setup != SetupPhase::active) {
-                const int left = milliseconds_left(c.setup_deadline);
-                if (!left) {
+                if (monotonic_ns() >= c.setup_deadline) {
                     s.disconnect(c);
                     s.lock();
                     s.reap();
                     s.unlock();
                     s.reclaim();
-                } else if (timeout < 0 || left < timeout) {
-                    timeout = left;
+                } else if (c.setup_deadline < deadline) {
+                    deadline = c.setup_deadline;
                 }
             }
             short mask = c.rejecting || c.setup == SetupPhase::offer ? 0 : POLLIN;
@@ -613,13 +612,19 @@ int dispatch(Server& s, int listener, int stop_fd) {
 #if TUNIX_PERF_TESTS
         ++s.statistics.transport.polls;
 #endif
-        const int result = poll(events, 3 + connection_limit, timeout);
+        bool completion_ready;
+        if (s.config.shared_completion_event)
+            ++s.statistics.completion_waits;
+        const int result = s.notification.wait(events, 3 + connection_limit, deadline,
+                                                completion_ready);
         if (result < 0) {
             if (errno == EINTR) {
                 continue;
             }
             return errno;
         }
+        if (completion_ready)
+            ++s.statistics.completion_event_wakes;
         if (events[1].revents) {
             return 0;
         }
@@ -699,7 +704,7 @@ int run_service(int listener, int stop_fd, const Config& config, Statistics& sta
     auto& s = *new (allocation) Server(config);
     pthread_t workers[worker_limit];
     unsigned started = 0;
-    int error = s.notification.initialize();
+    int error = s.notification.initialize(config.shared_completion_event);
     if (!error) {
         for (; started < config.workers; ++started) {
             error = pthread_create(&workers[started], nullptr, worker, &s);

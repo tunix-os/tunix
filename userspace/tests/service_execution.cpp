@@ -19,6 +19,7 @@ constexpr int wait_mode = TUNIX_SERVICE_TEST_WAIT;
 constexpr const char* wait_names[]{"auto", "park", "pause", "mwaitx", "waitpkg"};
 static_assert(wait_mode >= TUNIX_SYNC_AUTO && wait_mode <= TUNIX_SYNC_WAITPKG);
 tunix_sync_stats worker_waits{}, dispatcher_waits{};
+uint64_t completion_waits{}, completion_event_wakes{};
 
 void accumulate(tunix_sync_stats& total, const tunix_sync_stats& sample) {
     total.waits += sample.waits;
@@ -155,7 +156,7 @@ struct Harness {
 };
 
 Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0,
-              int existing_scope = -1, bool fail_snapshot = false) {
+              int existing_scope = -1, bool fail_snapshot = false, bool shared_completion = true) {
     static uint64_t next_instance = 73;
     const uint64_t instance = next_instance++;
     const int scope = existing_scope >= 0 ? fcntl(existing_scope, F_DUPFD_CLOEXEC, 0)
@@ -182,6 +183,7 @@ Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0
         config.setup_timeout_ms = 500;
         config.budget.requests = request_limit;
         config.fail_snapshot_allocation = fail_snapshot;
+        config.shared_completion_event = shared_completion && race != 8;
         Gates gates{events[1], unblock[0], resume[0], race};
         if (gates_enabled) {
             config.gate = gate;
@@ -227,6 +229,8 @@ Statistics finish(Harness& h, bool request_stop = true) {
           "fixed workers and exact credit reclamation");
     accumulate(worker_waits, statistics.worker_waits);
     accumulate(dispatcher_waits, statistics.dispatcher_waits);
+    completion_waits += statistics.completion_waits;
+    completion_event_wakes += statistics.completion_event_wakes;
     check(tunix_service_connect(h.scope, "reference", SOCK_NONBLOCK) == -1 && errno == ENOENT,
           "listener name retired");
     close(h.scope);
@@ -548,9 +552,13 @@ void shutdown_in_flight() {
 }
 
 void completion_enrollment() {
-    const unsigned races[]{1, 2, 8};
-    for (unsigned race : races) {
-        auto h = start(true, 32, race);
+    // Both backends must survive publication after scanning and before park.
+    // Saturation is meaningful only for the explicitly selected pipe backend.
+    const unsigned races[]{1, 2, 8, 1, 2};
+    for (unsigned fixture = 0; fixture < 5; ++fixture) {
+        const auto race = races[fixture];
+        const bool shared = fixture >= 3;
+        auto h = start(true, 32, race, -1, false, shared);
         auto client = connect(h);
         submit(client, {1, 1, 0}, 32);
         check(receive(client).record.kind == Kind::accepted, "race request accepted");
@@ -579,6 +587,9 @@ void completion_enrollment() {
         const auto statistics = finish(h);
         check(statistics.accepted == 1 && statistics.completed == 1,
               "completion survived notification/enrollment race");
+        check(shared ? statistics.completion_waits && statistics.completion_event_wakes
+                     : !statistics.completion_waits && !statistics.completion_event_wakes,
+              "selected completion backend exercised");
         check(race != 8 || statistics.notification_full == 1,
               "saturated notification pipe preserves ledger completion");
     }
@@ -1052,7 +1063,11 @@ unsigned available_descriptors() {
 }
 
 void service_startup_limits() {
-    for (unsigned admitted = 0; admitted <= 2; ++admitted) {
+    // Two worker-quota failures and descriptor exhaustion for each backend,
+    // followed by shared-object exhaustion before any worker is started.
+    for (unsigned fixture = 0; fixture < 7; ++fixture) {
+        const bool shared = fixture >= 3;
+        const unsigned admitted = fixture == 6 ? 3 : fixture % 3;
         const pid_t child = fork();
         check(child >= 0, "startup limit child");
         if (!child) {
@@ -1066,6 +1081,7 @@ void service_startup_limits() {
             tunix_task_usage baseline{}, after{};
             check(!tunix_get_task_usage(&baseline), "startup task baseline");
             const unsigned descriptors = available_descriptors();
+            const unsigned objects = available_shared_objects();
             const int scope = tunix_service_scope(O_CLOEXEC);
             int stop[2];
             check(scope >= 0 && !pipe2(stop, O_CLOEXEC), "startup resources");
@@ -1074,12 +1090,14 @@ void service_startup_limits() {
             check(listener >= 0, "startup listener");
             int held[256];
             unsigned count = 0;
+            int held_objects[16];
+            unsigned object_count = 0;
             if (admitted < 2) {
                 const rlimit limit{baseline.process_tasks + admitted, RLIM_INFINITY};
                 check(!setrlimit(RLIMIT_TUNIX_THREADS, &limit), "limit service worker admission");
-            } else {
-                // Leave one FD slot, so notification pipe creation must roll back
-                // its partial descriptor reservation without starting any worker.
+            } else if (admitted == 2) {
+                // Pipe creation needs two slots; shared setup needs one.
+                // Neither failure may publish a worker or retain a descriptor.
                 while (count < 256) {
                     const int fd = fcntl(1, F_DUPFD_CLOEXEC, 3);
                     if (fd < 0) {
@@ -1089,13 +1107,21 @@ void service_startup_limits() {
                     held[count++] = fd;
                 }
                 check(count && count < 256, "bounded startup descriptor fill");
-                close(held[--count]);
+                if (!shared)
+                    close(held[--count]);
+            } else {
+                while (object_count < objects) {
+                    const int fd = tunix_shm_create(4096, O_CLOEXEC);
+                    check(fd >= 0, "reserve completion object quota");
+                    held_objects[object_count++] = fd;
+                }
             }
             Config config{};
+            config.shared_completion_event = shared;
             config.allowed_uid = geteuid();
             Statistics stats{};
             check(run_service(listener, stop[0], config, stats) ==
-                          (admitted < 2 ? int(EAGAIN) : int(EMFILE)) &&
+                          (admitted < 2 ? int(EAGAIN) : admitted == 2 ? int(EMFILE) : int(ENFILE)) &&
                       stats.workers_started == (admitted < 2 ? admitted : 0) && !stats.accepted &&
                       !stats.remaining.requests && !stats.remaining.bytes &&
                       !stats.remaining.responses,
@@ -1103,12 +1129,15 @@ void service_startup_limits() {
             for (unsigned i = 0; i < count; ++i) {
                 close(held[i]);
             }
+            for (unsigned i = 0; i < object_count; ++i)
+                close(held_objects[i]);
             check(tunix_service_connect(scope, "startup", SOCK_NONBLOCK) == -1 && errno == ENOENT,
                   "failed startup retires published listener");
             close(stop[0]);
             close(stop[1]);
             close(scope);
-            check(available_descriptors() == descriptors && !tunix_get_task_usage(&after) &&
+            check(available_descriptors() == descriptors && available_shared_objects() == objects &&
+                      !tunix_get_task_usage(&after) &&
                       after.process_tasks == baseline.process_tasks &&
                       after.process_bytes == baseline.process_bytes,
                   "startup restores descriptor and charged task baselines");
@@ -1312,7 +1341,8 @@ void shared_client_death() {
     check(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
           "client mapping/descriptor retirement");
     check(read_byte(h.events) == 'X', "service saw EOF before workers resume");
-    check(available_shared_objects() + 2 == baseline, "executing workers retain both pool objects");
+    check(available_shared_objects() + 3 == baseline,
+          "executing workers retain both pools and private completion event");
     release_workers(h);
     const auto statistics = finish(h);
     check(statistics.accepted == 3 && statistics.counter == 2 && statistics.completed == 2 &&
@@ -1379,7 +1409,8 @@ void inherited_endpoint_lifetime() {
     uint8_t byte = 1;
     check(write(command[1], &byte, 1) == 1 && read_byte(h.events) == 'L',
           "process death is not endpoint death");
-    check(available_shared_objects() + 2 == baseline, "inherited mappings remain charged");
+    check(available_shared_objects() + 3 == baseline,
+          "inherited pools and live service completion event remain charged");
     byte = 2;
     check(write(command[1], &byte, 1) == 1, "close final inherited owner");
     close(command[1]);
@@ -1562,6 +1593,7 @@ extern "C" void service_execution_tests() {
     // just before its loop. Qualification probes cannot satisfy execution totals.
     check(!tunix_sync_set_wait(wait_mode), "select required service wait mode");
     worker_waits = dispatcher_waits = {};
+    completion_waits = completion_event_wakes = 0;
     clients_and_setup();
     cancellation_and_pressure();
     shutdown_in_flight();
@@ -1584,6 +1616,9 @@ extern "C" void service_execution_tests() {
     mixed_client_progress(true);
     printf("userspace: service mixed-client progress passed\n");
     printf("userspace: service shared pools/lifecycle/retention passed\n");
+    printf("service-execution: completion-waits=%llu event-wakes=%llu\n",
+           (unsigned long long)completion_waits, (unsigned long long)completion_event_wakes);
+    check(completion_waits && completion_event_wakes, "real shared completion waits and wakes");
     const uint64_t hardware = worker_waits.hardware_attempts + dispatcher_waits.hardware_attempts;
     const uint64_t pauses = worker_waits.pauses + dispatcher_waits.pauses;
     printf("service-execution: wait mode=%s worker-hardware=%llu dispatcher-hardware=%llu "
@@ -1591,8 +1626,9 @@ extern "C" void service_execution_tests() {
            wait_names[wait_mode], (unsigned long long)worker_waits.hardware_attempts,
            (unsigned long long)dispatcher_waits.hardware_attempts, (unsigned long long)pauses,
            (unsigned long long)worker_waits.waits, (unsigned long long)dispatcher_waits.waits);
-    check(!required || (worker_waits.hardware_attempts && !pauses),
-          "required backend executed in service workers without PAUSE fallback");
+    check(!required || (worker_waits.hardware_attempts && dispatcher_waits.hardware_attempts &&
+                          !pauses),
+          "required backend executed in workers and dispatcher without PAUSE fallback");
     check(wait_mode != TUNIX_SYNC_PARK || (!hardware && !pauses),
           "PARK profile avoids brief waits");
     check(wait_mode != TUNIX_SYNC_PAUSE || (!hardware && (info.cpus < 2 || pauses)),

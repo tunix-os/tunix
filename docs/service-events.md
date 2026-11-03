@@ -81,8 +81,17 @@ Ordinary futex and poll regression tests run alongside it. The kernel mapping
 implementation separately qualifies retained shared-key backing lifetime; the
 fixture does not force a concurrent consumer unmap during admission.
 
-The reference service still uses the process-private coalescing pipe helper for
-its completion queue. This combined primitive is available for shared-queue
-integration and the dependent-request runtime in
-[the development plan](service-notifications-plan.md). It does not silently
-change that service's setup quotas or its copied-control wire protocol.
+The reference runtime uses `CompletionNotification` for its trusted workers'
+completion ledgers. The default owns one shared page and captures the event before
+each scan; combined waits cover completion, listener, client control, stop and
+setup deadlines. `Config::shared_completion_event=false` selects the existing
+coalescing pipe backend explicitly. Both backends have deterministic enrollment
+race and real startup-quota failure tests. Shared backing is retained through
+worker joins and reclaimed on initialization failures and shutdown. The runtime
+records combined-wait and event-wake counts, alongside existing per-dispatcher
+hardware-helper counters. See [service execution](service-execution.md).
+
+Client control records still use their separately authorized copied transport.
+A private worker event does not authorize a multi-provider writable aggregate
+or change the client wire protocol. Cross-trust queue integration and dependent
+request ownership remain in [the development plan](service-notifications-plan.md).

@@ -208,6 +208,11 @@ The internal SharedEvent helper requires one consumer and cooperating producers;
 it is not an aggregate trusted across hostile providers. Run test-userspace and
 required/AUTO/masked service profiles after wait changes; require the event marker
 and actual helper hardware attempts for required profiles.
+The reference dispatcher defaults to a private shared completion event (one
+page/object charged to existing quotas); Config::shared_completion_event=false
+explicitly selects the pipe backend. Capture before scanning, join all producers
+before unmapping, and preserve absolute setup deadlines. Clients never receive
+this aggregate. Its combined-wait count is separate from libc futex park counts.
 
 Follow `docs/mount-namespaces-plan.md`. Approved scope: all threads in a Process
 share its filesystem view; switching requires exactly one kernel-visible thread

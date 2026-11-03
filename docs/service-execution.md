@@ -223,26 +223,36 @@ service-owned resources and intentionally retained peer references.
 
 ## Waits, multiplexing, and worker dispatch
 
-The initial dispatcher uses `poll` on the listener, connection control endpoints,
-and a private completion-notification pipe. All network-facing terminology here
-refers to existing local sequenced-packet IPC, not a network socket design.
-Use DONTWAIT operations after readiness, handle EAGAIN, and request POLLOUT only
-while a bounded outbox contains records. POLLHUP does not discard queued terminal
-records; drain available input before final peer-loss handling.
+The dispatcher combines a private shared completion event with listener,
+connection control endpoints and the stop descriptor using `tunix_wait_events`.
+All network-facing terminology here refers to existing local sequenced-packet
+IPC, not a network socket design. Use DONTWAIT operations after readiness,
+handle EAGAIN, and request POLLOUT only while a bounded outbox contains records.
+POLLHUP does not discard queued terminal records; drain available input before
+final peer-loss handling.
 
 Workers block on a private condition variable when no job is available. A worker
-publishes completion to a bounded private queue and then uses the reusable
-`userspace/services/notification.hpp` notifier. Its atomic pending latch coalesces
-concurrent publications into a nonblocking pipe notification. Queue state is
-authoritative; pipe bytes only prompt a scan. The dispatcher drains the pipe and
-clears the latch before inspecting covered queues, never after inspecting them.
-Publication before the clear is covered by that scan; publication after it posts
-another byte. A delayed writer may cause an extra scan. Notification descriptors
-and storage outlive all workers; this helper is currently process-private.
-If the pipe is full, an existing readable notification already covers the pending
-scan. Never busy-retry a notification write or block holding the queue lock.
-The dispatcher drains notifications and checks completion queues before its next
-poll; race tests must verify publication against pipe drain and poll enrollment.
+publishes completion to its bounded ledger, drops the queue lock, then advances
+`CompletionNotification`'s event. Only trusted in-process workers share the event;
+clients cannot map it. The dispatcher captures its sequence BEFORE scanning
+queues, briefly waits with the qualified MWAITX/WAITPKG helper, then arms/rechecks
+and parks on event/control/deadline sources together. Queue state is authoritative;
+coalesced or spurious notifications only prompt a scan. Setup deadlines remain
+absolute across reinspection; idle services do not periodically scan queues.
+
+The default consumes one shared object/page per running service, charged to
+existing kernel quotas. Setup temporarily needs one descriptor, closed once the
+mapping owns the backing. Initialization failure starts no workers; partial worker
+startup joins admitted workers before unmapping the event. Normal shutdown joins
+all workers before destroying notification backing. The live runtime must not be
+forked; ordinary shared mappings would retain shared state in the child.
+
+`Config::shared_completion_event=false` explicitly selects the coalescing pipe
+backend. Its pending latch is cleared after a bounded drain and BEFORE the queue
+scan. Publication before the clear is covered by that scan; publication after it
+posts another byte. A full pipe already guarantees readiness, so writers never
+busy-retry EAGAIN. Backend resource failures are reported; there is no silent
+fallback that changes quotas. Both paths use the same queue and teardown rules.
 
 Dispatch rotates among connections and limits records processed per pass. Worker
 selection uses a bounded per-connection rotation, so one client's backlog cannot
@@ -582,18 +592,21 @@ restores descriptor/object capacity. Injection state and callback fields are
 absent when SELF_TESTS=0. These cases validate rollback, not every possible kernel
 allocation failure or physical-page accounting.
 
-The completion-enrollment test also holds the dispatcher after notification drain,
+The pipe completion-enrollment test also holds the dispatcher after notification drain,
 then fills the actual nonblocking notification pipe before a worker publishes its
 one-byte wake. The ordinary write must hit EAGAIN exactly once. Resuming the
 dispatcher still delivers the authoritative ledger result and reclaims credits.
 This tests real pipe saturation without relying on probabilistic background load.
 
-Startup tests also use actual kernel quotas in isolated child processes. After
+Startup tests use actual kernel quotas in isolated child processes for both backends. After
 warming libc's permanent retirement helper, task limits admit zero or one of the
 two service workers. Both EAGAIN paths must join any worker that started and
 restore the original process task count and charged task bytes. A separate case
 leaves just one descriptor slot, forcing notification-pipe creation to fail with
-EMFILE. It verifies descriptor rollback and listener-name retirement. The helper
+EMFILE. Shared-event cases exhaust all descriptor slots or the shared-object quota
+and verify failure before workers start, exact quota recovery and listener-name
+retirement. Both paths retain tests for completion publication after scanning
+and just before wait enrollment. The helper
 itself remains part of the explicit baseline; this is not a claim that libc caches
 or all kernel memory disappear after each invocation.
 

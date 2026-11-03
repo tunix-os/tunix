@@ -90,13 +90,25 @@ fills the byte queue and verifies this policy and draining terminal records befo
 An indefinitely non-reading peer may retain its bounded quota; there is no
 established-connection eviction timer or CPU-share guarantee.
 
-Workers publish terminal state under the mutex, unlock, then write one byte to a
-private nonblocking pipe. EAGAIN means an existing readable notification covers
-the next scan. The dispatcher drains up to 256 bytes before checking ledger state
-and constructing its next poll set. It watches POLLOUT only when an outbox has
-pending work. The completion ledger remains authoritative; no separate allocating
-completion queue exists. A gate test covers publication after notification drain
-and after the readiness snapshot but before poll enrollment.
+Workers publish terminal state under the mutex, unlock, then publish the private
+`CompletionNotification`. Its default shared event owns one page/object charged
+to ordinary shared-object quotas; its setup FD is closed after mapping. The
+consumer captures the sequence before scanning the ledger, then waits on the
+event together with listener/control/stop descriptors and absolute setup
+deadlines. Brief waits use the existing qualified hardware helper before kernel
+parking. Only trusted in-process workers access the event; no client receives it.
+
+Set `Config::shared_completion_event=false` for the coalescing nonblocking pipe
+backend. Drain/clear precedes the scan; EAGAIN on publish is already covered by
+readiness. Both paths keep the completion ledger authoritative and join all
+workers before releasing notification backing. Neither allows a live runtime
+to be forked. Gate tests cover publication after scanning and before enrollment;
+startup tests cover worker, descriptor and shared-object quota rollback.
+
+Statistics include combined completion waits and event-ready returns. The
+existing dispatcher hardware counters include qualified brief waits. Libc futex
+park counters do not include native combined waits, and a combined-wait call need
+not actually park when a descriptor/event is already ready.
 
 Transform XORs each opaque input byte with 0x5a and requires sufficient output
 capacity. Counter takes no input, needs eight output bytes, increments a serialized
@@ -307,8 +319,9 @@ process-death notification or remote-map revocation.
 Pool setup injection exists only under SELF_TESTS. Eight creation/seal/map/rights
 steps and two receiver map steps exercise rollback against real descriptor and
 shared-object quotas. A dispatcher snapshot-allocation failure leaves copied
-clients usable. A held-dispatcher gate fills the real notification pipe and checks
-that EAGAIN coalesces a wake without losing the ledger completion.
+clients usable. With the pipe backend selected, a held-dispatcher gate fills the
+real notification pipe and checks that EAGAIN coalesces a wake without losing the
+ledger completion.
 
 PERF_TESTS adds thread-local wait counters, aggregated worker/dispatcher scheduled
 guest time, and owner-local transport send/receive/poll attempts and transferred

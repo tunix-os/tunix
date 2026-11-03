@@ -83,8 +83,11 @@ count helper attempts, not retired instructions. Statistics snapshots themselves
 add diagnostic overhead, including a final snapshot under the worker mutex.
 
 Transport counters count send/recv/poll attempts, including failed attempts, and
-positive transferred bytes. They exclude client setup, close, clock, futex and
-allocator syscalls; dispatcher counts include HELLO/READY/OFFER. Shared mode still
+positive transferred bytes. `server_poll_calls` also counts the dispatcher's
+combined event/FD waits; these calls may return immediately. Libc futex-park
+counters exclude these native combined waits. Transport counters exclude client
+setup, close, clock, futex and allocator syscalls; dispatcher counts include
+HELLO/READY/OFFER. Shared mode still
 sends SUBMIT/ACCEPTED/TERMINAL/RELEASE records. Exactly 160 bytes travel in each
 direction per measured shared request, versus 160 + payload bytes for copied mode.
 This is record traffic, not total memory-copy work: shared mode still copies client
@@ -93,7 +96,8 @@ real work in both modes.
 
 Peak logical requests and configured shared-pool/snapshot bytes are recorded.
 They exclude the fixed service object (which retains copied storage even in shared
-mode), libc/kernel bookkeeping, stacks, allocator caching and lazy residency.
+mode), its private completion-event page, libc/kernel bookkeeping, stacks,
+allocator caching and lazy residency.
 They are not physical-memory high-water measurements. Page-fault counts, detailed
 copy attribution and per-worker rather than aggregate CPU distribution remain
 instrumentation extensions; no kernel ABI was changed for this baseline.
