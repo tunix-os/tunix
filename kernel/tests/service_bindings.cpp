@@ -114,6 +114,10 @@ void Pool::self_test() {
                   state.server->live_service_mappings == 3);
             // Retirement must use prepaid storage, including uncertain detach.
             user::test_vm_allocations(0, 0);
+            const auto identity = pool.bindings_[0].identity;
+            check(pool.release(*process, UINT64_MAX) == -TU_ENOENT);
+            check(pool.release(*process, identity) == 0);
+            check(pool.release(*process, identity) == -TU_ENOENT);
             pool.retire_process(*process);
             user::test_vm_allocations(SIZE_MAX, SIZE_MAX);
         }

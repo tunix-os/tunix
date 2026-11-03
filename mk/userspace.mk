@@ -18,7 +18,7 @@ $(BUILD_DIR)/generated/busybox_applets.inc: ports/busybox/applets tools/busybox_
 USER_FLAGS := -m64 -march=x86-64-v3 -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE \
   -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -fcf-protection=return -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
-USER_COMMON := $(BUILD_DIR)/userspace/libc/service_dispatch.o $(BUILD_DIR)/userspace/libc/stream_direct.o $(BUILD_DIR)/userspace/libc/loader.o $(BUILD_DIR)/userspace/libc/usage.o $(BUILD_DIR)/userspace/libc/terminal_direct.o $(BUILD_DIR)/userspace/libc/checked_copy.o $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o \
+USER_COMMON := $(BUILD_DIR)/userspace/libc/service_adapters.o $(BUILD_DIR)/userspace/libc/service_dispatch.o $(BUILD_DIR)/userspace/libc/stream_direct.o $(BUILD_DIR)/userspace/libc/loader.o $(BUILD_DIR)/userspace/libc/usage.o $(BUILD_DIR)/userspace/libc/terminal_direct.o $(BUILD_DIR)/userspace/libc/checked_copy.o $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o \
   $(BUILD_DIR)/userspace/libc/directory.o $(BUILD_DIR)/userspace/libc/thread.o \
   $(BUILD_DIR)/userspace/libc/sync.o $(BUILD_DIR)/userspace/libc/wait.o \
   $(BUILD_DIR)/userspace/libc/wait_x86.o $(BUILD_DIR)/userspace/libc/ring.o $(BUILD_DIR)/userspace/libc/named_semaphore.o

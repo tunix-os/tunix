@@ -114,6 +114,7 @@ public:
     }
 };
 
+Result loadable(int, void*, const void*, size_t, bool);
 extern const Adapter terminal_adapter;
 extern const Adapter stream_adapter;
 }

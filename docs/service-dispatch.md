@@ -1,7 +1,8 @@
 # Service-backed libc I/O
 
-Ordinary libc `read`/`write` select built-in adapters for kernel-enrolled service
-bindings. Terminal I/O and the independent echo-stream fixture use this path.
+Ordinary libc `read`/`write` select trusted local adapters for kernel-enrolled service
+bindings. Explicitly registered loadable adapters precede built-ins; there is no
+automatic provider-supplied library loading. Terminal I/O and the independent echo-stream fixture use this path.
 Native syscalls keep the same descriptor operations, including blocking and
 nonblocking behavior, access modes, per-FD rights and kernel poll aggregation.
 There is no service-injected code, new vDSO or implicit dynamic-library loading.
@@ -148,3 +149,70 @@ Prepared retirement runs with allocation budgets at zero, including unconfirmed
 detach with retained inert server mappings. Full validation also includes required MWAITX,
 AUTO and masked service execution, USB shell, UEFI pixels and ext2-root persistence.
 These are functional emulator results, not physical-machine or performance claims.
+
+
+## Explicit loadable adapters
+
+`<tunix/service_adapter.h>` exposes version 1 registration/unregistration. A caller
+loads its own native DSO with `dlopen`, obtains a callback descriptor and registers
+it with that live handle. Registration copies the descriptor and validates every
+callback address in an executable segment of the ready module/dependency closure
+under the loader lock. An independent handle pins that closure through all calls
+and cleanup. Closing the application's handle cannot override this pin. Static
+applications keep built-ins; authenticated service roles retain loader refusal.
+
+Sixteen stable libc-owned slots use nonrecycled 32-bit generations and a combined
+atomic generation/admission/count word. A stale reader cannot enter a reused
+slot. The hot path takes no loader/registry lock. With no active registration it
+adds only an atomic empty check, with no syscall. Opted-in loadable dispatch
+currently checks the process ID after admitting each candidate through the native
+query so
+raw fork and cross-process CLONE_VM cannot invoke copied callbacks. This adds an identity
+syscall per candidate to this optional path; built-in terminal/stream dispatch is unchanged.
+Eliminating that query would require a kernel-published process-lifetime marker,
+which is not introduced as part of this registration contract.
+
+Read/write callbacks are trusted in-process code and must be async-signal-safe,
+return normally, validate real descriptor authority through enrollment, and use
+recoverable copies for caller buffers. TLS admission suppresses recursive loaded
+callbacks (including signal reentry) in favor of built-ins/native I/O. It cannot
+make an arbitrary unsafe callback signal-safe. NOT_SUBMITTED permits another
+adapter to probe; REJECTED means a selected backend proved no effects and goes
+straight to native fallback. COMPLETED and UNKNOWN never replay. Invalid result
+sizes, reserved fields and states become EIO/unknown. Nonlocal exits can retain
+an admission count; they cannot make code safe to unload.
+
+Unregister closes admission atomically. Active calls yield EBUSY immediately;
+retry after they return. The retire callback then runs outside both locks and
+must retire all owned bindings/asynchronous work. Any nonzero error retains the
+code pin and closed admission for retry. Only successful cleanup removes the
+callbacks and drops the final pin, outside the registry lock; ordinary loader
+reclamation then runs finalizers and unmaps unreachable code. Unregistration
+itself is not async-signal-safe. Registration/retirement require a registered libc
+thread, and recursive registration/retirement is rejected.
+The application still owns quiescence for arbitrary dlsym calls.
+
+`TU_BINDING_RELEASE` extends the existing native binding control operation. Supply
+version/bytes/interface, exact identity, descriptor=-1 and zero other fields.
+Only that process's matching binding can retire; stale/foreign IDs return ENOENT.
+The image/enrollment/backend gates preserve fork, exec and FD mutation ordering.
+Retirement uses prepaid inert mappings and coordinated detach, including uncertain
+peer cleanup. It never closes the application FD. A subsequent operation can
+enroll a fresh binding. Local mapping retirement is not proof that an already
+published operation had no effects.
+
+Libc fork disables every inherited registration and retains its code pin until
+exec/exit: copied counts can belong to vanished threads or inherited callback
+frames. Inherited slots cannot be unregistered or reused in the child. Fresh child
+registrations work in remaining slots, with fresh identities and ordinary lifetime.
+Adapters must initialize/repair their own forked private state before registering
+it again. Raw fork and CLONE_VM peers decline loaded dispatch before touching
+DSO callbacks. Raw fork does not rekey the existing loader, so fresh loading or
+registration requires libc fork or exec; this preserves the loader's preexisting
+raw-fork limitation. CLONE_VM peers cannot unregister the parent's registrations.
+
+The DSO stream fixture exercises the production checked-copy/ACK protocol, normal
+and raw fork, fresh child registration, shared-VM refusal, signal reentry, malformed
+completion refusal, in-flight unregister/fork, retryable cleanup, descriptor reuse,
+and executable unmapping after the final pin. Run `test-userspace`,
+`test-service-stream` and `test-service-stream-uefi` sequentially.

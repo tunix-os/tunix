@@ -147,7 +147,7 @@ pid_t fork() {
         pthread_sigmask(SIG_SETMASK, &previous, nullptr);
     }
     if (!masked && !loader_error) {
-        // Lock order: loader -> runtime transactions/registry -> once -> named cache ->
+        // Lock order: loader -> adapter registry -> runtime transactions/registry -> once -> named cache ->
         // environment -> stdio registry/streams -> allocator -> atexit -> atfork.
         // Signals cannot run application callbacks while these are held.
         if (__tunix_thread_prefork)

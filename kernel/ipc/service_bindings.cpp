@@ -291,6 +291,22 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
     return result ? result : -TU_EIO;
 }
 
+// Retirement shares enrollment's lock order and prepaid inert mapping policy.
+// The image gate at the syscall boundary excludes concurrent fork/exec.
+long Pool::release(user::Process& process, uint64_t identity) {
+    Enrollment enrollment(*process.files);
+    Guard backend(backend_);
+    Binding* binding;
+    {
+        LockedIrq guard(index_lock_);
+        binding = find({this, &process, identity, 0});
+    }
+    if (!binding)
+        return -TU_ENOENT;
+    drop(*binding);
+    return 0;
+}
+
 long Pool::wait(user::Process& process, uint64_t identity, uint32_t sequence, bool kick_only) {
     Wait wait{this, &process, identity, sequence};
     {

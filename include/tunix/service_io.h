@@ -11,9 +11,10 @@ struct tunix_service_control_page {
 
 /* Native enrollment/wait API. Interface IDs select protocols, never authority.
  * ENROLL uses descriptor and zero identity/control/sequence; WAIT/KICK use the
- * returned interface/identity, descriptor=-1 and control=0. All reserved fields
+ * returned interface/identity, descriptor=-1 and control=0. RELEASE uses the same
+ * fields with sequence=0 and retires only this process-owned binding, not its FD. All reserved fields
  * and flags must be zero. Only the kernel publishes addresses in ENROLL output. */
-enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK };
+enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE };
 
 enum { TU_INTERFACE_TERMINAL = 1, TU_INTERFACE_STREAM = 2 };
 

@@ -192,6 +192,16 @@ extern "C" void service_stream_tests() {
     close(null);
     const int fd = tunix_stream_open(provider.scope(), O_RDWR | O_NONBLOCK);
     check(fd >= 0, "scoped real stream descriptor");
+    const auto adapter_child = fork();
+    check(adapter_child >= 0, "adapter child fork");
+    if (!adapter_child) {
+        char number[24];
+        snprintf(number, sizeof(number), "%d", fd);
+        char* args[]{const_cast<char*>("child"), const_cast<char*>("service-adapter"), number, nullptr};
+        execv("/bin/child", args);
+        _exit(114);
+    }
+    collect(adapter_child);
     char out[32]{};
     check(read(fd, out, sizeof(out)) == -1 && errno == EAGAIN, "empty nonblocking stream");
     auto* control = enroll(fd);
@@ -214,9 +224,14 @@ extern "C" void service_stream_tests() {
     check(tunix_syscall6(TU_READ, fd, uintptr_t(out), sizeof(out), 0, 0, 0) == 3 &&
               !memcmp(out, "raw", 3),
           "native read preserved bytes");
+    const auto parent_binding = control->identity;
     const auto child = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
     if (!child) {
         check(!control->open, "inert inherited stream mapping");
+        tunix_service_binding release{1, sizeof(release), TU_INTERFACE_STREAM, 0, -1, 0,
+                                      parent_binding, 0, 0, 0};
+        check(tunix_service_binding_control(TU_BINDING_RELEASE, &release) == -1 && errno == ENOENT,
+              "child cannot release parent binding identity");
         check(write(fd, "fork", 4) == 4, "fork re-enrollment");
         check(read(fd, out, sizeof(out)) == 4 && !memcmp(out, "fork", 4), "fork stream roundtrip");
         _exit(0);

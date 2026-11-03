@@ -1838,3 +1838,20 @@ plus test-userspace, make test and required hardware/AUTO/masked service executi
 for architecture changes. Keep filesystem-instance budget tests and signing tests
 in sync with role ceilings. BusyBox sysctl is a real upstream source-port check;
 the native read-only service does not authorize arbitrary mount or sysctl writes.
+
+
+## Loadable service adapters
+
+Read docs/service-dispatch.md before changing callback registration or binding
+retirement. Explicit native registrations pin the loader module/dependency closure;
+atomic generation/count admission excludes unregister/reuse races. Unregister
+closes admission, returns EBUSY while calls remain, and runs retryable cleanup
+outside registry/loader locks before final code release. Binding RELEASE retires
+only the exact process-owned binding and preserves the application FD. Libc fork
+disables inherited registrations and retains their pins until exec/exit; fresh
+registrations use remaining slots. Raw fork retains the loader's restriction on
+fresh loading. Active optional dispatch checks PID; empty/built-in dispatch adds
+no identity syscall. Run test-userspace and test-service-stream[-uefi] sequentially.
+PERF_TESTS wake attribution and warmed placement screening are documented in
+docs/service-dependencies.md. Preserve EEVDF policy/accounting and distinguish
+aggregate lifetime wake counters from per-request causal traces.

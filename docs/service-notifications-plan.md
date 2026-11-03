@@ -5,7 +5,7 @@ initial design, retain the current signed-launch/capability trust model, and
 extend existing readiness, synchronization and loader mechanisms. The completed
 dispatch audit is in [service-authority-audit.md](service-authority-audit.md).
 Networking, automatic service code injection and continuous code sealing are
-outside scope. This document tracks remaining work, not implemented guarantees.
+outside scope. This document records implementation status and remaining hardware qualification.
 
 ## Notification contract
 
@@ -70,122 +70,49 @@ the latter describe an older prototype, not current Linux availability guarantee
    selection independent of wire format; preserve the parked path. No performance
    claim without pinned comparisons against shared-store and kernel notification.
 
-## Optional adapter code lifetime
+## Adapter/module lifetime
 
-This can proceed independently after the notification foundation. Explicitly
-loaded native libraries register a versioned adapter; services cannot install
-callbacks. Static applications retain built-ins; active role loader refusal stays.
-Registration owns a loader module/dependency pin. Stable libc-owned registration
-records and nonrecycled identities protect cached dispatch; atomic call admission
-checks active state while acquiring the call reference. No loader lock on hot I/O.
+Implemented in [service-dispatch.md](service-dispatch.md): explicit versioned
+native registration, loader dependency pins, atomic generation/count admission,
+retryable cleanup outside locks and process-bound binding release without FD close.
+Libc fork disables inherited registrations and keeps their pins through exec/exit;
+fresh registrations use remaining slots. Raw fork retains the loader's existing
+restriction on fresh loading, and shared-VM peers cannot invoke parent callbacks.
 
-Retirement stops new admissions, drains accepted work, removes callbacks and
-releases direct bindings before dropping code pins outside registry locks. Add a
-process-bound release operation to the existing binding API if needed; unloading
-must not close application FDs. Uncertain cleanup returns incomplete/busy and
-retains pins instead of unmapping executable code. Final dlclose cannot override
-registration ownership. Fork (including raw fork), shared VM, exec and signal
-reentry require explicit handling before enabling loadable dispatch generally.
+## Status and validation
 
-Qualify one small test adapter first: concurrent unregister/calls, callbacks,
-pending read ACKs, failed copyout, stale identities, provider death, actual code
-unmapping and fresh reload. Existing arbitrary dlsym pointer quiescence remains
-the application's responsibility.
+Steps 1–3 are implemented: coalescing pipe notifications, trusted-worker aggregate
+shared events with combined event/FD waits, and bounded asynchronous dependencies.
+The reference chain keeps upstream workers available while up to eight downstream
+continuations are outstanding. Trusted declared paths reject known cycles; this
+is not a general application deadlock detector. See [dependencies](service-dependencies.md).
 
-## Validation and progress
+Step 4 separates queue residence, publication, dependency result observation,
+retirement and aggregate scheduler wake-to-dispatch timing. Short and warmed
+placement matrices passed verified same-LLC, split-LLC and SMT affinity on the
+9950X, including common-TSC/CPL3 gates and actual MWAITX execution. The warmed
+mode excludes 32 initial requests per client and records 256 phase samples. The
+measurement document records results and denominators. No evidence currently
+justifies changing EEVDF eligibility/debt or adding donation/handoff. Per-request
+causal traces and payload-isolated experiments are follow-on performance work.
 
-Run focused host policy/concurrency tests, production service demo and live
-service-execution profiles sequentially: required MWAITX on 9950X or WAITPKG on
-N100, AUTO, and masked fallback. Retain common-TSC/actual-attempt evidence. Run
-loader/dispatch tests when their code changes. Use 32 build threads on the 9950X,
-but retain `-j2` for service-execution targets. Performance VMs stay sequential
-and isolated from builds. Record completed slices here without duplicating their
-contracts or leaving completed work described as pending.
+Step 5 is blocked by available hardware: this 9950X reports UINTR=0. No UINTR
+instructions, forced CPUID advertisement or unqualified delivery path are enabled.
+The shared-store hardware wait and kernel-park paths remain the working backends.
+UINTR implementation/qualification requires a capable host and migration,
+CET/KPTI/xstate, revocation and abuse-limit tests described above.
 
-Step 1 is complete: the reference service's pipe backend uses a reusable
-process-private notifier. An atomic pending latch coalesces publications;
-drain/clear precedes every covered-queue scan. ASan/UBSan host tests cover burst
-coalescing, saturation and concurrent publication against poll enrollment. Live
-required-MWAITX/AUTO/masked execution and the production demo passed; original
-evidence is under `build/notification-*.log`.
+Run host tests and VM profiles sequentially. Architecture changes require
+required-MWAITX/AUTO/masked service execution on this AMD host (WAITPKG on N100),
+with actual-attempt and common-TSC evidence. Loader changes additionally require
+live loader and BIOS/UEFI stream tests. Use verified affinity and no concurrent
+builds/stress for performance runs; raw results live under BUILD_DIR. Physical
+N100 WAITPKG evidence is independent of these AMD runs.
 
-Step 2's native [shared events](service-events.md) combine an owning shared
-futex-key subscription, ordinary poll descriptors and an absolute deadline. The
-cooperative helper integrates qualified hardware waits and arm/recheck without
-a separate endpoint/authority registry. Full host, BIOS userspace, required/AUTO/
-masked execution, required-MWAITX UEFI and production demo passed. The standalone
-combined-wait fixture recorded 1036 hardware attempts and zero pauses in required
-runs; masked AUTO recorded zero hardware attempts (`build/event-*.log`).
 
-The reference dispatcher now defaults to a private shared completion event for
-its own workers, with an explicit coalescing-pipe configuration retained. It
-waits on event/listener/client/stop/deadline together. Clients retain separately
-authorized copied control; they never access the aggregate. The one shared page
-uses existing object quotas and survives until worker quiescence. Both backends
-have deterministic enrollment races and real startup-resource failure coverage.
-This is internal completion-queue integration, not a new cross-trust ring protocol.
-
-Runtime integration passed the full host suite, BIOS userspace,
-required-MWAITX/AUTO/masked BIOS service execution, required-MWAITX UEFI service
-launch, the production demo and
-AMD-Vi device-userspace execution. UEFI recorded 581 combined waits, 66 event-ready
-returns and 2496 dispatcher hardware-helper attempts with zero PAUSE fallback.
-Masked AUTO recorded zero hardware attempts in both workers and dispatcher.
-These counters establish execution, not latency or time actually parked. Evidence
-is under `build/completion-*.log`.
-
-Step 3 now has a bounded reference pipeline: [service dependencies](service-dependencies.md)
-uses eight dispatcher-owned continuations over one explicitly connected provider.
-Declared acyclic path validation, queued cancellation, unknown-result propagation
-and stop-before-provider-quiescence preserve the existing ownership boundaries.
-Local workers remain independent; synchronous client/libc wrappers are unchanged.
-This initial implementation forwards transforms and retains copied control with
-copied/shared payloads; it does not add arbitrary fan-out callbacks or a dynamic
-dependency graph. See the dedicated contract for trusted-path limitations.
-
-Pipeline validation passed the full host suite, BIOS userspace,
-required-MWAITX/AUTO/masked BIOS service execution, required-MWAITX UEFI, and the
-BIOS/UEFI production demo. The
-UEFI required run recorded 1796 worker and 3104 dispatcher hardware attempts,
-with zero PAUSE fallback; masked AUTO recorded zero hardware attempts. Production
-forwarded 32 transforms with a peak of eight continuations and reclaimed both
-services' logical credits. The demo targets now use SERVICE_TEST_MEMORY=512M for
-OVMF/GRUB image-loading headroom; the old 128M UEFI profile failed before kernel
-entry. Logs are under `build/dependency-*.log`; no performance claim follows.
-
-Next: measure queue/dependency/wake-to-run costs and implement optional adapter
-code lifetime. Cross-provider shared controls need
-separate admitted lifetime and authority; no writable event is shared across
-untrusted providers. UINTR remains unavailable on this host, and functional runs
-do not establish physical N100 WAITPKG behavior or a performance result.
-
-Step 4 instrumentation has begun: PERF_TESTS-only counters now separate frontend
-acceptance-to-publication queue residence, publication-call duration, submission
-return to known-result observation, and observation to local retirement. Fixed
-slot timestamps survive unpublished retries without duplicating samples. Queue
-samples include subsequently unknown tokens; result samples censor unknown and
-unfinished work. The dedicated contract records these different denominators.
-
-The opt-in demo passed on the 9950X with 32 submission and known-result samples
-(`build/dependency-queue-timing.log`). SERVICE_DEMO_PERF=0 keeps instrumentation
-absent. These are functional accounting checks, not pinned performance results.
-Scheduler wake-to-run separation and the planned workload comparisons remain
-pending; no scheduler handoff or donation is implemented.
-
-The pinned dependency screening runner is implemented as `benchmark-dependency`
-and `tools/service_benchmark.py --dependency`. Two sequential same-LLC 9950X runs
-passed verified affinity, common-TSC/CPL3 capability and actual MWAITX worker
-attempts in both services, with zero service PAUSE fallback. All 32 queue and
-known-result samples were present. Evidence is retained under
-`build/dependency-screen/run-{1,2}`. These short AUTO runs have no warmup or payload
-isolation and do not replace the planned workload comparisons or wake-to-run
-instrumentation; no scheduler change is justified by these measurements alone.
-
-Placement screening now has a sequential rotating matrix runner. Three rounds
-across same-LLC cores, split LLCs and SMT siblings passed all nine qualification
-and affinity gates on the 9950X with one unchanged image. Evidence and topology
-are under `build/dependency-placement-1`; the phase table and limitations are in
-`docs/service-dependencies.md`. Median result-wait means increased from same-LLC
-to split-LLC to SMT in this short workload. This does not establish causation or
-justify scheduler handoff/donation. Warmed workload comparisons and wake-to-run
-attribution remain pending.
+2026-11-03 validation on the 9950X: full host and userspace suites passed;
+BIOS/UEFI loaded-stream tests passed, including foreign binding-release refusal.
+Required MWAITX recorded 1710 worker and 2932 dispatcher hardware attempts with
+zero PAUSE fallback; AUTO and masked profiles passed separately. Logs are retained
+under `build/adapters-*.log`. An intermittent OVMF startup stall occurred before
+GRUB/kernel entry; the final UEFI rerun passed. This is not physical qualification.

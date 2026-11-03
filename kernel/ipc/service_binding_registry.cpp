@@ -16,7 +16,7 @@ long control(unsigned operation, uintptr_t address) {
     tunix_service_binding request{};
     if (!user::copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
-    if (operation > TU_BINDING_KICK || request.version != 1 || request.bytes != sizeof(request) ||
+    if (operation > TU_BINDING_RELEASE || request.version != 1 || request.bytes != sizeof(request) ||
         request.flags || request.reserved || request.reserved2 || request.control)
         return -TU_EINVAL;
     Pool* selected = nullptr;
@@ -45,8 +45,10 @@ long control(unsigned operation, uintptr_t address) {
         return selected->enroll(process, unsigned(request.descriptor), address, publish);
     }
     if (request.descriptor != -1 || !request.identity ||
-        (operation == TU_BINDING_KICK && request.sequence))
+        (operation != TU_BINDING_WAIT && request.sequence))
         return -TU_EINVAL;
+    if (operation == TU_BINDING_RELEASE)
+        return selected->release(process, request.identity);
     return selected->wait(process, request.identity, request.sequence,
                           operation == TU_BINDING_KICK);
 }

@@ -13,6 +13,8 @@
 
 extern "C" tunix::thread::Control* __tunix_loader_current();
 extern "C" void* __tls_get_addr(const size_t*);
+extern "C" void __tunix_adapters_prefork();
+extern "C" void __tunix_adapters_postfork(long);
 
 namespace {
 using namespace tunix::loader;
@@ -616,6 +618,38 @@ extern "C" void* dlsym(void* handle, const char* text) {
     return nullptr;
 }
 
+extern "C" bool __tunix_loader_adapter_caller() {
+    return allowed();
+}
+
+// Internal independent root pin. Validate callback provenance under the same
+// lock that protects module reclamation; a dlsym address alone is not a pin.
+extern "C" void* __tunix_loader_pin(void* handle, const uintptr_t* callbacks, size_t count) {
+    if (!allowed())
+        return nullptr;
+    lock();
+    if (!initialize()) {
+        unlock();
+        return nullptr;
+    }
+    const auto slot = registry.lookup(uintptr_t(handle));
+    bool valid = slot >= 0 && registry.module(unsigned(slot)).phase == Registry::Phase::ready;
+    const auto closure = valid ? registry.closure(bit(unsigned(slot))) : 0;
+    for (size_t n = 0; valid && n < count; ++n) {
+        if (!callbacks[n])
+            continue;
+        bool executable = false;
+        for (unsigned i = 0; i < Registry::capacity; ++i)
+            if ((closure & bit(i)) && registry.module(i).phase == Registry::Phase::ready &&
+                range(objects[i], callbacks[n], 1, 1))
+                executable = true;
+        valid = executable;
+    }
+    const auto pin = valid ? registry.open(unsigned(slot), self()) : 0;
+    unlock();
+    return reinterpret_cast<void*>(pin);
+}
+
 extern "C" int dlclose(void* handle) {
     error(nullptr);
     if (!allowed())
@@ -750,10 +784,12 @@ extern "C" int __tunix_loader_prefork() {
             return EAGAIN;
         }
     }
+    __tunix_adapters_prefork();
     return 0;
 }
 
 extern "C" void __tunix_loader_postfork(long result) {
+    __tunix_adapters_postfork(result);
     if (!result) {
         __atomic_store_n(&owner_pid, getpid(), __ATOMIC_RELEASE);
         changes = 0;

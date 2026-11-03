@@ -1,4 +1,6 @@
 #include <tunix.h>
+#include <tunix/service_adapter.h>
+#include <tunix/service_io.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -60,6 +62,7 @@ extern "C" void loader_event(int event) {
 }
 
 extern "C" void compatibility_tests();
+extern "C" void loadable_adapter_tests(int);
 
 extern "C" void loader_tests() {
     check(!dlopen("missing-library.so", RTLD_NOW) && dlerror() && !dlerror(),
@@ -181,5 +184,177 @@ extern "C" void loader_tests() {
           "process exit runs finalizer once");
     close(report[0]);
     compatibility_tests();
+    loadable_adapter_tests(-1);
     puts("userspace: runtime loader scopes/TLS/fork/destructors/reclamation passed");
+}
+
+
+namespace {
+int adapter_signal_fd;
+volatile sig_atomic_t adapter_signal_result;
+void adapter_signal(int) {
+    adapter_signal_result = write(adapter_signal_fd, "s", 1) == 1;
+}
+struct AdapterPeer { int fd; unsigned (*calls)(); uint64_t identity; };
+int adapter_peer(void* value) {
+    auto& peer = *static_cast<AdapterPeer*>(value);
+    const auto before = peer.calls();
+    return write(peer.fd, "v", 1) == 1 && peer.calls() == before &&
+        tunix_service_adapter_unregister(peer.identity) == EINVAL ? 0 : 1;
+}
+}
+
+extern "C" void loadable_adapter_tests(int stream) {
+    void* module = dlopen("libloader.so", RTLD_NOW);
+    check(module, "adapter module load");
+    auto descriptor = reinterpret_cast<const tunix_service_adapter* (*)(int)>(
+        dlsym(module, "loader_adapter"));
+    auto calls = reinterpret_cast<unsigned (*)()>(dlsym(module, "loader_adapter_calls"));
+    auto busy = reinterpret_cast<void (*)(unsigned)>(dlsym(module, "loader_adapter_busy"));
+    auto hold = reinterpret_cast<void (*)(unsigned)>(dlsym(module, "loader_adapter_hold"));
+    auto entered = reinterpret_cast<unsigned (*)()>(dlsym(module, "loader_adapter_entered"));
+    auto malformed = reinterpret_cast<void (*)(unsigned)>(dlsym(module, "loader_adapter_malformed"));
+    auto signal_once = reinterpret_cast<void (*)()>(dlsym(module, "loader_adapter_signal"));
+    check(descriptor && calls && busy && hold && entered && malformed && signal_once, "adapter exports");
+    const int fd = stream >= 0 ? stream : open("/dev/null", O_RDWR);
+    check(fd >= 0, "adapter descriptor");
+    const auto* callbacks = descriptor(fd);
+    const auto old_read = callbacks->read;
+    uint64_t id = 0;
+    auto invalid = *callbacks;
+    invalid.retire = reinterpret_cast<int (*)()>(uintptr_t(1));
+    check(tunix_service_adapter_register(module, &invalid, &id) == EINVAL,
+          "reject callback outside pinned code");
+    errno = EAGAIN;
+    check(!tunix_service_adapter_register(module, callbacks, &id) && errno == EAGAIN && id,
+          "adapter registration preserves errno");
+    const auto finalized = events[2];
+    check(!dlclose(module) && events[2] == finalized, "registration pins callback closure");
+    char byte;
+    check(write(fd, "a", 1) == 1 && calls() == 1, "loaded callback reached");
+    if (stream >= 0) {
+        check(read(fd, reinterpret_cast<void*>(1), 1) == -1 && errno == EFAULT,
+              "loaded checked copy cancellation");
+        check(read(fd, &byte, 1) == 1 && byte == 'a', "loaded stream ACK preserves bytes");
+    }
+    adapter_signal_fd = fd;
+    adapter_signal_result = 0;
+    sigset_t signal_set, saved_mask;
+    sigemptyset(&signal_set);
+    sigaddset(&signal_set, SIGUSR1);
+    check(!pthread_sigmask(SIG_UNBLOCK, &signal_set, &saved_mask), "adapter signal unmask");
+    auto prior_handler = signal(SIGUSR1, adapter_signal);
+    const auto before_signal = calls();
+    signal_once();
+    check(write(fd, "p", 1) == 1 && adapter_signal_result && calls() == before_signal + 1,
+          "signal reentry bypasses loaded callbacks");
+    signal(SIGUSR1, prior_handler);
+    pthread_sigmask(SIG_SETMASK, &saved_mask, nullptr);
+    if (stream >= 0) {
+        char pair[2];
+        check(read(fd, pair, 2) == 2 && pair[0] == 's' && pair[1] == 'p',
+              "signal and outer request execute once each");
+    }
+    auto* stack = static_cast<char*>(mmap(nullptr, 65536, PROT_READ | PROT_WRITE,
+                                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(stack != MAP_FAILED, "adapter shared VM stack");
+    AdapterPeer peer{fd, calls, id};
+    auto vm = clone(adapter_peer, stack + 65536, TU_CLONE_VM | SIGCHLD, &peer, nullptr, nullptr, nullptr);
+    int vm_status;
+    check(vm > 0 && waitpid(vm, &vm_status, 0) == vm && WIFEXITED(vm_status) && !WEXITSTATUS(vm_status),
+          "shared VM process cannot invoke or unregister parent callbacks");
+    check(!munmap(stack, 65536), "adapter shared VM stack retired");
+    if (stream >= 0)
+        check(read(fd, &byte, 1) == 1 && byte == 'v', "shared VM mediated request");
+    malformed(1);
+    check(write(fd, "x", 1) == -1 && errno == EIO, "malformed completion never falls back");
+    malformed(0);
+    const auto raw = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
+    check(raw >= 0, "raw adapter fork");
+    if (!raw) {
+        const auto before = calls();
+        check(write(fd, "r", 1) == 1 && calls() == before, "raw fork disables callbacks");
+        if (stream >= 0)
+            check(read(fd, &byte, 1) == 1 && byte == 'r', "raw fork mediated stream");
+        _exit(0);
+    }
+    int raw_status;
+    check(waitpid(raw, &raw_status, 0) == raw && WIFEXITED(raw_status) && !WEXITSTATUS(raw_status),
+          "raw adapter fork status");
+    const auto child = fork();
+    check(child >= 0, "adapter fork");
+    if (!child) {
+        const auto before = calls();
+        check(tunix_service_adapter_unregister(id) == ENOENT,
+              "child cannot retire inherited adapter pin");
+        check(write(fd, "b", 1) == 1 && calls() == before, "inherited registration disabled");
+        if (stream >= 0)
+            check(read(fd, &byte, 1) == 1 && byte == 'b', "child mediated stream");
+        auto* fresh = dlopen("libloader.so", RTLD_NOW);
+        uint64_t next;
+        check(fresh && !tunix_service_adapter_register(fresh, descriptor(fd), &next) && next != id,
+              "child fresh registration");
+        check(write(fd, "c", 1) == 1 && calls() == before + 1, "child fresh callback");
+        if (stream >= 0)
+            check(read(fd, &byte, 1) == 1 && byte == 'c', "child fresh stream");
+        check(!tunix_service_adapter_unregister(next) && !dlclose(fresh) && events[2] == finalized,
+              "inherited pin retained after fresh registration retires");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "adapter child completion");
+    hold(1);
+    pthread_t active_worker;
+    check(!pthread_create(&active_worker, nullptr, [](void* argument) -> void* {
+        const auto descriptor = int(uintptr_t(argument));
+        return reinterpret_cast<void*>(uintptr_t(write(descriptor, "f", 1)));
+    }, reinterpret_cast<void*>(uintptr_t(fd))), "active adapter worker");
+    while (!entered())
+        sched_yield();
+    check(tunix_service_adapter_unregister(id) == EBUSY && events[2] == finalized,
+          "active call retains callback pin");
+    const auto in_flight_child = fork();
+    check(in_flight_child >= 0, "fork with active adapter frame");
+    if (!in_flight_child) {
+        check(tunix_service_adapter_unregister(id) == ENOENT && events[2] == finalized,
+              "inherited vanished-thread count retains pin");
+        _exit(0);
+    }
+    check(waitpid(in_flight_child, &status, 0) == in_flight_child && WIFEXITED(status) &&
+              !WEXITSTATUS(status), "in-flight fork child completion");
+    hold(0);
+    void* worker_result;
+    check(!pthread_join(active_worker, &worker_result) && uintptr_t(worker_result) == 1,
+          "admitted callback finishes after admission closes");
+    if (stream >= 0)
+        check(read(fd, &byte, 1) == 1 && byte == 'f', "drain completed callback output");
+    busy(1);
+    check(tunix_service_adapter_unregister(id) == EBUSY && events[2] == finalized,
+          "busy cleanup retains code");
+    const auto before = calls();
+    check(write(fd, "d", 1) == 1 && calls() == before, "closed admission stays closed");
+    if (stream >= 0)
+        check(read(fd, &byte, 1) == 1 && byte == 'd', "fallback with retained mapping");
+    busy(0);
+    check(!tunix_service_adapter_unregister(id) && events[2] == finalized + 1,
+          "drained cleanup releases code");
+    check(tunix_service_adapter_unregister(id) == ENOENT, "stale adapter identity");
+    check(write(fd, "e", 1) == 1, "descriptor survives adapter retirement");
+    if (stream >= 0)
+        check(read(fd, &byte, 1) == 1 && byte == 'e', "descriptor fresh binding after retirement");
+    else
+        close(fd);
+    const auto probe = fork();
+    check(probe >= 0, "adapter unmap probe fork");
+    if (!probe) {
+        signal(SIGSEGV, fault);
+        old_read(fd, &byte, 1);
+        _exit(99);
+    }
+    check(waitpid(probe, &status, 0) == probe &&
+              ((WIFEXITED(status) && WEXITSTATUS(status) == 43) ||
+               (WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV)),
+          "adapter code actually unmapped after retirement");
+    puts("userspace: loadable adapter pin/fork/drain/reclamation passed");
 }

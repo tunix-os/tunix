@@ -12,6 +12,7 @@
 
 extern "C" int shared_answer();
 extern "C" void loader_tests();
+extern "C" void loadable_adapter_tests(int);
 __attribute__((used)) int (*const linked_function)() = shared_answer;
 
 namespace {
@@ -46,6 +47,10 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 3 && equal(argv[1], "service-adapter")) {
+        loadable_adapter_tests(atoi(argv[2]));
+        return 0;
+    }
     if (argc == 3 && equal(argv[1], "service-stream")) {
         const int fd = atoi(argv[2]);
         char data[4];

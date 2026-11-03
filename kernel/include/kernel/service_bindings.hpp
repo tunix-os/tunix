@@ -86,6 +86,7 @@ public:
     }
 
     long enroll(user::Process&, unsigned descriptor, uintptr_t output, Export);
+    long release(user::Process&, uint64_t identity);
     long wait(user::Process&, uint64_t identity, uint32_t sequence, bool kick_only);
     // Callers already hold this backend's authority gate for withdrawals.
     void withdraw_all();
