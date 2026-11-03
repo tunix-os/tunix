@@ -1867,7 +1867,9 @@ aggregate lifetime wake counters from per-request causal traces.
 `make docs` / `make doxygen` builds project-owned API/source indexes and Markdown
 pages with docs/doxygen/Doxyfile. Output defaults to build/docs; DOCS_OUTPUT and
 DOXYGEN are overridable. Inspect warnings.log and keep the build independent of
-kernel/VM startup. docs/index.md is the entry point. Keep current contracts in
+kernel/VM startup. docs/index.md is the entry point; docs/guides topic pages own
+the sidebar hierarchy through @subpage IDs. Assign each guide one parent and
+verify generated navigation when adding or moving pages. Keep current contracts in
 subsystem guides, dated qualification in validation reports and only unfinished
 work in plans. Public header Doxygen comments should state ownership, units,
 caller context and failure semantics. Avoid duplicating obvious declarations or

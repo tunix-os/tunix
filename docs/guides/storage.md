@@ -1,0 +1,13 @@
+# Filesystems and storage {#guide_storage}
+
+VFS ownership, namespace authority, disk formats and persistent executable
+backing.
+
+- @subpage md_docs_2vfs "VFS, device nodes, and keyboard input"
+- @subpage md_docs_2vfs-foundations "VFS ownership and cache foundations"
+- @subpage md_docs_2mount-namespaces "Process mount namespaces"
+- @subpage md_docs_2storage "Kernel block I/O and AHCI"
+- @subpage md_docs_2fat32 "FAT32"
+- @subpage md_docs_2ext2 "ext2"
+- @subpage md_docs_2writable-filesystems "Writable filesystems and disk root"
+- @subpage md_docs_2disk-exec "Executables from ext2"

@@ -6,26 +6,20 @@ than model names. Core memory, processes, VFS and storage remain in the kernel;
 terminal, input interpretation and selected device/compatibility services use
 explicit userspace authority and IPC. This is not full POSIX/Linux compatibility.
 
-## Start here
+## Guides by topic
 
-- [Architecture map](architecture-overview.md): subsystem responsibilities and ownership.
-- [Development workflow](development.md): builds, documentation and validation.
-- [Detailed kernel design](design.md): current mechanisms and limits.
-- [Native application/service author guide](native-services.md): capabilities, protocols and teardown.
-- [Userspace ABI](userspace.md): supported process, libc and compatibility contracts.
-- [Hybrid boundaries](userspace-kernelspace-split.md): kernel/service placement.
+Expand a topic in the HTML sidebar to browse its guides. Start here introduces
+both the kernel architecture and the contracts for native applications/services.
 
-## Subsystem guides
-
-| Area | Contracts and qualification |
-| --- | --- |
-| Scheduling and VM | [Scheduler](scheduler-plan.md), [accounting model](scheduler-model.md), [measurements](scheduler-comparison.md) |
-| Filesystems | [VFS](vfs.md), [namespaces](mount-namespaces.md), [storage](storage.md), [ext2](ext2.md), [FAT32](fat32.md) |
-| Processes | [Observation/accounting](process-observation.md), [runtime loader](runtime-loader.md), [job control](job-control.md) |
-| Services | [IPC](ipc.md), [image identity](service-identity.md), [dispatch](service-dispatch.md), [dependencies](service-dependencies.md) |
-| Devices | [Protection](device-protection.md), [platform drivers](platform-drivers.md), [USB](usb.md) |
-| Observation | [Hardware inventory](hardware-observation.md), [logs](kernel-log.md), [compatibility views](observation-compatibility.md) |
-| Hardware validation | [AMD](amd-validation.md), [Intel](intel-validation.md), [physical N100](n100-hardware.md) |
+- @subpage guide_start "Start here"
+- @subpage guide_services "Services, capabilities and IPC"
+- @subpage guide_processes "Processes, scheduling and memory"
+- @subpage guide_storage "Filesystems and storage"
+- @subpage guide_devices "Devices and firmware"
+- @subpage guide_tools "Terminals, commands and observation"
+- @subpage guide_validation "Hardware validation and diagnostics"
+- @subpage guide_roadmap "Future work and history"
+- @subpage guide_dependencies "Upstream integration"
 
 Doxygen's file and namespace indexes link interfaces to source. Public header
 comments describe ownership, units, synchronization and failure behavior; subsystem

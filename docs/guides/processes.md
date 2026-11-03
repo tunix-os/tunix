@@ -1,0 +1,13 @@
+# Processes, scheduling and memory {#guide_processes}
+
+Process lifetime, runtime loading, synchronization and scheduler policy.
+Measurements describe their tested configuration, not universal performance
+guarantees.
+
+- @subpage md_docs_2process-observation "Process observation and accounting"
+- @subpage md_docs_2runtime-loader "Native runtime loading"
+- @subpage md_docs_2task-scalability-plan "Dynamic task and process scalability"
+- @subpage md_docs_2synchronization "Synchronization and wait policy"
+- @subpage md_docs_2scheduler-model "EEVDF accounting models and CPU-local policy core"
+- @subpage md_docs_2scheduler-plan "Scheduler direction and remaining work"
+- @subpage md_docs_2scheduler-comparison "Scheduler comparison and measurement workflow"

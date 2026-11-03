@@ -1,0 +1,15 @@
+# Services, capabilities and IPC {#guide_services}
+
+Authority, transport protocols and lifecycle rules for isolated services. Start
+with the native service author guide in Start here; these pages provide the
+detailed contracts.
+
+- @subpage md_docs_2ipc "IPC architecture and contracts"
+- @subpage md_docs_2service-identity "Service identity and initial kernel authority"
+- @subpage md_docs_2service-authority-audit "Service dispatch authority audit"
+- @subpage md_docs_2service-execution "Service execution contract and implementation scope"
+- @subpage md_docs_2service-dispatch "Service-backed libc I/O"
+- @subpage md_docs_2checked-copy "Recoverable userspace copies"
+- @subpage md_docs_2service-events "Shared events and descriptor waiting"
+- @subpage md_docs_2service-dependencies "Bounded asynchronous service dependencies"
+- @subpage md_docs_2service-benchmark "Whole-service baseline"

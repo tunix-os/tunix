@@ -1,0 +1,13 @@
+# Terminals, commands and observation {#guide_tools}
+
+Terminal behavior, native command ports and read-only system observation
+interfaces.
+
+- @subpage md_docs_2job-control "Job control and the userspace terminal service"
+- @subpage md_docs_2terminal-direct "Direct terminal transport integration"
+- @subpage md_docs_2terminal-screen "Userspace terminal screen"
+- @subpage md_docs_2busybox-port "Native BusyBox port"
+- @subpage md_docs_2bash-port "Native Bash port"
+- @subpage md_docs_2hardware-observation "Native hardware observation"
+- @subpage md_docs_2kernel-log "Structured kernel log delivery"
+- @subpage md_docs_2observation-compatibility "Optional observation source adapters"

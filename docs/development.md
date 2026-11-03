@@ -33,6 +33,14 @@ Markdown guides. Vendored upstream implementations and generated artifacts are
 excluded. API extraction is intentionally broader than current comment coverage;
 an indexed symbol is not a claim that every declaration has a complete contract.
 
+The sidebar hierarchy starts at docs/index.md, with topic landing pages under
+docs/guides. Each guide belongs to one topic via `@subpage`; ordinary Markdown
+links provide cross-references without assigning a second parent. When adding a
+guide, add its Doxygen page ID to the appropriate topic and rebuild. Use the ID
+from its generated HTML filename (without `.html`); a file link can resolve
+without establishing sidebar ancestry. Check the generated navigation as well
+as warnings.log. Keep existing guide paths stable for header and external links.
+
 ## Validation discipline
 
 Choose tests for the changed contract, then run VM tests sequentially. Architecture

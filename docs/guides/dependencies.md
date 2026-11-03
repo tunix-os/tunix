@@ -1,0 +1,8 @@
+# Upstream integration {#guide_dependencies}
+
+Tunix-specific integration notes for maintained dependencies. These pages do
+not include the upstream implementations in the API reference.
+
+- @subpage md_third__party_2uacpi_2README_8tunix "uACPI in tunix"
+- @subpage md_third__party_2monocypher_2README_8tunix "Monocypher integration"
+- @subpage md_qemu_2README_8tunix "Tunix development patches"
