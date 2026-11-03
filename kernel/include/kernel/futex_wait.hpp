@@ -17,4 +17,6 @@ struct FutexWaiter {
 };
 void futex_subscribe(FutexWaiter&);
 void futex_unsubscribe(FutexWaiter&);
+/// Wake invalidated subscriptions after object keys have been marked. No VM locks held.
+void futex_wake_invalidated();
 }

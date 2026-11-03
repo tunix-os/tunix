@@ -11,3 +11,4 @@ guarantees.
 - @subpage md_docs_2scheduler-model "EEVDF accounting models and CPU-local policy core"
 - @subpage md_docs_2scheduler-plan "Scheduler direction and remaining work"
 - @subpage md_docs_2scheduler-comparison "Scheduler comparison and measurement workflow"
+- @subpage md_docs_2shared-memory "Shared-memory resize and invalidation"

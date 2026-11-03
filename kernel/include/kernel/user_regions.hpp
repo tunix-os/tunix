@@ -4,6 +4,8 @@
 
 namespace kernel::user {
 struct Backing;
+struct Space;
+struct SharedObject;
 enum class RegionKind : uint8_t { ordinary, shadow_stack, device, service, user_helper };
 
 /**
@@ -27,6 +29,12 @@ struct Region {
     Region* right = nullptr;
     unsigned height = 1; ///< AVL balance metadata; updated by RegionIndex.
     uintptr_t first = 0, last = 0;
+    // VM-owned reverse-map membership; RegionIndex never follows these links.
+    // Metadata admission reserves capacity before a topology transaction commits.
+    SharedObject* mapping_object = nullptr;
+    Space* mapping_space = nullptr;
+    Region* mapping_previous = nullptr;
+    Region* mapping_next = nullptr;
     size_t gap = 0; ///< Cached largest internal free gap for allocation search.
 };
 

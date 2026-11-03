@@ -582,7 +582,10 @@ bool fault(x86::InterruptFrame& frame) {
     if (!task)
         return false;
     x86::enable_interrupts();
-    if (frame.vector == 14 && resolve_fault(*task->process->space, frame.cr2, frame.error)) {
+    const auto memory_fault = frame.vector == 14
+        ? resolve_fault_result(*task->process->space, frame.cr2, frame.error)
+        : FaultResult::protection;
+    if (memory_fault == FaultResult::resolved) {
         x86::disable_interrupts();
         return true;
     }
@@ -593,7 +596,8 @@ bool fault(x86::InterruptFrame& frame) {
     const int signo = frame.vector == 0 || frame.vector == 16 || frame.vector == 19 ? TU_SIGFPE
                       : frame.vector == 6                                           ? TU_SIGILL
                       : frame.vector == 3 || frame.vector == 1                      ? TU_SIGTRAP
-                      : frame.vector == 17                                          ? TU_SIGBUS
+                      : frame.vector == 17 || memory_fault == FaultResult::backing_eof ||
+                            memory_fault == FaultResult::backing_allocation          ? TU_SIGBUS
                                                                                     : TU_SIGSEGV;
     const auto a = action(*task->process, signo);
     if ((task->mask & bit(signo)) || a.handler <= 1)
@@ -601,7 +605,10 @@ bool fault(x86::InterruptFrame& frame) {
     else
         post_signal(*task->process, signo,
                     {signo,
-                     frame.vector == 21                         ? TU_SEGV_CPERR
+                     memory_fault == FaultResult::backing_eof ? int(TU_BUS_ADRERR)
+                     : memory_fault == FaultResult::backing_allocation ? int(TU_BUS_OBJERR)
+                     : frame.vector == 17 ? int(TU_BUS_ADRALN)
+                     : frame.vector == 21                         ? TU_SEGV_CPERR
                      : frame.vector == 14 && (frame.error & 32) ? TU_SEGV_PKERR
                      : frame.vector == 14 && (frame.error & 1)  ? TU_SEGV_ACCERR
                                                                 : TU_SEGV_MAPERR,

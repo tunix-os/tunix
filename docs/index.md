@@ -28,8 +28,7 @@ guides explain relationships that do not fit a single declaration.
 ## Status and evidence
 
 Read explicit limitations before using a mechanism. Proposed work remains clearly
-labelled, notably [shared-memory resizing](vm-shared-resize-plan.md),
-[physical NVMe logging](diagnostic-uefi-plan.md) and optional
+labelled, notably [physical NVMe logging](diagnostic-uefi-plan.md) and optional
 [UINTR delivery](service-notifications-plan.md). [Historical notes](historical_notes.md)
 record dated experiments; they do not override current source or contracts.
 Generated logs and images under build directories are local evidence, not portable

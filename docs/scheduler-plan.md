@@ -171,10 +171,10 @@ Run host policy tests with sanitizers, production GPR audit, full userspace/IPC/
 sync/lifecycle tests, platform/clock/reference/HLT/xstate/CET variants and a
 SELF_TESTS=0 ring-3/keyboard boot. Retain FIFO as a comparison policy.
 
-## Relationship to pending VM and IPC work
+## Relationship to VM and IPC work
 
-[Shared-memory invalidation](vm-shared-resize-plan.md) needs its own ownership
-protocol regardless of scheduler quality. Pathname sockets/FIFOs require mutable
+[Shared-memory invalidation](shared-memory.md) implements its own ownership
+protocol independently of scheduler policy. Pathname sockets/FIFOs require mutable
 VFS integration; mq_notify requires notification registration/lifecycle; realtime
 waits need deadline and clock-change semantics beyond the RTC-backed clock read.
 Scheduler deadlines must stay monotonic. Do not bundle these projects

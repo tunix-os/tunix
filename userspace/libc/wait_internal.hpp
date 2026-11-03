@@ -25,8 +25,14 @@ struct Lock {
                                         __ATOMIC_RELAXED))
             return;
         brief_wait(&state, expected);
-        while (__atomic_exchange_n(&state, 2, __ATOMIC_ACQUIRE))
-            park(&state, 2, nullptr, shared);
+        while (__atomic_exchange_n(&state, 2, __ATOMIC_ACQUIRE)) {
+            const int error = park(&state, 2, nullptr, shared);
+            // A destroyed/truncated internal lock cannot be repaired by retry.
+            // This void internal API has no error channel; fail the caller rather
+            // than spin indefinitely on invalid synchronization storage.
+            if (error && error != EINTR && error != EAGAIN)
+                __builtin_trap();
+        }
     }
 
     void unlock(bool shared = false) {

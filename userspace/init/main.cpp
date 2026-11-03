@@ -1598,6 +1598,9 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_TASK_SCALE_COUNT
         task_scale();
 #endif
+#if TUNIX_SHARED_RESIZE_TEST && !TUNIX_SELF_TESTS
+        named_memory_tests();
+#endif
 #if TUNIX_SELF_TESTS
         check(write(1, reinterpret_cast<void*>(0xffff800000000000ull), 8) == -1 && errno == EFAULT,
               "kernel pointer rejection");

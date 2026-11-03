@@ -27,6 +27,8 @@ struct SharedAttachment {
 /** Reference-counted address space with topology leases and sharded page locks. */
 struct Space {
     thread::RwLock topology;
+    unsigned resize_blocks = 0; ///< Temporary admission barriers; each resizer owns a count.
+    thread::WaitQueue resize_queue;
     static constexpr unsigned domain_count = 32;
 
     struct alignas(64) PageDomain {
@@ -124,12 +126,21 @@ void release_shared(SharedObject& object);
 size_t shared_size(const SharedObject& object);
 uint64_t shared_identity(const SharedObject& object);
 bool initialize_shared(SharedObject& unpublished, const void* data, size_t bytes);
+/** Sleepable named-object extent transaction; caller retains object and checks
+ * descriptor write authority. Preserve VA reservations, invalidate truncated
+ * keys and complete shootdowns before retiring frames. Returns native -errno.
+ * @see [Resize and admission contract](shared-memory.md)
+ */
 long resize_shared(SharedObject& object, size_t bytes);
 unsigned shared_seals(const SharedObject& object);
 long seal_shared(SharedObject& object, unsigned seals);
+/** Publish a shared reservation with its original descriptor rights ceiling.
+ * beyond_eof is for resizable named objects only; native/SysV callers retain
+ * strict current-extent admission. The caller retains object across retries.
+ */
 long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                 SharedObject& object, size_t offset, unsigned allowed,
-                const SharedAttachment* attachment = nullptr);
+                const SharedAttachment* attachment = nullptr, bool beyond_eof = false);
 long detach_shared(Space& space, uintptr_t address);
 long unmap_checked(Space& space, uintptr_t address, size_t bytes);
 
@@ -143,6 +154,11 @@ struct FutexKey {
     uint64_t offset = 0;
     const uint32_t* word = nullptr;
     bool wide = false;
+    uint64_t frame = 0; ///< Independent shared-alias pin, released after subscription quiescence.
+    SharedObject* backing_object = nullptr; ///< Also retained for PRIVATE keys on shared storage.
+    FutexKey* previous = nullptr;
+    FutexKey* next = nullptr;
+    bool invalidated = false; ///< Sticky truncation outcome; regrowth cannot revalidate a key.
 };
 
 bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexKey& key,
@@ -174,6 +190,9 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
 bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes);
 bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes);
+enum class FaultResult { resolved, unmapped, protection, backing_eof, backing_allocation, allocation };
+/// Typed page-fault outcome; checked copies continue to return failure to their caller.
+FaultResult resolve_fault_result(Space& space, uintptr_t address, uint64_t error);
 bool resolve_fault(Space& space, uintptr_t address, uint64_t error);
 bool executable(Space& space, uintptr_t address);
 bool load_word(Space& space, uintptr_t address, uint32_t& value);

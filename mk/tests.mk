@@ -74,6 +74,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: SysV semaphore sets passed' \
 	  --require 'userspace: SysV typed messages passed' \
 	  --require 'userspace: POSIX priority queues passed' \
+	  --require 'userspace: live shared resize EOF/aliases/futex/events passed' \
 	  --require 'userspace: POSIX named memory/semaphores passed' \
 	  --require 'userspace: SysV shared attachments passed' \
 	  --require 'userspace: process-shared synchronization passed' \
@@ -1802,3 +1803,29 @@ test-service-stream test-service-stream-uefi: check-qemu
 	  --require 'stream-service: uncertain detach inert reservations passed' \
 	  --expect-any 'service-stream: FAILED' --require 'userspace: service stream dispatch/authority/lifetime passed' \
 	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
+
+# Production VM paths with only the focused shared-memory userspace suite enabled.
+SHARED_RESIZE_CPUS ?= 4
+.PHONY: test-shared-resize test-shared-resize-uefi
+test-shared-resize test-shared-resize-uefi: check-qemu
+	$(MAKE) $(if $(filter test-shared-resize-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/shared-resize-test" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SHARED_RESIZE_TEST=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/shared-resize-test/images/tunix$(if $(filter test-shared-resize-uefi,$@),-uefi).img" \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SHARED_RESIZE_CPUS)" --memory 512M --timeout 120 \
+	  $(if $(filter test-shared-resize-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) --expect 'keytest: ready>' \
+	  --require 'userspace: live shared resize EOF/aliases/futex/events passed' \
+	  --require 'userspace: POSIX named memory/semaphores passed'
+
+SHARED_RESIZE_BENCH_MODE ?= 3
+SHARED_RESIZE_BENCH_VCPU_CPUS ?= 1,2
+SHARED_RESIZE_BENCH_HELPER_CPUS ?= 0,8,16,24
+.PHONY: benchmark-shared-resize
+benchmark-shared-resize: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/shared-resize-benchmark" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SHARED_RESIZE_TEST=$(SHARED_RESIZE_BENCH_MODE)
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/shared-resize-benchmark/images/tunix.img" \
+	  --accel kvm --cpu "$(USER_TEST_CPU)" --cpus 2 --memory 512M --timeout 120 \
+	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  --vcpu-cpus "$(SHARED_RESIZE_BENCH_VCPU_CPUS)" --helper-cpus "$(SHARED_RESIZE_BENCH_HELPER_CPUS)" \
+	  --affinity-report "$(BUILD_DIR)/shared-resize-benchmark/affinity.json" \
+	  --pin-checkpoint 'shared-resize-bench: ready' --pin-measurement-start 'shared-resize-bench: sample=' \
+	  --require 'clock: common source=validated-TSC' --expect 'shared-resize-bench: passed'

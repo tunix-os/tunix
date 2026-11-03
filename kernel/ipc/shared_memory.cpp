@@ -116,7 +116,8 @@ long shared_map(int descriptor, uintptr_t hint, size_t bytes, unsigned permissio
                  : 0u);
         result = user::map_shared(*process.space, hint, bytes, permissions,
                                   *static_cast<SharedFile*>(description.file->context)->object,
-                                  offset, allowed);
+                                  offset, allowed, nullptr,
+                                  static_cast<SharedFile*>(description.file->context)->resizable);
     }
     vfs::put(description.file);
     return result;

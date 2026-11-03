@@ -1875,3 +1875,18 @@ work in plans. Public header Doxygen comments should state ownership, units,
 caller context and failure semantics. Avoid duplicating obvious declarations or
 reformatting vendored upstream code. For comment-only source edits, verify token
 equivalence and build the documentation rather than rerunning unrelated VMs.
+
+## Shared-memory resize
+
+Read docs/shared-memory.md before changing shared backing, VM admission or futex
+keys. Named objects support live resize; fixed native/service/DMA objects do not
+acquire resize authority. Object publication closes before reverse-map snapshots;
+Space admission counts drain existing topology leases and block new ones. Never
+wait for extent completion with topology held. Resize bypasses admission only
+while owning its closure and visits one space at a time. Keep fork child topology
+closed during index/table publication. Truncated keys retain frame pins, become
+permanently invalid and wake with EFAULT; regrowth cannot revive them. Preserve
+PRIVATE key identity and combined-event behavior. Run test-shared-resize with
+1/4/16 CPUs, its UEFI variant, test-userspace, host tests and qualified service
+execution AUTO/masked/native profiles. Benchmark separately with verified host
+affinity and no concurrent builds; defaults target the 9950X.

@@ -55,6 +55,9 @@ struct sigaction {
 #define SIGTRAP 5
 #define SIGABRT 6
 #define SIGBUS 7
+#define BUS_ADRALN TU_BUS_ADRALN
+#define BUS_ADRERR TU_BUS_ADRERR
+#define BUS_OBJERR TU_BUS_OBJERR
 #define SIGFPE 8
 #define SIGKILL 9
 #define SIGUSR1 10

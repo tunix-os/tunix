@@ -394,7 +394,7 @@ shared-LLC adapter, with quantized affinity-capacity allocation, coherent
 multi-runner charging and owner-acknowledged off-stack slot release. Its
 preallocated flow workspace, shared locking and short-event costs are part of
 the comparison; it does not replace H1 as the development default.
-Shared-memory truncation has a separate [VM ownership and invalidation plan](vm-shared-resize-plan.md).
+Live shared-memory truncation follows the [VM ownership and invalidation contract](shared-memory.md).
 
 Thread state, references, saved stacks, waits, and callback lifetime are explicit.
 An active stack is never queued; the old idle continuation publishes it only

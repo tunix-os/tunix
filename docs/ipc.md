@@ -103,14 +103,11 @@ realtime IPC waits/timestamps and general endpoint transfer remain follow-up wor
 Capability mode is explicit, inherited descriptors retain authority, and closing
 one handle does not revoke independently held references or mappings.
 
-## Live shared-memory resize remains deferred
+## Live shared-memory resize
 
-Mapped-object/futex-pin resize returns EBUSY intentionally. The shared object has
-no reverse mapping index for all spaces/ranges, and frame-array replacement is
-safe only while those leases are absent. Removing the exclusion would race
-faults and retained futex aliases. The [VM resize plan](vm-shared-resize-plan.md)
-contains the required ownership, invalidation, fault and acceptance contracts;
-scheduler improvements do not remove this correctness dependency.
+Named shared objects support mapped growth/shrink and futex/event invalidation.
+See the [VM contract](shared-memory.md) for ownership, partial-page behavior and
+validation; this does not implement general file-backed writable mappings.
 
 ## References
 
@@ -436,15 +433,14 @@ usable. Shared-memory and semaphore names occupy separate domains in a bounded
 objects. Creation uses a sleeping namespace transaction; fast mapped operations
 never acquire that namespace lock.
 
-The first ftruncate subset requires every mapping and retained shared futex key
-to retire before a size change (EBUSY otherwise). It supports non-page-aligned
-sizes up to 16 MiB, preserves retained content, zeroes discarded partial-page tails,
-and updates reserved-size quotas. Native `tunix_shm_create` objects remain fixed
-size. Mapping beyond the rounded object extent is rejected rather than creating
-future SIGBUS pages. Resizing live mapped objects and precise beyond-EOF fault
-semantics remain VM follow-up work; this is not full POSIX shared-memory conformance.
-The namespace transaction does not hold a spinlock across allocation, copyout or
-blocking. Shared-object retirement remains independent of name and descriptor life.
+Live named-object resizing is implemented: ftruncate and O_TRUNC invalidate
+mapped aliases with completed TLB shootdowns, preserve VA reservations and zero
+newly exposed bytes on regrowth. Named objects may map beyond current EOF; whole
+pages beyond EOF generate SIGBUS/BUS_ADRERR. Truncated futex/event words wake
+with EFAULT and cannot reconnect after regrowth. Fixed native objects and SysV
+segments retain their existing contracts. See [shared-memory resize](shared-memory.md)
+for partial-page semantics, admission barriers, error precedence and qualification.
+Shared-object retirement remains independent of name and descriptor life.
 
 `shmget/shmat/shmdt/shmctl` implement SysV shared segments using the same backing
 objects. Attachments belong to address spaces, retain segment metadata, are copied

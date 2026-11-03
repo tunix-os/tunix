@@ -130,6 +130,8 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
     }
     if (key) {
         user::futex_unsubscribe(subscription);
+        if (subscription.invalid && !subscription.notified)
+            result = -TU_EFAULT;
         if (result >= 0 && subscription.notified)
             *event_ready = true;
     }

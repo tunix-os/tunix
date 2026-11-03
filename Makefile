@@ -71,6 +71,8 @@ help:
 	  'make test-baseline   Verify rejection of CPUs below the minimum ISA' \
 	  'make test-kvm        Verify common TSC, TLB flushes, wakes and clock/HLT fallbacks' \
 	  'make test-kvm-monitor Verify native monitor waits (KVM cpu-pm opt-in)' \
+	  'make test-shared-resize[-uefi]  Production shared-memory resize and wait tests' \
+	  'make benchmark-shared-resize   Pinned VM copy/fault and resize measurements' \
 	  'make test-userspace   Validate process, COW, clone, signals, exec and device IRQs' \
 	  'make test-cet         Validate user CET/PKRU and deliberate kernel shadow faults' \
 	  'make test-pthreads    Validate pthread lifecycle, TLS, keys and reclamation' \

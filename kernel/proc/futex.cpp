@@ -50,7 +50,8 @@ long wake(const FutexKey& key, unsigned count) {
         COUNT(wake_calls);
         for (auto* waiter = b.waiters; waiter && woke < count; waiter = waiter->next) {
             COUNT(scanned);
-            if (same_key(*waiter->key, key) && !waiter->notified) {
+            if (same_key(*waiter->key, key) && !waiter->notified &&
+                !__atomic_load_n(&waiter->key->invalidated, __ATOMIC_ACQUIRE)) {
                 __atomic_store_n(&waiter->notified, true, __ATOMIC_RELEASE);
                 // Bucket membership pins this stack-owned queue until notification
                 // completes. Lock order is bucket -> queue -> thread -> run queue;
@@ -87,6 +88,11 @@ void futex_unsubscribe(FutexWaiter& waiter) {
     auto& b = bucket(*waiter.key);
     {
         LockedIrq guard(b.lock);
+        // Removal resolves truncation versus timeout/signal. A previously
+        // claimed normal wake still wins; otherwise invalidation before removal
+        // is reported even when the queue's timer fired at the same time.
+        if (__atomic_load_n(&waiter.key->invalidated, __ATOMIC_ACQUIRE))
+            waiter.invalid = true;
         if (waiter.previous)
             waiter.previous->next = waiter.next;
         else
@@ -142,6 +148,8 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
     if (operation == TU_FUTEX_WAKE) {
         if (int32_t(value) < 0)
             return -TU_EINVAL;
+        if (__atomic_load_n(&lease.key.invalidated, __ATOMIC_ACQUIRE))
+            return -TU_EFAULT;
         return wake(lease.key, value);
     }
     if (operation != TU_FUTEX_WAIT && !absolute && !wide)
@@ -179,14 +187,14 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
     // otherwise those events consume no notification. Signals remain pending.
     if (waiter.notified)
         return 0;
+    if (waiter.invalid)
+        return -TU_EFAULT;
     if (result == thread::WaitResult::invalid)
         return -TU_EINVAL;
     if (result == thread::WaitResult::interrupted)
         return -TU_EINTR;
     if (result == thread::WaitResult::timed_out)
         return -TU_ETIMEDOUT;
-    if (waiter.invalid)
-        return -TU_EFAULT;
     return -TU_EAGAIN;
 }
 
@@ -199,6 +207,18 @@ void futex_wake_address(Space& space, uintptr_t address) {
         if (shared.object)
             wake(shared, UINT32_MAX);
         release_futex_key(shared);
+    }
+}
+
+void futex_wake_invalidated() {
+    for (auto& b : buckets) {
+        LockedIrq guard(b.lock);
+        for (auto* waiter = b.waiters; waiter; waiter = waiter->next) {
+            if (!__atomic_load_n(&waiter->key->invalidated, __ATOMIC_ACQUIRE))
+                continue;
+            if (waiter->poll) waiter->poll->notify();
+            else waiter->queue.wake_one();
+        }
     }
 }
 

@@ -1,8 +1,11 @@
 #include <sys/mman.h>
+#include <stdio.h>
 #include <tunix/ipc.h>
 #include <semaphore.h>
 #include <pthread.h>
-#if TUNIX_SELF_TESTS
+#include <tunix/checked_copy.h>
+#include <tunix/event.h>
+#if TUNIX_SELF_TESTS || TUNIX_SHARED_RESIZE_TEST
 namespace {
 void check(bool ok, const char* reason) {
     if (!ok) {
@@ -30,14 +33,284 @@ void* map_race(void* pointer) {
     for (unsigned i = 0; i < 256; ++i) {
         auto* mapping = static_cast<unsigned*>(
             mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, race.fd, 0));
-        if (mapping == MAP_FAILED)
-            check(errno == EINVAL, "map racing zero length");
-        else {
-            mapping[0] = i;
-            check(mapping[0] == i && !munmap(mapping, 4096), "mapping pins resize exclusion");
-        }
+        check(mapping != MAP_FAILED, "map reserves beyond current EOF");
+        unsigned value = i, observed = 0;
+        // Shrink may revoke the page between copies; recovered failures are
+        // expected. A successful copy must never access reclaimed physical RAM.
+        (void)tunix_copy_checked(mapping, &value, sizeof(value));
+        (void)tunix_copy_checked(&observed, mapping, sizeof(observed));
+        check(!mprotect(mapping, 4096, PROT_NONE) &&
+                  !mprotect(mapping, 4096, PROT_READ | PROT_WRITE) && !munmap(mapping, 4096),
+              "resize races protect and unmap");
     }
     return nullptr;
+}
+
+uintptr_t bus_address;
+void backing_fault(int signo, siginfo_t* info, void*) {
+    _exit(signo == SIGBUS && info->si_code == BUS_ADRERR &&
+          uintptr_t(info->si_addr) == bus_address ? 0 : 99);
+}
+
+struct TruncateWait {
+    uint64_t* word;
+    int mode;
+    unsigned ready = 0;
+    long result = 0;
+    pid_t tid = 0;
+};
+void* truncate_wait(void* pointer) {
+    auto& w = *static_cast<TruncateWait*>(pointer);
+    w.tid = gettid();
+    __atomic_store_n(&w.ready, 1u, __ATOMIC_RELEASE);
+    if (w.mode == 3) {
+        tunix_event_wait request{};
+        request.version = 1;
+        request.bytes = sizeof(request);
+        request.event_address = uintptr_t(w.word);
+        request.deadline_ns = UINT64_MAX;
+        w.result = tunix_wait_events(&request) < 0 ? -errno : 0;
+    } else {
+        const int operation = w.mode == 0 ? TU_FUTEX_WAIT :
+                              w.mode == 2 ? TU_FUTEX_WAIT | TU_FUTEX_PRIVATE : TU_FUTEX_WAIT64;
+        timespec timeout{0, 1000000};
+        w.result = tunix_syscall6(TU_FUTEX, long(w.word), operation, 0,
+                                  w.mode == 4 ? uintptr_t(&timeout) : 0, 0, 0);
+    }
+    return nullptr;
+}
+
+void interrupt_wait(int) {}
+
+struct ResizeRace {
+    int fd;
+    unsigned started = 0;
+};
+void* resize_race(void* pointer) {
+    auto& race = *static_cast<ResizeRace*>(pointer);
+    __atomic_store_n(&race.started, 1u, __ATOMIC_RELEASE);
+    for (unsigned i = 0; i < 128; ++i)
+        check(!ftruncate(race.fd, 4096) && !ftruncate(race.fd, 8192),
+              "concurrent resize transaction");
+    return nullptr;
+}
+
+void live_resize_tests() {
+    const int fd = shm_open("/live-resize", O_CREAT | O_EXCL | O_RDWR, 0600);
+    check(fd >= 0, "live create");
+    auto* mapping = static_cast<unsigned char*>(
+        mmap(nullptr, 12288, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    check(mapping != MAP_FAILED, "reserve zero-length object");
+    unsigned char value = 1;
+    check(tunix_copy_checked(&value, mapping, 1) == 1, "zero extent checked EOF");
+    check(!ftruncate(fd, 8192), "grow existing reservation");
+    mapping[0] = 42;
+    mapping[4096] = 77;
+    mapping[8191] = 99;
+    auto* alias = static_cast<unsigned char*>(
+        mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 4096));
+    check(alias != MAP_FAILED && alias[0] == 77, "offset alias");
+    check(!mprotect(alias, 4096, PROT_NONE) && !ftruncate(fd, 4096) &&
+              !mprotect(alias, 4096, PROT_READ | PROT_WRITE), "inactive leaves invalidated");
+    check(mapping[0] == 42 && tunix_copy_checked(&value, alias, 1) == 1,
+          "retained prefix and alias EOF");
+    const auto child = fork();
+    check(child >= 0, "EOF signal child");
+    if (!child) {
+        struct sigaction action{};
+        action.sa_sigaction = backing_fault;
+        action.sa_flags = SA_SIGINFO;
+        bus_address = uintptr_t(mapping + 4096);
+        check(!sigaction(SIGBUS, &action, nullptr), "install SIGBUS handler");
+        value = *static_cast<volatile unsigned char*>(mapping + 4096);
+        _exit(98);
+    }
+    reap(child);
+    int pipefd[2];
+    check(!pipe(pipefd) && write(pipefd[1], mapping + 4096, 1) == -1 && errno == EFAULT,
+          "kernel copy reports EFAULT");
+    check(!close(pipefd[0]) && !close(pipefd[1]), "copy pipe cleanup");
+    check(!ftruncate(fd, 5000) && alias[0] == 0 && mapping[4999] == 0,
+          "regrowth uses zero backing");
+    mapping[4500] = 33;
+    check(!ftruncate(fd, 4100) && !ftruncate(fd, 5000) && mapping[4500] == 0,
+          "partial-page regrowth clears suffix");
+    // Beyond-EOF writes in the retained page must not leak into a later extent.
+    mapping[6000] = 55;
+    check(!ftruncate(fd, 7000) && mapping[6000] == 0, "growth clears old page slack");
+    for (int mode = 0; mode < 4; ++mode) {
+        check(!ftruncate(fd, 8192), "wait extent");
+        auto* word = reinterpret_cast<uint64_t*>(mapping + 4096);
+        *word = 0;
+        TruncateWait wait{word, mode};
+        pthread_t thread;
+        check(!pthread_create(&thread, nullptr, truncate_wait, &wait), "truncate waiter");
+        while (!__atomic_load_n(&wait.ready, __ATOMIC_ACQUIRE)) sched_yield();
+        timespec interval{0, 10000000};
+        nanosleep(&interval, nullptr);
+        check(!ftruncate(fd, mode == 1 || mode == 3 ? 4100 : 4096), "truncate waited word");
+        check(!pthread_join(thread, nullptr) && wait.result == -TU_EFAULT,
+              "indefinite truncated wait reports EFAULT");
+        check(!ftruncate(fd, 8192) && *word == 0, "wait offset regrowth");
+    }
+    struct sigaction interrupt{}, old_interrupt{};
+    interrupt.sa_handler = interrupt_wait;
+    check(!sigaction(SIGUSR1, &interrupt, &old_interrupt), "wait race signal action");
+    for (unsigned iteration = 0; iteration < 24; ++iteration) {
+        check(!ftruncate(fd, 8192), "wait race extent");
+        auto* word = reinterpret_cast<uint64_t*>(mapping + 4096);
+        *word = 0;
+        TruncateWait wait{word, iteration & 1 ? 1 : 4};
+        pthread_t thread;
+        check(!pthread_create(&thread, nullptr, truncate_wait, &wait), "wait race thread");
+        while (!__atomic_load_n(&wait.ready, __ATOMIC_ACQUIRE)) sched_yield();
+        if (iteration % 3) {
+            const auto sent = tgkill(getpid(), wait.tid, SIGUSR1);
+            check(!sent || errno == ESRCH, "signal race retired TID");
+        } else {
+            check(tunix_syscall6(TU_FUTEX, long(word), TU_FUTEX_WAKE, 1, 0, 0, 0) >= 0,
+                  "wake races truncation");
+        }
+        check(!ftruncate(fd, 4096) && !pthread_join(thread, nullptr), "wait race join");
+        check(wait.result == 0 || wait.result == -TU_EFAULT || wait.result == -TU_EINTR ||
+                  (wait.mode == 4 && wait.result == -TU_ETIMEDOUT), "wait race outcome");
+    }
+    check(!sigaction(SIGUSR1, &old_interrupt, nullptr), "restore signal action");
+    // A retained word keeps its identity across a shrink and can still be
+    // woken normally. Its frame must not be replaced by boundary processing.
+    auto* retained = reinterpret_cast<uint64_t*>(mapping);
+    *retained = 0;
+    TruncateWait retained_wait{retained, 1};
+    pthread_t retained_thread;
+    check(!pthread_create(&retained_thread, nullptr, truncate_wait, &retained_wait),
+          "retained waiter");
+    while (!__atomic_load_n(&retained_wait.ready, __ATOMIC_ACQUIRE)) sched_yield();
+    timespec settle{0, 10000000};
+    nanosleep(&settle, nullptr);
+    check(!ftruncate(fd, 4100), "retain prefix word");
+    __atomic_store_n(retained, uint64_t(1), __ATOMIC_RELEASE);
+    check(tunix_syscall6(TU_FUTEX, long(retained), TU_FUTEX_WAKE, 1, 0, 0, 0) >= 0 &&
+              !pthread_join(retained_thread, nullptr) &&
+              (retained_wait.result == 0 || retained_wait.result == -TU_EAGAIN),
+          "retained waiter preserves wake identity");
+    check(!ftruncate(fd, 8192), "restore fork race extent");
+    ResizeRace race{fd};
+    pthread_t resizing;
+    check(!pthread_create(&resizing, nullptr, resize_race, &race), "fork resize worker");
+    while (!__atomic_load_n(&race.started, __ATOMIC_ACQUIRE)) sched_yield();
+    for (unsigned i = 0; i < 16; ++i) {
+        const auto peer = fork();
+        check(peer >= 0, "fork during resize");
+        if (!peer) {
+            for (unsigned pass = 0; pass < 128; ++pass) {
+                unsigned char observed;
+                (void)tunix_copy_checked(&observed, mapping + 4096, 1);
+                check(!mprotect(alias, 4096, PROT_NONE) &&
+                          !mprotect(alias, 4096, PROT_READ | PROT_WRITE), "child protect race");
+            }
+            check(!munmap(mapping, 12288), "child unmap race");
+            _exit(0);
+        }
+        reap(peer);
+    }
+    check(!pthread_join(resizing, nullptr), "fork resize worker join");
+    const int truncated = shm_open("/live-resize", O_RDWR | O_TRUNC, 0);
+    check(truncated >= 0 && tunix_copy_checked(&value, mapping, 1) == 1,
+          "O_TRUNC invalidates live mappings");
+    check(!close(truncated) && !munmap(mapping, 12288) && !munmap(alias, 8192) &&
+              !close(fd) && !shm_unlink("/live-resize"), "live cleanup");
+    const char done[] = "userspace: live shared resize EOF/aliases/futex/events passed\n";
+    write(1, done, sizeof(done) - 1);
+}
+
+uint64_t now_ns() {
+    timespec now;
+    check(!clock_gettime(CLOCK_MONOTONIC, &now), "benchmark clock");
+    return uint64_t(now.tv_sec) * 1000000000 + now.tv_nsec;
+}
+
+[[maybe_unused]] void resize_benchmark() {
+    puts("shared-resize-bench: ready");
+    timespec settle{1, 0};
+    nanosleep(&settle, nullptr);
+    const int fd = shm_open("/resize-bench", O_CREAT | O_EXCL | O_RDWR, 0600);
+    check(fd >= 0 && !ftruncate(fd, 4096), "benchmark object");
+    auto* memory = static_cast<unsigned char*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    const int zero = open("/dev/zero", O_RDONLY);
+    check(memory != MAP_FAILED && zero >= 0, "benchmark mapping");
+    for (unsigned i = 0; i < 64; ++i) check(read(zero, memory, 4096) == 4096, "warm copy");
+    for (unsigned sample = 0; sample < 5; ++sample) {
+        const auto start = now_ns();
+        for (unsigned i = 0; i < 1024; ++i)
+            check(read(zero, memory, 4096) == 4096, "resident kernel copy");
+        const auto elapsed = now_ns() - start;
+        printf("shared-resize-bench: sample=%u kind=resident-copy iterations=1024 ns=%llu\n",
+               sample, (unsigned long long)elapsed);
+        const auto fault_start = now_ns();
+        for (unsigned i = 0; i < 256; ++i) {
+            auto* view = static_cast<volatile unsigned char*>(
+                mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0));
+            check(view != MAP_FAILED && !*view && !munmap(const_cast<unsigned char*>(view), 4096),
+                  "mapping and first fault");
+        }
+        printf("shared-resize-bench: sample=%u kind=map-fault-unmap iterations=256 ns=%llu\n",
+               sample, (unsigned long long)(now_ns() - fault_start));
+    }
+    check(!close(zero) && !munmap(memory, 4096), "benchmark copy cleanup");
+#if TUNIX_SHARED_RESIZE_TEST == 3
+    const unsigned page_counts[] = {1, 16, 256}, peer_counts[] = {0, 1, 3};
+    for (unsigned pages : page_counts) {
+        for (unsigned peers : peer_counts) {
+            const size_t bytes = pages * 4096;
+            check(!ftruncate(fd, bytes), "benchmark extent");
+            memory = static_cast<unsigned char*>(
+                mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+            check(memory != MAP_FAILED, "benchmark extent mapping");
+            int commands[3][2], replies[3][2];
+            pid_t children[3];
+            for (unsigned peer = 0; peer < peers; ++peer) {
+                check(!pipe(commands[peer]) && !pipe(replies[peer]), "benchmark pipes");
+                children[peer] = fork();
+                check(children[peer] >= 0, "benchmark fork");
+                if (!children[peer]) {
+                    unsigned char command;
+                    while (read(commands[peer][0], &command, 1) == 1 && command) {
+                        for (unsigned page = 0; page < pages; ++page)
+                            (void)*static_cast<volatile unsigned char*>(memory + page * 4096);
+                        check(write(replies[peer][1], "r", 1) == 1, "benchmark peer ready");
+                    }
+                    _exit(0);
+                }
+            }
+            uint64_t elapsed = 0;
+            for (unsigned iteration = 0; iteration < 32; ++iteration) {
+                for (unsigned page = 0; page < pages; ++page) memory[page * 4096] = 1;
+                for (unsigned peer = 0; peer < peers; ++peer)
+                    check(write(commands[peer][1], "r", 1) == 1, "benchmark refill");
+                for (unsigned peer = 0; peer < peers; ++peer) {
+                    char response;
+                    check(read(replies[peer][0], &response, 1) == 1, "benchmark refill ack");
+                }
+                const auto start = now_ns();
+                check(!ftruncate(fd, 0) && !ftruncate(fd, bytes), "benchmark shrink and grow");
+                elapsed += now_ns() - start;
+            }
+            printf("shared-resize-bench: kind=resize pages=%u spaces=%u iterations=32 ns=%llu\n",
+                   pages, peers + 1, (unsigned long long)elapsed);
+            for (unsigned peer = 0; peer < peers; ++peer) {
+                const char stop = 0;
+                check(write(commands[peer][1], &stop, 1) == 1, "benchmark stop");
+                reap(children[peer]);
+                close(commands[peer][0]); close(commands[peer][1]);
+                close(replies[peer][0]); close(replies[peer][1]);
+            }
+            check(!munmap(memory, bytes), "benchmark unmap");
+        }
+    }
+#endif
+    check(!close(fd) && !shm_unlink("/resize-bench"), "benchmark cleanup");
+    puts("shared-resize-bench: passed");
 }
 
 struct CacheRace {
@@ -57,6 +330,11 @@ void* cache_race(void* pointer) {
 }
 
 extern "C" void named_memory_tests() {
+#if TUNIX_SHARED_RESIZE_TEST >= 2
+    resize_benchmark();
+    return;
+#endif
+    live_resize_tests();
     const auto oldmask = umask(0077);
     const int fd = shm_open("/storage", O_CREAT | O_EXCL | O_RDWR, 0666);
     check(fd >= 0 && umask(oldmask) == 0077, "create shared name");
@@ -75,7 +353,7 @@ extern "C" void named_memory_tests() {
     check(bytes != MAP_FAILED && bytes[0] == 0 && bytes[4999] == 0, "initial zero storage");
     bytes[0] = 42;
     bytes[4500] = 77;
-    check(ftruncate(fd, 4096) == -1 && errno == EBUSY, "live mapping blocks resize");
+    check(!ftruncate(fd, 5000), "live mapping allows unchanged size");
     const pid_t child = fork();
     check(child >= 0, "named shm fork");
     if (!child) {
@@ -92,7 +370,7 @@ extern "C" void named_memory_tests() {
         _exit(0);
     }
     reap(child);
-    check(!munmap(bytes, 8192) && !ftruncate(fd, 4100) && !ftruncate(fd, 5000),
+    check(!ftruncate(fd, 4100) && !ftruncate(fd, 5000) && !munmap(bytes, 8192),
           "shrink and regrow");
     bytes =
         static_cast<unsigned char*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
@@ -143,9 +421,9 @@ extern "C" void named_memory_tests() {
     __atomic_store_n(&race.start, true, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < 256; ++i) {
         int result = ftruncate(racing, 0);
-        check(!result || errno == EBUSY, "truncate races mapping admission");
+        check(!result, "truncate races mapping admission");
         result = ftruncate(racing, 4096);
-        check(!result || errno == EBUSY, "growth races mapping retirement");
+        check(!result, "growth races mapping retirement");
     }
     check(!pthread_join(thread, nullptr) && !close(racing) && !shm_unlink("/resize-race"),
           "resize race cleanup");

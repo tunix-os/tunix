@@ -93,6 +93,12 @@ release retires only the exact process-owned mapping identity, preserving the FD
 uncertain accepted operations still cannot be replayed. Hardware backing requires
 DMA/IRQ retirement proof, not a timeout or process exit alone.
 
+Named shared-memory objects can be resized while mapped. A truncated wait word
+returns EFAULT; a regrown offset does not restore the old synchronization object.
+Coordinate protocol layout changes explicitly. Fixed native payload objects and
+protected service bindings retain their existing contracts. See
+[shared-memory resize](shared-memory.md).
+
 ## Optional local adapters and filesystem views
 
 Applications may explicitly load native DSO adapters and register callbacks with
