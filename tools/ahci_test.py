@@ -201,7 +201,7 @@ def readback(qmp, qtest):
 
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
+    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
     executable_hashes = {}
     if args.profile == 'exec':
         boot_bytes = args.disk.read_bytes() if not args.uefi else None
@@ -249,7 +249,7 @@ def run(args):
                    '-nic', 'none', '-no-reboot', '-no-shutdown',
                    '-trace', f'enable=ide_bus_exec_cmd,file={(args.output / (label + ".trace")).resolve()}',
                    '-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
-                   '-device', 'ich9-ahci,id=storage,bus=storageport,addr=0',
+                   '-device', ('nvme,id=storage,bus=storageport,addr=0,serial=TUNIXFS,max_ioqpairs=4,msix_qsize=5' if args.transport == 'nvme' else 'ich9-ahci,id=storage,bus=storageport,addr=0'),
                    '-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1',
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
@@ -268,7 +268,7 @@ def run(args):
                             '-blockdev', json.dumps({'driver': 'raw', 'node-name': 'data0', 'file': 'debug0'})]
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
-            command += ['-device', f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report']
+            command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2))
         with (args.output / (label + '.stderr')).open('w') as error:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=error, stderr=error)
@@ -341,7 +341,11 @@ def run(args):
                 else:
                     raise RuntimeError('AHCI timeout; see serial')
                 qmp_commands(qmp, [('stop', {})])
-                hardware = readback(qmp, qtest)
+                if args.transport == 'nvme':
+                    from nvme_test import readback as nvme_readback
+                    hardware = nvme_readback(qmp, qtest)[0]
+                else:
+                    hardware = readback(qmp, qtest)
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
                 assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery')), 'incorrect hardware BME'
                 # Kill without graceful QEMU shutdown to avoid relying on its final flush.
@@ -430,7 +434,7 @@ def run(args):
                     detail = 'real DMA/IRQ, FIFO flush and host-verified persistent bytes'
                 else:
                     detail = 'failure containment, retained backing and OS progress'
-                print(f'PASS: AHCI {label} {detail}')
+                print(f'PASS: {args.transport.upper()} {label} {detail}')
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -445,6 +449,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--disk', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
     parser.add_argument('--executables', type=Path)
     parser.add_argument('--root-source', type=Path)
@@ -468,4 +473,6 @@ if __name__ == '__main__':
         parser.error('--busybox-default requires fat32-write')
     if (args.shell or args.one_disk or args.busybox_input) and args.profile != 'root':
         parser.error('--shell/--one-disk require root profile')
+    if args.transport == 'nvme' and args.profile not in ('fat32', 'fat32-write', 'ext2', 'ext2-write', 'exec', 'root', 'root-recovery'):
+        parser.error('NVMe reuse is limited to transport-independent filesystem fixtures')
     run(args)

@@ -52,6 +52,24 @@ const Device* device(size_t index) {
     return index < device_count() ? devices + index : nullptr;
 }
 
+const Device* select(const Selector& selection) {
+    if (selection.transport == Transport::unknown || selection.transport > Transport::nvme ||
+        (selection.pci && (selection.slot > 31 || selection.function > 7)))
+        return nullptr;
+    const Device* found = nullptr;
+    for (size_t i = 0; i < device_count(); ++i) {
+        const auto& m = devices[i].metadata;
+        if (m.transport != selection.transport || m.unit != selection.unit ||
+            (selection.pci && (!m.pci_valid || m.segment != selection.segment ||
+                m.bus != selection.bus || m.slot != selection.slot || m.function != selection.function)))
+            continue;
+        if (found)
+            return nullptr;
+        found = &devices[i];
+    }
+    return found;
+}
+
 Error submit(const Device& device, const Request& request, const void* data, Io& output,
              const WriteOwner* owner) {
     if (!registered(&device))
@@ -136,5 +154,54 @@ bool release_write(WriteOwner& owner) {
     owner.device_ = nullptr;
     owner.epoch_ = 0;
     return true;
+}
+}
+
+namespace kernel::block {
+BatchResult submit_batch(const Device& disk, const Submission* entries, Io* output,
+                         size_t count, const WriteOwner* owner) {
+    if (!registered(&disk) || count > max_batch || (count && (!entries || !output)))
+        return {0, Error::invalid};
+    for (size_t i = 0; i < count; ++i) {
+        const auto error = submit(disk, entries[i].request, entries[i].write_data,
+                                  output[i], owner);
+        if (error != Error::none)
+            return {i, error};
+    }
+    return {count, Error::none};
+}
+
+Error poll(Io io, Lifecycle::State& state, Error& result) {
+    if (!registered(io.device))
+        return Error::invalid;
+    if (!io.device->operations.poll)
+        return Error::unsupported;
+    Lifecycle::State next_state;
+    Error next_result;
+    const auto error = io.device->operations.poll(io.device->context, io.ticket,
+                                                  next_state, next_result);
+    if (error == Error::none) {
+        state = next_state;
+        result = next_result;
+    }
+    return error;
+}
+
+Error observe(const Device& disk, uint64_t& sequence) {
+    if (!registered(&disk))
+        return Error::invalid;
+    if (!disk.operations.observe || !disk.operations.wait_activity || !disk.operations.poll)
+        return Error::unsupported;
+    sequence = disk.operations.observe(disk.context);
+    return Error::none;
+}
+
+Error wait_activity(const Device& disk, uint64_t sequence, uint64_t deadline, bool& changed) {
+    if (!registered(&disk))
+        return Error::invalid;
+    if (!disk.operations.observe || !disk.operations.wait_activity || !disk.operations.poll)
+        return Error::unsupported;
+    changed = disk.operations.wait_activity(disk.context, sequence, deadline);
+    return Error::none;
 }
 }

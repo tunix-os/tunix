@@ -44,6 +44,7 @@ help:
 	  'make debug            Boot raw disk paused with GDB server on :1234' \
 	  'make smoke            Verify memory and interrupt self-tests in QEMU' \
 	  'make test             Run host memory, ACPI, deferred-work tests with ASan/UBSan' \
+	  'make test-nvme         Check kernel NVMe queues, DMA and containment (also -uefi)' \
 	  'make test-ahci         Check kernel SATA DMA, flush and containment (also -uefi)' \
 	  'make test-block        Check block request lifetime, queueing and cancellation' \
 	  'make test-queued-spinlock  Opt-in 16-thread host contention stress (CPU intensive)' \

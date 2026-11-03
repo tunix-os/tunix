@@ -7,6 +7,7 @@
 #include <kernel/acpi.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/usb/xhci.hpp>
+#include <kernel/nvme.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
 #include "profile.hpp"
@@ -20,6 +21,7 @@ struct Work {
     const pci::Inventory* inventory = nullptr;
     uint64_t epoch = 0;
     bool claimed = false, stopped = false, attempted = false, published = false;
+    bool verified = false;
     GraphicsSnapshot gpu{};
     GraphicsHostSnapshot host{};
     ReservedMemory graphics{};
@@ -420,6 +422,16 @@ bool prepare_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
             }
             return false;
         }
+    work.verified = true;
+    if (TUNIX_NVME_BOOT) {
+        for (size_t i = 0; i < inventory.count; ++i) {
+            const auto& f = inventory.functions[i];
+            if (profile(f)->kind == Kind::nvme &&
+                !nvme::retain_readonly(i, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u),
+                                      16384))
+                return false;
+        }
+    }
     // Transfer the already-claimed, halted controller extents to the kernel
     // diagnostic only after every requester in both units passed verification.
     if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT)) {
@@ -432,6 +444,48 @@ bool prepare_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
         }
     }
     KLOG(info, "n100-handoff", "whole platform retained; graphics-only DMA mappings prepared");
+    return true;
+}
+
+bool retained_nvme(size_t index, uint64_t bar, size_t bytes) {
+    if (!work.verified || !work.claimed || !work.stopped || !work.inventory ||
+        index >= work.inventory->count || bytes != 16384 || !bar || (bar & 4095))
+        return false;
+    const auto& f = work.inventory->functions[index];
+    const auto* d = profile(f);
+    if (!d || d->kind != Kind::nvme || !f.capabilities[pci::msix] ||
+        (f.bars[0] & 15) != 4 || ((uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u)) != bar)
+        return false;
+    for (size_t i = 0; i < work.extent_count; ++i)
+        if (work.extents[i].kind == device::SpaceKind::memory &&
+            work.extents[i].begin == bar && work.extents[i].end == bar + bytes)
+            return true;
+    return false;
+}
+
+bool enable_nvme_upstream(size_t index, iommu::Engine& engine, const iommu::Domain& domain) {
+    // Called under the engine's sleepable submission serialization, after all
+    // queue mappings completed. Bridge BME forwards upstream requests; it must
+    // not be confused with an endpoint's permission to initiate DMA.
+    size_t parent;
+    if (!work.verified || !work.inventory || !domain.attached || !domain.tables ||
+        domain.requester != 0x200 || engine.vendor() != iommu::Vendor::intel ||
+        !engine.covers(work.epoch, 0, domain.requester) ||
+        !nvme_upstream(*work.inventory, index, parent) ||
+        !pci::verify_catalog_path(pci::platform_catalog(), *work.inventory, work.config,
+                                  work.epoch, index + 1))
+        return false;
+    const auto& f = work.inventory->functions[index];
+    const auto& bridge = work.inventory->functions[parent];
+    uint32_t endpoint_command, bridge_command;
+    if (!retained_nvme(index, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u), 16384) ||
+        !disabled_extensions(bridge) || !read(f, 4, 2, endpoint_command) ||
+        (endpoint_command & 4) || !read(bridge, 4, 2, bridge_command) ||
+        (bridge_command & 6) != 2 || !write16(bridge, 4, bridge_command | 4u))
+        return false;
+    KLOG(info, "n100-handoff", "NVMe upstream enabled RID=%x command=%x protected-requester=%x",
+         uint64_t(profile(bridge)->requester), uint64_t(bridge_command | 4u),
+         uint64_t(domain.requester));
     return true;
 }
 }

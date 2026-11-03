@@ -1,6 +1,6 @@
-# Kernel block I/O and AHCI
+# Kernel block I/O, AHCI and NVMe
 
-Kernel block requests and the bounded AHCI backend support [FAT32](fat32.md)
+Kernel block requests and the bounded AHCI and [NVMe](nvme.md) backends support [FAT32](fat32.md)
 and [ext2](ext2.md) through explicit VFS mounts. Raw userspace disk descriptors
 are not exposed. See [writable filesystems](writable-filesystems.md) for writable
 mount admission, ACL changes, privileged execution, durability and disk root.
@@ -39,21 +39,34 @@ status and signals sticky completions; it does not allocate, copy data or wait.
 `kernel/include/kernel/block_device.hpp` defines the transport-independent
 registry and submit/cancel/wait/release API. Registration has a single boot writer;
 identities are never reused. Each registered device also owns a copied description:
-transport, optional PCI location, transport unit (AHCI port or future NVMe NSID),
-and bounded sanitized model/serial strings. These are kernel metadata, not yet
-additional fields in the userspace observation ABI. Attachment coordinates are
+transport, optional PCI location, transport unit (AHCI port or NVMe NSID),
+and bounded sanitized model/serial strings. The additive BLOCK_DETAIL observation query and lsblk expose these fields without
+changing existing query sizes or granting raw disk access. Attachment coordinates are
 boot-local; model/serial strings neither prove uniqueness nor grant authority.
 Callers own their handles and must not release a
 handle concurrently with another operation on that handle. Requests validate
 sector arithmetic, device bounds, transfer size and flush support before dispatch.
+
+`submit_batch` admits at most 32 requests and returns an exact accepted prefix;
+failed and later output slots remain untouched. This is software admission, not
+a promise of one hardware doorbell. Every accepted handle still needs release.
+`poll` inspects one exact ticket without copying or waiting for I/O; a busy result
+means lock contention and requires retry, not waiting for completion activity.
+For a device's owned request set, capture `observe` before scanning, then use
+`wait_activity` with an absolute monotonic deadline only if pending work remains
+and every inspection succeeded. Rescan after every wake. This initial primitive
+watches one device; it does not promise atomic multi-device waiting. Completed
+read data is collected through `wait`, and uncertain tickets remain unreleasable
+until the backend proves retirement. Backends without these hooks return
+unsupported; the original synchronous interface remains available.
 
 The shared request ledger defaults to one active command, preserving AHCI's
 behavior. An explicitly configured depth supports out-of-order completions while
 publishing queued requests in FIFO order. Flush waits for all prior active
 commands and blocks later publication until its completion. A backend using this
 ledger across hardware queues must share one ledger per device; separate ledgers
-cannot establish a cross-queue barrier. This is a bounded policy foundation, not
-an implemented NVMe transport or a userspace asynchronous-I/O ABI.
+cannot establish a cross-queue barrier. NVMe uses that shared ledger across its hardware queues. No userspace
+asynchronous-I/O ABI is implied.
 
 Each port has 32 ordinary generation-tagged slots with a 64-KiB transfer limit,
 plus two dedicated writeback slots with a 4-KiB limit. Both classes share one

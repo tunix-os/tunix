@@ -1,5 +1,5 @@
 #include <kernel/device_runtime.hpp>
-#include <kernel/ahci.hpp>
+#include <kernel/storage_faults.hpp>
 #include <kernel/device_contract.hpp>
 #include <kernel/device_event.hpp>
 #include <kernel/edu_policy.hpp>
@@ -333,7 +333,7 @@ bool master(Device& d, bool enable) {
 }
 
 [[noreturn]] void uncertain(unsigned line = __builtin_LINE()) {
-    ahci::contain();
+    block::contain();
     // No backing is released after an unacknowledged translation transaction.
     for (unsigned i = 0; i < controller_count; ++i) {
         __atomic_store_n(&controllers[i].failed, true, __ATOMIC_RELEASE);
@@ -438,7 +438,7 @@ void drain_faults(Controller& c) { // c.faults held; membership still identifies
     {
         LockedIrq guard(catalog_lock);
         for (size_t n = 0; n < count; ++n) {
-            bool found = ahci::fault(*c.engine, records[n].requester);
+            bool found = block::fault(*c.engine, records[n].requester);
             for (auto& d : devices) {
                 if (d.controller == &c && d.domain->requester == records[n].requester) {
                     found = true;
@@ -452,7 +452,7 @@ void drain_faults(Controller& c) { // c.faults held; membership still identifies
             }
         }
         if (overflow) {
-            ahci::contain(c.engine);
+            block::contain(c.engine);
             first = !__atomic_exchange_n(&c.failed, true, __ATOMIC_ACQ_REL);
             // Keep translation/remapping enabled: other requesters remain blocked
             // by whole-unit handoff. Lost records cannot identify innocent grants.

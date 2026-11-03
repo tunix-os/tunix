@@ -47,6 +47,25 @@ int main() {
         assert(!platform::azw_n100::sleeping_unassigned_bar(lpss, 4, power, 0));
     assert(!platform::azw_n100::sleeping_unassigned_bar(lpss, 4, 11, 4096));
     assert(!platform::azw_n100::sleeping_unassigned_bar(inventory.functions[1], 4, 11, 0));
+    // Root-port forwarding is enabled only for the retained, single-child path.
+    for (auto& f : inventory.functions)
+        f.parent = UINT16_MAX;
+    auto& nvme = inventory.functions[18];
+    auto& bridge = inventory.functions[9];
+    nvme.parent = 9;
+    bridge.capabilities[pci::pcie] = 0x40;
+    bridge.secondary = bridge.subordinate = 2;
+    size_t parent = 99;
+    assert(platform::azw_n100::nvme_upstream(inventory, 18, parent) && parent == 9);
+    inventory.functions[19].parent = 9;
+    assert(!platform::azw_n100::nvme_upstream(inventory, 18, parent));
+    inventory.functions[19].parent = UINT16_MAX;
+    bridge.subordinate = 3;
+    assert(!platform::azw_n100::nvme_upstream(inventory, 18, parent));
+    bridge.subordinate = 2;
+    nvme.parent = 18;
+    assert(!platform::azw_n100::nvme_upstream(inventory, 18, parent));
+    nvme.parent = UINT16_MAX;
     --inventory.count;
     assert(!platform::azw_n100::matches_inventory(inventory));
     ++inventory.count;

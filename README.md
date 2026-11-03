@@ -41,6 +41,9 @@ partition/mount metadata; USB output covers managed USB2 transports. Observation
 Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/power.md),
 with writable filesystems frozen and flushed before reset or S5.
 
+[NVMe storage](docs/nvme.md) shares the kernel block/cache/filesystem interfaces
+with AHCI. `make demo ROOT_TRANSPORT=nvme` selects a virtual NVMe ext2 root.
+
 For a normal user session, run `make demo`. It builds a production profile under
 `build/demo`, recreates `build/demo/data/root.img` on every launch, and boots BusyBox
 on that fresh ext2 root. The formatted disk is checked against the shared recovery

@@ -62,6 +62,13 @@ extern "C" int tunix_hardware_query(struct tunix_hardware_query* q) {
         q->records.pci_details[0] = {id + 1, TU_PCI_PCIE | TU_PCI_MSI, TU_PCI_ACS};
     } else if (q->kind == TU_HARDWARE_BLOCK) {
         q->records.blocks[0] = {id + 1, 10000, 512, 128, TU_BLOCK_WRITABLE | TU_BLOCK_FLUSH, 0};
+    } else if (q->kind == TU_HARDWARE_BLOCK_DETAIL) {
+        auto& r = q->records.block_details[0];
+        r.identity = id + 1;
+        r.transport = TU_DISK_NVME;
+        r.unit = 7;
+        memset(r.model, 'M', sizeof(r.model));
+        strcpy(r.serial, "bad\"\\\n");
     } else if (q->kind == TU_HARDWARE_BLOCK_MEDIA) {
         q->records.media[0] = {id + 1, id + 20, 1, TU_MEDIA_CATALOG_KNOWN | TU_MEDIA_WRITE_OWNER};
         if (mode && !strcmp(mode, "unknown"))

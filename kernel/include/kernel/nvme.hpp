@@ -1,0 +1,31 @@
+#pragma once
+#include <kernel/iommu.hpp>
+
+namespace kernel::nvme {
+/**
+ * Boot-owned controller lifecycle. Call only through reviewed platform handoff.
+ * No userspace capability or class-wide physical admission is implied.
+ * @see [NVMe ownership, queues and containment](nvme.md)
+ */
+bool claim(size_t function, uint64_t bar, size_t bytes);
+/** Exact N100 whole-platform handoff only; retains board ownership and forbids writes. */
+bool retain_readonly(size_t function, uint64_t bar, size_t bytes);
+/** Attach blocked domains before interrupt remapping is initialized. */
+bool enroll(iommu::Engine*, size_t, const iommu::TakeoverPlan&, pci::Config);
+/** Sleepable bootstrap after remapping; publishes immutable devices on success. */
+bool start();
+void test();
+void read_test();
+uint64_t interrupt_count();
+#if TUNIX_NVME_TEST
+bool inject_dma_fault(bool command = false);
+void inject_bad_completion();
+bool contained();
+void deny_staging(bool);
+#endif
+/** Fault attribution only; does not grant ownership or activate a requester. */
+bool owns_engine(const iommu::Engine&);
+bool fault(iommu::Engine&, uint16_t requester);
+/** Close admission and mask mastering, retaining every uncertain allocation. */
+void contain(iommu::Engine* = nullptr);
+}

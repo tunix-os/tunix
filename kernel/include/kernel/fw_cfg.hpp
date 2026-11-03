@@ -13,4 +13,5 @@ struct FwCfg {
 bool q35_iommu_profile(FwCfg);
 bool q35_allocation_profile(FwCfg);
 unsigned ahci_test_mode(FwCfg);
+unsigned nvme_test_mode(FwCfg);
 }

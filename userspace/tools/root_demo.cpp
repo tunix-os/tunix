@@ -24,33 +24,59 @@ int main() {
         return 6;
     // Observe the mounted medium without opening a raw disk or probing its
     // partition table. The native query remains valid under write ownership.
-    struct tunix_hardware_query disks{};
-    disks.version = TU_HARDWARE_VERSION;
-    disks.bytes = sizeof(disks);
-    disks.kind = TU_HARDWARE_BLOCK;
-    if (tunix_hardware_query(&disks) || !disks.count || disks.total < disks.count ||
-        disks.records.blocks[0].identity != 1 || !disks.records.blocks[0].sectors ||
-        disks.records.blocks[0].sector_bytes != 512)
-        return 7;
-    struct tunix_hardware_query media{};
-    media.version = TU_HARDWARE_VERSION;
-    media.bytes = sizeof(media);
-    media.kind = TU_HARDWARE_BLOCK_MEDIA;
-    if (tunix_hardware_query(&media) || !media.count ||
-        !(media.records.media[0].flags & TU_MEDIA_CATALOG_KNOWN))
-        return 10;
     struct tunix_hardware_query parts{};
     parts.version = TU_HARDWARE_VERSION;
     parts.bytes = sizeof(parts);
     parts.kind = TU_HARDWARE_PARTITION;
-    parts.generation = media.generation;
-    if (tunix_hardware_query(&parts) || !parts.count)
-        return 11;
-    const auto& partition = parts.records.partitions[0];
-    if (partition.disk != 1 || partition.number != 1 || partition.filesystem != TU_FS_EXT2 ||
-        !(partition.flags & TU_PART_BOOT_ROOT) || !(partition.flags & TU_PART_MOUNTED) ||
-        partition.mount_device != root.st_dev)
+    uint64_t disk_identity = 0;
+    do {
+        if (tunix_hardware_query(&parts) || parts.count > TU_HARDWARE_BATCH)
+            return 11;
+        for (unsigned i = 0; i < parts.count; ++i) {
+            const auto& partition = parts.records.partitions[i];
+            if (!(partition.flags & TU_PART_BOOT_ROOT) || partition.mount_device != root.st_dev)
+                continue;
+            if (disk_identity || !partition.disk || !partition.number ||
+                partition.filesystem != TU_FS_EXT2 || !(partition.flags & TU_PART_MOUNTED))
+                return 12;
+            disk_identity = partition.disk;
+        }
+    } while (parts.count);
+    if (!disk_identity)
         return 12;
+    // Match by published identity and the root's st_dev, never registry order.
+    // A mixed AHCI/NVMe boot may register the unused peer before the root disk.
+    struct tunix_hardware_query media{};
+    media.version = TU_HARDWARE_VERSION;
+    media.bytes = sizeof(media);
+    media.kind = TU_HARDWARE_BLOCK_MEDIA;
+    media.generation = parts.generation;
+    bool known = false;
+    do {
+        if (tunix_hardware_query(&media) || media.count > TU_HARDWARE_BATCH)
+            return 10;
+        for (unsigned i = 0; i < media.count; ++i)
+            if (media.records.media[i].identity == disk_identity)
+                known = media.records.media[i].flags & TU_MEDIA_CATALOG_KNOWN;
+    } while (media.count);
+    if (!known)
+        return 10;
+    struct tunix_hardware_query disks{};
+    disks.version = TU_HARDWARE_VERSION;
+    disks.bytes = sizeof(disks);
+    disks.kind = TU_HARDWARE_BLOCK;
+    bool found = false;
+    do {
+        if (tunix_hardware_query(&disks) || disks.count > TU_HARDWARE_BATCH)
+            return 7;
+        for (unsigned i = 0; i < disks.count; ++i) {
+            const auto& disk = disks.records.blocks[i];
+            if (disk.identity == disk_identity)
+                found = disk.sectors && (disk.sector_bytes == 512 || disk.sector_bytes == 4096);
+        }
+    } while (disks.count);
+    if (!found)
+        return 7;
     const auto child = fork();
     if (child < 0)
         return 8;

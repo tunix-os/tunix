@@ -19,6 +19,10 @@ from qemu_platform import iommu_flags
 
 def run(args, action):
     label = action + ('-uefi' if args.uefi else '-bios') + ('-unsupported' if args.unsupported else '') + ('-root' if args.programs else '')
+    if args.programs:
+        label += '-' + args.transport
+    if args.mixed:
+        label += '-mixed'
     args.output.mkdir(parents=True, exist_ok=True)
     serial = args.output / (label + '.serial')
     serial.unlink(missing_ok=True)
@@ -31,14 +35,30 @@ def run(args, action):
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    *iommu_flags('none' if args.unsupported else 'intel'), *uefi.flags(args, work)]
         root_disk = None
+        peer_disk = None
         if args.programs:
             root_disk = work / 'root.img'
             command += ['-S', '-qtest', f'unix:{work}/qtest,server=on,wait=off']
             root_image.create(root_disk, args.programs, 'busybox')
             command += ['-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
-                        '-device', 'ich9-ahci,id=storage,bus=storageport,addr=0',
-                        '-drive', f'file={root_disk},format=raw,if=none,id=data,cache=writeback',
-                        '-device', 'ide-hd,drive=data,bus=storage.0,logical_block_size=512,physical_block_size=4096,werror=report,rerror=report']
+                        '-drive', f'file={root_disk},format=raw,if=none,id=data,cache=writeback']
+            if args.transport == 'nvme':
+                command += ['-device', 'nvme,id=storage,bus=storageport,addr=0,serial=TUNIXPOWER,max_ioqpairs=4,msix_qsize=5',
+                            '-device', 'nvme-ns,bus=storage,shared=off,drive=data,nsid=1']
+            else:
+                command += ['-device', 'ich9-ahci,id=storage,bus=storageport,addr=0',
+                            '-device', 'ide-hd,drive=data,bus=storage.0,logical_block_size=512,physical_block_size=4096,werror=report,rerror=report']
+            if args.mixed:
+                peer_disk = work / 'peer.img'
+                peer_disk.write_bytes(bytes(16 * 1024 * 1024))
+                command += ['-device', 'pcie-root-port,id=peerport,bus=pcie.0,addr=6,chassis=6',
+                            '-drive', f'file={peer_disk},format=raw,if=none,id=peerdata']
+                if args.transport == 'nvme':
+                    command += ['-device', 'ich9-ahci,id=peer,bus=peerport,addr=0',
+                                '-device', 'ide-hd,drive=peerdata,bus=peer.0']
+                else:
+                    command += ['-device', 'nvme,id=peer,bus=peerport,addr=0,serial=TUNIXPEER,max_ioqpairs=4,msix_qsize=5',
+                                '-device', 'nvme-ns,bus=peer,shared=off,drive=peerdata,nsid=1']
         if args.cpu_pm:
             command += ['-overcommit', 'cpu-pm=on']
         record = dict(command=command, image_sha256=hashlib.sha256(args.disk.read_bytes()).hexdigest(), passed=False)
@@ -48,7 +68,7 @@ def run(args, action):
             process = subprocess.Popen(command, stdout=log, stderr=log)
             try:
                 if root_disk:
-                    fixture = pci_group_fixture.configure(work / 'qtest', True, ports=(5,))
+                    fixture = pci_group_fixture.configure(work / 'qtest', True, ports=(5, 6) if args.mixed else (5,))
                     (args.output / (label + '.acs.json')).write_text(json.dumps(fixture, indent=2))
                     qmp_commands(work / 'qmp', [('cont', {})])
                 deadline = time.monotonic() + 90
@@ -64,6 +84,9 @@ def run(args, action):
                         time.sleep(.05)
                     raise RuntimeError(f'{label}: missing {marker}; see {serial}')
                 wait_text('tunix$ ')
+                if args.programs and (args.transport == 'nvme' or args.mixed):
+                    if 'disk-root: disk executable, devfs, recovery and persistent write passed' not in transcript():
+                        raise RuntimeError('missing NVMe disk executable/root qualification')
                 if 'power-test: invalid arguments and unprivileged/confined callers rejected' not in transcript():
                     raise RuntimeError('missing power authority checks')
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -101,6 +124,8 @@ def run(args, action):
                                     events.append(event)
                             if 'filesystems frozen and clean; ACPI ' not in transcript():
                                 raise RuntimeError('missing filesystem/ACPI transition marker')
+                            if args.programs and args.transport == 'nvme' and 'normal shutdown complete; backing retained' not in transcript():
+                                raise RuntimeError('missing NVMe controller shutdown completion')
                         record.update(events=events)
                         evidence.write_text(json.dumps(record, indent=2) + '\n')
                 # Stop QEMU before inspecting backing; a reboot may already be
@@ -128,6 +153,8 @@ def run(args, action):
                         raise RuntimeError('ext2 consistency check failed')
                     record['clean_ext2_persistence'] = True
                     evidence.write_text(json.dumps(record, indent=2) + '\n')
+                if peer_disk and any(peer_disk.read_bytes()):
+                    raise RuntimeError('unselected peer disk was modified')
                 record['passed'] = True
                 evidence.write_text(json.dumps(record, indent=2) + '\n')
                 print('PASS', label, flush=True)
@@ -146,11 +173,15 @@ def main():
     p.add_argument('--disk', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--cpu', default='host,migratable=off')
+    p.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
+    p.add_argument('--mixed', action='store_true', help='also enroll an unused disk on the other transport')
     p.add_argument('--cpu-pm', action='store_true')
     p.add_argument('--unsupported', action='store_true')
     p.add_argument('--programs', type=Path, help='create a fresh ext2 root from these guest binaries')
     uefi.arguments(p)
     args = p.parse_args()
+    if args.mixed and (not args.programs or args.unsupported):
+        p.error('--mixed requires a supported disk-root profile')
     for action in ('reboot', 'shutdown'):
         run(args, action)
 

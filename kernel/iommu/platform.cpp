@@ -4,6 +4,8 @@
 #include <kernel/clock.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/ahci.hpp>
+#include <kernel/storage_faults.hpp>
+#include <kernel/nvme.hpp>
 #include <kernel/usb/xhci.hpp>
 #include <kernel/platform/q35.hpp>
 #include <kernel/device_runtime.hpp>
@@ -60,21 +62,21 @@ void fault_worker(void* p) {
             KLOG(error, "iommu", "fault requester=%x address=%x reason=%u write=%u",
                  uint64_t(records[i].requester), records[i].address, uint64_t(records[i].reason),
                  uint64_t(records[i].write));
-            owned &= ahci::fault(*state.engine, records[i].requester);
+            owned &= block::fault(*state.engine, records[i].requester);
         }
-        if (!owned || (overflow && !ahci::owns_engine(*state.engine))) {
-            ahci::contain();
+        if (!owned || (overflow && !block::owns_engine(*state.engine))) {
+            block::contain();
             debug::panic("iommu", "unexpected platform traffic; protection and backing retained");
         }
         if (overflow) {
-            ahci::contain(state.engine);
+            block::contain(state.engine);
             state.engine->end_fault_intake();
             KLOG(error, "iommu", "kernel unit overflow; DMA retained, engine stays protected");
             return; // Lost fault ownership: keep unit fault source masked.
         }
         state.engine->end_fault_intake();
         if (!state.engine->unmask_fault_interrupt()) {
-            ahci::contain();
+            block::contain();
             debug::panic("iommu", "fault rearm failed; backing retained");
         }
         if (state.engine->fault_pending())
@@ -99,10 +101,13 @@ void initialize(void*) {
         Q35Handoff handoff{config, &inventory, &io, &takeover, false};
         if (!takeover.prepare(io, pci::platform_discovery(), pci::platform_catalog(), config) ||
             !takeover.count() || takeover.count() > max_units) {
+            KLOG(error, "iommu", "takeover planning refused");
             return;
         }
         for (size_t i = 0; i < takeover.count(); ++i) {
             if (takeover.unit(i)->state != TakeoverState::planned) {
+                KLOG(error, "iommu", "unit=%u planning refused reason=%u", uint64_t(i),
+                     uint64_t(takeover.unit(i)->refusal));
                 return;
             }
         }
@@ -110,6 +115,7 @@ void initialize(void*) {
         // point failures retain state and stop; there is no partial fallback.
         for (size_t i = 0; i < takeover.count(); ++i) {
             if (!takeover.quiesce(i, {&handoff, q35_handoff_platform, q35_handoff_function})) {
+                KLOG(error, "iommu", "unit=%u handoff refused", uint64_t(i));
                 return;
             }
         }
@@ -154,6 +160,10 @@ void initialize(void*) {
         }
         functions[bindings++] = &f;
     }
+    if (TUNIX_NVME_BOOT && !nvme::enroll(engines, count, takeover, config)) {
+        KLOG(error, "iommu", "NVMe enrollment refused");
+        return;
+    }
     if (TUNIX_AHCI_BOOT && !ahci::enroll(engines, count, takeover, config)) {
         return;
     }
@@ -184,8 +194,16 @@ void initialize(void*) {
             fault_irq(&state);
         }
     }
+    if (TUNIX_NVME_BOOT && !nvme::start()) {
+        block::contain();
+        return;
+    }
+    if (TUNIX_NVME_TEST)
+        nvme::test();
+    if (TUNIX_NVME_READ_TEST)
+        nvme::read_test();
     if (TUNIX_AHCI_BOOT && !ahci::start()) {
-        ahci::contain();
+        block::contain();
         return;
     }
     if (TUNIX_AHCI_TEST) {

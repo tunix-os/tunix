@@ -32,7 +32,8 @@ Preparation/flush errors release the acquired filesystem leases and return an
 error. This is not a general rollback of arbitrary firmware AML side effects.
 
 After preparation, filesystems write and flush their clean-state records while
-still frozen. A close failure or firmware transition that returns causes a
+still frozen. Boot-owned controller hooks then drain and stop NVMe through its
+normal shutdown protocol, retaining backing. A close failure or firmware transition that returns causes a
 fail-stop with storage/backing retained; applications must not resume writing to
 closed mutators. This is a filesystem freeze, not a whole-machine driver unload
 or service shutdown protocol. Other CPUs and interrupt workers remain available
@@ -64,7 +65,9 @@ reject invalid/reserved arguments, non-root callers and capability-confined root
 The unsupported profile verifies that commands fail without stopping the guest.
 Disk-root profiles exercise retained-orphan refusal, then verify written bytes,
 the ext2 clean flag and `e2fsck -fn` after actual reboot and shutdown. They use fresh
-temporary disk images and the reviewed ACS/AHCI fixture, never host block devices.
+temporary disk images and reviewed ACS storage fixtures, never host block devices.
+`ROOT_TRANSPORT=nvme` selects NVMe; `POWER_MIXED=1` enrolls an unused disk on the
+other transport and verifies root selection and unchanged peer bytes.
 Evidence is retained under `build/power-results`.
 
 BIOS and OVMF/KVM reset/S5 are qualified. Native N100 reset and S5 were also
@@ -74,3 +77,7 @@ power-off, then powered it back on into Linux. The N100 uses the FADT-declared
 byte reset at `0xcf9` with value `0x06`. See [hardware evidence](n100-hardware.md).
 The native payload uses an embedded root, so it does not qualify native storage
 flush or other firmware reset-register implementations.
+
+The N100 NVMe read-only probe also completed normal controller SHN/SHST shutdown
+and returned to Linux through the `reboot` command. This does not qualify native
+filesystem writes or their flush durability; see [the hardware report](n100-hardware.md).

@@ -1603,14 +1603,15 @@ test-usb-keyboard test-usb-keyboard-uefi test-usb-shell test-usb-shell-uefi: che
 	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
 
+POWER_MIXED ?= 0
 .PHONY: test-power test-power-uefi test-power-unsupported test-power-root test-power-root-uefi
 test-power test-power-uefi test-power-unsupported test-power-root test-power-root-uefi: check-qemu
 	$(MAKE) $(if $(findstring uefi,$@),disk-uefi,disk) root-programs check-gpr \
 	  BUILD_DIR="$(BUILD_DIR)/power$(if $(findstring unsupported,$@),-unsupported,$(if $(findstring root,$@),-root,-test))" \
-	  SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=1 BASH=0 POWER_TEST=1 ROOT_BOOT_TEST=0 \
-	  ROOT_DISK=$(if $(findstring root,$@),1,0) \
+	  SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=1 BASH=0 POWER_TEST=1 ROOT_BOOT_TEST=$(if $(and $(findstring root,$@),$(or $(filter nvme,$(ROOT_TRANSPORT)),$(filter 1,$(POWER_MIXED)))),1,0) \
+	  ROOT_DISK=$(if $(findstring root,$@),1,0) $(if $(filter 1,$(POWER_MIXED)),AHCI_BOOT=1 NVME_BOOT=1) \
 	  $(if $(findstring unsupported,$@),ACPI_NAMESPACE=0 ACPI_RUNTIME=0 ACPI_HARDWARE=0 IOMMU_BOOT=0)
-	$(PYTHON) tools/power_test.py --qemu "$(QEMU)" \
+	$(PYTHON) tools/power_test.py --qemu "$(QEMU)" --transport "$(ROOT_TRANSPORT)" $(if $(filter 1,$(POWER_MIXED)),--mixed) \
 	  --disk "$(BUILD_DIR)/power$(if $(findstring unsupported,$@),-unsupported,$(if $(findstring root,$@),-root,-test))/images/tunix$(if $(findstring uefi,$@),-uefi).img" \
 	  --output "$(BUILD_DIR)/power-results" --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
@@ -1829,3 +1830,46 @@ benchmark-shared-resize: check-qemu
 	  --affinity-report "$(BUILD_DIR)/shared-resize-benchmark/affinity.json" \
 	  --pin-checkpoint 'shared-resize-bench: ready' --pin-measurement-start 'shared-resize-bench: sample=' \
 	  --require 'clock: common source=validated-TSC' --expect 'shared-resize-bench: passed'
+
+.PHONY: test-nvme-protocol
+test: test-nvme-protocol
+test-nvme-protocol: $(BUILD_DIR)/tests/nvme_protocol_test $(BUILD_DIR)/kernel/drivers/storage/nvme/protocol.o
+	$(BUILD_DIR)/tests/nvme_protocol_test
+
+$(BUILD_DIR)/tests/nvme_protocol_test: tests/nvme_protocol_test.cpp kernel/drivers/storage/nvme/protocol.cpp kernel/block/request.cpp kernel/include/kernel/nvme_protocol.hpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/nvme_protocol_test.cpp kernel/drivers/storage/nvme/protocol.cpp kernel/block/request.cpp -o "$@"
+
+.PHONY: nvme-images test-nvme test-nvme-uefi
+nvme-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/nvme" NVME_BOOT=1 NVME_TEST=1 AHCI_BOOT=0 AHCI_TEST=0 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 BUSYBOX=0 SELF_TESTS=0 SCHED_DEBUG=0
+
+NVME_TEST_PROFILE ?= normal
+NVME_TEST_CONTROLLERS ?= 1
+NVME_TEST_CPUS ?= 2
+NVME_TEST_QUEUES ?= 4
+test-nvme test-nvme-uefi: nvme-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nvme_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile "$(NVME_TEST_PROFILE)" --controllers "$(NVME_TEST_CONTROLLERS)" --cpus "$(NVME_TEST_CPUS)" --queues "$(NVME_TEST_QUEUES)" \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --disk "$(BUILD_DIR)/nvme/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nvme/results"
+
+# Reuse filesystem policy/persistence fixtures with a different block transport.
+.PHONY: test-nvme-fat32 test-nvme-fat32-uefi test-nvme-ext2 test-nvme-ext2-uefi
+test-nvme-fat32 test-nvme-fat32-uefi test-nvme-ext2 test-nvme-ext2-uefi: check-qemu
+	$(MAKE) disk disk-uefi userspace privileged-programs check-gpr \
+	  BUILD_DIR="$(BUILD_DIR)/nvme-$(if $(findstring fat32,$@),fat32,ext2)" \
+	  $(if $(findstring fat32,$@),FAT32_TEST=1 FAT32_WRITE_TEST=1,EXT2_TEST=1 EXT2_WRITE_TEST=1) \
+	  NVME_BOOT=1 NVME_TEST=0 AHCI_BOOT=0 AHCI_TEST=0 IOMMU_BOOT=1 \
+	  BUSYBOX=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/ahci_test.py --transport nvme --vendor "$(IOMMU_TEST_VENDOR)" --nic \
+	  --profile $(if $(findstring fat32,$@),fat32-write,ext2-write) \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --executables "$(BUILD_DIR)/nvme-$(if $(findstring fat32,$@),fat32,ext2)/userspace" \
+	  --disk "$(BUILD_DIR)/nvme-$(if $(findstring fat32,$@),fat32,ext2)/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
+	  --output "$(BUILD_DIR)/nvme-$(if $(findstring fat32,$@),fat32,ext2)/results"
+
+.PHONY: test-nvme-read-uefi
+test-nvme-read-uefi: nvme-hardware-uefi check-qemu
+	$(PYTHON) tools/nvme_test.py --profile filesystems-read --vendor "$(IOMMU_TEST_VENDOR)" \
+	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --disk "$(NVME_HARDWARE_BUILD_DIR)/images/tunix-uefi.img" --output "$(BUILD_DIR)/nvme/read-probe"

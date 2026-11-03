@@ -1,5 +1,6 @@
 #include <kernel/platform/q35.hpp>
 #include <kernel/ahci.hpp>
+#include <kernel/nvme.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_policy.hpp>
 #include <kernel/pci_laboratory.hpp>
@@ -12,6 +13,12 @@
 
 namespace kernel::iommu {
 namespace {
+bool nvme_fixture(const pci::Function& f) {
+    return TUNIX_NVME_BOOT && f.vendor == 0x1b36 && f.device_id == 0x0010 &&
+           (f.class_revision >> 8) == 0x010802 && (f.header & 0x7f) == 0 &&
+           f.capabilities[pci::msix] && !f.ambiguous_capabilities;
+}
+
 bool usb_fixture(const pci::Function& f) {
     return (TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && f.vendor == 0x1b36 && f.device_id == 0x000d &&
            (f.class_revision >> 8) == 0x0c0330 && (f.header & 0x7f) == 0 &&
@@ -60,7 +67,7 @@ bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
                                    f.device_id == 0x2930 || f.device_id == 0x2922);
         if (!chipset && (f.header & 0x7f) != 1 && !(f.vendor == 0x1234 && f.device_id == 0x1111) &&
             !(f.vendor == 0x1022 && f.device_id == 0x1419) &&
-            !usb_fixture(f) && !((laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) {
+            !nvme_fixture(f) && !usb_fixture(f) && !((laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) {
             return false;
         }
     }
@@ -122,6 +129,41 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         if (!memory::unmap_device(mapping) || !stopped) {
             return false;
         }
+    } else if (nvme_fixture(f)) {
+        const uint64_t base = (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u);
+        const uint64_t rid = (uint64_t(f.address.bus) << 8) |
+                             (uint64_t(f.address.device) << 3) | f.address.function;
+        if ((f.bars[0] & 15) != 4 || !base || (base & 16383) ||
+            !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
+                                      {rid, rid + 1}, i + 2) || !nvme::claim(i, base, 16384))
+            return false;
+        // Mask MSI-X in PCI configuration before quiescing the firmware queue.
+        const auto* ecam = pci::ecam_for_bus(work.io->ecam, work.io->ecam_count,
+                                           f.address.segment, f.address.bus);
+        uint64_t physical;
+        if (!ecam || !pci::ecam_address(*ecam, f.address, 0, 4, physical))
+            return false;
+        auto cfg = memory::map_device({physical}, 1);
+        auto map = memory::map_device({base}, 4);
+        if (!cfg.base || !map.base)
+            return false;
+        auto* msix = reinterpret_cast<volatile uint16_t*>(uintptr_t(cfg.base) + f.capabilities[pci::msix] + 2);
+        *msix = (*msix | 0x4000) & ~0x8000;
+        if ((*msix & 0xc000) != 0x4000)
+            return false;
+        device::ControllerStop stopped;
+        device::ControllerControl control{
+            {map.base, 16384, [](void* p, uint32_t at, uint32_t& value) {
+                value = *reinterpret_cast<volatile uint32_t*>(uintptr_t(p) + at);
+                return true;
+            }}, [](void* p, uint32_t at, uint32_t value) {
+                *reinterpret_cast<volatile uint32_t*>(uintptr_t(p) + at) = value;
+                return true;
+            }, [](void*) { return clock::now(); },
+            [](void*) { thread::sleep_until(clock::now() + 100000); }};
+        if (!device::stop_nvme(control, stopped) || !stop_bus_master(*work.io, f) ||
+            !memory::unmap_device(cfg) || !memory::unmap_device(map))
+            return false;
     } else if (usb_fixture(f)) {
         // Exact QEMU device extent (XHCI_LEN_REGS), not a class-wide physical
         // policy. Retain configuration and BAR ownership before stopping it.

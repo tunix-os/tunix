@@ -88,7 +88,11 @@ ifeq ($(ROOT_DISK),1)
 ifeq ($(QEMU_IOMMU_PROFILE),none)
 $(error ROOT_DISK requires a protected Q35 IOMMU profile)
 endif
+ifeq ($(ROOT_TRANSPORT),nvme)
+QEMU_STORAGE_FLAGS := -device pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5,hotplug=off -device nvme,id=storage,bus=storageport,addr=0,serial=TUNIXROOT,max_ioqpairs=4,msix_qsize=5 -drive file=$(ROOT_IMAGE),format=raw,if=none,id=rootdata -device nvme-ns,bus=storage,shared=off,drive=rootdata,nsid=$(ROOT_UNIT)
+else
 QEMU_STORAGE_FLAGS := -device pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5,hotplug=off -device ich9-ahci,id=storage,bus=storageport,addr=0 -drive file=$(ROOT_IMAGE),format=raw,if=none,id=rootdata -device ide-hd,drive=rootdata,bus=storage.0
+endif
 QEMU_NIC_SETUP += --storage "$(ROOT_IMAGE)"
 run qemu run-headless debug run-uefi run-uefi-headless debug-uefi: root-image
 endif
@@ -156,7 +160,7 @@ DEMO_ROOT_IMAGE ?= $(abspath $(DEMO_BUILD_DIR)/data/root.img)
 .PHONY: demo
 demo:
 	$(MAKE) run BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
-	  ROOT_IMAGE_ACTION=reset ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 AHCI_BOOT=1 AHCI_TEST=0 \
+	  ROOT_IMAGE_ACTION=reset ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 ROOT_TRANSPORT="$(ROOT_TRANSPORT)" AHCI_BOOT=$(if $(filter ahci,$(ROOT_TRANSPORT)),1,0) NVME_BOOT=$(if $(filter nvme,$(ROOT_TRANSPORT)),1,0) AHCI_TEST=0 NVME_TEST=0 NVME_READ_TEST=0 \
 	  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SERVICE_DEMO=0 \
 	  SERVICE_BENCHMARK=0 IPC_BENCHMARK=0 SCHED_BENCHMARK=0 TASK_SCALE_COUNT=0 \
 	  IOMMU_BOOT=1 ACPI_NAMESPACE=1 ACPI_RUNTIME=1 ACPI_HARDWARE=1 PCI_DISCOVERY=auto

@@ -1,74 +1,29 @@
-# Physical NVMe diagnostic logging plan
+# Physical diagnostic disk logging
 
-Proposed on 2026-10-30. This is future implementation work, not a claim of
-physical NVMe support or authorization to modify the host's partitions.
+This is remaining work, separate from the implemented [NVMe backend](nvme.md)
+and screenshot-first [UEFI diagnostic profile](diagnostic-uefi.md). It does not
+authorize writes to the development machine's partitions.
 
-The screenshot-first [physical preflight profile](diagnostic-uefi.md) now
-provides a diagnostic UEFI target without disk logging. Its deployment plan uses
-a one-time Linux GRUB entry with a payload on the existing ESP or `TUNIX` ext2
-partition. The NVMe driver, physical storage handoff and log persistence below
-remain separate future work and are not prerequisites for that first boot.
+Reuse the kernel block/cache/FAT32 stack to save bounded diagnostic results to
+an explicitly selected destination. GRUB still loads the kernel through
+Multiboot2; no direct EFI kernel entry or firmware disk-service dependency is
+needed. Native qualification status belongs in [the N100 report](n100-hardware.md).
 
-Extend the existing self-contained UEFI diagnostic image to save bounded results
-to an explicitly selected FAT32 partition on NVMe. Screenshot-based discovery
-and controlled N100 VT-d handoff already work; native storage I/O does not. Retain the existing BIOS, Q35, OVMF and AHCI paths;
-the new support is additive and uses generic firmware/capability discovery.
+## Remaining requirements
 
-GRUB continues to load tunix through Multiboot2. A direct EFI kernel entry point
-is unnecessary. Once GRUB exits UEFI boot services, tunix needs its own storage
-driver; firmware disk services are no longer available.
+1. Qualify native read access and select a dedicated write-test destination before
+   enabling physical mutations. Controller readiness or emulator tests alone do
+   not establish native I/O or persistence. Retain whole-platform ownership and
+   VT-d protection; never infer permission from partition order or type.
+2. Specify and provision a bounded diagnostic destination. Prefer a dedicated
+   FAT32 partition and a preallocated log file over the Linux EFI System
+   Partition. Selection, layout and provisioning need review; repartitioning the
+   host is outside this task.
+3. Save bounded RAM logs through the existing filesystem API, flush successful
+   output before reporting persistence, and report failures on screen. Integrate
+   this into the noninteractive diagnostic profile with explicit progress and
+   final status. Do not duplicate controller or queue implementations.
 
-## Implementation stages
-
-1. **Minimal kernel NVMe driver.** Integrate with the existing block layer.
-   Initially support one controller, one namespace, bounded admin/I/O queues,
-   Identify, reads, writes, Flush and checked timeouts. Begin with polling;
-   interrupts and multiple queues can follow. Validate against QEMU NVMe under
-   BIOS and OVMF before attempting physical storage access. Keep test VMs at two
-   vCPUs and run them sequentially.
-
-2. **Physical controller handoff.** Add checked shutdown/reset, DMA queue
-   allocation and VT-d integration through the existing ownership contracts.
-   Controller reset or clearing bus mastering alone is not proof of complete
-   firmware/device handoff. Resolve the N100's shared IOMMU ownership obligations
-   before activation; NVMe initialization must not bypass those gates. Preserve
-   backing and stop on uncertain DMA retirement.
-
-3. **Read-only disk qualification.** Identify the physical controller and
-   namespace, parse GPT, locate the intended FAT32 partition and validate its
-   filesystem. Do not enable writes until these checks and ownership admission
-   pass. Never choose a destination merely because it is the first FAT32 volume.
-
-4. **Bounded diagnostic logging.** Buffer boot, memory, CPU/clock, ACPI, PCI and
-   IOMMU results in RAM, then save through the existing FAT32 implementation.
-   Restrict writes to an explicitly selected diagnostic destination and bound
-   both memory and disk usage. Flush successful output before reporting it saved;
-   report failures on the console without implying persistence.
-
-5. **Integrate with the existing diagnostic profile.** Add bounded storage probes
-   to its noninteractive sequence. Display progress and the final result, flush logs,
-   and halt. Discovery and diagnostics do not authorize arbitrary device grants
-   or destructive controller tests.
-
-## Storage destination
-
-Recommend a dedicated FAT32 diagnostic partition rather than the Linux EFI
-System Partition. A preallocated log file would reduce filesystem metadata
-changes and establish a strict storage bound. Partition selection, file layout
-and provisioning remain to be specified before physical writes. Creating or
-repartitioning a host disk is not part of this planning note.
-
-## Early failure coverage
-
-Failures before NVMe becomes usable cannot save results through NVMe. Preserve
-framebuffer and COM1 output, and retain early records in the bounded RAM buffer
-for later persistence when storage is ready. Disk logging supplements early
-diagnostics; it does not replace them. Physical UART accessibility remains to be
-verified.
-
-The first implementation step is minimal NVMe support in QEMU. Physical AML,
-controller handoff and IOMMU qualification remain separate evidence requirements;
-successful emulator tests do not establish native-device safety.
-
-See [block/storage contracts](storage.md), [device protection](device-protection.md)
-and [device lifecycle contracts](device-contract.md) before implementation.
+Failures before storage becomes usable still require framebuffer capture. The
+N100/Linkr setup has no usable UART channel. Disk logging supplements the retained
+RAM log and screen diagnostics; it cannot replace them.

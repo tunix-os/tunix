@@ -99,20 +99,36 @@ const char* filesystem_name(unsigned type) {
     return type == TU_FS_EXT2 ? "ext2" : type == TU_FS_FAT32 ? "fat32" : "?";
 }
 
-void block_record(const tunix_block_record& r, const tunix_block_media& media,
+void block_record(const tunix_block_record& r, tunix_block_detail detail, const tunix_block_media& media,
                   const tunix_partition_record* parts, unsigned count, bool json) {
-    if (json)
-        printf("{\"identity\":%llu,\"name\":\"disk%llu\",\"sectors\":%llu,"
+    detail.model[sizeof(detail.model) - 1] = 0;
+    detail.serial[sizeof(detail.serial) - 1] = 0;
+    clean(detail.model);
+    clean(detail.serial);
+    const char* transport = detail.transport == TU_DISK_AHCI ? "ahci"
+                          : detail.transport == TU_DISK_NVME ? "nvme" : "unknown";
+    if (json) {
+        printf("{\"transport\":\"%s\",\"unit\":%u,\"model\":\"%s\",\"serial\":\"%s\","
+               "\"pci_valid\":%s,\"segment\":%u,\"bus\":%u,\"slot\":%u,\"function\":%u,",
+               transport, detail.unit, detail.model, detail.serial,
+               detail.flags & TU_BLOCK_PCI_VALID ? "true" : "false", detail.segment,
+               detail.bus, detail.slot, detail.function);
+        printf("\"identity\":%llu,\"name\":\"disk%llu\",\"sectors\":%llu,"
                "\"sector_bytes\":%u,\"max_sectors\":%u,\"flags\":%u,"
                "\"partitions_known\":%s,\"media_flags\":%u,\"partitions\":[",
                (unsigned long long)r.identity, (unsigned long long)(r.identity - 1),
                (unsigned long long)r.sectors, r.sector_bytes, r.max_sectors, r.flags,
                media.flags & TU_MEDIA_CATALOG_KNOWN ? "true" : "false", media.flags);
-    else {
+    } else {
         printf("disk%-5llu %10llu %12u %8u %5u\n", (unsigned long long)(r.identity - 1),
                (unsigned long long)r.sectors, r.sector_bytes,
                unsigned(bool(r.flags & TU_BLOCK_WRITABLE)),
                unsigned(bool(r.flags & TU_BLOCK_FLUSH)));
+        printf("    transport=%s unit=%u model=%s serial=%s", transport, detail.unit,
+               detail.model, detail.serial);
+        if (detail.flags & TU_BLOCK_PCI_VALID)
+            printf(" pci=%04x:%02x:%02x.%u", detail.segment, detail.bus, detail.slot, detail.function);
+        putchar('\n');
         if (!(media.flags & TU_MEDIA_CATALOG_KNOWN))
             puts("    partition catalog: unknown");
     }
@@ -197,6 +213,18 @@ int block_main(bool json) {
         perror("block inventory");
         return 1;
     }
+    tunix_block_detail details[max_disks]{};
+    unsigned detail_count = 0;
+    if (!snapshot(TU_HARDWARE_BLOCK_DETAIL, details, sizeof(*details), max_disks,
+                  generation, detail_count, status) || detail_count != disk_count) {
+        fputs("block detail inventory mismatch or unavailable\n", stderr);
+        return 1;
+    }
+    for (unsigned i = 0; i < disk_count; ++i)
+        if (details[i].identity != disks[i].identity) {
+            fputs("block detail identity mismatch\n", stderr);
+            return 1;
+        }
     bool complete = false;
     for (unsigned retry = 0; retry < 4 && !complete; ++retry) {
         generation = 0;
@@ -225,7 +253,7 @@ int block_main(bool json) {
     for (unsigned i = 0; i < disk_count; ++i) {
         if (json && i)
             putchar(',');
-        block_record(disks[i], media[i], parts, part_count, json);
+        block_record(disks[i], details[i], media[i], parts, part_count, json);
     }
     if (json)
         puts("]}");

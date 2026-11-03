@@ -12,7 +12,8 @@ enum {
     TU_HARDWARE_BLOCK = 5,
     TU_HARDWARE_USB = 6,
     TU_HARDWARE_BLOCK_MEDIA = 7,
-    TU_HARDWARE_PARTITION = 8
+    TU_HARDWARE_PARTITION = 8,
+    TU_HARDWARE_BLOCK_DETAIL = 9
 };
 
 enum { TU_HARDWARE_COMPLETE = 1, TU_HARDWARE_PARTIAL = 2, TU_HARDWARE_UNAVAILABLE = 3 };
@@ -100,6 +101,18 @@ struct tunix_block_record {
     uint32_t sector_bytes, max_sectors, flags, reserved;
 };
 
+// Additive detail query; original record strides and query size stay unchanged.
+// These fields describe attachment, never authority or persistent unique identity.
+struct tunix_block_detail {
+    uint64_t identity;
+    uint32_t unit, flags;
+    uint16_t segment;
+    uint8_t bus, slot, function, transport, reserved[2];
+    char model[41], serial[21];
+};
+enum { TU_BLOCK_PCI_VALID = 1 };
+enum { TU_DISK_UNKNOWN = 0, TU_DISK_AHCI = 1, TU_DISK_NVME = 2 };
+
 enum { TU_BLOCK_WRITABLE = 1, TU_BLOCK_FLUSH = 2 };
 
 // Descriptors copied by managed USB2 transports. No serial strings or handles.
@@ -148,12 +161,14 @@ struct tunix_hardware_query {
         struct tunix_cpu_detail cpu_details[TU_HARDWARE_BATCH];
         struct tunix_pci_detail pci_details[TU_HARDWARE_BATCH];
         struct tunix_block_record blocks[TU_HARDWARE_BATCH];
+        struct tunix_block_detail block_details[TU_HARDWARE_BATCH];
         struct tunix_usb_record usb[TU_HARDWARE_BATCH];
         struct tunix_block_media media[TU_HARDWARE_BATCH];
         struct tunix_partition_record partitions[TU_HARDWARE_BATCH];
     } records;
 };
 #ifdef __cplusplus
+static_assert(sizeof(tunix_block_detail) == 88);
 static_assert(sizeof(tunix_cpu_record) == 88 && sizeof(tunix_cpu_detail) == 88);
 static_assert(sizeof(tunix_pci_record) == 32 && sizeof(tunix_hardware_query) == 760);
 extern "C" {

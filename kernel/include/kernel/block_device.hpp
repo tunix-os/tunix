@@ -32,6 +32,11 @@ struct Operations {
     bool (*cancel)(void*, Ticket);
     Error (*wait)(void*, Ticket, void*, size_t);
     bool (*release)(void*, Ticket);
+    /// No I/O wait or copying; busy means serialization contention, not pending I/O.
+    Error (*poll)(void*, Ticket, Lifecycle::State&, Error&) = nullptr;
+    uint64_t (*observe)(void*) = nullptr;
+    /// Absolute monotonic deadline; true means activity (possibly spurious).
+    bool (*wait_activity)(void*, uint64_t, uint64_t) = nullptr;
 };
 
 struct Device {
@@ -40,6 +45,16 @@ struct Device {
     Operations operations;
     Metadata metadata;
 };
+
+/** Explicit attachment selection; an ambiguous match never chooses by order. */
+struct Selector {
+    Transport transport = Transport::unknown;
+    uint32_t unit = 0;
+    bool pci = false;
+    uint16_t segment = 0;
+    uint8_t bus = 0, slot = 0, function = 0;
+};
+const Device* select(const Selector&);
 
 class WriteOwner;
 
@@ -87,6 +102,37 @@ Error submit(const Device&, const Request&, const void* write_data, Io&,
 bool cancel(Io);
 Error wait(Io, void* read_data = nullptr, size_t capacity = 0);
 bool release(Io);
+
+/** A bounded batch admits an exact prefix, stopping at the first error. */
+constexpr size_t max_batch = 32;
+struct Submission {
+    Request request;
+    const void* write_data = nullptr;
+};
+struct BatchResult {
+    size_t accepted;
+    Error error; ///< none only when the entire batch was accepted.
+};
+BatchResult submit_batch(const Device&, const Submission*, Io*, size_t,
+                         const WriteOwner* = nullptr);
+
+/**
+ * Poll one exact ticket without waiting for hardware or copying read data.
+ * On success, state/result describe the request; pending is not an error.
+ * On busy, retry instead of parking on a completion event: lock release is not
+ * necessarily I/O activity. Outputs change only on success. No call consumes
+ * completion or releases backing. Use wait() on a completed read to copy data.
+ */
+Error poll(Io, Lifecycle::State&, Error&);
+/** Capture before polling the owned request set; never after the scan. */
+Error observe(const Device&, uint64_t& sequence);
+/**
+ * Wait for activity since observe(), outside all client locks. Deadline is an
+ * absolute monotonic time. A true changed value may be spurious; rescan tickets.
+ * False means deadline expired. Caller must not release tickets concurrently.
+ * This initial primitive watches one device, not an arbitrary multi-device set.
+ */
+Error wait_activity(const Device&, uint64_t sequence, uint64_t deadline, bool& changed);
 
 // Trusted cache/filesystem admission. These leases pin the entire medium against
 // writes/flushes; they do not acquire a DMA grant or partition ownership. Balance

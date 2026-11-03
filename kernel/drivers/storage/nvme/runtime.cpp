@@ -1,0 +1,344 @@
+#include "internal.hpp"
+
+namespace kernel::nvme::detail {
+namespace {
+void copy(void* dest, const void* source, size_t count) {
+    auto* d = static_cast<uint8_t*>(dest);
+    const auto* s = static_cast<const uint8_t*>(source);
+    for (size_t i = 0; i < count; ++i)
+        d[i] = s[i];
+}
+
+void wake_workers(Controller& c) {
+    for (unsigned i = 0; i < c.queue_count; ++i) {
+        __atomic_add_fetch(&c.io[i].sequence, uint64_t(1), __ATOMIC_RELEASE);
+        c.io[i].event.wake_one();
+    }
+}
+
+block::Error submit(void* context, const block::Request& request, const void* source,
+                    block::Ticket& ticket) {
+    auto& ns = *static_cast<Namespace*>(context);
+    auto& c = *ns.controller;
+    const bool reserved = request.service == block::Service::writeback;
+    memory::PageAllocation staging;
+    if (!reserved && request.bytes) {
+#if TUNIX_NVME_TEST
+        if (__atomic_load_n(&c.deny_staging, __ATOMIC_ACQUIRE))
+            return block::Error::no_memory;
+#endif
+        staging = memory::allocate_pages((request.bytes + 4095) / 4096);
+        if (!staging.base)
+            return block::Error::no_memory;
+        if (request.operation == block::Operation::write)
+            copy(staging.base, source, request.bytes);
+    }
+    bool accepted = false;
+    {
+        Lock lock(ns.mutex);
+        if (!failed(c) && !__atomic_load_n(&c.stopping, __ATOMIC_ACQUIRE) &&
+            ns.ledger->submit(request, ticket)) {
+            if (reserved) {
+                staging = ns.reserve[ticket.slot - block::Queue::ordinary_capacity];
+                if (request.operation == block::Operation::write)
+                    copy(staging.base, source, request.bytes);
+            }
+            ns.pending[ticket.slot] = {staging, request, ticket.generation};
+            accepted = true;
+        }
+    }
+    if (!accepted) {
+        if (staging.base)
+            memory::free_pages(staging);
+        return failed(c) ? block::Error::uncertain : block::Error::busy;
+    }
+    wake_workers(c);
+    return block::Error::none;
+}
+
+block::Error poll(void* context, block::Ticket ticket, block::Lifecycle::State& state,
+                  block::Error& result) {
+    auto& ns = *static_cast<Namespace*>(context);
+    if (!ns.mutex.try_lock())
+        return block::Error::busy;
+    const bool valid = ns.ledger->inspect(ticket, state, result);
+    ns.mutex.unlock();
+    return valid ? block::Error::none : block::Error::invalid;
+}
+
+bool activity(void* context, uint64_t sequence, uint64_t deadline) {
+    struct Watch {
+        Namespace* ns;
+        uint64_t sequence;
+    } watch{static_cast<Namespace*>(context), sequence};
+
+    return watch.ns->changed.wait(
+               [](void* p) {
+                   const auto& w = *static_cast<Watch*>(p);
+                   return __atomic_load_n(&w.ns->sequence, __ATOMIC_ACQUIRE) != w.sequence;
+               },
+               &watch, deadline) == thread::WaitResult::ready;
+}
+
+block::Error wait(void* context, block::Ticket ticket, void* data, size_t capacity) {
+    auto& ns = *static_cast<Namespace*>(context);
+    for (;;) {
+        const auto sequence = __atomic_load_n(&ns.sequence, __ATOMIC_ACQUIRE);
+        {
+            Lock lock(ns.mutex);
+            block::Lifecycle::State state;
+            block::Error result;
+            if (!ns.ledger->inspect(ticket, state, result))
+                return block::Error::invalid;
+            if (state == block::Lifecycle::State::complete ||
+                state == block::Lifecycle::State::quarantined) {
+                const auto& pending = ns.pending[ticket.slot];
+                if (result == block::Error::none &&
+                    pending.request.operation == block::Operation::read) {
+                    if (!data || capacity < pending.request.bytes)
+                        return block::Error::invalid;
+                    copy(data, pending.staging.base, pending.request.bytes);
+                }
+                return result;
+            }
+        }
+        activity(&ns, sequence, UINT64_MAX);
+    }
+}
+}
+
+void notify(Namespace& ns) {
+    __atomic_add_fetch(&ns.sequence, uint64_t(1), __ATOMIC_RELEASE);
+    ns.changed.wake_all();
+}
+
+bool publish_devices(Controller& c) {
+    const block::Operations operations{
+        submit,
+        [](void* p, block::Ticket ticket) {
+            auto& ns = *static_cast<Namespace*>(p);
+            bool result;
+            {
+                Lock lock(ns.mutex);
+                result = ns.ledger->cancel(ticket);
+            }
+            notify(ns);
+            wake_workers(*ns.controller);
+            return result;
+        },
+        wait,
+        [](void* p, block::Ticket ticket) {
+            auto& ns = *static_cast<Namespace*>(p);
+            memory::PageAllocation staging;
+            {
+                Lock lock(ns.mutex);
+                if (!ns.ledger->release(ticket))
+                    return false;
+                staging = ns.pending[ticket.slot].staging;
+                ns.pending[ticket.slot] = {};
+            }
+            return ticket.slot >= block::Queue::ordinary_capacity || !staging.base ||
+                   memory::free_pages(staging);
+        },
+        poll,
+        [](void* p) {
+            return __atomic_load_n(&static_cast<Namespace*>(p)->sequence, __ATOMIC_ACQUIRE);
+        },
+        activity};
+    const auto& address = pci::platform_inventory().functions[c.index].address;
+    for (unsigned i = 0; i < c.namespace_count; ++i) {
+        auto& ns = c.namespaces[i];
+        block::Metadata metadata;
+        metadata.transport = block::Transport::nvme;
+        metadata.pci_valid = true;
+        metadata.segment = address.segment;
+        metadata.bus = address.bus;
+        metadata.slot = address.device;
+        metadata.function = address.function;
+        metadata.unit = ns.id;
+        copy(metadata.model, c.identity.model, sizeof(metadata.model));
+        copy(metadata.serial, c.identity.serial, sizeof(metadata.serial));
+        if (!block::register_device(ns.identity.geometry, &ns, operations, metadata))
+            return false;
+        KLOG(info, "nvme", "controller=%u namespace=%u sectors=%u sector-bytes=%u queues=%u",
+             uint64_t(c.ordinal), uint64_t(ns.id), ns.identity.geometry.sectors,
+             uint64_t(ns.identity.geometry.sector_bytes), uint64_t(c.queue_count));
+    }
+    return true;
+}
+
+void worker(void* context) {
+    auto& q = *static_cast<Queue*>(context);
+    auto& c = *q.controller;
+    const unsigned depth = q.depth;
+    unsigned next_namespace = q.id - 1;
+    for (;;) {
+        const auto sequence = __atomic_load_n(&q.sequence, __ATOMIC_ACQUIRE);
+        if (failed(c)) {
+            for (auto& flight : q.flights) {
+                if (!flight.ns)
+                    continue;
+                Lock lock(flight.ns->mutex);
+                flight.ns->ledger->quarantine(flight.ticket);
+                notify(*flight.ns);
+            }
+            for (unsigned n = 0; n < c.namespace_count; ++n) {
+                auto& ns = c.namespaces[n];
+                Lock lock(ns.mutex);
+                for (unsigned s = 0; s < block::Queue::capacity; ++s)
+                    ns.ledger->cancel({s, ns.pending[s].generation});
+                notify(ns);
+            }
+            return; // Flight records and every hardware-visible allocation retained.
+        }
+        bool completed = false;
+        auto* cq = reinterpret_cast<volatile Completion*>(uintptr_t(q.dma.base) + 4096);
+        for (unsigned n = 0; n < depth; ++n) {
+            const auto& entry = cq[q.ring.head()];
+            if (bool(entry.status & 1) != q.ring.phase())
+                break;
+            asm volatile("lfence" ::: "memory");
+            Completion result{entry.result, entry.reserved, entry.sq_head,
+                              entry.sq_id,  entry.cid,      entry.status};
+#if TUNIX_NVME_TEST
+            // Corrupt a real, acquired CQE once to exercise fail-closed intake.
+            if (__atomic_exchange_n(&c.corrupt_completion, false, __ATOMIC_ACQ_REL))
+                result.cid = UINT16_MAX;
+#endif
+            if (!q.ring.complete(result) || !q.flights[result.cid].ns) {
+                contain(c.engine);
+                break;
+            }
+            auto& flight = q.flights[result.cid];
+            while (!failed(c) && (c.engine->fault_pending() || c.engine->fault_intake_active())) {
+                if (clock::now() >= flight.deadline) {
+                    contain(c.engine);
+                    break;
+                }
+                thread::sleep_until(clock::now() + 100000);
+            }
+            if (failed(c))
+                break;
+            auto& ns = *flight.ns;
+            {
+                Lock lock(ns.mutex);
+                const auto error = result.status & 0xfffe ? block::Error::io : block::Error::none;
+                // Copy in thread context with interrupts enabled; recheck fault
+                // retirement under the short state lock before publishing success.
+                if (error == block::Error::none &&
+                    flight.request.operation == block::Operation::read)
+                    copy(ns.pending[flight.ticket.slot].staging.base,
+                         reinterpret_cast<void*>(uintptr_t(q.dma.base) +
+                                                 (3 + result.cid * slot_pages) * 4096),
+                         flight.request.bytes);
+                LockedIrq guard(c.state);
+                if (!failed(c) && c.lifetime.finish(flight.publication)) {
+                    ns.ledger->finish(flight.ticket, error);
+                    flight.ns = nullptr;
+                }
+            }
+            if (flight.ns) {
+                contain(c.engine);
+                break;
+            }
+            notify(ns);
+            completed = true;
+            // A definitive error is known, but this initial driver closes the
+            // controller rather than attempting error-specific automatic recovery.
+            if (result.status & 0xfffe) {
+                contain(c.engine);
+                break;
+            }
+        }
+        if (completed) {
+            write(c, 0x1000 + (q.id * 2 + 1) * c.capability.doorbell_stride, q.ring.head());
+            wake_workers(c); // A barrier may now admit work on another queue.
+        }
+        if (failed(c))
+            continue;
+        bool submitted = false;
+        for (unsigned budget = 0; budget < depth - 1 && q.ring.available(); ++budget) {
+            unsigned cid = 0;
+            while (cid < depth && q.flights[cid].ns)
+                ++cid;
+            if (cid == depth)
+                break;
+            auto& flight = q.flights[cid];
+            for (unsigned n = 0; n < c.namespace_count; ++n) {
+                auto& ns = c.namespaces[next_namespace++ % c.namespace_count];
+                Lock lock(ns.mutex);
+                if (ns.ledger->start(flight.ticket, flight.request)) {
+                    flight.ns = &ns;
+                    break;
+                }
+            }
+            if (!flight.ns)
+                break;
+            uint64_t pages[16];
+            const uint64_t list = q.iova + (2 + cid * slot_pages) * 4096;
+            for (unsigned page = 0; page < 16; ++page)
+                pages[page] = list + (page + 1) * 4096;
+            Prps data;
+            Command cmd;
+            if ((flight.request.bytes && !prps(pages, (flight.request.bytes + 4095) / 4096,
+                                               flight.request.bytes, list, data)) ||
+                !encode_io(flight.ns->id, cid, flight.ns->identity.geometry, flight.request, data,
+                           cmd)) {
+                contain(c.engine);
+                break;
+            }
+            auto* area = reinterpret_cast<uint8_t*>(q.dma.base) + (2 + cid * slot_pages) * 4096;
+            copy(area, data.list, sizeof(data.list));
+            if (flight.request.operation == block::Operation::write)
+                copy(area + 4096, flight.ns->pending[flight.ticket.slot].staging.base,
+                     flight.request.bytes);
+            bool published = false;
+            {
+                LockedIrq guard(c.state);
+                uint16_t at;
+                if (!failed(c) && c.lifetime.enroll(flight.publication, device::Work::active) &&
+                    c.lifetime.publish_hardware(flight.publication) && q.ring.reserve(cid, at)) {
+                    static_cast<Command*>(q.dma.base)[at] = cmd;
+                    flight.deadline = clock::now() + command_timeout;
+                    published = true;
+                }
+            }
+            if (!published) {
+                contain(c.engine);
+                break;
+            }
+            submitted = true;
+        }
+        if (submitted) {
+            LockedIrq guard(c.state);
+            if (!failed(c)) {
+                asm volatile("sfence" ::: "memory");
+                write(c, 0x1000 + q.id * 2 * c.capability.doorbell_stride, q.ring.tail());
+            }
+        }
+        if (failed(c))
+            continue;
+        uint64_t deadline = UINT64_MAX;
+        for (const auto& flight : q.flights)
+            if (flight.ns && flight.deadline < deadline)
+                deadline = flight.deadline;
+        if ((read(c, 0x1c) & 2) || clock::now() >= deadline) {
+            contain(c.engine);
+            continue;
+        }
+
+        struct Watch {
+            Queue* q;
+            uint64_t sequence;
+        } watch{&q, sequence};
+
+        q.event.wait(
+            [](void* p) {
+                const auto& w = *static_cast<Watch*>(p);
+                return failed(*w.q->controller) ||
+                       __atomic_load_n(&w.q->sequence, __ATOMIC_ACQUIRE) != w.sequence;
+            },
+            &watch, deadline);
+    }
+}
+}

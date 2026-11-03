@@ -117,7 +117,8 @@ The native N100 report in docs/n100-hardware.md records qualified common-TSC,
 WAITPKG timing/store-wake, two active VT-d units, restricted firmware display,
 and protected xHCI diagnostic keyboard report/slot retirement. Persistent USB
 service/shell qualification is tracked separately there. These results do not
-qualify general physical assignment, native storage or NVMe.
+qualify general physical assignment or native storage writes. The separate
+NVMe section in that report qualifies read-only access and controller shutdown.
 
 ## Process observation
 
@@ -1890,3 +1891,29 @@ PRIVATE key identity and combined-event behavior. Run test-shared-resize with
 1/4/16 CPUs, its UEFI variant, test-userspace, host tests and qualified service
 execution AUTO/masked/native profiles. Benchmark separately with verified host
 affinity and no concurrent builds; defaults target the 9950X.
+
+## NVMe storage
+
+Read docs/storage.md and docs/nvme.md before changing block contracts or NVMe.
+The driver lives in kernel/drivers/storage/nvme and reuses block::Device, per-media
+ownership, the cache and FAT32/ext2. NVME_BOOT is opt-in; demo ROOT_TRANSPORT=nvme
+selects NVMe while AHCI remains the default. Root selectors reject ambiguous
+transport/unit matches rather than selecting registry device zero.
+
+Preserve exact-prefix batch admission, capture-before-scan activity waiting,
+write snapshots, per-namespace cross-queue flush barriers and retained uncertain
+tickets. Ordinary poll contention requires retry, not parking on I/O activity.
+The current 2-MiB protected DMA window bounds hardware depths; do not silently
+expand domain mappings. CPU-affine workers own rings; MSI-X handlers remain on
+the BSP under the existing IRQ API. Remapping slots 48..55 are reserved for NVMe.
+No automatic reset/replay, hotplug or raw userspace disk authority is implemented.
+
+Run test-nvme[-uefi] with both IOMMU vendors and the fault/refusal profiles in
+docs/nvme.md; include two-controller/four-CPU and single-queue coverage.
+Run test-nvme-fat32[-uefi], test-nvme-ext2[-uefi], power-root tests with
+ROOT_TRANSPORT=nvme and POWER_MIXED=1, plus AHCI regressions and service-execution
+profiles. All VMs run sequentially. Hardware readback, disk hashes and independent
+filesystem checks complement guest markers. nvme-hardware-uefi builds an exact
+N100 read-only probe/USB shell; it never deploys a boot entry. Physical write
+qualification requires a separately selected destination. See the hardware
+report for current native status; do not infer it from emulator success.

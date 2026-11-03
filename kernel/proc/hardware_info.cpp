@@ -18,8 +18,9 @@ long hardware_query(uintptr_t address) {
         return -TU_EFAULT;
     if (request.version != TU_HARDWARE_VERSION || request.bytes != sizeof(request) ||
         request.reserved[0] || request.reserved[1] ||
-        (request.kind < TU_HARDWARE_CPU || request.kind > TU_HARDWARE_PARTITION) ||
-        (request.kind < TU_HARDWARE_USB && request.generation && request.generation != 1) ||
+        (request.kind < TU_HARDWARE_CPU || request.kind > TU_HARDWARE_BLOCK_DETAIL) ||
+        ((request.kind < TU_HARDWARE_USB || request.kind == TU_HARDWARE_BLOCK_DETAIL) &&
+         request.generation && request.generation != 1) ||
         (!request.generation && request.cursor))
         return -TU_EINVAL;
     if (request.kind == TU_HARDWARE_USB) {
@@ -121,6 +122,23 @@ long hardware_query(uintptr_t address) {
                 if (f.ambiguous_capabilities & (1u << mapping.capability))
                     out.ambiguous |= mapping.bit;
             }
+        } else if (kind == TU_HARDWARE_BLOCK_DETAIL) {
+            const auto& m = block::device(index)->metadata;
+            auto& out = request.records.block_details[request.count];
+            out.identity = index + 1;
+            out.unit = m.unit;
+            out.flags = m.pci_valid ? TU_BLOCK_PCI_VALID : 0;
+            out.segment = m.segment;
+            out.bus = m.bus;
+            out.slot = m.slot;
+            out.function = m.function;
+            out.transport = m.transport == block::Transport::ahci ? TU_DISK_AHCI
+                          : m.transport == block::Transport::nvme ? TU_DISK_NVME
+                                                                 : TU_DISK_UNKNOWN;
+            for (size_t n = 0; n < sizeof(out.model); ++n)
+                out.model[n] = m.model[n];
+            for (size_t n = 0; n < sizeof(out.serial); ++n)
+                out.serial[n] = m.serial[n];
         } else if (kind == TU_HARDWARE_BLOCK) {
             const auto& g = block::device(index)->geometry;
             auto& out = request.records.blocks[request.count];

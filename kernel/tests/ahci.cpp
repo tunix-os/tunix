@@ -134,6 +134,56 @@ void test() {
             require(buffer[i] == uint8_t(0xa5 ^ i ^ disk));
     }
 
+    // One thread drives a bounded batch through capture/scan/park, retaining
+    // each completion until explicit copyout and release. No per-request waiter.
+    for (unsigned disk = 0; disk < disks(); ++disk) {
+        const auto& device = *block::device(disk);
+        require(device.metadata.transport == block::Transport::ahci &&
+                device.metadata.pci_valid && device.metadata.model[0]);
+        block::Submission entries[3]{};
+        block::Io pending[3]{};
+        for (auto& entry : entries)
+            entry.request = {block::Operation::read, 0, 1, 512};
+        const auto batch = block::submit_batch(device, entries, pending, 3);
+        require(batch.accepted == 3 && batch.error == block::Error::none);
+        const auto deadline = clock::now() + 5000000000ull;
+        for (;;) {
+            require(clock::now() < deadline);
+            uint64_t epoch;
+            require(block::observe(device, epoch) == block::Error::none);
+            unsigned done = 0;
+            bool contended = false;
+            for (auto io : pending) {
+                block::Lifecycle::State state;
+                block::Error result;
+                const auto error = block::poll(io, state, result);
+                if (error == block::Error::busy) {
+                    contended = true;
+                    continue;
+                }
+                require(error == block::Error::none);
+                if (state == block::Lifecycle::State::complete) {
+                    require(result == block::Error::none);
+                    ++done;
+                }
+            }
+            if (done == 3)
+                break;
+            if (contended) {
+                thread::reschedule();
+                continue;
+            }
+            bool changed;
+            require(block::wait_activity(device, epoch, deadline, changed) == block::Error::none && changed);
+        }
+        for (auto io : pending) {
+            require(block::wait(io, buffer, 512) == block::Error::none && block::release(io));
+            for (unsigned i = 0; i < 512; ++i)
+                require(buffer[i] == uint8_t(i * 17 + disk * 31));
+        }
+    }
+    console::write("ahci-test: batched requests and capture-scan-park completion passed\n");
+
     struct Producer {
         unsigned disk;
         bool okay = true;

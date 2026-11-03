@@ -1,8 +1,5 @@
 # Native hardware observation
 
-The approved broader delivery sequence is in [the work plan](hardware-observation.md).
-This document describes implemented behavior, not the entire planned interface.
-
 `include/tunix/hardware_info.h` defines native syscall 550 and libc
 `tunix_hardware_query`. Initialize version=1, bytes=sizeof(query), a query kind,
 and zero all other fields. Successful requests return at most eight typed records,
@@ -11,7 +8,7 @@ count=0. Reset generation and cursor to zero to begin another traversal. A curso
 is opaque: USB continuation can skip empty slots and need not equal the number
 of records returned.
 
-CPU, CPU_DETAIL, PCI, PCI_DETAIL and BLOCK inventories are immutable after boot
+CPU, CPU_DETAIL, PCI, PCI_DETAIL, BLOCK and BLOCK_DETAIL inventories are immutable after boot
 publication and use generation 1. USB and BLOCK_MEDIA/PARTITION are copied mutable
 registries; publication, state changes and withdrawal advance their generations.
 A changed mutable traversal
@@ -174,3 +171,9 @@ managed USB2 observations do not imply USB3 or unowned-controller support.
 Logging, paging, runtime loading and optional compatibility views are implemented;
 see [kernel logs](kernel-log.md), [BusyBox](busybox-port.md),
 [runtime loading](runtime-loader.md) and [compatibility](observation-compatibility.md).
+
+BLOCK_DETAIL joins BLOCK by boot-local identity and copies transport, PCI location,
+AHCI port/NVMe namespace ID and sanitized model/serial strings. `lsblk` reports
+these fields in text and JSON. They are descriptions, not persistent unique keys
+or authority to access raw media. Existing query sizes and record strides remain
+unchanged.

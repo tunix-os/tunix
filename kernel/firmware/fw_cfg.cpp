@@ -70,6 +70,18 @@ bool q35_allocation_profile(FwCfg io) {
     return profile(io, name, sizeof(name), value, sizeof(value) - 1);
 }
 
+unsigned nvme_test_mode(FwCfg io) {
+    constexpr char name[] = "opt/tunix/nvme-test";
+    if (profile(io, name, sizeof(name), "io-error", 8)) return 1;
+    if (profile(io, name, sizeof(name), "timeout", 7)) return 2;
+    if (profile(io, name, sizeof(name), "dma-fault", 9)) return 3;
+    if (profile(io, name, sizeof(name), "command-fault", 13)) return 4;
+    if (profile(io, name, sizeof(name), "flush-error", 11)) return 5;
+    if (profile(io, name, sizeof(name), "bad-completion", 14)) return 6;
+    if (profile(io, name, sizeof(name), "overflow", 8)) return 7;
+    return 0;
+}
+
 unsigned ahci_test_mode(FwCfg io) {
     constexpr char name[] = "opt/tunix/ahci-test";
     if (profile(io, name, sizeof(name), "io-error", 8))

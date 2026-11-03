@@ -1,22 +1,20 @@
 # NVMe block support implementation plan
 
-Working note, 2026-11-03. Kept outside Doxygen's input directories. This records
-the agreed direction, not implemented functionality. Update progress here during
-implementation; put completed contracts in the normal storage/API documentation.
+Working note, 2026-11-03. Kept outside Doxygen's input directories. Implementation is complete; the
+stages below preserve the agreed scope. Current interfaces and limits are in
+[the NVMe guide](../docs/nvme.md) and [storage guide](../docs/storage.md).
 
-## Direction and existing foundation
+## Direction and starting point
 
 Keep NVMe and the generic block layer in kernelspace. Reuse the existing media
 ownership, cache, partition, FAT32/ext2 and power-control contracts. Do not create
 a parallel disk registry or filesystem-specific NVMe path.
 
-The existing `block::Device` submit/cancel/wait/release API is already transport
-independent. `block::Queue` currently permits one active command; keep that policy
-available to AHCI without imposing it on NVMe. `kernel/fs/root.cpp` currently
-selects `block::device(0)` and partition 1; replace that assumption before mixed
-AHCI/NVMe root use. NVMe inspection/shutdown helpers already exist in
-`kernel/drivers/storage/nvme_handoff.cpp`, including N100 handoff use, but there
-is no runtime NVMe block driver.
+At the start, `block::Device` already offered transport-independent
+submit/cancel/wait/release, but its queue allowed only one active command and
+root selection assumed registry device zero. The implementation retained AHCI
+FIFO policy, added concurrent NVMe ordering and explicit root selection, and
+reused the pre-existing NVMe handoff inspection/shutdown helpers.
 
 Use Linux blk-mq as a reference for internal queue organization, and io_uring
 for submission/completion separation, batching and resource lifetime. A Linux
@@ -159,19 +157,34 @@ interfaces remain supported; compatibility wrappers can be layered later.
 - [Linux blk-mq](https://docs.kernel.org/block/blk-mq.html).
 - [liburing interface documentation](https://github.com/axboe/liburing/blob/master/man/io_uring.7).
 
-## Progress
+## Completion (2026-11-03)
 
-Stage 1 started: copied kernel device metadata, AHCI model/serial decoding, and
-configurable in-flight ledger depth with a shared flush barrier are implemented.
-AHCI retains depth one. Host tests cover metadata copying/sanitization, ATA string
-encoding, out-of-order completion and barrier behavior. Native query extensions,
-nonblocking completion collection/activity waits and batch admission remain to do.
-Stages 2–7 are not started; there is no NVMe runtime driver yet.
+Foundation committed as `42a7781`; all seven stages are implemented. Completed
+contracts, limits and extension boundaries live in docs/nvme.md and docs/storage.md.
 
-Validation of this foundation: `test-block`, `test-block-device`,
-`test-ahci-protocol` and `test-block-observation` passed; all 40 AHCI profiles
-passed across BIOS/UEFI and AMD/Intel IOMMU emulation. Kernel compilation/GPR
-checks and Doxygen (zero warnings) passed. Logs: `build/nvme-foundation.log`,
-`build/nvme-ahci-{amd,intel}[-uefi].log`, `build/nvme-docs.log`; detailed VM
-artifacts remain under `build/ahci/results`. These are emulator results, not
-native NVMe qualification. No commit has been made for this increment.
+Validation passed:
+
+- Full host suite, production parser/queue tests and GPR-only instruction audit.
+- 48 raw NVMe profiles across BIOS/UEFI and AMD/Intel: normal I/O, single-queue,
+  two-controller/four-CPU, queue pressure, faults, refusal and unit overflow.
+- 40 AHCI regression profiles and eight NVMe FAT32/ext2 profiles with NIC coexistence.
+- NVMe root reboot/shutdown plus mixed AHCI/NVMe root selection under BIOS/UEFI,
+  including unchanged unused disks and external filesystem consistency checks.
+- Service execution with required native MWAITX, AUTO and masked fallback.
+- `make demo ROOT_TRANSPORT=nvme`: fresh populated ext2 root, BusyBox prompt
+  and `lsblk` reporting the mounted namespace. Doxygen completed without warnings.
+- Read-only FAT32/ext2 diagnostic code under OVMF, followed by physical N100 GPT
+  and FAT32 reads, remapped interrupts, USB shell and normal NVMe/ACPI reboot.
+
+Evidence is under build/nvme/{final,overflow,read-probe}, build/nvme-{fat32,ext2},
+build/power-results and build/linkr/nvme-verified.txt. The hardware report records
+the root-port forwarding fix and native read-only boundary. Screenshots and
+obsolete transfer staging were deleted after visual verification/transcription.
+The existing physical ext2 filesystem uses unsupported resize_inode/dir_index;
+its format was left unchanged. Physical writes remain explicitly unqualified.
+
+Explicit controller/unit/partition selection implements the fixture alternative
+in stage 6. Persistent GUID-based root discovery remains a separate extension;
+boot-local metadata is not presented as persistent authority. Initial DMA depth
+is capped by the existing 2-MiB engine mapping window, documented in docs/nvme.md.
+No changes to that protection boundary are implied.

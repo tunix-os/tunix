@@ -21,6 +21,25 @@ namespace {
 // successful freeze keeps it until power-off, preventing a late writable mount.
 constinit thread::Mutex mutex;
 Storage* storage[32]{};
+Controller* controllers[8]{};
+}
+
+bool add_controller(Controller& entry) {
+    if (!entry.context || !entry.shutdown || !mutex.lock())
+        return false;
+    for (auto* existing : controllers)
+        if (existing == &entry || (existing && existing->context == entry.context)) {
+            mutex.unlock();
+            return false;
+        }
+    for (auto& slot : controllers)
+        if (!slot) {
+            slot = &entry;
+            mutex.unlock();
+            return true;
+        }
+    mutex.unlock();
+    return false;
 }
 
 bool add(Storage& entry) {
@@ -132,6 +151,9 @@ long request(unsigned operation) {
         if (entry)
             if (entry->commit(entry->context))
                 debug::panic("power", "filesystem close failed; frozen storage retained");
+    for (auto* controller : controllers)
+        if (controller && !controller->shutdown(controller->context))
+            debug::panic("power", "controller shutdown failed; frozen storage retained");
     KLOG(info, "power", "filesystems frozen and clean; ACPI %s",
          operation == TU_POWER_REBOOT ? "reboot" : "S5 shutdown");
     if (reset_cf9) {

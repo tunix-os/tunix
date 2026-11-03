@@ -19,7 +19,7 @@ topology; placement now prefers idle physical cores and applies bounded LLC affi
 NUMA placement and SMT capacity weighting remain deferred. Performance-only scheduler diagnostics and
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
-An opt-in [kernel block/AHCI backend](storage.md) now supports isolated virtual
+An opt-in [kernel block layer](storage.md) with AHCI and [NVMe](nvme.md) backends now supports isolated virtual
 data disks, asynchronous reads/writes and cache flush. Owning VFS paths and
 [bounded namespace/cache foundations](vfs-foundations.md) are implemented,
 including kernel link/unlink/rename and reserved writeback resources. Disk

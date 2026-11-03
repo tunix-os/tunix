@@ -45,6 +45,27 @@ inline const Device* profile(const pci::Function& f) {
     return nullptr;
 }
 
+/** Exact NVMe path with no other downstream requester sharing its forwarding gate. */
+inline bool nvme_upstream(const pci::Inventory& inventory, size_t index, size_t& parent) {
+    if (inventory.count > pci::Inventory::capacity || index >= inventory.count)
+        return false;
+    const auto& f = inventory.functions[index];
+    const auto* d = profile(f);
+    if (!d || d->kind != Kind::nvme || f.parent >= index)
+        return false;
+    const auto& bridge = inventory.functions[f.parent];
+    const auto* b = profile(bridge);
+    if (!b || b->kind != Kind::bridge || bridge.parent != UINT16_MAX ||
+        !bridge.capabilities[pci::pcie] || bridge.secondary != f.address.bus ||
+        bridge.subordinate != f.address.bus)
+        return false;
+    for (size_t i = 0; i < inventory.count; ++i)
+        if (i != index && inventory.functions[i].parent == f.parent)
+            return false;
+    parent = f.parent;
+    return true;
+}
+
 // An unassigned aperture is not a zero-based resource. Only the reviewed LPSS
 // functions may retain it, with D3hot and both decoding enables still clear.
 inline bool sleeping_unassigned_bar(const pci::Function& f, uint32_t command, uint32_t power,

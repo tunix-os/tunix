@@ -14,10 +14,10 @@ import pci_group_fixture
 from iommu_queue_fixture import QueueFixture
 
 
-def qmp_commands(path, commands):
+def qmp_commands(path, commands, timeout=3):
     results = []
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(3)
+        connection.settimeout(timeout)
         connection.connect(str(path))
         with connection.makefile('rwb') as stream:
             if 'QMP' not in json.loads(stream.readline()):

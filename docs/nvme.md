@@ -1,0 +1,153 @@
+# Kernel NVMe storage
+
+The NVMe backend implements the common [block API](storage.md); partitions,
+cache, FAT32/ext2 and executable loading use the same interfaces as AHCI.
+`NVME_BOOT=1` enables enrollment through a reviewed platform provider.
+`make demo ROOT_TRANSPORT=nvme` builds a fresh ext2 root and starts BusyBox.
+AHCI remains the default transport. No raw userspace disk nodes or hardware
+queue mappings are exposed.
+
+## Admission and supported devices
+
+The virtual provider admits QEMU's `1b36:0010` conventional NVM controller behind
+an isolated Q35 root port. Configuration and the 16-KiB BAR0 are reserved before
+firmware queues are stopped. The complete singleton group, live catalog path,
+ACS controls and IOMMU coverage must agree. Domains enroll blocked before
+interrupt-remapping initialization, including AMD-Vi requester provisioning.
+The separate exact-board N100 path consumes retained whole-platform authority;
+it does not reinterpret that board's shared group as a singleton. It rejects any
+reserved DMA range for the storage requester and publishes read-only geometry.
+Native qualification status is recorded in [the hardware report](n100-hardware.md).
+
+Startup checks the CAP/VS register profile, 4-KiB host pages, conventional NVM
+command set and doorbell bounds. Identify validates queue-entry sizes, transfer
+limits and active namespace IDs. Namespaces may be sparse; ID 1 is not assumed.
+Only unshared namespaces with 512- or 4096-byte logical sectors, no metadata and
+no protection information are accepted. Unsupported versions, formats, shared
+namespaces, duplicate IDs and exhausted bounds fail enrollment explicitly.
+NGUID/EUI-64 are retained as descriptive Identify data, not authority.
+
+The current MSI-X profile requires the table and PBA inside BAR0, disjoint from
+registers/doorbells and each other. All vectors are masked during setup; only
+configured queue entries are unmasked after remapping and lifecycle activation.
+Admin commands use bounded polling during startup. Runtime completion is
+interrupt-driven. Interrupt handlers increment a sticky sequence and wake a
+worker; they never copy data, allocate or wait.
+
+## Queues and memory
+
+| Resource | Initial bound |
+| --- | --- |
+| Controllers | 2 |
+| Namespaces | 16 per controller, also subject to the global 16-device registry |
+| I/O queue pairs | Up to 4, negotiated against CPU, controller and vector limits |
+| Transfer | Up to 64 KiB, reduced by Identify MDTS |
+| Namespace request ledger | 32 ordinary slots plus 2 prepaid writeback slots |
+| Reserved transfer | 4 KiB |
+| Hardware command deadline | 5 seconds |
+| Protected DMA window | First 2 MiB per controller; page zero remains unmapped |
+
+Each I/O queue has a CPU-affine worker and independent SQ/CQ bookkeeping.
+The existing message-IRQ API installs handlers on the BSP, so MSI-X destinations
+remain the BSP even when a worker runs elsewhere. Moving those vectors requires
+extending the IRQ lifetime API, not merely changing the MSI-X destination.
+
+A controller reserves admin SQ/CQ and Identify pages, then divides its remaining
+DMA window among I/O queues. Each hardware slot has one PRP-list page and sixteen
+data pages. With the current window, negotiated depths are at most 29, 14 and 7
+for one, two and four queues; one SQ entry remains empty. CAP.MQES can reduce
+these further. The larger software ledger provides bounded backlog and retains
+completed results until callers release them. Pages need not be physically
+contiguous: individually mapped pages form contiguous controller-visible IOVAs.
+Remapping slots 48..55 belong to these queues; existing service slots and xHCI
+slots 62..63 remain separate.
+
+Submission snapshots write bytes into CPU staging before accepting the request.
+Ordinary staging is allocated per request; writeback staging is prepaid. Workers
+copy into owned DMA buffers and publish commands with an ordering fence before
+ringing the doorbell. Available submissions and completions are batched without
+waiting to accumulate a batch. Reads reach caller buffers only after validated
+successful completion. There is no borrowed-buffer or zero-copy contract.
+
+One namespace ledger orders all its hardware queues. Flush waits for preceding
+active requests, then prevents later publication until its own completion.
+Namespaces have independent ordering. Successful writes alone do not imply
+persistence; callers still need Flush according to filesystem policy.
+
+The worker exclusively consumes its CQ and publishes its SQ. Namespace mutexes
+protect tickets/staging, and a short controller state lock serializes publication
+with revocation. Allocation, waits and data copies stay outside IRQ-masked state
+locks. Per-device activity follows the block API's capture-before-scan contract.
+Hardware CIDs are reusable only after known completion; software ticket
+generations remain separate and protect retained results from stale handles.
+
+## Failure and power contracts
+
+An invalid, unknown or duplicate completion poisons the queue. Timeout, lost
+fault attribution or uncertain execution closes admission, cancels queued work
+and quarantines active requests. DMA and staging remain pinned; clearing PCI
+bus mastering is containment, not retirement proof. Late completion does not
+re-enable a quarantined controller or authorize buffer reuse. Writes are never
+automatically replayed, and automatic reset/recovery is not implemented.
+
+A definitive command error is returned as I/O failure; the initial policy then
+contains the controller conservatively. Current NVMe containment is unit-scoped:
+all NVMe controllers attached to that engine stop. An attributed NVMe fault does
+not independently revoke unrelated NIC grants; unit overflow still closes all
+owners through the existing IOMMU fault dispatcher. Unknown requester traffic
+retains the existing fatal policy.
+
+Power control first freezes and commits writable filesystems, then invokes
+boot-owned controller shutdown hooks. NVMe closes admission, drains accepted
+work, requests normal SHN, checks SHST, disables EN and masks interrupts/bus
+mastering. Backing remains retained. Any failure after filesystem clean-state
+commit stops with storage frozen. See [power control](power.md).
+
+## Root selection and validation
+
+`ROOT_TRANSPORT=ahci|nvme`, `ROOT_UNIT` (AHCI port or NVMe NSID) and
+`ROOT_PARTITION` select the attachment and one-based partition slot. Defaults
+are AHCI port 0 or NVMe NSID 1, partition 1. Optional `ROOT_BUS`, `ROOT_SEGMENT`,
+`ROOT_SLOT` and `ROOT_FUNCTION` constrain PCI location. Without a bus constraint,
+multiple matching devices are refused; registry order never breaks ambiguity.
+These are explicit boot-fixture selectors, not persistent GUID discovery.
+Changing a selector grants no hardware or filesystem authority.
+
+Run VM targets sequentially:
+
+```sh
+make -j32 test-nvme-protocol
+make -j32 test-nvme IOMMU_TEST_VENDOR=amd
+make -j32 test-nvme-uefi IOMMU_TEST_VENDOR=intel
+make -j32 test-nvme NVME_TEST_CONTROLLERS=2 NVME_TEST_CPUS=4
+make -j32 test-nvme NVME_TEST_PROFILE=timeout
+make -j32 test-nvme-fat32
+make -j32 test-nvme-ext2-uefi
+make -j32 test-power-root ROOT_TRANSPORT=nvme
+make -j32 test-power-root-uefi ROOT_TRANSPORT=nvme POWER_MIXED=1
+make -j32 test-nvme-read-uefi
+```
+
+The raw fixture covers 512/4096-byte sectors, sparse NSIDs 3/9, write snapshots,
+flush barriers, concurrent producers, repeated ring wrapping, retained results
+and reserved progress with ordinary staging denied. Failure profiles are
+`io-error`, `timeout`, `dma-fault`, `command-fault`, `flush-error`,
+`bad-completion`, `overflow`, `group-denied` and `shared-namespace`.
+The overflow fixture injects lost fault attribution while a request is active
+and verifies containment of both controllers on the affected unit. The host independently
+reads bus-master state and verifies whole-image effects after abrupt VM stop.
+Timeout tests retain the request beyond the delayed completion window.
+
+Filesystem fixtures reuse the AHCI test runner with `--transport nvme`, including
+an independent NIC service and external filesystem checks. `POWER_MIXED=1`
+adds an unused disk on the other transport and checks it remains untouched.
+`test-nvme-read-uefi` checks the physical probe code on disposable read-only
+FAT32/ext2 images. `nvme-hardware-uefi` only builds an exact-board read-only USB
+shell payload; it never installs or selects a boot entry. Physical writes require
+separately approved destination selection and qualification.
+
+Host parser/queue tests use production code under ASan/UBSan. Runtime evidence
+belongs under BUILD_DIR. Emulator functional coverage is not throughput,
+latency, physical-device or power-loss qualification. Hotplug, multipath,
+userspace rings, discard, registered buffers and advanced power management
+remain outside this initial driver.

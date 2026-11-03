@@ -6,6 +6,7 @@ using namespace kernel::block;
 struct Backend {
     Queue queue{{8, 512, 2, true, true}};
     unsigned calls = 0;
+    uint64_t progress = 0;
     const Device* disk = nullptr;
 };
 
@@ -27,7 +28,16 @@ int main() {
                 return Error::invalid;
             return state == Lifecycle::State::complete ? error : Error::busy;
         },
-        [](void* p, Ticket t) { return static_cast<Backend*>(p)->queue.release(t); }};
+        [](void* p, Ticket t) { return static_cast<Backend*>(p)->queue.release(t); },
+        [](void* p, Ticket t, Lifecycle::State& state, Error& error) {
+            return static_cast<Backend*>(p)->queue.inspect(t, state, error)
+                       ? Error::none : Error::invalid;
+        },
+        [](void* p) { return static_cast<Backend*>(p)->progress; },
+        [](void* p, uint64_t sequence, uint64_t deadline) {
+            assert(deadline == 123);
+            return static_cast<Backend*>(p)->progress != sequence;
+        }};
     assert(!register_device({8, 512, 2, true, true}, &backend, {}));
     Metadata metadata{};
     metadata.transport = Transport::ahci;
@@ -45,6 +55,10 @@ int main() {
     assert(disk->metadata.segment == 2 && disk->metadata.unit == 5);
     metadata.model[0] = 'X';
     assert(disk->metadata.model[0] == 'M'); // Immutable copied state, no borrowed storage.
+    assert(select({Transport::ahci, 5}) == disk);
+    assert(!select({Transport::nvme, 5}));
+    assert(select({Transport::ahci, 5, true, 2, 0, 3, 0}) == disk);
+    assert(!select({Transport::ahci, 5, true, 1, 0, 3, 0}));
     backend.disk = disk;
     assert(disk && device_count() == 1 && device(0) == disk && !device(1));
     Io io;
@@ -109,13 +123,48 @@ int main() {
     assert(backend.queue.start(ticket, request) && backend.queue.finish(ticket, Error::none));
     assert(!release_write(owner) && release(io) && release_write(owner));
 
+    // A failed suffix leaves its output untouched; accepted entries retain their
+    // media charges until explicit release, including after cancellation.
+    Submission batch[] = {{{Operation::read, 0, 1, 512}},
+                          {{Operation::read, 8, 1, 512}},
+                          {{Operation::read, 1, 1, 512}}};
+    Io batch_io[3]{};
+    auto admitted = submit_batch(*disk, batch, batch_io, 3);
+    assert(admitted.accepted == 1 && admitted.error == Error::range);
+    assert(!batch_io[1].device && !batch_io[2].device);
+    Lifecycle::State polled = Lifecycle::State::idle;
+    Error result = Error::io;
+    assert(poll(batch_io[0], polled, result) == Error::none);
+    assert(polled == Lifecycle::State::queued);
+    uint64_t sequence = UINT64_MAX;
+    bool changed = true;
+    assert(observe(*disk, sequence) == Error::none && sequence == 0);
+    assert(wait_activity(*disk, sequence, 123, changed) == Error::none && !changed);
+    assert(cancel(batch_io[0]));
+    ++backend.progress; // A completion between scan and park cannot be lost.
+    assert(wait_activity(*disk, sequence, 123, changed) == Error::none && changed);
+    assert(poll(batch_io[0], polled, result) == Error::none);
+    assert(polled == Lifecycle::State::complete && result == Error::cancelled);
+    assert(release(batch_io[0]));
+    assert(poll(batch_io[0], polled, result) == Error::invalid);
+    assert(polled == Lifecycle::State::complete && result == Error::cancelled);
+    assert(submit_batch(*disk, nullptr, nullptr, 0).error == Error::none);
+    assert(submit_batch(*disk, batch, batch_io, max_batch + 1).accepted == 0);
+    batch[1].request.lba = 1;
+    admitted = submit_batch(*disk, batch, batch_io, 3);
+    assert(admitted.accepted == 3 && admitted.error == Error::none);
+    for (auto pending : batch_io)
+        assert(cancel(pending) && release(pending));
+
     // Quarantined active writes cannot become a read-only filesystem snapshot.
     assert(submit(*disk, {Operation::write, 0, 1, 512}, source, io) == Error::none);
     assert(backend.queue.start(ticket, request) && backend.queue.quarantine(ticket));
     assert(!release(io) && !acquire_read(*disk));
     Device forged = *disk;
     assert(submit(forged, {Operation::flush, 0, 0, 0}, nullptr, io) == Error::invalid);
-    for (unsigned i = 1; i < 16; ++i)
+    assert(register_device(disk->geometry, &backend, operations, disk->metadata));
+    assert(!select({Transport::ahci, 5})); // Duplicate matches cannot silently retarget.
+    for (unsigned i = 2; i < 16; ++i)
         assert(register_device(disk->geometry, &backend, operations));
     assert(!register_device(disk->geometry, &backend, operations));
     puts("PASS: block backend admission, error propagation, cancellation and stale handles");

@@ -777,3 +777,52 @@ and redundant OCR/index data deleted. Concise verification and image/frame hashe
 remain under `build/linkr/power-validation` and `power-shutdown-validation`.
 These are native reset/S5 checks with an embedded root, not native storage flush
 qualification, general suspend/resume support or service-stop orchestration.
+
+## NVMe read-only qualification (2026-11-03)
+
+Linux confirmed the existing Phison `1987:5015` at `02:00.0`, BAR0
+`0xa0300000`/16 KiB, nine MSI-X vectors, table at BAR0+`0x2000` and PBA at
+BAR0+`0x3000`. The 476.9-GiB namespace contains Linux ext4, a 1-GiB FAT32 ESP
+and the 29.5-GiB ext2 partition labeled TUNIX. No partition provisioning or native
+NVMe writes are part of this qualification.
+
+The new driver consumes the board's retained whole-platform handoff and exposes
+read-only block geometry. Two initial boots activated both VT-d units and
+reached NVMe RDY, but Identify timed out with CQ status zero and no DMA fault.
+Both stopped with protection/backing retained. The second diagnostic established
+`opcode=6 head=0 tail=1 CQ-status=0 CSTS=1 fault=0` (Linkr recording `yblsjz9z`,
+visually checked frame 137). Screenshots are deleted after transcription.
+
+The handoff had also disabled BME on the upstream root port. That bit gates
+upstream memory requests, even when the endpoint's own BME is enabled; see
+[Intel's root-port command register description](https://cdrdv2-public.intel.com/631120/631120-002.pdf).
+The provider now admits a checked single-child NVMe path and reopens its root
+port only after the exact requester domain is prepared, DMA mappings completed,
+and interrupt remapping is active. The whole-platform lease remains retained;
+no other endpoint is enabled. Host tests reject shared downstream paths,
+changed bus ranges and invalid parent topology.
+
+The corrected payload SHA-256
+`73568329ae52c3853ff12591a193bde510efe20d3bcd7bff5f4821726b3eed7e`
+passed native read-only qualification. Recording `kt5a08s7` (visually checked
+frames 125/140/161/292) shows root-port RID `0xe6` command `0x407`, protected
+requester `0x200`, NSID 1 with 1,000,215,216 sectors of 512 bytes, four I/O queues
+and sixteen actual remapped completion interrupts during the probe. GPT discovery
+found three partitions; the FAT32 ESP root contained `EFI`. Both VT-d units
+remained active, and USB input reached BusyBox; `lsblk` reported a read-only
+NVMe disk at `0000:02:00.0`.
+
+The Linux ext4 partition and existing TUNIX ext2 partition were refused by the
+filesystem parser. A subsequent read-only Linux `dumpe2fs -h` query confirmed
+TUNIX is clean, uses 4096-byte blocks and advertises `ext_attr resize_inode
+dir_index filetype sparse_super large_file`. Tunix explicitly rejects
+`resize_inode` and `dir_index`; this is a filesystem admission limit, not evidence
+of failed NVMe reads. No format changes or native Write commands were issued.
+
+The typed Tunix `reboot` command completed normal NVMe shutdown, retained backing
+and reset through ACPI (frame 502). Linux returned without manual reset (frame
+620); GRUB `next_entry` was empty and the default Linux entry unchanged.
+This qualifies controller SHN/SHST shutdown following read-only use, not native
+write durability, filesystem flush, surprise removal or power-loss recovery.
+Concise verified evidence remains in `build/linkr/nvme-verified.txt`; captures and
+obsolete transfer staging are removed after transcription.
