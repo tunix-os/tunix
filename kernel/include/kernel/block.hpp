@@ -127,14 +127,14 @@ struct Ticket {
 };
 
 /**
- * Bounded per-device FIFO for the initial non-NCQ transport. The adapter holds
- * its own lock around calls and owns every request buffer separately until
- * release succeeds. No callbacks or hardware waits occur under that lock.
- * One active command makes flush a fence for all earlier submitted requests.
+ * Bounded per-device request ledger with FIFO publication and explicit flush
+ * barriers. The caller serializes it and owns buffers until release succeeds.
+ * No callbacks, allocation or hardware waits occur under its lock.
  *
- * Bounded transport ledger for one active command and FIFO flush ordering.
- * Keep request buffers alive separately from tickets. Inspect errors using the
- * exact ticket generation; a stale slot number cannot identify a new request.
+ * AHCI retains depth one. An explicitly selected larger depth allows ordinary
+ * commands to complete out of order; a flush drains earlier commands and blocks
+ * all later publication until completion. One ledger must cover every hardware
+ * queue for that device if it is used to enforce cross-queue flush ordering.
  * @see [Subsystem contract](storage.md)
  */
 class Queue {
@@ -143,14 +143,16 @@ public:
     static constexpr unsigned capacity = ordinary_capacity + reserve;
     static constexpr size_t reserve_bytes = 4096;
 
-    explicit constexpr Queue(Geometry geometry) : geometry_(geometry) {}
+    /// Invalid depths refuse admission rather than silently selecting a policy.
+    explicit constexpr Queue(Geometry geometry, unsigned depth = 1)
+        : geometry_(geometry), depth_(depth) {}
 
     Queue(const Queue&) = delete;
     Queue& operator=(const Queue&) = delete;
 
     /// Reserve a queue slot; success does not imply hardware publication.
     bool submit(const Request&, Ticket&);
-    /// Select the next FIFO request when no command is active.
+    /// Publish the next FIFO request if depth and flush ordering permit.
     bool start(Ticket&, Request&);
     bool cancel(Ticket);
     bool finish(Ticket, Error);
@@ -168,6 +170,7 @@ private:
 
     Slot* get(Ticket);
     Geometry geometry_;
+    unsigned depth_;
     Slot slots_[capacity]{};
     uint64_t order_ = 0;
     bool stopped_ = false;

@@ -11,7 +11,8 @@ Queue::Slot* Queue::get(Ticket ticket) {
 }
 
 bool Queue::submit(const Request& request, Ticket& ticket) {
-    if (stopped_ || order_ == UINT64_MAX || validate(geometry_, request) != Error::none)
+    if (stopped_ || !depth_ || depth_ > capacity || order_ == UINT64_MAX ||
+        validate(geometry_, request) != Error::none)
         return false;
     const bool reserved = request.service == Service::writeback;
     const auto begin = reserved ? ordinary_capacity : 0;
@@ -31,16 +32,25 @@ bool Queue::submit(const Request& request, Ticket& ticket) {
 bool Queue::start(Ticket& ticket, Request& request) {
     if (stopped_)
         return false;
-    unsigned selected = capacity;
+    unsigned selected = capacity, active = 0;
     for (unsigned i = 0; i < capacity; ++i) {
         const auto state = slots_[i].life.state();
-        if (state == Lifecycle::State::active || state == Lifecycle::State::quarantined)
+        if (state == Lifecycle::State::quarantined)
             return false;
+        if (state == Lifecycle::State::active) {
+            if (slots_[i].request.operation == Operation::flush)
+                return false;
+            ++active;
+        }
         if (state == Lifecycle::State::queued &&
             (selected == capacity || slots_[i].order < slots_[selected].order))
             selected = i;
     }
-    if (selected == capacity)
+    if (selected == capacity || active >= depth_)
+        return false;
+    // Never bypass a queued flush, including when later requests have capacity.
+    // Completed requests may retain buffers without blocking this barrier.
+    if (active && slots_[selected].request.operation == Operation::flush)
         return false;
     auto& slot = slots_[selected];
     if (!slot.life.publish(slot.generation))

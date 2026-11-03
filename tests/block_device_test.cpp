@@ -29,7 +29,22 @@ int main() {
         },
         [](void* p, Ticket t) { return static_cast<Backend*>(p)->queue.release(t); }};
     assert(!register_device({8, 512, 2, true, true}, &backend, {}));
-    const auto* disk = register_device({8, 512, 2, true, true}, &backend, operations);
+    Metadata metadata{};
+    metadata.transport = Transport::ahci;
+    metadata.pci_valid = true;
+    metadata.slot = 32;
+    assert(!register_device({8, 512, 2, true, true}, &backend, operations, metadata));
+    metadata.slot = 3;
+    metadata.segment = 2;
+    metadata.unit = 5;
+    for (auto& ch : metadata.model)
+        ch = 'M'; // Producer has no terminator: registry still bounds publication.
+    metadata.serial[0] = '\x1b';
+    const auto* disk = register_device({8, 512, 2, true, true}, &backend, operations, metadata);
+    assert(disk && disk->metadata.model[40] == 0 && disk->metadata.serial[0] == '?');
+    assert(disk->metadata.segment == 2 && disk->metadata.unit == 5);
+    metadata.model[0] = 'X';
+    assert(disk->metadata.model[0] == 'M'); // Immutable copied state, no borrowed storage.
     backend.disk = disk;
     assert(disk && device_count() == 1 && device(0) == disk && !device(1));
     Io io;

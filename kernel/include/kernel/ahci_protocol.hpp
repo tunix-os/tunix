@@ -7,6 +7,8 @@ constexpr size_t max_segments = 32;
 struct Identity {
     block::Geometry geometry{};
     bool flush_ext = false;
+    char model[41]{}; ///< ATA word-swapped model, trimmed and NUL-terminated.
+    char serial[21]{}; ///< ATA word-swapped serial, descriptive rather than authority.
 };
 
 // IDENTIFY data is little-endian bytes, not an aligned host word array.

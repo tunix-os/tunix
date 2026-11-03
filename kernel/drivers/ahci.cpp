@@ -519,7 +519,21 @@ bool start() {
         }};
     for (size_t i = 0; i < c.disk_count; ++i) {
         c.disks[i]->disk_id = i;
-        if (!block::register_device(c.disks[i]->identity.geometry, c.disks[i], operations))
+        const auto& address = pci::platform_inventory().functions[c.index].address;
+        block::Metadata metadata{};
+        metadata.transport = block::Transport::ahci;
+        metadata.pci_valid = true;
+        metadata.segment = address.segment;
+        metadata.bus = address.bus;
+        metadata.slot = address.device;
+        metadata.function = address.function;
+        metadata.unit = c.disks[i]->number;
+        for (size_t n = 0; n < sizeof(metadata.model); ++n)
+            metadata.model[n] = c.disks[i]->identity.model[n];
+        for (size_t n = 0; n < sizeof(metadata.serial); ++n)
+            metadata.serial[n] = c.disks[i]->identity.serial[n];
+        if (!block::register_device(c.disks[i]->identity.geometry, c.disks[i], operations,
+                                    metadata))
             return startup_failed(__LINE__);
     }
     KLOG(info, "ahci", "kernel controller ready disks=%u group=%u DMA=isolated IRQ=remapped",

@@ -19,13 +19,27 @@ bool registered(const Device* object) {
 }
 }
 
-const Device* register_device(Geometry geometry, void* context, Operations operations) {
+const Device* register_device(Geometry geometry, void* context, Operations operations,
+                              const Metadata& metadata) {
+    if (metadata.transport > Transport::nvme ||
+        (metadata.pci_valid && (metadata.slot > 31 || metadata.function > 7)))
+        return nullptr;
     const auto index = device_count();
     if (index == max_devices || !operations.submit || !operations.cancel || !operations.wait ||
         !operations.release ||
         validate(geometry, {Operation::read, 0, 1, geometry.sector_bytes}) != Error::none)
         return nullptr;
-    devices[index] = {geometry, context, operations};
+    devices[index] = {geometry, context, operations, metadata};
+    // Strings come from devices, not trusted prose. Copy bounded fields and
+    // sanitize before publication so later observers cannot emit control bytes.
+    auto sanitize = [](char* text, size_t capacity) {
+        text[capacity - 1] = 0;
+        for (size_t i = 0; i + 1 < capacity && text[i]; ++i)
+            if (uint8_t(text[i]) < 32 || uint8_t(text[i]) > 126)
+                text[i] = '?';
+    };
+    sanitize(devices[index].metadata.model, sizeof(metadata.model));
+    sanitize(devices[index].metadata.serial, sizeof(metadata.serial));
     __atomic_store_n(&count, index + 1, __ATOMIC_RELEASE);
     return devices + index;
 }

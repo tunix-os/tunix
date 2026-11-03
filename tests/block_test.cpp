@@ -1,6 +1,7 @@
 #include <kernel/block.hpp>
 #include <assert.h>
 #include <stdio.h>
+#include <initializer_list>
 using namespace kernel::block;
 
 int main() {
@@ -100,5 +101,33 @@ int main() {
     assert(reserved.start(active, next) && next.operation == Operation::flush);
     assert(reserved.finish(active, Error::none) && reserved.release(active));
     assert(validate(disk, {Operation::read, 0, 2, 8192, Service::writeback}) == Error::invalid);
+    Queue concurrent({1000, 512, 32, true, true}, 3);
+    Ticket first, second, third, barrier, after;
+    assert(concurrent.submit({Operation::write, 0, 1, 512}, first));
+    assert(concurrent.submit({Operation::write, 1, 1, 512}, second));
+    assert(concurrent.submit({Operation::read, 2, 1, 512}, third));
+    assert(concurrent.submit({Operation::flush, 0, 0, 0}, barrier));
+    assert(concurrent.submit({Operation::write, 3, 1, 512}, after));
+    for (unsigned i = 0; i < 3; ++i)
+        assert(concurrent.start(active, next) && next.lba == i);
+    assert(!concurrent.start(active, next));
+    // Out-of-order success and failure both retire commands, but the barrier
+    // cannot pass while even one predecessor is still active.
+    assert(concurrent.finish(second, Error::io));
+    assert(!concurrent.start(active, next));
+    assert(concurrent.finish(third, Error::none));
+    assert(!concurrent.start(active, next));
+    assert(concurrent.finish(first, Error::none));
+    assert(concurrent.start(active, next) && active.slot == barrier.slot);
+    assert(!concurrent.start(active, next));
+    assert(concurrent.finish(barrier, Error::none));
+    assert(concurrent.start(active, next) && active.slot == after.slot);
+    assert(concurrent.quarantine(after));
+    assert(!concurrent.start(active, next) && !concurrent.release(after));
+    for (auto done : {first, second, third, barrier})
+        assert(concurrent.release(done));
+    Queue zero_depth(disk, 0), excessive_depth(disk, Queue::capacity + 1);
+    assert(!zero_depth.submit({Operation::read, 0, 1, 4096}, active));
+    assert(!excessive_depth.submit({Operation::read, 0, 1, 4096}, active));
     puts("PASS: block bounds, cancellation, stale completion and retained uncertain DMA");
 }

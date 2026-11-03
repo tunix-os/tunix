@@ -14,9 +14,16 @@ int main() {
     word(data, 49, 0x300);
     word(data, 83, 0x7400);
     word(data, 102, 0x100);
+    // Independent ATA wire fixture: high byte precedes low byte in each word.
+    memset(data + 27 * 2, ' ', 40);
+    memset(data + 10 * 2, ' ', 20);
+    word(data, 27, 0x4142);
+    word(data, 28, 0x1b43);
+    word(data, 10, 0x3132);
     ahci::Identity disk{};
     assert(ahci::identify(data, sizeof(data), disk));
     assert(disk.geometry.sectors == (1ull << 40));
+    assert(!strcmp(disk.model, "AB?C") && !strcmp(disk.serial, "12"));
     assert(disk.geometry.sector_bytes == 512 && disk.flush_ext);
     word(data, 106, 0x5000);
     word(data, 117, 2048);

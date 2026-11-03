@@ -38,9 +38,22 @@ status and signals sticky completions; it does not allocate, copy data or wait.
 
 `kernel/include/kernel/block_device.hpp` defines the transport-independent
 registry and submit/cancel/wait/release API. Registration has a single boot writer;
-identities are never reused. Callers own their handles and must not release a
+identities are never reused. Each registered device also owns a copied description:
+transport, optional PCI location, transport unit (AHCI port or future NVMe NSID),
+and bounded sanitized model/serial strings. These are kernel metadata, not yet
+additional fields in the userspace observation ABI. Attachment coordinates are
+boot-local; model/serial strings neither prove uniqueness nor grant authority.
+Callers own their handles and must not release a
 handle concurrently with another operation on that handle. Requests validate
 sector arithmetic, device bounds, transfer size and flush support before dispatch.
+
+The shared request ledger defaults to one active command, preserving AHCI's
+behavior. An explicitly configured depth supports out-of-order completions while
+publishing queued requests in FIFO order. Flush waits for all prior active
+commands and blocks later publication until its completion. A backend using this
+ledger across hardware queues must share one ledger per device; separate ledgers
+cannot establish a cross-queue barrier. This is a bounded policy foundation, not
+an implemented NVMe transport or a userspace asynchronous-I/O ABI.
 
 Each port has 32 ordinary generation-tagged slots with a 64-KiB transfer limit,
 plus two dedicated writeback slots with a 4-KiB limit. Both classes share one

@@ -37,6 +37,18 @@ bool identify(const uint8_t* data, size_t bytes, Identity& output) {
     candidate.geometry = {sectors, sector_bytes, 65536, true,
                           bool(commands & ((1u << 12) | (1u << 13)))};
     candidate.flush_ext = commands & (1u << 13);
+    // ATA strings store the first character in each word's high byte.
+    auto string = [&](unsigned first, char* text, size_t length) {
+        for (size_t i = 0; i < length; ++i) {
+            auto ch = data[first * 2 + (i ^ 1)];
+            text[i] = ch >= 32 && ch <= 126 ? char(ch) : '?';
+        }
+        while (length && text[length - 1] == ' ')
+            --length;
+        text[length] = 0;
+    };
+    string(27, candidate.model, 40);
+    string(10, candidate.serial, 20);
     output = candidate;
     return true;
 }
