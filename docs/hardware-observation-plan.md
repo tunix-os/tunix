@@ -176,5 +176,6 @@ The accepted compatibility compromise keeps filesystem contexts independently
 reference counted, while native namespace membership stays process-wide. Future
 Linux per-thread views can reuse the topology layer; unsupported thread-local
 operations must fail explicitly today. The context ownership refactor is implemented. An explicit attachment index and
-scoped resolver/getcwd now have kernel coverage; process namespace selection,
-cloning, propagation and provider publication remain pending.
+scoped resolver/getcwd now have kernel coverage. Trusted namespace lifetime and
+topology cloning are implemented with retained quotas and revision rollback;
+process namespace selection, propagation and provider publication remain pending.

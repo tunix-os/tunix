@@ -213,6 +213,15 @@ mountpoints across views. Ordinary boot/process traversal and mount publication
 remain legacy and reject explicit paths; no namespace syscall or propagation is
 exposed yet. Preserve attachment identity,
 retained directory-FD semantics and iterative reclamation of detached ancestry.
+MountNamespace now owns a local topology lock and nonrecycled identities; its
+trusted factory enforces 32 namespaces/2048 retained views. Clone snapshots pins,
+allocates outside topology locks and revalidates the source revision before
+commit; remap root/cwd by view identity, never path strings. Global ancestry
+exclusion still precedes local topology locking. Final release drains under
+exclusion and drops backing pins afterward, in sleepable context. The namespace
+self-tests cover retained quotas, partial-preparation OOM and concurrent-edit
+EAGAIN. Shared/slave relationships must be integrated before exposing clone/join;
+normal process/boot topology has not migrated yet.
 
 ## Repository map
 

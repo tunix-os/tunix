@@ -129,5 +129,35 @@ int main() {
         release(root);
     }
     assert(dead_views == 70);
+    {
+        MountTopology table;
+        auto* root = view(backing, {}, 200);
+        auto* temporary = view(mounted, Path(*root, &backing.children[0]), 201);
+        auto* parent = view(mounted, Path(*root, &backing.children[1]), 202);
+        assert(!table.insert(*root) && !table.insert(*temporary) && !table.insert(*parent));
+        remove(table, *temporary);
+        release(temporary);
+        // Reuse the earlier slot for a child of the later slot. Snapshot order
+        // must follow parent identity, not physical index/allocation order.
+        auto* child = view(backing, Path(*parent, &mounted.children[0]), 203);
+        assert(!table.insert(*child));
+        TopologySnapshot snapshot;
+        assert(!table.capture(snapshot) && snapshot.count == 3);
+        assert(snapshot.views[0] == root && snapshot.views[1] == parent &&
+               snapshot.views[2] == child);
+        auto revision = snapshot.revision;
+        assert(table.capture(snapshot) == -TU_EINVAL && snapshot.revision == revision);
+        MountView* retired[MountTopology::capacity]{};
+        assert(table.drain(retired) == 3 && !table.size() && !table.root());
+        assert(!root->publication && !parent->publication && !child->publication);
+        assert(!mountpoint(backing.children[1]) && !mountpoint(mounted.children[0]));
+        for (unsigned i = 0; i < 3; ++i)
+            release(retired[i]);
+        release(root);
+        release(parent);
+        release(child);
+        assert(snapshot.views[2]->covered.view() == snapshot.views[1]);
+    }
+    assert(dead_views == 74);
     puts("PASS: attachment index, independent views, detach lifetime and capacity rollback");
 }

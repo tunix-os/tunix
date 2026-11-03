@@ -7,6 +7,60 @@ MountTopology::~MountTopology() {
         debug::panic("vfs", "destroying published mount topology");
 }
 
+TopologySnapshot::~TopologySnapshot() {
+    for (unsigned i = 0; i < count; ++i)
+        release(views[i]);
+}
+
+long MountTopology::capture(TopologySnapshot& snapshot) const {
+    if (snapshot.count || snapshot.revision)
+        return -TU_EINVAL;
+    while (snapshot.count != count_) {
+        const auto before = snapshot.count;
+        for (const auto& slot : slots_) {
+            if (!slot.view)
+                continue;
+            bool seen = false, parent = !slot.view->covered;
+            for (unsigned i = 0; i < snapshot.count; ++i) {
+                seen |= snapshot.views[i] == slot.view;
+                parent |= snapshot.views[i] == slot.view->covered.view();
+            }
+            if (seen || !parent)
+                continue;
+            retain(*slot.view);
+            snapshot.views[snapshot.count++] = slot.view;
+        }
+        if (snapshot.count == before)
+            debug::panic("vfs", "cyclic or incomplete mount topology");
+    }
+    snapshot.revision = revision_;
+    return 0;
+}
+
+unsigned MountTopology::drain(MountView** retired) {
+    // Final namespace destruction cannot fail due to revision exhaustion.
+    // No pin is released here; retained Paths keep immutable covered ancestry.
+    unsigned count = 0;
+    for (auto& slot : slots_) {
+        if (!slot.view)
+            continue;
+        if (slot.view->covered) {
+            if (!slot.view->covered->mount_views)
+                debug::panic("vfs", "mountpoint drain underflow");
+            --slot.view->covered->mount_views;
+        }
+        slot.view->publication = nullptr;
+        retired[count++] = slot.view;
+        slot = {};
+    }
+    for (auto& head : heads_)
+        head = 0;
+    root_ = nullptr;
+    count_ = 0;
+    revision_ = UINT64_MAX; // Drained topology cannot be reopened.
+    return count;
+}
+
 unsigned MountTopology::hash(const Path& path) {
     auto a = uintptr_t(path.view()) >> 4;
     auto b = uintptr_t(path.get()) >> 4;

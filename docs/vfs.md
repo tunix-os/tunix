@@ -34,6 +34,13 @@ bounded `..`. Scoped getcwd rejects detached/foreign locations rather than
 inventing a path. These helpers are kernel-tested but not yet selected by process
 syscalls. Legacy boot traversal remains active during migration. Shared dentry
 cover counts protect mountpoints even when published in a different view.
+The trusted MountNamespace owner supplies reference lifetime and a local topology
+lock. Its clone operation pins a source snapshot, prepares new attachments and
+revalidates before commit, remapping root/cwd by identity while retaining shared
+filesystem backing. Limits include detached views (32 namespaces, 2048 retained
+views). These are not userspace namespace APIs; propagation and capability
+admission remain prerequisites. See [the implementation plan](mount-namespaces-plan.md)
+for locking, rollback and the remaining migration.
 
 Each userspace Process owns a separately reference-counted filesystem context.
 Its root/cwd paths and umask are snapshotted together on fork; native threads

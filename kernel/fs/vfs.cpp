@@ -747,6 +747,10 @@ long resolve_scoped(const MountTopology& views, const Path& base, const char* na
 
 long path_scoped(const MountTopology& views, const Path& node, char* output, size_t capacity) {
     NamespaceRead topology;
+    return path_scoped_locked(views, node, output, capacity);
+}
+
+long path_scoped_locked(const MountTopology& views, const Path& node, char* output, size_t capacity) {
     if (!node || !node.view())
         return -TU_EINVAL;
     if (!output || !capacity)

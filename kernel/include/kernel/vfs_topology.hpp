@@ -2,10 +2,13 @@
 #include <kernel/vfs_nodes.hpp>
 
 namespace kernel::vfs {
+struct TopologySnapshot;
+
 // Attachment index for one namespace. This layer owns publication pins, not
 // filesystem contents. It deliberately has no allocator or backend callbacks.
-// The containing namespace will supply its own topology lock; during migration
-// callers serialize edits with NamespaceWrite and walks with NamespaceRead.
+// MountNamespace supplies its local topology lock. During migration all callers
+// also serialize edits with NamespaceWrite and walks with NamespaceRead; this
+// protects shared dentry ancestry and cross-view cover accounting.
 // Remove transfers the publication pin for release after unlocking. Empty the
 // table before destroying it: final backend reclamation must never occur inside
 // a topology transaction. Views have one publication lifetime, even after detach.
@@ -17,6 +20,8 @@ public:
     MountTopology(const MountTopology&) = delete;
     MountTopology& operator=(const MountTopology&) = delete;
 
+    long capture(TopologySnapshot&) const;
+    unsigned drain(MountView** retired); // Destruction only; caller provides capacity slots.
     long insert(MountView&);
     long remove(MountView&, MountView*& retired);
     bool contains(const MountView*) const;
@@ -49,6 +54,18 @@ private:
     uint64_t revision_ = 1;
     static unsigned hash(const Path&);
     MountView* covering(const Path&) const;
+};
+
+// Snapshot order is parent-before-child even after index holes are reused.
+// Declaration must precede lock guards: its destructor drops pins outside locks.
+struct TopologySnapshot {
+    TopologySnapshot() = default;
+    ~TopologySnapshot();
+    TopologySnapshot(const TopologySnapshot&) = delete;
+    TopologySnapshot& operator=(const TopologySnapshot&) = delete;
+    unsigned count = 0;
+    uint64_t revision = 0;
+    MountView* views[MountTopology::capacity]{};
 };
 
 // Topology publication in any view protects the shared directory entry from

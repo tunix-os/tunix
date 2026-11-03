@@ -17,6 +17,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: open/unlink, close-during-I/O and namespace reclamation passed' \
 	  --require 'vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed' \
 	  --require 'vfs: scoped attachment traversal, independent views and detach passed' \
+	  --require 'vfs: namespace cloning, identity remap, retained quotas and rollback passed' \
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: filesystem context thread/fork/exec ownership passed' \

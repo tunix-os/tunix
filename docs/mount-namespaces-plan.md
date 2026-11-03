@@ -215,3 +215,50 @@ with clean e2fsck. Required MWAITX recorded hardware attempts and zero PAUSE
 fallback. Evidence: build/namespace-topology-{host,full-host,reviewed-live,
 service,auto,masked,root-uefi}.log. This qualifies trusted attachment traversal,
 not process-visible namespace switching or propagation.
+
+The namespace-owner slice adds a trusted MountNamespace object with independent
+reference counting, a local topology reader/writer lock, monotonic nonrecycled
+namespace/view identities, and limits of 32 live namespaces and 2048 retained
+factory-created views. Detached views remain charged until their last owning
+Path disappears. Namespace final release drains publications under exclusion,
+then releases backing references outside locks. It can retire the whole table
+even at revision exhaustion; a drained table cannot be reopened.
+
+Cloning pins a parent-before-child snapshot, including after index-slot reuse,
+then allocates replacement views outside topology locks. Covered paths, root and
+cwd are remapped by exact attachment identity onto the same backing dentries.
+Commit rechecks the source revision and returns EAGAIN on a conflicting edit.
+Partial admission rolls back before unlocking; final pin reclamation stays outside
+locks. Allocation/quota failure leaves the source unchanged and all outputs empty.
+Root/cwd in a detached or foreign attachment return EXDEV; an unlinked dentry in
+an otherwise live attachment remains an owning path and need not have a getcwd
+name. Trusted callers must hold a namespace reference throughout each operation.
+Final namespace release is sleepable and requires no externally held topology lock.
+
+Lock order is the shared ancestry lease, then the namespace-local topology lock.
+The ancestry writer still serializes attachment publication and cross-view dentry
+cover accounting during migration. Local namespace locks are in place, but this
+slice does not claim independent concurrent publication across namespaces yet.
+Backend lookup retains the existing sleeping read-lease contract; no service RPC
+or allocation is performed by the clone commit itself.
+
+These APIs are kernel-only preparation for the approved shared/slave design.
+There is no shared/slave configuration to copy yet: peer/master memberships and
+multi-namespace propagation transactions must be integrated before clone/join
+are exposed to userspace. This is not a decision to ship private-only namespaces.
+Ordinary boot/process filesystem contexts still use the legacy topology; boot
+import, scoped open/enumeration, process switching, authority and propagation
+remain pending.
+
+Namespace-owner validation on the 9950X passed: full host tests with sanitizer
+snapshot ordering/drain lifetime checks; BIOS kernel/userspace tests for real
+clone traversal and shared backing, root/cwd identity remap, namespace destruction
+with retained paths, 32-namespace/2048-view quotas, partial clone OOM rollback and
+a second thread editing the source during paused preparation (EAGAIN with empty
+outputs and exact accounting); required MWAITX/AUTO/masked-fallback service
+execution; and AMD-Vi UEFI ext2-root persistence with clean e2fsck. The required
+MWAITX run used hardware waits with zero PAUSE fallback. Evidence:
+build/namespace-clone-{host,full-host,reviewed-live,service,auto,masked,root-uefi}.log.
+The preparation barrier is compiled only into self-test kernels; normal kernels
+have no test callback or pause. These results cover trusted cloning mechanics,
+not process namespace selection or shared/slave propagation.

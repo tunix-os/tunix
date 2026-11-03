@@ -41,6 +41,7 @@ long resolve_scoped(const MountTopology&, const Path&, const char*, Path&,
                     const security::Credentials* = nullptr, bool confined = false,
                     bool follow_final = true);
 long path_scoped(const MountTopology&, const Path&, char*, size_t);
+long path_scoped_locked(const MountTopology&, const Path&, char*, size_t);
 
 // Kernel mount publication only. This is not a userspace unmount operation:
 // detach preserves existing pins, and the filesystem owner still retires children

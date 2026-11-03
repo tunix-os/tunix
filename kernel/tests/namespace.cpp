@@ -1,4 +1,5 @@
 #include <kernel/vfs_namespace.hpp>
+#include <kernel/mount_namespace.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/console.hpp>
 #include <kernel/smp.hpp>
@@ -183,6 +184,7 @@ void scoped_topology_test() {
 void namespace_mutation_test() {
     const auto before = namespace_statistics();
     scoped_topology_test();
+    mount_namespace_test();
     {
         auto root = namespace_root(71);
         auto other = namespace_root(72);
