@@ -11,7 +11,8 @@ enum tunix_namespace_operation {
     TU_NS_CLONE = 1,
     TU_NS_ENTER = 2,
     TU_NS_QUERY = 3,
-    TU_NS_NARROW = 4
+    TU_NS_NARROW = 4,
+    TU_NS_COMPAT = 5
 };
 
 enum {

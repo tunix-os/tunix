@@ -106,9 +106,11 @@ int Supervisor::start(unsigned timeout_ms) {
     const auto deadline = now() + uint64_t(timeout_ms) * 1000000;
     tunix_service_launch next{};
     for (;;) {
-        const auto result = launch_.scope < 0
-                                ? tunix_service_start_device(role_, &next)
-                                : tunix_service_restart_device(role_, launch_.scope, &next);
+        const auto result = role_ == TU_ROLE_COMPATIBILITY
+            ? (launch_.scope < 0 ? tunix_service_start_provider(role_, &next)
+                                : tunix_service_restart_provider(role_, launch_.scope, &next))
+            : (launch_.scope < 0 ? tunix_service_start_device(role_, &next)
+                                : tunix_service_restart_device(role_, launch_.scope, &next));
         if (!result) {
             break;
         }

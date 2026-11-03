@@ -5,11 +5,11 @@ namespace {
 using service_policy::Budget;
 constexpr uint64_t Budget::* fields[]{&Budget::device_grants, &Budget::dma_bytes,
                                       &Budget::dma_objects, &Budget::irq_routes,
-                                      &Budget::publications};
+                                      &Budget::publications, &Budget::filesystem_instances};
 
 bool empty(const Budget& budget) {
     return !budget.device_grants && !budget.dma_bytes && !budget.dma_objects &&
-           !budget.irq_routes && !budget.publications;
+           !budget.irq_routes && !budget.publications && !budget.filesystem_instances;
 }
 
 unsigned index(Role role) {

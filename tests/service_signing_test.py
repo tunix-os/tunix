@@ -28,14 +28,14 @@ def main():
         image.write_bytes(b'\x7fELF' + bytes(range(256)) * 19)
         edu.write_bytes(b'\x7fELF' + b'other image' * 12)
         output = work / 'signed'
-        sign_services.sign(output, image, edu, edu, edu, edu)
+        sign_services.sign(output, image, edu, edu, edu, edu, edu)
         private = output / 'keys/private.pem'
         assert private.stat().st_mode & 0o777 == 0o600
         assert private.parent.stat().st_mode & 0o777 == 0o700
         files = [private, output / 'keys/build-id', output / 'trust.bin',
-                 output / 'init.record', output / 'edu.record', output / 'nic.record', output / 'terminal.record', output / 'input.record']
+                 output / 'init.record', output / 'edu.record', output / 'nic.record', output / 'terminal.record', output / 'input.record', output / 'compat.record']
         before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
-        sign_services.sign(output, image, edu, edu, edu, edu)
+        sign_services.sign(output, image, edu, edu, edu, edu, edu)
         assert before == [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
         # Independent OpenSSL verification of the precisely framed payload.
         trust = (output / 'trust.bin').read_bytes()
@@ -51,6 +51,7 @@ def main():
         subprocess.run([args.verifier, edu, output / 'nic.record', output / 'trust.bin', 'nic'], check=True)
         subprocess.run([args.verifier, edu, output / 'terminal.record', output / 'trust.bin', 'terminal'], check=True)
         subprocess.run([args.verifier, edu, output / 'input.record', output / 'trust.bin', 'input'], check=True)
+        subprocess.run([args.verifier, edu, output / 'compat.record', output / 'trust.bin', 'compatibility'], check=True)
         # SHA-512 block/padding boundaries and a multi-megabyte image, against hashlib.
         for size in [0, 1, 111, 112, 127, 128, 129, 255, 4096, 2 * 1024 * 1024 + 7]:
             data = bytes((i * 37) & 255 for i in range(size))
@@ -59,12 +60,12 @@ def main():
             assert actual == hashlib.sha512(data).hexdigest()
         # Separate make processes share the same key, without partial publication.
         command = [sys.executable, ROOT / 'tools/sign_services.py', '--output', output,
-                   '--init', image, '--edu', edu, '--nic', edu, '--terminal', edu, '--input-service', edu]
+                   '--init', image, '--edu', edu, '--nic', edu, '--terminal', edu, '--input-service', edu, '--compatibility', edu]
         jobs = [subprocess.Popen(command) for _ in range(2)]
         assert all(job.wait() == 0 for job in jobs)
         assert before == [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
         image.write_bytes(image.read_bytes() + b'updated ELF bytes')
-        sign_services.sign(output, image, edu, edu, edu, edu)
+        sign_services.sign(output, image, edu, edu, edu, edu, edu)
         assert private.read_bytes() == before[0][0]
         assert (output / 'trust.bin').read_bytes() == before[2][0]
         assert (output / 'init.record').read_bytes() != before[3][0]
@@ -73,28 +74,28 @@ def main():
         original_id = build_id.read_bytes()
         build_id.write_bytes(original_id[:-1])
         try:
-            sign_services.sign(output, image, edu, edu, edu, edu)
+            sign_services.sign(output, image, edu, edu, edu, edu, edu)
             raise AssertionError('malformed build identity accepted')
         except ValueError:
             pass
         build_id.write_bytes(original_id)
         private.parent.chmod(0o755)
         try:
-            sign_services.sign(output, image, edu, edu, edu, edu)
+            sign_services.sign(output, image, edu, edu, edu, edu, edu)
             raise AssertionError('insecure private-key directory accepted')
         except ValueError:
             pass
         private.parent.chmod(0o700)
         private.chmod(0o644)
         try:
-            sign_services.sign(output, image, edu, edu, edu, edu)
+            sign_services.sign(output, image, edu, edu, edu, edu, edu)
             raise AssertionError('insecure private-key permissions accepted')
         except ValueError:
             pass
         private.chmod(0o600)
         private.unlink()
         try:
-            sign_services.sign(output, image, edu, edu, edu, edu)
+            sign_services.sign(output, image, edu, edu, edu, edu, edu)
             raise AssertionError('incomplete key directory silently replaced')
         except FileNotFoundError:
             pass

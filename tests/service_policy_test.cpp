@@ -86,7 +86,7 @@ int main() {
     assert(!fits({}, edu.per_instance, init.total));
     constexpr uint64_t Budget::* fields[]{&Budget::device_grants, &Budget::dma_bytes,
                                           &Budget::dma_objects, &Budget::irq_routes,
-                                          &Budget::publications};
+                                          &Budget::publications, &Budget::filesystem_instances};
     for (auto field : fields) {
         Budget used{}, extra{}, ceiling{};
         used.*field = UINT64_MAX;

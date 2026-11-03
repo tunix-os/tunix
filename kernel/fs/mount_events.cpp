@@ -529,3 +529,15 @@ void namespace_retire_backing(Mount& backing, MountView** retired) {
     }
 }
 }
+
+namespace kernel::vfs {
+bool namespace_has_backing(Mount& backing) {
+    NamespaceRead admission;
+    for (auto* space : mount_detail::spaces)
+        if (space)
+            for (unsigned i = 0; i < MountTopology::capacity; ++i)
+                if (auto* view = space->topology.borrow(i); view && view->backing == &backing)
+                    return true;
+    return false;
+}
+}

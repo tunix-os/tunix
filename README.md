@@ -437,3 +437,15 @@ Existing demo roots preserve their installed programs during normal builds.
 With the VM stopped, `make demo-update-tools` atomically refreshes the native
 inventory/process/log and power commands without replacing user files. New ext2
 roots include these commands and `/bin/poweroff -> /bin/shutdown` automatically.
+
+## Optional compatibility views
+
+`COMPAT_FS=1` starts a signed public-observation provider without global mounts.
+Use `compat-run sysctl -n kernel.ostype`, `compat-run cat /proc/cpuinfo`, or
+`compat-run sh` to select an isolated process mount namespace. Native threads
+share their process view; entry requires one actual task. Fork shares topology,
+explicit cloning copies attachments, and filesystem data stays shared. The kernel
+implements private/shared/slave propagation; delegated compatibility publication
+is fixed to read-only, non-executable `/proc` and `/sys` trees. See
+[observation compatibility](docs/observation-compatibility.md) for APIs, bounds, existing-root setup
+and validation. This subset does not claim full Linux proc/sys compatibility.

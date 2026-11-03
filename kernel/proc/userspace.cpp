@@ -1,3 +1,4 @@
+#include <kernel/compatibility.hpp>
 #include <kernel/servicefs.hpp>
 #include <tunix/loader_handoff.hpp>
 #include <kernel/terminal_direct.hpp>
@@ -110,6 +111,7 @@ void revoke_service(Process& p) {
         LockedIrq guard(service_lock);
         service_ledger.revoke(p.service);
     }
+    compatibility::retire(p);
     terminal::service::retire(p);
     usb::service::retire(p);
 }
@@ -1751,6 +1753,15 @@ service_image::Role active_service_role(Process& p) {
     return service_role(p);
 }
 
+bool service_publication_charge(Process& p, service_instance::Charge& charge) {
+    if (!p.service.held()) return false;
+    LockedIrq guard(service_lock);
+    const auto image = __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
+    return !__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) &&
+        service_ledger.role(p.service, p.incarnation, image) == service_image::Role::compatibility &&
+        service_ledger.charge(p.service, p.incarnation, image, {0, 0, 0, 0, 0, 1}, charge);
+}
+
 void service_release_charge(service_instance::Charge& charge) {
     LockedIrq guard(service_lock);
     if (!service_ledger.release(charge)) {
@@ -1846,22 +1857,27 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return terminal::service::control(target, output);
     }
     auto& parent = *current_task()->process;
-    const bool restart = operation == TU_SERVICE_RESTART_DEVICE;
-    const bool hardware = operation == TU_SERVICE_START_DEVICE || restart;
+    const bool restart = operation == TU_SERVICE_RESTART_DEVICE ||
+                         operation == TU_SERVICE_RESTART_PROVIDER;
+    const bool provider = operation == TU_SERVICE_START_PROVIDER ||
+                          operation == TU_SERVICE_RESTART_PROVIDER;
+    const bool hardware = operation == TU_SERVICE_START_DEVICE ||
+                          operation == TU_SERVICE_RESTART_DEVICE;
+    const bool endpoint = hardware || provider;
     if ((!restart && scope) || (restart && scope >= vfs::max_descriptors)) {
         return -TU_EINVAL;
     }
     if (operation == TU_SERVICE_QUERY) {
         return target < vfs::max_descriptors ? ipc::service_query(int(target), output) : -TU_EBADF;
     }
-    if (!hardware && output) {
+    if (!endpoint && output) {
         return -TU_EINVAL;
     }
     if (operation == TU_SERVICE_SELF) {
         return target ? -TU_EINVAL : long(service_role(parent));
     }
-    if ((operation != TU_SERVICE_START && !hardware) || target > UINT32_MAX ||
-        (hardware && !valid_range(output, sizeof(tunix_service_launch)))) {
+    if ((operation != TU_SERVICE_START && !endpoint) || target > UINT32_MAX ||
+        (endpoint && !valid_range(output, sizeof(tunix_service_launch)))) {
         return -TU_EINVAL;
     }
     ImageGuard image_guard(parent);
@@ -1876,7 +1892,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // Both start entries use a compiled image, fresh credentials and fixed
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
-    if (!entry || (hardware && !entry->device_policy)) {
+    if (!entry || (hardware && !entry->device_policy) ||
+        (provider && role != Role::compatibility)) {
         return -TU_EPERM;
     }
 
@@ -1920,14 +1937,14 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         remove_process(*child);
         return -TU_ENOMEM;
     }
-    const char* words[]{entry->executable, hardware ? entry->device_entry : entry->bootstrap};
+    const char* words[]{entry->executable, endpoint ? entry->device_entry : entry->bootstrap};
     for (auto* word : words) {
         args->offsets[args->argc++] = args->used;
         do {
             args->data[args->used++] = *word;
         } while (*word++);
     }
-    if (hardware) {
+    if (endpoint) {
         char digits[20];
         unsigned count = 0;
         auto value = child->incarnation;
@@ -1971,8 +1988,17 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         remove_process(*child);
         return -TU_EAGAIN;
     }
-    if (hardware) {
-        auto error = device::service_grant(*child, entry->device_policy);
+    if (endpoint) {
+        auto error = hardware ? device::service_grant(*child, entry->device_policy) : 0;
+        if (provider) {
+            // Device launches occupy slot zero with their operating handle.
+            // Software providers receive an inert stdin so the common private
+            // publication/stop/ready layout remains 3/4/5.
+            const auto fd = vfs::open(*child->files, child->filesystem->root, "/dev/null",
+                TU_O_RDONLY, &child->credentials, false, 0, 0, false, child->filesystem->mounts);
+            error = fd < 0 ? fd : fd == 0 ? 0 : -TU_EIO;
+            if (!error) error = vfs::rights_limit(*child->files, 0, TU_RIGHT_READ | TU_RIGHT_STAT);
+        }
         if (!error) {
             error = service_startup_files(parent, *child, output, replacement.file, int(scope));
         }
@@ -1999,7 +2025,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     job_lifecycle(*child);
     __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
     thread::start(*task->thread);
-    return hardware ? 0 : pid;
+    return endpoint ? 0 : pid;
 }
 
 bool start() {

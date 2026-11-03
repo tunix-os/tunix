@@ -1,3 +1,4 @@
+#include <kernel/compatibility.hpp>
 #include "../proc/user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <tunix/mount_namespace.h>
@@ -91,9 +92,10 @@ struct Pin {
 }
 
 long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t output) {
-    if (operation > TU_NS_NARROW || (operation != TU_NS_QUERY && output) ||
+    if (operation > TU_NS_COMPAT || (operation != TU_NS_QUERY && output) ||
         (operation == TU_NS_OPEN && (fd != TU_NS_CURRENT || (flags & ~TU_NS_RIGHTS))) ||
         (operation == TU_NS_CLONE && (flags & ~TU_NS_ISOLATE)) ||
+        (operation == TU_NS_COMPAT && flags) ||
         ((operation == TU_NS_ENTER || operation == TU_NS_QUERY) && flags) ||
         (operation == TU_NS_NARROW && (flags & ~TU_NS_RIGHTS)))
         return -TU_EINVAL;
@@ -102,6 +104,22 @@ long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t out
     // capability-mode confinement. Previously delegated handles remain queryable.
     if (capability_mode(process) && operation != TU_NS_QUERY && operation != TU_NS_NARROW)
         return -TU_EPERM;
+    if (operation == TU_NS_COMPAT) {
+        auto* source = snapshot(*process.filesystem);
+        auto* prepared = create_fs_context();
+        if (!source || !prepared) {
+            release_fs_context(source); release_fs_context(prepared); return -TU_ENOMEM;
+        }
+        long result = vfs::clone_mount_namespace(*source->mounts, source->root, source->cwd,
+                        prepared->mounts, prepared->root, prepared->cwd);
+        if (!result) result = vfs::namespace_isolate(*prepared->mounts);
+        uint64_t transaction = 0;
+        if (!result) result = compatibility::populate(fd, *prepared, transaction);
+        if (!result) result = publish(*prepared, TU_NS_RIGHTS, TU_RIGHT_ALL);
+        if (result < 0) compatibility::cancel(transaction);
+        release_fs_context(prepared); release_fs_context(source);
+        return result;
+    }
     Pin pin;
     if (fd == TU_NS_CURRENT) {
         if (operation == TU_NS_ENTER || operation == TU_NS_NARROW)

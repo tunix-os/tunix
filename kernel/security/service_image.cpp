@@ -3,6 +3,8 @@
 #include <kernel/service_policy.hpp>
 
 extern "C" {
+extern const uint8_t tunix_compat_start[], tunix_compat_end[];
+extern const uint8_t tunix_service_compat_record_start[], tunix_service_compat_record_end[];
 extern const uint8_t tunix_input_start[], tunix_input_end[];
 extern const uint8_t tunix_service_input_record_start[], tunix_service_input_record_end[];
 extern const uint8_t tunix_terminal_start[], tunix_terminal_end[];
@@ -24,6 +26,8 @@ struct Entry {
 };
 
 const Entry entries[] = {
+    {tunix_compat_start, tunix_compat_end, tunix_service_compat_record_start,
+     tunix_service_compat_record_end, Role::compatibility},
     {tunix_input_start, tunix_input_end, tunix_service_input_record_start,
      tunix_service_input_record_end, Role::input},
     {tunix_terminal_start, tunix_terminal_end, tunix_service_terminal_record_start,

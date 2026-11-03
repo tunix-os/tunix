@@ -36,11 +36,11 @@ def create(path, programs, shell="keytest"):
     with tempfile.TemporaryDirectory(prefix='root-image-', dir=path.parent) as tmp:
         tmp = Path(tmp)
         tree = tmp / 'tree'
-        for name in ('bin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'mnt', 'recovery'):
+        for name in ('bin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'mnt', 'recovery', 'proc', 'sys'):
             (tree / name).mkdir(parents=True)
             (tree / name).chmod(0o755)
         (tree / 'tmp').chmod(0o1777)
-        for name in ('init','child','keytest','service-demo','edu-driver','nic-driver','nic-info',
+        for name in ('init','child','keytest','service-demo','edu-driver','nic-driver','nic-info','compat-service','compat-run',
                      'getfacl','setfacl','root-demo'):
             shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
             (tree / 'bin' / name).chmod(0o755)

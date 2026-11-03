@@ -14,6 +14,7 @@ extern "C" void service_launch_tests();
 #include "../services/supervisor.hpp"
 extern "C" void pthread_tests();
 extern "C" void mount_namespace_tests();
+extern "C" void compatibility_service_tests();
 extern "C" void sync_tests();
 extern "C" void atfork_tests();
 extern "C" void capability_tests();
@@ -1697,6 +1698,18 @@ extern "C" int main(int argc, char** argv, char**) {
         printf("init: NIC startup failed errno=%d; no automatic restart\n", errno);
     }
 #endif
+#if TUNIX_COMPAT_TEST
+    compatibility_service_tests();
+#endif
+    service::Supervisor compatibility(TU_ROLE_COMPATIBILITY);
+    bool compatibility_running = false;
+#if TUNIX_COMPAT_FS
+    compatibility_running = !compatibility.start(5000);
+    if (compatibility_running)
+        print("init: signed compatibility service ready; views require compat-run\n");
+    else
+        printf("init: compatibility startup failed errno=%d\n", errno);
+#endif
     const auto interactive_child = fork();
     check(interactive_child >= 0, "interactive process fork");
     if (!interactive_child) {
@@ -1708,12 +1721,19 @@ extern "C" int main(int argc, char** argv, char**) {
             check(dup2(nic.scope(), 3) == 3 && fcntl(3, F_SETFD, 0) == 0,
                   "NIC connection directory inheritance");
         }
+        if (compatibility_running) {
+            check(dup2(compatibility.scope(), 4) == 4 && !fcntl(4, F_SETFD, 0),
+                  "compatibility connection directory inheritance");
+        }
 #if TUNIX_BUSYBOX
         char name[] = "/bin/sh", interactive[] = "-i";
         char path[] = "PATH=/bin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=dumb";
         char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0", ethernet[] = "TUNIX_ETHERNET_FD=3";
-        char* environment[] = {path, home, term, prompt, zone, nic_running ? ethernet : nullptr,
-                               nullptr};
+        char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
+        char* environment[9] = {path, home, term, prompt, zone};
+        unsigned environment_count = 5;
+        if (nic_running) environment[environment_count++] = ethernet;
+        if (compatibility_running) environment[environment_count++] = compatibility_scope;
         char* arguments[] = {name, interactive, nullptr};
         execve(name, arguments, environment);
 #if TUNIX_ROOT_DISK
@@ -1730,8 +1750,11 @@ extern "C" int main(int argc, char** argv, char**) {
         char path[] = "PATH=/bin", home[] = "HOME=/", term[] = "TERM=dumb";
         char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0";
         char ethernet[] = "TUNIX_ETHERNET_FD=3";
-        char* environment[] = {path,   home, term, prompt, zone, nic_running ? ethernet : nullptr,
-                               nullptr};
+        char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
+        char* environment[9] = {path, home, term, prompt, zone};
+        unsigned environment_count = 5;
+        if (nic_running) environment[environment_count++] = ethernet;
+        if (compatibility_running) environment[environment_count++] = compatibility_scope;
         char* arguments[] = {name, profile, rc, interactive, nullptr};
         execve(name, arguments, environment);
 #else
@@ -1748,6 +1771,10 @@ extern "C" int main(int argc, char** argv, char**) {
         while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
             if (child == terminal_pid)
                 print("init: terminal service exited; endpoints closed, no automatic restart\n");
+            if (compatibility.collected(child, status)) {
+                compatibility_running = false;
+                print("init: compatibility service exited; views retired, no automatic restart\n");
+            }
             if (nic.collected(child, status)) {
                 nic_running = false;
                 print("init: NIC service exited; no automatic restart\n");

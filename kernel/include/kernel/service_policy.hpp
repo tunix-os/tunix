@@ -28,7 +28,8 @@ struct DeviceRule {
 // IPC quotas. Counts include reservations and retained/quarantined objects until
 // proven reclaimed. Device reuse and release of these charges are separate gates.
 struct Budget {
-    uint64_t device_grants = 0, dma_bytes = 0, dma_objects = 0, irq_routes = 0, publications = 0;
+    uint64_t device_grants = 0, dma_bytes = 0, dma_objects = 0, irq_routes = 0, publications = 0,
+             filesystem_instances = 0;
 };
 
 struct Profile {

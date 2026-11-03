@@ -1,3 +1,4 @@
+#include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/hardware_info.h>
 #include <tunix/kernel_log.h>
@@ -1221,4 +1222,18 @@ extern "C" int unshare(int flags) {
     close(descriptor);
     errno = error;
     return result;
+}
+
+extern "C" int tunix_service_start_provider(uint32_t role, struct tunix_service_launch* output) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_PROVIDER, role, pointer(output)));
+}
+extern "C" int tunix_service_restart_provider(uint32_t role, int scope, struct tunix_service_launch* output) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_RESTART_PROVIDER, role, pointer(output), scope));
+}
+
+extern "C" int tunix_namespace_compat(int scope) {
+    return int(call(TU_NAMESPACE, TU_NS_COMPAT, scope));
+}
+extern "C" int tunix_compat_control(unsigned operation, void* request) {
+    return int(call(TU_COMPATIBILITY, operation, pointer(request)));
 }

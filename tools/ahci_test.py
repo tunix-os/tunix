@@ -106,6 +106,31 @@ def exercise_busybox(qmp, serial):
     line('exit')
 
 
+def exercise_compatibility_shell(qmp, serial):
+    """Check init's real delegated FD/environment and installed disk launcher."""
+    def text():
+        return SGR.sub(b'', serial.read_bytes()).decode(errors='replace').replace('\r', '')
+
+    start = len(text())
+    mapping = {' ': 'spc', '-': 'minus', '.': 'dot'}
+    for char in 'compat-run sysctl -n kernel.ostype':
+        key = mapping.get(char, char)
+        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
+        time.sleep(.025)
+    qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ret 10'})])
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        observed = text()[start:]
+        if 'tunix$ ' in observed:
+            if '\nTunix\n' not in observed:
+                raise RuntimeError('compatibility shell command failed: ' + observed)
+            return
+        if '[panic]' in observed or 'FAILED' in observed:
+            raise RuntimeError('compatibility shell guest failed')
+        time.sleep(.025)
+    raise RuntimeError('compatibility shell command timed out')
+
+
 def expected_marker(args):
     if args.profile == 'root-recovery':
         return 'using embedded recovery'
@@ -254,6 +279,7 @@ def run(args):
                 deadline = time.monotonic() + 90
                 exercised_input = False
                 exercised_busybox = False
+                exercised_compatibility = False
                 marker = expected_marker(args)
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
@@ -281,8 +307,14 @@ def run(args):
                     busybox_ready = (not args.busybox_default or
                                      'userspace: native BusyBox FAT32 commands/persistence passed' in text)
                     prompt = 'tunix$ ' if args.shell or args.busybox_default else 'keytest: ready>'
+                    if args.compatibility and not exercised_compatibility and 'tunix$ ' in text:
+                        if 'init: signed compatibility service ready; views require compat-run' not in text:
+                            raise RuntimeError('optional provider was not started/delegated by init')
+                        exercise_compatibility_shell(qmp, serial)
+                        exercised_compatibility = True
                     if (marker in text and prompt in text and nic_ready and cache_ready and
-                            reserve_ready and media_ready and images_ready and busybox_ready):
+                            reserve_ready and media_ready and images_ready and busybox_ready and
+                            (not args.compatibility or 'userspace: signed compatibility views, scoped authority, sysctl and restart passed' in text)):
                         if not exercised_input:
                             qmp_commands(qmp, [('system_powerdown', {})])
                             if args.shell:
@@ -298,7 +330,7 @@ def run(args):
                                 time.sleep(.025)
                             exercised_input = True
                         if args.shell:
-                            input_done = text.count('tunix$ ') >= 2
+                            input_done = text.count('tunix$ ') >= (3 if args.compatibility else 2)
                         elif args.busybox_default:
                             input_done = '\nstorage\n' in text.replace('\r', '')
                         else:
@@ -423,6 +455,7 @@ if __name__ == '__main__':
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
     parser.add_argument('--busybox-input', action='store_true')
     parser.add_argument('--one-disk', action='store_true')
+    parser.add_argument('--compatibility', action='store_true', help='require signed compatibility/provider and shared-ext2 tests')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)

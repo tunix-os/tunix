@@ -21,6 +21,7 @@ rm
 rmdir
 sed
 sh
+sysctl
 tail
 test
 touch

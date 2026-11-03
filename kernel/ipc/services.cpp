@@ -348,6 +348,27 @@ void replace_service_scope(vfs::File& retained, vfs::File& prepared) {
     source.current = old; // The unpublished temporary releases the old scope.
 }
 
+long service_provider(int descriptor, uint32_t role, user::Process*& result) {
+    result = nullptr;
+    vfs::File* file = nullptr;
+    if (auto error = get_scope(descriptor, TU_RIGHT_LOOKUP, file))
+        return error;
+    auto& scope = *static_cast<Scope*>(file->context);
+    long error = -TU_EPERM;
+    if (scope.publisher && uint32_t(scope.role) == role) {
+        auto* process = user::lookup(scope.publisher);
+        if (process && publisher_is(scope, *process)) {
+            result = process;
+            error = 0;
+        } else {
+            if (process) user::put(*process);
+            error = -TU_ECONNREFUSED;
+        }
+    }
+    vfs::put(file);
+    return error;
+}
+
 long service_query(int descriptor, uintptr_t output) {
     auto& caller = *user::current_task()->process;
     vfs::File* file;

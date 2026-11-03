@@ -1,11 +1,11 @@
 # Per-process mount namespaces: implementation plan
 
-The user chose per-process mount namespaces before wiring the optional /proc and
-/sys compatibility provider. The user approved the choices below; new APIs remain unimplemented until their
-stages are validated.
-The runtime loader and optional observation adapters are committed. The servicefs
-backend has live kernel-provider coverage; authenticated userspace publication
-and compatibility views wait for this namespace design.
+The six implementation stages are complete. Process-wide filesystem contexts,
+attachment-aware paths, shared/slave propagation, scoped namespace handles,
+local traversal leases and signed compatibility publication are implemented.
+See [observation compatibility](observation-compatibility.md) for commands,
+provider authority, quotas and supported formats. The stage descriptions retain
+the approved design; the checkpoint notes below record incremental validation.
 
 ## Object model
 
@@ -134,7 +134,10 @@ bookkeeping must be coherent without a global lock on ordinary pathname walks.
 Include unauthorized upstream changes, quota failure midway through fanout,
 concurrent namespace exit, stale handles and master retirement in validation.
 
-## Progress
+## Historical implementation checkpoints
+
+The following notes describe each checkpoint at the time it was completed, not
+current missing functionality. The final integration is recorded below.
 
 Decisions approved: process-wide view with single-thread-only switches;
 shared/slave propagation; scoped capability delegation. Implementation starts
@@ -412,3 +415,19 @@ view only for its child command. Optional init startup/delegation must leave
 normal boots without /proc or /sys mounts. Old completed snapshots survive provider
 death; all cloned service attachments retire before fresh publication, so old
 directory FDs never retarget the replacement.
+
+## Completed integration
+
+The fixed compatibility factory delegates publication through a controlled
+connection-directory capability. It returns a private namespace handle rather
+than mutating the source. The signed provider, supervisor restart, `compat-run`
+and upstream BusyBox sysctl are integrated. Per-instance charges follow retained
+backing through provider death. Production tests exercise separate compatibility
+views with shared ext2 data, launcher exec, quota rollback/reuse and abrupt provider
+retirement across private namespace copies. All six stages are implemented.
+
+Generic user-selected mount/backends, bind/overlay, thread-local namespace entry,
+private proc metadata and full Linux proc/sys emulation remain explicit extensions,
+not unfinished portions of the selected initial API. Shared/slave mutation is a
+trusted kernel interface; public authority exposes the fixed compatibility factory
+and attenuable inspect/copy/join handles, not unrestricted topology management.

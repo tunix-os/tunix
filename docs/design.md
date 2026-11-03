@@ -570,3 +570,15 @@ registry serializes writable FAT32/ext2 mount lifetimes with filesystem freeze,
 flush and clean-state commit. Preparation errors thaw; failures after commit stop
 with backing retained. See [power control](power.md) for authority, firmware access,
 retained-orphan refusal and the limits of this immediate command interface.
+
+## Optional compatibility views
+
+`COMPAT_FS=1` starts a signed public-observation provider without global mounts.
+Use `compat-run sysctl -n kernel.ostype`, `compat-run cat /proc/cpuinfo`, or
+`compat-run sh` to select an isolated process mount namespace. Native threads
+share their process view; entry requires one actual task. Fork shares topology,
+explicit cloning copies attachments, and filesystem data stays shared. The kernel
+implements private/shared/slave propagation; delegated compatibility publication
+is fixed to read-only, non-executable `/proc` and `/sys` trees. See
+[observation compatibility](observation-compatibility.md) for APIs, bounds, existing-root setup
+and validation. This subset does not claim full Linux proc/sys compatibility.

@@ -5,7 +5,10 @@
  * START chooses a compiled launch entry: no caller argv/env/FD or image inputs.
  * It returns a child PID for ordinary waitpid. SELF returns only the caller's
  * active role; a numeric role is not transferable authority. */
-enum tunix_service_role_id { TU_ROLE_NONE = 0, TU_ROLE_INIT = 1, TU_ROLE_EDU = 2, TU_ROLE_NIC = 3, TU_ROLE_TERMINAL = 4, TU_ROLE_INPUT = 5 };
+enum tunix_service_role_id {
+    TU_ROLE_NONE = 0, TU_ROLE_INIT = 1, TU_ROLE_EDU = 2, TU_ROLE_NIC = 3,
+    TU_ROLE_TERMINAL = 4, TU_ROLE_INPUT = 5, TU_ROLE_COMPATIBILITY = 6
+};
 
 enum tunix_service_operation {
     TU_SERVICE_SELF = 0,
@@ -14,7 +17,9 @@ enum tunix_service_operation {
     TU_SERVICE_RESTART_DEVICE = 3,
     TU_SERVICE_QUERY = 4,
     TU_SERVICE_TERMINAL = 5,
-    TU_SERVICE_INPUT = 6
+    TU_SERVICE_INPUT = 6,
+    TU_SERVICE_START_PROVIDER = 7,
+    TU_SERVICE_RESTART_PROVIDER = 8
 };
 
 /* Output only. Descriptor numbers are tentative until successful return. The
@@ -43,6 +48,8 @@ int tunix_service_role(void);
 int tunix_service_start(uint32_t role);
 int tunix_service_start_device(uint32_t role, struct tunix_service_launch* result);
 int tunix_service_restart_device(uint32_t role, int scope, struct tunix_service_launch* result);
+int tunix_service_start_provider(uint32_t role, struct tunix_service_launch* result);
+int tunix_service_restart_provider(uint32_t role, int scope, struct tunix_service_launch* result);
 int tunix_service_query(int scope, struct tunix_service_endpoint* result);
 #ifdef __cplusplus
 }

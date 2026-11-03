@@ -1726,3 +1726,21 @@ test-mount-propagation: $(BUILD_DIR)/tests/mount_propagation_test $(BUILD_DIR)/k
 $(BUILD_DIR)/tests/mount_propagation_test: tests/mount_propagation_test.cpp kernel/fs/mount_propagation.cpp kernel/include/kernel/mount_propagation.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/mount_propagation_test.cpp kernel/fs/mount_propagation.cpp -o "$@"
+
+.PHONY: test-compatibility-service test-compatibility-service-uefi
+test-compatibility-service test-compatibility-service-uefi: check-qemu
+	$(MAKE) disk$(if $(filter %-uefi,$@),-uefi,) check-gpr BUILD_DIR="$(BUILD_DIR)/compatibility-test" COMPAT_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=1
+	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/compatibility-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus 2 --memory 512M --timeout 90 \
+	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)",) \
+	  --expect 'userspace: signed compatibility views, scoped authority, sysctl and restart passed' \
+	  --require 'userspace: signed compatibility views, scoped authority, sysctl and restart passed' \
+	  --expect-any 'compat-service: FAILED'
+
+.PHONY: test-compatibility-root test-compatibility-root-uefi
+test-compatibility-root test-compatibility-root-uefi: check-qemu
+	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/compatibility-root" COMPAT_TEST=1 COMPAT_FS=1 ROOT_DISK=1 ROOT_BOOT_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=1 BASH=0
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --shell --shell-kind busybox --one-disk --compatibility \
+	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --executables "$(BUILD_DIR)/compatibility-root/userspace" --disk "$(BUILD_DIR)/compatibility-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/compatibility-root/results"

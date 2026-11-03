@@ -36,6 +36,8 @@ long create_service_scope(user::Process& publisher, vfs::File*& publication,
 long prepare_service_restart(int descriptor, uint32_t role, vfs::File*& retained);
 void replace_service_scope(vfs::File& retained, vfs::File& prepared);
 long service_query(int descriptor, uintptr_t output);
+// Explicit connection capability, returning a pinned exact active provider.
+long service_provider(int descriptor, uint32_t role, user::Process*& result);
 vfs::File* shared_file(user::SharedObject& object, uint32_t uid, uint32_t gid, unsigned flags,
                        bool resizable, unsigned mode = 0600);
 long shared_resize(vfs::File&, size_t bytes);

@@ -279,6 +279,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
 bool service_device_charge(Process&, uint64_t policy, const device::DeviceLimits&,
                            service_instance::Charge&);
+bool service_publication_charge(Process&, service_instance::Charge&);
 void service_release_charge(service_instance::Charge&);
 service_image::Role active_service_role(Process&);
 long process_group(int operation, int32_t pid, int32_t group);

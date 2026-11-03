@@ -1754,3 +1754,30 @@ TIOCGWINSZ queries the signed terminal service's actual logical viewport; it is
 not a hardcoded libc success. Preserve unchanged private message layout and
 read-only background semantics. Run test-less and test-less-uefi sequentially,
 plus test-terminal-screen and test-busybox-host after pager/fork changes.
+
+
+## Process mount namespaces and compatibility views
+
+Read docs/mount-namespaces-plan.md and docs/observation-compatibility.md before
+changing topology or servicefs. Process-wide FsContext owns namespace/root/cwd/
+umask; fork shares topology and copies context, exec preserves the view, and
+entry requires one actual kernel task (libc quiesces its hidden reaper). Namespace
+handles carry independent inspect/copy/join rights and mandatory CLOEXEC; IDs are
+observations. Shared/slave events use atomic bounded fanout. Paths retain exact
+attachment identity, including original directory-FD traversal after switching.
+Local namespace/backing leases replace global locking across backend I/O. Remote
+open preparation runs after those leases drop; never add service RPC under them.
+
+COMPAT_FS=1 starts signed role 6 and delegates only a fixed /proc-/sys factory to
+the shell via TUNIX_COMPAT_FD=4. compat-run clones/isolates/enters before exec;
+normal boots have no compatibility mounts. The provider receives public request
+keys, no caller credential authority. Provider exit retires every cloned attachment;
+completed snapshots retain backing, provider pins and budget charges. Restart is
+explicit; old paths cannot retarget. New root images contain commands/anchors;
+older images are preserved (see recovery commands in the compatibility document).
+
+Run test-compatibility-service[-uefi] and test-compatibility-root[-uefi] sequentially,
+plus test-userspace, make test and required hardware/AUTO/masked service execution
+for architecture changes. Keep filesystem-instance budget tests and signing tests
+in sync with role ceilings. BusyBox sysctl is a real upstream source-port check;
+the native read-only service does not authorize arbitrary mount or sysctl writes.

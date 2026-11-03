@@ -30,6 +30,8 @@ extern "C" const uint8_t tunix_busybox_start[], tunix_busybox_end[];
 
 extern "C" const uint8_t tunix_power_start[], tunix_power_end[];
 extern "C" const uint8_t tunix_process_start[], tunix_process_end[];
+extern "C" const uint8_t tunix_compat_start[], tunix_compat_end[];
+extern "C" const uint8_t tunix_compat_run_start[], tunix_compat_run_end[];
 
 namespace kernel::vfs {
 
@@ -38,7 +40,7 @@ namespace {
 // immutable; the common topology lease still protects temporary mount covers.
 constexpr const char* native_tools[]{"ps", "top", "lscpu", "lspci", "lsblk", "lsusb", "dmesg"};
 constexpr unsigned native_tools_count = sizeof(native_tools) / sizeof(native_tools[0]);
-constexpr unsigned base_nodes = 26 + TUNIX_BASH + native_tools_count;
+constexpr unsigned base_nodes = 30 + TUNIX_BASH + native_tools_count;
 #if TUNIX_BUSYBOX
 constexpr const char* busybox_names[]{
 #include <busybox_applets.inc>
@@ -528,6 +530,14 @@ bool initialize() {
                               tunix_observeso_start,
                               size_t(tunix_observeso_end - tunix_observeso_start), &regular_ops};
     dentries[observer_library] = {"libtunix-observe.so", &dentries[11], &nodes[observer_library]};
+    directory_node(observer_library + 1, "proc", 0, root_mount, 101);
+    directory_node(observer_library + 2, "sys", 0, root_mount, 102);
+    nodes[observer_library + 3] = {&root_mount, 103, TU_S_IFREG | 0555, 0,
+        tunix_compat_start, size_t(tunix_compat_end - tunix_compat_start), &regular_ops};
+    dentries[observer_library + 3] = {"compat-service", &dentries[1], &nodes[observer_library + 3]};
+    nodes[observer_library + 4] = {&root_mount, 104, TU_S_IFREG | 0555, 0,
+        tunix_compat_run_start, size_t(tunix_compat_run_end - tunix_compat_run_start), &regular_ops};
+    dentries[observer_library + 4] = {"compat-run", &dentries[1], &nodes[observer_library + 4]};
     if (!initialize_images())
         return false;
     initialized = true;

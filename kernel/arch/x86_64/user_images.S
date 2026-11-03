@@ -129,3 +129,21 @@ tunix_loaderso_end:
 tunix_observeso_start:
 .incbin TUNIX_OBSERVESO_ELF
 tunix_observeso_end:
+
+.section .rodata.user_images,"a"
+.balign 16
+.global tunix_compat_start, tunix_compat_end
+tunix_compat_start:
+.incbin TUNIX_COMPAT_ELF
+tunix_compat_end:
+.balign 16
+.global tunix_service_compat_record_start, tunix_service_compat_record_end
+tunix_service_compat_record_start:
+.incbin TUNIX_SERVICE_COMPAT_RECORD
+tunix_service_compat_record_end:
+
+.balign 16
+.global tunix_compat_run_start, tunix_compat_run_end
+tunix_compat_run_start:
+.incbin TUNIX_COMPAT_RUN_ELF
+tunix_compat_run_end:

@@ -21,6 +21,11 @@ struct Request {
 struct Instance;
 // The creator must retire even an unpublished instance before dropping its pin.
 Instance* create(const Entry*, unsigned count, uint64_t device);
+// Creator configures these once before publication. Wake never blocks; final
+// reclamation releases provider authority charges after the last retained path.
+void configure(Instance&, void* lifetime, void (*wake)(void*), void (*finalize)(void*));
+bool attached(Instance&);
+bool owns_root(Instance&, const vfs::Path&);
 void retain(Instance&);
 void release(Instance*);
 long publish(Instance&, const vfs::Path& covered);

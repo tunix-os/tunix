@@ -29,6 +29,7 @@ long namespace_path(MountNamespace&, const Path&, char*, size_t);
 // must cover max_retained_mount_views and is reserved before provider publication.
 // Root attachments stay as closed roots; ordinary covers detach from every copy.
 void namespace_retire_backing(Mount&, MountView** scratch);
+bool namespace_has_backing(Mount&);
 long namespace_isolate(MountNamespace&); // Recursively leave all propagation groups.
 
 enum class MountPropagation { private_mount, shared, slave, shared_slave };

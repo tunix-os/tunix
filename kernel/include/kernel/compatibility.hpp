@@ -1,0 +1,14 @@
+#pragma once
+#include <stdint.h>
+
+namespace kernel::user {
+struct Process;
+struct FsContext;
+}
+
+namespace kernel::compatibility {
+long populate(int scope, user::FsContext&, uint64_t& transaction);
+void cancel(uint64_t transaction);
+void retire(user::Process&);
+long control(unsigned operation, uintptr_t request);
+}

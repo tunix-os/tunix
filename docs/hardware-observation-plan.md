@@ -1,5 +1,12 @@
 # Hardware observation, logs and compatibility delivery
 
+Status: all selected checkpoints are implemented, including the loadable adapter,
+quiescent dlclose, process mount namespaces and signed opt-in compatibility views.
+See [observation-compatibility.md](observation-compatibility.md) for the supported
+subset and commands. Checkpoint notes below are historical implementation evidence;
+subsequent entries supersede their pending-work descriptions.
+
+
 Approved sequence (2026-11-02): native inventory APIs/tools; per-CPU logging and
 BusyBox less; runtime dynamic loading; optional compatibility libraries and
 filesystem service. Proceed autonomously unless a severe problem or architectural
@@ -183,3 +190,11 @@ policies. Shared/slave propagation and descriptor-backed process namespace
 cloning/entry are now validated. Scoped mount delegation and provider publication remain pending. Process walks
 now release global admission before backend I/O and retain ordered namespace/
 backing ancestry leases.
+
+Final compatibility integration: signed role 6 formats selected public native
+observations behind bounded per-open servicefs snapshots. `COMPAT_FS=1` starts
+and delegates the provider; `compat-run` opts a command into private `/proc` and
+`/sys` views. BusyBox sysctl exercises a real upstream source port. Namespace,
+provider and snapshot lifetime tests cover isolation, ext2 backing sharing,
+crash/restart, stale paths and bounded retention. Full Linux/BSD emulation remains
+outside this selected adapter subset.

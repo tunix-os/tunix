@@ -32,6 +32,9 @@ struct Instance {
     vfs::Dentry entries[max_nodes]{};
     Entry manifest[max_nodes]{};
     unsigned count = 0;
+    void* lifetime = nullptr;
+    void (*notify)(void*) = nullptr;
+    void (*finalize)(void*) = nullptr;
     vfs::MountBinding binding;
     // Prepaid nonfailing retirement scratch, including independently cloned
     // private attachments. Contains only transient transferred publication pins.
@@ -147,6 +150,7 @@ long prepare(vfs::File& file, unsigned, const security::Credentials& credentials
         __atomic_add_fetch(&state.queued, 1u, __ATOMIC_RELEASE);
     }
     state.events.wake_one();
+    if (state.notify) state.notify(state.lifetime);
     const auto done = [](void* pointer) {
         return __atomic_load_n(&static_cast<Snapshot*>(pointer)->complete, __ATOMIC_ACQUIRE);
     };
@@ -242,9 +246,12 @@ Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
     state->mount.root = &state->entries[0];
     state->mount.destroy = [](vfs::Mount* mount) {
         auto* state = reinterpret_cast<Instance*>(mount);
+        auto finalize = state->finalize;
+        auto* lifetime = state->lifetime;
         state->~Instance();
         memory::deallocate(state);
         __atomic_sub_fetch(&instances, 1u, __ATOMIC_RELEASE);
+        if (finalize) finalize(lifetime);
     };
     for (unsigned i = 0; i < count; ++i) {
         state->manifest[i] = manifest[i];
@@ -265,6 +272,22 @@ Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
             vfs::retain(*entry.parent);
     }
     return state;
+}
+
+void configure(Instance& state, void* lifetime, void (*wake)(void*), void (*finalize)(void*)) {
+    if (state.active || state.retired || state.lifetime)
+        debug::panic("servicefs", "late provider configuration");
+    state.lifetime = lifetime;
+    state.notify = wake;
+    state.finalize = finalize;
+}
+
+bool owns_root(Instance& state, const vfs::Path& path) {
+    return path && path.get() == &state.entries[0] && path->node->mount == &state.mount;
+}
+
+bool attached(Instance& state) {
+    return vfs::namespace_has_backing(state.mount);
 }
 
 void retain(Instance& state) {
@@ -375,8 +398,11 @@ bool requeue(Instance& state, uint64_t id) {
                 break;
             }
     }
-    if (found)
+    if (found) {
         state.events.wake_one();
+        if (state.notify)
+            state.notify(state.lifetime);
+    }
     return found;
 }
 
