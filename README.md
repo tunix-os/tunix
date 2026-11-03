@@ -42,15 +42,16 @@ Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/po
 with writable filesystems frozen and flushed before reset or S5.
 
 For a normal user session, run `make demo`. It builds a production profile under
-`build/demo`, creates `build/demo/data/root.img` only if absent, and boots BusyBox
-on that persistent ext2 root. ACPI/PCIe discovery, IOMMU protection, kernel AHCI,
+`build/demo`, recreates `build/demo/data/root.img` on every launch, and boots BusyBox
+on that fresh ext2 root. The formatted disk is checked against the shared recovery
+inventory, including every native program, BusyBox alias and library. ACPI/PCIe discovery, IOMMU protection, kernel AHCI,
 and signed terminal/NIC services remain enabled. Boot self-tests, scheduler debug
 checks, benchmarks, and the root mutation fixture are disabled; normal info/error
 logs and runtime safety checks remain. Focus the QEMU window to type commands.
 `DEMO_BUILD_DIR`, `DEMO_ROOT_IMAGE`, and normal `QEMU_*` settings can be overridden;
-for example, `make demo QEMU_CPUS=2`. Data survives rebuilds, but `make clean` removes
-the default build tree, including this image. Use a `DEMO_ROOT_IMAGE` outside that
-tree to retain it across clean builds.
+for example, `make demo QEMU_CPUS=2`. Each demo launch replaces the selected image,
+including an overridden `DEMO_ROOT_IMAGE`; files from the previous demo are lost.
+Use `make run ROOT_DISK=1 ROOT_IMAGE=/path/to/root.img` for a persistent root instead.
 
 Exit a disk-root session with `shutdown` (or `/recovery/bin/shutdown` on older
 images), then close QEMU after the guest powers off. Closing the VM directly
@@ -433,9 +434,10 @@ BusyBox `less` is available in new images: try `dmesg | less` or
 `lspci | less`. It supports paging/search and terminal restoration on quit,
 interrupt and suspend/resume, with a bounded cache and visible exhaustion notice.
 
-Existing demo roots preserve their installed programs during normal builds.
+Demo launches refresh every installed program by replacing their root image.
 With the VM stopped, `make demo-update-tools` atomically refreshes the native
-inventory/process/log and power commands without replacing user files. New ext2
+inventory/process/log and power commands without replacing user files between launches; the next `make demo` still resets
+the disk. New ext2
 roots include these commands and `/bin/poweroff -> /bin/shutdown` automatically.
 
 ## Optional compatibility views

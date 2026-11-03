@@ -39,9 +39,20 @@ namespace kernel::vfs {
 namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
 // immutable; the common topology lease still protects temporary mount covers.
-constexpr const char* native_tools[]{"ps", "top", "lscpu", "lspci", "lsblk", "lsusb", "dmesg"};
-constexpr unsigned native_tools_count = sizeof(native_tools) / sizeof(native_tools[0]);
-constexpr unsigned base_nodes = 31 + TUNIX_BASH + native_tools_count;
+constexpr unsigned image_slots[]{
+#define IMAGE(slot, inode, parent, name, symbol, artifact) slot,
+#define LINK(slot, inode, parent, name, target) slot,
+#include <kernel/embedded_images.def>
+#undef IMAGE
+#undef LINK
+};
+constexpr unsigned base_nodes = [] {
+    unsigned count = 35 + TUNIX_BASH; // Includes the fixed directory slots.
+    for (auto slot : image_slots)
+        if (slot >= count)
+            count = slot + 1;
+    return count;
+}();
 #if TUNIX_BUSYBOX
 constexpr const char* busybox_names[]{
 #include <busybox_applets.inc>
@@ -409,21 +420,6 @@ bool initialize() {
     directory_node(2, "dev", 2, dev_mount, 1);
     dentries[10].mounted = &dev_mount;
 
-    struct Image {
-        const char* name;
-        const uint8_t* begin;
-        const uint8_t* end;
-    };
-
-    const Image images[] = {{"init", tunix_init_start, tunix_init_end},
-                            {"child", tunix_child_start, tunix_child_end},
-                            {"keytest", tunix_keytest_start, tunix_keytest_end}};
-    for (unsigned i = 0; i < 3; ++i) {
-        nodes[3 + i] = {&root_mount, 3 + i,           TU_S_IFREG | 0555,
-                        0,           images[i].begin, size_t(images[i].end - images[i].begin),
-                        &regular_ops};
-        dentries[3 + i] = {images[i].name, &dentries[1], &nodes[3 + i]};
-    }
     for (unsigned i = 0; i < sizeof(devices) / sizeof(devices[0]); ++i) {
         const auto& device = devices[i];
         const auto slot = device.slot;
@@ -437,23 +433,24 @@ bool initialize() {
         dentries[slot] = {device.name, &dentries[2], &nodes[slot]};
     }
     directory_node(11, "lib", 0, root_mount, 20);
-    nodes[12] = {&root_mount,       21,
-                 TU_S_IFREG | 0555, 0,
-                 tunix_ldso_start,  size_t(tunix_ldso_end - tunix_ldso_start),
-                 &regular_ops};
-    dentries[12] = {"ld-tunix.so", &dentries[11], &nodes[12]};
-    nodes[13] = {&root_mount,        22,
-                 TU_S_IFREG | 0555,  0,
-                 tunix_testso_start, size_t(tunix_testso_end - tunix_testso_start),
-                 &regular_ops};
-    dentries[13] = {"libtest.so", &dentries[11], &nodes[13]};
-#if TUNIX_BASH
-    nodes[14] = {&root_mount,       23,
-                 TU_S_IFREG | 0555, 0,
-                 tunix_bash_start,  size_t(tunix_bash_end - tunix_bash_start),
-                 &regular_ops};
-    dentries[14] = {"bash", &dentries[1], &nodes[14]};
-#endif
+    directory_node(18 + TUNIX_BASH, "mnt", 0, root_mount, 28);
+    directory_node(33 + TUNIX_BASH, "proc", 0, root_mount, 101);
+    directory_node(34 + TUNIX_BASH, "sys", 0, root_mount, 102);
+
+    // The disk builder reads this same inventory and checks the formatted
+    // filesystem before publication. Adding a recovery file also installs it
+    // on fresh disk roots, including native tools and signed-service images.
+#define IMAGE(slot, inode, parent, name, symbol, artifact) \
+    nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0555, 0, symbol##_start, \
+                   size_t(symbol##_end - symbol##_start), &regular_ops}; \
+    dentries[slot] = {name, &dentries[parent], &nodes[slot]};
+#define LINK(slot, inode, parent, name, target) \
+    nodes[slot] = {&root_mount, inode, TU_S_IFLNK | 0777, 0, \
+                   reinterpret_cast<const uint8_t*>(target), sizeof(target) - 1, &regular_ops}; \
+    dentries[slot] = {name, &dentries[parent], &nodes[slot]};
+#include <kernel/embedded_images.def>
+#undef IMAGE
+#undef LINK
 #if TUNIX_BUSYBOX
     // Immutable hard-link aliases share one inode and one ELF backing. argv[0]
     // selects the applet; no duplicate binary payloads or runtime installation.
@@ -464,84 +461,6 @@ bool initialize() {
     for (unsigned i = 0; i < busybox_names_count; ++i)
         dentries[base_nodes + i] = {busybox_names[i], &dentries[1], &nodes[base_nodes]};
 #endif
-    constexpr unsigned demo = 14 + TUNIX_BASH;
-    nodes[demo] = {&root_mount,
-                   24,
-                   TU_S_IFREG | 0555,
-                   0,
-                   tunix_service_demo_start,
-                   size_t(tunix_service_demo_end - tunix_service_demo_start),
-                   &regular_ops};
-    dentries[demo] = {"service-demo", &dentries[1], &nodes[demo]};
-    constexpr unsigned driver = 15 + TUNIX_BASH;
-    nodes[driver] = {&root_mount,
-                     25,
-                     TU_S_IFREG | 0555,
-                     0,
-                     tunix_edu_driver_start,
-                     size_t(tunix_edu_driver_end - tunix_edu_driver_start),
-                     &regular_ops};
-    dentries[driver] = {"edu-driver", &dentries[1], &nodes[driver]};
-    constexpr unsigned nic = 16 + TUNIX_BASH;
-    nodes[nic] = {&root_mount,
-                  26,
-                  TU_S_IFREG | 0555,
-                  0,
-                  tunix_nic_driver_start,
-                  size_t(tunix_nic_driver_end - tunix_nic_driver_start),
-                  &regular_ops};
-    dentries[nic] = {"nic-driver", &dentries[1], &nodes[nic]};
-    constexpr unsigned info = 17 + TUNIX_BASH;
-    nodes[info] = {&root_mount,          27,
-                   TU_S_IFREG | 0555,    0,
-                   tunix_nic_info_start, size_t(tunix_nic_info_end - tunix_nic_info_start),
-                   &regular_ops};
-    dentries[info] = {"nic-info", &dentries[1], &nodes[info]};
-    directory_node(18 + TUNIX_BASH, "mnt", 0, root_mount, 28);
-    constexpr unsigned terminal_image = 20 + TUNIX_BASH;
-    nodes[terminal_image] = {&root_mount, 29, TU_S_IFREG | 0555, 0,
-                             tunix_terminal_start, size_t(tunix_terminal_end - tunix_terminal_start),
-                             &regular_ops};
-    dentries[terminal_image] = {"terminal-service", &dentries[1], &nodes[terminal_image]};
-    for (unsigned i = 0; i < 2; ++i) {
-        const unsigned index = 21 + TUNIX_BASH + i;
-        nodes[index] = {&root_mount, 30 + i, TU_S_IFREG | 0555, 0,
-                        tunix_power_start, size_t(tunix_power_end - tunix_power_start), &regular_ops};
-        dentries[index] = {i ? "shutdown" : "reboot", &dentries[1], &nodes[index]};
-    }
-    for (unsigned i = 0; i < native_tools_count; ++i) {
-        const unsigned index = 23 + TUNIX_BASH + i;
-        nodes[index] = {&root_mount,         32 + i,
-                        TU_S_IFREG | 0555,   0,
-                        tunix_process_start, size_t(tunix_process_end - tunix_process_start),
-                        &regular_ops};
-        dentries[index] = {native_tools[i], &dentries[1], &nodes[index]};
-    }
-    constexpr unsigned poweroff = 23 + TUNIX_BASH + native_tools_count;
-    static constexpr uint8_t power_target[] = "/bin/shutdown";
-    nodes[poweroff] = {&root_mount, 99, TU_S_IFLNK | 0777, 0,
-                       power_target, sizeof(power_target) - 1, &regular_ops};
-    dentries[poweroff] = {"poweroff", &dentries[1], &nodes[poweroff]};
-    constexpr unsigned loader_fixture = 24 + TUNIX_BASH + native_tools_count;
-    nodes[loader_fixture] = {&root_mount, 98, TU_S_IFREG | 0555, 0,
-                            tunix_loaderso_start, size_t(tunix_loaderso_end - tunix_loaderso_start), &regular_ops};
-    dentries[loader_fixture] = {"libloader.so", &dentries[11], &nodes[loader_fixture]};
-    constexpr unsigned observer_library = loader_fixture + 1;
-    nodes[observer_library] = {&root_mount, 97, TU_S_IFREG | 0555, 0,
-                              tunix_observeso_start,
-                              size_t(tunix_observeso_end - tunix_observeso_start), &regular_ops};
-    dentries[observer_library] = {"libtunix-observe.so", &dentries[11], &nodes[observer_library]};
-    directory_node(observer_library + 1, "proc", 0, root_mount, 101);
-    directory_node(observer_library + 2, "sys", 0, root_mount, 102);
-    nodes[observer_library + 3] = {&root_mount, 103, TU_S_IFREG | 0555, 0,
-        tunix_compat_start, size_t(tunix_compat_end - tunix_compat_start), &regular_ops};
-    dentries[observer_library + 3] = {"compat-service", &dentries[1], &nodes[observer_library + 3]};
-    nodes[observer_library + 4] = {&root_mount, 104, TU_S_IFREG | 0555, 0,
-        tunix_compat_run_start, size_t(tunix_compat_run_end - tunix_compat_run_start), &regular_ops};
-    dentries[observer_library + 4] = {"compat-run", &dentries[1], &nodes[observer_library + 4]};
-    nodes[observer_library + 5] = {&root_mount, 105, TU_S_IFREG | 0555, 0,
-        tunix_stream_start, size_t(tunix_stream_end - tunix_stream_start), &regular_ops};
-    dentries[observer_library + 5] = {"stream-service", &dentries[1], &nodes[observer_library + 5]};
     if (!initialize_images())
         return false;
     initialized = true;

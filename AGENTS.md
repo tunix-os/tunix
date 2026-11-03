@@ -1635,12 +1635,17 @@ loop devices or host-disk writes. The disk supplies /, devfs /dev, embedded
 AHCI, full ACPI/PCI discovery and IOMMU boot, while SELF_TESTS/SCHED_DEBUG/PERF_TESTS,
 service demos, benchmark modes and task-scale runs are disabled. Defaults use
 build/demo and build/demo/data/root.img, overridable with DEMO_BUILD_DIR and
-DEMO_ROOT_IMAGE; normal QEMU overrides still apply. Preserve existing images.
+DEMO_ROOT_IMAGE; normal QEMU overrides still apply. Every demo launch atomically
+replaces the selected root, including overridden paths, after complete verification.
+Ordinary root-image/run still preserve existing disks. embedded_images.def is the
+shared recovery/disk file inventory; the image builder checks every staged file's
+bytes, permissions and symlink target in the formatted ext2 volume before publishing.
+Run test-root-image-tools and test-busybox-root after changing this contract.
 Use `make demo-check`/`make demo-repair` for this image, with the same overrides;
 plain root-check/root-repair use the separate ROOT_IMAGE default. Abrupt VM exit
 leaves ext2 dirty even after sync. Use guest shutdown (or /recovery/bin/shutdown
-on older disk images), then close QEMU after power-off. Never auto-repair or reset
-user data; check refuses a dirty clean-state flag even if read-only fsck succeeds.
+on older disk images), then close QEMU after power-off. Outside the disposable
+demo workflow, never auto-repair or reset user data; check refuses a dirty clean-state flag even if read-only fsck succeeds.
 ROOT_BOOT_TEST defaults to zero: init must not run /bin/root-demo or append
 /var/persist during ordinary disk-root boot. Disk-root regression recipes opt in
 with ROOT_BOOT_TEST=1, independently of SELF_TESTS. Keep that opt-in when adding

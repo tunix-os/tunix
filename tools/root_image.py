@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -10,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import busybox_manifest
+import recovery_manifest
 
 FIRST = 2048 * 512
 SIZE = 128 * 1024 * 1024
@@ -25,13 +27,14 @@ def command(*args):
     return subprocess.run(args, check=True, capture_output=True)
 
 
-def create(path, programs, shell="keytest"):
-    """Caller holds the image lock. Existing data is never replaced implicitly."""
+def create(path, programs, shell="keytest", replace=False, include_bash=False):
+    """Caller holds the image lock; replacement publishes only after verification."""
     path = Path(path)
-    if path.exists():
+    if os.path.lexists(path):
         regular(path)
-        print(f'Preserving existing root image: {path}')
-        return
+        if not replace:
+            print(f'Preserving existing root image: {path}')
+            return
     programs = Path(programs)
     with tempfile.TemporaryDirectory(prefix='root-image-', dir=path.parent) as tmp:
         tmp = Path(tmp)
@@ -40,25 +43,20 @@ def create(path, programs, shell="keytest"):
             (tree / name).mkdir(parents=True)
             (tree / name).chmod(0o755)
         (tree / 'tmp').chmod(0o1777)
-        for name in ('init','child','keytest','service-demo','edu-driver','nic-driver','nic-info','compat-service','compat-run','stream-service',
-                     'getfacl','setfacl','root-demo'):
-            shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
-            (tree / 'bin' / name).chmod(0o755)
-        for name in ('reboot', 'shutdown'):
-            shutil.copyfile(programs / 'power.elf', tree / 'bin' / name)
-            (tree / 'bin' / name).chmod(0o755)
-        for name in ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg'):
-            shutil.copyfile(programs / 'process.elf', tree / 'bin' / name)
-            (tree / 'bin' / name).chmod(0o755)
-        (tree / 'bin/poweroff').symlink_to('/bin/shutdown')
+        inventory = recovery_manifest.entries(shell, include_bash)
+        for destination, (kind, source) in inventory.items():
+            target = tree / destination
+            if kind == 'LINK':
+                target.symlink_to(source)
+            elif source != 'busybox.elf':
+                shutil.copyfile(programs / source, target)
+                target.chmod(0o755)
         if shell == 'busybox':
             busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
-        if shell == 'bash':
-            shutil.copyfile(programs / 'bash.elf', tree / 'bin/bash')
-            (tree / 'bin/bash').chmod(0o755)
-        for source, dest in [('ld.so','ld-tunix.so'), ('libtest.so','libtest.so'), ('libloader.so','libloader.so'), ('libtunix-observe.so','libtunix-observe.so')]:
-            shutil.copyfile(programs / source, tree / 'lib' / dest)
-            (tree / 'lib' / dest).chmod(0o755)
+        # Disk-only conveniences are a superset of the recovery inventory.
+        for name in ('getfacl', 'setfacl', 'root-demo', 'input-service'):
+            shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
+            (tree / 'bin' / name).chmod(0o755)
         (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
         tree.chmod(0o755)
         raw = tmp / 'volume'
@@ -71,6 +69,7 @@ def create(path, programs, shell="keytest"):
         batch.write_text('\n'.join(f'set_inode_field {p} {field} 0' for p in paths for field in ('uid','gid'))+'\n')
         command('debugfs','-w','-f',str(batch),str(raw))
         command('e2fsck','-fn',str(raw))
+        verify_contents(raw, tree, inventory)
         header = bytearray(FIRST)
         header[510:512] = b'\x55\xaa'
         header[450] = 0x83
@@ -82,9 +81,41 @@ def create(path, programs, shell="keytest"):
             out.flush()
             os.fsync(out.fileno())
         result.chmod(0o600)
-        # Hard-link publication refuses races; no overwrite of an existing image.
-        os.link(result,path)
+        # Publish only a complete, verified image. Ordinary creation refuses
+        # races; explicit reset atomically replaces the old regular file.
+        if replace:
+            os.replace(result, path)
+        else:
+            os.link(result, path)
         print(f'Created ext2 root image: {path}')
+
+
+def verify_contents(volume, tree, required=()):
+    """Check the formatted filesystem, not just the installer's staging list.
+
+    debugfs exits successfully even for missing paths: inspect its output and
+    compare every regular file's bytes and every symlink's literal target.
+    Extra filesystem entries (for example lost+found) are permitted.
+    """
+    for relative in required:
+        if not os.path.lexists(tree / relative):
+            raise RuntimeError(f'staged root missing recovery content: /{relative}')
+    for expected in [tree, *sorted(tree.rglob('*'))]:
+        path = '/' + str(expected.relative_to(tree)) if expected != tree else '/'
+        info = command('debugfs', '-R', f'stat {path}', str(volume)).stdout
+        if expected.is_symlink():
+            target = os.readlink(expected)
+            okay = b'Type: symlink' in info and ('"' + target + '"').encode() in info
+        elif expected.is_dir():
+            okay = b'Type: directory' in info
+        else:
+            okay = (b'Type: regular' in info and
+                    command('debugfs', '-R', f'cat {path}', str(volume)).stdout == expected.read_bytes())
+        mode = re.search(rb'Mode:\s+([0-7]+)', info)
+        okay = okay and mode is not None and int(mode[1], 8) == stat.S_IMODE(expected.lstat().st_mode)
+        if not okay:
+            raise RuntimeError(f'ext2 root missing or mismatched recovery/staged content: {path}')
+    print('Verified ext2 root contains every recovery file and staged extra')
 
 
 def check(path, repair=False):
@@ -170,6 +201,7 @@ def main():
     parser.add_argument('action',choices=('create','reset','check','repair','update-tools'))
     parser.add_argument('--image',type=Path,required=True)
     parser.add_argument('--programs',type=Path)
+    parser.add_argument('--include-bash', action='store_true')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     args=parser.parse_args()
     args.image.parent.mkdir(parents=True,exist_ok=True)
@@ -177,10 +209,8 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if args.action in ('create','reset'):
             if args.programs is None: parser.error('--programs required')
-            if args.action=='reset' and args.image.exists():
-                regular(args.image)
-                args.image.unlink()
-            create(args.image,args.programs,args.shell)
+            create(args.image, args.programs, args.shell, replace=args.action == 'reset',
+                   include_bash=args.include_bash)
         elif args.action == 'update-tools':
             if args.programs is None: parser.error('--programs required')
             update_tools(args.image, args.programs)

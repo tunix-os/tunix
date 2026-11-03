@@ -167,7 +167,12 @@ A missing, dirty or unsupported root falls back to embedded recovery, without
 silently repairing or recreating data. After an abrupt stop, `root-repair` is needed
 before the next writable root admission.
 
-`make demo` uses its own `build/demo/data/root.img` by default. Use
+`make demo` recreates its `build/demo/data/root.img` on every launch, including when
+DEMO_ROOT_IMAGE selects another path. The shared embedded_images.def inventory
+populates every recovery program/library, and debugfs checks all staged bytes,
+permissions and symlink targets in the formatted filesystem before atomic replacement.
+A failed build/check leaves the old image intact. Ordinary `make run ROOT_DISK=1`
+continues to preserve its root; use that workflow for persistent data. Use
 `make demo-check` and `make demo-repair` for that image; they honor the same
 `DEMO_BUILD_DIR`/`DEMO_ROOT_IMAGE` overrides as the launch. Check also rejects a
 cleared ext2 clean flag when `e2fsck -fn` finds no structural errors. Repair is
