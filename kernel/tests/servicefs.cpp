@@ -1,4 +1,5 @@
 #include <kernel/servicefs.hpp>
+#include <kernel/mount_namespace.hpp>
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/console.hpp>
@@ -22,7 +23,88 @@ struct Peer {
 constexpr Entry manifest[]{{0, 0, "root"}, {0, 1, "snapshot"}};
 }
 
+void scoped_test() {
+    const auto before = retained_instances();
+    auto backing = vfs::namespace_root(112);
+    auto* node = vfs::namespace_inode(backing, 2, TU_S_IFDIR | 0755, nullptr);
+    require(node);
+    vfs::Path directory;
+    require(!vfs::namespace_link(backing, "compat", *node, &directory));
+    vfs::release(node);
+    vfs::MountNamespace *left = nullptr, *right = nullptr;
+    require(!vfs::create_mount_namespace(backing, left));
+    auto root = vfs::namespace_root(*left);
+    vfs::Path cover;
+    require(!vfs::namespace_resolve(*left, root, "compat", cover));
+    auto* state = create(manifest, 2, 113);
+    require(state && !publish(*state, *left, cover));
+    vfs::Path right_root, right_cwd, old_directory;
+    require(!vfs::clone_mount_namespace(*left, root, root, right, right_root, right_cwd));
+    require(!vfs::namespace_resolve(*right, right_root, "compat", old_directory));
+    require(vfs::mount_restrictions(old_directory) == vfs::mount_restriction_mask);
+    auto* provider = thread::create(
+        [](void* argument) {
+            auto& instance = *static_cast<Instance*>(argument);
+            Request request;
+            require(!fetch(instance, request, clock::now() + 1000000000ull));
+            require(!reply(instance, request.id, "old snapshot", 12));
+        },
+        state);
+    require(provider);
+    auto* files = vfs::create_files();
+    require(files);
+    const auto fd = vfs::open(*files, right_root, "compat/snapshot", TU_O_RDONLY, nullptr, false, 0,
+                              0, false, right);
+    require(fd >= 0);
+    require(thread::join(*provider) == thread::WaitResult::ready && thread::reap(*provider));
+    vfs::File* file;
+    require(!vfs::get(*files, fd, TU_RIGHT_READ, file));
+    retire(*state);
+    release(state);
+    vfs::Path found;
+    require(!vfs::namespace_resolve(*left, root, "compat", found) &&
+            found.get() == directory.get());
+    found = {};
+    require(!vfs::namespace_resolve(*right, right_root, "compat", found) &&
+            found.get() == directory.get());
+    found = {};
+    require(vfs::namespace_resolve(*right, old_directory, "snapshot", found) == -TU_EIO);
+    require(!old_directory.view()->publication);
+    auto* replacement = create(manifest, 2, 114);
+    require(replacement && !publish(*replacement, *left, cover));
+    require(!vfs::namespace_resolve(*left, root, "compat", found) &&
+            found.view() != old_directory.view());
+    found = {};
+    require(vfs::namespace_resolve(*right, old_directory, "snapshot", found) == -TU_EIO);
+    char bytes[16]{};
+    vfs::Transfer copy{bytes,
+                       [](void* out, size_t, const void* source, size_t count) {
+                           __builtin_memcpy(out, source, count);
+                           return true;
+                       },
+                       nullptr};
+    require(vfs::read(*file, copy, sizeof(bytes)) == 12 &&
+            !__builtin_memcmp(bytes, "old snapshot", 12));
+    retire(*replacement);
+    release(replacement);
+    vfs::put(file);
+    vfs::close(*files, fd);
+    vfs::release(files);
+    old_directory = {};
+    vfs::release(left);
+    vfs::release(right);
+    root = {};
+    right_root = {};
+    right_cwd = {};
+    cover = {};
+    require(!vfs::namespace_unlink(backing, "compat", true));
+    require(retained_instances() == before);
+    console::write(
+        "servicefs: scoped private clones, provider retirement and stale replacement passed\n");
+}
+
 void self_test() {
+    scoped_test();
     const auto before = retained_instances();
     Entry malformed[]{{0, 0, "root"}, {1, 1, "bad"}};
     require(!create(malformed, 2, 81));

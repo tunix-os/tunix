@@ -27,7 +27,7 @@ public:
     long capture(TopologySnapshot&) const;
     unsigned drain(MountView** retired); // Destruction only; caller provides capacity slots.
     long insert(MountView&);
-    long remove(MountView&, MountView*& retired);
+    long remove(MountView&, MountView*& retired, bool final_retirement = false);
     bool contains(const MountView*) const;
 
     unsigned size() const {

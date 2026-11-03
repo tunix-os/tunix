@@ -1,3 +1,4 @@
+#include <kernel/mount_namespace.hpp>
 #include <kernel/servicefs.hpp>
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/vfs_nodes.hpp>
@@ -32,6 +33,9 @@ struct Instance {
     Entry manifest[max_nodes]{};
     unsigned count = 0;
     vfs::MountBinding binding;
+    // Prepaid nonfailing retirement scratch, including independently cloned
+    // private attachments. Contains only transient transferred publication pins.
+    vfs::MountView* retired_views[vfs::max_retained_mount_views]{};
     thread::Mutex lifecycle;
     SpinLock lock;
     thread::WaitQueue events, completions;
@@ -104,7 +108,7 @@ long entry(vfs::File& file, int64_t cookie, tunix_dirent& output) {
     return 1;
 }
 
-const vfs::Filesystem filesystem{"servicefs", lookup, entry, true, true};
+const vfs::Filesystem filesystem{"servicefs", lookup, entry, true, false};
 
 long prepare(vfs::File& file, unsigned, const security::Credentials& credentials) {
     auto& state = instance(*file.node);
@@ -290,6 +294,22 @@ long publish(Instance& state, const vfs::Path& covered) {
     return error;
 }
 
+long publish(Instance& state, vfs::MountNamespace& space, const vfs::Path& covered) {
+    if (!state.lifecycle.lock())
+        return -TU_EINTR;
+    long error = -TU_EBUSY;
+    if (!state.retired && !__atomic_load_n(&state.active, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&state.active, true, __ATOMIC_RELEASE);
+        vfs::Path attachment;
+        error = vfs::namespace_attach(space, covered, vfs::Path(&state.entries[0]), attachment,
+                    vfs::mount_readonly | vfs::mount_nosuid | vfs::mount_noexec | vfs::mount_nodev);
+        if (error)
+            __atomic_store_n(&state.active, false, __ATOMIC_RELEASE);
+    }
+    state.lifecycle.unlock();
+    return error;
+}
+
 void retire(Instance& state) {
     if (!state.lifecycle.lock())
         debug::panic("servicefs", "retirement lock failure");
@@ -305,6 +325,8 @@ void retire(Instance& state) {
         }
         state.events.wake_all();
         state.completions.wake_all();
+        // Also catch a legacy boot attachment imported into scoped topology.
+        vfs::namespace_retire_backing(state.mount, state.retired_views);
         state.binding.detach();
         state.retired = true;
         for (unsigned i = state.count; i; --i)

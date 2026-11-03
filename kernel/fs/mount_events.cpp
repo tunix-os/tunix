@@ -476,3 +476,56 @@ long namespace_isolate(MountNamespace& space) {
     return result;
 }
 }
+
+namespace kernel::vfs {
+void namespace_retire_backing(Mount& backing, MountView** retired) {
+    if (!retired || backing.filesystem->mountpoints)
+        debug::panic("mount-retire", "invalid provider retirement contract");
+    unsigned count = 0;
+    {
+        NamespaceWrite admission;
+        MountNamespace* spaces[max_mount_namespaces];
+        unsigned used = 0;
+        for (auto* space : mount_detail::spaces) {
+            if (!space)
+                continue;
+            unsigned at = used;
+            while (at && spaces[at - 1]->identity > space->identity) {
+                spaces[at] = spaces[at - 1];
+                --at;
+            }
+            spaces[at] = space;
+            ++used;
+        }
+        // Admission keeps borrowed owners alive, including zero-reference owners
+        // awaiting drain. Pin reclamation and backend callbacks stay outside it.
+        for (unsigned i = 0; i < used; ++i)
+            if (!spaces[i]->lock.lock())
+                debug::panic("mount-retire", "invalid context");
+        for (unsigned i = 0; i < used; ++i) {
+            auto& table = spaces[i]->topology;
+            for (unsigned slot = 0; slot < MountTopology::capacity; ++slot) {
+                auto* view = table.borrow(slot);
+                if (!view || view->backing != &backing || !view->covered)
+                    continue;
+                if (view->propagation) {
+                    mount_detail::graph.leave(view->propagation);
+                    view->propagation = 0;
+                }
+                retired[count] = nullptr;
+                if (table.remove(*view, retired[count], true))
+                    debug::panic("mount-retire", "nonleaf restricted provider view");
+                ++count;
+            }
+        }
+        if (count)
+            mount_detail::changed();
+        while (used)
+            spaces[--used]->lock.unlock();
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        release(retired[i]);
+        retired[i] = nullptr;
+    }
+}
+}

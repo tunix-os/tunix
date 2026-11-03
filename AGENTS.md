@@ -253,6 +253,12 @@ enter a view to recover pathname authority. Signed role contexts cannot switch.
 Run the live namespace tests through test-userspace after API/context changes,
 plus full host, service wait profiles and ext2-root regression coverage.
 
+Servicefs scoped publication forces all four restrictive attachment policies and
+forbids submounts. Provider retirement removes all nonroot attachments of that
+backing, including private namespace clones, using prepaid scratch and ordered
+local writers; completed snapshots survive and stale directories never retarget.
+Do not replace this with detaching only the original namespace's attachment.
+
 ## Repository map
 
 | Path | Responsibility |

@@ -392,3 +392,23 @@ explicit local-lease/peer-publication/rename fixture, required MWAITX/AUTO/maske
 service execution, and AMD-Vi UEFI ext2-root mutation/persistence with clean
 e2fsck. Required MWAITX recorded hardware attempts without PAUSE fallback.
 Evidence: build/namespace-lock-{host,reviewed-live,service,auto,masked,root-uefi}.log.
+
+
+Compatibility publication integration will reuse a controlled, signed provider's
+private connection directory as explicit delegated authority. Only init starts
+or explicitly restarts that role. A holder may request an isolated copy of its
+current view with fixed readonly/nosuid/noexec/nodev /proc and /sys publications;
+it cannot mount into the original boot view, select arbitrary providers, weaken
+policies or originate events upstream. Namespace join/inspect handles remain
+separate, and confinement still rejects creating/entering views.
+
+The provider receives bounded public-observation request keys through the kernel
+bridge, with incarnation-checked fetch/reply and no caller impersonation. Initial
+formats will cover CPU inventory/times, uptime, kernel identity and /sys CPU sets;
+private process metadata and Linux memory fields lacking native measurements are
+excluded. The actual source-port check will use BusyBox's read-only sysctl path
+against /proc/sys/kernel; write attempts must fail. compat-run will select the
+view only for its child command. Optional init startup/delegation must leave
+normal boots without /proc or /sys mounts. Old completed snapshots survive provider
+death; all cloned service attachments retire before fresh publication, so old
+directory FDs never retarget the replacement.

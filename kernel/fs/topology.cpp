@@ -152,7 +152,7 @@ long MountTopology::insert(MountView& view) {
     return 0;
 }
 
-long MountTopology::remove(MountView& view, MountView*& retired) {
+long MountTopology::remove(MountView& view, MountView*& retired, bool final_retirement) {
     // The output must be empty so success cannot overwrite an owning pin.
     if (retired)
         return -TU_EINVAL;
@@ -161,7 +161,7 @@ long MountTopology::remove(MountView& view, MountView*& retired) {
         ++slot;
     if (slot == capacity)
         return -TU_ENOENT;
-    if (revision_ == UINT64_MAX)
+    if (revision_ == UINT64_MAX && !final_retirement)
         return -TU_ENOSPC;
     for (const auto& child : slots_)
         if (child.view && child.view->covered.view() == &view)
@@ -183,7 +183,8 @@ long MountTopology::remove(MountView& view, MountView*& retired) {
     }
     slots_[slot] = {};
     --count_;
-    ++revision_;
+    if (revision_ != UINT64_MAX)
+        ++revision_;
     view.publication = nullptr;
     retired = &view;
     return 0;

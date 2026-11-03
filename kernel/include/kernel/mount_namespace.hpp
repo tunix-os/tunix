@@ -25,6 +25,10 @@ long namespace_resolve(MountNamespace&, const Path& base, const char*, Path& res
                        bool follow_final = true);
 long namespace_path(MountNamespace&, const Path&, char*, size_t);
 
+// Irrevocable provider retirement: backing forbids submounts. Scratch capacity
+// must cover max_retained_mount_views and is reserved before provider publication.
+// Root attachments stay as closed roots; ordinary covers detach from every copy.
+void namespace_retire_backing(Mount&, MountView** scratch);
 long namespace_isolate(MountNamespace&); // Recursively leave all propagation groups.
 
 enum class MountPropagation { private_mount, shared, slave, shared_slave };

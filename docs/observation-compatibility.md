@@ -97,3 +97,22 @@ late reply, queue/instance limits, provider retirement during open, retained dat
 and replacement mounts with stale directory handles. This qualifies the backend
 lifetime machinery, not userspace authentication, supervisor restart, or /proc/sys
 format compatibility. Those integrations remain pending.
+
+Scoped servicefs publication now forces readonly/nosuid/noexec/nodev and disallows
+submounts into the immutable provider tree. Retirement closes request admission,
+wakes pending opens and removes that backing's nonroot attachments from every
+live namespace, including independently cloned private copies. Retirement scratch
+is prepaid at instance creation; final detach can run at saturated topology
+revisions and cannot fail allocation. All local topology writers are ordered by
+namespace identity; transferred pins are released after exclusion. Completed
+snapshots and retained directory handles preserve their original backing and
+never reconnect to a replacement. A trusted namespace rooted directly at the
+provider retains a closed root rather than losing its root object; the planned
+userspace publication API does not permit creating such roots.
+
+Scoped publication validation passed on the 9950X: full host tests; BIOS live
+private-clone retirement/replacement/snapshot tests; required MWAITX/AUTO/masked
+service execution; and AMD-Vi UEFI ext2-root mutation/persistence with clean
+e2fsck. Required MWAITX used hardware waits without PAUSE fallback. Evidence:
+build/servicefs-scoped-{host,final-live,service,auto,masked,root-uefi}.log.
+Signed userspace transport and delegated /proc/sys publication remain next.

@@ -24,6 +24,7 @@ Instance* create(const Entry*, unsigned count, uint64_t device);
 void retain(Instance&);
 void release(Instance*);
 long publish(Instance&, const vfs::Path& covered);
+long publish(Instance&, vfs::MountNamespace&, const vfs::Path& covered);
 void retire(Instance&); // Detach and close admission; completed snapshots survive.
 // A fetched request remains owned until reply/cancellation. Failed transport
 // copyout must requeue that exact identity; IDs never retarget reused slots.
