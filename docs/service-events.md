@@ -37,6 +37,10 @@ does not cancel a pinned wait, and surviving writer references postpone HUP.
 Control-channel shutdown or controlled binding retirement remains the explicit
 peer-lifetime mechanism; EOF is not a universal process-death signal.
 
+Notification authority comes from existing descriptors and scoped capabilities,
+never a caller-selected PID or APIC destination. Controlled bindings retain exact
+role incarnation semantics; notifications grant no additional authority.
+
 ## Hardware-assisted userspace helper
 
 `userspace/services/shared_event.hpp` supplies `EventState` and `SharedEvent` for
@@ -93,5 +97,6 @@ hardware-helper counters. See [service execution](service-execution.md).
 
 Client control records still use their separately authorized copied transport.
 A private worker event does not authorize a multi-provider writable aggregate
-or change the client wire protocol. Cross-trust queue integration and dependent
-request ownership remain in [the development plan](service-notifications-plan.md).
+or change the client wire protocol. Dependent request ownership is documented in
+[bounded asynchronous dependencies](service-dependencies.md). Broader cross-trust
+queue integration remains a [future extension](service-notifications-plan.md).

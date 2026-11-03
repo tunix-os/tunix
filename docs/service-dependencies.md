@@ -138,8 +138,8 @@ they cannot isolate those costs. Frontend queue residence and publication are
 reported separately and are not CPU-time measurements. Storage is fixed per slot
 and continuation; no per-request allocation is added.
 The default SERVICE_DEMO_PERF=0 retains uninstrumented production execution.
-Warmed workload comparisons and causal analysis remain required before drawing performance conclusions or changing
-scheduler handoff policy.
+The warmed placement results below remain workload-specific; per-request causal
+analysis is still needed before changing scheduler handoff policy.
 
 ## Pinned screening runner
 
