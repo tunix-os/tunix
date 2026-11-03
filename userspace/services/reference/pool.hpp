@@ -11,9 +11,14 @@ namespace service_reference {
 void pool_test_fail_after(unsigned operation);
 #endif
 
-// Two fixed objects, page-aligned slot stride. No shared mutable control metadata.
-// The owner must quiesce all local accesses before reset/destruction. Remote
-// handles/mappings remain real owners and are never revoked by local teardown.
+/**
+ * Owns two fixed payload objects with page-aligned slot stride and no shared
+ * mutable control metadata. Create on the offering side or adopt the exact
+ * transferred descriptors on the receiving side. Pointer accessors borrow local
+ * mappings until reset/destruction; quiesce all local accesses before either.
+ * Remote handles/mappings remain owners and are not revoked by local teardown.
+ * @see [Shared payload contract](service-execution.md)
+ */
 class SharedPool {
 public:
     SharedPool() = default;
@@ -41,11 +46,11 @@ public:
 
 private:
     int map(uint32_t slots, uint32_t payload_bytes, bool server);
-    int fd_[2]{-1, -1};
-    uint8_t* view_[2]{};
-    size_t size_{};
+    int fd_[2]{-1, -1}; ///< Owned input/output shared-object descriptors.
+    uint8_t* view_[2]{}; ///< Local mappings with side-specific write permissions.
+    size_t size_{}; ///< Byte extent of each mapped payload object.
     uint32_t slots_{}, stride_{};
-    bool server_{};
+    bool server_{}; ///< Selects which side may write each payload object.
 };
 
 // Nonblocking, atomic OFFER with exactly two SCM_RIGHTS handles. Receive validates

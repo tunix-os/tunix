@@ -9,6 +9,11 @@ enum class WaitResult { ready, timed_out, invalid, interrupted };
  * Predicate executes under the queue lock, with IRQs masked; it must not block.
  * Publish the condition before wake*. Queue and predicate context must outlive
  * every waiter. Deadlines are absolute clock::now() nanoseconds.
+ *
+ * Predicate-based parking, not a counted notification channel.
+ * Wait in thread context; keep the predicate/context alive through return. A
+ * wakeup prompts another condition check and is not proof that work completed.
+ * @see [Subsystem contract](synchronization.md)
  */
 class WaitQueue {
 public:
@@ -32,6 +37,11 @@ private:
 /**
  * A sticky event publishes completion to all observers. Reusing it requires
  * the caller to serialize reset against both producers and waiters.
+ *
+ * One-shot completion state that can be observed by multiple waiters.
+ * Create before publishing work, signal after publishing its result, and reset
+ * only after all producers and consumers from the previous use are quiescent.
+ * @see [Subsystem contract](synchronization.md)
  */
 class Completion {
 public:
@@ -47,6 +57,11 @@ private:
 /**
  * A sleeping, nonrecursive thread mutex. Queue wakeup retries acquisition;
  * it does not promise FIFO ownership transfer or permit hard-IRQ callers.
+ *
+ * Exclusive sleepable ownership for ordinary kernel threads.
+ * Use for work that can park; use SpinLock/LockedIrq for IRQ-shared metadata.
+ * A successful lock or try_lock must be paired with unlock by the same owner.
+ * @see [Subsystem contract](synchronization.md)
  */
 class Mutex {
 public:
@@ -65,6 +80,11 @@ private:
  * acquisition, or IRQ callers. A pending writer closes admission to new readers.
  * Read leases return a counter token that must survive migration until unlock.
  * Callers must pair each successful acquisition with the matching unlock.
+ *
+ * Reader leases and exclusive writers for sleepable topology operations.
+ * Carry the returned read token to unlock_shared even if the thread migrates.
+ * Never upgrade a held read lease or recursively acquire this lock.
+ * @see [Subsystem contract](mount-namespaces.md)
  */
 class RwLock {
 public:

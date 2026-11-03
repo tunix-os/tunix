@@ -1,11 +1,19 @@
+/** @file
+ * Protected direct-binding enrollment, notification and retirement ABI.
+ * Protocol numbers select reviewed backends; real descriptor/role checks grant
+ * access. Peer-writable pages must never supply trusted mapping addresses.
+ * The C wrapper returns -1 with errno on failure, unlike raw negative syscalls.
+ * @see [Binding and callback lifetime](service-dispatch.md)
+ * @see [Native service author guide](native-services.md)
+ */
 #pragma once
 #include <stdint.h>
 
 /** Kernel-owned binding authority. Peer-writable protocol pages never supply
  * trusted client pointers. Layout is shared by the first direct adapters. */
 struct tunix_service_control_page {
-    uint32_t open, waiter;
-    uint64_t identity, request_address, response_address;
+    uint32_t open, waiter; ///< Admission flag and mediated-wait notification state.
+    uint64_t identity, request_address, response_address; ///< Kernel-published identity and mapping addresses.
     uint32_t descriptor, rights, flags, reserved;
 };
 
@@ -18,12 +26,13 @@ enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE }
 
 enum { TU_INTERFACE_TERMINAL = 1, TU_INTERFACE_STREAM = 2 };
 
+/** Version-1 operation record; initialize all reserved and unused fields to zero. */
 struct tunix_service_binding {
     uint32_t version, bytes, interface, flags;
-    int32_t descriptor;
+    int32_t descriptor; ///< ENROLL source FD; -1 for operations on an existing identity.
     uint32_t reserved;
-    uint64_t identity, control;
-    uint32_t sequence, reserved2;
+    uint64_t identity, control; ///< Binding key and ENROLL-only protected control output.
+    uint32_t sequence, reserved2; ///< WAIT response sequence; RELEASE/KICK require zero.
 };
 #ifdef __cplusplus
 static_assert(sizeof(tunix_service_binding) == 48);

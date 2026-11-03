@@ -28,6 +28,12 @@ struct MountAncestry {
     void (*destroy)(MountAncestry*);
 };
 
+/**
+ * Filesystem backing and legacy boot publication state.
+ * Scoped namespace attachments use MountView; sharing a Mount does not mean two
+ * callers share a namespace or attachment policy. Keep backend identity stable.
+ * @see [Subsystem contract](vfs-foundations.md)
+ */
 struct Mount {
     Dentry* root;
     Dentry* covered;
@@ -59,13 +65,18 @@ unsigned mount_restrictions(const Path&);
  * Root owns the backing filesystem indirectly via its inode. covered retains
  * the exact parent attachment, not just its dentry. These ownership edges are
  * immutable after construction; a publisher separately owns visibility/state.
- * Legacy boot mounts still use Mount's topology fields until resolver migration.
+ * Legacy boot construction uses Mount's topology fields; process traversal uses views.
+ *
+ * One exact namespace attachment, independently retained by paths and files.
+ * Detach ends visibility, not object lifetime. A retired view is never republished
+ * or silently retargeted to a replacement service/backing.
+ * @see [Subsystem contract](mount-namespaces.md)
  */
 struct MountView {
     Mount* backing = nullptr; ///< Borrowed through root; never inferred from covered.
     Dentry* root = nullptr;   ///< One owned reference, acquired before publication.
-    Path covered;
-    uint64_t identity = 0;
+    Path covered; ///< Owning parent location, including its original mount view.
+    uint64_t identity = 0; ///< Nonrecycled attachment identity, not join authority.
     unsigned restrictions = 0; ///< Immutable additive policy; backing limits still apply.
     unsigned references = 1;
     void (*destroy)(MountView*) = nullptr;
@@ -74,15 +85,21 @@ struct MountView {
     bool published_once = false; ///< Ancestry writer protected; never republish a retired view.
 };
 
-/** Backing inode identity; owning paths add attachment/namespace policy separately. */
+/** Backing inode identity; owning paths add attachment/namespace policy separately.
+ *
+ * Backend inode object shared by paths that refer to the same backing object.
+ * Use metadata_lock for mutable metadata and the topology leases for ancestry;
+ * mode bits alone do not encode all per-attachment or descriptor restrictions.
+ * @see [Subsystem contract](vfs.md)
+ */
 struct Node {
     Mount* mount;
-    uint64_t inode;
-    uint32_t mode;
+    uint64_t inode; ///< Backend inode number, interpreted together with the mount.
+    uint32_t mode; ///< Object type and permission bits; attachment policy is separate.
     uint64_t device;
     const uint8_t* data;
     size_t bytes;
-    const Operations* operations;
+    const Operations* operations; ///< Immutable dispatch table for this inode kind.
     uint32_t uid = 0, gid = 0;
     unsigned references = 1;
     void (*destroy)(Node*) = nullptr;
@@ -91,7 +108,13 @@ struct Node {
     uint64_t links = 0; ///< Dynamic count, or explicit immutable alias count; zero uses bootstrap defaults.
 };
 
-/** Name-to-inode link; retained references may outlive unlink or mount detachment. */
+/** Name-to-inode link; retained references may outlive unlink or mount detachment.
+ *
+ * Directory entry with separately managed name, inode and ancestry lifetime.
+ * A retained unlinked entry can still back an open file. Do not derive current
+ * namespace visibility from this object without the owning attachment.
+ * @see [Subsystem contract](vfs-foundations.md)
+ */
 struct Dentry {
     const char* name;
     Dentry* parent;
@@ -101,8 +124,8 @@ struct Dentry {
     void (*destroy)(Dentry*) = nullptr;
     Dentry* directory_next = nullptr;
     Dentry* hash_next = nullptr;
-    uint64_t cookie = 0;
-    bool linked = true;
+    uint64_t cookie = 0; ///< Directory enumeration position; not a pointer or FD.
+    bool linked = true; ///< Current name visibility; false does not invalidate retained pins.
     unsigned mount_views = 0; ///< Published covers across namespaces; ancestry writer protected.
     char* mutable_name = nullptr; ///< Private inline storage in managed dentries.
 };

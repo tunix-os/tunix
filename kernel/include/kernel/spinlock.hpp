@@ -7,9 +7,13 @@
 #endif
 
 namespace kernel {
-// Thread-only locks pin the owner CPU but leave IF unchanged. If a hard IRQ
-// can touch the lock, use LockedIrq. Neither form may be acquired from NMI/IST,
-// held across a context switch, or held across synchronous smp::call().
+/**
+ * CPU-pinning lock for short nonblocking critical sections; leaves IF unchanged.
+ * Use LockedIrq if a hard IRQ can touch the lock. Pair each acquisition with
+ * unlock on the owning CPU. Neither form may be acquired from NMI/IST or held
+ * across a context switch, synchronous smp::call(), or blocking operation.
+ * @see [Locking contracts](synchronization.md)
+ */
 class SpinLock {
 public:
     constexpr SpinLock() = default;
@@ -54,8 +58,22 @@ private:
 #endif
 };
 
-// Save IF before acquiring the lock; unlock while IF remains masked, then
-// restore the caller's state and service any pending safe reschedule.
+/**
+ * Save IF before acquiring the lock; unlock while IF remains masked, then
+ * restore the caller's state and service any pending safe reschedule.
+ *
+ * Scope guard combining interrupt exclusion with SpinLock ownership.
+ * Declare it inside the smallest critical scope; destruction unlocks before
+ * restoring the previous interrupt state. Do not perform RPC or blocking I/O.
+ * @code
+ * {
+ *     kernel::LockedIrq guard(lock);
+ *     // Inspect or publish protected metadata.
+ * }
+ * // Release displaced references or call a backend here.
+ * @endcode
+ * @see [Subsystem contract](synchronization.md)
+ */
 class LockedIrq {
 public:
     explicit LockedIrq(SpinLock& lock) : lock_(lock), state_(x86::irq_save()) {

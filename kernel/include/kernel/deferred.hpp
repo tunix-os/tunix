@@ -4,8 +4,15 @@
 namespace kernel::irq {
 class DeferredQueue;
 
-// Intrusive work must stay at a stable address throughout queue membership
-// and callback execution. A callback may be running and requeued simultaneously.
+/**
+ * Intrusive work must stay at a stable address throughout queue membership
+ * and callback execution. A callback may be running and requeued simultaneously.
+ *
+ * Stable-address work item owned by its producer, not by the queue.
+ * Cancellation of queue membership does not stop an already executing callback;
+ * retain the item and callback context until both forms of ownership end.
+ * @see [Subsystem contract](design.md)
+ */
 struct DeferredWork {
     using Callback = void (*)(void*);
 
@@ -14,8 +21,8 @@ struct DeferredWork {
 
     DeferredWork(const DeferredWork&) = delete;
     DeferredWork& operator=(const DeferredWork&) = delete;
-    const Callback callback;
-    void* const context;
+    const Callback callback; ///< Fixed callback for the entire work-item lifetime.
+    void* const context; ///< Borrowed argument retained by the producer through execution.
 
     bool executing() const {
         return executing_;
@@ -28,8 +35,15 @@ private:
 };
 enum class Submit { queued, coalesced, invalid };
 
-// Intrusive FIFO; callers serialize access. No fixed capacity or allocation:
-// each live node contributes its own queue storage. Never use from NMI.
+/**
+ * Intrusive FIFO; callers serialize access. No fixed capacity or allocation:
+ * each live node contributes its own queue storage. Never use from NMI.
+ *
+ * Externally serialized intrusive queue with coalescing admission.
+ * Enqueue a stable DeferredWork, take it for execution, then complete it after
+ * its last callback access. A callback may have requeued the same item.
+ * @see [Subsystem contract](design.md)
+ */
 class DeferredQueue {
 public:
     DeferredQueue() = default;

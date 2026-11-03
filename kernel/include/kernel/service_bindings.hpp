@@ -21,8 +21,8 @@ struct Backend {
     /// Return a retained provider space and its exact service incarnation.
     user::Space* (*pin_owner)(vfs::File&, uint64_t& incarnation);
     long (*attach)(uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses)[3]);
-    ///< True proves peer pointers were dropped. False retains inert server VAs
-    // so a delayed worker can never access a replacement binding at that address.
+    /// True proves peer pointers were dropped. False retains inert server VAs
+    /// so a delayed worker can never access a replacement binding at that address.
     bool (*detach)(uint64_t identity, uint64_t incarnation);
     bool (*activate)(uint64_t incarnation, uint32_t* open);
     void (*kick)(); ///< Prompt inspection; notification is not request completion.
@@ -31,7 +31,13 @@ struct Backend {
 using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
                         uint64_t identity, uintptr_t control);
 
-/** Bounded process-bound mapping ledger; backend gates serialize lifecycle changes. */
+/** Bounded process-bound mapping ledger; backend gates serialize lifecycle changes.
+ *
+ * Kernel-side lifetime owner for direct service mappings and file/space pins.
+ * Enroll only after the backend authorizes the actual file description. Release
+ * closes this process-bound mapping identity without closing the application FD.
+ * @see [Subsystem contract](service-dispatch.md)
+ */
 class Pool {
     static constexpr unsigned capacity = 32;
 
@@ -100,7 +106,7 @@ public:
     long release(user::Process&, uint64_t identity);
     /// Kick the provider, optionally waiting for the requested response sequence.
     long wait(user::Process&, uint64_t identity, uint32_t sequence, bool kick_only);
-    ///< Callers already hold this backend's authority gate for withdrawals.
+    /// Callers already hold this backend's authority gate for withdrawals.
     void withdraw_all();
     void withdraw_process(user::Process&);
     void withdraw_description(vfs::File&);

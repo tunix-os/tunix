@@ -8,14 +8,17 @@ enum class Phase { free, preparing, queued, executing, terminal, delivered, exha
 enum class Result { ok, ignored, rejected, protocol_error, wrong_state, closed };
 
 struct Usage {
-    uint64_t requests{};
-    uint64_t bytes{};
-    uint64_t responses{};
+    uint64_t requests{}; ///< Reserved logical request credits.
+    uint64_t bytes{}; ///< Reserved payload capacity in bytes.
+    uint64_t responses{}; ///< Reserved response credits, independent of queue readiness.
 };
 
 /**
- * Aggregate across connections. The same private lock must cover this budget and
- * all ledgers using it. This accounts reservations, not allocator/kernel charges.
+ * Aggregate request/byte/response reservations across connection ledgers.
+ * The same private lock must cover this budget and every ledger using it; keep
+ * the budget alive until they drain. These are protocol backpressure credits,
+ * not allocator/kernel charges or permission to exceed process resource ceilings.
+ * @see [Protocol accounting](service-execution.md)
  */
 class Budget {
 public:
@@ -39,7 +42,7 @@ struct Entry {
     Record submission{};
     Outcome outcome{Outcome::none};
     uint32_t output_size{};
-    uint64_t charge{};
+    uint64_t charge{}; ///< Payload reservation returned only when this entry retires.
     bool acknowledged{};
 };
 
@@ -51,6 +54,12 @@ struct Entry {
  * cleanup, reject preparation or discard disconnected entries under the lock.
  * finish is called only after the worker's last buffer access. Retire all entries
  * before destroying this object or its Budget; never copy a live ledger.
+ *
+ * Bounded protocol state and credit accounting for one connection incarnation.
+ * Prepare reserves resources; accept publishes admission; claim transfers execution
+ * ownership. A terminal result retains credits until delivery/release or explicit
+ * disconnect cleanup. Unknown remote effects must never be converted to retry.
+ * @see [Subsystem contract](service-execution.md)
  */
 class Ledger {
 public:
@@ -62,8 +71,8 @@ public:
     Result reject_preparation(Key key);
     Result accept(Key key);
     Result claim(Key key, uint64_t monotonic_now);
-    ///< Sole executing owner, before any effect/publication: a definitive EAGAIN
-    // may return a claim to the queue. Never use after an ambiguous submission.
+    /// Sole executing owner, before any effect/publication: a definitive EAGAIN
+    /// may return a claim to the queue. Never use after an ambiguous submission.
     Result requeue_unstarted(Key key);
     Result cancel(Key key);
     Result finish(Key key, Outcome outcome, uint32_t output_size);

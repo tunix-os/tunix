@@ -5,13 +5,18 @@
 #include <unistd.h>
 
 namespace tunix::service {
-// Multiple producers, one dispatcher. Queue state remains authoritative; this
-// object only requests a scan. Storage and descriptors outlive all producers.
-// This first backend is process-private; cross-process event enrollment needs
-// explicit shared backing and peer-lifetime ownership before using this API.
+/**
+ * Process-private notification pipe for multiple producers and one dispatcher.
+ * Queue state remains authoritative. Initialize before producers start; publish
+ * work before publish(). The consumer calls prepare_scan(), scans every covered
+ * queue, then polls. Join producers before destruction. Errors never permit replay.
+ * Cross-process use needs explicit shared backing and peer-lifetime ownership;
+ * this helper does not provide it. Status methods return zero or positive errno.
+ * @see [Notification contracts](service-dependencies.md)
+ */
 class Notification {
-    int descriptors_[2]{-1, -1};
-    uint32_t pending_ = 0;
+    int descriptors_[2]{-1, -1}; ///< Owned nonblocking CLOEXEC pipe endpoints.
+    uint32_t pending_ = 0; ///< Coalescing latch; queue contents remain authoritative.
 
 public:
     Notification() = default;

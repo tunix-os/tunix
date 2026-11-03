@@ -1,3 +1,12 @@
+/** @file
+ * Process-wide filesystem view capabilities.
+ * Handles grant inspect/copy/join, not arbitrary mount management. Entry requires
+ * one actual task and preserves credentials and existing FD authority. Confined
+ * callers cannot use create/entry to regain ambient pathname authority.
+ * Wrappers return -1 with errno on failure. Close newly returned handles normally.
+ * @see [Namespace ownership and entry](mount-namespaces.md)
+ * @see [Native service author guide](native-services.md)
+ */
 #pragma once
 #include <stdint.h>
 
@@ -24,19 +33,24 @@ enum {
     TU_NS_ISOLATE = 1
 };
 
+/** Query output; the identity is informational and cannot substitute for a handle. */
 struct tunix_namespace_info {
     uint32_t version, bytes;
     uint64_t identity;
-    uint32_t rights, reserved;
+    uint32_t rights, reserved; ///< Inspect/copy/join mask plus reserved output.
 };
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** Return a CLOEXEC handle capturing the current namespace/root/cwd. */
 int tunix_namespace_open(unsigned rights);
+/** Copy attachment topology; file backing is shared. TU_NS_CURRENT selects this process. */
 int tunix_namespace_clone(int source, unsigned flags);
+/** Enter with join authority; live siblings cause EBUSY, not a partial switch. */
 int tunix_namespace_enter(int handle);
 int tunix_namespace_query(int handle, struct tunix_namespace_info*);
+/** Return an attenuated handle without broadening its outer descriptor rights. */
 int tunix_namespace_narrow(int handle, unsigned rights);
 #ifdef __cplusplus
 }

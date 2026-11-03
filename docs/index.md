@@ -11,6 +11,7 @@ explicit userspace authority and IPC. This is not full POSIX/Linux compatibility
 - [Architecture map](architecture-overview.md): subsystem responsibilities and ownership.
 - [Development workflow](development.md): builds, documentation and validation.
 - [Detailed kernel design](design.md): current mechanisms and limits.
+- [Native application/service author guide](native-services.md): capabilities, protocols and teardown.
 - [Userspace ABI](userspace.md): supported process, libc and compatibility contracts.
 - [Hybrid boundaries](userspace-kernelspace-split.md): kernel/service placement.
 

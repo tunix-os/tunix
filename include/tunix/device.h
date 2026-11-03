@@ -1,3 +1,12 @@
+/** @file
+ * Reviewed device grants for authorized managers and driver instances.
+ * Catalog records identify candidates; only successful grant operations confer
+ * access. Private IPC services cannot obtain hardware authority from record IDs.
+ * DMA backing remains grant-owned until hardware retirement is proven, including
+ * after driver exit; quarantine is not permission to reuse it.
+ * @see [Native service author guide](native-services.md)
+ * @see [Admission, ownership and retirement](device-protection.md)
+ */
 #ifndef TUNIX_DEVICE_H
 #define TUNIX_DEVICE_H
 #include <stdint.h>
@@ -47,32 +56,38 @@ enum {
     TUNIX_DEVICE_REASON_UNIT_FAULT,
 };
 
-/* Zero all output/reserved fields on input. A failed copy may leave tentative
- * FD numbers or VAs; they confer no authority unless the operation succeeds. */
+/** Versioned operation envelope; interpretation depends on operation and handle.
+ * Zero all output/reserved fields on input. A failed copy may leave tentative
+ * FD numbers or VAs; they confer no authority unless the operation succeeds.
+ * Preserve the grant identity across STATUS/ARM and retirement; a state snapshot
+ * is not a guarantee that a concurrent fault cannot revoke access.
+ */
 struct tunix_device_request {
+    /// ABI version, structure size, operation selector and operation-specific flags.
     uint32_t version, size, operation, flags;
     uint64_t id, argument;
-    uint64_t mapping[2]; /* MMIO then DMA; inaccessible until activation. */
-    /* MANAGER/CLAIM/SCOPE: [0]; LEASE: supervisor [0], ticket [1]; PREPARE: IRQ [0].
+    uint64_t mapping[2]; ///< MMIO then DMA; inaccessible until activation.
+    /** MANAGER/CLAIM/SCOPE: [0]; LEASE: supervisor [0], ticket [1]; PREPARE: IRQ [0].
      * Unused output slots remain zero. */
     int32_t descriptors[3];
-    uint32_t state;
+    uint32_t state; ///< Observed lifecycle state, not an independent access capability.
     uint64_t generation, sequence, bytes;
-    uint64_t epoch, policy; /* LEASE/SCOPE: exact catalog epoch and reviewed policy. */
-    uint64_t reserved[2];
+    uint64_t epoch, policy; ///< LEASE/SCOPE: exact catalog epoch and reviewed policy.
+    uint64_t reserved[2]; ///< Must remain zero; reserved for versioned extensions.
 };
 
-/* Manager-only, read-only bounded enumeration. Start with epoch=after=0;
+/** Manager-only, read-only bounded enumeration. Start with epoch=after=0;
  * continue with the returned epoch and previous record as `after`. A successful
  * end result has record=0. All other fields must be zero on input. A catalog
  * observation does not prove current grant eligibility. No physical addresses. */
 struct tunix_device_catalog {
-    uint32_t version, size;
-    uint64_t epoch, after;
-    uint64_t record, policy;
-    uint32_t group, obligations;
-    uint16_t vendor, device;
+    uint32_t version, size; ///< Required ABI version and structure size.
+    uint64_t epoch, after; ///< Catalog incarnation and continuation cursor; not array indices.
+    uint64_t record, policy; ///< Exact candidate and reviewed policy identities, not grants.
+    uint32_t group, obligations; ///< Isolation group and provider handoff requirements.
+    uint16_t vendor, device; ///< PCI identifiers for reporting and driver selection.
     uint32_t class_revision;
+    /// Reviewed DMA budget and device-visible address window, not physical addresses.
     uint64_t dma_bytes, iova_begin, iova_end;
     uint32_t dma_objects, irq_routes, dma_access, reserved;
 };

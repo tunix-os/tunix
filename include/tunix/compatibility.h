@@ -1,3 +1,9 @@
+/** @file
+ * Fixed signed public-observation bridge and opt-in namespace factory.
+ * The scope authorizes a reviewed private view, not arbitrary mounts, providers
+ * or private process metadata. Restart does not retarget old open descriptions.
+ * @see [Compatibility view scope and lifetime](observation-compatibility.md)
+ */
 #pragma once
 #include <stdint.h>
 

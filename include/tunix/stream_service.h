@@ -1,3 +1,11 @@
+/** @file
+ * Reviewed echo-stream qualification protocol, not a generic driver interface.
+ * Provider calls require the signed stream role; clients need an explicit
+ * controlled connection directory. Read delivery uses reservation/ACK semantics:
+ * a failed copy permits retry only after confirmed cancellation of that delivery.
+ * @see [Shared stream protocol and fallback](service-dispatch.md)
+ * @see [Recoverable copies](checked-copy.md)
+ */
 #pragma once
 #include <tunix/abi.h>
 #include <tunix/service_io.h>
@@ -10,6 +18,7 @@ enum { TU_STREAM_READ = 1, TU_STREAM_ACK, TU_STREAM_WRITE, TU_STREAM_ATTACH, TU_
 
 enum { TU_STREAM_TRANSFER = 256 };
 
+/** Copied provider request/reply envelope; IDs and tokens must match the live operation. */
 struct tunix_stream_message {
     uint64_t id, token;
     int64_t result;
@@ -17,6 +26,7 @@ struct tunix_stream_message {
     uint8_t data[TU_STREAM_TRANSFER];
 };
 
+/** Client request slot; serialize busy ownership and publish sequence after payload. */
 struct tunix_stream_request_page {
     uint32_t busy, sequence, operation, size;
     uint64_t token;
@@ -24,6 +34,7 @@ struct tunix_stream_request_page {
     uint8_t data[TU_STREAM_TRANSFER];
 };
 
+/** Provider output; acquire the matching sequence before validating/reading fields. */
 struct tunix_stream_response_page {
     uint32_t sequence, size;
     int64_t result;
@@ -32,6 +43,7 @@ struct tunix_stream_response_page {
     uint8_t data[TU_STREAM_TRANSFER];
 };
 
+/** Kernel-enrolled provider mappings; never accept these addresses from client payload. */
 struct tunix_stream_attachment {
     uint64_t control, request, response;
 };

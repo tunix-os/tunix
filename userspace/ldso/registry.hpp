@@ -7,7 +7,14 @@ namespace tunix::loader {
  * Caller supplies synchronization. This ledger owns no mappings and never calls
  * application code; mapping/constructor transactions use its explicit phases.
  */
-/** Bounded module/handle ledger; external synchronization owns all transactions. */
+/** Bounded module/handle ledger; external synchronization owns all transactions.
+ *
+ * Mapping-independent module and handle lifetime ledger for the native loader.
+ * Reserve and stage dependencies before ready publication; keep constructors and
+ * finalizers outside the external lock. Only unreachable modules can retire.
+ * A raw dlsym pointer is not a reference counted by this ledger.
+ * @see [Subsystem contract](runtime-loader.md)
+ */
 class Registry {
 public:
     static constexpr unsigned capacity = 64, handle_capacity = 256;

@@ -2,8 +2,16 @@
 #include <tunix/service.h>
 
 namespace service {
-// Initial init-owned supervision: explicit restart, bounded readiness/grace
-// periods, no crash loop and no replay of requests with unknown outcomes.
+/**
+ * Initial init-owned supervision: explicit restart, bounded readiness/grace
+ * periods, no crash loop and no replay of requests with unknown outcomes.
+ *
+ * Owner of controlled launch supervision handles and collected child status.
+ * The caller needs compiled launch authority; this is not a general service
+ * manager for arbitrary third-party binaries. scope() borrows connection authority,
+ * not name-publication or device authority. Coordinate all reaping with this owner.
+ * @see [Subsystem contract](service-identity.md)
+ */
 class Supervisor {
 public:
     explicit Supervisor(uint32_t role) : role_(role) {}
@@ -29,9 +37,9 @@ public:
     }
 
 private:
-    uint32_t role_;
+    uint32_t role_; ///< Compiled launch selector, not authority by itself.
     tunix_service_launch launch_{-1, -1, -1, -1, 0, 0, 0};
-    int status_ = 0;
+    int status_ = 0; ///< Last collected waitpid status, not a live-health measurement.
     void close_pipes();
 };
 }

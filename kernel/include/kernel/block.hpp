@@ -49,6 +49,11 @@ Error validate(const Geometry&, const Request&);
  * One atomic admission word per physical medium. Read leases exclude mutating
  * requests, including their software submission and retained completion windows.
  * Counters are bounded; neither admission waits for I/O or implies DMA retirement.
+ *
+ * Per-medium ownership admission before requests enter a transport queue.
+ * Frozen readers exclude mutation; exclusive epochs identify one writer owner.
+ * Pair successful admissions with their matching releases after request retirement.
+ * @see [Subsystem contract](storage.md)
  */
 class MediaGate {
 public:
@@ -61,8 +66,8 @@ public:
     bool end_mutation();
     bool begin_read_io();
     bool end_read_io();
-    ///< Exclusive owners exclude every external request and frozen read epoch.
-    // Epochs never repeat; release requires all owned requests to be reclaimed.
+    /// Exclusive owners exclude every external request and frozen read epoch.
+    /// Epochs never repeat; release requires all owned requests to be reclaimed.
     bool acquire_write(uint64_t& epoch);
     bool release_write(uint64_t epoch);
     bool begin_owned(uint64_t epoch);
@@ -79,6 +84,11 @@ private:
  * Caller serializes this object. No IRQ callback, allocation or hardware access.
  * Publication is irreversible until the driver supplies completion/containment
  * proof. A software timeout is not such proof, and uncertain writes are not retried.
+ *
+ * Generation-checked request state machine independent of hardware transport.
+ * Enqueue before publish; cancel only unpublished work. After quarantine, retain
+ * buffers until the driver proves retirement. Releasing a slot is a separate step.
+ * @see [Subsystem contract](storage.md)
  */
 class Lifecycle {
 public:
@@ -91,7 +101,7 @@ public:
     bool cancel(uint64_t generation);
     bool quarantine(uint64_t generation);
     bool finish(uint64_t generation, Error result);
-    ///< Only after device DMA and pending completion delivery have been retired.
+    /// Only after device DMA and pending completion delivery have been retired.
     bool retire(uint64_t generation);
     bool release(uint64_t generation);
 
@@ -121,6 +131,11 @@ struct Ticket {
  * its own lock around calls and owns every request buffer separately until
  * release succeeds. No callbacks or hardware waits occur under that lock.
  * One active command makes flush a fence for all earlier submitted requests.
+ *
+ * Bounded transport ledger for one active command and FIFO flush ordering.
+ * Keep request buffers alive separately from tickets. Inspect errors using the
+ * exact ticket generation; a stale slot number cannot identify a new request.
+ * @see [Subsystem contract](storage.md)
  */
 class Queue {
 public:

@@ -6,25 +6,39 @@ namespace kernel::user {
 struct Backing;
 enum class RegionKind : uint8_t { ordinary, shadow_stack, device, service, user_helper };
 
-// Intrusive half-open ranges. RegionIndex owns neither nodes nor backing.
-// Callers serialize mutations and keep nodes alive for readers. Address fields
-// may only change while a node is detached; permissions do not affect ordering.
+/**
+ * Intrusive half-open ranges. RegionIndex owns neither nodes nor backing.
+ * Callers serialize mutations and keep nodes alive for readers. Address fields
+ * may only change while a node is detached; permissions do not affect ordering.
+ *
+ * Nonowning address-range record; the address-space owner manages backing pins.
+ * Use half-open [begin,end) bounds. Tree links and cached subtree summaries are
+ * maintained by RegionIndex, not edited by callers while indexed.
+ * @see [Subsystem contract](task-scalability-plan.md)
+ */
 struct Region {
-    uintptr_t begin = 0, end = 0;
-    uint64_t offset = 0;
+    uintptr_t begin = 0, end = 0; ///< Half-open user virtual address range.
+    uint64_t offset = 0; ///< Byte offset into the associated backing object.
     unsigned permissions = 0;
-    Backing* backing = nullptr;
+    Backing* backing = nullptr; ///< Lifetime is managed by the enclosing address space.
     uint8_t protection_key = 0; // Address-space key; PKRU permissions are per thread.
     RegionKind kind = RegionKind::ordinary;
     Region* left = nullptr;
     Region* right = nullptr;
-    unsigned height = 1;
+    unsigned height = 1; ///< AVL balance metadata; updated by RegionIndex.
     uintptr_t first = 0, last = 0;
-    size_t gap = 0;
+    size_t gap = 0; ///< Cached largest internal free gap for allocation search.
 };
 
-// AVL ordering bounds lookup depth even for adversarial mmap layouts. Subtree
-// gaps permit allocation searches to skip densely populated address ranges.
+/**
+ * AVL ordering bounds lookup depth even for adversarial mmap layouts. Subtree
+ * gaps permit allocation searches to skip densely populated address ranges.
+ *
+ * Allocation-free region lookup and gap search over caller-owned nodes.
+ * Use under the address-space topology lease. Returned pointers are borrowed;
+ * removal detaches a record but does not release its backing or memory.
+ * @see [Subsystem contract](task-scalability-plan.md)
+ */
 class RegionIndex {
 public:
     RegionIndex() = default;

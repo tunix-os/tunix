@@ -49,7 +49,7 @@ struct Mutations {
 struct Filesystem {
     const char* name;
     long (*lookup)(Dentry&, const char*, Path&);
-    ///< Copy name, inode and next cookie under the backend directory lock.
+    /// Copy name, inode and next cookie under the backend directory lock.
     long (*entry)(File&, int64_t, tunix_dirent&);
     bool mountable = false;   ///< Explicit kernel backend publication, never user authority.
     bool mountpoints = false; ///< Stable dentry identity required for cover edges.
@@ -57,16 +57,16 @@ struct Filesystem {
     // callbacks cannot perform I/O or allocate; null retains the mode-only path.
     bool (*authorize)(const Node&, const security::Credentials&, unsigned) = nullptr;
     void (*metadata)(const Node&, tunix_stat&) = nullptr;
-    ///< May block under the resolver's topology read lease. Return the exact
-    // target length (without NUL) or a negative errno; never truncate.
+    /// May block under the resolver's topology read lease. Return the exact
+    /// target length (without NUL) or a negative errno; never truncate.
     long (*readlink)(const Node&, char*, size_t) = nullptr;
-    ///< Zero on a complete read, negative errno on failure.
-    // Explicit executable-image admission. Metadata and bytes stay immutable
-    // while the owning Path is pinned. Writable backends need an execution lease
-    // before implementing this contract; ordinary read() alone is insufficient.
+    /// Zero on a complete read, negative errno on failure.
+    /// Explicit executable-image admission. Metadata and bytes stay immutable
+    /// while the owning Path is pinned. Writable backends need an execution lease
+    /// before implementing this contract; ordinary read() alone is insufficient.
     long (*image_read)(const Node&, uint64_t, void*, size_t) = nullptr;
-    ///< Mutable sources atomically authorize/capture metadata and exclude writable
-    // open descriptions. Final end runs on the image reclaimer before Path release.
+    /// Mutable sources atomically authorize/capture metadata and exclude writable
+    /// open descriptions. Final end runs on the image reclaimer before Path release.
     long (*image_begin)(const Node&, const security::Credentials*, unsigned,
                         ImageMetadata&) = nullptr;
     void (*image_end)(const Node&) = nullptr;
@@ -91,8 +91,8 @@ struct Operations {
     void (*release)(File&);
     unsigned (*ready)(File&) = nullptr;
     ipc::PollSource* (*source)(File&) = nullptr;
-    ///< Overrides node metadata for per-open snapshots; also supplies anonymous metadata.
-    // Must not block or mutate the file position.
+    /// Overrides node metadata for per-open snapshots; also supplies anonymous metadata.
+    /// Must not block or mutate the file position.
     void (*stat)(File&, tunix_stat&) = nullptr;
     bool write_empty = false;  ///< Message sockets may enqueue an empty record.
     bool transferable = false; ///< Anonymous leaf objects only; no outgoing file references.
@@ -105,14 +105,14 @@ struct Operations {
     long (*sync)(File&) = nullptr;
     long (*read_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
     long (*write_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
-    ///< Nonfailing post-publication notification, outside namespace/table locks.
-    // Unlike open(), this never runs for a descriptor installation rollback.
+    /// Nonfailing post-publication notification, outside namespace/table locks.
+    /// Unlike open(), this never runs for a descriptor installation rollback.
     void (*opened)(File&, unsigned) = nullptr;
-    ///< Fallible preparation after pathname authorization/topology unlock, before
-    // descriptor publication. The owning Path pins the resolved object across
-    // rename/detach. Service backends may wait here without namespace/table locks;
-    ///< release() must reclaim partial state on any failure. Unlike opened(), this
-    // runs before the descriptor is visible and cannot report success early.
+    /// Fallible preparation after pathname authorization/topology unlock, before
+    /// descriptor publication. The owning Path pins the resolved object across
+    /// rename/detach. Service backends may wait here without namespace/table locks;
+    /// release() must reclaim partial state on any failure. Unlike opened(), this
+    /// runs before the descriptor is visible and cannot report success early.
     long (*open_unlocked)(File&, unsigned, const security::Credentials&) = nullptr;
 };
 

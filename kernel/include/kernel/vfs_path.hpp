@@ -25,6 +25,11 @@ void release(MountView*);
  * ancestry, attachment and backing filesystem alive independently.
  * Copy under the publisher's lock; drop displaced paths after unlocking because
  * the final release can reclaim backend storage. No bind mounts are supported.
+ *
+ * Owning location value: the same dentry in two views is not the same location.
+ * Copy to retain ownership, move to transfer it, and use adopt only when handing
+ * in an already-owned dentry pin. Raw accessors borrow for the Path lifetime.
+ * @see [Subsystem contract](mount-namespaces.md)
  */
 class Path {
 public:

@@ -21,14 +21,14 @@ enum class Operation : uint32_t { transform = 1, counter };
 enum class Outcome : uint32_t { none, done, failed, cancelled, expired };
 
 struct Identity {
-    uint64_t instance;
-    uint64_t connection;
+    uint64_t instance; ///< Exact service incarnation, not a transferable capability.
+    uint64_t connection; ///< Connection identity established by the setup exchange.
 };
 
 struct Key {
-    uint64_t request;
-    uint64_t generation;
-    uint32_t slot;
+    uint64_t request; ///< Request identity within one connection.
+    uint64_t generation; ///< Slot incarnation; stale completions cannot claim a reused slot.
+    uint32_t slot; ///< Bounded payload/ledger index.
 };
 
 /**
@@ -41,7 +41,7 @@ struct Record {
     uint32_t code{};
     uint32_t input_size{};
     uint32_t output_size{};
-    uint64_t start_deadline{};
+    uint64_t start_deadline{}; ///< Monotonic start deadline when deadline_flag is present.
     uint32_t flags{};
     uint32_t inline_size{};
 };

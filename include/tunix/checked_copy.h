@@ -1,3 +1,11 @@
+/** @file
+ * Recoverable application-buffer copying, not an IPC transaction primitive.
+ * The caller still owns synchronization, range lifetime and protocol validation.
+ * A failed copy may alter a prefix; do not replay an accepted request solely
+ * because copying its result faulted. Overlapping ranges are unsupported.
+ * @see [Checked-copy contract](checked-copy.md)
+ * @see [Native service author guide](native-services.md)
+ */
 #pragma once
 #include <stddef.h>
 

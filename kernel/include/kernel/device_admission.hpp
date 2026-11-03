@@ -6,15 +6,15 @@ namespace kernel::device {
 enum DmaAccess : uint8_t { device_read = 1, device_write = 2 };
 
 struct DeviceLimits {
-    uint64_t dma_bytes = 0;
-    Range iova{};
+    uint64_t dma_bytes = 0; ///< Maximum charged DMA backing bytes.
+    Range iova{}; ///< Allowed device-visible address interval, not a CPU mapping.
     uint32_t dma_objects = 0, irq_routes = 0;
-    uint8_t dma_access = 0;
+    uint8_t dma_access = 0; ///< Allowed device-read/device-write directions.
 };
 
 struct RegisterRegion {
-    uint64_t offset = 0, bytes = 0;
-    uint8_t bar = 0;
+    uint64_t offset = 0, bytes = 0; ///< Reviewed byte extent within the selected BAR.
+    uint8_t bar = 0; ///< PCI BAR index; does not itself authorize mapping.
     bool writable = false;
 };
 
@@ -46,7 +46,7 @@ bool within(const DeviceLimits& requested, const DeviceLimits& ceiling);
 struct GroupAuthority {
     uint64_t epoch = 0, manager = 0;
     uint16_t group = 0;
-    const DevicePolicy* policy = nullptr;
+    const DevicePolicy* policy = nullptr; ///< Borrowed immutable reviewed profile.
     DeviceLimits limits{};
 };
 
@@ -79,6 +79,11 @@ class GroupClaims;
 /**
  * Caller-owned and nonmovable. Pins to policy/catalog/lifecycle/engine and cleanup
  * ownership must outlive this record. Destruction never releases an owned group.
+ *
+ * Non-RAII record of exclusive whole-group ownership.
+ * Acquire through GroupClaims, close admission before teardown, and release only
+ * after the associated lifecycle proves reclamation and device reuse.
+ * @see [Subsystem contract](device-protection.md)
  */
 class GroupLease {
 public:
@@ -111,6 +116,11 @@ private:
  * A lease reserves the entire group before setup. Revalidate before publishing
  * descriptors/starting hardware, under the same ownership serialization. This
  * gate alone grants no MMIO/DMA access and performs no reset.
+ *
+ * Common authority gate shared by reviewed kernel and userspace device owners.
+ * Keep the discovery/catalog and provider evidence pinned, and serialize the
+ * acquire/revalidate/publication sequence externally. Scope does not imply DMA.
+ * @see [Subsystem contract](device-protection.md)
  */
 class GroupClaims {
 public:
@@ -120,8 +130,8 @@ public:
     bool initialize(const pci::Discovery&, const pci::Catalog&);
     AdmissionError acquire(const GroupAuthority&, uint64_t record, const DeviceLimits&,
                            AdmissionProvider, Lifecycle&, GroupLease&);
-    ///< Preparing only; repeat live evidence before committing descriptor or
-    // hardware publication. Failure revokes but retains the existing lease.
+    /// Preparing only; repeat live evidence before committing descriptor or
+    /// hardware publication. Failure revokes but retains the existing lease.
     AdmissionError revalidate(const GroupAuthority&, AdmissionProvider, GroupLease&);
     bool close(GroupLease&);
     bool release(GroupLease&); ///< Bound lifecycle must prove reclamation AND reuse.

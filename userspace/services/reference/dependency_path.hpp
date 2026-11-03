@@ -7,9 +7,13 @@ struct ServiceNode {
     uint64_t instance{};
 };
 
-// Trusted composition metadata, not authority or a distributed cycle detector.
-// The launcher records the entire known chain, including the leaf. Each runtime
-// checks its own suffix against its process and authenticated immediate peer.
+/**
+ * Bounded launcher-known dependency chain, including the leaf. Each runtime
+ * validates its suffix against its process and authenticated immediate peer.
+ * This trusted composition metadata grants no authority and cannot detect cycles
+ * hidden in application code or undeclared services.
+ * @see [Dependency contracts](service-dependencies.md)
+ */
 struct DependencyPath {
     static constexpr unsigned limit = 8;
     unsigned count{};

@@ -38,9 +38,9 @@ struct Config {
     // asynchronous work before returning; false publishes FAILED without replay.
     bool (*transform)(void*, const uint8_t*, uint32_t, uint8_t*){};
     void* transform_context{};
-    ///< Optional dispatcher-owned asynchronous transform forwarding. Exclusively
-    // borrow a connected, idle client until return; no other thread/callback may
-    // touch it. Incompatible with transform. Runtime abandons it on teardown.
+    /// Optional dispatcher-owned asynchronous transform forwarding. Exclusively
+    /// borrow a connected, idle client until return; no other thread/callback may
+    /// touch it. Incompatible with transform. Runtime abandons it on teardown.
     ServiceClient* transform_dependency{};
     DependencyPath dependency_path{};
     uint64_t instance{1};
@@ -66,7 +66,7 @@ struct Config {
 #if TUNIX_PERF_TESTS
 struct TransportStatistics {
     // Poll attempts include the dispatcher's combined event/FD wait calls;
-    ///< neither count proves that the thread actually parked.
+    /// neither count proves that the thread actually parked.
     uint64_t sends{}, receives{}, polls{}, sent_bytes{}, received_bytes{};
 };
 #endif
@@ -85,8 +85,8 @@ struct Statistics {
     tunix_thread_stats worker_execution{}, dispatcher_execution{};
     TransportStatistics transport{};
     tunix_wake_stats worker_wakes{}, dispatcher_wakes{};
-    ///< Whole-runtime samples, including warmup and teardown. Wall-clock intervals,
-    // not CPU time or scheduler wake-to-run latency.
+    /// Whole-runtime samples, including warmup and teardown. Wall-clock intervals,
+    /// not CPU time or scheduler wake-to-run latency.
     uint64_t dependency_queue_samples{}, dependency_queue_ns{}, dependency_queue_max_ns{};
     uint64_t dependency_publish_ns{}, dependency_publish_max_ns{};
     uint64_t dependency_samples{}, dependency_wait_ns{}, dependency_wait_max_ns{};
