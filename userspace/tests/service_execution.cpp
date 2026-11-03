@@ -84,6 +84,10 @@ void fill_notification(void* context, int fd) {
 
 void gate(void* context, Gate stage, Identity identity, Key key) {
     auto& gates = *static_cast<Gates*>(context);
+    if (gates.race == 9 && stage == Gate::dependency_submitted) {
+        const uint8_t byte = 'D';
+        check(write(gates.events, &byte, 1) == 1, "dependency continuation admitted");
+    }
     if (gates.race == 4 && stage == Gate::committed && key.request == 1) {
         const uint8_t byte = 'C';
         check(write(gates.events, &byte, 1) == 1, "counter committed before service death");
@@ -124,11 +128,15 @@ void gate(void* context, Gate stage, Identity identity, Key key) {
         const uint8_t byte = 'D';
         check(write(gates.events, &byte, 1) == 1, "terminal queued without client consumption");
     }
-    if ((!gates.race || gates.race == 6 || gates.race == 7) && stage == Gate::claimed &&
+    if ((!gates.race || gates.race == 6 || gates.race == 7 || gates.race == 10) && stage == Gate::claimed &&
         identity.connection == 1 && key.request <= 2) {
         const uint8_t byte = uint8_t(key.request);
         check(write(gates.events, &byte, 1) == 1, "publish worker gate");
         check(read_byte(gates.unblock) == 1, "release worker gate");
+    }
+    if (gates.race == 10 && stage == Gate::accepted && key.request == max_slots) {
+        const uint8_t byte = 'A';
+        check(write(gates.events, &byte, 1) == 1, "all downstream requests accepted");
     }
     if ((gates.race == 6 || gates.race == 7) && stage == Gate::accepted && key.request == 3) {
         const uint8_t byte = 'A';
@@ -156,7 +164,8 @@ struct Harness {
 };
 
 Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0,
-              int existing_scope = -1, bool fail_snapshot = false, bool shared_completion = true) {
+              int existing_scope = -1, bool fail_snapshot = false, bool shared_completion = true,
+              Harness* downstream = nullptr, bool shared_dependency = false) {
     static uint64_t next_instance = 73;
     const uint64_t instance = next_instance++;
     const int scope = existing_scope >= 0 ? fcntl(existing_scope, F_DUPFD_CLOEXEC, 0)
@@ -173,6 +182,21 @@ Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0
         close(events[0]);
         close(unblock[1]);
         close(resume[1]);
+        ServiceClient dependency;
+        if (downstream) {
+            close(downstream->stop);
+            close(downstream->report);
+            close(downstream->events);
+            close(downstream->unblock);
+            close(downstream->resume);
+            const int error = shared_dependency
+                ? dependency.connect_shared(downstream->scope, "reference", downstream->instance,
+                                             downstream->pid)
+                : dependency.connect(downstream->scope, "reference", downstream->instance,
+                                      downstream->pid);
+            check(!error, "connect declared downstream service");
+            close(downstream->scope);
+        }
         const int listener = tunix_service_listen(scope, "reference",
                                                   SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 4);
         check(listener >= 0, "publish reference listener");
@@ -184,6 +208,11 @@ Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0
         config.budget.requests = request_limit;
         config.fail_snapshot_allocation = fail_snapshot;
         config.shared_completion_event = shared_completion && race != 8;
+        if (downstream) {
+            config.transform_dependency = &dependency;
+            config.dependency_path = {2, {{getpid(), instance},
+                                         {downstream->pid, downstream->instance}}};
+        }
         Gates gates{events[1], unblock[0], resume[0], race};
         if (gates_enabled) {
             config.gate = gate;
@@ -1571,6 +1600,144 @@ void shared_bulk_clients() {
           "bounded shared bulk accounting");
 }
 
+void dependency_admission() {
+    auto leaf = start(false);
+    const pid_t child = fork();
+    check(child >= 0, "dependency admission child");
+    if (!child) {
+        ServiceClient dependency;
+        open_client(dependency, leaf);
+        const int scope = tunix_service_scope(O_CLOEXEC);
+        int stop[2];
+        check(scope >= 0 && !pipe2(stop, O_CLOEXEC), "dependency admission resources");
+        const int listener = tunix_service_listen(scope, "bad-path",
+            SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 4);
+        check(listener >= 0, "dependency admission listener");
+        Config config{};
+        config.transform_dependency = &dependency;
+        config.dependency_path = {2, {{getpid(), config.instance}, {leaf.pid, leaf.instance + 1}}};
+        Statistics statistics{};
+        check(run_service(listener, stop[0], config, statistics) == EINVAL &&
+                  !statistics.workers_started && dependency.descriptor() >= 0 && dependency.idle(),
+              "wrong downstream incarnation refused before consuming borrowed client");
+        check(tunix_service_connect(scope, "bad-path", SOCK_NONBLOCK) == -1 && errno == ENOENT,
+              "invalid composition retires listener");
+        RequestToken token;
+        RequestResult result{};
+        const uint8_t input = 0x2a;
+        check(!dependency.submit(Operation::transform, &input, 1, 1, token) &&
+                  !dependency.wait(token, result, wait_deadline()) &&
+                  result.state == RequestState::terminal && result.outcome == Outcome::done &&
+                  result.size == 1 && result.data[0] == (input ^ 0x5a) && !dependency.release(token),
+              "validation failure preserves unused dependency ownership");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "dependency admission cleanup");
+    check(finish(leaf).completed == 1, "admission failure has no hidden downstream request");
+}
+
+void dependency_execution() {
+    const unsigned baseline = available_shared_objects();
+    for (unsigned scenario = 0; scenario < 6; ++scenario) {
+        const bool shared = scenario >= 3;
+        const unsigned ending = scenario % 3; // complete, provider death, frontend stop
+        {
+            auto leaf = start(true, 32, 10);
+            auto front = start(true, 32, 9, -1, false, true, &leaf, shared);
+            ServiceClient client;
+            open_client(client, front, shared);
+            RequestToken tokens[max_slots];
+            uint8_t input[32];
+            for (unsigned i = 0; i < max_slots; ++i) {
+                memset(input, i, sizeof(input));
+                check(!client.submit(Operation::transform, input, sizeof(input), sizeof(input),
+                                     tokens[i]), "pipeline dependent transform");
+            }
+            for (unsigned i = 0; i < max_slots; ++i)
+                check(read_byte(front.events) == 'D', "all continuations admitted without workers");
+            unsigned observed = 0;
+            for (unsigned i = 0; i < 3; ++i) {
+                const auto event = read_byte(leaf.events);
+                check(event == 1 || event == 2 || event == 'A', "downstream ownership gates");
+                observed |= event == 'A' ? 4 : 1u << (event - 1);
+            }
+            check(observed == 7, "downstream accepted all requests with both workers held");
+            RequestResult result{};
+            check(client.wait(tokens[0], result, monotonic_ns() + 1000000) == -1 &&
+                      errno == ETIMEDOUT, "local timeout retains dependent request");
+            check(!client.cancel(tokens[0]), "cancel executing dependency is not a rollback");
+
+            // All downstream credits are held, but local work/control retain
+            // independent capacity. This would deadlock a synchronous worker pool.
+            ServiceClient local;
+            open_client(local, front, shared);
+            RequestToken counter;
+            check(!local.submit(Operation::counter, nullptr, 0, 8, counter) &&
+                      !local.wait(counter, result, wait_deadline()) &&
+                      result.state == RequestState::terminal && result.outcome == Outcome::done,
+                  "local worker progresses while every dependency credit is held");
+            check(!local.release(counter), "release independent local result");
+            RequestToken queued;
+            check(!local.submit(Operation::transform, input, sizeof(input), sizeof(input), queued),
+                  "accept queued dependency above downstream capacity");
+            check(!local.cancel(queued) && !local.wait(queued, result, wait_deadline()) &&
+                      result.state == RequestState::terminal && result.outcome == Outcome::cancelled,
+                  "unstarted dependency cancels without downstream publication");
+            check(!local.release(queued), "release cancelled dependent request");
+
+            Statistics statistics{};
+            if (ending == 1)
+                kill_service(leaf);
+            else if (ending == 2)
+                statistics = finish(front); // Must not wait for the held provider.
+            else
+                release_workers(leaf);
+            for (unsigned i = 0; i < max_slots; ++i) {
+                check(!client.wait(tokens[i], result, wait_deadline()), "dependent request resolves");
+                if (ending) {
+                    check(result.state == RequestState::unknown,
+                          "loss/stop preserves unknown accepted effects");
+                } else {
+                    check(result.state == RequestState::terminal && result.outcome == Outcome::done &&
+                              result.size == sizeof(input), "dependent continuation returns output");
+                    for (unsigned j = 0; j < sizeof(input); ++j)
+                        check(result.data[j] == (i ^ 0x5a), "dependent output snapshot");
+                }
+                check(!client.release(tokens[i]), "retire dependent client token");
+            }
+            if (ending == 1) {
+                RequestToken unsent;
+                check(!local.submit(Operation::transform, input, sizeof(input), sizeof(input), unsent) &&
+                          !local.wait(unsent, result, wait_deadline()) &&
+                          result.state == RequestState::terminal && result.outcome == Outcome::failed &&
+                          !local.release(unsent),
+                      "lost dependency fails new unsubmitted work without reconnect or replay");
+            }
+            client.abandon();
+            local.abandon();
+            if (ending != 2)
+                statistics = finish(front);
+            check(statistics.dependency_submitted == max_slots &&
+                      statistics.peak_dependencies == max_slots &&
+                      statistics.dependency_unknown == (ending ? max_slots : 0) &&
+                      statistics.counter == 1 && statistics.cancelled == 1,
+                  "bounded dependency credits, local work and unknown accounting");
+            if (ending != 1) {
+                if (ending == 2)
+                    release_workers(leaf);
+                const auto backend = finish(leaf);
+                check(backend.accepted == max_slots &&
+                          (ending ? backend.completed >= 2 : backend.completed == max_slots),
+                      "downstream ownership retires after its workers quiesce");
+            }
+        }
+        check(available_shared_objects() == baseline, "dependency shutdown restores shared quota");
+    }
+    printf("userspace: asynchronous service dependencies, cancellation and loss passed\n");
+}
+
 }
 
 extern "C" void service_execution_tests() {
@@ -1612,6 +1779,8 @@ extern "C" void service_execution_tests() {
     shared_client_death();
     inherited_endpoint_lifetime();
     shared_bulk_clients();
+    dependency_admission();
+    dependency_execution();
     mixed_client_progress(false);
     mixed_client_progress(true);
     printf("userspace: service mixed-client progress passed\n");

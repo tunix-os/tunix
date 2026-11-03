@@ -1,4 +1,5 @@
 #include "../userspace/services/reference/state.hpp"
+#include "../userspace/services/reference/dependency_path.hpp"
 
 #include <assert.h>
 #include <stdio.h>
@@ -362,7 +363,43 @@ void out_of_order_and_capacity() {
 
 }
 
+void dependency_policy() {
+    DependencyPath path{3, {{10, 1}, {20, 2}, {30, 3}}};
+    assert(path.valid({10, 1}, {20, 2}));
+    assert(!path.valid({10, 2}, {20, 2}));
+    assert(!path.valid({10, 1}, {20, 3}));
+    path.nodes[2] = {10, 4}; // Even another instance in the same process is a cycle.
+    assert(!path.valid({10, 1}, {20, 2}));
+    path.count = DependencyPath::limit + 1;
+    assert(!path.valid({10, 1}, {20, 2}));
+    path.count = 1;
+    assert(!path.valid({10, 1}, {20, 2}));
+
+    Budget budget(generous);
+    Ledger ledger(budget, identity, 2, 256);
+    const auto request = submission();
+    assert(ledger.prepare(request) == Result::ok);
+    assert(ledger.accept(request.key) == Result::ok);
+    assert(ledger.requeue_unstarted(request.key) == Result::wrong_state);
+    assert(ledger.claim(request.key, 0) == Result::ok);
+    const auto charge = budget.usage();
+    assert(ledger.requeue_unstarted(request.key) == Result::ok);
+    assert(budget.usage().requests == charge.requests && budget.usage().bytes == charge.bytes);
+    assert(ledger.cancel(request.key) == Result::ok);
+    assert(ledger.requeue_unstarted(request.key) == Result::wrong_state);
+    deliver_release(ledger, request.key);
+    const auto second = submission(2, 1);
+    assert(ledger.prepare(second) == Result::ok && ledger.accept(second.key) == Result::ok);
+    assert(ledger.claim(second.key, 0) == Result::ok);
+    ledger.disconnect();
+    assert(ledger.requeue_unstarted(second.key) == Result::wrong_state);
+    assert(ledger.finish(second.key, Outcome::failed, 0) == Result::ok);
+    assert(ledger.discard(second.key) == Result::ok);
+    empty(budget);
+}
+
 int main() {
+    dependency_policy();
     wire_validation();
     setup_validation();
     acceptance_and_release();

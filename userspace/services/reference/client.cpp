@@ -28,6 +28,8 @@ int ServiceClient::connect(int scope, const char* name, uint64_t instance, pid_t
         return fail(EBUSY);
     }
     fd_ = connect_copied(scope, name, instance, server, session_, timeout_ms, expected_uid);
+    if (fd_ >= 0)
+        peer_pid_ = server;
     return fd_ < 0 ? -1 : 0;
 }
 
@@ -38,7 +40,23 @@ int ServiceClient::connect_shared(int scope, const char* name, uint64_t instance
     }
     fd_ = service_reference::connect_shared(scope, name, instance, server, session_, pool_,
                                             payload_bytes, timeout_ms, expected_uid);
+    if (fd_ >= 0)
+        peer_pid_ = server;
     return fd_ < 0 ? -1 : 0;
+}
+
+unsigned ServiceClient::available() const {
+    unsigned count = 0;
+    for (unsigned i = 0; i < session_.slots; ++i)
+        count += !pending_[i].used && pending_[i].generation;
+    return count;
+}
+
+bool ServiceClient::idle() const {
+    for (const auto& pending : pending_)
+        if (pending.used)
+            return false;
+    return true;
 }
 
 const ServiceClient::Pending* ServiceClient::find(RequestToken token) const {

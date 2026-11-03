@@ -58,6 +58,9 @@ public:
     Result reject_preparation(Key key);
     Result accept(Key key);
     Result claim(Key key, uint64_t monotonic_now);
+    // Sole executing owner, before any effect/publication: a definitive EAGAIN
+    // may return a claim to the queue. Never use after an ambiguous submission.
+    Result requeue_unstarted(Key key);
     Result cancel(Key key);
     Result finish(Key key, Outcome outcome, uint32_t output_size);
     Result acknowledge(Key key);

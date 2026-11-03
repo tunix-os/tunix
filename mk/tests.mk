@@ -69,6 +69,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
 	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
+	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: shared rings passed' \
 	  --require 'userspace: SysV semaphore sets passed' \
 	  --require 'userspace: SysV typed messages passed' \
@@ -580,6 +581,7 @@ test-service-launch-uefi: check-qemu
 	  --expect 'keytest: ready>' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
+	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
 	  --require 'userspace: bounded service execution passed'
 SERVICE_TEST_CPUS ?= 2
@@ -595,6 +597,7 @@ test-service-execution: check-qemu
 	  --expect-any 'service-execution: FAILED' \
 	  --expect 'keytest: ready>' --require 'userspace: bounded service execution passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
+	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
@@ -610,7 +613,7 @@ test-service-execution: check-qemu
 	  --require 'userspace: CET return/store/WRSS enforcement passed' \
 	  --require 'userspace: scoped services/recovery passed' --require 'userspace: shared rings passed'
 
-$(BUILD_DIR)/tests/service_state_test: tests/service_state_test.cpp $(SERVICE_STATE_SOURCES) userspace/services/reference/protocol.hpp userspace/services/reference/state.hpp
+$(BUILD_DIR)/tests/service_state_test: tests/service_state_test.cpp $(SERVICE_STATE_SOURCES) userspace/services/reference/protocol.hpp userspace/services/reference/state.hpp userspace/services/reference/dependency_path.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -686,12 +689,13 @@ test-service-demo test-service-demo-uefi: check-qemu
 	$(MAKE) $(if $(filter test-service-demo-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/service-demo" BASH=0 SERVICE_DEMO=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/service-demo/images/tunix$(if $(filter test-service-demo-uefi,$@),-uefi).img" \
 	  $(if $(filter test-service-demo-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
-	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --memory "$(SERVICE_TEST_MEMORY)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect-any 'service-demo: FAILED' --expect-any 'userspace: FAILED' --expect 'keytest: ready>' \
 	  --require 'service-demo: starting wait=AUTO self-tests=0' \
 	  --require 'service-demo: copied passed requests=17 payload=1024' \
 	  --require 'service-demo: shared passed requests=17 payload=65536' \
 	  --require 'service-demo: clean shutdown workers=2 requests=34' \
+	  --require 'service-demo: dependency chain passed' \
 	  --require 'service-demo: passed' --require 'init: service demo exited cleanly'
 
 SERVICE_BENCH_OUTPUT ?= $(BUILD_DIR)/service-benchmark/results

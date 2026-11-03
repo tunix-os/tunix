@@ -134,8 +134,27 @@ Masked AUTO recorded zero hardware attempts in both workers and dispatcher.
 These counters establish execution, not latency or time actually parked. Evidence
 is under `build/completion-*.log`.
 
-Next: step 3's bounded asynchronous dependency/continuation ownership, then
-measurements and optional adapter code lifetime. Cross-provider shared controls
-need separate admitted lifetime and authority; no writable event is shared across
-untrusted providers. UINTR remains unavailable on this host, and these functional
-runs do not establish physical N100 WAITPKG behavior or a performance result.
+Step 3 now has a bounded reference pipeline: [service dependencies](service-dependencies.md)
+uses eight dispatcher-owned continuations over one explicitly connected provider.
+Declared acyclic path validation, queued cancellation, unknown-result propagation
+and stop-before-provider-quiescence preserve the existing ownership boundaries.
+Local workers remain independent; synchronous client/libc wrappers are unchanged.
+This initial implementation forwards transforms and retains copied control with
+copied/shared payloads; it does not add arbitrary fan-out callbacks or a dynamic
+dependency graph. See the dedicated contract for trusted-path limitations.
+
+Pipeline validation passed the full host suite, BIOS userspace,
+required-MWAITX/AUTO/masked BIOS service execution, required-MWAITX UEFI, and the
+BIOS/UEFI production demo. The
+UEFI required run recorded 1796 worker and 3104 dispatcher hardware attempts,
+with zero PAUSE fallback; masked AUTO recorded zero hardware attempts. Production
+forwarded 32 transforms with a peak of eight continuations and reclaimed both
+services' logical credits. The demo targets now use SERVICE_TEST_MEMORY=512M for
+OVMF/GRUB image-loading headroom; the old 128M UEFI profile failed before kernel
+entry. Logs are under `build/dependency-*.log`; no performance claim follows.
+
+Next: measure queue/dependency/wake-to-run costs and implement optional adapter
+code lifetime. Cross-provider shared controls need
+separate admitted lifetime and authority; no writable event is shared across
+untrusted providers. UINTR remains unavailable on this host, and functional runs
+do not establish physical N100 WAITPKG behavior or a performance result.

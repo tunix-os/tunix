@@ -15,6 +15,12 @@ and eligible NIC services. `reference/client.{hpp,cpp}` supplies bounded pending
 request tokens over copied or shared payloads. `reference/pool.{hpp,cpp}` owns
 attenuated shared objects, mappings, and OFFER transfer/validation.
 
+`Config::transform_dependency` optionally forwards transforms through an exclusively
+borrowed, connected client. The dispatcher owns eight bounded continuations while
+workers remain available for local operations. Read [the dependency contract](../../docs/service-dependencies.md)
+for declared paths, cancellation, uncertainty and teardown; do not call blocking
+client waits from a service operation callback.
+
 Construct a ledger only after authenticated setup succeeds. One private mutex
 must serialize a budget and all its ledgers, including entry inspection. Retain
 no returned entry pointer beyond that scope. The fixed entries themselves are
@@ -268,12 +274,14 @@ is object-accounting evidence, not a whole-kernel physical-page leak proof.
 ## Selectable production demo
 
 `/bin/service-demo [copied|shared|both]` is an embedded static PIE; the default is
-both modes. It starts one confined service with two fixed workers and one child
-client per selected mode. Each client pipelines sixteen transforms through eight
-slots, then submits a counter operation. Copied payloads are 1 KiB and shared
-payloads 64 KiB. The supervisor checks child statuses, asks the service to stop by
-closing its shutdown pipe, joins it, and verifies the operation counts and empty
-logical credits. This is a functional demonstration, not a benchmark.
+both modes. It starts a confined frontend and leaf with two workers each and one
+child client per selected mode. Each client pipelines sixteen transforms through
+eight slots, then submits a frontend-local counter. The frontend uses bounded
+asynchronous continuations over a shared-payload connection to the leaf. Client
+payloads are 1 KiB copied or 64 KiB shared. The supervisor checks child statuses,
+stops and joins the frontend before the leaf, and verifies both services' operation
+counts and empty logical credits. Clients receive no leaf capability. This is a
+functional demonstration, not a benchmark.
 
 ```sh
 # In the native shell:

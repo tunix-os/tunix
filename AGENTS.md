@@ -213,6 +213,15 @@ page/object charged to existing quotas); Config::shared_completion_event=false
 explicitly selects the pipe backend. Capture before scanning, join all producers
 before unmapping, and preserve absolute setup deadlines. Clients never receive
 this aggregate. Its combined-wait count is separate from libc futex park counts.
+Read `docs/service-dependencies.md` before changing dependent execution. An
+exclusive preconnected client and declared acyclic path enable eight bounded
+dispatcher continuations; workers never claim those transforms. Path metadata
+does not grant authority or attest arbitrary peer dependency graphs. Only a
+definitive unpublished EAGAIN permits requeue; loss closes affected upstream
+connections with unknown outcomes. Copy results before RELEASE, retain executing
+ledger backing until local retirement, and abandon dependencies before worker
+joins on shutdown. Run host state tests, live wait profiles and the production
+service demo's two-service chain after lifecycle changes.
 
 Follow `docs/mount-namespaces-plan.md`. Approved scope: all threads in a Process
 share its filesystem view; switching requires exactly one kernel-visible thread
@@ -419,8 +428,9 @@ since tunix has no global-constructor runtime.
 
 `/bin/service-demo [copied|shared|both]` is an embedded static PIE. `SERVICE_DEMO=1`
 runs it before the normal shell/keytest launch; the default is zero. It launches a
-confined service with two workers and independent copied/shared clients, validates
-outputs, joins children and verifies empty logical request credits. Use
+confined frontend and leaf, each with two workers, plus independent copied/shared
+clients. Transforms use the bounded dependency pipeline; counters stay local to
+the frontend. It validates outputs, joins both services and verifies empty credits. Use
 `make -j2 test-service-demo` and `test-service-demo-uefi` for SELF_TESTS=0,
 SCHED_DEBUG=0, PERF_TESTS=0 execution on two vCPUs. Production uses libc AUTO;
 explicit WAITPKG/MWAITX execution counters remain in `test-service-execution`.

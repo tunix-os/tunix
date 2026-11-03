@@ -149,6 +149,17 @@ Result Ledger::claim(Key key, uint64_t monotonic_now) {
     return Result::ok;
 }
 
+Result Ledger::requeue_unstarted(Key key) {
+    Entry* e;
+    const Result found = find(key, e);
+    if (found != Result::ok)
+        return found;
+    if (closed_ || e->phase != Phase::executing)
+        return Result::wrong_state;
+    e->phase = Phase::queued;
+    return Result::ok;
+}
+
 Result Ledger::cancel(Key key) {
     Entry* e;
     const Result found = find(key, e);

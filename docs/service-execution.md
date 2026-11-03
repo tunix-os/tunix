@@ -1,6 +1,7 @@
 # Service execution contract and implementation scope
 
-Status: copied/shared runtime, bounded client and production demo implemented,
+Status: copied/shared runtime, bounded client, asynchronous dependency pipeline
+and production demo implemented,
 with setup-failure, lifecycle and mixed-load coverage plus pinned whole-service
 baselines. Protocol/state helpers have focused host coverage; the
 dispatcher and fixed workers have guest integration coverage, including local wait
@@ -9,8 +10,8 @@ attribution and longer sustained-tail studies remain. This is the first
 software milestone of
 [the kernel/userspace architecture](userspace-kernelspace-split.md), using the
 existing [IPC](ipc.md), [descriptor authority](vfs.md#descriptor-authority), and
-ordinary CPU-local EEVDF scheduler. It introduces no syscall,
-priority donation, device grant, networking API, or filesystem implementation.
+ordinary CPU-local EEVDF scheduler. It introduces no priority donation, device
+grant, networking API, or filesystem implementation.
 
 ## Implemented software scope
 
@@ -275,6 +276,17 @@ notification authority and ownership using the combined wait, and prove idle
 closure and restart behavior. Its current end-to-end measurements include control
 syscalls; it does not claim a syscall-free request path.
 
+## Dependent operations
+
+An optional [asynchronous dependency](service-dependencies.md) forwards transforms
+through one explicitly configured `ServiceClient`. Eight dispatcher-owned
+continuations retain exact request and lease identities while local workers stay
+available. Full downstream slots leave overflow queued and cancellable. The
+provider FD joins the combined wait; no worker blocks on another service and no
+periodic scan is added. Unknown provider outcomes close affected upstream
+connections without replay. Declared paths are trusted composition metadata,
+not a new authority or proof of arbitrary application deadlock freedom.
+
 ## Disconnect, shutdown, and restart
 
 EOF/shutdown describes the endpoint's lifetime, not an arbitrary process's life.
@@ -536,18 +548,19 @@ This covers the reference-lifetime distinction in S11, without process-death
 notification or remote-map revocation.
 
 `/bin/service-demo [copied|shared|both]` is a separately embedded static PIE.
-It launches one confined service and independent clients for the selected modes.
-Each client performs sixteen transforms and one counter operation. The supervisor
-checks results and statuses, closes its shutdown pipe, joins the service's two
-workers and validates empty logical credits. It discards unrelated inherited
-handles before setup; clients close supervisor pipe handles. Every invocation
-has a fresh scope with one service instance, without replay or restart.
+It launches a confined frontend and leaf with two workers each, plus independent
+clients for the selected modes. Each client performs sixteen dependent transforms
+and one frontend-local counter operation. The supervisor checks results and
+statuses, stops and joins the frontend before the leaf, and validates empty
+logical credits in both. It discards unrelated inherited handles before setup;
+clients retain no leaf scope or supervision handles. Every invocation uses fresh
+scopes and instances, without replay or restart.
 `SERVICE_DEMO=1` selects it before the usual shell/keytest launch; the default zero
 preserves normal startup. It can also be invoked from Bash directly.
 
 `make -j2 test-service-demo` and `test-service-demo-uefi` force SELF_TESTS=0,
 SCHED_DEBUG=0 and PERF_TESTS=0, reuse the bounded smoke runner, and require both
-client completion markers, service shutdown, init's successful reap and the
+client completion markers, dependency-chain completion, service shutdown, init's successful reap and the
 keytest prompt. Test gates, diagnostic wait overrides and attempt counters are
 absent; production uses libc AUTO. Explicit hardware-path evidence comes from the
 separate instrumented suite, not from the production boot alone. The ordinary

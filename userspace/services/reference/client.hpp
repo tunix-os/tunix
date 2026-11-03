@@ -41,6 +41,10 @@ public:
     int descriptor() const {
         return fd_;
     }
+    ServiceNode peer() const { return {peer_pid_, session_.identity.instance}; }
+    // Owner-only metadata, not a transport-readiness or successful-send promise.
+    unsigned available() const;
+    bool idle() const;
 
     // Nonblocking publication. Success creates a token, not proof of acceptance.
     // An ambiguous send closes the connection and creates an UNKNOWN token.
@@ -87,6 +91,7 @@ private:
     TransportStatistics transport_{};
 #endif
     int fd_{-1};
+    pid_t peer_pid_{};
     Session session_{};
     SharedPool pool_;
     uint64_t next_request_{1};

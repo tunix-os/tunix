@@ -2,6 +2,7 @@
 
 #include "state.hpp"
 #include "pool.hpp"
+#include "dependency_path.hpp"
 #include <tunix.h>
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 #include <tunix/sync.h>
@@ -12,6 +13,7 @@ namespace service_reference {
 constexpr unsigned connection_limit = 4;
 constexpr unsigned worker_limit = 2;
 constexpr unsigned dispatch_batch = 4;
+class ServiceClient;
 
 enum class Gate {
     accepted,
@@ -21,6 +23,7 @@ enum class Gate {
     delivered,
     drained,
     before_poll,
+    dependency_submitted,
     stopping,
     disconnected
 };
@@ -35,6 +38,11 @@ struct Config {
     // asynchronous work before returning; false publishes FAILED without replay.
     bool (*transform)(void*, const uint8_t*, uint32_t, uint8_t*){};
     void* transform_context{};
+    // Optional dispatcher-owned asynchronous transform forwarding. Exclusively
+    // borrow a connected, idle client until return; no other thread/callback may
+    // touch it. Incompatible with transform. Runtime abandons it on teardown.
+    ServiceClient* transform_dependency{};
+    DependencyPath dependency_path{};
     uint64_t instance{1};
     uid_t allowed_uid{};
     unsigned workers{worker_limit};
@@ -64,6 +72,7 @@ struct Statistics {
     uint64_t accepted{}, completed{}, cancelled{}, expired{}, rejected{}, disconnected{};
     uint64_t peak_requests{}, send_blocked{}, notification_full{}, counter{};
     uint64_t completion_waits{}, completion_event_wakes{};
+    uint64_t dependency_submitted{}, dependency_unknown{}, peak_dependencies{};
     Usage remaining{};
     unsigned workers_started{};
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS

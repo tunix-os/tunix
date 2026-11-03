@@ -143,7 +143,58 @@ bool client_run(int scope, pid_t server, bool shared) {
     return true;
 }
 
+// Start the leaf before the frontend. Each service owns a separate scope and
+// no client receives the leaf capability. The launcher records the known chain.
+bool start_leaf(Launcher& h) {
+    h.scope = tunix_service_scope(O_CLOEXEC);
+    if (!check(h.scope >= 0 && !pipe2(h.stop, O_CLOEXEC) && !pipe2(h.published, O_CLOEXEC) &&
+                   !pipe2(h.report, O_CLOEXEC), "leaf resources"))
+        return false;
+    h.server = fork();
+    if (!check(h.server >= 0, "leaf fork"))
+        return false;
+    if (!h.server) {
+        close_fd(h.stop[1]);
+        close_fd(h.published[0]);
+        close_fd(h.report[0]);
+        close(0);
+        const int listener = tunix_service_listen(h.scope, "leaf",
+            SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 1);
+        close_fd(h.scope);
+        for (int fd = 1; fd <= 2; ++fd) {
+            uint64_t rights;
+            if (!tunix_fd_rights_get(fd, &rights) &&
+                tunix_fd_rights_limit(fd, rights & (TU_RIGHT_WRITE | TU_RIGHT_STAT)))
+                child_fail("leaf diagnostic rights");
+        }
+        if (listener < 0 || tunix_device_rights_limit(0) || tunix_cap_enter())
+            child_fail("leaf confinement");
+        Config config{};
+        config.allowed_uid = geteuid();
+        const uint8_t byte = 1;
+        if (write(h.published[1], &byte, 1) != 1)
+            child_fail("leaf ready");
+        close_fd(h.published[1]);
+        Statistics statistics{};
+        if (run_service(listener, h.stop[0], config, statistics) ||
+            write(h.report[1], &statistics, sizeof(statistics)) != sizeof(statistics))
+            child_fail("leaf shutdown");
+        _exit(0);
+    }
+    close_fd(h.stop[0]);
+    close_fd(h.published[1]);
+    close_fd(h.report[1]);
+    uint8_t byte;
+    const bool ok = check(ready(h.published[0]) && read(h.published[0], &byte, 1) == 1 && byte == 1,
+                          "leaf readiness");
+    close_fd(h.published[0]);
+    return ok;
+}
+
 bool run(bool copied, bool shared) {
+    Launcher leaf;
+    if (!start_leaf(leaf))
+        return false;
     Launcher launcher;
     auto& h = launcher;
     h.scope = tunix_service_scope(O_CLOEXEC);
@@ -157,6 +208,12 @@ bool run(bool copied, bool shared) {
         return false;
     }
     if (!h.server) {
+        close_fd(leaf.stop[1]);
+        close_fd(leaf.report[0]);
+        ServiceClient dependency;
+        if (dependency.connect_shared(leaf.scope, "leaf", 1, leaf.server))
+            child_fail("connect leaf dependency");
+        close_fd(leaf.scope);
         close_fd(h.stop[1]);
         close_fd(h.published[0]);
         close_fd(h.report[0]);
@@ -180,6 +237,8 @@ bool run(bool copied, bool shared) {
         // Exactly one instance in this freshly created scope; no restart/replay.
         config.instance = 1;
         config.allowed_uid = geteuid();
+        config.transform_dependency = &dependency;
+        config.dependency_path = {2, {{getpid(), config.instance}, {leaf.server, 1}}};
         const uint8_t byte = 1;
         if (write(h.published[1], &byte, 1) != 1) {
             child_fail("publish ready");
@@ -211,6 +270,9 @@ bool run(bool copied, bool shared) {
             return false;
         }
         if (!child) {
+            close_fd(leaf.scope);
+            close_fd(leaf.stop[1]);
+            close_fd(leaf.report[0]);
             close_fd(h.stop[1]);
             close_fd(h.report[0]);
             const bool ok = client_run(h.scope, h.server, mode != 0);
@@ -242,6 +304,25 @@ bool run(bool copied, bool shared) {
                "worker join and logical credit reclamation")) {
         return false;
     }
+    if (!check(statistics.dependency_submitted == count * 16 && !statistics.dependency_unknown &&
+                   statistics.peak_dependencies && statistics.peak_dependencies <= max_slots,
+               "bounded frontend continuations"))
+        return false;
+    close_fd(leaf.stop[1]);
+    Statistics leaf_statistics{};
+    if (!check(ready(leaf.report[0]) &&
+                   read(leaf.report[0], &leaf_statistics, sizeof(leaf_statistics)) == sizeof(leaf_statistics),
+               "leaf accounting"))
+        return false;
+    const int leaf_status = reap(leaf.server);
+    leaf.server = -1;
+    if (!check(!leaf_status && leaf_statistics.accepted == count * 16 &&
+                   leaf_statistics.completed == count * 16 && !leaf_statistics.remaining.requests &&
+                   !leaf_statistics.remaining.bytes && !leaf_statistics.remaining.responses,
+               "leaf retirement and credits"))
+        return false;
+    printf("service-demo: dependency chain passed requests=%u peak=%llu\n", count * 16,
+           (unsigned long long)statistics.peak_dependencies);
     printf("service-demo: clean shutdown workers=2 requests=%u\n", count * 17);
     return true;
 }

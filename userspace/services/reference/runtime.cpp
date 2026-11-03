@@ -1,5 +1,6 @@
 #include "../completion_notification.hpp"
 #include "runtime.hpp"
+#include "client.hpp"
 #include <tunix/ipc.h>
 #include <sys/socket.h>
 #include <poll.h>
@@ -83,6 +84,18 @@ struct Connection {
     uint8_t* snapshot{};
 };
 
+// Dispatcher-owned continuations. An executing ledger pins the connection and
+// input/output backing until the downstream result has been copied and released.
+// No worker or downstream peer receives a pointer into this table.
+struct Continuation {
+    Connection* connection{};
+    Record request{};
+    RequestToken token{};
+    bool prepared{};
+    Outcome outcome{Outcome::failed};
+    uint32_t size{};
+};
+
 struct Server {
     explicit Server(const Config& settings) : config(settings), budget(settings.budget) {}
 
@@ -97,6 +110,10 @@ struct Server {
     unsigned next_dispatch{};
     uint64_t next_identity{1};
     Statistics statistics{};
+    Continuation continuations[max_slots]{};
+    unsigned dependencies{};
+    unsigned next_dependency{};
+    bool dependency_blocked{}, dependency_rescan{};
 
     void lock() {
         require(!pthread_mutex_lock(&mutex));
@@ -239,6 +256,9 @@ void* worker(void* pointer) {
                     if (e.phase != Phase::queued) {
                         continue;
                     }
+                    if (server.config.transform_dependency &&
+                        e.submission.code == uint32_t(Operation::transform))
+                        continue; // Dispatcher owns dependent transforms, never a worker.
                     request = e.submission;
                     claimed = c.ledger->claim(request.key, monotonic_ns());
                     require(claimed == Result::ok || claimed == Result::ignored);
@@ -403,7 +423,8 @@ bool handle_record(Server& s, Connection& c, const uint8_t* bytes, size_t size) 
             s.statistics.peak_requests = used;
         }
         s.unlock();
-        require(!pthread_cond_broadcast(&s.work));
+        if (!s.config.transform_dependency || request.code != uint32_t(Operation::transform))
+            require(!pthread_cond_broadcast(&s.work));
         fire(s.config, Gate::accepted, request.identity, request.key);
         return true;
     }
@@ -574,17 +595,184 @@ int accept_batch(Server& s, int listener) {
     return 0;
 }
 
+// All dependency operations run on the dispatcher outside the ledger mutex.
+// The client uses nonblocking copied control and owns its own private/attenuated
+// payloads. Local queue locks never span downstream submission or completion.
+void finish_dependency(Server& s, Continuation& item) {
+    s.lock();
+    require(item.connection->ledger->finish(item.request.key, item.outcome, item.size) == Result::ok);
+    ++s.statistics.completed;
+    s.unlock();
+    item = {};
+    --s.dependencies;
+}
+
+void abandon_dependency(Server& s) {
+    s.config.transform_dependency->abandon();
+    // Abandon can make earlier entries UNKNOWN after their scan. Reinspect once
+    // without parking; this is bounded pending work, not an idle polling timer.
+    s.dependency_rescan = true;
+}
+
+void pump_dependencies(Server& s, bool writable) {
+    auto* dependency = s.config.transform_dependency;
+    if (!dependency)
+        return;
+    s.dependency_blocked = s.dependency_rescan = false;
+    // dispatch drains bounded replies before EOF and preserves known finals.
+    // EINTR simply leaves the descriptor ready for the next event-loop pass.
+    if (dependency->dispatch() && errno != EINTR)
+        abandon_dependency(s);
+    if (dependency->descriptor() >= 0 && dependency->idle() && !dependency->available())
+        abandon_dependency(s); // Exhausted generations cannot be reused.
+
+    for (auto& item : s.continuations) {
+        if (!item.connection)
+            continue;
+        RequestResult result{};
+        require(!dependency->inspect(item.token, result));
+        if (result.state == RequestState::submitted || result.state == RequestState::accepted)
+            continue;
+        if (!item.prepared) {
+            if (result.state == RequestState::unknown) {
+                // Closing the upstream endpoint preserves uncertainty. Never
+                // manufacture a no-effect failure for an ambiguous operation.
+                ++s.statistics.dependency_unknown;
+                s.disconnect(*item.connection);
+            } else if (result.state == RequestState::terminal && result.outcome == Outcome::done) {
+                require(result.size <= item.request.output_size);
+                auto& c = *item.connection;
+                auto* output = c.transport == Transport::shared
+                                   ? c.pool.writable_output(item.request.key.slot)
+                                   : c.payload[item.request.key.slot].output;
+                memcpy(output, result.data, result.size);
+                item.outcome = Outcome::done;
+                item.size = result.size;
+            }
+            // Rejected/failed/expired downstream operations become FAILED, which
+            // promises no rollback. Only unclaimed upstream work can be CANCELLED.
+            item.prepared = true;
+        }
+        if (dependency->release(item.token)) {
+            if (errno == EAGAIN && !writable) {
+                s.dependency_blocked = true;
+                continue; // Retain the exact result, token and output lease.
+            }
+            // POLLOUT may advertise too little space for even a control record.
+            // Retire rather than busy-spin; copied known finals stay authoritative.
+            abandon_dependency(s);
+            require(!dependency->release(item.token));
+        }
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        finish_dependency(s, item);
+    }
+
+    // At most 32 queued entries are inspected per pass, rotating the first one.
+    // Eight continuations are prepaid independently of local workers. Full
+    // downstream slots leave accepted upstream entries queued and cancellable.
+    const unsigned first = s.next_dependency;
+    for (unsigned offset = 0; offset < connection_limit * max_slots; ++offset) {
+        const unsigned index = (first + offset) % (connection_limit * max_slots);
+        auto& c = s.connections[index / max_slots];
+        const unsigned slot = index % max_slots;
+        if (dependency->descriptor() >= 0 && !dependency->available())
+            break;
+        Continuation* free = nullptr;
+        for (auto& item : s.continuations)
+            if (!item.connection) {
+                free = &item;
+                break;
+            }
+        if (!free)
+            break;
+        s.lock();
+        if (!c.ledger || c.ledger->closed() || slot >= c.slots ||
+            c.ledger->entry(slot)->phase != Phase::queued ||
+            c.ledger->entry(slot)->submission.code != uint32_t(Operation::transform)) {
+            s.unlock();
+            continue;
+        }
+        const auto request = c.ledger->entry(slot)->submission;
+        const auto claimed = c.ledger->claim(request.key, monotonic_ns());
+        require(claimed == Result::ok || claimed == Result::ignored);
+        if (claimed == Result::ignored)
+            ++s.statistics.expired;
+        s.unlock();
+        s.next_dependency = (index + 1) % (connection_limit * max_slots);
+        if (claimed == Result::ignored)
+            continue;
+        const auto* input = c.transport == Transport::shared
+                                ? c.snapshot + size_t(slot) * c.bytes : c.payload[slot].input;
+        RequestToken token{};
+        if (dependency->submit(Operation::transform, input, request.input_size,
+                               request.output_size, token, request.start_deadline)) {
+            const int error = errno;
+            s.lock();
+            if (error == EAGAIN) {
+                // Only the client's definitive, unpublished EAGAIN permits this
+                // transition. An ambiguous send returns a token instead.
+                require(c.ledger->requeue_unstarted(request.key) == Result::ok);
+            } else {
+                require(c.ledger->finish(request.key, Outcome::failed, 0) == Result::ok);
+                ++s.statistics.completed;
+            }
+            s.unlock();
+            if (error == EAGAIN) {
+                s.dependency_blocked = true;
+                if (writable)
+                    abandon_dependency(s);
+                break;
+            }
+            continue;
+        }
+        *free = {&c, request, token};
+        ++s.statistics.dependency_submitted;
+        ++s.dependencies;
+        if (s.dependencies > s.statistics.peak_dependencies)
+            s.statistics.peak_dependencies = s.dependencies;
+        fire(s.config, Gate::dependency_submitted, request.identity, request.key);
+        // A submission may already be UNKNOWN following an ambiguous send.
+        if (dependency->descriptor() < 0)
+            s.dependency_rescan = true;
+    }
+}
+
+void retire_dependencies(Server& s) {
+    auto* dependency = s.config.transform_dependency;
+    if (!dependency)
+        return;
+    dependency->abandon();
+    for (auto& item : s.continuations) {
+        if (!item.connection)
+            continue;
+        RequestResult result{};
+        require(!dependency->inspect(item.token, result));
+        if (result.state == RequestState::unknown)
+            ++s.statistics.dependency_unknown;
+        require(!dependency->release(item.token));
+        // Upstream endpoints are already disconnected. This is local retirement,
+        // not a delivered outcome, downstream cancellation or permission to replay.
+        item.outcome = Outcome::failed;
+        item.size = 0;
+        finish_dependency(s, item);
+    }
+}
+
 int dispatch(Server& s, int listener, int stop_fd) {
+    bool dependency_writable = false;
     for (;;) {
         if (const auto error = s.notification.prepare_scan())
             return error;
         fire(s.config, Gate::drained);
+        pump_dependencies(s, dependency_writable);
+        dependency_writable = false;
         s.lock();
         s.reap();
         s.unlock();
         s.reclaim();
 
-        pollfd events[3 + connection_limit]{
+        constexpr unsigned dependency_index = 3 + connection_limit;
+        pollfd events[dependency_index + 1]{
             {listener, POLLIN, 0}, {stop_fd, POLLIN, 0}, {s.notification.reader(), POLLIN, 0}};
         uint64_t deadline = UINT64_MAX;
         for (unsigned i = 0; i < connection_limit; ++i) {
@@ -608,6 +796,11 @@ int dispatch(Server& s, int listener, int stop_fd) {
             s.unlock();
             events[3 + i] = {c.fd, mask, 0};
         }
+        auto* dependency = s.config.transform_dependency;
+        events[dependency_index] = {dependency ? dependency->descriptor() : -1,
+                                   short(POLLIN | (s.dependency_blocked ? POLLOUT : 0)), 0};
+        if (s.dependency_rescan)
+            deadline = 0;
         fire(s.config, Gate::before_poll);
 #if TUNIX_PERF_TESTS
         ++s.statistics.transport.polls;
@@ -615,7 +808,7 @@ int dispatch(Server& s, int listener, int stop_fd) {
         bool completion_ready;
         if (s.config.shared_completion_event)
             ++s.statistics.completion_waits;
-        const int result = s.notification.wait(events, 3 + connection_limit, deadline,
+        const int result = s.notification.wait(events, dependency_index + 1, deadline,
                                                 completion_ready);
         if (result < 0) {
             if (errno == EINTR) {
@@ -631,6 +824,7 @@ int dispatch(Server& s, int listener, int stop_fd) {
         if (events[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             return EIO;
         }
+        dependency_writable = events[dependency_index].revents & POLLOUT;
         // Rotate control batches independently from the workers' job rotation.
         for (unsigned i = 0; i < connection_limit; ++i) {
             const unsigned index = (s.next_dispatch + i) % connection_limit;
@@ -690,6 +884,16 @@ int run_service(int listener, int stop_fd, const Config& config, Statistics& sta
         }
         return EINVAL;
     }
+    if (config.transform_dependency &&
+        (config.transform || config.transform_dependency->descriptor() < 0 ||
+         config.transform_dependency->descriptor() == listener ||
+         config.transform_dependency->descriptor() == stop_fd ||
+         !config.transform_dependency->idle() ||
+         !config.dependency_path.valid({getpid(), config.instance},
+                                       config.transform_dependency->peer()))) {
+        close(listener);
+        return EINVAL;
+    }
     const int listener_flags = fcntl(listener, F_GETFL);
     if (listener_flags < 0 || !(listener_flags & O_NONBLOCK)) {
         const int error = listener_flags < 0 ? errno : EINVAL;
@@ -732,6 +936,7 @@ int run_service(int listener, int stop_fd, const Config& config, Statistics& sta
     for (auto& c : s.connections) {
         s.disconnect(c);
     }
+    retire_dependencies(s);
     s.lock();
     s.stopping = true;
     s.reap();
