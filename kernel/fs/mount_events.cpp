@@ -456,3 +456,23 @@ long namespace_propagation(MountNamespace& space, const Path& path, MountPropaga
     return 0;
 }
 }
+
+namespace kernel::vfs {
+long namespace_isolate(MountNamespace& space) {
+    NamespaceWrite ancestry;
+    if (!space.lock.lock())
+        debug::panic("mount-events", "invalid isolation context");
+    long result = 0;
+    if (!space.topology.can_advance(1) || mount_detail::epoch == UINT64_MAX)
+        result = -TU_ENOSPC;
+    else {
+        // One atomic policy change; no peer receives an event when a member
+        // elects to leave its groups. Existing mounts and restrictions survive.
+        mount_detail::drop_groups(space);
+        space.topology.touch();
+        mount_detail::changed();
+    }
+    space.lock.unlock();
+    return result;
+}
+}

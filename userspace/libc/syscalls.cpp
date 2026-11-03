@@ -1,3 +1,4 @@
+#include <tunix/mount_namespace.h>
 #include <tunix/hardware_info.h>
 #include <tunix/kernel_log.h>
 #include <sys/shm.h>
@@ -1187,4 +1188,37 @@ extern "C" int tunix_log_open(unsigned flags) {
 
 extern "C" int tunix_hardware_query(struct tunix_hardware_query* query) {
     return call(TU_HARDWARE_QUERY, reinterpret_cast<long>(query));
+}
+
+
+extern "C" long __tunix_thread_namespace_enter(int);
+extern "C" int tunix_namespace_open(unsigned rights) {
+    return int(call(TU_NAMESPACE, TU_NS_OPEN, uintptr_t(-1), rights));
+}
+extern "C" int tunix_namespace_clone(int source, unsigned flags) {
+    return int(call(TU_NAMESPACE, TU_NS_CLONE, uintptr_t(intptr_t(source)), flags));
+}
+extern "C" int tunix_namespace_enter(int descriptor) {
+    const auto result = __tunix_thread_namespace_enter(descriptor);
+    if (result < 0) { errno = int(-result); return -1; }
+    return int(result);
+}
+extern "C" int tunix_namespace_query(int descriptor, struct tunix_namespace_info* info) {
+    return int(call(TU_NAMESPACE, TU_NS_QUERY, uintptr_t(intptr_t(descriptor)), 0, pointer(info)));
+}
+extern "C" int tunix_namespace_narrow(int descriptor, unsigned rights) {
+    return int(call(TU_NAMESPACE, TU_NS_NARROW, uintptr_t(intptr_t(descriptor)), rights));
+}
+extern "C" int setns(int descriptor, int type) {
+    if (type && type != TU_CLONE_NEWNS) { errno = EINVAL; return -1; }
+    return tunix_namespace_enter(descriptor);
+}
+extern "C" int unshare(int flags) {
+    if (flags != TU_CLONE_NEWNS) { errno = EINVAL; return -1; }
+    const int descriptor = tunix_namespace_clone(-1, 0);
+    if (descriptor < 0) return -1;
+    const int result = tunix_namespace_enter(descriptor), error = errno;
+    close(descriptor);
+    errno = error;
+    return result;
 }

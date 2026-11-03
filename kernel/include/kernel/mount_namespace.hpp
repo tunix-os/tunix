@@ -25,6 +25,8 @@ long namespace_resolve(MountNamespace&, const Path& base, const char*, Path& res
                        bool follow_final = true);
 long namespace_path(MountNamespace&, const Path&, char*, size_t);
 
+long namespace_isolate(MountNamespace&); // Recursively leave all propagation groups.
+
 enum class MountPropagation { private_mount, shared, slave, shared_slave };
 // Trusted propagation control. Master must be a live attachment with a group
 // and identical backing root. IDs alone never authorize membership changes.

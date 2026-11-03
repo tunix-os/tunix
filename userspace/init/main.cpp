@@ -13,6 +13,7 @@ extern "C" void service_launch_tests();
 #include <string.h>
 #include "../services/supervisor.hpp"
 extern "C" void pthread_tests();
+extern "C" void mount_namespace_tests();
 extern "C" void sync_tests();
 extern "C" void atfork_tests();
 extern "C" void capability_tests();
@@ -898,6 +899,7 @@ void vfs_tests() {
         return;
     }
     filesystem_context_tests();
+    mount_namespace_tests();
     struct stat status;
     check(stat("/", &status) == 0 && S_ISDIR(status.st_mode), "root stat");
     check(stat("/dev/tty0", &status) == 0 && S_ISCHR(status.st_mode) && status.st_rdev,

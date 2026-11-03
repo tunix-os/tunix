@@ -323,3 +323,44 @@ hardware attempts and no PAUSE fallback.
 Evidence: build/mount-events-{host,fd-live,service,auto,masked,root-uefi}.log.
 Process namespace syscalls, capability delegation and the signed compatibility
 provider remain subsequent stages; propagation is not yet a public syscall.
+
+
+The process-API slice adds TU_NAMESPACE and descriptor-backed OPEN/CLONE/ENTER/
+QUERY/NARROW operations. Native handles carry immutable inspect/copy/join rights;
+NARROW and CLONE preserve outer FD restrictions as well. SCM_RIGHTS transfer does
+not amplify authority. Namespace IDs remain informational. Handles are mandatory
+CLOEXEC, while selected membership survives exec. Creating a view grants no
+mount-management, storage, device or service-image authority. Capability mode
+rejects create/enter operations; delegated inspect/narrow remain available.
+
+A handle captures owning root/cwd paths. CLONE remaps them by attachment identity;
+ENTER requires both attachments still published in that namespace and its full
+namespace root (EXDEV otherwise). Unlinked cwd dentries remain owning locations;
+getcwd can report ENOENT. Entry preserves the caller's umask and credentials,
+not the donor's. Context/handle storage has independent metadata charges through
+final reclamation. No topology lock spans descriptor publication or copyout.
+
+Entry allocates a replacement context before taking the image gate, which also
+serializes clone/exec. Exactly one actual task is required, including off-stack
+retirement and hidden libc helpers. Live application siblings produce EBUSY.
+Libc drains its reaper's cleanup, retires that helper, and restarts it lazily on
+future pthread_create. It never stops/recreates application threads. A bounded
+retry accommodates the short clear_tid/task-count retirement tail; unknown raw
+clones still cause EBUSY rather than an indefinite wait.
+
+unshare(CLONE_NEWNS), setns(fd, 0/CLONE_NEWNS) and process clone(CLONE_NEWNS) expose
+this qualified subset. CLONE_NEWNS preserves propagation relationships; explicit
+TU_NS_ISOLATE makes all cloned attachments private. CLONE_FS and per-thread
+namespace changes fail explicitly. No chroot, mount(2), recursive bind or full
+Linux namespace API is claimed. Signed service roles cannot change their own
+controlled launch filesystem context.
+
+Process-API validation on the 9950X passed: full host tests; BIOS userspace with
+actual capability transfer/attenuation, failed copyout, quota reclamation,
+foreign cwd, fork/exec and CLONE_NEWNS, kernel sibling refusal and libc reaper
+retirement/restart; required MWAITX/AUTO/masked service execution; and AMD-Vi
+UEFI ext2-root mutation/persistence with clean e2fsck. Required MWAITX recorded
+hardware attempts without PAUSE fallback. Evidence:
+build/namespace-api-{host,reviewed-live,service,auto,masked,root-uefi}.log.
+The remaining work is scoped compatibility publication, the signed provider and
+its port validation, plus removing global ancestry exclusion from ordinary walks.

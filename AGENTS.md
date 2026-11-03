@@ -212,8 +212,10 @@ unlocking and empty tables before destruction. Shared dentry cover counts protec
 mountpoints across views. Normal boot imports root/devfs/recovery and selected
 storage attachments into a permanent boot namespace before starting processes.
 Process VFS/exec operations carry their selected namespace explicitly; legacy
-publication remains for boot construction and kernel fixtures. No namespace
-syscall is exposed yet. Trusted shared/slave propagation is implemented. Preserve attachment identity,
+publication remains for boot construction and kernel fixtures. TU_NAMESPACE
+provides descriptor-backed inspect/copy/join rights, attenuated handles and
+single-task process entry; no mount-management rights are implied. Trusted
+shared/slave propagation is implemented. Preserve attachment identity,
 retained directory-FD semantics and iterative reclamation of detached ancestry.
 MountNamespace now owns a local topology lock and nonrecycled identities; its
 trusted factory enforces 32 namespaces/2048 retained views. Clone snapshots pins,
@@ -233,6 +235,16 @@ writes unless nodev rejects the open. Backend enumeration supplies names/cookies
 the VFS resolves visible inode identity in the descriptor's original published
 attachment tree. Foreign FDs retain that tree; detached roots never reconnect.
 Global ancestry exclusion still spans ordinary walks pending lock migration.
+
+Namespace entry takes the process image gate and requires exactly one actual
+kernel task. Libc retires its hidden reaper; it never stops application siblings.
+Handles are mandatory CLOEXEC; membership survives exec. Fork shares membership;
+CLONE_NEWNS copies attachment identity and propagation relationships. Explicit
+TU_NS_ISOLATE leaves all peer/master groups in the copy. Preserve handle and outer
+FD attenuation through derivation/SCM_RIGHTS. Confined processes cannot create or
+enter a view to recover pathname authority. Signed role contexts cannot switch.
+Run the live namespace tests through test-userspace after API/context changes,
+plus full host, service wait profiles and ext2-root regression coverage.
 
 ## Repository map
 

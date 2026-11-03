@@ -99,13 +99,14 @@ enum class State { building, live, exiting, zombie };
 // Independently owned filesystem state. Native threads share their Process's
 // reference; fork copies the state. Keep membership out of task/credential
 // objects so future compatibility can choose a different sharing policy.
-// The pointer is stable for the process lifetime until namespace switching is
-// implemented with task-creation/retirement serialization.
+// Replacement requires the image gate and exactly one actual task; no sibling
+// can retain a borrowed context across a process-wide namespace switch.
 struct FsContext {
     FsContext() = default;
     FsContext(const FsContext&) = delete;
     FsContext& operator=(const FsContext&) = delete;
 
+    task_resource::Ticket charge;
     unsigned references = 1;
     SpinLock lock; // Snapshot/swap only; release displaced paths after unlocking.
     vfs::Path root, cwd;
@@ -113,7 +114,10 @@ struct FsContext {
     unsigned creation_mask = 0022;
 };
 
+FsContext* create_fs_context();
 void retain_fs_context(FsContext&);
+long enter_fs_context(FsContext&);
+long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t output);
 void release_fs_context(FsContext*);
 
 struct Process {

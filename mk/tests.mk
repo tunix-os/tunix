@@ -22,6 +22,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: filesystem context thread/fork/exec ownership passed' \
+	  --require 'userspace: mount namespace handles, switching, inheritance and helper retirement passed' \
 	  --require 'userspace: checked copies/boundaries/COW/fork/exec/signals/protection passed' \
 	  --require 'userspace: terminal service authority/hangup/restart passed' \
 	  --require 'userspace: direct terminal writes/fork/rights/foreground/CLONE_VM passed' \

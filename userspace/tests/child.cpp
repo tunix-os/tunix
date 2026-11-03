@@ -1,3 +1,5 @@
+#include <tunix/mount_namespace.h>
+#include <stdlib.h>
 #include <tunix/checked_copy.h>
 #include <sys/auxv.h>
 #include <tunix.h>
@@ -44,6 +46,11 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 3 && equal(argv[1], "mount-namespace")) {
+        tunix_namespace_info info{};
+        return tunix_namespace_query(TU_NS_CURRENT, &info) ||
+            info.identity != strtoull(argv[2], nullptr, 10) ? 81 : 0;
+    }
     if (argc == 2 && equal(argv[1], "filesystem-context")) {
         char cwd[64];
         return getcwd(cwd, sizeof(cwd)) == cwd && equal(cwd, "/") && umask(0037) == 0037

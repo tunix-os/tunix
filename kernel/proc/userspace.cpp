@@ -29,6 +29,20 @@ extern "C" [[noreturn]] void x86_enter_user(kernel::x86::InterruptFrame*);
 
 namespace kernel::user {
 
+FsContext* create_fs_context() {
+    task_resource::Ticket charge;
+    if (task_resource::reserve(charge, task_resource::Kind::metadata,
+                               task_resource::Origin::user, sizeof(FsContext)) !=
+        task_resource::Error::none)
+        return nullptr;
+    auto* storage = memory::allocate(sizeof(FsContext), alignof(FsContext));
+    if (!storage)
+        return nullptr;
+    auto* context = new (storage) FsContext{};
+    context->charge = static_cast<task_resource::Ticket&&>(charge);
+    return context;
+}
+
 void retain_fs_context(FsContext& context) {
     auto old = __atomic_load_n(&context.references, __ATOMIC_RELAXED);
     do {
@@ -233,7 +247,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
     task_resource::Ticket metadata;
     const auto denied = task_resource::reserve(metadata, task_resource::Kind::metadata,
                                                task_resource::Origin::user,
-                                               sizeof(Process) + sizeof(FsContext));
+                                               sizeof(Process));
     if (denied != task_resource::Error::none) {
         if (error)
             *error = denied;
@@ -269,7 +283,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         *error = task_resource::Error::memory;
     p->actions = object<Actions>();
     p->files = vfs::create_files();
-    p->filesystem = object<FsContext>();
+    p->filesystem = create_fs_context();
     if (!p->actions || !p->files || !p->filesystem) {
         put(*p);
         return nullptr;
@@ -1243,6 +1257,37 @@ void put(Process& process) {
     }
 }
 
+// Preparation owns the new context; the image gate excludes clone/exec and
+// the actual task count includes off-stack retirement and libc helper threads.
+long enter_fs_context(FsContext& replacement) {
+    auto& process = *current_task()->process;
+    FsContext* old = nullptr;
+    {
+        ImageGuard image(process);
+        if (!image)
+            return -TU_EINTR;
+        if (capability_mode(process) || service_role(process) != service_image::Role::none)
+            return -TU_EPERM;
+        vfs::NamespaceRead topology(replacement.mounts);
+        const auto& table = vfs::namespace_topology_locked(*replacement.mounts);
+        if (!table.contains(replacement.root.view()) ||
+            !table.contains(replacement.cwd.view()) ||
+            !table.root().same_location(replacement.root))
+            return -TU_EXDEV;
+        LockedIrq tasks(process.tasks_lock);
+        if (__atomic_load_n(&process.task_count, __ATOMIC_ACQUIRE) != 1)
+            return -TU_EBUSY;
+        if (process.dying || current_task()->terminate)
+            return -TU_EINTR;
+        replacement.creation_mask = creation_mask(process);
+        retain_fs_context(replacement);
+        old = process.filesystem;
+        process.filesystem = &replacement;
+    }
+    release_fs_context(old);
+    return 0;
+}
+
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
                   uintptr_t child_tid, uintptr_t tls) {
     auto& caller = *current_task();
@@ -1251,9 +1296,9 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         return -TU_EAGAIN;
     constexpr uint64_t allowed = 255 | TU_CLONE_VM | TU_CLONE_FILES | TU_CLONE_SIGHAND |
                                  TU_CLONE_THREAD | TU_CLONE_SETTLS | TU_CLONE_PARENT_SETTID |
-                                 TU_CLONE_CHILD_CLEARTID | TU_CLONE_CHILD_SETTID;
+                                 TU_CLONE_CHILD_CLEARTID | TU_CLONE_CHILD_SETTID | TU_CLONE_NEWNS;
     const bool same_process = flags & TU_CLONE_THREAD;
-    if ((flags & ~allowed) ||
+    if ((flags & ~allowed) || ((flags & TU_CLONE_NEWNS) && same_process) ||
         (same_process &&
          ((flags & (TU_CLONE_VM | TU_CLONE_SIGHAND)) != (TU_CLONE_VM | TU_CLONE_SIGHAND) ||
           (flags & 255))) ||
@@ -1266,6 +1311,10 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         return -TU_EINVAL;
     if (!lock_image(parent))
         return -TU_EAGAIN;
+    if ((flags & TU_CLONE_NEWNS) && capability_mode(parent)) {
+        parent.image_lock.unlock();
+        return -TU_EPERM;
+    }
     if (!same_process && !device::may_fork(parent)) {
         parent.image_lock.unlock();
         return -TU_EBUSY;
@@ -1284,6 +1333,22 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     if (!child) {
         parent.image_lock.unlock();
         return creation_error == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
+    }
+    if (flags & TU_CLONE_NEWNS) {
+        auto* context = create_fs_context();
+        const auto error = context
+            ? vfs::clone_mount_namespace(*child->filesystem->mounts, child->filesystem->root,
+                child->filesystem->cwd, context->mounts, context->root, context->cwd)
+            : -TU_ENOMEM;
+        if (error) {
+            release_fs_context(context);
+            remove_process(*child);
+            parent.image_lock.unlock();
+            return error;
+        }
+        context->creation_mask = child->filesystem->creation_mask;
+        release_fs_context(child->filesystem);
+        child->filesystem = context;
     }
     if (!same_process) {
         if (flags & TU_CLONE_VM) {

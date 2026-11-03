@@ -38,6 +38,10 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
+    case TU_NAMESPACE:
+        if (e || frame.r9 || c > UINT32_MAX || int64_t(b) < -1 || int64_t(b) > INT32_MAX)
+            return -TU_EINVAL;
+        return namespace_control(a, int(b), unsigned(c), d);
     case TU_LOG_OPEN:
         if (b || c || d || e || frame.r9 || a > UINT32_MAX)
             return -TU_EINVAL;

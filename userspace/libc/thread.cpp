@@ -2,6 +2,7 @@
 #include <new>
 #include "wait_internal.hpp"
 #include <tunix/sync.h>
+#include <tunix/mount_namespace.h>
 extern "C" void __tunix_once_abandon();
 
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
@@ -56,6 +57,7 @@ Control* worker;
 uint32_t stop_worker;
 unsigned live;
 uint32_t reaper_event;
+bool reaper_busy; // Registry protected; includes a victim waiting for transactions.
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 size_t mapped_bytes, peak_mapped_bytes;
 unsigned peak_live;
@@ -348,6 +350,7 @@ int reaper(void*) {
         registry.lock();
         const bool finished = live == 0;
         if (cleanup_head) {
+            reaper_busy = true;
             victim = cleanup_head;
             cleanup_head = victim->cleanup_next;
             if (!cleanup_head)
@@ -362,6 +365,9 @@ int reaper(void*) {
             unpublish(victim);
             registry.unlock();
             destroy(victim);
+            registry.lock();
+            reaper_busy = false;
+            registry.unlock();
             transactions.unlock();
             continue;
         }
@@ -837,6 +843,7 @@ extern "C" void __tunix_thread_postfork(long result) {
     stop_worker = 0;
     live = 0;
     reaper_event = 0;
+    reaper_busy = false;
     registry.state = transactions.state = 0;
     if (survivor) {
         survivor->references = 0;
@@ -919,3 +926,50 @@ extern "C" void tunix_thread_runtime_stats(tunix_runtime_stats* out) {
     transactions.unlock();
 }
 #endif
+
+
+// The helper is a real kernel task, so it must retire before a process-wide
+// namespace switch. Application threads are never stopped/recreated here.
+extern "C" long __tunix_thread_namespace_enter(int descriptor) {
+    sigset_t blocked, previous;
+    sigfillset(&blocked);
+    raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&blocked), uintptr_t(&previous), sizeof(sigset_t));
+    for (;;) {
+        transactions.lock();
+        registry.lock();
+        if (live > 1) {
+            registry.unlock();
+            transactions.unlock();
+            raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&previous), 0, sizeof(sigset_t));
+            return -TU_EBUSY;
+        }
+        const bool draining = reaper_busy || cleanup_head;
+        registry.unlock();
+        if (!draining)
+            break;
+        transactions.unlock();
+        raw(TU_YIELD);
+    }
+    const bool retired_helper = worker;
+    if (worker) {
+        __atomic_store_n(&stop_worker, 1u, __ATOMIC_RELEASE);
+        notify_reaper();
+        complete(worker);
+        destroy(worker);
+        worker = nullptr;
+        __atomic_store_n(&stop_worker, 0u, __ATOMIC_RELEASE);
+    }
+    // clear_tid precedes the kernel's final task-count decrement. Permit that
+    // short retirement tail, but do not wait indefinitely for unknown raw clones.
+    long result;
+    unsigned retries = retired_helper ? 64 : 0;
+    do {
+        result = raw(TU_NAMESPACE, TU_NS_ENTER, descriptor);
+        if (result != -TU_EBUSY || !retries--)
+            break;
+        raw(TU_YIELD);
+    } while (true);
+    transactions.unlock();
+    raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&previous), 0, sizeof(sigset_t));
+    return result;
+}

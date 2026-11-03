@@ -1,0 +1,164 @@
+#include "../proc/user_internal.hpp"
+#include <kernel/heap.hpp>
+#include <tunix/mount_namespace.h>
+#include <new>
+
+namespace kernel::user {
+namespace {
+struct Handle {
+    FsContext* context;
+    unsigned rights;
+    task_resource::Ticket charge;
+};
+
+void close_handle(vfs::File& file) {
+    auto* handle = static_cast<Handle*>(file.context);
+    release_fs_context(handle->context);
+    handle->~Handle();
+    memory::deallocate(handle);
+}
+
+void handle_stat(vfs::File& file, tunix_stat& out) {
+    auto& handle = *static_cast<Handle*>(file.context);
+    out.st_mode = TU_S_IFREG | 0400;
+    out.st_nlink = 1;
+    out.st_ino = vfs::namespace_identity(*handle.context->mounts);
+}
+
+// Namespace backing owns no descriptor references. Passing a handle cannot
+// create an SCM_RIGHTS reference cycle. Rights live in this immutable object;
+// transfer never amplifies them, even if the receiver resets its FD rights.
+const vfs::Operations operations{nullptr,     nullptr, nullptr, close_handle, nullptr, nullptr,
+                                 handle_stat, false,   true,    nullptr,      true};
+
+FsContext* snapshot(FsContext& source) {
+    auto* result = create_fs_context();
+    if (!result)
+        return nullptr;
+    LockedIrq guard(source.lock);
+    result->mounts = source.mounts;
+    vfs::retain(*result->mounts);
+    result->root = source.root;
+    result->cwd = source.cwd;
+    result->creation_mask = source.creation_mask;
+    return result;
+}
+
+long publish(FsContext& context, unsigned rights, uint64_t descriptor_rights) {
+    task_resource::Ticket charge;
+    if (task_resource::reserve(charge, task_resource::Kind::metadata, task_resource::Origin::user,
+                               sizeof(Handle) + sizeof(vfs::File)) != task_resource::Error::none)
+        return -TU_ENOMEM;
+    auto* storage = memory::allocate(sizeof(Handle), alignof(Handle));
+    auto* file_storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
+    if (!storage || !file_storage) {
+        memory::deallocate(storage);
+        memory::deallocate(file_storage);
+        return -TU_ENOMEM;
+    }
+    retain_fs_context(context);
+    auto* handle =
+        new (storage) Handle{&context, rights, static_cast<task_resource::Ticket&&>(charge)};
+    auto* file = new (file_storage) vfs::File{};
+    file->context = handle;
+    file->operations = &operations;
+    auto& files = *current_task()->process->files;
+    vfs::Reservation reservation;
+    long result = vfs::reserve_descriptors(files, 1, reservation);
+    if (!result) {
+        result = reservation.slots[0];
+        const vfs::Descriptor description{file, descriptor_rights, true};
+        if (!vfs::commit_descriptors(files, reservation, &description)) {
+            vfs::cancel_descriptors(files, reservation);
+            result = -TU_EIO;
+        }
+    }
+    vfs::put(file);
+    return result;
+}
+
+struct Pin {
+    vfs::File* file = nullptr;
+    FsContext* context = nullptr;
+    unsigned rights = 0;
+    uint64_t descriptor_rights = TU_RIGHT_ALL;
+
+    ~Pin() {
+        release_fs_context(context);
+        vfs::put(file);
+    }
+};
+}
+
+long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t output) {
+    if (operation > TU_NS_NARROW || (operation != TU_NS_QUERY && output) ||
+        (operation == TU_NS_OPEN && (fd != TU_NS_CURRENT || (flags & ~TU_NS_RIGHTS))) ||
+        (operation == TU_NS_CLONE && (flags & ~TU_NS_ISOLATE)) ||
+        ((operation == TU_NS_ENTER || operation == TU_NS_QUERY) && flags) ||
+        (operation == TU_NS_NARROW && (flags & ~TU_NS_RIGHTS)))
+        return -TU_EINVAL;
+    auto& process = *current_task()->process;
+    // Namespace creation/entry must never restore pathname authority after
+    // capability-mode confinement. Previously delegated handles remain queryable.
+    if (capability_mode(process) && operation != TU_NS_QUERY && operation != TU_NS_NARROW)
+        return -TU_EPERM;
+    Pin pin;
+    if (fd == TU_NS_CURRENT) {
+        if (operation == TU_NS_ENTER || operation == TU_NS_NARROW)
+            return -TU_EBADF;
+        pin.context = snapshot(*process.filesystem);
+        pin.rights = TU_NS_RIGHTS;
+    } else {
+        vfs::Descriptor description;
+        if (auto error = vfs::pin_description(*process.files, fd, TU_RIGHT_IOCTL, description))
+            return error;
+        pin.file = description.file;
+        pin.descriptor_rights = description.rights;
+        if (pin.file->operations != &operations)
+            return -TU_EINVAL;
+        auto& handle = *static_cast<Handle*>(pin.file->context);
+        pin.context = handle.context;
+        retain_fs_context(*pin.context);
+        pin.rights = handle.rights;
+    }
+    if (!pin.context)
+        return -TU_ENOMEM;
+    const unsigned required = operation == TU_NS_QUERY   ? TU_NS_INSPECT
+                              : operation == TU_NS_CLONE ? TU_NS_COPY
+                              : operation == TU_NS_ENTER ? TU_NS_JOIN
+                                                         : 0;
+    if (required & ~pin.rights)
+        return -TU_EPERM;
+    if (operation == TU_NS_QUERY) {
+        const tunix_namespace_info info{
+            1, sizeof(info), vfs::namespace_identity(*pin.context->mounts), pin.rights, 0};
+        return copy_to(*process.space, output, &info, sizeof(info)) ? 0 : -TU_EFAULT;
+    }
+    if (operation == TU_NS_OPEN || operation == TU_NS_NARROW) {
+        if (flags & ~pin.rights)
+            return -TU_EPERM;
+        return publish(*pin.context, flags, pin.descriptor_rights);
+    }
+    auto* prepared = create_fs_context();
+    if (!prepared)
+        return -TU_ENOMEM;
+    long result;
+    if (operation == TU_NS_CLONE) {
+        result =
+            vfs::clone_mount_namespace(*pin.context->mounts, pin.context->root, pin.context->cwd,
+                                       prepared->mounts, prepared->root, prepared->cwd);
+        if (!result && (flags & TU_NS_ISOLATE))
+            result = vfs::namespace_isolate(*prepared->mounts);
+        if (!result)
+            result = publish(*prepared, pin.rights, pin.descriptor_rights);
+    } else {
+        prepared->mounts = pin.context->mounts;
+        vfs::retain(*prepared->mounts);
+        prepared->root = pin.context->root;
+        prepared->cwd = pin.context->cwd;
+        result = enter_fs_context(*prepared);
+    }
+    release_fs_context(prepared);
+    return result;
+}
+}

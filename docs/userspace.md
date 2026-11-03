@@ -960,3 +960,26 @@ creation UTC validity, neutral niceness and bounded runnable/sleeping evidence.
 full/long output and repeatable custom formats. `top` retains v2 interval sampling.
 See [process observation](process-observation.md#v3-metadata-and-posix-style-ps)
 for field units, error statuses, bounds, disclosure rules and compatibility limits.
+
+## Native mount namespace descriptors
+
+`<tunix/mount_namespace.h>` provides current-view handles, cloning, entry, query
+and capability attenuation. `TU_NS_INSPECT`, `TU_NS_COPY` and `TU_NS_JOIN` are
+independent rights; namespace IDs alone confer none. Handles are mandatory
+CLOEXEC and transferable with SCM_RIGHTS. Derived handles preserve both native
+rights and outer FD restrictions. No handle in this API grants mount-management
+or storage authority. Confined processes cannot create/enter views.
+
+Entry restores the handle's captured root/cwd attachment identities, preserving
+the caller's umask and credentials. Detached/foreign captured attachments fail
+with EXDEV. Previously opened directories stay usable in their original tree;
+getcwd reports ENOENT when that location is outside the selected view. Absolute
+paths use the selected root. Namespace membership survives fork and exec.
+
+`unshare(CLONE_NEWNS)`, `setns(fd, 0/CLONE_NEWNS)` and process
+`clone(CLONE_NEWNS)` form the supported Linux-style subset (not POSIX APIs).
+Native threads share one process-wide view. Entry requires one actual kernel
+task, including libc's hidden helper and retiring tasks. Libc quiesces its helper
+before entry and recreates it lazily; application siblings cause EBUSY. Unsupported
+CLONE_FS/per-thread combinations fail explicitly. Copy preserves shared/slave
+relationships; `TU_NS_ISOLATE` requests a private cloned tree.

@@ -39,8 +39,9 @@ lock. Its clone operation pins a source snapshot, prepares new attachments and
 revalidates before commit, remapping root/cwd by identity while retaining shared
 filesystem backing. Limits include detached views (32 namespaces, 2048 retained
 views). Shared/private/slave/shared-slave propagation uses prepared, atomic
-multi-namespace transactions. These remain trusted APIs; userspace capability
-admission and process switching are the next integration stage. See [the implementation plan](mount-namespaces-plan.md)
+multi-namespace transactions. Propagation controls remain trusted APIs. Native descriptor-backed namespace
+cloning/entry is implemented; scoped mount-management and signed provider
+publication remain the next integration stage. See [the implementation plan](mount-namespaces-plan.md)
 for locking, rollback and the remaining migration.
 
 Each userspace Process owns a separately reference-counted filesystem context.
@@ -51,7 +52,8 @@ creation read umask from this context, independently of credential locking.
 The owning namespace selects absolute lookup, executable interpreters and
 directory enumeration; normal boot imports its selected root/devfs/recovery
 and storage attachments before starting processes. See [the namespace plan](mount-namespaces-plan.md) for pending
-process-wide namespace switches and scoped authority. Relative directory-FD
+scoped mount authority and lock migration. Process-wide namespace switches
+require one actual task; native inspect/copy/join handles attenuate independently. Relative directory-FD
 lookup follows the original published attachment tree; absolute lookup uses the
 selected namespace. Detached roots remain disconnected from replacements.
 
