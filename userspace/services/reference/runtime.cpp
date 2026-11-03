@@ -82,6 +82,11 @@ struct Connection {
     Transport transport{Transport::copied};
     SharedPool pool;
     uint8_t* snapshot{};
+#if TUNIX_PERF_TESTS
+    // Written at acceptance under the ledger lock, preserved across unpublished
+    // retries, and overwritten only on a newly accepted slot incarnation.
+    uint64_t accepted_ns[max_slots]{};
+#endif
 };
 
 // Dispatcher-owned continuations. An executing ledger pins the connection and
@@ -94,6 +99,9 @@ struct Continuation {
     bool prepared{};
     Outcome outcome{Outcome::failed};
     uint32_t size{};
+#if TUNIX_PERF_TESTS
+    uint64_t submitted_ns{}, observed_ns{};
+#endif
 };
 
 struct Server {
@@ -417,6 +425,9 @@ bool handle_record(Server& s, Connection& c, const uint8_t* bytes, size_t size) 
         memcpy(snapshot, input, request.input_size);
         s.lock();
         require(c.ledger->accept(request.key) == Result::ok);
+#if TUNIX_PERF_TESTS
+        c.accepted_ns[request.key.slot] = monotonic_ns();
+#endif
         ++s.statistics.accepted;
         const uint64_t used = s.budget.usage().requests;
         if (used > s.statistics.peak_requests) {
@@ -599,6 +610,20 @@ int accept_batch(Server& s, int listener) {
 // The client uses nonblocking copied control and owns its own private/attenuated
 // payloads. Local queue locks never span downstream submission or completion.
 void finish_dependency(Server& s, Continuation& item) {
+#if TUNIX_PERF_TESTS
+    // Teardown without an observed result is censored, not a fast completion.
+    if (item.observed_ns) {
+        const auto waited = item.observed_ns - item.submitted_ns;
+        const auto retired = monotonic_ns() - item.observed_ns;
+        ++s.statistics.dependency_samples;
+        s.statistics.dependency_wait_ns += waited;
+        s.statistics.dependency_retire_ns += retired;
+        if (waited > s.statistics.dependency_wait_max_ns)
+            s.statistics.dependency_wait_max_ns = waited;
+        if (retired > s.statistics.dependency_retire_max_ns)
+            s.statistics.dependency_retire_max_ns = retired;
+    }
+#endif
     s.lock();
     require(item.connection->ledger->finish(item.request.key, item.outcome, item.size) == Result::ok);
     ++s.statistics.completed;
@@ -634,6 +659,11 @@ void pump_dependencies(Server& s, bool writable) {
         if (result.state == RequestState::submitted || result.state == RequestState::accepted)
             continue;
         if (!item.prepared) {
+#if TUNIX_PERF_TESTS
+            // UNKNOWN is a loss observation, not a completed dependency sample.
+            if (result.state != RequestState::unknown)
+                item.observed_ns = monotonic_ns();
+#endif
             if (result.state == RequestState::unknown) {
                 // Closing the upstream endpoint preserves uncertainty. Never
                 // manufacture a no-effect failure for an ambiguous operation.
@@ -704,6 +734,9 @@ void pump_dependencies(Server& s, bool writable) {
         const auto* input = c.transport == Transport::shared
                                 ? c.snapshot + size_t(slot) * c.bytes : c.payload[slot].input;
         RequestToken token{};
+#if TUNIX_PERF_TESTS
+        const auto submission_begin = monotonic_ns();
+#endif
         if (dependency->submit(Operation::transform, input, request.input_size,
                                request.output_size, token, request.start_deadline)) {
             const int error = errno;
@@ -726,6 +759,18 @@ void pump_dependencies(Server& s, bool writable) {
             continue;
         }
         *free = {&c, request, token};
+#if TUNIX_PERF_TESTS
+        free->submitted_ns = monotonic_ns();
+        const auto queued = submission_begin - c.accepted_ns[slot];
+        const auto publication = free->submitted_ns - submission_begin;
+        ++s.statistics.dependency_queue_samples;
+        s.statistics.dependency_queue_ns += queued;
+        s.statistics.dependency_publish_ns += publication;
+        if (queued > s.statistics.dependency_queue_max_ns)
+            s.statistics.dependency_queue_max_ns = queued;
+        if (publication > s.statistics.dependency_publish_max_ns)
+            s.statistics.dependency_publish_max_ns = publication;
+#endif
         ++s.statistics.dependency_submitted;
         ++s.dependencies;
         if (s.dependencies > s.statistics.peak_dependencies)

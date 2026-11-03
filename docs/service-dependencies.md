@@ -111,3 +111,100 @@ backend. They are not dependency-latency or scheduler-handoff measurements. The
 reference pipeline does not yet provide arbitrary operation/fan-out adapters or
 new cross-provider shared control rings; copied control retains its existing
 wire format and separately attenuated payload mappings.
+
+## Opt-in phase timing
+
+`make -j32 test-service-demo SERVICE_DEMO_PERF=1` enables PERF_TESTS in the otherwise
+non-self-test demo. Each continuation timestamps successful local submission
+return and the dispatcher's first observation of a known final result. Aggregate
+count, sum and maximum report that interval separately from observation-to-local
+retirement (output copying and downstream RELEASE, including release backpressure).
+Unknown outcomes and teardown without an observed result are censored. A known
+result retained through shutdown still contributes its actual retirement interval.
+The demo checks sample accounting and prints a `dependency timing` record.
+
+A separate `dependency queue` record measures acceptance-to-final-submission-start
+and the duration of that publication call. Acceptance timestamps occupy fixed
+per-slot storage and are overwritten only on a new accepted slot incarnation.
+Definitive unpublished retries retain the original acceptance timestamp; their
+attempts/delays remain in queue residence and do not add samples. Queue/publication
+counts cover tokens created by submit, including tokens subsequently becoming
+UNKNOWN. Cancellation, expiry and rejection before submission have no such sample.
+Thus their denominator may exceed the known-result timing denominator.
+
+These are bounded diagnostic totals over the whole demo, with clock-read overhead.
+They include provider queueing, execution, transport and dispatcher scheduling;
+they cannot isolate those costs. Frontend queue residence and publication are
+reported separately and are not CPU-time measurements. Storage is fixed per slot
+and continuation; no per-request allocation is added.
+The default SERVICE_DEMO_PERF=0 retains uninstrumented production execution.
+Pinned workload comparisons and scheduler wake-to-run instrumentation remain required before drawing performance conclusions or changing
+scheduler handoff policy.
+
+## Pinned screening runner
+
+On the 9950X, run sequentially without concurrent builds or stress:
+
+```sh
+make -j32 benchmark-dependency SERVICE_BENCH_REQUIRE_BACKEND=mwaitx USER_TEST_CPU_PM=1 \
+  SERVICE_BENCH_HELPER_CPUS=0,8,16,24 DEPENDENCY_BENCH_OUTPUT=build/dependency-screen/new-run
+```
+
+The existing service benchmark runner's `--dependency` mode records source/diff,
+image and QEMU identities, raw serial and affinity verification. It requires two
+guest CPUs, qualified common TSC/CPL3 capability, actual worker hardware attempts
+in both services, no worker/dispatcher PAUSE fallback, exactly one record for each
+phase and complete 32-request sample accounting. Parser tests reject missing or
+duplicate records, bad timing bounds and unqualified execution. Timing-enabled
+demos publish a placement checkpoint before launching the services.
+
+This is an AUTO whole-chain screening workload with no warmup, two concurrent
+clients and mixed payload sizes. It supplies phase totals/maxima, not percentiles,
+steady-state throughput, isolated payload comparisons or scheduler wake-to-run
+latency. Client helper counters are not collected here; hardware execution gates
+apply to the two services. Repeated runs are required to examine variation, and
+pinning does not isolate the machine from other host work.
+
+AUTO qualification currently requires a single usable wait backend matching the
+requested backend; dual-usable configurations are refused rather than inferring
+which instructions ran from an undifferentiated attempt counter. The two initial
+9950X runs are retained under `build/dependency-screen/run-{1,2}` with verified
+same-LLC placement and zero service pauses. Their differing phase totals illustrate
+why this screening workload alone cannot justify handoff or donation policy.
+
+## Placement matrix
+
+Build the instrumented image first, then run the matrix without concurrent builds
+or stress. The following CPU numbers apply only to the verified 9950X topology:
+
+```sh
+python3 tools/dependency_matrix.py --disk build/service-demo/images/tunix.img \
+  --output build/dependency-placement-new \
+  --placement same-llc:1,2 --placement split-llc:1,9 --placement smt:1,17 \
+  --helper-cpus 0,8,16,24 --require-backend mwaitx --cpu-pm
+```
+
+The runner defaults to three rounds, rotates placement order and runs VMs strictly
+sequentially. It requires a fresh output directory, records host topology, and
+checks every run's image hash and verified affinity. A failed child retains its
+logs and prevents summary publication. The summary reports the median and range
+of per-run means for each phase; these are **not request latency percentiles**.
+All underlying qualified results and raw serial remain available. Select explicit
+placements from the current host topology; the labels themselves do not validate
+LLC/SMT relationships. N100 has no SMT or separate LLC placement to compare.
+
+Initial three-round 9950X screening (`build/dependency-placement-1`) passed all
+nine hardware/affinity gates with one unchanged image. Median of per-run means,
+in microseconds:
+
+| Placement | Frontend queue | Publication | Result wait | Retirement |
+| --- | ---: | ---: | ---: | ---: |
+| Separate cores, same LLC | 141.13 | 22.56 | 389.21 | 24.47 |
+| Separate LLCs | 185.02 | 26.14 | 450.76 | 23.86 |
+| SMT siblings | 206.80 | 25.76 | 590.52 | 27.19 |
+
+These intervals overlap across requests and must not be summed into throughput.
+Result wait includes provider work, transport and scheduling. The observed ordering
+is a reason to retain placement controls in further experiments, not evidence
+that a particular scheduler policy caused the difference. Larger warmed workloads,
+per-phase distributions and actual wake-to-run attribution remain outstanding.

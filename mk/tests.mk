@@ -685,8 +685,9 @@ test-bash:
 	$(PYTHON) tools/keyboard_test.py --disk "$(BUILD_DIR)/bash-test/images/tunix.img" --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 120 --bash
 
 .PHONY: test-service-demo test-service-demo-uefi
+SERVICE_DEMO_PERF ?= 0
 test-service-demo test-service-demo-uefi: check-qemu
-	$(MAKE) $(if $(filter test-service-demo-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/service-demo" BASH=0 SERVICE_DEMO=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0
+	$(MAKE) $(if $(filter test-service-demo-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/service-demo" BASH=0 SERVICE_DEMO=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS="$(SERVICE_DEMO_PERF)"
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/service-demo/images/tunix$(if $(filter test-service-demo-uefi,$@),-uefi).img" \
 	  $(if $(filter test-service-demo-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SERVICE_TEST_CPUS)" --memory "$(SERVICE_TEST_MEMORY)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
@@ -696,6 +697,7 @@ test-service-demo test-service-demo-uefi: check-qemu
 	  --require 'service-demo: shared passed requests=17 payload=65536' \
 	  --require 'service-demo: clean shutdown workers=2 requests=34' \
 	  --require 'service-demo: dependency chain passed' \
+	  $(if $(filter 1,$(SERVICE_DEMO_PERF)),--require 'service-demo: dependency timing samples=32' --require 'service-demo: dependency queue samples=32') \
 	  --require 'service-demo: passed' --require 'init: service demo exited cleanly'
 
 SERVICE_BENCH_OUTPUT ?= $(BUILD_DIR)/service-benchmark/results
@@ -707,6 +709,16 @@ benchmark-service: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-benchmark" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SERVICE_BENCHMARK=1
 	$(PYTHON) tools/service_benchmark.py --disk "$(BUILD_DIR)/service-benchmark/images/tunix.img" \
 	  --output "$(SERVICE_BENCH_OUTPUT)" --vcpu-cpus "$(SERVICE_BENCH_VCPU_CPUS)" \
+	  --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" --require-backend "$(SERVICE_BENCH_REQUIRE_BACKEND)" \
+	  --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm)
+
+# Short whole-chain screening; separate from the warmed throughput benchmark.
+DEPENDENCY_BENCH_OUTPUT ?= $(BUILD_DIR)/dependency-benchmark/results
+.PHONY: benchmark-dependency
+benchmark-dependency: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-demo" BASH=0 SERVICE_DEMO=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1
+	$(PYTHON) tools/service_benchmark.py --dependency --disk "$(BUILD_DIR)/service-demo/images/tunix.img" \
+	  --output "$(DEPENDENCY_BENCH_OUTPUT)" --vcpu-cpus "$(SERVICE_BENCH_VCPU_CPUS)" \
 	  --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" --require-backend "$(SERVICE_BENCH_REQUIRE_BACKEND)" \
 	  --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm)
 

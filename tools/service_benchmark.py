@@ -73,6 +73,36 @@ def parse(output, required):
     return config, rows
 
 
+def parse_dependency(output, required):
+    def record(prefix):
+        lines = [line for line in output.splitlines() if line.startswith(prefix)]
+        if len(lines) != 1:
+            raise ValueError('missing/duplicate dependency record: ' + prefix)
+        fields = dict(part.split('=', 1) for part in lines[0][len(prefix):].split())
+        return {key: int(value) for key, value in fields.items()}
+    if 'service-demo: FAILED' in output or 'service-demo: passed' not in output:
+        raise ValueError('dependency guest failure')
+    config = record('dependency-bench-config ')
+    execution = record('dependency-bench-execution ')
+    queue = record('service-demo: dependency queue ')
+    timing = record('service-demo: dependency timing ')
+    bit = {'mwaitx': 1, 'waitpkg': 2}[required]
+    if (config['cpus'] != 2 or config['tsc_hz'] <= 0 or
+            not config['features'] & bit or config['usable'] & 3 != bit or
+            execution['front_hardware'] <= 0 or execution['leaf_hardware'] <= 0 or
+            execution['pauses'] != 0):
+        raise ValueError('unqualified dependency hardware execution')
+    if queue['samples'] != 32 or timing['samples'] != 32:
+        raise ValueError('incomplete dependency sample population')
+    for record_, phases in ((queue, ('queue', 'publish')), (timing, ('wait', 'retire'))):
+        if any(value < 0 for value in record_.values()):
+            raise ValueError('negative dependency counter')
+        for phase in phases:
+            if not 0 <= record_[phase + '_max_ns'] <= record_[phase + '_ns']:
+                raise ValueError('invalid dependency timing')
+    return config, [dict(execution=execution, queue=queue, timing=timing)]
+
+
 def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument('--disk', type=Path, required=True)
@@ -82,6 +112,7 @@ def main():
     parser.add_argument('--require-backend', choices=('waitpkg', 'mwaitx'), default='waitpkg')
     parser.add_argument('--cpu', default='host,migratable=off')
     parser.add_argument('--cpu-pm', action='store_true')
+    parser.add_argument('--dependency', action='store_true')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'results.json').unlink(missing_ok=True)
@@ -94,6 +125,13 @@ def main():
                '--affinity-report', str(args.output / 'affinity.json'),
                '--pin-checkpoint', 'service-bench: placement checkpoint',
                '--pin-measurement-start', 'service-bench-config']
+    if args.dependency:
+        replacements = {'userspace: service benchmarks passed': 'service-demo: passed',
+                        'service-bench: FAILED': 'service-demo: FAILED',
+                        'service-bench: placement checkpoint': 'dependency-bench: placement checkpoint',
+                        'service-bench-config': 'dependency-bench-config'}
+        command = [replacements.get(part, part) for part in command]
+        command.extend(['--memory', '512M'])
     if args.cpu_pm:
         command.append('--cpu-pm')
     source_paths = subprocess.check_output(
@@ -123,18 +161,23 @@ def main():
                          'Transport send/recv/poll attempts and transferred record bytes are counted; '
                          'these exclude clock, futex, allocator and setup-client syscalls, and '
                          'are not total memory-copy or page-fault counts.')
+    if args.dependency:
+        metadata['note'] = 'AUTO two-service screening run; 32 requests, no warmup. Phase totals include clock overhead; not scheduler wake-to-run or steady-state throughput.'
     (args.output / 'metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
     result = subprocess.run(command, capture_output=True, text=True)
     output = result.stdout + result.stderr
     (args.output / 'serial.log').write_text(output)
     if result.returncode:
         raise SystemExit(output)
-    config, rows = parse(output, args.require_backend)
+    config, rows = (parse_dependency if args.dependency else parse)(output, args.require_backend)
     metadata['affinity'] = json.loads((args.output/'affinity.json').read_text())
     if not metadata['affinity']['verified']:
         raise SystemExit('affinity verification did not complete')
     (args.output/'results.json').write_text(
         json.dumps(dict(config=config, results=rows, metadata=metadata), indent=2) + '\n')
+    if args.dependency:
+        print(json.dumps(rows[0], indent=2))
+        return
     for row in rows:
         print(f"{row['mode']:7} {row['case']:8} {row['transport']:6} bytes={row['bytes']:5} depth={row['depth']} "
               f"{row['median_requests_s']:.0f} requests/s p99={row['median_p99_ns']:.0f} ns")

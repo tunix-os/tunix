@@ -1,5 +1,6 @@
 #include "../reference/client.hpp"
 #include <tunix/ipc.h>
+#include <tunix/sync.h>
 #include <tunix/capability.h>
 #include <sys/socket.h>
 #include <poll.h>
@@ -321,6 +322,35 @@ bool run(bool copied, bool shared) {
                    !leaf_statistics.remaining.bytes && !leaf_statistics.remaining.responses,
                "leaf retirement and credits"))
         return false;
+#if TUNIX_PERF_TESTS
+    if (!check(statistics.dependency_queue_samples == statistics.dependency_submitted &&
+                   statistics.dependency_queue_ns >= statistics.dependency_queue_max_ns &&
+                   statistics.dependency_publish_ns >= statistics.dependency_publish_max_ns &&
+                   statistics.dependency_samples == count * 16 &&
+                   statistics.dependency_wait_ns >= statistics.dependency_wait_max_ns &&
+                   statistics.dependency_retire_ns >= statistics.dependency_retire_max_ns,
+               "dependency phase sample accounting"))
+        return false;
+    printf("dependency-bench-execution front_hardware=%llu leaf_hardware=%llu pauses=%llu\n",
+           (unsigned long long)statistics.worker_waits.hardware_attempts,
+           (unsigned long long)leaf_statistics.worker_waits.hardware_attempts,
+           (unsigned long long)(statistics.worker_waits.pauses + statistics.dispatcher_waits.pauses +
+                                leaf_statistics.worker_waits.pauses + leaf_statistics.dispatcher_waits.pauses));
+    printf("service-demo: dependency queue samples=%llu queue_ns=%llu queue_max_ns=%llu "
+           "publish_ns=%llu publish_max_ns=%llu\n",
+           (unsigned long long)statistics.dependency_queue_samples,
+           (unsigned long long)statistics.dependency_queue_ns,
+           (unsigned long long)statistics.dependency_queue_max_ns,
+           (unsigned long long)statistics.dependency_publish_ns,
+           (unsigned long long)statistics.dependency_publish_max_ns);
+    printf("service-demo: dependency timing samples=%llu wait_ns=%llu wait_max_ns=%llu "
+           "retire_ns=%llu retire_max_ns=%llu\n",
+           (unsigned long long)statistics.dependency_samples,
+           (unsigned long long)statistics.dependency_wait_ns,
+           (unsigned long long)statistics.dependency_wait_max_ns,
+           (unsigned long long)statistics.dependency_retire_ns,
+           (unsigned long long)statistics.dependency_retire_max_ns);
+#endif
     printf("service-demo: dependency chain passed requests=%u peak=%llu\n", count * 16,
            (unsigned long long)statistics.peak_dependencies);
     printf("service-demo: clean shutdown workers=2 requests=%u\n", count * 17);
@@ -344,6 +374,18 @@ extern "C" int main(int argc, char** argv, char**) {
         printf("usage: service-demo [copied|shared|both]\n");
         return 2;
     }
+#if TUNIX_PERF_TESTS
+    printf("dependency-bench: placement checkpoint\n");
+    const timespec delay{1, 0};
+    nanosleep(&delay, nullptr);
+    tunix_wait_info info{};
+    if (!check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0),
+               "wait qualification query"))
+        return 1;
+    printf("dependency-bench-config cpus=%u tsc_hz=%llu features=%llu usable=%llu\n",
+           info.cpus, (unsigned long long)info.tsc_hz, (unsigned long long)info.features,
+           (unsigned long long)tunix_sync_usable_waits());
+#endif
     printf("service-demo: starting wait=AUTO self-tests=%d\n", TUNIX_SELF_TESTS);
     if (!run(copied, shared)) {
         return 1;

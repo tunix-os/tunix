@@ -81,6 +81,12 @@ struct Statistics {
 #if TUNIX_PERF_TESTS
     tunix_thread_stats worker_execution{}, dispatcher_execution{};
     TransportStatistics transport{};
+    // Whole-runtime samples, including warmup and teardown. Wall-clock intervals,
+    // not CPU time or scheduler wake-to-run latency.
+    uint64_t dependency_queue_samples{}, dependency_queue_ns{}, dependency_queue_max_ns{};
+    uint64_t dependency_publish_ns{}, dependency_publish_max_ns{};
+    uint64_t dependency_samples{}, dependency_wait_ns{}, dependency_wait_max_ns{};
+    uint64_t dependency_retire_ns{}, dependency_retire_max_ns{};
 #endif
 };
 

@@ -158,3 +158,34 @@ code lifetime. Cross-provider shared controls need
 separate admitted lifetime and authority; no writable event is shared across
 untrusted providers. UINTR remains unavailable on this host, and functional runs
 do not establish physical N100 WAITPKG behavior or a performance result.
+
+Step 4 instrumentation has begun: PERF_TESTS-only counters now separate frontend
+acceptance-to-publication queue residence, publication-call duration, submission
+return to known-result observation, and observation to local retirement. Fixed
+slot timestamps survive unpublished retries without duplicating samples. Queue
+samples include subsequently unknown tokens; result samples censor unknown and
+unfinished work. The dedicated contract records these different denominators.
+
+The opt-in demo passed on the 9950X with 32 submission and known-result samples
+(`build/dependency-queue-timing.log`). SERVICE_DEMO_PERF=0 keeps instrumentation
+absent. These are functional accounting checks, not pinned performance results.
+Scheduler wake-to-run separation and the planned workload comparisons remain
+pending; no scheduler handoff or donation is implemented.
+
+The pinned dependency screening runner is implemented as `benchmark-dependency`
+and `tools/service_benchmark.py --dependency`. Two sequential same-LLC 9950X runs
+passed verified affinity, common-TSC/CPL3 capability and actual MWAITX worker
+attempts in both services, with zero service PAUSE fallback. All 32 queue and
+known-result samples were present. Evidence is retained under
+`build/dependency-screen/run-{1,2}`. These short AUTO runs have no warmup or payload
+isolation and do not replace the planned workload comparisons or wake-to-run
+instrumentation; no scheduler change is justified by these measurements alone.
+
+Placement screening now has a sequential rotating matrix runner. Three rounds
+across same-LLC cores, split LLCs and SMT siblings passed all nine qualification
+and affinity gates on the 9950X with one unchanged image. Evidence and topology
+are under `build/dependency-placement-1`; the phase table and limitations are in
+`docs/service-dependencies.md`. Median result-wait means increased from same-LLC
+to split-LLC to SMT in this short workload. This does not establish causation or
+justify scheduler handoff/donation. Warmed workload comparisons and wake-to-run
+attribution remain pending.
