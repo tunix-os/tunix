@@ -138,7 +138,7 @@ they cannot isolate those costs. Frontend queue residence and publication are
 reported separately and are not CPU-time measurements. Storage is fixed per slot
 and continuation; no per-request allocation is added.
 The default SERVICE_DEMO_PERF=0 retains uninstrumented production execution.
-Pinned workload comparisons and scheduler wake-to-run instrumentation remain required before drawing performance conclusions or changing
+Warmed workload comparisons and causal analysis remain required before drawing performance conclusions or changing
 scheduler handoff policy.
 
 ## Pinned screening runner
@@ -154,13 +154,14 @@ The existing service benchmark runner's `--dependency` mode records source/diff,
 image and QEMU identities, raw serial and affinity verification. It requires two
 guest CPUs, qualified common TSC/CPL3 capability, actual worker hardware attempts
 in both services, no worker/dispatcher PAUSE fallback, exactly one record for each
-phase and complete 32-request sample accounting. Parser tests reject missing or
+phase and complete configured sample accounting (32 short or 256 warmed). Parser tests reject missing or
 duplicate records, bad timing bounds and unqualified execution. Timing-enabled
 demos publish a placement checkpoint before launching the services.
 
-This is an AUTO whole-chain screening workload with no warmup, two concurrent
-clients and mixed payload sizes. It supplies phase totals/maxima, not percentiles,
-steady-state throughput, isolated payload comparisons or scheduler wake-to-run
+The default AUTO whole-chain workload has no warmup, two concurrent clients
+and mixed payload sizes; DEPENDENCY_WARM=1 selects the longer workload below.
+It supplies phase totals/maxima and aggregate lifetime wake timing, not percentiles,
+steady-state throughput, isolated payload comparisons or per-request causal wake
 latency. Client helper counters are not collected here; hardware execution gates
 apply to the two services. Repeated runs are required to examine variation, and
 pinning does not isolate the machine from other host work.
@@ -206,5 +207,58 @@ in microseconds:
 These intervals overlap across requests and must not be summed into throughput.
 Result wait includes provider work, transport and scheduling. The observed ordering
 is a reason to retain placement controls in further experiments, not evidence
-that a particular scheduler policy caused the difference. Larger warmed workloads,
-per-phase distributions and actual wake-to-run attribution remain outstanding.
+that a particular scheduler policy caused the difference. Per-phase distributions and per-request causal wake attribution remain follow-on work. Aggregate
+scheduler wake attribution is now available as described below.
+
+## Scheduler wake attribution
+
+PERF_TESTS adds current-thread `TU_ARCH_WAKE_STATS` (0x5105, version 1, 64 bytes).
+The existing jump operation remains 0x5104; existing thread-stat layouts are
+unchanged. Production builds return ENOTSUP. Snapshots use the current-thread
+interrupt guard and copy to userspace after the snapshot, retaining EFAULT on bad
+output addresses.
+
+The timestamp begins at the first sleeping-thread notification in `wake_locked`,
+including wake-before-park-completes. It ends at that thread's next dispatch before
+context restoration. This includes old-stack retirement and scheduler dispatch
+preparation, but excludes blocked time before notification and userspace resume
+work afterward. Affinity requeues preserve the pending timestamp. Initial starts
+and preemption/yield requeues contribute only to the existing runnable counters;
+they are not labelled wakes. The counters do not change queue admission, EEVDF
+debt, affinity or CPU accounting. Timing state is absent outside PERF_TESTS.
+
+The instrumented chain prints four `dependency-wake` records: frontend worker
+aggregate, frontend dispatcher, leaf worker aggregate, leaf dispatcher (IDs 0–3).
+These are whole-thread-lifetime snapshots; dispatcher startup can be included.
+They are not per-request causal traces, and timer/signal wakes are included.
+The runner rejects missing/duplicate participants and inconsistent counts/totals;
+the guest rejects clock regressions. A real timer-backed sleep and bad copyout
+qualify the native query in the instrumented demo. Kernel timers/IRQs and host
+vCPU scheduling can affect these intervals, so they are guest wall-clock latency,
+not host execution time.
+
+
+## Warmed placement screening
+
+`make benchmark-dependency DEPENDENCY_WARM=1` retains the same two-client,
+8-slot pipeline but executes 32 warmup transforms followed by 128 measured
+transforms per client. Warmup requests still execute the full protocol and credit
+retirement; only their phase timing samples are excluded. Each phase has 256
+measured samples. Whole-thread wake snapshots intentionally include warmup.
+The default remains the short 16-transform-per-client functional workload.
+
+Three rotating warmed rounds on the 9950X passed all nine affinity and hardware
+qualification gates (`build/dependency-placement-final`, confirming the earlier warmed matrix).
+Median run means in us:
+
+| Placement | Frontend queue | Publication | Result wait | Retirement |
+| --- | ---: | ---: | ---: | ---: |
+| Same LLC | 130.65 | 15.48 | 225.77 | 13.56 |
+| Split LLC | 138.51 | 18.36 | 246.18 | 14.18 |
+| SMT siblings | 141.99 | 16.89 | 310.26 | 15.14 |
+
+These are mixed-payload whole-chain samples, not isolated transport benchmarks
+or percentiles. They support retaining placement controls, but do not establish
+that scheduler donation or handoff would improve the workload. EEVDF admission,
+virtual deadlines and accounting remain unchanged. Per-request causal wake traces
+and payload-isolated experiments remain optional performance investigations.

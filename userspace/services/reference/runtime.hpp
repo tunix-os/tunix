@@ -48,6 +48,9 @@ struct Config {
     unsigned workers{worker_limit};
     unsigned slots{max_slots};
     unsigned setup_timeout_ms{2000};
+#if TUNIX_PERF_TESTS
+    uint64_t timing_skip_requests{}; // Per-connection request IDs; trusted benchmark configuration.
+#endif
     // Private worker -> dispatcher event; clients cannot access its state.
     // False selects the coalescing pipe backend explicitly (no auto fallback).
     bool shared_completion_event{true};
@@ -81,6 +84,7 @@ struct Statistics {
 #if TUNIX_PERF_TESTS
     tunix_thread_stats worker_execution{}, dispatcher_execution{};
     TransportStatistics transport{};
+    tunix_wake_stats worker_wakes{}, dispatcher_wakes{};
     // Whole-runtime samples, including warmup and teardown. Wall-clock intervals,
     // not CPU time or scheduler wake-to-run latency.
     uint64_t dependency_queue_samples{}, dependency_queue_ns{}, dependency_queue_max_ns{};

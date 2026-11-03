@@ -365,3 +365,13 @@ $(BUILD_DIR)/userspace/stream-service.elf: $(BUILD_DIR)/userspace/services/strea
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_stream.o
 -include $(BUILD_DIR)/userspace/services/stream/main.d $(BUILD_DIR)/userspace/tests/service_stream.d
+
+# Track this benchmark-only flag independently: switching back to the normal
+# demo must rebuild its request counts even when all general flags are unchanged.
+DEPENDENCY_WARM ?= 0
+$(BUILD_DIR)/userspace/dependency-flags: force-user-flags
+	@mkdir -p "$(@D)"
+	@printf '%s\n' '$(DEPENDENCY_WARM)' > "$@.tmp"
+	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
+$(BUILD_DIR)/userspace/services/demo/main.o: $(BUILD_DIR)/userspace/dependency-flags
+$(BUILD_DIR)/userspace/services/demo/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_DEPENDENCY_WARM=$(DEPENDENCY_WARM)

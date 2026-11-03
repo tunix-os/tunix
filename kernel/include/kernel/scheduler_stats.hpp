@@ -11,6 +11,7 @@ struct RunStatistics {
     uint64_t scheduled_ns = 0, dispatches = 0, preemptions = 0, migrations = 0, parks = 0;
     uint64_t runnable_ns = 0, runnable_max_ns = 0, runnable_samples = 0;
     uint64_t runnable_histogram[32]{};
+    uint64_t wake_ns = 0, wake_max_ns = 0, wake_samples = 0;
     uint64_t cross_llc_migrations = 0, clock_regressions = 0;
     uint64_t bursts = 0, burst_total_ns = 0, burst_max_ns = 0;
 };

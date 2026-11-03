@@ -886,6 +886,14 @@ void reschedule_if_needed() {
 void wake_locked(Thread& t) {
     if (__atomic_load_n(&t.state, __ATOMIC_ACQUIRE) != State::sleeping)
         debug::panic("wait", "wake of non-waiting thread");
+#if TUNIX_PERF_TESTS
+    // Capture notification, including the on-stack park race. Do not replace
+    // this with enqueue time: publication may wait for the old stack to stop.
+    if (!t.wake_timed) {
+        t.wake_since = clock::now();
+        t.wake_timed = true;
+    }
+#endif
     if (t.on_cpu)
         t.wake_pending = true;
     else
@@ -1037,6 +1045,16 @@ bool run_one() {
         t->execution_start >= t->ready_since ? t->execution_start - t->ready_since : 0;
     auto& stats = t->run_stats;
     stats.clock_regressions += t->execution_start < t->ready_since;
+    if (t->wake_timed) {
+        const auto elapsed = t->execution_start >= t->wake_since
+                                 ? t->execution_start - t->wake_since : 0;
+        stats.clock_regressions += t->execution_start < t->wake_since;
+        stats.wake_ns += elapsed;
+        if (elapsed > stats.wake_max_ns)
+            stats.wake_max_ns = elapsed;
+        ++stats.wake_samples;
+        t->wake_timed = false;
+    }
     stats.runnable_ns += wait;
     if (wait > stats.runnable_max_ns)
         stats.runnable_max_ns = wait;

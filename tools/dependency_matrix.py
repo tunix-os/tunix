@@ -2,7 +2,7 @@
 """Sequential, interleaved dependency screening over explicit host placements.
 
 No builds run here. Every child must pass the normal hardware/affinity gates.
-Results describe the short AUTO demo; they are not steady-state benchmarks.
+Results describe the configured AUTO demo, including its explicit warmup count.
 """
 import argparse
 import hashlib
@@ -43,6 +43,7 @@ def main():
         ['lscpu', '-J', '-e=CPU,CORE,SOCKET,CACHE'], text=True))
     evidence = {name: [] for name, _ in placements}
     order = []
+    workload = None
     for round_ in range(args.rounds):
         # Rotate the first placement each round to reduce fixed-order bias.
         for offset in range(len(placements)):
@@ -64,6 +65,10 @@ def main():
                     hashlib.sha256(args.disk.read_bytes()).hexdigest() != digest or
                     not data['metadata']['affinity']['verified']):
                 raise SystemExit('image changed or affinity was not verified; no summary')
+            current_workload = {key: data['config'][key] for key in ('warmup', 'measured')}
+            if workload is not None and workload != current_workload:
+                raise SystemExit('workload changed; no summary')
+            workload = current_workload
             evidence[name].append(data['results'][0])
             order.append(destination.name)
     summary = {}
@@ -76,7 +81,8 @@ def main():
                                              median_of_run_means_ns=statistics.median(means))
     (args.output / 'summary.json').write_text(json.dumps(dict(
         image_sha256=digest, order=order, rounds=args.rounds, results=summary,
-        note='Short AUTO whole-chain screening; no warmup, mixed payloads; not request percentiles '
+        config=workload,
+        note='AUTO whole-chain screening; warmup specified in config, mixed payloads; not request percentiles '
              'or scheduler wake-to-run. Host placement does not isolate unrelated work.'), indent=2) + '\n')
     print(json.dumps(summary, indent=2))
 

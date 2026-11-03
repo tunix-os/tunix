@@ -101,6 +101,7 @@ struct Continuation {
     uint32_t size{};
 #if TUNIX_PERF_TESTS
     uint64_t submitted_ns{}, observed_ns{};
+    bool measured{true};
 #endif
 };
 
@@ -228,6 +229,23 @@ tunix_thread_stats execution_snapshot() {
     return result;
 }
 
+void add_wakes(tunix_wake_stats& total) {
+    tunix_wake_stats current{};
+    require(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAKE_STATS, uintptr_t(&current), 0, 0, 0, 0));
+    require(current.version == 1 && current.bytes == sizeof(current));
+    total.version = 1;
+    total.bytes = sizeof(total);
+    total.wake_samples += current.wake_samples;
+    total.wake_ns += current.wake_ns;
+    if (current.wake_max_ns > total.wake_max_ns)
+        total.wake_max_ns = current.wake_max_ns;
+    total.runnable_samples += current.runnable_samples;
+    total.runnable_ns += current.runnable_ns;
+    if (current.runnable_max_ns > total.runnable_max_ns)
+        total.runnable_max_ns = current.runnable_max_ns;
+    total.clock_regressions += current.clock_regressions;
+}
+
 void add_execution(tunix_thread_stats& total, const tunix_thread_stats& before) {
     const auto after = execution_snapshot();
     total.scheduled_ns += after.scheduled_ns - before.scheduled_ns;
@@ -283,6 +301,7 @@ void* worker(void* pointer) {
         if (server.stopping) {
 #if TUNIX_PERF_TESTS
             add_execution(server.statistics.worker_execution, execution_before);
+            add_wakes(server.statistics.worker_wakes);
 #endif
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
             tunix_sync_get_stats(&sample, 0);
@@ -661,7 +680,7 @@ void pump_dependencies(Server& s, bool writable) {
         if (!item.prepared) {
 #if TUNIX_PERF_TESTS
             // UNKNOWN is a loss observation, not a completed dependency sample.
-            if (result.state != RequestState::unknown)
+            if (item.measured && result.state != RequestState::unknown)
                 item.observed_ns = monotonic_ns();
 #endif
             if (result.state == RequestState::unknown) {
@@ -761,15 +780,18 @@ void pump_dependencies(Server& s, bool writable) {
         *free = {&c, request, token};
 #if TUNIX_PERF_TESTS
         free->submitted_ns = monotonic_ns();
-        const auto queued = submission_begin - c.accepted_ns[slot];
-        const auto publication = free->submitted_ns - submission_begin;
-        ++s.statistics.dependency_queue_samples;
-        s.statistics.dependency_queue_ns += queued;
-        s.statistics.dependency_publish_ns += publication;
-        if (queued > s.statistics.dependency_queue_max_ns)
-            s.statistics.dependency_queue_max_ns = queued;
-        if (publication > s.statistics.dependency_publish_max_ns)
-            s.statistics.dependency_publish_max_ns = publication;
+        free->measured = request.key.request > s.config.timing_skip_requests;
+        if (free->measured) {
+            const auto queued = submission_begin - c.accepted_ns[slot];
+            const auto publication = free->submitted_ns - submission_begin;
+            ++s.statistics.dependency_queue_samples;
+            s.statistics.dependency_queue_ns += queued;
+            s.statistics.dependency_publish_ns += publication;
+            if (queued > s.statistics.dependency_queue_max_ns)
+                s.statistics.dependency_queue_max_ns = queued;
+            if (publication > s.statistics.dependency_publish_max_ns)
+                s.statistics.dependency_publish_max_ns = publication;
+        }
 #endif
         ++s.statistics.dependency_submitted;
         ++s.dependencies;
@@ -971,6 +993,7 @@ int run_service(int listener, int stop_fd, const Config& config, Statistics& sta
             error = dispatch(s, listener, stop_fd);
 #if TUNIX_PERF_TESTS
             add_execution(s.statistics.dispatcher_execution, execution_before);
+            add_wakes(s.statistics.dispatcher_wakes);
 #endif
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
             tunix_sync_get_stats(&s.statistics.dispatcher_waits, 0);

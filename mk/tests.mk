@@ -713,10 +713,11 @@ benchmark-service: check-qemu
 	  --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm)
 
 # Short whole-chain screening; separate from the warmed throughput benchmark.
+DEPENDENCY_WARM ?= 0
 DEPENDENCY_BENCH_OUTPUT ?= $(BUILD_DIR)/dependency-benchmark/results
 .PHONY: benchmark-dependency
 benchmark-dependency: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-demo" BASH=0 SERVICE_DEMO=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-demo" BASH=0 SERVICE_DEMO=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 DEPENDENCY_WARM="$(DEPENDENCY_WARM)"
 	$(PYTHON) tools/service_benchmark.py --dependency --disk "$(BUILD_DIR)/service-demo/images/tunix.img" \
 	  --output "$(DEPENDENCY_BENCH_OUTPUT)" --vcpu-cpus "$(SERVICE_BENCH_VCPU_CPUS)" \
 	  --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" --require-backend "$(SERVICE_BENCH_REQUIRE_BACKEND)" \

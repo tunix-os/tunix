@@ -1,3 +1,4 @@
+#include <kernel/scheduler_stats.hpp>
 #include <kernel/compatibility.hpp>
 #include <kernel/log.hpp>
 #include "../proc/user_internal.hpp"
@@ -352,6 +353,16 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_ARCH_PRCTL:
         if (a == TU_ARCH_JUMP) {
             return jump_restore(frame, b, int(c));
+        }
+        if (a == TU_ARCH_WAKE_STATS) {
+            thread::RunStatistics sample{};
+            auto* current = thread::current();
+            if (!current || !thread::run_statistics(*current, sample))
+                return -TU_ENOTSUP;
+            const tunix_wake_stats stats{1, sizeof(tunix_wake_stats), sample.wake_samples,
+                sample.wake_ns, sample.wake_max_ns, sample.runnable_samples,
+                sample.runnable_ns, sample.runnable_max_ns, sample.clock_regressions};
+            return copy_to(*p.space, b, &stats, sizeof(stats)) ? 0 : -TU_EFAULT;
         }
         if (a == TU_ARCH_THREAD_STATS) {
             tunix_thread_stats stats;

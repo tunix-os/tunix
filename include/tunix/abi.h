@@ -252,6 +252,7 @@ enum {
     TU_ARCH_WAIT_INFO = 0x5101,
     TU_ARCH_FUTEX_STATS = 0x5102,
     TU_ARCH_THREAD_STATS = 0x5103,
+    TU_ARCH_WAKE_STATS = 0x5105,
     TU_WAIT_MWAITX = 1,
     TU_WAIT_WAITPKG = 2
 };
@@ -264,6 +265,18 @@ struct tunix_thread_stats {
     uint32_t version, bytes;
     uint64_t scheduled_ns, dispatches, preemptions, migrations, parks;
 };
+
+/* Current-thread PERF_TESTS diagnostics. Notification to next dispatch includes
+ * an on-stack park race; runnable time also includes creation/preemption. */
+struct tunix_wake_stats {
+    uint32_t version, bytes;
+    uint64_t wake_samples, wake_ns, wake_max_ns;
+    uint64_t runnable_samples, runnable_ns, runnable_max_ns, clock_regressions;
+};
+
+#ifdef __cplusplus
+static_assert(sizeof(tunix_wake_stats) == 64);
+#endif
 
 struct tunix_futex_stats {
     uint64_t admissions, wake_calls, scanned, matched;

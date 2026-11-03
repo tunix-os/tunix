@@ -92,7 +92,9 @@ def parse_dependency(output, required):
             execution['front_hardware'] <= 0 or execution['leaf_hardware'] <= 0 or
             execution['pauses'] != 0):
         raise ValueError('unqualified dependency hardware execution')
-    if queue['samples'] != 32 or timing['samples'] != 32:
+    if (config['warmup'], config['measured']) not in ((0, 16), (32, 128)):
+        raise ValueError('unsupported dependency workload')
+    if queue['samples'] != 2 * config['measured'] or timing['samples'] != 2 * config['measured']:
         raise ValueError('incomplete dependency sample population')
     for record_, phases in ((queue, ('queue', 'publish')), (timing, ('wait', 'retire'))):
         if any(value < 0 for value in record_.values()):
@@ -100,7 +102,17 @@ def parse_dependency(output, required):
         for phase in phases:
             if not 0 <= record_[phase + '_max_ns'] <= record_[phase + '_ns']:
                 raise ValueError('invalid dependency timing')
-    return config, [dict(execution=execution, queue=queue, timing=timing)]
+    wakes = []
+    for line in output.splitlines():
+        if line.startswith('dependency-wake '):
+            row = {k: int(v) for k, v in (part.split('=', 1) for part in line.split()[1:])}
+            if (any(v < 0 for v in row.values()) or row['samples'] > row['runnable_samples'] or
+                    row['max_ns'] > row['ns']):
+                raise ValueError('invalid scheduler wake attribution')
+            wakes.append(row)
+    if sorted(row['participant'] for row in wakes) != [0, 1, 2, 3]:
+        raise ValueError('missing/duplicate scheduler wake participants')
+    return config, [dict(execution=execution, queue=queue, timing=timing, wakes=wakes)]
 
 
 def main():
@@ -162,7 +174,7 @@ def main():
                          'these exclude clock, futex, allocator and setup-client syscalls, and '
                          'are not total memory-copy or page-fault counts.')
     if args.dependency:
-        metadata['note'] = 'AUTO two-service screening run; 32 requests, no warmup. Phase totals include clock overhead; not scheduler wake-to-run or steady-state throughput.'
+        metadata['note'] = 'AUTO two-service workload; warmup and measured counts are recorded in guest configuration. Phase totals include clock overhead; not scheduler wake-to-run or steady-state throughput.'
     (args.output / 'metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
     result = subprocess.run(command, capture_output=True, text=True)
     output = result.stdout + result.stderr

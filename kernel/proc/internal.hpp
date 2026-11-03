@@ -88,6 +88,8 @@ struct Thread {
     RunStatistics run_stats;
     uint64_t ready_since = 0, burst_ns = 0;
     bool ready_timed = false;
+    bool wake_timed = false;
+    uint64_t wake_since = 0;
 #endif
     unsigned references = 2; // Creator and execution lifetime.
     SpinLock lock;

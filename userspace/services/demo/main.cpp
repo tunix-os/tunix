@@ -8,8 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef TUNIX_DEPENDENCY_WARM
+#define TUNIX_DEPENDENCY_WARM 0
+#endif
 namespace {
 using namespace service_reference;
+constexpr unsigned warmup = TUNIX_PERF_TESTS && TUNIX_DEPENDENCY_WARM ? 32 : 0;
+constexpr unsigned measured = warmup ? 128 : 16;
+constexpr unsigned transforms = warmup + measured;
 
 bool check(bool ok, const char* reason) {
     if (!ok) {
@@ -97,7 +103,7 @@ bool client_run(int scope, pid_t server, bool shared) {
         return false;
     }
     bool ok = true;
-    for (unsigned round = 0; ok && round < 2; ++round) {
+    for (unsigned round = 0; ok && round < transforms / max_slots; ++round) {
         RequestToken tokens[max_slots];
         for (unsigned slot = 0; ok && slot < max_slots; ++slot) {
             memset(input, round * max_slots + slot, bytes);
@@ -140,7 +146,7 @@ bool client_run(int scope, pid_t server, bool shared) {
     if (!check(value >= 1 && value <= 2 && !client.release(counter), "counter result/release")) {
         return false;
     }
-    printf("service-demo: %s passed requests=17 payload=%u\n", shared ? "shared" : "copied", bytes);
+    printf("service-demo: %s passed requests=%u payload=%u\n", shared ? "shared" : "copied", transforms + 1, bytes);
     return true;
 }
 
@@ -239,6 +245,9 @@ bool run(bool copied, bool shared) {
         config.instance = 1;
         config.allowed_uid = geteuid();
         config.transform_dependency = &dependency;
+#if TUNIX_PERF_TESTS
+        config.timing_skip_requests = warmup;
+#endif
         config.dependency_path = {2, {{getpid(), config.instance}, {leaf.server, 1}}};
         const uint8_t byte = 1;
         if (write(h.published[1], &byte, 1) != 1) {
@@ -298,14 +307,14 @@ bool run(bool copied, bool shared) {
     }
     const int status = reap(h.server);
     h.server = -1;
-    if (!check(!status && statistics.workers_started == 2 && statistics.accepted == count * 17 &&
-                   statistics.completed == count * 17 && statistics.counter == count &&
+    if (!check(!status && statistics.workers_started == 2 && statistics.accepted == count * (transforms + 1) &&
+                   statistics.completed == count * (transforms + 1) && statistics.counter == count &&
                    !statistics.remaining.requests && !statistics.remaining.bytes &&
                    !statistics.remaining.responses,
                "worker join and logical credit reclamation")) {
         return false;
     }
-    if (!check(statistics.dependency_submitted == count * 16 && !statistics.dependency_unknown &&
+    if (!check(statistics.dependency_submitted == count * transforms && !statistics.dependency_unknown &&
                    statistics.peak_dependencies && statistics.peak_dependencies <= max_slots,
                "bounded frontend continuations"))
         return false;
@@ -317,20 +326,31 @@ bool run(bool copied, bool shared) {
         return false;
     const int leaf_status = reap(leaf.server);
     leaf.server = -1;
-    if (!check(!leaf_status && leaf_statistics.accepted == count * 16 &&
-                   leaf_statistics.completed == count * 16 && !leaf_statistics.remaining.requests &&
+    if (!check(!leaf_status && leaf_statistics.accepted == count * transforms &&
+                   leaf_statistics.completed == count * transforms && !leaf_statistics.remaining.requests &&
                    !leaf_statistics.remaining.bytes && !leaf_statistics.remaining.responses,
                "leaf retirement and credits"))
         return false;
 #if TUNIX_PERF_TESTS
-    if (!check(statistics.dependency_queue_samples == statistics.dependency_submitted &&
+    if (!check(statistics.dependency_queue_samples == count * measured &&
                    statistics.dependency_queue_ns >= statistics.dependency_queue_max_ns &&
                    statistics.dependency_publish_ns >= statistics.dependency_publish_max_ns &&
-                   statistics.dependency_samples == count * 16 &&
+                   statistics.dependency_samples == count * measured &&
                    statistics.dependency_wait_ns >= statistics.dependency_wait_max_ns &&
                    statistics.dependency_retire_ns >= statistics.dependency_retire_max_ns,
                "dependency phase sample accounting"))
         return false;
+    const tunix_wake_stats wakes[]{statistics.worker_wakes, statistics.dispatcher_wakes,
+                                    leaf_statistics.worker_wakes, leaf_statistics.dispatcher_wakes};
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto& w = wakes[i];
+        if (!check(w.version == 1 && !w.clock_regressions && w.wake_samples <= w.runnable_samples &&
+                       w.wake_max_ns <= w.wake_ns, "scheduler wake attribution"))
+            return false;
+        printf("dependency-wake participant=%u samples=%llu ns=%llu max_ns=%llu runnable_samples=%llu\n",
+               i, (unsigned long long)w.wake_samples, (unsigned long long)w.wake_ns,
+               (unsigned long long)w.wake_max_ns, (unsigned long long)w.runnable_samples);
+    }
     printf("dependency-bench-execution front_hardware=%llu leaf_hardware=%llu pauses=%llu\n",
            (unsigned long long)statistics.worker_waits.hardware_attempts,
            (unsigned long long)leaf_statistics.worker_waits.hardware_attempts,
@@ -351,9 +371,9 @@ bool run(bool copied, bool shared) {
            (unsigned long long)statistics.dependency_retire_ns,
            (unsigned long long)statistics.dependency_retire_max_ns);
 #endif
-    printf("service-demo: dependency chain passed requests=%u peak=%llu\n", count * 16,
+    printf("service-demo: dependency chain passed requests=%u peak=%llu\n", count * transforms,
            (unsigned long long)statistics.peak_dependencies);
-    printf("service-demo: clean shutdown workers=2 requests=%u\n", count * 17);
+    printf("service-demo: clean shutdown workers=2 requests=%u\n", count * (transforms + 1));
     return true;
 }
 }
@@ -375,6 +395,17 @@ extern "C" int main(int argc, char** argv, char**) {
         return 2;
     }
 #if TUNIX_PERF_TESTS
+    tunix_wake_stats wake_before{}, wake_after{};
+    if (!check(tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAKE_STATS, 1, 0, 0, 0, 0) == -TU_EFAULT &&
+                   !tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAKE_STATS, uintptr_t(&wake_before), 0, 0, 0, 0),
+               "wake diagnostic copyout"))
+        return 1;
+    const timespec wake_delay{0, 1000000};
+    if (!check(!nanosleep(&wake_delay, nullptr) &&
+                   !tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAKE_STATS, uintptr_t(&wake_after), 0, 0, 0, 0) &&
+                   wake_after.wake_samples > wake_before.wake_samples && !wake_after.clock_regressions,
+               "actual parked wake attribution"))
+        return 1;
     printf("dependency-bench: placement checkpoint\n");
     const timespec delay{1, 0};
     nanosleep(&delay, nullptr);
@@ -382,9 +413,9 @@ extern "C" int main(int argc, char** argv, char**) {
     if (!check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0),
                "wait qualification query"))
         return 1;
-    printf("dependency-bench-config cpus=%u tsc_hz=%llu features=%llu usable=%llu\n",
+    printf("dependency-bench-config cpus=%u tsc_hz=%llu features=%llu usable=%llu warmup=%u measured=%u\n",
            info.cpus, (unsigned long long)info.tsc_hz, (unsigned long long)info.features,
-           (unsigned long long)tunix_sync_usable_waits());
+           (unsigned long long)tunix_sync_usable_waits(), warmup, measured);
 #endif
     printf("service-demo: starting wait=AUTO self-tests=%d\n", TUNIX_SELF_TESTS);
     if (!run(copied, shared)) {
