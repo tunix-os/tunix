@@ -3,8 +3,8 @@
 
 namespace {
 // Built-in code only. A provider cannot install callbacks in its client's libc.
-// Stage 3 will move kernel enrollment classification behind a common interface;
-// this first slice preserves the existing terminal enrollment wire contract.
+// Kernel enrollment validates the actual description and protocol-specific policy;
+// these interfaces select trusted local implementations, never authority.
 constinit const tunix::dispatch::Adapter* const adapters[]{&tunix::dispatch::terminal_adapter};
 __thread tunix::dispatch::Dispatcher<1> cache;
 }

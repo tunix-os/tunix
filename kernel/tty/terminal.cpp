@@ -35,15 +35,21 @@ public:
 };
 }
 
-Transition::Transition(bool withdraw) {
+void lock_authority() {
     if (!authority_gate.lock())
         debug::panic("tty", "transition outside thread context");
+}
+
+void unlock_authority() { authority_gate.unlock(); }
+
+Transition::Transition(bool withdraw) {
+    lock_authority();
     if (withdraw)
         direct::withdraw_all();
 }
 
 Transition::~Transition() {
-    authority_gate.unlock();
+    unlock_authority();
 }
 
 bool direct_allowed() {

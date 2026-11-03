@@ -31,8 +31,8 @@ void close() {
             if (!peer.address[i])
                 continue;
             const bool closed = peer.exposed && peer.prepared[i]
-                                    ? user::close_terminal(*peer.space, peer.address[i], &peer)
-                                    : user::revoke_terminal(*peer.space, peer.address[i], &peer);
+                                    ? user::close_service_mapping(*peer.space, peer.address[i], &peer)
+                                    : user::revoke_service_mapping(*peer.space, peer.address[i], &peer);
             if (!closed)
                 debug::panic("input-link", "lost private mapping");
         }
@@ -99,15 +99,15 @@ long enroll(user::Process& process, uintptr_t output) {
     peer.space = process.space;
     user::retain_space(*peer.space);
     for (unsigned i = 0; i < 3; ++i) {
-        peer.address[i] = user::reserve_terminal(*peer.space, physical + i * 4096, 4096, &peer);
+        peer.address[i] = user::reserve_service_mapping(*peer.space, physical + i * 4096, 4096, &peer);
         if (!peer.address[i]) {
             close();
             return -TU_ENOMEM;
         }
-        peer.prepared[i] = user::prepare_terminal_close(*peer.space, peer.address[i], &peer);
+        peer.prepared[i] = user::prepare_service_mapping_close(*peer.space, peer.address[i], &peer);
         const bool writable = i == (role == service_image::Role::input ? 1u : 2u);
         if (!peer.prepared[i] ||
-            !user::activate_terminal(*peer.space, peer.address[i], &peer,
+            !user::activate_service_mapping(*peer.space, peer.address[i], &peer,
                                      user::read | (writable ? unsigned(user::write) : 0))) {
             close();
             return -TU_ENOMEM;

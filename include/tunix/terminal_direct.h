@@ -1,13 +1,10 @@
 #pragma once
 #include <tunix/terminal_service.h>
+#include <tunix/service_io.h>
 
 /* Mapped separately: only the kernel writes Control. A service response must
  * never supply pointers that libc treats as addresses in the application. */
-struct tunix_terminal_control_page {
-    uint32_t open, waiter;
-    uint64_t identity, request_address, response_address;
-    uint32_t descriptor, rights, flags, reserved;
-};
+typedef struct tunix_service_control_page tunix_terminal_control_page;
 
 struct tunix_terminal_request_page {
     uint32_t busy, sequence, operation, size;

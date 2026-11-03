@@ -32,9 +32,8 @@ namespace kernel::user {
 
 FsContext* create_fs_context() {
     task_resource::Ticket charge;
-    if (task_resource::reserve(charge, task_resource::Kind::metadata,
-                               task_resource::Origin::user, sizeof(FsContext)) !=
-        task_resource::Error::none)
+    if (task_resource::reserve(charge, task_resource::Kind::metadata, task_resource::Origin::user,
+                               sizeof(FsContext)) != task_resource::Error::none)
         return nullptr;
     auto* storage = memory::allocate(sizeof(FsContext), alignof(FsContext));
     if (!storage)
@@ -248,8 +247,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         *error = task_resource::Error::memory;
     task_resource::Ticket metadata;
     const auto denied = task_resource::reserve(metadata, task_resource::Kind::metadata,
-                                               task_resource::Origin::user,
-                                               sizeof(Process));
+                                               task_resource::Origin::user, sizeof(Process));
     if (denied != task_resource::Error::none) {
         if (error)
             *error = denied;
@@ -328,7 +326,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         if (flags & TU_CLONE_FILES) {
             release_files(p->files);
             p->files = parent->files;
-            terminal::direct::FilesChange enrollment(*p->files);
+            service_binding::FilesChange enrollment(*p->files);
             vfs::retain(*p->files);
             __atomic_add_fetch(&p->files->process_owners, 1u, __ATOMIC_ACQ_REL);
         } else {
@@ -1047,7 +1045,7 @@ void reap_task(Task& task) {
         debug::panic("init", "PID 1 exited");
     p.charge.retire();
     revoke_service(p);
-    terminal::direct::retire_process(p);
+    service_binding::retire_process(p);
     device::owner_lost(p);
     ipc::semaphore_exit(p);
     auto* files = p.files;
@@ -1272,8 +1270,7 @@ long enter_fs_context(FsContext& replacement) {
             return -TU_EPERM;
         vfs::NamespaceRead topology(replacement.mounts);
         const auto& table = vfs::namespace_topology_locked(*replacement.mounts);
-        if (!table.contains(replacement.root.view()) ||
-            !table.contains(replacement.cwd.view()) ||
+        if (!table.contains(replacement.root.view()) || !table.contains(replacement.cwd.view()) ||
             !table.root().same_location(replacement.root))
             return -TU_EXDEV;
         LockedIrq tasks(process.tasks_lock);
@@ -1338,10 +1335,11 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     }
     if (flags & TU_CLONE_NEWNS) {
         auto* context = create_fs_context();
-        const auto error = context
-            ? vfs::clone_mount_namespace(*child->filesystem->mounts, child->filesystem->root,
-                child->filesystem->cwd, context->mounts, context->root, context->cwd)
-            : -TU_ENOMEM;
+        const auto error =
+            context ? vfs::clone_mount_namespace(*child->filesystem->mounts,
+                                                 child->filesystem->root, child->filesystem->cwd,
+                                                 context->mounts, context->root, context->cwd)
+                    : -TU_ENOMEM;
         if (error) {
             release_fs_context(context);
             remove_process(*child);
@@ -1354,7 +1352,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     }
     if (!same_process) {
         if (flags & TU_CLONE_VM) {
-            terminal::direct::retire_process(parent);
+            service_binding::retire_process(parent);
             if (!share_process_space(*parent.space)) {
                 remove_process(*child);
                 parent.image_lock.unlock();
@@ -1422,7 +1420,7 @@ void terminate(Process& p, int status) {
         }
     }
     revoke_service(p);
-    terminal::direct::retire_process(p);
+    service_binding::retire_process(p);
     device::owner_lost(p);
     terminal_owner_exit(p);
     job_lifecycle(p);
@@ -1449,7 +1447,7 @@ void terminate(Process& p, int status) {
     publish_job_stop(p);
     if (__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE)) {
         revoke_service(p);
-        terminal::direct::retire_process(p);
+        service_binding::retire_process(p);
         device::owner_lost(p);
         terminal_owner_exit(p);
         job_lifecycle(p);
@@ -1672,7 +1670,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     }
     device::exec_detach(p);
     revoke_service(p); // Only committed exec drops authority; preparation failures retain it.
-    terminal::direct::retire_process(p);
+    service_binding::retire_process(p);
     if (p.image_epoch == UINT64_MAX) {
         debug::panic("device", "image epoch exhausted");
     }
@@ -1754,12 +1752,14 @@ service_image::Role active_service_role(Process& p) {
 }
 
 bool service_publication_charge(Process& p, service_instance::Charge& charge) {
-    if (!p.service.held()) return false;
+    if (!p.service.held())
+        return false;
     LockedIrq guard(service_lock);
     const auto image = __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
     return !__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) &&
-        service_ledger.role(p.service, p.incarnation, image) == service_image::Role::compatibility &&
-        service_ledger.charge(p.service, p.incarnation, image, {0, 0, 0, 0, 0, 1}, charge);
+           service_ledger.role(p.service, p.incarnation, image) ==
+               service_image::Role::compatibility &&
+           service_ledger.charge(p.service, p.incarnation, image, {0, 0, 0, 0, 0, 1}, charge);
 }
 
 void service_release_charge(service_instance::Charge& charge) {
@@ -1837,6 +1837,16 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
 
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
+    if (operation == TU_SERVICE_BINDING) {
+        if (scope || target > TU_BINDING_KICK)
+            return -TU_EINVAL;
+        if (target == TU_BINDING_ENROLL) {
+            auto& process = *current_task()->process;
+            ImageGuard image(process);
+            return image ? service_binding::control(unsigned(target), output) : -TU_EAGAIN;
+        }
+        return service_binding::control(unsigned(target), output);
+    }
     if (operation == TU_SERVICE_INPUT) {
         if (scope || target > UINT32_MAX)
             return -TU_EINVAL;
@@ -1857,12 +1867,12 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return terminal::service::control(target, output);
     }
     auto& parent = *current_task()->process;
-    const bool restart = operation == TU_SERVICE_RESTART_DEVICE ||
-                         operation == TU_SERVICE_RESTART_PROVIDER;
-    const bool provider = operation == TU_SERVICE_START_PROVIDER ||
-                          operation == TU_SERVICE_RESTART_PROVIDER;
-    const bool hardware = operation == TU_SERVICE_START_DEVICE ||
-                          operation == TU_SERVICE_RESTART_DEVICE;
+    const bool restart =
+        operation == TU_SERVICE_RESTART_DEVICE || operation == TU_SERVICE_RESTART_PROVIDER;
+    const bool provider =
+        operation == TU_SERVICE_START_PROVIDER || operation == TU_SERVICE_RESTART_PROVIDER;
+    const bool hardware =
+        operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
     const bool endpoint = hardware || provider;
     if ((!restart && scope) || (restart && scope >= vfs::max_descriptors)) {
         return -TU_EINVAL;
@@ -1994,10 +2004,12 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             // Device launches occupy slot zero with their operating handle.
             // Software providers receive an inert stdin so the common private
             // publication/stop/ready layout remains 3/4/5.
-            const auto fd = vfs::open(*child->files, child->filesystem->root, "/dev/null",
-                TU_O_RDONLY, &child->credentials, false, 0, 0, false, child->filesystem->mounts);
+            const auto fd =
+                vfs::open(*child->files, child->filesystem->root, "/dev/null", TU_O_RDONLY,
+                          &child->credentials, false, 0, 0, false, child->filesystem->mounts);
             error = fd < 0 ? fd : fd == 0 ? 0 : -TU_EIO;
-            if (!error) error = vfs::rights_limit(*child->files, 0, TU_RIGHT_READ | TU_RIGHT_STAT);
+            if (!error)
+                error = vfs::rights_limit(*child->files, 0, TU_RIGHT_READ | TU_RIGHT_STAT);
         }
         if (!error) {
             error = service_startup_files(parent, *child, output, replacement.file, int(scope));

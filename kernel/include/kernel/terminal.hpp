@@ -4,6 +4,9 @@
 namespace kernel::terminal {
 // Sleepable authority gate. Data calls hold a shared lease only through their
 // admitted transaction; foreground/owner transitions take the exclusive side.
+// Trusted binding adapter uses the same gate, never a parallel authority lock.
+void lock_authority();
+void unlock_authority();
 class Transition {
 public:
     explicit Transition(bool withdraw = true);

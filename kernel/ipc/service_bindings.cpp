@@ -1,0 +1,278 @@
+#include <kernel/service_bindings.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/clock.hpp>
+#include "../proc/user_internal.hpp"
+
+namespace kernel::service_binding {
+namespace {
+struct Guard {
+    const Backend& backend;
+
+    explicit Guard(const Backend& value) : backend(value) {
+        backend.lock();
+    }
+
+    ~Guard() {
+        backend.unlock();
+    }
+};
+}
+
+uint32_t* Pool::sequence(const Binding& b) {
+    return reinterpret_cast<uint32_t*>(memory::direct_base + b.physical + 8192);
+}
+
+void Pool::drop(Binding& b) {
+    {
+        LockedIrq guard(index_lock_);
+        if (b.control)
+            __atomic_store_n(&b.control->open, 0u, __ATOMIC_RELEASE);
+    }
+    // The worker removes the attachment before replying. On owner failure,
+    // removing its aliases still fences all accesses before backing is reused.
+    if (b.attached) {
+        backend_.detach(b.identity, b.incarnation);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        if (b.server_address[i] &&
+            !user::revoke_service_mapping(*b.server, b.server_address[i], &b))
+            debug::panic("service-binding", "lost service mapping");
+        if (b.client_address[i]) {
+            const bool retired =
+                b.exposed ? user::close_service_mapping(*b.client, b.client_address[i], &b)
+                          : user::revoke_service_mapping(*b.client, b.client_address[i], &b);
+            if (!retired)
+                debug::panic("service-binding", "lost prepared client mapping");
+        }
+    }
+    Binding old;
+    {
+        LockedIrq guard(index_lock_);
+        old = b;
+        b = {};
+    }
+    completions_.wake_all();
+    if (old.charged)
+        __atomic_sub_fetch(&old.files->service_bindings, 1u, __ATOMIC_RELEASE);
+    vfs::put(old.file);
+    vfs::release(old.files);
+    if (old.client)
+        user::release_space(*old.client);
+    if (old.server)
+        user::release_space(*old.server);
+    if (old.physical)
+        memory::pages.release(old.physical, 3);
+}
+
+struct Enrollment {
+    vfs::Files& files;
+
+    explicit Enrollment(vfs::Files& f) : files(f) {
+        if (!files.enrollment_gate.lock())
+            debug::panic("service-binding", "enrollment outside thread context");
+    }
+
+    ~Enrollment() {
+        files.enrollment_gate.unlock();
+    }
+};
+
+Pool::Binding* Pool::find(const Wait& wait) {
+    for (auto& b : bindings_)
+        if (b.control && b.identity == wait.identity && b.process == wait.process)
+            return &b;
+    return nullptr;
+}
+
+bool Pool::complete(void* pointer) {
+    auto& wait = *static_cast<Wait*>(pointer);
+    LockedIrq guard(wait.pool->index_lock_);
+    auto* b = wait.pool->find(wait);
+    return !b || !__atomic_load_n(&b->control->open, __ATOMIC_ACQUIRE) ||
+           __atomic_load_n(sequence(*b), __ATOMIC_ACQUIRE) >= wait.sequence;
+}
+
+void Pool::disconnected() {
+    LockedIrq guard(index_lock_);
+    for (auto& b : bindings_)
+        if (b.control)
+            __atomic_store_n(&b.control->open, 0u, __ATOMIC_RELEASE);
+}
+
+void Pool::wake() {
+    completions_.wake_all();
+}
+
+void Pool::withdraw_all() {
+    for (auto& b : bindings_)
+        if (b.client)
+            drop(b);
+}
+
+void Pool::withdraw_process(user::Process& process) {
+    for (auto& b : bindings_)
+        if (b.process == &process)
+            drop(b);
+}
+
+void Pool::withdraw_description(vfs::File& file) {
+    for (auto& b : bindings_)
+        if (b.file == &file)
+            drop(b);
+}
+
+void Pool::retire_process(user::Process& process) {
+    Guard guard(backend_);
+    withdraw_process(process);
+}
+
+void Pool::retire_files(vfs::Files& files, int descriptor) {
+    if (!__atomic_load_n(&files.service_bindings, __ATOMIC_ACQUIRE))
+        return;
+    Guard guard(backend_);
+    for (auto& b : bindings_)
+        if (b.files == &files && (descriptor < 0 || b.descriptor == descriptor))
+            drop(b);
+}
+
+long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output, Export export_to) {
+    if (descriptor >= vfs::max_descriptors)
+        return -TU_EBADF;
+    Enrollment enrollment(*process.files);
+    Guard guard(backend_);
+    if (__atomic_load_n(&process.dying, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&process.space->process_owners, __ATOMIC_ACQUIRE) != 1 ||
+        __atomic_load_n(&process.files->process_owners, __ATOMIC_ACQUIRE) != 1)
+        return -TU_ENOTSUP;
+    for (auto& b : bindings_) {
+        if (b.process != &process || b.descriptor != int(descriptor))
+            continue;
+        if (!__atomic_load_n(&b.control->open, __ATOMIC_ACQUIRE)) {
+            drop(b);
+            continue;
+        }
+        if (!backend_.eligible(process, *b.file)) {
+            drop(b);
+            return -TU_ENOTSUP;
+        }
+        return export_to(process, output, backend_.interface, descriptor, b.identity,
+                         b.client_address[0]);
+    }
+    vfs::File* file = nullptr;
+    const auto error = vfs::get(*process.files, descriptor, 0, file);
+    if (error)
+        return error;
+    uint64_t descriptor_rights = 0;
+    const auto flags = __atomic_load_n(&file->flags, __ATOMIC_ACQUIRE);
+    vfs::rights_get(*process.files, descriptor, descriptor_rights);
+    unsigned rights = 0;
+    if ((flags & TU_O_ACCMODE) != TU_O_WRONLY && (descriptor_rights & TU_RIGHT_READ))
+        rights |= TU_RIGHT_READ;
+    if ((flags & TU_O_ACCMODE) != TU_O_RDONLY && (descriptor_rights & TU_RIGHT_WRITE))
+        rights |= TU_RIGHT_WRITE;
+    if (!backend_.matches(*file) || !backend_.eligible(process, *file) || !rights) {
+        vfs::put(file);
+        return -TU_ENOTSUP;
+    }
+    Binding* b = nullptr;
+    for (auto& candidate : bindings_)
+        if (!candidate.client) {
+            b = &candidate;
+            break;
+        }
+    if (!b || !next_identity_) {
+        vfs::put(file);
+        return -TU_EAGAIN;
+    }
+    b->identity = next_identity_++;
+    b->file = file;
+    b->files = process.files;
+    vfs::retain(*b->files);
+    b->client = process.space;
+    user::retain_space(*b->client);
+    b->process = &process;
+    b->descriptor = int(descriptor);
+    b->server = backend_.pin_owner(*file, b->incarnation);
+    b->physical = memory::pages.allocate(3);
+    long result = -TU_ENOMEM;
+    if (b->server && b->physical) {
+        auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + b->physical);
+        for (unsigned i = 0; i < 3 * 4096; ++i)
+            bytes[i] = 0;
+        bool okay = true;
+        for (unsigned i = 0; i < 3 && okay; ++i) {
+            b->client_address[i] =
+                user::reserve_service_mapping(*b->client, b->physical + i * 4096, 4096, b);
+            b->server_address[i] =
+                user::reserve_service_mapping(*b->server, b->physical + i * 4096, 4096, b);
+            okay =
+                b->client_address[i] && b->server_address[i] &&
+                user::prepare_service_mapping_close(*b->client, b->client_address[i], b) &&
+                user::activate_service_mapping(*b->client, b->client_address[i], b,
+                                               user::read |
+                                                   (i == 1 ? unsigned(user::write) : 0u)) &&
+                user::activate_service_mapping(*b->server, b->server_address[i], b,
+                                               user::read | (i == 2 ? unsigned(user::write) : 0u));
+        }
+        if (okay) {
+            auto* control = reinterpret_cast<tunix_service_control_page*>(bytes);
+            control->identity = b->identity;
+            control->request_address = b->client_address[1];
+            control->response_address = b->client_address[2];
+            control->descriptor = descriptor;
+            control->rights = rights;
+            control->flags = flags;
+            {
+                LockedIrq guard(index_lock_);
+                b->control = control;
+            }
+            // Even an uncertain attach reply requires coordinated retirement.
+            b->attached = true;
+            result = backend_.attach(b->identity, b->incarnation, b->server_address);
+            if (!result && !__atomic_load_n(&process.dying, __ATOMIC_ACQUIRE)) {
+                b->exposed = true; // Partial failed copyout may expose the address.
+                result = export_to(process, output, backend_.interface, descriptor, b->identity,
+                                   b->client_address[0]);
+                if (!result && backend_.activate(b->incarnation, &control->open)) {
+                    b->charged = true;
+                    __atomic_add_fetch(&b->files->service_bindings, 1u, __ATOMIC_RELEASE);
+                    return 0;
+                }
+                if (!result)
+                    result = -TU_EIO;
+            }
+        }
+    }
+    drop(*b);
+    return result ? result : -TU_EIO;
+}
+
+long Pool::wait(user::Process& process, uint64_t identity, uint32_t sequence, bool kick_only) {
+    Wait wait{this, &process, identity, sequence};
+    {
+        LockedIrq guard(index_lock_);
+        auto* b = find(wait);
+        if (!b || !__atomic_load_n(&b->control->open, __ATOMIC_ACQUIRE))
+            return -TU_EIO;
+        if (!kick_only) {
+            if (!sequence)
+                return -TU_EINVAL;
+            __atomic_store_n(&b->control->waiter, 1u, __ATOMIC_RELEASE);
+        }
+    }
+    backend_.kick();
+    if (kick_only)
+        return 0;
+    const auto status = completions_.wait(complete, &wait, clock::now() + 5000000000ull);
+    LockedIrq guard(index_lock_);
+    auto* b = find(wait);
+    if (!b)
+        return -TU_EIO;
+    __atomic_store_n(&b->control->waiter, 0u, __ATOMIC_RELEASE);
+    return status == thread::WaitResult::ready &&
+                   __atomic_load_n(&b->control->open, __ATOMIC_ACQUIRE) &&
+                   __atomic_load_n(Pool::sequence(*b), __ATOMIC_ACQUIRE) == wait.sequence
+               ? 0
+               : -TU_EIO;
+}
+}

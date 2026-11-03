@@ -6,8 +6,9 @@ vDSO, service-supplied executable injection, unrestricted plugin registry or
 global service namespace is required. Initial adapters are built in so static
 BusyBox and dynamic native applications use the same interfaces.
 
-Status: the first common libc dispatcher slice is implemented and undergoing
-validation; kernel enrollment remains terminal-specific. See
+Status: the common libc dispatcher, kernel binding pool and terminal migration
+are implemented. The independent service fixture and remaining qualification
+are still in progress. See
 [the authority audit](service-authority-audit.md) for checked boundaries and open work.
 The user additionally requested an audit of accumulated permissions, capabilities,
 namespaces and protocols throughout this work. That audit is a required part of
@@ -58,7 +59,7 @@ objects. No new garbage collector or broad transfer permission is implied.
 
 These are preliminary findings, not a completed audit.
 
-- **Extract terminal-coupled mechanics.** `kernel/fs/vfs.cpp` invokes
+- **Extract terminal-coupled mechanics (implemented).** `kernel/fs/vfs.cpp` invokes
   `terminal::direct::FilesChange`; `kernel/proc/userspace.cpp` invokes terminal
   retirement on process transitions; `Files` has `terminal_bindings` in
   `kernel/include/kernel/vfs.hpp`. Centralize reusable binding lifetime and
@@ -75,7 +76,7 @@ These are preliminary findings, not a completed audit.
   handle rights wherever they enforce separate conditions. Existing laboratory
   device managers and controlled OS-service launch are different admission paths;
   generic dispatch must not become an implicit bridge between their authorities.
-- **Reconcile completion contracts before sharing a client implementation.**
+- **Reconcile completion contracts before sharing a client implementation (implemented).**
   `userspace/libc/terminal_direct.cpp` currently reports handled/fallback with a
   boolean and uses terminal-specific ACK/cancellation. The reference client in
   `userspace/services/reference/client.hpp` has explicit accepted/terminal/unknown
@@ -179,3 +180,37 @@ root persistence with clean e2fsck on the 9950X. Evidence is under
 `build/dispatch-policy.log`. The interpreter host test now explicitly checks
 native bootstrap I/O routing. These are functional results, not performance
 measurements. Kernel-general enrollment and the second live provider remain next.
+
+## Common kernel binding lifecycle
+
+`kernel/ipc/service_bindings.cpp` owns bounded enrollment, mapping preparation,
+FD/space pins, completion parking and retirement. Compiled backend policies
+retain their authority gates and protocol callbacks. The registry in
+`service_binding_registry.cpp` is a fixed set of policies, not a name service or
+a source of grants. VFS close/replacement/attenuation and process transitions
+now call this common lifecycle once. F_SETFL retains the owning policy gate
+through description-wide withdrawal and flag publication. Terminal foreground
+and session changes still withdraw only terminal bindings.
+
+`TU_SERVICE_BINDING` reuses the existing service-control syscall. Its versioned
+request selects an interface and a real descriptor; the interface grants no
+rights. WAIT/KICK require the enrolled process and an identity allocated without
+reuse within that interface. The interface/identity pair also fixes the original
+provider incarnation through the retained binding. Legacy terminal enrollment
+remains a wrapper over the same pool, preserving its binary request layout.
+
+The existing protected VM primitives are now named service mappings; the USB
+input/terminal link already used them. The VM quota is 128 retained **regions**
+per address space, shared across these uses, not 128 three-page connections.
+Each direct binding uses three regions and its policy pool permits 32 live
+bindings. Exposed client regions remain permanently inert after retirement;
+server aliases are removed after detach. Future providers must stop accessing
+aliases before acknowledging detach and treat lost acknowledgments as failure,
+never reconnect an old mapping to a new provider.
+
+Kernel extraction validation on the 9950X passed the full host suite, live BIOS
+userspace tests (including generic/legacy equivalence and rollback), required
+MWAITX/AUTO/masked service profiles, BIOS and UEFI keyboard tests, AMD-Vi BIOS
+USB shell, VT-d UEFI USB shell and AMD-Vi UEFI ext2-root persistence/clean e2fsck.
+Logs are under `build/dispatch-kernel-*.log`. This qualifies functional behavior;
+no performance or physical-machine result is implied.

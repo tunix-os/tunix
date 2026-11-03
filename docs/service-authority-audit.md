@@ -10,12 +10,12 @@ No new authority is granted by selecting a libc adapter.
 | Boundary | Source and acceptance rule | Disposition / regression |
 | --- | --- | --- |
 | Mediated descriptor I/O | `kernel/sys/files.cpp` requires READ/WRITE when pinning the description; `vfs::read/write` enforce access mode and backend availability | Keep the native path authoritative; terminal direct tests cover attenuation and raw syscall fallback |
-| Direct enrollment | `kernel/tty/direct.cpp::enroll` takes the Files enrollment gate and terminal Transition, checks exclusive process ownership, foreground authority, terminal backend, access mode and per-FD rights | Shared cache supplies no permissions; existing direct tests cover foreign/shared contexts and flags |
+| Direct enrollment | `kernel/ipc/service_bindings.cpp::Pool::enroll` takes the Files enrollment gate and backend authority gate, checks exclusive process ownership, foreground authority, terminal backend, access mode and per-FD rights | Shared cache supplies no permissions; existing direct tests cover foreign/shared contexts and flags |
 | Positive cached pointer | Kernel-written control word, process/image/descriptor enrollment and protected permanent reservations | Preserve live checks and inert fork inheritance; host dispatcher tests check closed controls force reenrollment |
 | Negative cached result | Libc hint only, reset by existing descriptor/fork/control wrappers | May reduce performance after raw FD changes, never bypass native checks; host cache tests cover resets |
 | Credential/confinement change | `kernel/proc/credentials.cpp` serializes changes with the image gate; existing descriptor access is not globally revoked by capability mode or credential changes | Intentional existing-handle authority, not a missing blanket revoke; keep future adapter admission distinct from open-FD operations |
 | Foreground/session changes | `terminal::Transition` and process job-control paths withdraw affected mappings before changing authority | Keep terminal-specific policy; common lifecycle must not omit these call sites |
-| FD attenuation/replacement/close | `vfs.cpp` uses FilesChange to close direct access before descriptor mutation | Consolidate the mechanism in the next slice; retain the enrollment gate and accepted-operation semantics |
+| FD attenuation/replacement/close | `vfs.cpp` uses FilesChange to close direct access before descriptor mutation | Common FilesChange now owns the single mechanism; retain the enrollment gate and accepted-operation semantics |
 | F_SETFL on shared description | `vfs.cpp` withdraws every direct binding of the description under terminal authority before flag publication | Deliberately wider than per-FD invalidation; do not replace with resetting one libc cache |
 | Namespace-handle use | `kernel/sys/mount_namespace.cpp` checks outer IOCTL rights and inner INSPECT/COPY/JOIN rights; derivation preserves both ceilings | Intentional layering; libc registry introduces no namespace grant or pathname lookup |
 | Scoped connection/publication | `kernel/ipc/services.cpp::get_scope` checks descriptor rights before unwrapping a connection directory; publication additionally checks publisher identity | Preserve both checks; provider names and advertised interface IDs cannot replace either |
@@ -61,8 +61,6 @@ enter dispatch or require the application TLS cache before initialization.
 
 ## Open work, not silently resolved
 
-- Extract kernel lifecycle hooks and mapping ownership without duplicating the
-  terminal registry, gates or counters. Preserve description-wide flag changes.
 - Qualify a second real backend; host adapters alone do not demonstrate IPC or
   service-backed FD semantics.
 - Audit readiness publication/consumption, notification ordering and accepted
@@ -74,3 +72,24 @@ enter dispatch or require the application TLS cache before initialization.
   6 in the service identity tables. Do not treat stale prose as a new grant.
 - Add source-backed dispositions for other mechanisms only when actually traced;
   device admission and loader policy are preserved, not comprehensively reaudited.
+
+## Kernel extraction dispositions
+
+- Consolidated the terminal-only lifecycle into a fixed common binding registry.
+  Terminal policy uses the same authority mutex as job-control transitions.
+  There is one Files enrollment gate and one aggregate live-binding hint, not
+  competing generic and terminal invalidation systems.
+- Renamed the VM mechanism shared with USB input. Its 128-region address-space
+  quota bounds both live and permanently closed reservations; the pool's 32-live
+  limit bounds a different resource. Exhaustion falls back before submission.
+- Both generic and legacy terminal APIs select the same pool. Generic requests
+  validate version, exact size, all reserved fields and operation-specific
+  inputs. Interface IDs and identities alone grant no authority across processes.
+  Live tests check identical legacy/generic bindings, failed-copyout cleanup,
+  foreign identities and malformed requests.
+- Common callbacks retain the original terminal acceptance boundary: withdrawal
+  closes admission, coordinates service detach and invalidates aliases before
+  reclaiming physical backing. A request accepted before withdrawal may complete;
+  libc must not replay an unknown result through the mediated path.
+- Corrected stale service-role documentation to include the implemented
+  compatibility role. No role ceilings or publication rights changed.

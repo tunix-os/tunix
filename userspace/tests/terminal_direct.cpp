@@ -36,6 +36,19 @@ tunix_terminal_control_page* enroll(int fd) {
     check(control && control->identity == request.id && control->open == 1 &&
               control->descriptor == unsigned(fd),
           "kernel control identity");
+    tunix_service_binding generic{
+        1, sizeof(tunix_service_binding), TU_INTERFACE_TERMINAL, 0, fd, 0, 0, 0, 0, 0};
+    check(!tunix_service_binding_control(TU_BINDING_ENROLL, &generic) &&
+              generic.identity == request.id && generic.control == request.token,
+          "generic and legacy enrollment share binding identity");
+    generic.control = generic.identity = 0;
+    generic.interface = UINT32_MAX;
+    check(tunix_service_binding_control(TU_BINDING_ENROLL, &generic) == -1 && errno == ENOTSUP,
+          "unknown interface grants no authority");
+    generic.interface = TU_INTERFACE_TERMINAL;
+    generic.reserved = 1;
+    check(tunix_service_binding_control(TU_BINDING_ENROLL, &generic) == -1 && errno == EINVAL,
+          "generic enrollment reserved fields");
     return control;
 }
 
@@ -118,6 +131,17 @@ void run() {
     check(!munmap(memory, 8192), "copy guard release");
     check(mprotect(control, 4096, PROT_READ | PROT_WRITE) == -1 && munmap(control, 4096) == -1,
           "control mapping protected");
+    tunix_service_binding invalid{
+        1, sizeof(tunix_service_binding), TU_INTERFACE_TERMINAL, 0, -1, 0, control->identity, 0, 0,
+        0};
+    check(tunix_service_binding_control(TU_BINDING_WAIT, &invalid) == -1 && errno == EINVAL,
+          "generic wait rejects zero sequence");
+    invalid.descriptor = 0;
+    check(tunix_service_binding_control(TU_BINDING_KICK, &invalid) == -1 && errno == EINVAL,
+          "generic kick requires identity-only request");
+    invalid = {1, sizeof(tunix_service_binding), TU_INTERFACE_TERMINAL, 0, 255, 0, 0, 0, 0, 0};
+    check(tunix_service_binding_control(TU_BINDING_ENROLL, &invalid) == -1 && errno == EBADF,
+          "generic enrollment checks real descriptor");
     // Enrollment prepares both sides before publishing the client's address.
     // A refused result copy must detach the worker and reclaim all live aliases.
     auto* refused = static_cast<tunix_terminal_message*>(
@@ -129,6 +153,17 @@ void run() {
           "failed enrollment result copy");
     check(enroll(20)->open && write(20, ".", 1) == 1 && !close(20) && !munmap(refused, 4096),
           "fresh enrollment after failed publication");
+    auto* generic_refused = static_cast<tunix_service_binding*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(generic_refused != MAP_FAILED && dup2(1, 20) == 20, "generic failed publication fixture");
+    *generic_refused = {1, sizeof(tunix_service_binding), TU_INTERFACE_TERMINAL, 0, 20, 0, 0, 0, 0,
+                        0};
+    check(!mprotect(generic_refused, 4096, PROT_READ) &&
+              tunix_service_binding_control(TU_BINDING_ENROLL, generic_refused) == -1 &&
+              errno == EFAULT,
+          "generic failed copyout rolls back attachment");
+    check(enroll(20)->open && !close(20) && !munmap(generic_refused, 4096),
+          "generic fresh enrollment after rollback");
     const auto direct_before_raw = stats().completed;
     check(tunix_syscall6(TU_WRITE, 1, uintptr_t(" raw "), 5, 0, 0, 0) == 5 &&
               stats().completed == direct_before_raw,
@@ -144,6 +179,19 @@ void run() {
         foreign.token = parent_identity;
         check(tunix_terminal_service(TU_TERMINAL_KICK, &foreign) == -1 && errno == EIO,
               "inherited identity grants no authority");
+        tunix_service_binding foreign_generic{1,
+                                              sizeof(tunix_service_binding),
+                                              TU_INTERFACE_TERMINAL,
+                                              0,
+                                              -1,
+                                              0,
+                                              parent_identity,
+                                              0,
+                                              0,
+                                              0};
+        check(tunix_service_binding_control(TU_BINDING_KICK, &foreign_generic) == -1 &&
+                  errno == EIO,
+              "generic foreign identity grants no authority");
         const auto old = stats().completed;
         check(write(1, "fork ", 5) == 5 && stats().completed > old, "raw fork fresh enrollment");
         _exit(0);

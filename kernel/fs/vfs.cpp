@@ -2,7 +2,7 @@
 extern "C" const unsigned char tunix_loaderso_start[], tunix_loaderso_end[];
 extern "C" const unsigned char tunix_observeso_start[], tunix_observeso_end[];
 #include <kernel/block_observation.hpp>
-#include <kernel/terminal_direct.hpp>
+#include <kernel/service_bindings.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs_namespace.hpp>
@@ -1238,7 +1238,7 @@ long rights_get(Files& files, int fd, uint64_t& result) {
 }
 
 long rights_limit(Files& files, int fd, uint64_t rights) {
-    terminal::direct::FilesChange enrollment(files, fd);
+    service_binding::FilesChange enrollment(files, fd);
     if (rights & ~uint64_t(TU_RIGHT_ALL))
         return -TU_EINVAL;
     LockedIrq guard(files.lock);
@@ -1369,7 +1369,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
 }
 
 long close(Files& files, int fd) {
-    terminal::direct::FilesChange enrollment(files, fd);
+    service_binding::FilesChange enrollment(files, fd);
     File* old;
     {
         LockedIrq guard(files.lock);
@@ -1385,7 +1385,7 @@ long close(Files& files, int fd) {
 }
 
 void close_exec(Files& files) {
-    terminal::direct::FilesChange enrollment(files);
+    service_binding::FilesChange enrollment(files);
     File* retired[max_descriptors]{};
     unsigned count = 0;
     {
@@ -1403,7 +1403,7 @@ void close_exec(Files& files) {
 }
 
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
-    terminal::direct::FilesChange enrollment(files, target >= 0 ? target : int(max_descriptors));
+    service_binding::FilesChange enrollment(files, target >= 0 ? target : int(max_descriptors));
     for (;;) {
         File* retired = nullptr;
         unsigned needed = 0;
@@ -1476,14 +1476,8 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
             return 0;
         };
         long result;
-        if (terminal_file(*file)) {
-            // Descriptions can be shared across independently copied FD tables.
-            // No old cached cohort may observe flags after this publication.
-            // Unrelated files never wait for terminal authority or its service.
-            terminal::Transition transition(false);
-            terminal::direct::withdraw_description(*file);
-            result = update_flags();
-        } else {
+        {
+            service_binding::DescriptionChange changing(*file);
             result = update_flags();
         }
         put(file); // Final backend release cannot retain the authority gate.

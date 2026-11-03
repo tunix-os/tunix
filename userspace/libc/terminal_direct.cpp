@@ -25,22 +25,29 @@ bool await(tunix_terminal_control_page* control, const tunix_terminal_response_p
         tunix::sync::brief_wait(const_cast<uint32_t*>(&response->sequence),
                                 __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE));
     if (opened(control) && __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) != sequence) {
-        tunix_terminal_message wait{};
-        wait.token = control->identity;
-        wait.argument = sequence;
+        tunix_service_binding wait{1,
+                                   sizeof(tunix_service_binding),
+                                   TU_INTERFACE_TERMINAL,
+                                   0,
+                                   -1,
+                                   0,
+                                   control->identity,
+                                   0,
+                                   sequence,
+                                   0};
         COUNT(waits);
-        if (tunix_terminal_service(TU_TERMINAL_WAIT, &wait))
+        if (tunix_service_binding_control(TU_BINDING_WAIT, &wait))
             return false;
     }
     return opened(control) && __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) == sequence;
 }
 
 void* enroll(unsigned fd) {
-    tunix_terminal_message message{};
-    message.argument = fd;
-    if (tunix_terminal_service(TU_TERMINAL_ENROLL, &message))
+    tunix_service_binding message{
+        1, sizeof(tunix_service_binding), TU_INTERFACE_TERMINAL, 0, int32_t(fd), 0, 0, 0, 0, 0};
+    if (tunix_service_binding_control(TU_BINDING_ENROLL, &message))
         return nullptr;
-    return reinterpret_cast<void*>(message.token);
+    return reinterpret_cast<void*>(message.control);
 }
 }
 

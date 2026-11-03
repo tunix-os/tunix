@@ -1,0 +1,120 @@
+#pragma once
+#include <kernel/vfs.hpp>
+#include <kernel/user_memory.hpp>
+#include <tunix/service_io.h>
+
+namespace kernel::user {
+struct Process;
+}
+
+namespace kernel::service_binding {
+// Policies own their authority gate and service protocol. The pool owns CPU
+// mappings and file/space pins. Callbacks never run under the pool index lock.
+struct Backend {
+    uint32_t interface;
+    void (*lock)();
+    void (*unlock)();
+    bool (*matches)(const vfs::File&);
+    bool (*eligible)(user::Process&, vfs::File&);
+    user::Space* (*pin_owner)(vfs::File&, uint64_t& incarnation);
+    long (*attach)(uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses)[3]);
+    void (*detach)(uint64_t identity, uint64_t incarnation);
+    bool (*activate)(uint64_t incarnation, uint32_t* open);
+    void (*kick)();
+};
+
+using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
+                        uint64_t identity, uintptr_t control);
+
+class Pool {
+    static constexpr unsigned capacity = 32;
+
+    struct Binding {
+        uint64_t identity = 0, incarnation = 0, physical = 0;
+        user::Process* process = nullptr;
+        user::Space *client = nullptr, *server = nullptr;
+        vfs::Files* files = nullptr;
+        vfs::File* file = nullptr;
+        int descriptor = -1;
+        uintptr_t client_address[3]{}, server_address[3]{};
+        tunix_service_control_page* control = nullptr;
+        bool attached = false, exposed = false, charged = false;
+    } bindings_[capacity]{};
+
+    const Backend& backend_;
+    SpinLock index_lock_;
+    thread::WaitQueue completions_;
+    uint64_t next_identity_ = 2;
+
+    struct Wait {
+        Pool* pool;
+        user::Process* process;
+        uint64_t identity;
+        uint32_t sequence;
+    };
+
+    Binding* find(const Wait&);
+    static bool complete(void*);
+    static uint32_t* sequence(const Binding&);
+    void drop(Binding&);
+
+public:
+    constexpr explicit Pool(const Backend& backend) : backend_(backend) {}
+
+    uint32_t interface() const {
+        return backend_.interface;
+    }
+
+    void lock() {
+        backend_.lock();
+    }
+
+    void unlock() {
+        backend_.unlock();
+    }
+
+    bool matches(vfs::File& file) const {
+        return backend_.matches(file);
+    }
+
+    long enroll(user::Process&, unsigned descriptor, uintptr_t output, Export);
+    long wait(user::Process&, uint64_t identity, uint32_t sequence, bool kick_only);
+    // Callers already hold this backend's authority gate for withdrawals.
+    void withdraw_all();
+    void withdraw_process(user::Process&);
+    void withdraw_description(vfs::File&);
+    void retire_process(user::Process&);
+    void retire_files(vfs::Files&, int descriptor);
+    void disconnected(); // Broker lock -> short pool index lock; no waiting.
+    void wake();
+};
+
+// One common process/descriptor lifecycle entry point. Backends remain explicit
+// and compiled; no userspace-provided kernel callbacks or new authority registry.
+void retire_process(user::Process&);
+long control(unsigned operation, uintptr_t request);
+
+class FilesChange {
+    vfs::Files& files_;
+    bool held_ = true;
+
+public:
+    explicit FilesChange(vfs::Files&, int descriptor = -1);
+    ~FilesChange();
+    void release();
+    FilesChange(const FilesChange&) = delete;
+    FilesChange& operator=(const FilesChange&) = delete;
+};
+
+// Hold the owning backend gate through F_SETFL publication, preventing another
+// FD table sharing this description from reenrolling with stale flags.
+class DescriptionChange {
+    Pool* pool_ = nullptr;
+
+public:
+    explicit DescriptionChange(vfs::File&);
+    ~DescriptionChange();
+    DescriptionChange(const DescriptionChange&) = delete;
+    DescriptionChange& operator=(const DescriptionChange&) = delete;
+};
+}

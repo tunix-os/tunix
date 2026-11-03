@@ -143,7 +143,7 @@ struct Descriptor {
 
 struct Files {
     thread::Mutex enrollment_gate;
-    unsigned terminal_bindings = 0; // Atomic hint; authority gate serializes actual bindings.
+    unsigned service_bindings = 0; // Atomic hint; authority gate serializes actual bindings.
     unsigned references = 1;
     unsigned process_owners = 1; // Includes unpublished process creation reservations.
     SpinLock lock;               // Lookup/publication only; never held across backend calls.

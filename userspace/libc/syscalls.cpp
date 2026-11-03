@@ -1,3 +1,4 @@
+#include <tunix/service_io.h>
 #include "service_dispatch.hpp"
 #include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
@@ -1153,6 +1154,10 @@ extern "C" int tunix_service_restart_device(uint32_t role, int scope,
 
 extern "C" int tunix_service_query(int scope, struct tunix_service_endpoint* result) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_QUERY, scope, pointer(result)));
+}
+
+extern "C" long tunix_service_binding_control(unsigned operation, tunix_service_binding* message) {
+    return call(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, operation, pointer(message));
 }
 
 extern "C" long tunix_terminal_service(unsigned operation, tunix_terminal_message* message) {

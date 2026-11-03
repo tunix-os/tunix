@@ -19,7 +19,8 @@ enum tunix_service_operation {
     TU_SERVICE_TERMINAL = 5,
     TU_SERVICE_INPUT = 6,
     TU_SERVICE_START_PROVIDER = 7,
-    TU_SERVICE_RESTART_PROVIDER = 8
+    TU_SERVICE_RESTART_PROVIDER = 8,
+    TU_SERVICE_BINDING = 9
 };
 
 /* Output only. Descriptor numbers are tentative until successful return. The

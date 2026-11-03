@@ -38,8 +38,8 @@ struct Space {
     uint64_t user_root = 0; // Shared lower tables, private restricted supervisor tables.
     unsigned references = 1;
     unsigned process_owners = 1; // Includes unpublished process creation reservations.
-    unsigned terminal_reservations = 0; // Includes inert addresses; bounded until VM teardown.
-    unsigned live_terminal_mappings = 0; // Topology lock; excludes inert retired rings.
+    unsigned service_reservations = 0; // Includes inert addresses; bounded until VM teardown.
+    unsigned live_service_mappings = 0; // Topology lock; excludes inert retired rings.
     uintptr_t hint = 0x10000000;
     size_t page_count = 0; // Resident leaf references, including inactive PROT_NONE.
     size_t mmio_pages = 0; // Topology-exclusive; excludes DMA RAM and terminal RAM.
@@ -62,27 +62,27 @@ uintptr_t reserve_device(Space&, uint64_t physical, size_t bytes, memory::Cache,
 bool activate_device(Space&, uintptr_t address, void* owner);
 bool revoke_device(Space&, uintptr_t address, void* owner);
 
-// Trusted terminal adapter owns backing through revocation/shootdown. These
+// Trusted service adapter owns backing through revocation/shootdown. These
 // reservations cannot be copied, futex-keyed or remapped. Fork inherits their
 // addresses as privately owned zeroed (closed) storage, never live authority.
 // Enrollment must serialize process-owner changes; these helpers alone do not
 // establish a process identity or authorize a client connection.
-uintptr_t reserve_terminal(Space&, uint64_t physical, size_t bytes, void* owner);
-bool activate_terminal(Space&, uintptr_t address, void* owner, unsigned permissions);
+uintptr_t reserve_service_mapping(Space&, uint64_t physical, size_t bytes, void* owner);
+bool activate_service_mapping(Space&, uintptr_t address, void* owner, unsigned permissions);
 // Swap live backing for adapter-prepared inert backing without creating a fault
 // window for a racing client. The service must first close admission and drain
 // access to the live backing. Both allocations remain adapter-owned. On success,
 // all CPUs have stopped using the old frames; the retired mapping stays readable
 // (and writable if originally writable) until explicit reclamation. Never recycle
 // its address or reactivate it while a client might still hold the old pointer.
-bool retire_terminal(Space&, uintptr_t address, void* owner, uint64_t inert_physical);
-// Prepare VM-owned closed pages before exposure. close_terminal consumes them
+bool retire_service_mapping(Space&, uintptr_t address, void* owner, uint64_t inert_physical);
+// Prepare VM-owned closed pages before exposure. close_service_mapping consumes them
 // under topology and shoots down without allocation; VM teardown owns them from
 // then on. Preparation failure leaves the mapping untouched. Without preparation,
-// close_terminal retains the allocate-before-commit behavior for private callers.
-bool prepare_terminal_close(Space&, uintptr_t address, void* owner);
-bool close_terminal(Space&, uintptr_t address, void* owner);
-bool revoke_terminal(Space&, uintptr_t address, void* owner);
+// close_service_mapping retains the allocate-before-commit behavior for private callers.
+bool prepare_service_mapping_close(Space&, uintptr_t address, void* owner);
+bool close_service_mapping(Space&, uintptr_t address, void* owner);
+bool revoke_service_mapping(Space&, uintptr_t address, void* owner);
 
 bool install_copy_helper(Space&);
 bool recover_copy_fault(const Space&, uintptr_t& instruction, uint64_t error);

@@ -1,0 +1,93 @@
+#include <kernel/service_bindings.hpp>
+#include <kernel/terminal_direct.hpp>
+#include <kernel/debug.hpp>
+#include "../proc/user_internal.hpp"
+
+namespace kernel::service_binding {
+namespace {
+// Fixed policy set; a new service adapter must explicitly participate in every
+// process/FD lifetime transition instead of adding new hooks throughout VFS.
+constinit Pool* const pools[]{&terminal::direct::bindings};
+}
+
+long control(unsigned operation, uintptr_t address) {
+    auto& process = *user::current_task()->process;
+    tunix_service_binding request{};
+    if (!user::copy_from(*process.space, &request, address, sizeof(request)))
+        return -TU_EFAULT;
+    if (operation > TU_BINDING_KICK || request.version != 1 || request.bytes != sizeof(request) ||
+        request.flags || request.reserved || request.reserved2 || request.control)
+        return -TU_EINVAL;
+    Pool* selected = nullptr;
+    for (auto* pool : pools)
+        if (pool->interface() == request.interface)
+            selected = pool;
+    if (!selected)
+        return -TU_ENOTSUP;
+    if (operation == TU_BINDING_ENROLL) {
+        if (request.descriptor < 0 || request.identity || request.sequence)
+            return -TU_EINVAL;
+        const auto publish = [](user::Process& process, uintptr_t output, uint32_t interface,
+                                unsigned descriptor, uint64_t identity, uintptr_t control) -> long {
+            const tunix_service_binding result{1,
+                                               sizeof(tunix_service_binding),
+                                               interface,
+                                               0,
+                                               int32_t(descriptor),
+                                               0,
+                                               identity,
+                                               control,
+                                               0,
+                                               0};
+            return user::copy_to(*process.space, output, &result, sizeof(result)) ? 0 : -TU_EFAULT;
+        };
+        return selected->enroll(process, unsigned(request.descriptor), address, publish);
+    }
+    if (request.descriptor != -1 || !request.identity ||
+        (operation == TU_BINDING_KICK && request.sequence))
+        return -TU_EINVAL;
+    return selected->wait(process, request.identity, request.sequence,
+                          operation == TU_BINDING_KICK);
+}
+
+void retire_process(user::Process& process) {
+    for (auto* pool : pools)
+        pool->retire_process(process);
+}
+
+FilesChange::FilesChange(vfs::Files& files, int descriptor) : files_(files) {
+    if (!files_.enrollment_gate.lock())
+        debug::panic("service-binding", "descriptor mutation outside thread context");
+    for (auto* pool : pools)
+        pool->retire_files(files_, descriptor);
+}
+
+void FilesChange::release() {
+    if (held_) {
+        held_ = false;
+        files_.enrollment_gate.unlock();
+    }
+}
+
+FilesChange::~FilesChange() {
+    release();
+}
+
+DescriptionChange::DescriptionChange(vfs::File& file) {
+    for (auto* pool : pools) {
+        if (!pool->matches(file))
+            continue;
+        // One immutable backend identity per file description. Future registry
+        // additions must keep matches disjoint; names/FD numbers never select it.
+        pool_ = pool;
+        pool_->lock();
+        pool_->withdraw_description(file);
+        break;
+    }
+}
+
+DescriptionChange::~DescriptionChange() {
+    if (pool_)
+        pool_->unlock();
+}
+}

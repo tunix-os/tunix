@@ -267,6 +267,19 @@ backing, including private namespace clones, using prepaid scratch and ordered
 local writers; completed snapshots survive and stale directories never retarget.
 Do not replace this with detaching only the original namespace's attachment.
 
+## Service-backed libc dispatch
+
+Read `docs/service-dispatch-plan.md` and `docs/service-authority-audit.md` before
+changing dispatch or binding lifetime. The common libc cache routes only built-in
+adapters; fallback requires proof of no submitted effects. Common kernel binding
+pools own protected mapping/FD/space lifetimes; backend policies retain authority
+and wire protocols. VFS and process changes call the common registry. F_SETFL
+must hold the owning policy gate through withdrawal and flag publication.
+The generic enrollment API and legacy terminal API use the same binding.
+Service mappings also back USB input; preserve inert fork inheritance and the
+128-region retained quota. Run host dispatch tests, live userspace/keyboard tests,
+USB shell, ext2 root and required/AUTO/masked service execution after changes.
+
 ## Repository map
 
 | Path | Responsibility |

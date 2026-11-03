@@ -17,7 +17,7 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
 
 1. **Image authentication:** Ed25519 verification of a domain-separated service
    record containing the full ELF's SHA-512 digest, role, ABI versions and build
-   identity. Implemented for embedded init, EDU, NIC, terminal-service and input-service images. All are checked
+   identity. Implemented for embedded init, EDU, NIC, terminal-service, input-service and compatibility-service images. All are checked
    in ordinary kernel thread context before any userspace execution. A failed
    check stops startup. Exact immutable image spans subsequently identify the
    verified role without rehashing on every exec. This supplies identity only.
@@ -65,7 +65,7 @@ metadata and nonloaded sections; stripping or changing the ELF requires re-signi
 | 16 | 4 | Record format version: 1 |
 | 20 | 4 | Signed payload length: 160 |
 | 24 | 4 | Algorithm suite: 1 = PureEd25519 + ELF SHA-512 |
-| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service |
+| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service |
 | 32 | 4 | Required image ABI: 1 |
 | 36 | 4 | Required role-policy ABI: 1 (compiled ceilings described below) |
 | 40 | 8 | Exact ELF byte length, nonzero and at most 64 MiB |
@@ -79,7 +79,7 @@ followed by the expected 32-byte build identity. The expected role comes from th
 kernel's embedded-image entry, not the supplied record. Unknown versions, suites,
 roles, reserved bits, lengths, ABI versions and build identities are rejected.
 The signature is checked before hashing the bounded ELF. Authentication cannot
-be downgraded to unsigned execution for either registered service image.
+be downgraded to unsigned execution for any registered service image.
 
 `kernel/security/service_verify.cpp` is the allocation-free checked-byte verifier;
 host tests compile the same implementation. `service_image.cpp` verifies the
