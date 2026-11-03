@@ -213,7 +213,7 @@ mountpoints across views. Normal boot imports root/devfs/recovery and selected
 storage attachments into a permanent boot namespace before starting processes.
 Process VFS/exec operations carry their selected namespace explicitly; legacy
 publication remains for boot construction and kernel fixtures. No namespace
-syscall or propagation is exposed yet. Preserve attachment identity,
+syscall is exposed yet. Trusted shared/slave propagation is implemented. Preserve attachment identity,
 retained directory-FD semantics and iterative reclamation of detached ancestry.
 MountNamespace now owns a local topology lock and nonrecycled identities; its
 trusted factory enforces 32 namespaces/2048 retained views. Clone snapshots pins,
@@ -222,12 +222,17 @@ commit; remap root/cwd by view identity, never path strings. Global ancestry
 exclusion still precedes local topology locking. Final release drains under
 exclusion and drops backing pins afterward, in sleepable context. The namespace
 self-tests cover retained quotas, partial-preparation OOM and concurrent-edit
-EAGAIN. Shared/slave relationships must be integrated before exposing clone/join;
-normal process/boot traversal now uses scoped attachments. Preserve additive
+EAGAIN. Propagation plans pin every destination, allocate before commit and
+revalidate revisions under namespace locks ordered by identity. Shared-slave
+events flow downstream only; orphan master IDs stay retained and never recycle.
+Run test-mount-propagation plus live userspace tests after graph/event changes.
+Normal process/boot traversal uses scoped attachments. Preserve additive
 readonly/nosuid/noexec/nodev policies in clones, image snapshots, descriptor
 operations and future propagation. A readonly devfs still permits device-content
 writes unless nodev rejects the open. Backend enumeration supplies names/cookies;
-the VFS resolves visible inode identity in the caller's namespace.
+the VFS resolves visible inode identity in the descriptor's original published
+attachment tree. Foreign FDs retain that tree; detached roots never reconnect.
+Global ancestry exclusion still spans ordinary walks pending lock migration.
 
 ## Repository map
 

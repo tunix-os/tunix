@@ -130,6 +130,10 @@ void scoped_topology_test() {
     require(path(held, name, sizeof(name)) == -TU_ENOTSUP);
     require(path_scoped(left, held, name, sizeof(name)) > 0 && equal(name, "/slot/inside/leaf"));
     require(path_scoped(right, held, name, sizeof(name)) == -TU_ENOENT);
+    // A transferred directory descriptor retains access through its original
+    // live mount tree; an absolute path still starts in the receiving view.
+    require(!resolve_scoped(right, held, "../../..", result) && result.same_location(base));
+    require(!resolve_scoped(right, held, "/", result) && result.same_location(other));
     require(path_scoped(left, held, name, 2) == -TU_ERANGE);
     {
         NamespaceRead topology;
@@ -185,6 +189,7 @@ void namespace_mutation_test() {
     const auto before = namespace_statistics();
     scoped_topology_test();
     mount_namespace_test();
+    mount_propagation_test();
     {
         auto root = namespace_root(71);
         auto other = namespace_root(72);

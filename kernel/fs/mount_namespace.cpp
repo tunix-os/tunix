@@ -1,4 +1,4 @@
-#include <kernel/mount_namespace.hpp>
+#include "mount_namespace_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
 #include <new>
@@ -8,12 +8,6 @@ namespace kernel::vfs {
 // Test-controlled preparation barrier; absent from production kernels.
 void mount_namespace_clone_checkpoint(MountNamespace&);
 #endif
-struct MountNamespace {
-    unsigned references = 1;
-    uint64_t identity = 0;
-    thread::RwLock lock;
-    MountTopology topology;
-};
 
 namespace {
 unsigned namespace_count, view_count;
@@ -129,6 +123,10 @@ struct Prepared {
 };
 }
 
+MountView* mount_detail::make_view(const Path& root, const Path& covered, unsigned restrictions) {
+    return allocate_view(root, covered, restrictions);
+}
+
 void retain(MountNamespace& space) {
     auto old = __atomic_load_n(&space.references, __ATOMIC_RELAXED);
     do {
@@ -151,6 +149,8 @@ void release(MountNamespace* space) {
     {
         NamespaceWrite ancestry;
         Write topology(*space);
+        mount_detail::unregister_space(*space);
+        mount_detail::drop_groups(*space);
         count = space->topology.drain(retired);
     }
     for (unsigned i = 0; i < count; ++i)
@@ -227,11 +227,14 @@ long initialize_boot_namespace() {
     }
     {
         NamespaceWrite ancestry;
+        if (mount_detail::epoch == UINT64_MAX)
+            return -TU_ENOSPC;
         for (unsigned i = 0; i < count; ++i)
             if (auto error = prepared.space->topology.insert(*prepared.views[order[i]])) {
                 prepared.retired_count = prepared.space->topology.drain(prepared.retired);
                 return error;
             }
+        mount_detail::register_space(*prepared.space);
     }
     __atomic_store_n(&boot_space, prepared.space, __ATOMIC_RELEASE);
     prepared.space = nullptr;
@@ -251,8 +254,11 @@ long create_mount_namespace(const Path& root, MountNamespace*& result, unsigned 
         return -TU_ENOMEM;
     {
         NamespaceWrite ancestry;
+        if (mount_detail::epoch == UINT64_MAX)
+            return -TU_ENOSPC;
         if (auto error = prepared.space->topology.insert(*prepared.views[0]))
             return error;
+        mount_detail::register_space(*prepared.space);
     }
     result = prepared.space;
     prepared.space = nullptr;
@@ -267,40 +273,11 @@ Path namespace_root(MountNamespace& space) {
 
 long namespace_attach(MountNamespace& space, const Path& covered, const Path& root, Path& result,
                       unsigned restrictions) {
-    if ((restrictions & ~mount_restriction_mask) || result || !covered || !backing_root(root))
-        return -TU_EINVAL;
-    if (!root->node->mount->filesystem->mountable || !covered->node->mount->filesystem->mountpoints)
-        return -TU_ENOTSUP;
-    Prepared prepared;
-    auto* view = prepared.views[0] = allocate_view(root, covered, restrictions);
-    if (!view)
-        return -TU_ENOMEM;
-    {
-        NamespaceWrite ancestry;
-        Write topology(space);
-        if (auto error = space.topology.insert(*view))
-            return error;
-        result = Path(*view, view->root);
-    }
-    return 0;
+    return mount_detail::attach(space, covered, root, result, restrictions);
 }
 
 long namespace_detach(MountNamespace& space, const Path& attachment) {
-    if (!attachment || !attachment.view() || attachment.get() != attachment.view()->root)
-        return -TU_EINVAL;
-    MountView* retired = nullptr;
-    {
-        NamespaceWrite ancestry;
-        Write topology(space);
-        if (!space.topology.contains(attachment.view()))
-            return -TU_EXDEV;
-        if (!attachment.view()->covered)
-            return -TU_EBUSY; // A namespace always retains its root until final release.
-        if (auto error = space.topology.remove(*attachment.view(), retired))
-            return error;
-    }
-    release(retired);
-    return 0;
+    return mount_detail::detach(space, attachment);
 }
 
 long namespace_resolve(MountNamespace& space, const Path& base, const char* name, Path& result,
@@ -323,13 +300,27 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
         !directory(*root) || !directory(*cwd))
         return -TU_EINVAL;
     TopologySnapshot snapshot;
+    uint64_t captured_epoch = 0;
+    uint64_t group_ids[MountTopology::capacity]{}, masters[MountTopology::capacity]{};
+    bool shared[MountTopology::capacity]{};
+    unsigned new_groups = 0;
     unsigned root_index = MountTopology::capacity, cwd_index = MountTopology::capacity;
     {
         NamespaceRead ancestry;
         Read topology(source);
         if (auto error = source.topology.capture(snapshot))
             return error;
+        captured_epoch = mount_detail::epoch;
+        if (captured_epoch == UINT64_MAX)
+            return -TU_ENOSPC;
         for (unsigned i = 0; i < snapshot.count; ++i) {
+            group_ids[i] = snapshot.views[i]->propagation;
+            if (const auto* group = mount_detail::graph.get(group_ids[i])) {
+                shared[i] = group->shared;
+                masters[i] = group->master;
+                if (!shared[i] && masters[i])
+                    ++new_groups;
+            }
             if (snapshot.views[i] == root.view())
                 root_index = i;
             if (snapshot.views[i] == cwd.view())
@@ -363,8 +354,11 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
     {
         NamespaceWrite ancestry;
         Read topology(source);
-        if (source.topology.revision() != snapshot.revision)
+        if (source.topology.revision() != snapshot.revision ||
+            mount_detail::epoch != captured_epoch)
             return -TU_EAGAIN;
+        if (!mount_detail::graph.can_create(new_groups))
+            return -TU_ENOSPC;
         // Destination is still private. Preallocated, parent-ordered insertions
         // cannot fail after source revalidation unless an invariant was broken.
         // Roll back any unexpected partial publication before unlocking.
@@ -373,6 +367,20 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
                 prepared.retired_count = prepared.space->topology.drain(prepared.retired);
                 return error;
             }
+        for (unsigned i = 0; i < snapshot.count; ++i) {
+            auto id = shared[i] ? group_ids[i] : uint64_t(0);
+            const bool fresh = !shared[i] && masters[i];
+            if (fresh && mount_detail::graph.create(false, masters[i], id))
+                debug::panic("mount-namespace", "reserved clone group failed");
+            if (id) {
+                if (mount_detail::graph.join(id))
+                    debug::panic("mount-namespace", "clone group membership failed");
+                prepared.views[i]->propagation = id;
+                if (fresh)
+                    mount_detail::graph.release(id);
+            }
+        }
+        mount_detail::register_space(*prepared.space);
         new_root = Path(*prepared.views[root_index], root.get());
         new_cwd = Path(*prepared.views[cwd_index], cwd.get());
     }

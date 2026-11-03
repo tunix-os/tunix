@@ -18,6 +18,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed' \
 	  --require 'vfs: scoped attachment traversal, independent views and detach passed' \
 	  --require 'vfs: namespace cloning, identity remap, retained quotas and rollback passed' \
+	  --require 'vfs: shared/slave direction, atomic fanout, quotas and master retirement passed' \
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: filesystem context thread/fork/exec ownership passed' \
@@ -1714,3 +1715,11 @@ test-vfs-topology: $(BUILD_DIR)/tests/vfs_topology_test $(BUILD_DIR)/kernel/fs/t
 $(BUILD_DIR)/tests/vfs_topology_test: tests/vfs_topology_test.cpp kernel/fs/topology.cpp kernel/fs/path.cpp kernel/include/kernel/vfs_topology.hpp kernel/include/kernel/vfs_nodes.hpp kernel/include/kernel/vfs_path.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/vfs_topology_test.cpp kernel/fs/topology.cpp kernel/fs/path.cpp -o "$@"
+
+.PHONY: test-mount-propagation
+test: test-mount-propagation
+test-mount-propagation: $(BUILD_DIR)/tests/mount_propagation_test $(BUILD_DIR)/kernel/fs/mount_propagation.o
+	"$<"
+$(BUILD_DIR)/tests/mount_propagation_test: tests/mount_propagation_test.cpp kernel/fs/mount_propagation.cpp kernel/include/kernel/mount_propagation.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/mount_propagation_test.cpp kernel/fs/mount_propagation.cpp -o "$@"

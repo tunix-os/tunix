@@ -20,6 +20,10 @@ public:
     MountTopology(const MountTopology&) = delete;
     MountTopology& operator=(const MountTopology&) = delete;
 
+    MountView* borrow(unsigned slot) const; // Borrow only under the topology lease.
+    bool leaf(const MountView&) const;
+    bool can_advance(unsigned changes) const;
+    long touch();
     long capture(TopologySnapshot&) const;
     unsigned drain(MountView** retired); // Destruction only; caller provides capacity slots.
     long insert(MountView&);
@@ -67,6 +71,12 @@ struct TopologySnapshot {
     uint64_t revision = 0;
     MountView* views[MountTopology::capacity]{};
 };
+
+// Relative descriptor walks retain the original published attachment tree.
+// The ancestry lease protects the borrowed publication pointer through lookup.
+// Once detached, a view cannot discover replacement mounts or escape its root.
+Path cross_published(const Path&);
+Path parent_published(const Path&);
 
 // Topology publication in any view protects the shared directory entry from
 // unlink/rename. Caller holds the ancestry lease, just as for legacy mounts.

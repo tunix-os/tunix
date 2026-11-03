@@ -7,6 +7,30 @@ MountTopology::~MountTopology() {
         debug::panic("vfs", "destroying published mount topology");
 }
 
+MountView* MountTopology::borrow(unsigned slot) const {
+    return slot < capacity ? slots_[slot].view : nullptr;
+}
+
+bool MountTopology::leaf(const MountView& view) const {
+    if (!contains(&view))
+        return false;
+    for (const auto& slot : slots_)
+        if (slot.view && slot.view->covered.view() == &view)
+            return false;
+    return true;
+}
+
+bool MountTopology::can_advance(unsigned changes) const {
+    return changes <= UINT64_MAX - revision_;
+}
+
+long MountTopology::touch() {
+    if (!can_advance(1))
+        return -TU_ENOSPC;
+    ++revision_;
+    return 0;
+}
+
 TopologySnapshot::~TopologySnapshot() {
     for (unsigned i = 0; i < count; ++i)
         release(views[i]);
@@ -194,6 +218,17 @@ Path MountTopology::parent(const Path& path) const {
         return cover.within(cover->parent);
     }
     return path.within(path->parent);
+}
+
+Path cross_published(const Path& path) {
+    const auto* table = path.view() ? path.view()->publication : nullptr;
+    return table ? table->cross(path) : path;
+}
+
+Path parent_published(const Path& path) {
+    if (!path || !path.view()) return {};
+    if (const auto* table = path.view()->publication) return table->parent(path);
+    return path.get() == path.view()->root ? path : path.within(path->parent);
 }
 
 unsigned mount_restrictions(const Path& path) {

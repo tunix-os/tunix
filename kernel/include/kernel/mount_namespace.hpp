@@ -25,6 +25,11 @@ long namespace_resolve(MountNamespace&, const Path& base, const char*, Path& res
                        bool follow_final = true);
 long namespace_path(MountNamespace&, const Path&, char*, size_t);
 
+enum class MountPropagation { private_mount, shared, slave, shared_slave };
+// Trusted propagation control. Master must be a live attachment with a group
+// and identical backing root. IDs alone never authorize membership changes.
+long namespace_propagation(MountNamespace&, const Path&, MountPropagation, const Path& master = {});
+
 // Outputs must start empty. Failure leaves them empty and source state intact.
 // Capture is coherent; a source edit during preparation yields EAGAIN. Detached
 // or foreign root/cwd paths yield EXDEV; paths are never reconstructed by name.
@@ -52,5 +57,7 @@ MountNamespace* boot_mount_namespace();
 void namespace_read_lock(MountNamespace&, unsigned& token);
 void namespace_read_unlock(MountNamespace&, unsigned token);
 const MountTopology& namespace_topology_locked(MountNamespace&);
+unsigned mount_propagation_groups();
 void mount_namespace_test();
+void mount_propagation_test();
 }

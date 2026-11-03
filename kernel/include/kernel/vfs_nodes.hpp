@@ -60,6 +60,7 @@ struct MountView {
     unsigned references = 1;
     void (*destroy)(MountView*) = nullptr;
     const MountTopology* publication = nullptr; // Borrowed while indexed; cleared before retirement.
+    uint64_t propagation = 0; // Active group token, ancestry writer protected; cleared on detach.
     bool published_once = false; // Ancestry writer protected; never republish a retired view.
 };
 

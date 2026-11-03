@@ -271,8 +271,8 @@ executable lookup and interpreter loading carry the selected namespace explicitl
 Service open waits still occur after topology leases are released.
 
 Backend directory records retain their cookies/names; the VFS corrects visible
-inode/type identity through the caller's attachment index, including `..` and
-foreign directory descriptors. A concurrent unlink may leave the already-copied
+inode/type identity through the descriptor's original published attachment tree,
+including `..` and foreign directory descriptors. A concurrent unlink may leave the already-copied
 record, as before. Cross-attachment hard links/renames return EXDEV even when the
 backing filesystem is shared. New files inherit their parent's owning view.
 
@@ -292,3 +292,34 @@ with clean e2fsck; and UEFI ext2-root ACPI reboot/shutdown with filesystem
 retirement. Evidence: build/namespace-integration-{host,reviewed-live,service,
 auto,masked,root-uefi,power}.log. No namespace switch or propagation syscall is
 exposed by this integration stage.
+
+
+The propagation slice implements private, shared, slave and shared-slave groups
+with nonrecycled identities, retained orphan masters and downstream-only event
+closure. Clones retain shared membership; ordinary slave copies get independent
+singleton groups. Attach/detach prepares every recipient outside locks, pins
+namespace lifetime, then revalidates the global event epoch and each local
+revision before committing under namespace locks ordered by identity. Allocation,
+backend callbacks and final reclamation remain outside commit. Busy descendants,
+quota exhaustion and concurrent edits leave every recipient unchanged. Propagated
+attachments preserve source and destination restrictions. These trusted controls
+do not grant userspace mount authority.
+
+Relative directory-descriptor lookup follows its original published mount tree,
+even when the caller selects another namespace; absolute paths use the selected
+root. Detached views stop at their own root and never reconnect to replacements.
+getcwd continues to return ENOENT for locations unreachable in the selected view.
+This distinction follows Linux's original-path mount lookup in
+[fs/namespace.c](https://github.com/torvalds/linux/blob/master/fs/namespace.c).
+The global ancestry lease still protects these borrowed publication pointers;
+removing it from ordinary walks remains an explicit concurrency migration task.
+
+Propagation validation on the 9950X covers graph direction/lifetime under host
+sanitizers and the full host suite; real kernel fanout, shared-slave forwarding,
+independent slaves, orphan masters, all-or-nothing busy/quota refusal, retained
+paths and concurrent preparation/edit/namespace exit. BIOS userspace, required MWAITX/AUTO/masked service execution and AMD-Vi UEFI
+ext2-root mutation/persistence with clean e2fsck passed. Required MWAITX recorded
+hardware attempts and no PAUSE fallback.
+Evidence: build/mount-events-{host,fd-live,service,auto,masked,root-uefi}.log.
+Process namespace syscalls, capability delegation and the signed compatibility
+provider remain subsequent stages; propagation is not yet a public syscall.

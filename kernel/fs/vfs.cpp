@@ -672,7 +672,7 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
                 return -TU_EACCES;
             if (confined)
                 return -TU_EPERM;
-            node = views ? views->parent(node) : Path(parent_of(*node));
+            node = views ? parent_published(node) : Path(parent_of(*node));
             continue;
         }
         Path child;
@@ -690,7 +690,7 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
         if (views) {
             if (child->node->mount != node.view()->backing)
                 return -TU_EIO; // Backend lookup must return a local dentry.
-            child = views->cross(node.within(child.get()));
+            child = cross_published(node.within(child.get()));
         } else {
             child = Path(follow_mount(child.get()));
         }
@@ -1620,19 +1620,18 @@ long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space
                 if (!terminated)
                     result = -TU_EIO;
                 else {
-                    const auto& views = namespace_topology_locked(*space);
                     Path visible;
                     if (equal(entry.d_name, "."))
                         visible = file.entry;
                     else if (equal(entry.d_name, ".."))
-                        visible = views.parent(file.entry);
+                        visible = parent_published(file.entry);
                     else {
                         const auto error = file.node->mount->filesystem->lookup(
                             *file.entry, entry.d_name, visible);
                         if (error && error != -TU_ENOENT)
                             result = error;
                         else if (!error)
-                            visible = views.cross(file.entry.within(visible.get()));
+                            visible = cross_published(file.entry.within(visible.get()));
                     }
                     if (result > 0 && visible) {
                         entry.d_ino = visible->node->inode;
