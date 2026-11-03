@@ -31,6 +31,7 @@ private:
 };
 
 long poll(uintptr_t address, uint64_t count, int timeout);
+long event_wait(uintptr_t request);
 long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, uintptr_t time);
 enum class TransportKind { channel, pipe, stream, packet, datagram };
 long create_pair(uintptr_t address, unsigned flags, TransportKind kind);

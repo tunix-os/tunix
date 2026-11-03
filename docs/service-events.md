@@ -1,0 +1,88 @@
+# Shared events and descriptor waiting
+
+`<tunix/event.h>` provides the native `tunix_wait_events` operation. It waits for
+one shared 64-bit event word together with up to 256 ordinary poll descriptors
+and an absolute monotonic deadline. This is a combined wait primitive, not a new
+service registry, message transport, scheduling priority or revocation mechanism.
+
+## Admission and lifetime
+
+Version 1 has a fixed 56-byte request. Set version=1, bytes=sizeof(request), and
+flags/reserved/event_ready=0. `event_address` must name an aligned readable word
+in ordinary shared backing. Private memory is rejected. The event's existing
+futex key pins the shared object and frame by object-plus-offset, independent of
+the virtual address subsequently being unmapped/reused. No caller-chosen PID or
+physical address is accepted. Descriptor admission still requires POLL rights.
+
+The wait subscribes to the existing futex FIFO and poll sources before inspecting
+their predicates. Wake uses the existing TU_FUTEX_WAKE operation on any alias of
+the same shared word; combined waits count against its requested wake count like
+ordinary futex waiters. A shared store alone does not wake a kernel-parked waiter.
+Generic event publishers should wake all consumers of their event key.
+
+Bucket -> wait queue -> thread -> run queue ordering is preserved. VM population
+and key acquisition happen outside these locks. Subscription removal completes
+before releasing file/key pins or stack wait storage; allocation, rights, signal
+and copyout failures use the same cleanup. No queue lock spans user copying.
+
+The return value counts ready descriptors. `event_ready` separately reports that
+the full 64-bit value changed or a futex wake was received. Wakes may be spurious;
+queues must always be inspected again. Deadline zero inspects without parking;
+UINT64_MAX waits indefinitely. Signal interruption returns EINTR even with
+SA_RESTART, like poll. Successful readiness need not consume anything. A failed
+copyout likewise consumes no queue payload and authorizes no request replay.
+
+FD pins preserve existing close-during-poll semantics. Closing another duplicate
+does not cancel a pinned wait, and surviving writer references postpone HUP.
+Control-channel shutdown or controlled binding retirement remains the explicit
+peer-lifetime mechanism; EOF is not a universal process-death signal.
+
+## Hardware-assisted userspace helper
+
+`userspace/services/shared_event.hpp` supplies `EventState` and `SharedEvent` for
+cooperating participants: one consumer and multiple producers. The caller owns
+the shared mapping and keeps it alive until all participants have stopped. This
+helper is internal, not a stable shared-memory wire ABI or a hostile-peer broker.
+A producer with writable aggregate state can disrupt every participant sharing
+it; do not share one cooperative event across unrelated untrusted providers.
+Each future cross-trust connection needs its own admitted event/control lifetime.
+
+The consumer captures `observe()` BEFORE scanning all covered queues. If there
+is no work, `wait(expected, fds, count, deadline, event_ready)` briefly waits using
+the existing qualified event helper, arms kernel notification, and enters the
+combined wait. The kernel rechecks the full sequence after subscription. Producers
+publish payload first, advance the sequence, then wake if the consumer was armed.
+Sequentially consistent arm/publication exchanges close the park transition race.
+A producer that claimed notification must finish it; process loss must also be
+observable through control lifetime. Thread cancellation inside publication is
+outside this helper's contract. The consumer disarms after the wait returns.
+
+The brief phase uses MWAITX/WAITPKG when qualified, otherwise bounded PAUSE; a
+single-CPU guest and explicit PARK skip it. The monitor hint observes the low
+word, but timeout bounds the hint and kernel comparison uses all 64 bits. FD
+readiness is still sampled when the event has changed. No kernel call per event
+is needed while the consumer is unarmed; parked delivery uses existing futex
+wake. The helper introduces no periodic idle scans and no new hardware wait
+qualification policy. UINTR delivery is not implemented.
+
+Fork retains shared storage but does not authorize a second consumer of one
+event. Exec tears down mappings normally. Unlike process-bound direct service
+bindings, these explicit ordinary shared mappings are not automatically made
+inert on fork. Protocol ownership and explicit handles remain necessary.
+
+## Coverage
+
+The live userspace fixture exercises prechanged/full-width events, poll deadlines,
+invalid requests/private backing, attenuated FD rights, retained-writer closure,
+read-only result copyout failure, signal interruption, and a forked producer
+publishing 256 times through a separately mapped alias. Service-execution runs
+require its marker and measure its own hardware attempts in the selected profile.
+Ordinary futex and poll regression tests run alongside it. The kernel mapping
+implementation separately qualifies retained shared-key backing lifetime; the
+fixture does not force a concurrent consumer unmap during admission.
+
+The reference service still uses the process-private coalescing pipe helper for
+its completion queue. This combined primitive is available for shared-queue
+integration and the dependent-request runtime in
+[the development plan](service-notifications-plan.md). It does not silently
+change that service's setup quotas or its copied-control wire protocol.

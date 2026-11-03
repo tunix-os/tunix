@@ -1,19 +1,12 @@
 #include "user_internal.hpp"
 #include <kernel/clock.hpp>
+#include <kernel/futex_wait.hpp>
 #include <kernel/user_deadline.hpp>
 #include <tunix/futex_hash.hpp>
 
 namespace kernel::user {
 namespace {
-struct Waiter {
-    const FutexKey* key;
-    uint64_t expected;
-    bool notified = false, invalid = false;
-    Waiter* next = nullptr;
-    Waiter* previous = nullptr;
-    thread::Thread* owner;
-    thread::WaitQueue queue;
-};
+using Waiter = FutexWaiter;
 
 struct alignas(64) Bucket {
     SpinLock lock;
@@ -62,7 +55,10 @@ long wake(const FutexKey& key, unsigned count) {
                 // Bucket membership pins this stack-owned queue until notification
                 // completes. Lock order is bucket -> queue -> thread -> run queue;
                 // predicates and timer callbacks never acquire the bucket lock.
-                waiter->queue.wake_one();
+                if (waiter->poll)
+                    waiter->poll->notify();
+                else
+                    waiter->queue.wake_one();
                 ++woke;
                 COUNT(matched);
             }
@@ -70,6 +66,36 @@ long wake(const FutexKey& key, unsigned count) {
     }
     return woke;
 }
+}
+
+void futex_subscribe(FutexWaiter& waiter) {
+    auto& b = bucket(*waiter.key);
+    {
+        LockedIrq guard(b.lock);
+        COUNT(admissions);
+        // FIFO insertion avoids systematically preferring the newest contender.
+        waiter.previous = b.tail;
+        if (b.tail)
+            b.tail->next = &waiter;
+        else
+            b.waiters = &waiter;
+        b.tail = &waiter;
+    }
+}
+
+void futex_unsubscribe(FutexWaiter& waiter) {
+    auto& b = bucket(*waiter.key);
+    {
+        LockedIrq guard(b.lock);
+        if (waiter.previous)
+            waiter.previous->next = waiter.next;
+        else
+            b.waiters = waiter.next;
+        if (waiter.next)
+            waiter.next->previous = waiter.previous;
+        else
+            b.tail = waiter.previous;
+    }
 }
 
 bool futex_statistics(tunix_futex_stats& out) {
@@ -133,18 +159,7 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
         return -TU_EINVAL;
     }
     Waiter waiter{&lease.key, value, false, false, nullptr, nullptr, current_task()->thread, {}};
-    auto& b = bucket(lease.key);
-    {
-        LockedIrq guard(b.lock);
-        COUNT(admissions);
-        // FIFO insertion avoids systematically preferring the newest contender.
-        waiter.previous = b.tail;
-        if (b.tail)
-            b.tail->next = &waiter;
-        else
-            b.waiters = &waiter;
-        b.tail = &waiter;
-    }
+    futex_subscribe(waiter);
     const auto result = waiter.queue.wait(
         [](void* pointer) {
             auto& waiter = *static_cast<Waiter*>(pointer);
@@ -158,17 +173,7 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
             return value != waiter.expected;
         },
         &waiter, deadline, true);
-    {
-        LockedIrq guard(b.lock);
-        if (waiter.previous)
-            waiter.previous->next = waiter.next;
-        else
-            b.waiters = waiter.next;
-        if (waiter.next)
-            waiter.next->previous = waiter.previous;
-        else
-            b.tail = waiter.previous;
-    }
+    futex_unsubscribe(waiter);
     // Removal is the completion linearization point. A wake that claimed the
     // waiter before removal wins over a concurrent timeout or interruption;
     // otherwise those events consume no notification. Signals remain pending.
@@ -201,8 +206,12 @@ void wake_futex_waiters() {
     for (auto& b : buckets) {
         LockedIrq guard(b.lock);
         for (auto* waiter = b.waiters; waiter; waiter = waiter->next)
-            if (__atomic_load_n(&waiter->owner->interrupt_requested, __ATOMIC_ACQUIRE))
-                waiter->queue.wake_one();
+            if (__atomic_load_n(&waiter->owner->interrupt_requested, __ATOMIC_ACQUIRE)) {
+                if (waiter->poll)
+                    waiter->poll->notify();
+                else
+                    waiter->queue.wake_one();
+            }
     }
 }
 }

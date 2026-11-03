@@ -70,6 +70,12 @@ remains mutable by the peer; copy security-sensitive metadata into private memor
 before using it. Receiver read-only permissions do not make data immutable while
 another writable alias exists. Sealing must account for all such mappings.
 
+The native [combined event wait](service-events.md) subscribes to one shared
+64-bit futex key and ordinary poll descriptors under one absolute deadline.
+It supports shared event/control-FD waiting without a second discovery namespace.
+The cooperative helper uses qualified brief hardware waits before kernel parking;
+untrusted providers must not share writable aggregate notification metadata.
+
 ## Performance and x86 policy
 
 Reduce crossings, copies, cache contention and wakeups first. Separate hot queue

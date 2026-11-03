@@ -1,5 +1,14 @@
 HOST_CXX ?= g++
 HOST_CC ?= cc
+
+.PHONY: test-service-notification
+test: test-service-notification
+test-service-notification: $(BUILD_DIR)/tests/service_notification_test
+	$<
+$(BUILD_DIR)/tests/service_notification_test: tests/service_notification_test.cpp userspace/services/notification.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
 USER_TEST_ACCEL ?= kvm
 USER_TEST_CPU ?= host,migratable=off
 USER_TEST_CPUS ?= 4
@@ -59,6 +68,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: dynamic PIE/TLS/RELRO passed' \
 	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
 	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed' \
+	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: shared rings passed' \
 	  --require 'userspace: SysV semaphore sets passed' \
 	  --require 'userspace: SysV typed messages passed' \
@@ -569,6 +579,7 @@ test-service-launch-uefi: check-qemu
 	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
 	  --expect 'keytest: ready>' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
+	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
 	  --require 'userspace: bounded service execution passed'
 SERVICE_TEST_CPUS ?= 2
@@ -583,6 +594,7 @@ test-service-execution: check-qemu
 	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
 	  --expect-any 'service-execution: FAILED' \
 	  --expect 'keytest: ready>' --require 'userspace: bounded service execution passed' \
+	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \

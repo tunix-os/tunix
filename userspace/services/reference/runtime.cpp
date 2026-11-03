@@ -1,3 +1,4 @@
+#include "../notification.hpp"
 #include "runtime.hpp"
 #include <tunix/ipc.h>
 #include <sys/socket.h>
@@ -90,7 +91,7 @@ struct Server {
     pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
     pthread_cond_t work = PTHREAD_COND_INITIALIZER;
     Connection connections[connection_limit];
-    int notification[2]{-1, -1};
+    tunix::service::Notification notification;
     bool stopping{};
     unsigned next_connection{};
     unsigned next_dispatch{};
@@ -108,21 +109,16 @@ struct Server {
     void notify() {
 #if TUNIX_SELF_TESTS
         if (config.before_notify) {
-            config.before_notify(config.gate_context, notification[1]);
+            config.before_notify(config.gate_context, notification.writer());
         }
 #endif
-        const uint8_t byte = 1;
-        ssize_t result;
-        do {
-            result = write(notification[1], &byte, 1);
-        } while (result < 0 && errno == EINTR);
-        if (result < 0 && errno == EAGAIN) {
+        bool saturated;
+        require(!notification.publish(saturated));
+        if (saturated) {
             lock();
             ++statistics.notification_full;
             unlock();
-            return; // A readable byte already covers a scan of published state.
         }
-        require(result == 1);
     }
 
     void disconnect(Connection& c) {
@@ -580,11 +576,8 @@ int accept_batch(Server& s, int listener) {
 
 int dispatch(Server& s, int listener, int stop_fd) {
     for (;;) {
-        uint8_t notifications[256];
-        const ssize_t drained = read(s.notification[0], notifications, sizeof(notifications));
-        if (drained < 0 && errno != EAGAIN && errno != EINTR) {
-            return errno;
-        }
+        if (const auto error = s.notification.prepare_scan())
+            return error;
         fire(s.config, Gate::drained);
         s.lock();
         s.reap();
@@ -592,7 +585,7 @@ int dispatch(Server& s, int listener, int stop_fd) {
         s.reclaim();
 
         pollfd events[3 + connection_limit]{
-            {listener, POLLIN, 0}, {stop_fd, POLLIN, 0}, {s.notification[0], POLLIN, 0}};
+            {listener, POLLIN, 0}, {stop_fd, POLLIN, 0}, {s.notification.reader(), POLLIN, 0}};
         int timeout = -1;
         for (unsigned i = 0; i < connection_limit; ++i) {
             auto& c = s.connections[i];
@@ -706,10 +699,8 @@ int run_service(int listener, int stop_fd, const Config& config, Statistics& sta
     auto& s = *new (allocation) Server(config);
     pthread_t workers[worker_limit];
     unsigned started = 0;
-    int error = 0;
-    if (pipe2(s.notification, O_NONBLOCK | O_CLOEXEC)) {
-        error = errno;
-    } else {
+    int error = s.notification.initialize();
+    if (!error) {
         for (; started < config.workers; ++started) {
             error = pthread_create(&workers[started], nullptr, worker, &s);
             if (error) {
@@ -754,11 +745,6 @@ int run_service(int listener, int stop_fd, const Config& config, Statistics& sta
     s.reclaim();
     require(!statistics.remaining.requests && !statistics.remaining.bytes &&
             !statistics.remaining.responses);
-    for (int fd : s.notification) {
-        if (fd >= 0) {
-            close(fd);
-        }
-    }
     require(!pthread_cond_destroy(&s.work));
     require(!pthread_mutex_destroy(&s.mutex));
     s.~Server();

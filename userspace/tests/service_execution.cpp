@@ -1,3 +1,4 @@
+extern "C" void event_wait_tests(int);
 #include "../services/reference/runtime.hpp"
 #include "../services/reference/client.hpp"
 #include <tunix/ipc.h>
@@ -1596,6 +1597,7 @@ extern "C" void service_execution_tests() {
           "PARK profile avoids brief waits");
     check(wait_mode != TUNIX_SYNC_PAUSE || (!hardware && (info.cpus < 2 || pauses)),
           "PAUSE profile excludes hardware waits");
+    event_wait_tests(wait_mode);
     check(!tunix_sync_set_wait(TUNIX_SYNC_AUTO), "restore AUTO after service profile");
     printf("userspace: service wait profile %s passed\n", wait_names[wait_mode]);
     const char done[] = "userspace: bounded service execution passed\n";

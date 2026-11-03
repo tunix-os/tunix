@@ -21,6 +21,7 @@ enum tunix_syscall {
     TU_LOG_OPEN = 551,
     TU_NAMESPACE = 552,
     TU_COMPATIBILITY = 553,
+    TU_EVENT_WAIT = 554,
     TU_CLOCK_GETRES = 229,
     TU_READ = 0,
     TU_WRITE = 1,

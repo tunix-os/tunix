@@ -201,6 +201,13 @@ contracts live in `docs/service-dispatch.md` and `docs/service-authority-audit.m
 Follow `docs/service-notifications-plan.md` for approved notification, dependency
 and optional adapter-lifetime work. Preserve separate trust boundaries and keep
 hardware acceleration capability-gated. No networking or service-injected code.
+Read `docs/service-events.md` before changing combined event waits. They share
+the ordinary futex FIFO/count semantics and poll readiness, pin shared backing
+by object/offset, and release subscriptions before stack/key/FD reclamation.
+The internal SharedEvent helper requires one consumer and cooperating producers;
+it is not an aggregate trusted across hostile providers. Run test-userspace and
+required/AUTO/masked service profiles after wait changes; require the event marker
+and actual helper hardware attempts for required profiles.
 
 Follow `docs/mount-namespaces-plan.md`. Approved scope: all threads in a Process
 share its filesystem view; switching requires exactly one kernel-visible thread

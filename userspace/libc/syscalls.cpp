@@ -1,3 +1,4 @@
+#include <tunix/event.h>
 #include <tunix/service_io.h>
 #include "service_dispatch.hpp"
 #include <tunix/compatibility.h>
@@ -1039,6 +1040,10 @@ int clone(int (*fn)(void*), void* stack, int flags, void* arg, pid_t* ptid, void
         return -1;
     }
     return int(result);
+}
+
+extern "C" int tunix_wait_events(struct tunix_event_wait* request) {
+    return call(TU_EVENT_WAIT, pointer(request));
 }
 
 int futex(uint32_t* a, int op, uint32_t value, const timespec* timeout) {

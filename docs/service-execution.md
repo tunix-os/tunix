@@ -231,8 +231,14 @@ while a bounded outbox contains records. POLLHUP does not discard queued termina
 records; drain available input before final peer-loss handling.
 
 Workers block on a private condition variable when no job is available. A worker
-publishes completion to a bounded private queue and then writes a notification to
-a nonblocking pipe. Queue state is authoritative; pipe bytes only prompt a scan.
+publishes completion to a bounded private queue and then uses the reusable
+`userspace/services/notification.hpp` notifier. Its atomic pending latch coalesces
+concurrent publications into a nonblocking pipe notification. Queue state is
+authoritative; pipe bytes only prompt a scan. The dispatcher drains the pipe and
+clears the latch before inspecting covered queues, never after inspecting them.
+Publication before the clear is covered by that scan; publication after it posts
+another byte. A delayed writer may cause an extra scan. Notification descriptors
+and storage outlive all workers; this helper is currently process-private.
 If the pipe is full, an existing readable notification already covers the pending
 scan. Never busy-retry a notification write or block holding the queue lock.
 The dispatcher drains notifications and checks completion queues before its next
@@ -244,20 +250,20 @@ occupy every newly freed execution slot indefinitely. A blocked client outbox
 must not block workers servicing other connections. Select concrete batch limits
 in the implementation profile and record them with measurements.
 
-This baseline uses copied control records deliberately: current `poll` cannot
-observe a userspace ring's event counter, and WAIT64 cannot atomically wait for a
-ring event or control-FD closure. Polling a shared-memory FD does not make its
-contents a readiness source. Periodic timeout scans would hide the missing
-notification contract and are not the default idle mechanism.
+This baseline uses copied control records. Ordinary `poll` does not observe a
+userspace ring's event counter, and WAIT64 alone cannot atomically wait for a
+ring event or control-FD closure. The native [combined event wait](service-events.md)
+now supplies that composition for an explicitly selected shared word. Polling a
+shared-memory FD still does not make its contents a readiness source. The runtime
+has not migrated its copied-control protocol; periodic idle scans remain excluded.
 
 The existing standalone SPSC ring remains a comparison transport, with its own
 single-producer/single-consumer and enrollment/recheck rules intact. Do not add a
 second consumer or have a supervisor impersonate the dead producer's close path.
-Before using direct rings for this multi-client lifecycle, separately specify a
-race-safe aggregate notification/lifetime bridge, or a wait-set mechanism, and
-prove idle closure and restart behavior. No such kernel API is required for the
-first copied-control/shared-payload milestone. Its end-to-end measurements include
-control syscalls; it does not claim a syscall-free request path.
+Before using direct rings for this multi-client lifecycle, specify per-connection
+notification authority and ownership using the combined wait, and prove idle
+closure and restart behavior. Its current end-to-end measurements include control
+syscalls; it does not claim a syscall-free request path.
 
 ## Disconnect, shutdown, and restart
 
