@@ -1126,7 +1126,7 @@ bool close_service_mapping(Space& space, uintptr_t address, void* owner) {
     for (size_t i = 0; i < pages; ++i) {
         auto* entry = leaf(space, address + i * 4096);
         if (!entry || !(*entry & borrowed))
-            debug::panic("user-vm", "lost terminal leaf during close");
+            debug::panic("user-vm", "lost service leaf during close");
         const auto flags = present | user | nx | ((*entry) & writable);
         __atomic_store_n(entry, closed[i] | flags, __ATOMIC_RELEASE);
     }
@@ -1865,7 +1865,7 @@ bool resident_mapping_self_test() {
     return ok;
 }
 
-bool terminal_mapping_self_test() {
+bool service_mapping_self_test() {
     auto* space = create_space();
     const auto physical = new_frame();
     const auto inert = new_frame();
@@ -2223,7 +2223,7 @@ bool memory_self_test() {
     memory::drain_frame_caches();
     const auto before = memory::pages.free_pages();
     if (!region_self_test() || !demand_self_test() || !isolation_self_test() ||
-        !terminal_mapping_self_test() || !resident_mapping_self_test()) {
+        !service_mapping_self_test() || !resident_mapping_self_test()) {
         return false;
     }
     auto* parent = create_space();

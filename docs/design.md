@@ -31,11 +31,17 @@ the embedded root; `make demo` selects ext2. [Disk executable snapshots](disk-ex
 static/dynamic programs with stable main/interpreter/DSO bytes. Public mutation syscalls, native ACL updates and privileged exec are implemented;
 see [writable filesystems](writable-filesystems.md).
 
+[Service-backed libc dispatch](service-dispatch.md) shares bounded binding
+lifetime, checked copies and explicit completion outcomes between terminal I/O
+and a scoped echo-stream qualification service. Real descriptors and native
+syscall semantics remain authoritative. The accompanying
+[authority audit](service-authority-audit.md) records consolidation and limits.
+
 The subsystem split is recorded in [the hybrid architecture](userspace-kernelspace-split.md).
 The initial service authority uses compiled kernel role policy, with
 build-signed executable identity and controlled launch. A userspace policy daemon
 and manager hierarchy are deferred. The kernel verifies Ed25519/SHA-512 identity records for immutable embedded
-init, EDU, NIC and terminal-service images before
+init, EDU, NIC, terminal, input, compatibility and stream-service images before
 userspace starts; compiled role ceilings are also validated before startup.
 Controlled launch binds service instances to process/image lifetimes and enforces
 retained-instance and device-resource limits. Ordinary exec/fork acquires no role.

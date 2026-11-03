@@ -1,4 +1,6 @@
 #include <kernel/compatibility.hpp>
+#include <kernel/stream_service.hpp>
+#include <tunix/stream_service.h>
 #include <kernel/servicefs.hpp>
 #include <tunix/loader_handoff.hpp>
 #include <kernel/terminal_direct.hpp>
@@ -74,7 +76,9 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::edu_driver) == TU_ROLE_EDU &&
               uint32_t(service_image::Role::nic_driver) == TU_ROLE_NIC &&
               uint32_t(service_image::Role::terminal) == TU_ROLE_TERMINAL &&
-              uint32_t(service_image::Role::input) == TU_ROLE_INPUT);
+              uint32_t(service_image::Role::input) == TU_ROLE_INPUT &&
+              uint32_t(service_image::Role::compatibility) == TU_ROLE_COMPATIBILITY &&
+              uint32_t(service_image::Role::stream) == TU_ROLE_STREAM);
 
 // Permanent CPU-local queues own creator references after off-stack publication.
 struct alignas(64) Reaper {
@@ -111,6 +115,7 @@ void revoke_service(Process& p) {
         service_ledger.revoke(p.service);
     }
     compatibility::retire(p);
+    stream_service::retire(p);
     terminal::service::retire(p);
     usb::service::retire(p);
 }
@@ -1837,6 +1842,15 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
 
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
+    if (operation == TU_SERVICE_STREAM) {
+        if (target > TU_STREAM_WAKE) return -TU_EINVAL;
+        if (target == TU_STREAM_BIND || target == TU_STREAM_OPEN) {
+            auto& process = *current_task()->process;
+            ImageGuard image(process);
+            return image ? stream_service::control(unsigned(target), output, scope) : -TU_EAGAIN;
+        }
+        return stream_service::control(unsigned(target), output, scope);
+    }
     if (operation == TU_SERVICE_BINDING) {
         if (scope || target > TU_BINDING_KICK)
             return -TU_EINVAL;
@@ -1903,7 +1917,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
     if (!entry || (hardware && !entry->device_policy) ||
-        (provider && role != Role::compatibility)) {
+        (provider && role != Role::compatibility && role != Role::stream)) {
         return -TU_EPERM;
     }
 

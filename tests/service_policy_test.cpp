@@ -28,6 +28,11 @@ int main() {
     auto input_entry = *launch(Role::input);
     input_entry.device_policy = device::edu::policy.id;
     assert(!valid_launch(input, input_entry));
+    const auto& stream = *lookup(Role::stream);
+    assert(may_launch(init, Role::stream) && valid_launch(stream, *launch(Role::stream)));
+    assert(stream.instances == 2 && !stream.device_count && !stream.launch_count &&
+           !stream.endpoint_count && !stream.per_instance.filesystem_instances);
+    assert(!may_launch(stream, Role::init) && !may_launch(stream, Role::terminal));
     const Role test_launches[]{Role::edu_driver};
     init.launches = test_launches;
     init.launch_count = 1;

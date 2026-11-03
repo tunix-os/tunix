@@ -115,6 +115,7 @@ public:
 };
 
 extern const Adapter terminal_adapter;
+extern const Adapter stream_adapter;
 }
 
 extern "C" long __tunix_native_read(int, void*, size_t);

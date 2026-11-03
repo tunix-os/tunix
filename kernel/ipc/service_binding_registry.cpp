@@ -1,5 +1,6 @@
 #include <kernel/service_bindings.hpp>
 #include <kernel/terminal_direct.hpp>
+#include <kernel/stream_service.hpp>
 #include <kernel/debug.hpp>
 #include "../proc/user_internal.hpp"
 
@@ -7,7 +8,7 @@ namespace kernel::service_binding {
 namespace {
 // Fixed policy set; a new service adapter must explicitly participate in every
 // process/FD lifetime transition instead of adding new hooks throughout VFS.
-constinit Pool* const pools[]{&terminal::direct::bindings};
+constinit Pool* const pools[]{&terminal::direct::bindings, &stream_service::bindings};
 }
 
 long control(unsigned operation, uintptr_t address) {

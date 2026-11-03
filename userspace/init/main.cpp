@@ -15,6 +15,7 @@ extern "C" void service_launch_tests();
 extern "C" void pthread_tests();
 extern "C" void mount_namespace_tests();
 extern "C" void compatibility_service_tests();
+extern "C" void service_stream_tests();
 extern "C" void sync_tests();
 extern "C" void atfork_tests();
 extern "C" void capability_tests();
@@ -1697,6 +1698,9 @@ extern "C" int main(int argc, char** argv, char**) {
     } else if (errno != ENODEV) {
         printf("init: NIC startup failed errno=%d; no automatic restart\n", errno);
     }
+#endif
+#if TUNIX_STREAM_TEST
+    service_stream_tests();
 #endif
 #if TUNIX_COMPAT_TEST
     compatibility_service_tests();

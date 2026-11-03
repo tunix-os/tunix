@@ -28,15 +28,18 @@ void Pool::drop(Binding& b) {
         if (b.control)
             __atomic_store_n(&b.control->open, 0u, __ATOMIC_RELEASE);
     }
-    // The worker removes the attachment before replying. On owner failure,
-    // removing its aliases still fences all accesses before backing is reused.
-    if (b.attached) {
-        backend_.detach(b.identity, b.incarnation);
-    }
+    // A confirmed detach permits server VA reuse. If the worker did not confirm,
+    // replace its aliases with prepared inert backing as well: a delayed/stuck
+    // worker must never mistake a new binding at the same VA for its old one.
+    const bool detached = !b.attached || backend_.detach(b.identity, b.incarnation);
     for (unsigned i = 0; i < 3; ++i) {
-        if (b.server_address[i] &&
-            !user::revoke_service_mapping(*b.server, b.server_address[i], &b))
-            debug::panic("service-binding", "lost service mapping");
+        if (b.server_address[i]) {
+            const bool retired =
+                detached ? user::revoke_service_mapping(*b.server, b.server_address[i], &b)
+                         : user::close_service_mapping(*b.server, b.server_address[i], &b);
+            if (!retired)
+                debug::panic("service-binding", "lost service mapping");
+        }
         if (b.client_address[i]) {
             const bool retired =
                 b.exposed ? user::close_service_mapping(*b.client, b.client_address[i], &b)
@@ -122,6 +125,20 @@ void Pool::withdraw_description(vfs::File& file) {
 }
 
 void Pool::retire_process(user::Process& process) {
+    {
+        LockedIrq guard(index_lock_);
+        bool found = false;
+        for (auto& b : bindings_)
+            if (b.control && b.process == &process) {
+                found = true;
+                break;
+            }
+        if (!found)
+            return;
+    }
+    // Callers either exclude enrollment with the image gate or have published
+    // dying. An in-progress enrollment rechecks dying before opening its control.
+    // Unrelated child retirement must not wait for a provider's active RPC.
     Guard guard(backend_);
     withdraw_process(process);
 }
@@ -129,6 +146,19 @@ void Pool::retire_process(user::Process& process) {
 void Pool::retire_files(vfs::Files& files, int descriptor) {
     if (!__atomic_load_n(&files.service_bindings, __ATOMIC_ACQUIRE))
         return;
+    {
+        LockedIrq guard(index_lock_);
+        bool found = false;
+        for (auto& b : bindings_)
+            if (b.control && b.files == &files && (descriptor < 0 || b.descriptor == descriptor)) {
+                found = true;
+                break;
+            }
+        if (!found)
+            return;
+    }
+    // Files enrollment exclusion prevents a new matching binding here. Do not
+    // enter unrelated provider gates merely because another backend is active.
     Guard guard(backend_);
     for (auto& b : bindings_)
         if (b.files == &files && (descriptor < 0 || b.descriptor == descriptor))
@@ -139,6 +169,21 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
     if (descriptor >= vfs::max_descriptors)
         return -TU_EBADF;
     Enrollment enrollment(*process.files);
+
+    struct FilePin {
+        vfs::File* file = nullptr;
+
+        ~FilePin() {
+            vfs::put(file);
+        }
+    } pinned;
+
+    if (const auto error = vfs::get(*process.files, descriptor, 0, pinned.file))
+        return error;
+    // Classify the immutable description before entering any provider gate.
+    // A worker's diagnostic/IPC I/O must not wait for its own attachment RPC.
+    if (!backend_.matches(*pinned.file))
+        return -TU_ENOTSUP;
     Guard guard(backend_);
     if (__atomic_load_n(&process.dying, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&process.space->process_owners, __ATOMIC_ACQUIRE) != 1 ||
@@ -158,10 +203,7 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
         return export_to(process, output, backend_.interface, descriptor, b.identity,
                          b.client_address[0]);
     }
-    vfs::File* file = nullptr;
-    const auto error = vfs::get(*process.files, descriptor, 0, file);
-    if (error)
-        return error;
+    auto* file = pinned.file;
     uint64_t descriptor_rights = 0;
     const auto flags = __atomic_load_n(&file->flags, __ATOMIC_ACQUIRE);
     vfs::rights_get(*process.files, descriptor, descriptor_rights);
@@ -170,22 +212,19 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
         rights |= TU_RIGHT_READ;
     if ((flags & TU_O_ACCMODE) != TU_O_RDONLY && (descriptor_rights & TU_RIGHT_WRITE))
         rights |= TU_RIGHT_WRITE;
-    if (!backend_.matches(*file) || !backend_.eligible(process, *file) || !rights) {
-        vfs::put(file);
+    if (!backend_.eligible(process, *file) || !rights)
         return -TU_ENOTSUP;
-    }
     Binding* b = nullptr;
     for (auto& candidate : bindings_)
         if (!candidate.client) {
             b = &candidate;
             break;
         }
-    if (!b || !next_identity_) {
-        vfs::put(file);
+    if (!b || !next_identity_)
         return -TU_EAGAIN;
-    }
     b->identity = next_identity_++;
     b->file = file;
+    pinned.file = nullptr; // The binding now owns the description pin.
     b->files = process.files;
     vfs::retain(*b->files);
     b->client = process.space;
@@ -208,6 +247,7 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
             okay =
                 b->client_address[i] && b->server_address[i] &&
                 user::prepare_service_mapping_close(*b->client, b->client_address[i], b) &&
+                user::prepare_service_mapping_close(*b->server, b->server_address[i], b) &&
                 user::activate_service_mapping(*b->client, b->client_address[i], b,
                                                user::read |
                                                    (i == 1 ? unsigned(user::write) : 0u)) &&

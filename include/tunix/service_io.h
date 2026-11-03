@@ -15,7 +15,7 @@ struct tunix_service_control_page {
  * and flags must be zero. Only the kernel publishes addresses in ENROLL output. */
 enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK };
 
-enum { TU_INTERFACE_TERMINAL = 1 };
+enum { TU_INTERFACE_TERMINAL = 1, TU_INTERFACE_STREAM = 2 };
 
 struct tunix_service_binding {
     uint32_t version, bytes, interface, flags;

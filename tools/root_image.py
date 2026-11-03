@@ -40,7 +40,7 @@ def create(path, programs, shell="keytest"):
             (tree / name).mkdir(parents=True)
             (tree / name).chmod(0o755)
         (tree / 'tmp').chmod(0o1777)
-        for name in ('init','child','keytest','service-demo','edu-driver','nic-driver','nic-info','compat-service','compat-run',
+        for name in ('init','child','keytest','service-demo','edu-driver','nic-driver','nic-info','compat-service','compat-run','stream-service',
                      'getfacl','setfacl','root-demo'):
             shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
             (tree / 'bin' / name).chmod(0o755)

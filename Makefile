@@ -79,6 +79,7 @@ help:
 	  'make benchmark-scheduler-baseline  Compare pinned single/split-LLC IPC baselines' \
 	  'make benchmark-scheduler  Measure controlled scheduler workloads and counters' \
 	  'make test-scheduler-model  Check rational/integer accounting and intrusive fair queue' \
+	  'make test-service-stream[-uefi]  Validate independent service-backed libc I/O' \
 	  'make test-keyboard    Validate PS/2 IRQ input, VGA, devfs and terminal reads' \
 	  'make test-user-irqs   Run the userspace suite including a real PIT driver' \
 	  'make benchmark       Measure IRQ, clock and memory paths using host CPU/KVM' \

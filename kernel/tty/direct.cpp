@@ -17,11 +17,11 @@ long attach(uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses
     return service::call(message, incarnation);
 }
 
-void detach(uint64_t identity, uint64_t incarnation) {
+bool detach(uint64_t identity, uint64_t incarnation) {
     tunix_terminal_message message{};
     message.operation = TU_TERMINAL_DETACH;
     message.token = identity;
-    service::call(message, incarnation);
+    return service::call(message, incarnation) == 0;
 }
 
 long export_to(user::Process& process, uintptr_t output, uint32_t, unsigned, uint64_t identity,

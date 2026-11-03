@@ -59,20 +59,6 @@ The reference ServiceClient retains its single-owner/no-signal contract; it is
 not installed beneath libc. Loader bootstrap uses explicit native I/O and cannot
 enter dispatch or require the application TLS cache before initialization.
 
-## Open work, not silently resolved
-
-- Qualify a second real backend; host adapters alone do not demonstrate IPC or
-  service-backed FD semantics.
-- Audit readiness publication/consumption, notification ordering and accepted
-  operations during close/revocation for that backend.
-- Trace endpoint/backing reference cycles before extending descriptor transfer.
-- Audit resource charges through partial setup, copyout failure, peer death and
-  retained mapping reclamation. Backend and role ceilings remain distinct.
-- Review and reconcile role/API documentation drift, including compatibility role
-  6 in the service identity tables. Do not treat stale prose as a new grant.
-- Add source-backed dispositions for other mechanisms only when actually traced;
-  device admission and loader policy are preserved, not comprehensively reaudited.
-
 ## Kernel extraction dispositions
 
 - Consolidated the terminal-only lifecycle into a fixed common binding registry.
@@ -93,3 +79,41 @@ enter dispatch or require the application TLS cache before initialization.
   libc must not replay an unknown result through the mediated path.
 - Corrected stale service-role documentation to include the implemented
   compatibility role. No role ceilings or publication rights changed.
+
+## Independent backend and failure-path dispositions
+
+| Finding | Resolution and evidence |
+| --- | --- |
+| Enrollment took a provider gate before descriptor classification | Confirmed an attachment/diagnostic-output deadlock with the second worker. Pin and classify immutable file operations first; FilePin release occurs after policy unlock. The injected-detach probe prints during the next attachment and must complete. |
+| Lifecycle hooks could take unrelated provider gates from an aggregate hint | Check actual indexed bindings under the short pool lock before entering a policy gate. Files enrollment exclusion prevents a new matching binding between check and withdrawal. Process retirement similarly skips empty policies under image/dying admission exclusion. |
+| Unconfirmed detach allowed server VA reuse | Detach now reports confirmation. Prepare inert backing for both sides before publication; retain server VAs on uncertain detach. The fixture retains/writes a delayed response pointer after new enrollment and checks different addresses. |
+| Repeated stream copy/ACK mechanics | Extracted service_stream_adapter.hpp, keeping concrete page types/opcodes, terminal policy and optional counters separate. Both backends exercise the shared implementation. |
+| Anonymous stream descriptor transfer | A stream File contains only an immutable incarnation, with no outgoing file/process/table references. It is a transferable leaf; live SCM_RIGHTS tests preserve its attenuated rights. Scope/directory transfer restrictions are unchanged. |
+| Confinement versus explicit service factory | OPEN uses the already-delegated connection directory's LOOKUP right and exact active role incarnation. Capability mode retains this explicit authority; no path lookup or namespace entry is performed. Live confined-child tests verify the composition. |
+| Direct readiness versus native blocking | Shared completions publish sequence before kernel readiness/wakeup. Both routes consume the same FIFO/read leases. Full-buffer, poll and blocked-reader tests cover updates; subscription remains the existing kernel poll protocol. |
+| Provider restart versus cached identity | Role revocation closes controls and pending RPCs before process destruction. Old Files retain an immutable broker incarnation and fail EIO after restart. Tests kill a stopped provider after publication and explicitly reopen through the supervisor directory. |
+
+The new compiled stream role is a bounded qualification provider with no hardware,
+mount, protected-name or launch grants. Its factory reuses controlled launch and
+connection-directory validation; there is no new credential or discovery system.
+The pool's role/VM/file pins and the provider's static slot storage bound pending
+and retained work. Partial enrollment rollback and VM OOM coverage reuse the
+common mapping implementation, with live reservation-exhaustion fallback coverage
+for the independent backend. This does not claim exhaustive injected OOM at every
+allocation site or all possible multi-provider dependency cycles.
+
+## Boundaries deliberately not collapsed
+
+Mount topology, IPC lookup scopes, outer FD rights, namespace-handle rights, role
+identity and compiled ceilings protect different objects and transitions. They
+remain conjunctive. Credentials govern pathname/open and privileged-exec policy;
+already-open descriptor authority is not blanket-revoked by credential changes.
+The compatibility backend's retained-instance/family limits and role ceilings
+count different lifetimes and remain independent. No new quota replaces them.
+
+Loader/image policy and hardware device admission are preserved, not declared
+comprehensively reaudited. A future dynamic adapter still needs explicit loading
+and lifetime pins, and a future multi-provider graph needs dependency/deadlock
+policy. Neither is required for the two fixed protocols implemented here. The
+reference service client's stricter concurrency contract remains distinct; this
+audit does not silently make it signal-handler safe.

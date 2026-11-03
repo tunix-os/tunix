@@ -401,3 +401,6 @@ ifneq ($(USB_BOOT),1)
 $(error USB_RUNTIME_TEST requires USB_BOOT=1)
 endif
 endif
+
+# Independent service-backed descriptor fixture; never started by demo.
+STREAM_TEST ?= 0

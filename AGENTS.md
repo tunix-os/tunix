@@ -269,13 +269,20 @@ Do not replace this with detaching only the original namespace's attachment.
 
 ## Service-backed libc dispatch
 
-Read `docs/service-dispatch-plan.md` and `docs/service-authority-audit.md` before
+Read `docs/service-dispatch.md` and `docs/service-authority-audit.md` before
 changing dispatch or binding lifetime. The common libc cache routes only built-in
 adapters; fallback requires proof of no submitted effects. Common kernel binding
 pools own protected mapping/FD/space lifetimes; backend policies retain authority
 and wire protocols. VFS and process changes call the common registry. F_SETFL
 must hold the owning policy gate through withdrawal and flag publication.
+Pin/classify the immutable file before taking the provider gate; a worker's
+unrelated I/O must not wait for its own attachment RPC. Detach must report whether
+the worker dropped pointers: uncertain server VAs stay inert and never recycle.
 The generic enrollment API and legacy terminal API use the same binding.
+Signed roles are init=1, EDU=2, NIC=3, terminal=4, input=5, compatibility=6
+and stream=7. The opt-in stream fixture uses the existing controlled provider
+and scoped connection-directory factory. Run test-service-stream[-uefi] for its
+shared/copied, transfer, confinement, crash/restart and delayed-pointer tests.
 Service mappings also back USB input; preserve inert fork inheritance and the
 128-region retained quota. Run host dispatch tests, live userspace/keyboard tests,
 USB shell, ext2 root and required/AUTO/masked service execution after changes.

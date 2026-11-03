@@ -29,7 +29,9 @@ right to reuse the sender's protected mappings.
 
 Withdrawal closes the kernel control word first, asks the single service worker
 to drain/remove the attachment, then replaces client mappings with closed pages
-and removes service aliases before reusing live frames. Prepare closed backing at
+and retires service aliases before reusing live frames. A confirmed detach
+permits server VA reuse; without confirmation the server addresses also remain
+mapped to inert storage. Prepare closed backing at
 enrollment: reclamation must not depend on allocations after authority closes.
 Inherited and retired client addresses remain harmless and unavailable for reuse
 until VM teardown. Bound both active connections and retained reservations, with
@@ -56,11 +58,12 @@ it or replaying the operation. Subsequent calls can still use the mediated path.
 ## Bounds and discovery
 
 There are 32 live connections, three 4-KiB pages each. A client address space can
-retain at most 128 live/closed terminal reservations. Closed mappings survive
+retain at most 128 live/closed service regions (three per connection). Closed mappings survive
 until VM teardown, so repeated enroll/withdraw eventually selects mediated I/O.
 Fork inherits that bound and closed reservations; exec starts with a fresh VM.
-The service removes its aliases on detach, so its reservations are reusable.
-Prepared client retirement pages make withdrawal allocation-free.
+Confirmed service detach makes its reservations reusable; uncertain detach
+retains inert server reservations. Prepared retirement pages on both sides make
+withdrawal allocation-free.
 
 The libc cache is per thread, indexed by the current 256-descriptor limit. Failed
 enrollment is cached to avoid probing every nonterminal I/O. Normal open/dup,
@@ -99,11 +102,12 @@ disabled. The broader matrix is recorded under `build/terminal-direct-results.js
 
 `userspace/libc/service_dispatch.hpp` owns the bounded per-thread enrollment cache
 and routes explicit not-submitted, rejected-without-effects, completed and unknown
-results. `terminal_direct.cpp` retains only enrollment/protocol callbacks and
-terminal read/write/ACK semantics. Native syscall entry points bypass dispatch for
+results. `terminal_direct.cpp` supplies terminal operation IDs/types and counters to
+`service_stream_adapter.hpp`, which shares checked-copy and read/write/ACK mechanics
+with the independent stream adapter. Native syscall entry points bypass dispatch for
 bootstrap/transport use; the interpreter never needs the application cache/TLS.
 The built-in registry is constant-initialized and admits no provider callbacks.
 
-Kernel enrollment/lifetime is still terminal-specific at this checkpoint; this
-is not yet the complete general service-backed descriptor API. See
-[the dispatch plan](service-dispatch-plan.md) and [authority audit](service-authority-audit.md).
+Kernel enrollment/lifetime now uses the common binding pools. Terminal foreground
+and session policy remains separate. See [service dispatch](service-dispatch.md)
+and the [authority audit](service-authority-audit.md).

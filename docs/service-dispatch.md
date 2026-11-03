@@ -1,0 +1,147 @@
+# Service-backed libc I/O
+
+Ordinary libc `read`/`write` select built-in adapters for kernel-enrolled service
+bindings. Terminal I/O and the independent echo-stream fixture use this path.
+Native syscalls keep the same descriptor operations, including blocking and
+nonblocking behavior, access modes, per-FD rights and kernel poll aggregation.
+There is no service-injected code, new vDSO or implicit dynamic-library loading.
+See [the authority audit](service-authority-audit.md) for the boundaries checked
+and [terminal transport](terminal-direct.md) for foreground/read-lease policy.
+
+## Selection and acceptance
+
+`userspace/libc/service_dispatch.hpp` keeps a bounded per-thread cache, with one
+row per compiled adapter and 256 descriptor slots. A kernel-written control page
+is the sole source of mapping addresses and live binding identity. Peer responses
+carry bounded bytes and tokens, never trusted application pointers. A numeric
+interface ID chooses a protocol; it grants no authority.
+
+Negative enrollment results are hints; libc descriptor/control wrappers clear
+these hints. Raw changes can leave a thread using mediated I/O longer, without
+changing correctness. Positive entries check their control word every time.
+Fork inherits permanently closed pages at the same virtual addresses, including
+when the caller bypasses libc's fork wrapper. Exec starts a fresh cache and VM.
+Ordinary threads can enroll; cross-process shared VM or FD tables stay mediated.
+
+Results explicitly distinguish not submitted, rejected without effects, completed
+and unknown. Only the first two permit native fallback. Once an adapter is
+selected, dispatch never tries another adapter for that operation. An uncertain
+published write returns EIO. A completed read uses ACK/cancellation: copied bytes
+are returned even if ACK is lost; EFAULT promises preservation only after a
+confirmed cancellation. Contention uses try-only request arbitration so a signal
+handler cannot wait on a userspace lock held by its interrupted caller.
+
+`service_stream_adapter.hpp` shares the checked-copy, sequence, wait and ACK
+mechanics between the reviewed stream protocols. Concrete adapters retain their
+operation IDs, page types and instrumentation. This is not a universal RPC wire
+format. The reference ServiceClient still has its separate single-owner/no-signal
+contract. Native bootstrap I/O in the interpreter bypasses dispatch entirely.
+
+## Kernel lifetime and locking
+
+`TU_SERVICE_BINDING` is an operation of the existing service-control syscall.
+Its version-1 request has an exact size and zero flags/reserved fields. ENROLL
+uses a real descriptor; WAIT/KICK use the enrolled interface/identity pair and
+must come from the owning process. Pool identities never recycle. The retained
+binding fixes the provider incarnation; restart cannot retarget an old object.
+Legacy terminal enrollment is a wrapper over this same pool.
+
+Enrollment takes the image gate, then Files enrollment exclusion. It pins and
+classifies the immutable file operations **before** taking the backend policy
+gate. Otherwise a service's diagnostic or IPC calls could block on its own
+attachment RPC. The common pool owns mapping/description/Files/Space pins and
+completion parking. Terminal policy retains its existing authority mutex and
+foreground/session checks. The stream fixture has an independent policy mutex.
+Short index/table locks never span user copies, VM changes or service calls.
+
+Close, replacement and attenuation use the common FilesChange hook. It checks for
+actual matching bindings before acquiring a provider gate; a binding in another
+backend does not justify taking that gate. F_SETFL takes the description's own
+policy gate through withdrawal and flag publication, including descriptions
+shared by independent FD tables. Process transitions use the common registry and skip policies without a live
+binding for that process. Image exclusion or the published dying flag prevents
+new admission during this check. Terminal foreground transitions remain specific
+to terminal policy.
+
+Each pool permits 32 live bindings. A binding uses three live 4-KiB pages, plus
+prepared inert backing for both peers. Withdrawal closes the control word, asks
+the service to detach, invalidates aliases, then releases the live physical pages.
+Confirmed detach permits server VA reuse. Without confirmation, server VAs also
+remain permanently mapped to inert pages: delayed accesses cannot hit a new
+binding. Client VAs always remain inert once exposed, even after a partial failed
+copyout. Retirement requires no allocation.
+
+The address-space limit is 128 retained **regions**, shared with the USB input
+link, not 128 three-page connections. Repeated retirement can exhaust direct
+mapping capacity; mediated I/O remains available. The live binding limit, retained
+VM quota, FD limits and role instance ceilings count different resources. They
+must not be merged or raised merely because one is reached first.
+
+## Independent stream fixture
+
+`make test-service-stream` and `make test-service-stream-uefi` start the signed
+role-7 `stream-service` through the existing Supervisor/controlled-provider path.
+`STREAM_TEST=1` is opt-in; normal shell and demo startup never launch it. Its image
+is included in the embedded and generated ext2 program sets. Ordinary execution
+of that image cannot acquire the role. The profile grants no device, mount,
+protected-name publication or child-launch rights. Two retained instances permit
+retirement/restart overlap; the broker admits only one connected provider.
+
+`tunix_stream_open(connection_directory, flags)` checks LOOKUP rights and the
+exact active provider behind the existing scoped connection directory, then
+creates a real anonymous description. It represents the provider's single byte
+stream, not a terminal or socket. The description holds only an immutable broker
+incarnation, making it a transferable leaf with no outgoing file-reference cycle.
+SCM_RIGHTS preserves attenuation; existing descriptors work in capability mode,
+and an explicitly delegated directory can create another stream descriptor there.
+There is no pathname or global-name authority to recover.
+
+A single userspace worker owns a 4096-byte FIFO and a bounded read lease. Shared
+and copied requests use the same buffer implementation. Each request transfers
+at most 256 bytes; larger calls may return short counts. Read ACK can preserve
+bytes after failed copy; abandonment/expiry consumes an exposed lease to prevent
+redelivery. The copied broker has 16 request slots with rotating fetch order and
+bounded five-second RPC deadlines. The mediated reader has a dedicated operation
+lease; it holds no VFS table/position lock across RPC. Direct clients use distinct
+binding identities. Full/empty buffers return EAGAIN in nonblocking mode, or use
+interruptible kernel readiness waits in blocking mode. Control RPC itself can
+still wait for the worker; O_NONBLOCK is not a hard latency guarantee.
+
+The worker publishes response bytes before sequence completion, then updates
+kernel readiness and wakes parked callers. Poll state follows direct consumption
+as well as copied I/O. Provider loss closes direct admission and reports ERR/HUP;
+old native operations fail with EIO. The supervisor must explicitly restart and
+clients must explicitly reopen. A provider instance cannot bind again after its
+broker disconnects; a fresh controlled instance is required.
+
+This fixture is a functional qualification backend, not a networking API or a
+production queue performance design. Its worker polls shared pages around a
+one-millisecond timed broker fetch. Client warm dispatch allocates nothing and
+does not repeat enrollment; a completion wait may cross the kernel, and the
+worker publishes kernel readiness after progress. No zero-syscall or throughput
+claim follows from using shared pages. Existing qualified hardware wait helpers
+are reused; comparative speed claims still require pinned benchmarks.
+
+## Qualification
+
+The host dispatcher tests exercise negative caches, signal-like enrollment
+reentry, multiple adapters, closed bindings, malformed results and unknown-result
+no-replay. The production FIFO tests cover bounds, wraparound, lease ownership,
+cancellation, stale ACKs, expiry and detach under ASan/UBSan.
+
+The live stream tests cover direct and raw I/O, copy faults, readiness, full-buffer
+EAGAIN, same-process reader/writer progress, fork, dynamic exec, confinement,
+SCM_RIGHTS attenuation, malformed peer operations, descriptor flags, reservation
+exhaustion with mediated fallback, and crash after request publication. A
+fixture-only detach refusal deliberately retains old server pointers; subsequent
+enrollment checks inert storage and different VAs, then writes through the old
+response pointer. Its diagnostic output and fork/helper retirement during attach also exercise
+the unrelated-policy lock-order regressions. These injected behaviors are absent
+when STREAM_TEST=0.
+
+Terminal regression tests additionally cover raw CLONE_VM/CLONE_FILES, concurrent
+close/replacement, failed enrollment copyout, foreground transitions, reentrant
+signal reads and cancellation expiry. VM self-tests cover prepared retirement
+with allocation budgets at zero. Full validation also includes required MWAITX,
+AUTO and masked service execution, USB shell, UEFI pixels and ext2-root persistence.
+These are functional emulator results, not physical-machine or performance claims.

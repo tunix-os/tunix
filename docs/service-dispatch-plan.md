@@ -6,9 +6,10 @@ vDSO, service-supplied executable injection, unrestricted plugin registry or
 global service namespace is required. Initial adapters are built in so static
 BusyBox and dynamic native applications use the same interfaces.
 
-Status: the common libc dispatcher, kernel binding pool and terminal migration
-are implemented. The independent service fixture and remaining qualification
-are still in progress. See
+Status: all seven stages are implemented and functionally qualified. The common
+dispatcher and binding pools serve both terminal I/O and an independent scoped
+stream provider. The current contracts are in
+[service-dispatch.md](service-dispatch.md). See
 [the authority audit](service-authority-audit.md) for checked boundaries and open work.
 The user additionally requested an audit of accumulated permissions, capabilities,
 namespaces and protocols throughout this work. That audit is a required part of
@@ -55,48 +56,14 @@ topology and index locks cannot span service RPC, user copying, VM changes or
 final callbacks. Trace reference cycles before enabling transfer of new anonymous
 objects. No new garbage collector or broad transfer permission is implied.
 
-## Initial findings from source inspection
+## Audit dispositions
 
-These are preliminary findings, not a completed audit.
-
-- **Extract terminal-coupled mechanics (implemented).** `kernel/fs/vfs.cpp` invokes
-  `terminal::direct::FilesChange`; `kernel/proc/userspace.cpp` invokes terminal
-  retirement on process transitions; `Files` has `terminal_bindings` in
-  `kernel/include/kernel/vfs.hpp`. Centralize reusable binding lifetime and
-  descriptor-change mechanisms, retaining terminal foreground/session checks
-  behind policy-specific interfaces. Avoid replacing these with a second parallel
-  set of generic hooks that would require every lifecycle edit in two places.
-- **Preserve distinct namespaces.** `kernel/sys/mount_namespace.cpp` implements
-  topology capabilities; `kernel/ipc/services.cpp` implements scoped endpoint
-  lookup. Neither is a substitute for the other. A future adapter must use its
-  descriptor or explicitly delegated scope, not infer authority from paths or IDs.
-- **Keep provenance separate from grants.** `service_image`, `service_policy`
-  and `service_instance` answer different questions. Review repeated instance
-  validation for safe consolidation, but retain both image/role checks and
-  handle rights wherever they enforce separate conditions. Existing laboratory
-  device managers and controlled OS-service launch are different admission paths;
-  generic dispatch must not become an implicit bridge between their authorities.
-- **Reconcile completion contracts before sharing a client implementation (implemented).**
-  `userspace/libc/terminal_direct.cpp` currently reports handled/fallback with a
-  boolean and uses terminal-specific ACK/cancellation. The reference client in
-  `userspace/services/reference/client.hpp` has explicit accepted/terminal/unknown
-  states but permits one event-loop owner and forbids signal-handler calls.
-  Share proven protocol primitives, not an incompatible concurrency contract.
-- **Explain overlapping budgets.** `kernel/fs/compatibility.cpp` admits four
-  two-tree families; `kernel/fs/servicefs.cpp` limits retained instances to eight;
-  the role profile independently permits eight per provider and sixteen overall.
-  These limits constrain different lifetimes and are not automatically redundant.
-  Retained backing can exhaust the global backend before role ceilings are reached.
-  Audit rollback/error reporting rather than raising ceilings to make numbers match.
-- **Repair documentation drift.** The AGENTS servicefs introduction still described
-  userspace publication as unconnected; the source and later compatibility section
-  already implement it. Correct that note now. Include role tables, API comments
-  and historical pending-work descriptions in the continuing documentation audit.
-
-Fix verified local defects within this work and test the violated invariant.
-Changes to trust boundaries, delegation policy or revocation semantics require
-explicit review. Unrelated larger redesigns become documented follow-up work;
-the audit should not silently turn this into an OS-wide rewrite.
+The initial source findings and their resolutions are recorded in
+[service-authority-audit.md](service-authority-audit.md). The implementation
+consolidates binding hooks, VM mapping primitives and checked-copy/ACK mechanics,
+while retaining distinct namespace, credential, FD and service-role authority.
+The independent backend also exposed and qualified fixes for unrelated-provider
+lock acquisition and uncertain-detach virtual-address reuse.
 
 ## Dispatch contract
 
@@ -204,7 +171,8 @@ input/terminal link already used them. The VM quota is 128 retained **regions**
 per address space, shared across these uses, not 128 three-page connections.
 Each direct binding uses three regions and its policy pool permits 32 live
 bindings. Exposed client regions remain permanently inert after retirement;
-server aliases are removed after detach. Future providers must stop accessing
+server aliases are removed after confirmed detach; an uncertain detach
+retains inert server reservations as well. Future providers must stop accessing
 aliases before acknowledging detach and treat lost acknowledgments as failure,
 never reconnect an old mapping to a new provider.
 
@@ -214,3 +182,19 @@ MWAITX/AUTO/masked service profiles, BIOS and UEFI keyboard tests, AMD-Vi BIOS
 USB shell, VT-d UEFI USB shell and AMD-Vi UEFI ext2-root persistence/clean e2fsck.
 Logs are under `build/dispatch-kernel-*.log`. This qualifies functional behavior;
 no performance or physical-machine result is implied.
+
+## Completed integration qualification
+
+On the AMD 9950X, the final implementation passed the full host suite, BIOS/UEFI
+stream fixture, live userspace, required MWAITX/AUTO/masked service execution,
+BIOS/UEFI keyboard, AMD-Vi BIOS and VT-d UEFI USB shell, and AMD-Vi UEFI ext2-root
+persistence with clean e2fsck. Evidence is retained under
+`build/dispatch-final-*.log`. The final empty-policy retirement refinement was
+rechecked with both fixture boots, live userspace and all three wait profiles;
+the fixture now forks/collects an unsigned helper inside the held attachment RPC.
+
+The audit's confirmed lock-order and uncertain-detach findings have regression
+coverage. Its remaining boundaries are explicitly listed in
+[service-authority-audit.md](service-authority-audit.md); completion of this plan
+is not a claim of exhaustive kernel security verification. No new networking,
+dynamic adapter loading, physical validation or performance result is implied.

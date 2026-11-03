@@ -55,7 +55,7 @@ processes must have private address spaces. Fork inherits permanently closed
 aliases; exec/exit closes both sides, fences mappings and leaves cached pointers
 on inert backing. Reconnection allocates fresh mappings and identity. There is
 one console seat; this is not a public input subscription mechanism. Ordinary
-applications cannot enroll. Existing terminal mapping limits also bound repeated
+applications cannot enroll. Common service mapping limits also bound repeated
 service reconnects; no unbounded address-space or backing growth is promised.
 
 The input service polls its bounded kernel report API and private link on a

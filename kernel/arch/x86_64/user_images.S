@@ -147,3 +147,14 @@ tunix_service_compat_record_end:
 tunix_compat_run_start:
 .incbin TUNIX_COMPAT_RUN_ELF
 tunix_compat_run_end:
+
+.balign 16
+.global tunix_stream_start, tunix_stream_end
+tunix_stream_start:
+.incbin TUNIX_STREAM_ELF
+tunix_stream_end:
+.balign 16
+.global tunix_service_stream_record_start, tunix_service_stream_record_end
+tunix_service_stream_record_start:
+.incbin TUNIX_SERVICE_STREAM_RECORD
+tunix_service_stream_record_end:

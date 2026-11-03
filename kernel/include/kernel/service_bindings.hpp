@@ -18,7 +18,9 @@ struct Backend {
     bool (*eligible)(user::Process&, vfs::File&);
     user::Space* (*pin_owner)(vfs::File&, uint64_t& incarnation);
     long (*attach)(uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses)[3]);
-    void (*detach)(uint64_t identity, uint64_t incarnation);
+    // True proves peer pointers were dropped. False retains inert server VAs
+    // so a delayed worker can never access a replacement binding at that address.
+    bool (*detach)(uint64_t identity, uint64_t incarnation);
     bool (*activate)(uint64_t incarnation, uint32_t* open);
     void (*kick)();
 };

@@ -46,6 +46,12 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 3 && equal(argv[1], "service-stream")) {
+        const int fd = atoi(argv[2]);
+        char data[4];
+        return write(fd, "exec", 4) == 4 && read(fd, data, sizeof(data)) == 4 &&
+                       !memcmp(data, "exec", 4) ? 0 : 83;
+    }
     if (argc == 3 && equal(argv[1], "mount-namespace")) {
         tunix_namespace_info info{};
         return tunix_namespace_query(TU_NS_CURRENT, &info) ||

@@ -30,6 +30,7 @@ extern "C" const uint8_t tunix_busybox_start[], tunix_busybox_end[];
 
 extern "C" const uint8_t tunix_power_start[], tunix_power_end[];
 extern "C" const uint8_t tunix_process_start[], tunix_process_end[];
+extern "C" const uint8_t tunix_stream_start[], tunix_stream_end[];
 extern "C" const uint8_t tunix_compat_start[], tunix_compat_end[];
 extern "C" const uint8_t tunix_compat_run_start[], tunix_compat_run_end[];
 
@@ -40,7 +41,7 @@ namespace {
 // immutable; the common topology lease still protects temporary mount covers.
 constexpr const char* native_tools[]{"ps", "top", "lscpu", "lspci", "lsblk", "lsusb", "dmesg"};
 constexpr unsigned native_tools_count = sizeof(native_tools) / sizeof(native_tools[0]);
-constexpr unsigned base_nodes = 30 + TUNIX_BASH + native_tools_count;
+constexpr unsigned base_nodes = 31 + TUNIX_BASH + native_tools_count;
 #if TUNIX_BUSYBOX
 constexpr const char* busybox_names[]{
 #include <busybox_applets.inc>
@@ -538,6 +539,9 @@ bool initialize() {
     nodes[observer_library + 4] = {&root_mount, 104, TU_S_IFREG | 0555, 0,
         tunix_compat_run_start, size_t(tunix_compat_run_end - tunix_compat_run_start), &regular_ops};
     dentries[observer_library + 4] = {"compat-run", &dentries[1], &nodes[observer_library + 4]};
+    nodes[observer_library + 5] = {&root_mount, 105, TU_S_IFREG | 0555, 0,
+        tunix_stream_start, size_t(tunix_stream_end - tunix_stream_start), &regular_ops};
+    dentries[observer_library + 5] = {"stream-service", &dentries[1], &nodes[observer_library + 5]};
     if (!initialize_images())
         return false;
     initialized = true;

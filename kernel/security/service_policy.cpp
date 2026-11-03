@@ -4,12 +4,14 @@
 
 namespace kernel::service_policy {
 namespace {
-constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input, Role::compatibility};
+constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input, Role::compatibility, Role::stream};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
 constexpr DeviceRule nic_devices[]{{&device::nic::policy, device::nic::policy.limits}};
 constexpr Budget nic_budget{1, 32768, 1, 1, 0};
 constexpr Launch launches[]{
+    {Role::stream, 6, 6, 0077, "/bin/stream-service", "--service-bootstrap", "--service-provider",
+     "stream", 0},
     {Role::compatibility, 5, 5, 0077, "/bin/compat-service", "--service-bootstrap", "--service-provider",
      "compatibility", 0},
     {Role::input, 4, 4, 0077, "/bin/input-service", "--service-bootstrap", "--no-device",
@@ -22,11 +24,12 @@ constexpr Launch launches[]{
      "ethernet", device::nic::policy.id},
 };
 constexpr Profile profiles[]{
+    {Role::stream, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::compatibility, service_image::policy_abi, 2, {0, 0, 0, 0, 0, 8}, {0, 0, 0, 0, 0, 16},
      nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::input, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::terminal, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
-    {Role::init, service_image::policy_abi, 1, {}, {}, init_launches, 5, nullptr, 0, nullptr, 0},
+    {Role::init, service_image::policy_abi, 1, {}, {}, init_launches, 6, nullptr, 0, nullptr, 0},
     {Role::edu_driver,
      service_image::policy_abi,
      2,
@@ -288,7 +291,7 @@ bool valid_launch(const Profile& profile, const Launch& entry) {
     // Software services have no device policy or device entry authority.
     if (!entry.device_policy)
         return !profile.device_count && (profile.role == Role::terminal || profile.role == Role::input ||
-                                         profile.role == Role::compatibility);
+                                         profile.role == Role::compatibility || profile.role == Role::stream);
     for (size_t i = 0; i < profile.device_count; ++i) {
         if (profile.devices[i].policy->id == entry.device_policy) {
             return true;

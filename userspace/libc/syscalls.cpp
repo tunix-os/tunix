@@ -17,6 +17,7 @@
 #include <tunix/capability.h>
 #include <tunix/ipc.h>
 #include <tunix/service.h>
+#include <tunix/stream_service.h>
 #include <tunix/power.h>
 #include <tunix/process_info.h>
 #include <tunix/usage.h>
@@ -1245,4 +1246,13 @@ extern "C" int tunix_namespace_compat(int scope) {
 }
 extern "C" int tunix_compat_control(unsigned operation, void* request) {
     return int(call(TU_COMPATIBILITY, operation, pointer(request)));
+}
+
+extern "C" int tunix_stream_open(int scope, unsigned flags) {
+    const auto result = call(TU_SERVICE_CONTROL, TU_SERVICE_STREAM, TU_STREAM_OPEN, flags, scope);
+    if (result >= 0) __tunix_service_reset(int(result));
+    return int(result);
+}
+extern "C" long tunix_stream_service(unsigned operation, struct tunix_stream_message* message) {
+    return call(TU_SERVICE_CONTROL, TU_SERVICE_STREAM, operation, pointer(message));
 }

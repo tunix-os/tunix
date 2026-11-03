@@ -1752,3 +1752,22 @@ test-service-dispatch: $(BUILD_DIR)/tests/service_dispatch_test
 $(BUILD_DIR)/tests/service_dispatch_test: tests/service_dispatch_test.cpp userspace/libc/service_dispatch.hpp include/tunix/abi.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude "$<" -o "$@"
+
+.PHONY: test-service-stream test-service-stream-uefi test-service-stream-buffer
+test: test-service-stream-buffer
+$(BUILD_DIR)/tests/service_stream_test: tests/service_stream_test.cpp userspace/services/stream/buffer.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -Wall -Wextra -Werror "$<" -o "$@"
+test-service-stream-buffer: $(BUILD_DIR)/tests/service_stream_test
+	"$<"
+
+test-service-stream test-service-stream-uefi: check-qemu
+	$(MAKE) $(if $(findstring uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/service-stream" \
+	  STREAM_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=0 BASH=0
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" \
+	  --disk "$(BUILD_DIR)/service-stream/images/$(if $(findstring uefi,$@),tunix-uefi,tunix).img" \
+	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  --cpus 2 --memory 512M --timeout 120 --expect 'userspace: service stream dispatch/authority/lifetime passed' \
+	  --require 'stream-service: uncertain detach inert reservations passed' \
+	  --expect-any 'service-stream: FAILED' --require 'userspace: service stream dispatch/authority/lifetime passed' \
+	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")

@@ -5,8 +5,8 @@ namespace {
 // Built-in code only. A provider cannot install callbacks in its client's libc.
 // Kernel enrollment validates the actual description and protocol-specific policy;
 // these interfaces select trusted local implementations, never authority.
-constinit const tunix::dispatch::Adapter* const adapters[]{&tunix::dispatch::terminal_adapter};
-__thread tunix::dispatch::Dispatcher<1> cache;
+constinit const tunix::dispatch::Adapter* const adapters[]{&tunix::dispatch::terminal_adapter, &tunix::dispatch::stream_adapter};
+__thread tunix::dispatch::Dispatcher<2> cache;
 }
 
 extern "C" void __tunix_service_reset(int fd) {

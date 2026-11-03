@@ -17,7 +17,8 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
 
 1. **Image authentication:** Ed25519 verification of a domain-separated service
    record containing the full ELF's SHA-512 digest, role, ABI versions and build
-   identity. Implemented for embedded init, EDU, NIC, terminal-service, input-service and compatibility-service images. All are checked
+   identity. Implemented for embedded init, EDU, NIC, terminal-service, input-service,
+   compatibility-service and stream-service images. All are checked
    in ordinary kernel thread context before any userspace execution. A failed
    check stops startup. Exact immutable image spans subsequently identify the
    verified role without rehashing on every exec. This supplies identity only.
@@ -35,6 +36,9 @@ IOMMU/IRQ protection and retirement remain mandatory after image authentication.
    role authority; failed pre-commit exec preserves the old instance. Init starts
    with its boot role. Its EDU and NIC entries support a grant-free bootstrap and a controlled hardware service.
    The singleton terminal and input entries are software-only, with no device policy.
+   The compatibility and opt-in stream entries reuse the controlled provider
+   launch and connection-directory path. Stream grants no hardware, mount,
+   protected-name publication or child-launch rights.
 4. **Grant and publication integration:** implemented for reviewed EDU and 82574L
    providers with VT-d or AMD-Vi. The kernel issues restricted operating and private publication handles,
    reserves instance/role resource budgets, and retains charges through revocation
@@ -65,7 +69,7 @@ metadata and nonloaded sections; stripping or changing the ELF requires re-signi
 | 16 | 4 | Record format version: 1 |
 | 20 | 4 | Signed payload length: 160 |
 | 24 | 4 | Algorithm suite: 1 = PureEd25519 + ELF SHA-512 |
-| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service |
+| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture |
 | 32 | 4 | Required image ABI: 1 |
 | 36 | 4 | Required role-policy ABI: 1 (compiled ceilings described below) |
 | 40 | 8 | Exact ELF byte length, nonzero and at most 64 MiB |
