@@ -1,7 +1,7 @@
 # Service dispatch authority audit
 
 This records the completed source review of the implemented authority boundaries
-in [service-dispatch-plan.md](service-dispatch-plan.md), extended on 2026-11-03 to
+in [service-dispatch.md](service-dispatch.md), extended on 2026-11-03 to
 image admission/runtime loading, device grants, service dependencies and binding
 allocation failures. It is not whole-system security verification or an exhaustive
 review of hardware drivers. No new authority is granted by selecting a libc
@@ -117,7 +117,7 @@ a new executable-memory or delegation policy.
 | Privileged exec versus service identity | `exec_policy.hpp::exec_identity` applies nosuid/no-new-privileges before saved-ID/secure-exec preparation; `userspace.cpp::execute_image` prepares replacement VM/FDs before retiring devices, role and bindings | Successful ordinary exec receives no service role even for a signed source. Preparation failures preserve the old role. Secure path admission requires root-owned, non-writable ancestry/target and rejects symlinks. Privileged-exec and service-launch tests exercise these distinct transitions. |
 | Namespace derivation and entry | `mount_namespace.cpp` intersects outer IOCTL and inner handle rights; `userspace.cpp::enter_fs_context` uses the image gate, checks one actual task, confinement and active role | A new view cannot recover pathname authority after confinement. Root/cwd remap by captured view identity; existing FDs retain their old attachment. Namespace and compatibility tests cover attenuation, cloned views and provider retirement. |
 | Runtime loader registry versus authority | `libc/loader.cpp::allowed`, staging and reclamation; `ldso/load.hpp` and `protection.hpp`; native MMAP/MPROTECT in `syscall.cpp` | Corrected documentation: active-role refusal is libc loader policy, not executable-code sealing. Native VM still permits anonymous executable pages/RW-to-RX under W^X. Kernel grant checks must tolerate a compromised signed service. |
-| Loader lifetime versus dispatch lifetime | Loader handle/dependency/relocation/TLS-destructor pins; callbacks outside the registry gate; quiescent group reclamation | Current adapters are built in and introduce no DSO lifetime. A future dynamic adapter must retain code through registered callbacks, active calls and bindings. Raw dlsym pointers and atexit callbacks are application-managed, not implicit pins. Live loader tests exercise actual unmapping and reload. |
+| Loader lifetime versus dispatch lifetime | Loader handle/dependency/relocation/TLS-destructor pins; callbacks outside the registry gate; quiescent group reclamation | Explicit loadable adapters now pin their callback dependency closure, close admission before retirement, and retain pins on incomplete cleanup. Inherited registrations are disabled and pinned until exec/exit; see service-dispatch.md. Raw dlsym pointers and atexit callbacks are application-managed, not implicit pins. Live loader tests exercise actual unmapping and reload. |
 | Device name/handle versus hardware authority | `device/admission.cpp::GroupClaims`, `device/runtime.cpp` manager/owner incarnation and image checks, one-use launch tickets, `service_instance.cpp` charges | Immutable catalog epoch, whole-group ownership, reviewed provider, IOMMU unit coverage and compiled policy remain conjunctive. Generic dispatch never enters or bypasses this grant path. Live device tests cover delegated ownership and failed-copyout rollback. |
 | CPU detachment versus hardware reclamation | `runtime.cpp::detach_cpu` and retirement worker; `device/contract.cpp::Lifecycle` retirement evidence; grant destruction releases the separate service charge | Removing CPU mappings is not proof that DMA or stale interrupts stopped. Uncertain retirement retains backing, group ownership and charges. Quarantine tests exercise retained charges and reuse of an independent peer. |
 | Legacy PIT permission versus PCI grants | `credentials.cpp` only permits attenuation of the PIT bit; `irq/user_irq.cpp` checks it for bind/wait/ack and retains owner/generation checks | This narrow bootstrap IRQ API is an intentional legacy boundary, not another way to acquire PCI/MMIO/DMA grants. Unbind remains possible after permission loss. Keep it narrow; future device support belongs in the grant model. |
@@ -215,9 +215,10 @@ The compatibility backend's retained-instance/family limits and role ceilings
 count different lifetimes and remain independent. No new quota replaces them.
 
 The scoped audit is complete for the implemented dispatch and its adjacent
-authority/lifetime contracts. Dynamic adapter registration, arbitrary provider
-dependency graphs and executable-code sealing are future design gates, not
-unfinished pieces of the current fixed-adapter implementation. The reference
+authority/lifetime contracts. Loadable registration and bounded asynchronous
+dependencies are implemented; see [dispatch](service-dispatch.md) and
+[dependencies](service-dependencies.md). Arbitrary provider dependency graphs
+and executable-code sealing remain separate design gates. The reference
 service client's stricter concurrency contract remains distinct; this audit does
 not silently make it signal-handler safe. Hardware evidence here remains QEMU/KVM
 functional coverage; this pass does not qualify new physical platforms.

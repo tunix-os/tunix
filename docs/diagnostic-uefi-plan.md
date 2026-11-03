@@ -1,4 +1,4 @@
-# Diagnostic UEFI image and NVMe logging plan
+# Physical NVMe diagnostic logging plan
 
 Proposed on 2026-10-30. This is future implementation work, not a claim of
 physical NVMe support or authorization to modify the host's partitions.
@@ -9,10 +9,9 @@ a one-time Linux GRUB entry with a payload on the existing ESP or `TUNIX` ext2
 partition. The NVMe driver, physical storage handoff and log persistence below
 remain separate future work and are not prerequisites for that first boot.
 
-Build a self-contained UEFI image containing GRUB, tunix and an embedded
-diagnostic program. Boot it on the N100, run bounded discovery and firmware
-checks without keyboard input, and save results to an explicitly selected FAT32
-partition on its NVMe drive. Retain the existing BIOS, Q35, OVMF and AHCI paths;
+Extend the existing self-contained UEFI diagnostic image to save bounded results
+to an explicitly selected FAT32 partition on NVMe. Screenshot-based discovery
+and controlled N100 VT-d handoff already work; native storage I/O does not. Retain the existing BIOS, Q35, OVMF and AHCI paths;
 the new support is additive and uses generic firmware/capability discovery.
 
 GRUB continues to load tunix through Multiboot2. A direct EFI kernel entry point
@@ -46,8 +45,8 @@ driver; firmware disk services are no longer available.
    both memory and disk usage. Flush successful output before reporting it saved;
    report failures on the console without implying persistence.
 
-5. **Automatic diagnostic image.** Run a defined, bounded test sequence without
-   requiring keyboard input. Display progress and the final result, flush logs,
+5. **Integrate with the existing diagnostic profile.** Add bounded storage probes
+   to its noninteractive sequence. Display progress and the final result, flush logs,
    and halt. Discovery and diagnostics do not authorize arbitrary device grants
    or destructive controller tests.
 

@@ -1,7 +1,7 @@
 # Structured kernel log delivery
 
 The native v1 descriptor API and `/bin/dmesg` are implemented. See
-hardware-observation-plan.md for the larger sequence.
+hardware-observation.md for the larger sequence.
 
 Retain bounded structured records in one early ring and per-CPU runtime rings.
 Records carry CPU, local sequence, severity, component, message, timestamp validity,

@@ -25,13 +25,22 @@ struct Slot {
 Slot slots[capacity];
 uint32_t gate, generation, active_slots;
 __thread uint32_t invoking;
-bool inside() { return __atomic_load_n(&invoking, __ATOMIC_RELAXED); }
-void enter(bool value) { __atomic_store_n(&invoking, unsigned(value), __ATOMIC_RELAXED); }
+
+// This guard is TLS-local, including signal reentry; the slot admission word
+// separately protects callback lifetime against other threads.
+bool inside() {
+    return __atomic_load_n(&invoking, __ATOMIC_RELAXED);
+}
+
+void enter(bool value) {
+    __atomic_store_n(&invoking, unsigned(value), __ATOMIC_RELAXED);
+}
 
 void lock() {
     while (__atomic_exchange_n(&gate, 1u, __ATOMIC_ACQUIRE))
         tunix_syscall6(TU_FUTEX, uintptr_t(&gate), TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, 1, 0, 0, 0);
 }
+
 void unlock() {
     __atomic_store_n(&gate, 0u, __ATOMIC_RELEASE);
     tunix_syscall6(TU_FUTEX, uintptr_t(&gate), TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, 1, 0, 0, 0);
@@ -196,6 +205,7 @@ Result loadable(int fd, void* output, const void* input, size_t bytes, bool writ
 extern "C" void __tunix_adapters_prefork() {
     lock();
 }
+
 extern "C" void __tunix_adapters_postfork(long result) {
     if (!result) {
         // Copied counts may refer to vanished siblings or this caller's still

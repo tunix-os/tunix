@@ -41,7 +41,7 @@ filesystem backing. Limits include detached views (32 namespaces, 2048 retained
 views). Shared/private/slave/shared-slave propagation uses prepared, atomic
 multi-namespace transactions. Propagation controls remain trusted APIs. Native descriptor-backed namespace
 cloning/entry is implemented; scoped mount-management and signed provider
-publication remain the next integration stage. See [the implementation plan](mount-namespaces-plan.md)
+publication remain the next integration stage. See [the implementation plan](mount-namespaces.md)
 for locking, rollback and the remaining migration.
 
 Each userspace Process owns a separately reference-counted filesystem context.
@@ -51,7 +51,7 @@ paths after the context lock is released. File, named-memory and message-queue
 creation read umask from this context, independently of credential locking.
 The owning namespace selects absolute lookup, executable interpreters and
 directory enumeration; normal boot imports its selected root/devfs/recovery
-and storage attachments before starting processes. See [the namespace plan](mount-namespaces-plan.md) for pending
+and storage attachments before starting processes. See [the namespace plan](mount-namespaces.md) for pending
 scoped mount authority and provider publication. Process-wide namespace switches
 require one actual task; native inspect/copy/join handles attenuate independently. Relative directory-FD
 lookup follows the original published attachment tree; absolute lookup uses the

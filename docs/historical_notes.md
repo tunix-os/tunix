@@ -16,7 +16,7 @@ physical device isolation. Recheck current host limits before reproducing work.
 
 Before the mandatory CET baseline, Ryzen 9950X KVM runs exercised common TSC,
 native monitor idle and live AVX-512 state, including forced XSAVEC. That profile
-reported PCID absent; forcing PCID caused #GP at CR4.PCIDE. Later CET bring-up
+reported PCID absent; forcing PCID caused `#GP` at CR4.PCIDE. Later CET bring-up
 used XCR0=0x207 and established kernel/user shadow stacks and PKRU preservation,
 not AVX-512 execution. Keep these separate coverage claims.
 

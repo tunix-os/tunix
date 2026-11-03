@@ -223,7 +223,7 @@ ledger backing until local retirement, and abandon dependencies before worker
 joins on shutdown. Run host state tests, live wait profiles and the production
 service demo's two-service chain after lifecycle changes.
 
-Follow `docs/mount-namespaces-plan.md`. Approved scope: all threads in a Process
+Follow `docs/mount-namespaces.md`. Approved scope: all threads in a Process
 share its filesystem view; switching requires exactly one kernel-visible thread
 and must serialize with thread creation/retirement (including libc helpers).
 Implement shared/slave propagation and scoped capability delegation. Do not fall
@@ -1782,7 +1782,7 @@ Run test-terminal-screen and sequential test-top/test-top-uefi for screen change
 
 ## Hardware observation work
 
-Follow docs/hardware-observation-plan.md for the approved ongoing sequence and
+Follow docs/hardware-observation.md for the approved ongoing sequence and
 docs/hardware-observation.md for implemented contracts. Native syscall 550 reads
 boot-published CPU/PCI/block geometry and generation-checked USB2 and media catalogs.
 Writable views publish partition metadata only under media exclusion; mutation and
@@ -1820,7 +1820,7 @@ plus test-terminal-screen and test-busybox-host after pager/fork changes.
 
 ## Process mount namespaces and compatibility views
 
-Read docs/mount-namespaces-plan.md and docs/observation-compatibility.md before
+Read docs/mount-namespaces.md and docs/observation-compatibility.md before
 changing topology or servicefs. Process-wide FsContext owns namespace/root/cwd/
 umask; fork shares topology and copies context, exec preserves the view, and
 entry requires one actual kernel task (libc quiesces its hidden reaper). Namespace
@@ -1860,3 +1860,16 @@ no identity syscall. Run test-userspace and test-service-stream[-uefi] sequentia
 PERF_TESTS wake attribution and warmed placement screening are documented in
 docs/service-dependencies.md. Preserve EEVDF policy/accounting and distinguish
 aggregate lifetime wake counters from per-request causal traces.
+
+
+## Documentation maintenance
+
+`make docs` / `make doxygen` builds project-owned API/source indexes and Markdown
+pages with docs/doxygen/Doxyfile. Output defaults to build/docs; DOCS_OUTPUT and
+DOXYGEN are overridable. Inspect warnings.log and keep the build independent of
+kernel/VM startup. docs/index.md is the entry point. Keep current contracts in
+subsystem guides, dated qualification in validation reports and only unfinished
+work in plans. Public header Doxygen comments should state ownership, units,
+caller context and failure semantics. Avoid duplicating obvious declarations or
+reformatting vendored upstream code. For comment-only source edits, verify token
+equivalence and build the documentation rather than rerunning unrelated VMs.

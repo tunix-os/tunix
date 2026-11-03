@@ -8,26 +8,30 @@ struct Process;
 }
 
 namespace kernel::service_binding {
-// Policies own their authority gate and service protocol. The pool owns CPU
-// mappings and file/space pins. Callbacks never run under the pool index lock.
+/**
+ * Policies own their authority gate and service protocol. The pool owns CPU
+ * mappings and file/space pins. Callbacks never run under the pool index lock.
+ */
 struct Backend {
-    uint32_t interface;
+    uint32_t interface; ///< Protocol selector, never an authority token.
     void (*lock)();
     void (*unlock)();
     bool (*matches)(const vfs::File&);
-    bool (*eligible)(user::Process&, vfs::File&);
+    bool (*eligible)(user::Process&, vfs::File&); ///< Recheck policy on the actual description.
+    /// Return a retained provider space and its exact service incarnation.
     user::Space* (*pin_owner)(vfs::File&, uint64_t& incarnation);
     long (*attach)(uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses)[3]);
-    // True proves peer pointers were dropped. False retains inert server VAs
+    ///< True proves peer pointers were dropped. False retains inert server VAs
     // so a delayed worker can never access a replacement binding at that address.
     bool (*detach)(uint64_t identity, uint64_t incarnation);
     bool (*activate)(uint64_t incarnation, uint32_t* open);
-    void (*kick)();
+    void (*kick)(); ///< Prompt inspection; notification is not request completion.
 };
 
 using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
                         uint64_t identity, uintptr_t control);
 
+/** Bounded process-bound mapping ledger; backend gates serialize lifecycle changes. */
 class Pool {
     static constexpr unsigned capacity = 32;
 
@@ -48,7 +52,7 @@ class Pool {
     thread::WaitQueue completions_;
     uint64_t next_identity_ = 2;
 #if TUNIX_SELF_TESTS
-    bool test_no_backing_ = false; // Bootstrap-only physical allocation refusal.
+    bool test_no_backing_ = false; ///< Bootstrap-only physical allocation refusal.
 #endif
 
     struct Wait {
@@ -85,24 +89,35 @@ public:
         return backend_.matches(file);
     }
 
+    /** Prepare mappings and export a protected control address.
+     * The caller serializes process image changes. Failed publication retires
+     * prepared resources; exposed addresses retain inert backing.
+     */
     long enroll(user::Process&, unsigned descriptor, uintptr_t output, Export);
+    /** Retire this process's exact binding without closing its descriptor.
+     * @return Zero on retirement, or negative ENOENT for a stale/foreign identity.
+     */
     long release(user::Process&, uint64_t identity);
+    /// Kick the provider, optionally waiting for the requested response sequence.
     long wait(user::Process&, uint64_t identity, uint32_t sequence, bool kick_only);
-    // Callers already hold this backend's authority gate for withdrawals.
+    ///< Callers already hold this backend's authority gate for withdrawals.
     void withdraw_all();
     void withdraw_process(user::Process&);
     void withdraw_description(vfs::File&);
     void retire_process(user::Process&);
     void retire_files(vfs::Files&, int descriptor);
-    void disconnected(); // Broker lock -> short pool index lock; no waiting.
+    void disconnected(); ///< Broker lock -> short pool index lock; no waiting.
     void wake();
 };
 
-// One common process/descriptor lifecycle entry point. Backends remain explicit
-// and compiled; no userspace-provided kernel callbacks or new authority registry.
+/**
+ * One common process/descriptor lifecycle entry point. Backends remain explicit
+ * and compiled; no userspace-provided kernel callbacks or new authority registry.
+ */
 void retire_process(user::Process&);
 long control(unsigned operation, uintptr_t request);
 
+/** Serialize descriptor mutation with enrollment and withdraw affected bindings. */
 class FilesChange {
     vfs::Files& files_;
     bool held_ = true;
@@ -115,8 +130,10 @@ public:
     FilesChange& operator=(const FilesChange&) = delete;
 };
 
-// Hold the owning backend gate through F_SETFL publication, preventing another
-// FD table sharing this description from reenrolling with stale flags.
+/**
+ * Hold the owning backend gate through F_SETFL publication, preventing another
+ * FD table sharing this description from reenrolling with stale flags.
+ */
 class DescriptionChange {
     Pool* pool_ = nullptr;
 

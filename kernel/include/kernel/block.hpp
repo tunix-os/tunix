@@ -4,7 +4,9 @@
 
 namespace kernel::block {
 enum class Operation : uint8_t { read, write, flush };
-// Kernel-only progress class; no priority reordering or userspace authority.
+/**
+ * Kernel-only progress class; no priority reordering or userspace authority.
+ */
 enum class Service : uint8_t { ordinary, writeback };
 enum class Error : uint8_t {
     none,
@@ -19,16 +21,19 @@ enum class Error : uint8_t {
     no_memory
 };
 
+/** Device-published bounds used before any request reaches DMA preparation. */
 struct Geometry {
-    uint64_t sectors;
-    uint32_t sector_bytes;
-    uint32_t max_sectors;
-    bool writable;
-    bool flush;
+    uint64_t sectors; ///< Addressable logical sectors, not bytes.
+    uint32_t sector_bytes; ///< Supported logical block size: 512 or 4096 bytes.
+    uint32_t max_sectors; ///< Maximum sectors in one admitted request.
+    bool writable; ///< Whether mutation is admitted for this device.
+    bool flush; ///< Whether the transport implements an explicit flush.
 };
 
-// Byte count is checked against sectors before a driver maps any kernel buffer.
-// This is policy only: it does not pin memory or authorize DMA addresses.
+/**
+ * Byte count is checked against sectors before a driver maps any kernel buffer.
+ * This is policy only: it does not pin memory or authorize DMA addresses.
+ */
 struct Request {
     Operation operation;
     uint64_t lba;
@@ -37,11 +42,14 @@ struct Request {
     Service service = Service::ordinary;
 };
 
+/** Check geometry, size, range and policy without acquiring memory or DMA pins. */
 Error validate(const Geometry&, const Request&);
 
-// One atomic admission word per physical medium. Read leases exclude mutating
-// requests, including their software submission and retained completion windows.
-// Counters are bounded; neither admission waits for I/O or implies DMA retirement.
+/**
+ * One atomic admission word per physical medium. Read leases exclude mutating
+ * requests, including their software submission and retained completion windows.
+ * Counters are bounded; neither admission waits for I/O or implies DMA retirement.
+ */
 class MediaGate {
 public:
     constexpr MediaGate() = default;
@@ -53,7 +61,7 @@ public:
     bool end_mutation();
     bool begin_read_io();
     bool end_read_io();
-    // Exclusive owners exclude every external request and frozen read epoch.
+    ///< Exclusive owners exclude every external request and frozen read epoch.
     // Epochs never repeat; release requires all owned requests to be reclaimed.
     bool acquire_write(uint64_t& epoch);
     bool release_write(uint64_t epoch);
@@ -67,9 +75,11 @@ private:
     uint64_t generation_ = 0;
 };
 
-// Caller serializes this object. No IRQ callback, allocation or hardware access.
-// Publication is irreversible until the driver supplies completion/containment
-// proof. A software timeout is not such proof, and uncertain writes are not retried.
+/**
+ * Caller serializes this object. No IRQ callback, allocation or hardware access.
+ * Publication is irreversible until the driver supplies completion/containment
+ * proof. A software timeout is not such proof, and uncertain writes are not retried.
+ */
 class Lifecycle {
 public:
     constexpr Lifecycle() = default;
@@ -81,7 +91,7 @@ public:
     bool cancel(uint64_t generation);
     bool quarantine(uint64_t generation);
     bool finish(uint64_t generation, Error result);
-    // Only after device DMA and pending completion delivery have been retired.
+    ///< Only after device DMA and pending completion delivery have been retired.
     bool retire(uint64_t generation);
     bool release(uint64_t generation);
 
@@ -100,15 +110,18 @@ private:
     Error result_ = Error::none;
 };
 
+/** Slot plus nonrecycled incarnation; a reused slot alone cannot name a request. */
 struct Ticket {
     uint32_t slot = 0;
     uint64_t generation = 0;
 };
 
-// Bounded per-device FIFO for the initial non-NCQ transport. The adapter holds
-// its own lock around calls and owns every request buffer separately until
-// release succeeds. No callbacks or hardware waits occur under that lock.
-// One active command makes flush a fence for all earlier submitted requests.
+/**
+ * Bounded per-device FIFO for the initial non-NCQ transport. The adapter holds
+ * its own lock around calls and owns every request buffer separately until
+ * release succeeds. No callbacks or hardware waits occur under that lock.
+ * One active command makes flush a fence for all earlier submitted requests.
+ */
 class Queue {
 public:
     static constexpr unsigned ordinary_capacity = 32, reserve = 2;
@@ -120,7 +133,9 @@ public:
     Queue(const Queue&) = delete;
     Queue& operator=(const Queue&) = delete;
 
+    /// Reserve a queue slot; success does not imply hardware publication.
     bool submit(const Request&, Ticket&);
+    /// Select the next FIFO request when no command is active.
     bool start(Ticket&, Request&);
     bool cancel(Ticket);
     bool finish(Ticket, Error);

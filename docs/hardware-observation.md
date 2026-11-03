@@ -1,6 +1,6 @@
 # Native hardware observation
 
-The approved broader delivery sequence is in [the work plan](hardware-observation-plan.md).
+The approved broader delivery sequence is in [the work plan](hardware-observation.md).
 This document describes implemented behavior, not the entire planned interface.
 
 `include/tunix/hardware_info.h` defines native syscall 550 and libc
@@ -161,3 +161,16 @@ three unplug/replug cycles, checking hubs and fresh observation IDs.
 These are functional emulator results. New queries do not qualify physical
 providers or replace N100 tests. Validation transcripts stay under BUILD_DIR,
 not in Git; see the work plan for the latest run status.
+
+## Follow-on inventory work
+
+Live PCI binding must be published by acquisition/grant/retirement owners, never
+inferred from matching policy or firmware reservations. Observation identities
+remain distinct from device authority. Arbitrary mount-path reporting must follow
+current namespace topology rather than cached names. Broader CPU feature coverage,
+USB interface summaries and selectable columns/filters are separate extensions;
+managed USB2 observations do not imply USB3 or unowned-controller support.
+
+Logging, paging, runtime loading and optional compatibility views are implemented;
+see [kernel logs](kernel-log.md), [BusyBox](busybox-port.md),
+[runtime loading](runtime-loader.md) and [compatibility](observation-compatibility.md).

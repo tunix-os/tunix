@@ -8,12 +8,14 @@ include mk/images.mk
 include mk/diagnostic.mk
 include mk/qemu.mk
 include mk/tests.mk
+include mk/docs.mk
 
 .PHONY: all help clean check-tools
 all: kernel
 
 help:
 	@printf '%s\n' \
+	  'make docs / doxygen   Generate HTML API reference and Markdown guides' \
 	  'make                  Build the freestanding x86_64 kernel' \
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \

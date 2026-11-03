@@ -47,29 +47,6 @@ See [Intel's architecture overview](https://www.intel.com/content/www/us/en/supp
 and [prototype integration notes](https://github.com/intel/uintr-linux-kernel/wiki/Setting-up-User-Interrupts);
 the latter describe an older prototype, not current Linux availability guarantees.
 
-## Implementation sequence
-
-1. Factor bounded notification publication/drain machinery into a reusable
-   component and migrate the reference service. Qualify full pipes, concurrent
-   producers, publication around drain/arming, setup rollback and shutdown.
-2. Add aggregate event enrollment and combined waiting, reusing poll and explicit
-   shared-object identity/lifetime. Integrate qualified hardware brief waits,
-   then park on work/control/deadline sources without periodic idle scans. Keep
-   producer/consumer roles explicit and test missed-wakeup windows and aliases.
-3. Extend the service runtime with bounded asynchronous dependent requests and
-   continuations. Retain synchronous libc wrappers. Reserve completion/control
-   capacity; never consume every worker waiting on another service. Begin with
-   acyclic synchronous dependencies; review callbacks and record known wait chains.
-   Cancellation/timeout never permits replay of an unknown accepted operation.
-4. Measure queue, dependency and wake-to-run latency separately. Explore bounded
-   scheduler handoff only with EEVDF eligibility/debt, affinity and CPU accounting
-   preserved. Execution-budget donation is a separate policy step, not free CPU
-   time or a substitute for cycle prevention. Do not add a global graph on every
-   shared-memory request or promise detection of arbitrary application deadlocks.
-5. Implement/qualify the optional UINTR backend on capable hardware. Keep backend
-   selection independent of wire format; preserve the parked path. No performance
-   claim without pinned comparisons against shared-store and kernel notification.
-
 ## Adapter/module lifetime
 
 Implemented in [service-dispatch.md](service-dispatch.md): explicit versioned
@@ -81,13 +58,13 @@ restriction on fresh loading, and shared-VM peers cannot invoke parent callbacks
 
 ## Status and validation
 
-Steps 1–3 are implemented: coalescing pipe notifications, trusted-worker aggregate
+Implemented mechanisms: coalescing pipe notifications, trusted-worker aggregate
 shared events with combined event/FD waits, and bounded asynchronous dependencies.
 The reference chain keeps upstream workers available while up to eight downstream
 continuations are outstanding. Trusted declared paths reject known cycles; this
 is not a general application deadlock detector. See [dependencies](service-dependencies.md).
 
-Step 4 separates queue residence, publication, dependency result observation,
+Instrumentation separates queue residence, publication, dependency result observation,
 retirement and aggregate scheduler wake-to-dispatch timing. Short and warmed
 placement matrices passed verified same-LLC, split-LLC and SMT affinity on the
 9950X, including common-TSC/CPL3 gates and actual MWAITX execution. The warmed
@@ -96,7 +73,7 @@ measurement document records results and denominators. No evidence currently
 justifies changing EEVDF eligibility/debt or adding donation/handoff. Per-request
 causal traces and payload-isolated experiments are follow-on performance work.
 
-Step 5 is blocked by available hardware: this 9950X reports UINTR=0. No UINTR
+Optional UINTR implementation and qualification are blocked by available hardware: this 9950X reports UINTR=0. No UINTR
 instructions, forced CPUID advertisement or unqualified delivery path are enabled.
 The shared-store hardware wait and kernel-park paths remain the working backends.
 UINTR implementation/qualification requires a capable host and migration,

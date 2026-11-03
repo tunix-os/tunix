@@ -11,9 +11,11 @@ constexpr uintptr_t stack_top = top - 4096;
 
 enum Permission : unsigned { read = 1, write = 2, execute = 4 };
 
-// Topology writers exclude faults/copies; shared leases pin regions and ancestors.
-// Within a shared lease, acquire at most one page domain, through copy/shootdown.
-// IRQ/IPI handlers never acquire this lock.
+/**
+ * Topology writers exclude faults/copies; shared leases pin regions and ancestors.
+ * Within a shared lease, acquire at most one page domain, through copy/shootdown.
+ * IRQ/IPI handlers never acquire this lock.
+ */
 struct SharedAttachment {
     void* context = nullptr;
     uintptr_t address = 0;
@@ -22,6 +24,7 @@ struct SharedAttachment {
     void (*release)(void*) = nullptr;
 };
 
+/** Reference-counted address space with topology leases and sharded page locks. */
 struct Space {
     thread::RwLock topology;
     static constexpr unsigned domain_count = 32;
@@ -33,53 +36,62 @@ struct Space {
     PageDomain domains[domain_count];
     RegionIndex regions;
     SharedAttachment attachments[32];
-    uint64_t generation = 0; // Incremented on successful topology/permission edits.
-    uint64_t root = 0;
-    uint64_t user_root = 0; // Shared lower tables, private restricted supervisor tables.
+    uint64_t generation = 0; ///< Incremented on successful topology/permission edits.
+    uint64_t root = 0; ///< Kernel-side page-table root physical address.
+    uint64_t user_root = 0; ///< Shared lower tables, private restricted supervisor tables.
     unsigned references = 1;
-    unsigned process_owners = 1; // Includes unpublished process creation reservations.
-    unsigned service_reservations = 0; // Includes inert addresses; bounded until VM teardown.
-    unsigned live_service_mappings = 0; // Topology lock; excludes inert retired rings.
+    unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
+    unsigned service_reservations = 0; ///< Includes inert addresses; bounded until VM teardown.
+    unsigned live_service_mappings = 0; ///< Topology lock; excludes inert retired rings.
     uintptr_t hint = 0x10000000;
-    size_t page_count = 0; // Resident leaf references, including inactive PROT_NONE.
-    size_t mmio_pages = 0; // Topology-exclusive; excludes DMA RAM and terminal RAM.
+    size_t page_count = 0; ///< Resident leaf references, including inactive PROT_NONE.
+    size_t mmio_pages = 0; ///< Topology-exclusive; excludes DMA RAM and terminal RAM.
 
     size_t resident_pages() const {
         return __atomic_load_n(&page_count, __ATOMIC_RELAXED) - mmio_pages;
     }
+
     uint32_t active_cpus = 0;
     uintptr_t image_entry = 0, image_phdr = 0, image_base = 0, interpreter_base = 0;
     unsigned image_phnum = 0;
     uintptr_t initial_shadow = 0;
-    uintptr_t checked_copy = 0; // Immutable executable helper; zero before ELF setup.
+    uintptr_t checked_copy = 0; ///< Immutable executable helper; zero before ELF setup.
     uintptr_t tls_layout = 0;
 };
 
-// Trusted device adapter only: caller owns the physical claim/backing and its
-// cache-compatible kernel alias. One fixed region; no COW, generic copies or futex.
+/**
+ * Trusted device adapter only: caller owns the physical claim/backing and its
+ * cache-compatible kernel alias. One fixed region; no COW, generic copies or futex.
+ */
 uintptr_t reserve_device(Space&, uint64_t physical, size_t bytes, memory::Cache, void* owner,
                          bool resident_ram = false);
 bool activate_device(Space&, uintptr_t address, void* owner);
 bool revoke_device(Space&, uintptr_t address, void* owner);
 
-// Trusted service adapter owns backing through revocation/shootdown. These
-// reservations cannot be copied, futex-keyed or remapped. Fork inherits their
-// addresses as privately owned zeroed (closed) storage, never live authority.
-// Enrollment must serialize process-owner changes; these helpers alone do not
-// establish a process identity or authorize a client connection.
+/**
+ * Trusted service adapter owns backing through revocation/shootdown. These
+ * reservations cannot be copied, futex-keyed or remapped. Fork inherits their
+ * addresses as privately owned zeroed (closed) storage, never live authority.
+ * Enrollment must serialize process-owner changes; these helpers alone do not
+ * establish a process identity or authorize a client connection.
+ */
 uintptr_t reserve_service_mapping(Space&, uint64_t physical, size_t bytes, void* owner);
 bool activate_service_mapping(Space&, uintptr_t address, void* owner, unsigned permissions);
-// Swap live backing for adapter-prepared inert backing without creating a fault
-// window for a racing client. The service must first close admission and drain
-// access to the live backing. Both allocations remain adapter-owned. On success,
-// all CPUs have stopped using the old frames; the retired mapping stays readable
-// (and writable if originally writable) until explicit reclamation. Never recycle
-// its address or reactivate it while a client might still hold the old pointer.
+/**
+ * Swap live backing for adapter-prepared inert backing without creating a fault
+ * window for a racing client. The service must first close admission and drain
+ * access to the live backing. Both allocations remain adapter-owned. On success,
+ * all CPUs have stopped using the old frames; the retired mapping stays readable
+ * (and writable if originally writable) until explicit reclamation. Never recycle
+ * its address or reactivate it while a client might still hold the old pointer.
+ */
 bool retire_service_mapping(Space&, uintptr_t address, void* owner, uint64_t inert_physical);
-// Prepare VM-owned closed pages before exposure. close_service_mapping consumes them
-// under topology and shoots down without allocation; VM teardown owns them from
-// then on. Preparation failure leaves the mapping untouched. Without preparation,
-// close_service_mapping retains the allocate-before-commit behavior for private callers.
+/**
+ * Prepare VM-owned closed pages before exposure. close_service_mapping consumes them
+ * under topology and shoots down without allocation; VM teardown owns them from
+ * then on. Preparation failure leaves the mapping untouched. Without preparation,
+ * close_service_mapping retains the allocate-before-commit behavior for private callers.
+ */
 bool prepare_service_mapping_close(Space&, uintptr_t address, void* owner);
 bool close_service_mapping(Space&, uintptr_t address, void* owner);
 bool revoke_service_mapping(Space&, uintptr_t address, void* owner);
@@ -90,13 +102,17 @@ bool valid_range(uintptr_t address, size_t bytes);
 Space* create_space();
 Space* fork_space(Space& parent);
 void retain_space(Space& space);
-// Reserve another PROCESS owner under the same topology lock as terminal
-// activation. The lifecycle adapter must retire live terminal rings first.
-// Same-process threads do not change process ownership.
+/**
+ * Reserve another PROCESS owner under the same topology lock as terminal
+ * activation. The lifecycle adapter must retire live terminal rings first.
+ * Same-process threads do not change process ownership.
+ */
 bool share_process_space(Space& space);
 void release_space(Space& space); // Last reference requires all CPUs off this root.
 uint64_t layout_random();         // Fast non-cryptographic layout entropy; no security guarantee.
-// Every lazy region retains the immutable image through split/fork/unmap.
+/**
+ * Every lazy region retains the immutable image through split/fork/unmap.
+ */
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
                const vfs::Image&, size_t file_offset, size_t file_bytes, size_t page_offset);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
@@ -117,7 +133,9 @@ long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions
 long detach_shared(Space& space, uintptr_t address);
 long unmap_checked(Space& space, uintptr_t address, size_t bytes);
 
-// Shared keys retain object/frame lifetime independently of the admitting VA.
+/**
+ * Shared keys retain object/frame lifetime independently of the admitting VA.
+ */
 struct FutexKey {
     Space* space = nullptr;
     SharedObject* object = nullptr;
@@ -134,14 +152,18 @@ bool load_futex_word(const FutexKey& key, uint64_t& value);
 
 constexpr size_t shadow_stack_bytes = 64 * 1024;
 constexpr size_t shadow_reservation_bytes = shadow_stack_bytes + 8192;
-// Returns the reserved range start; both end pages are guards. SSP starts at
-// base + 4096 + shadow_stack_bytes. Ordinary mmap/protect/copyout cannot mutate it.
+/**
+ * Returns the reserved range start; both end pages are guards. SSP starts at
+ * base + 4096 + shadow_stack_bytes. Ordinary mmap/protect/copyout cannot mutate it.
+ */
 uintptr_t map_shadow_stack(Space& space);
 bool release_shadow_stack(Space& space, uintptr_t base);
 bool write_shadow_stack(Space& space, uintptr_t address, uint64_t value);
 
-// Caller owns a live task's shadow reservation. Only that task's exec/retirement
-// can replace/release it; ordinary unmap/protect cannot. No VM lock on return.
+/**
+ * Caller owns a live task's shadow reservation. Only that task's exec/retirement
+ * can replace/release it; ordinary unmap/protect cannot. No VM lock on return.
+ */
 constexpr bool valid_shadow_stack(uintptr_t base, uintptr_t ssp) {
     return base >= bottom && base <= top - shadow_reservation_bytes && !(ssp & 7) &&
            ssp >= base + 4096 && ssp <= base + 4096 + shadow_stack_bytes;
@@ -155,8 +177,10 @@ bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes);
 bool resolve_fault(Space& space, uintptr_t address, uint64_t error);
 bool executable(Space& space, uintptr_t address);
 bool load_word(Space& space, uintptr_t address, uint32_t& value);
-// Process-context atomic release store, with topology/page leases and COW.
-// Requires four-byte alignment; never writes through a shadow-stack alias.
+/**
+ * Process-context atomic release store, with topology/page leases and COW.
+ * Requires four-byte alignment; never writes through a shadow-stack alias.
+ */
 bool store_word(Space& space, uintptr_t address, uint32_t value);
 bool memory_self_test();            // Bootstrap maintenance thread, before user tasks exist.
 void prepare_entry(Space& space);   // IF clear, publish before the CR3 load.
@@ -166,7 +190,9 @@ void replace_current(Space& space); // IF clear, load a replacement root during 
 
 #if TUNIX_SELF_TESTS
 namespace kernel::user {
-// Bootstrap test owner only, before any userspace threads exist. SIZE_MAX resets.
+/**
+ * Bootstrap test owner only, before any userspace threads exist. SIZE_MAX resets.
+ */
 void test_vm_allocations(size_t frames, size_t metadata);
 }
 #endif

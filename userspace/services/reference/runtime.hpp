@@ -38,7 +38,7 @@ struct Config {
     // asynchronous work before returning; false publishes FAILED without replay.
     bool (*transform)(void*, const uint8_t*, uint32_t, uint8_t*){};
     void* transform_context{};
-    // Optional dispatcher-owned asynchronous transform forwarding. Exclusively
+    ///< Optional dispatcher-owned asynchronous transform forwarding. Exclusively
     // borrow a connected, idle client until return; no other thread/callback may
     // touch it. Incompatible with transform. Runtime abandons it on teardown.
     ServiceClient* transform_dependency{};
@@ -49,7 +49,7 @@ struct Config {
     unsigned slots{max_slots};
     unsigned setup_timeout_ms{2000};
 #if TUNIX_PERF_TESTS
-    uint64_t timing_skip_requests{}; // Per-connection request IDs; trusted benchmark configuration.
+    uint64_t timing_skip_requests{}; ///< Per-connection request IDs; trusted benchmark configuration.
 #endif
     // Private worker -> dispatcher event; clients cannot access its state.
     // False selects the coalescing pipe backend explicitly (no auto fallback).
@@ -66,7 +66,7 @@ struct Config {
 #if TUNIX_PERF_TESTS
 struct TransportStatistics {
     // Poll attempts include the dispatcher's combined event/FD wait calls;
-    // neither count proves that the thread actually parked.
+    ///< neither count proves that the thread actually parked.
     uint64_t sends{}, receives{}, polls{}, sent_bytes{}, received_bytes{};
 };
 #endif
@@ -85,7 +85,7 @@ struct Statistics {
     tunix_thread_stats worker_execution{}, dispatcher_execution{};
     TransportStatistics transport{};
     tunix_wake_stats worker_wakes{}, dispatcher_wakes{};
-    // Whole-runtime samples, including warmup and teardown. Wall-clock intervals,
+    ///< Whole-runtime samples, including warmup and teardown. Wall-clock intervals,
     // not CPU time or scheduler wake-to-run latency.
     uint64_t dependency_queue_samples{}, dependency_queue_ns{}, dependency_queue_max_ns{};
     uint64_t dependency_publish_ns{}, dependency_publish_max_ns{};
@@ -94,14 +94,18 @@ struct Statistics {
 #endif
 };
 
-// Runs on the calling dispatcher thread. Takes ownership of a nonblocking
-// seqpacket listener, including on failure. Borrows stop_fd: readable/HUP requests
-// shutdown. Only this dispatcher may close/reuse its endpoints. Joins workers and
-// retires every ledger before returning 0 or an errno value. Private-state
-// corruption/pthread invariant failure terminates the service process.
+/**
+ * Runs on the calling dispatcher thread. Takes ownership of a nonblocking
+ * seqpacket listener, including on failure. Borrows stop_fd: readable/HUP requests
+ * shutdown. Only this dispatcher may close/reuse its endpoints. Joins workers and
+ * retires every ledger before returning 0 or an errno value. Private-state
+ * corruption/pthread invariant failure terminates the service process.
+ */
 int run_service(int listener, int stop_fd, const Config& config, Statistics& statistics);
 
-// Source-compatible entry point; the dispatcher negotiates copied/shared mode.
+/**
+ * Source-compatible entry point; the dispatcher negotiates copied/shared mode.
+ */
 inline int run_copied_service(int listener, int stop_fd, const Config& config,
                               Statistics& statistics) {
     return run_service(listener, stop_fd, config, statistics);
@@ -114,21 +118,27 @@ struct Session {
     Transport transport{Transport::copied};
 };
 
-// Bounded setup primitive used by ServiceClient (client.hpp). Returns a new
-// nonblocking CLOEXEC endpoint or -1/errno. Both peers authenticate creation
-// credentials; the client requires the launcher's exact service PID and explicit
-// expected UID (UINT32_MAX preserves the same-UID default).
+/**
+ * Bounded setup primitive used by ServiceClient (client.hpp). Returns a new
+ * nonblocking CLOEXEC endpoint or -1/errno. Both peers authenticate creation
+ * credentials; the client requires the launcher's exact service PID and explicit
+ * expected UID (UINT32_MAX preserves the same-UID default).
+ */
 int connect_copied(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
                    unsigned timeout_ms = 2000, uid_t expected_uid = UINT32_MAX);
 
-// Shared setup uses the same authentication/deadline and maps the two offered
-// objects before READY. Requires an empty pool. Failure rolls back new mappings.
+/**
+ * Shared setup uses the same authentication/deadline and maps the two offered
+ * objects before READY. Requires an empty pool. Failure rolls back new mappings.
+ */
 int connect_shared(int scope, const char* name, uint64_t instance, pid_t server, Session& session,
                    SharedPool& pool, uint32_t payload_bytes = max_slot_bytes,
                    unsigned timeout_ms = 2000, uid_t expected_uid = UINT32_MAX);
 
-// DONTWAIT receive with no ancillary room: kernel drops offered references;
-// any payload/control truncation fails with EINVAL. No received FDs can leak.
+/**
+ * DONTWAIT receive with no ancillary room: kernel drops offered references;
+ * any payload/control truncation fails with EINVAL. No received FDs can leak.
+ */
 ssize_t receive_copied(int fd, void* bytes, size_t capacity);
 uint64_t monotonic_ns();
 

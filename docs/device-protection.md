@@ -1562,7 +1562,7 @@ Historical passes and local evidence paths are consolidated in
 ## Reviewed userspace hardware authority
 
 The common group gate and its EDU provider now connect the P1–P4 mechanisms to
-userspace grants. The [general v1 sequence](#implementation-sequence-and-acceptance-gates)
+userspace grants. The [general v1 sequence](device-protection.md#implementation-sequence-and-acceptance-gates)
 has functional qualification for the fixed two-EDU VT-d provider. Catalog-scoped
 manager views, fixed grant-owned arenas, local
 status/ARM, independent device/fault workers, queued completion ownership and

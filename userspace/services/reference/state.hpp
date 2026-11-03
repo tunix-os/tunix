@@ -13,8 +13,10 @@ struct Usage {
     uint64_t responses{};
 };
 
-// Aggregate across connections. The same private lock must cover this budget and
-// all ledgers using it. This accounts reservations, not allocator/kernel charges.
+/**
+ * Aggregate across connections. The same private lock must cover this budget and
+ * all ledgers using it. This accounts reservations, not allocator/kernel charges.
+ */
 class Budget {
 public:
     explicit Budget(Usage limit) : limit_(limit) {}
@@ -41,13 +43,15 @@ struct Entry {
     bool acknowledged{};
 };
 
-// Caller owns synchronization and backing storage. No allocations, syscalls,
-// queue pointers or implicit cleanup. Entries are the bounded job/completion
-// ledger: queued entries are claimable, terminal entries are sendable.
-// Copy/validate input outside the lock between prepare and accept. After local
-// cleanup, reject preparation or discard disconnected entries under the lock.
-// finish is called only after the worker's last buffer access. Retire all entries
-// before destroying this object or its Budget; never copy a live ledger.
+/**
+ * Caller owns synchronization and backing storage. No allocations, syscalls,
+ * queue pointers or implicit cleanup. Entries are the bounded job/completion
+ * ledger: queued entries are claimable, terminal entries are sendable.
+ * Copy/validate input outside the lock between prepare and accept. After local
+ * cleanup, reject preparation or discard disconnected entries under the lock.
+ * finish is called only after the worker's last buffer access. Retire all entries
+ * before destroying this object or its Budget; never copy a live ledger.
+ */
 class Ledger {
 public:
     Ledger(Budget& budget, Identity identity, uint32_t slots, uint32_t slot_bytes);
@@ -58,7 +62,7 @@ public:
     Result reject_preparation(Key key);
     Result accept(Key key);
     Result claim(Key key, uint64_t monotonic_now);
-    // Sole executing owner, before any effect/publication: a definitive EAGAIN
+    ///< Sole executing owner, before any effect/publication: a definitive EAGAIN
     // may return a claim to the queue. Never use after an ambiguous submission.
     Result requeue_unstarted(Key key);
     Result cancel(Key key);

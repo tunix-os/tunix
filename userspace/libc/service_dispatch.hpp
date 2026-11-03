@@ -4,13 +4,15 @@
 #include <tunix/abi.h>
 
 namespace tunix::dispatch {
-// Only the first two states authorize another implementation to try the call.
-// A published request with unknown completion must never be replayed.
+/**
+ * Only the first two states authorize another implementation to try the call.
+ * A published request with unknown completion must never be replayed.
+ */
 enum class State { not_submitted, rejected_without_effects, completed, unknown };
 
 struct Result {
     State state = State::not_submitted;
-    long value = 0; // Native result: nonnegative bytes or negative errno.
+    long value = 0; ///< Native result: nonnegative bytes or negative errno.
 
     static Result completed(long value) {
         return {State::completed, value};
@@ -35,9 +37,11 @@ struct Adapter {
     Result (*write)(void*, const void*, size_t);
 };
 
-// Per-thread cache, bounded by the current kernel descriptor limit. Each adapter
-// has its own row, avoiding a torn {adapter, pointer} pair during signal reentry.
-// Only atomic scalar operations touch cache metadata; no allocation or locks.
+/**
+ * Per-thread cache, bounded by the current kernel descriptor limit. Each adapter
+ * has its own row, avoiding a torn {adapter, pointer} pair during signal reentry.
+ * Only atomic scalar operations touch cache metadata; no allocation or locks.
+ */
 template <size_t Count> class Dispatcher {
     static_assert(Count && Count <= 8);
     static constexpr unsigned descriptors = 256;
@@ -94,7 +98,7 @@ public:
                 continue;
             const auto result = writing ? adapter.write(control, input, bytes)
                                         : adapter.read(control, output, bytes);
-            // After selecting an enrolled backend, fallback goes to the native
+            ///< After selecting an enrolled backend, fallback goes to the native
             // operation, never to a second independently probed service.
             switch (result.state) {
             case State::not_submitted:

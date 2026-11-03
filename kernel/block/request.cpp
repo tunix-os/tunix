@@ -8,6 +8,7 @@ Error validate(const Geometry& geometry, const Request& request) {
     if (!geometry.sectors || !geometry.max_sectors ||
         (geometry.sector_bytes != 512 && geometry.sector_bytes != 4096))
         return Error::invalid;
+    // Flush has no payload or sector range; FIFO ordering supplies its fence.
     if (request.operation == Operation::flush) {
         if (request.lba || request.sectors || request.bytes)
             return Error::invalid;
@@ -18,6 +19,7 @@ Error validate(const Geometry& geometry, const Request& request) {
     if (!request.sectors || request.sectors > geometry.max_sectors ||
         request.bytes != uint64_t(request.sectors) * geometry.sector_bytes)
         return Error::invalid;
+    // Subtraction avoids overflow in lba + sectors near the device limit.
     if (request.lba >= geometry.sectors || request.sectors > geometry.sectors - request.lba)
         return Error::range;
     if (request.operation == Operation::write && !geometry.writable)
@@ -53,6 +55,8 @@ bool Lifecycle::cancel(uint64_t generation) {
     return true;
 }
 
+// A software timeout cannot prove DMA stopped. Keep the request charged until
+// the driver supplies retirement proof, rather than retrying an uncertain write.
 bool Lifecycle::quarantine(uint64_t generation) {
     if (!live(generation) || state_ != State::active)
         return false;

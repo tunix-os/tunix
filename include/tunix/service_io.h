@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-/* Kernel-owned binding authority. Peer-writable protocol pages never supply
+/** Kernel-owned binding authority. Peer-writable protocol pages never supply
  * trusted client pointers. Layout is shared by the first direct adapters. */
 struct tunix_service_control_page {
     uint32_t open, waiter;
@@ -9,7 +9,7 @@ struct tunix_service_control_page {
     uint32_t descriptor, rights, flags, reserved;
 };
 
-/* Native enrollment/wait API. Interface IDs select protocols, never authority.
+/** Native enrollment/wait API. Interface IDs select protocols, never authority.
  * ENROLL uses descriptor and zero identity/control/sequence; WAIT/KICK use the
  * returned interface/identity, descriptor=-1 and control=0. RELEASE uses the same
  * fields with sequence=0 and retires only this process-owned binding, not its FD. All reserved fields

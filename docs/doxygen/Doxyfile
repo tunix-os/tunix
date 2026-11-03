@@ -1,0 +1,26 @@
+PROJECT_NAME           = Tunix
+PROJECT_BRIEF          = "Native x86-64 kernel and isolated userspace services"
+OUTPUT_DIRECTORY      = "$(TUNIX_DOC_OUTPUT)"
+INPUT                 = third_party/uacpi/README.tunix.md third_party/monocypher/README.tunix.md qemu/README.tunix.md docs kernel include/tunix userspace/libc userspace/ldso userspace/services userspace/include
+RECURSIVE             = YES
+FILE_PATTERNS         = *.md *.hpp *.h *.cpp *.c
+EXCLUDE_PATTERNS       = */upstream/* */docs/doxygen/*
+USE_MDFILE_AS_MAINPAGE = docs/index.md
+MARKDOWN_SUPPORT      = YES
+EXTRACT_ALL           = YES
+EXTRACT_PRIVATE       = NO
+EXTRACT_STATIC        = YES
+SOURCE_BROWSER        = YES
+INLINE_SOURCES        = NO
+STRIP_FROM_PATH       = "$(TUNIX_DOC_ROOT)"
+FULL_PATH_NAMES       = YES
+GENERATE_HTML         = YES
+GENERATE_TREEVIEW     = YES
+GENERATE_LATEX        = NO
+HAVE_DOT              = NO
+QUIET                 = YES
+WARN_IF_UNDOCUMENTED  = NO
+WARN_LOGFILE          = "$(TUNIX_DOC_OUTPUT)/warnings.log"
+ENABLE_PREPROCESSING  = YES
+MACRO_EXPANSION        = NO
+PREDEFINED            = __cplusplus=202002L

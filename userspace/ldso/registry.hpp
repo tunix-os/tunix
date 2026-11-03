@@ -3,8 +3,11 @@
 #include <stddef.h>
 
 namespace tunix::loader {
-// Caller supplies synchronization. This ledger owns no mappings and never calls
-// application code; mapping/constructor transactions use its explicit phases.
+/**
+ * Caller supplies synchronization. This ledger owns no mappings and never calls
+ * application code; mapping/constructor transactions use its explicit phases.
+ */
+/** Bounded module/handle ledger; external synchronization owns all transactions. */
 class Registry {
 public:
     static constexpr unsigned capacity = 64, handle_capacity = 256;
@@ -49,6 +52,7 @@ public:
         return true;
     }
 
+    /// Compute transitive dependency reachability; each bit names a module slot.
     uint64_t closure(uint64_t roots) const {
         for (;;) {
             auto next = roots;
@@ -94,6 +98,7 @@ public:
         return 0;
     }
 
+    /// Resolve a live handle incarnation; return -1 for a stale or unknown token.
     int lookup(uint64_t identity) const {
         if (identity)
             for (const auto& h : handles_)
@@ -142,6 +147,7 @@ public:
         return true;
     }
 
+    /// Include permanent, referenced, TLS-pinned and transitioning modules as roots.
     uint64_t reachable() const {
         uint64_t roots = 0;
         for (unsigned i = 0; i < capacity; ++i) {
@@ -174,7 +180,7 @@ public:
         if (m.identity != identity || (m.phase != Phase::staging && m.phase != Phase::finalizing) ||
             m.references || m.tls_destructors || m.permanent)
             return false;
-        // A rollback caller retires its complete staging transaction together;
+        ///< A rollback caller retires its complete staging transaction together;
         // a finalizer's dependencies remain pinned until this exact retirement.
         m = {};
         return true;

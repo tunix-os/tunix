@@ -1,8 +1,8 @@
 # N100 physical handoff checkpoint
 
-Objective: enable and validate VT-d on the AZW MINI S / Intel N100 while keeping
-firmware scanout alive, then replace this temporary arrangement with a native
-graphics driver behind Tunix service isolation. Do not stop at diagnostics alone.
+Controlled VT-d activation on the AZW MINI S / Intel N100 is qualified with
+restricted firmware scanout. A native graphics driver behind service isolation
+remains future work; this report does not authorize general device assignment.
 
 ## Decisions
 
@@ -12,8 +12,8 @@ graphics driver behind Tunix service isolation. Do not stop at diagnostics alone
   unexpected DMA. This is not a proof of every SMM path or general assignment.
 - Keep controller protocols under `kernel/drivers/`, board policy/quirks under
   `kernel/platform/`, and generic scope/tables/queues in `kernel/iommu/`.
-- Capture through Linkr; no serial or native USB keyboard. User resets to Linux
-  when another payload is needed. Transcribe useful evidence, preserve concise
+- Capture through Linkr; no serial channel is available. Native USB shell input
+  and ACPI reboot/shutdown are now qualified; see n100-hardware.md. Transcribe useful evidence, preserve concise
   verified results in docs, then delete screenshots and obsolete OCR data.
 
 ## Completed
@@ -42,7 +42,7 @@ Recording `zajdx9wx` proves both VT-d engines enabled (GSTS c4000000), both
 interrupt remappers enabled (GSTS c7000000), userspace startup and WAITPKG timing/
 store-wake success with live framebuffer/replay. Exact readbacks and limits are
 recorded in n100-hardware.md. No physical userspace device grants were issued.
-The N100 remains in Tunix; no further reset is needed to preserve this result.
+Inspect the current machine state before deployment; this report records a past boot.
 
 The blocker was HPET routing selector bit 14 being hardwired on for message-only
 timers. drivers/timer/hpet_handoff.cpp now clears/verifies the actual interrupt
@@ -56,10 +56,7 @@ All devices stay retained, graphics alone receives the exact reserved mapping.
 
 The source organization, provider and fixes are recorded with the native activation
 evidence; consult git history for the checkpoint commit.
-HTTP staging server is stopped. Previous remote payload remains available as
-.before-activation; default GRUB entry unchanged. Retain useful Linux PCI/AML
-references and compact verified summaries. Both recordings were transcribed and
-verified; screenshots and OCR scratch have been deleted.
+Recordings were transcribed and verified; screenshots and OCR scratch were deleted.
 
 Further qualification is distinct from this milestone: forbidden traffic/fault
 injection on hardware, repeated/longer boots, SMM behavior, actual native drivers

@@ -168,7 +168,8 @@ WAITPKG/MWAITX, common-TSC qualification/frequency, RAM address ceiling, framebu
 geometry/address, ACPI root/IOAPICs, ECAM windows, DMAR/IVRS presence, PCI discovery
 state/counts and actual DMA/IRQ remapping activation. This is a fixed snapshot,
 not a live monitor. CPU feature advertisement is explicitly distinct from CPL3
-wait-helper qualification; physical ownership is still unqualified. No new
+wait-helper qualification. Physical handoff is qualified only for the reviewed
+N100 provider described in [the hardware report](n100-hardware.md). No new
 configuration reads/writes or AML evaluation are performed for presentation.
 Detailed firmware/device records remain available in the transcript pages.
 
@@ -176,7 +177,9 @@ Detailed firmware/device records remain available in the transcript pages.
 framebuffer pixels with no serial device. The AMD-host run retained all first-cycle
 transcript pages and verified the advertised wait features and inactive remapping
 labels; evidence is in `build/diagnostic/overview-results`. The diagnostic GPR
-instruction audit passed. Native N100/WAITPKG execution remains pending.
+instruction audit passed. Native N100 common-TSC, WAITPKG and controlled VT-d
+activation subsequently passed; see [the hardware report](n100-hardware.md) for
+the exact payloads, readbacks and limitations.
 
 ## Linkr recorder
 

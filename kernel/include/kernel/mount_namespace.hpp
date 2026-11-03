@@ -6,40 +6,51 @@ struct MountNamespace;
 constexpr unsigned max_mount_namespaces = 32;
 constexpr unsigned max_retained_mount_views = 2048;
 
-// Trusted kernel API only. No userspace mount/join authority, propagation policy,
-// process switching or implicit import of legacy mounts is granted here.
-// Final release is sleepable thread context, without external topology locks.
-// Every call requires an existing owning namespace reference. Namespace IDs are
-// observations, never join capabilities; identities are never recycled.
+/**
+ * Trusted kernel API only. No userspace mount/join authority, propagation policy,
+ * process switching or implicit import of legacy mounts is granted here.
+ * Final release is sleepable thread context, without external topology locks.
+ * Every call requires an existing owning namespace reference. Namespace IDs are
+ * observations, never join capabilities; identities are never recycled.
+ */
 long create_mount_namespace(const Path& backing_root, MountNamespace*& result,
                             unsigned restrictions = 0);
 void retain(MountNamespace&);
 void release(MountNamespace*);
+/// Return an observation identity, not a capability authorizing entry.
 uint64_t namespace_identity(const MountNamespace&);
+/// Return an owning root path in this exact attachment tree.
 Path namespace_root(MountNamespace&);
 long namespace_attach(MountNamespace&, const Path& covered, const Path& backing_root, Path& result,
                       unsigned restrictions = 0);
+/// Withdraw an attachment; retained paths continue to pin its old backing.
 long namespace_detach(MountNamespace&, const Path& attachment);
 long namespace_resolve(MountNamespace&, const Path& base, const char*, Path& result,
                        const security::Credentials* = nullptr, bool confined = false,
                        bool follow_final = true);
 long namespace_path(MountNamespace&, const Path&, char*, size_t);
 
-// Irrevocable provider retirement: backing forbids submounts. Scratch capacity
-// must cover max_retained_mount_views and is reserved before provider publication.
-// Root attachments stay as closed roots; ordinary covers detach from every copy.
+/**
+ * Irrevocable provider retirement: backing forbids submounts. Scratch capacity
+ * must cover max_retained_mount_views and is reserved before provider publication.
+ * Root attachments stay as closed roots; ordinary covers detach from every copy.
+ */
 void namespace_retire_backing(Mount&, MountView** scratch);
 bool namespace_has_backing(Mount&);
 long namespace_isolate(MountNamespace&); // Recursively leave all propagation groups.
 
 enum class MountPropagation { private_mount, shared, slave, shared_slave };
-// Trusted propagation control. Master must be a live attachment with a group
-// and identical backing root. IDs alone never authorize membership changes.
+/**
+ * Trusted propagation control. Master must be a live attachment with a group
+ * and identical backing root. IDs alone never authorize membership changes.
+ */
 long namespace_propagation(MountNamespace&, const Path&, MountPropagation, const Path& master = {});
 
-// Outputs must start empty. Failure leaves them empty and source state intact.
-// Capture is coherent; a source edit during preparation yields EAGAIN. Detached
-// or foreign root/cwd paths yield EXDEV; paths are never reconstructed by name.
+/**
+ * Outputs must start empty. Failure leaves them empty and source state intact.
+ * Capture is coherent; a source edit during preparation yields EAGAIN. Detached
+ * or foreign root/cwd paths yield EXDEV; paths are never reconstructed by name.
+ */
 long clone_mount_namespace(MountNamespace&, const Path& root, const Path& cwd,
                            MountNamespace*& result, Path& new_root, Path& new_cwd);
 
@@ -47,10 +58,12 @@ struct MountNamespaceUsage {
     unsigned namespaces, views;
 };
 
-MountNamespaceUsage mount_namespace_usage(); // Quiescent accounting; concurrent fields may differ.
+MountNamespaceUsage mount_namespace_usage(); ///< Quiescent accounting; concurrent fields may differ.
 
-// One-time boot import runs after root/storage selection and before processes.
-// The boot namespace keeps a permanent owner; callers borrow then retain it.
+/**
+ * One-time boot import runs after root/storage selection and before processes.
+ * The boot namespace keeps a permanent owner; callers borrow then retain it.
+ */
 struct BootMount {
     Path root, covered;
 };
@@ -58,9 +71,12 @@ struct BootMount {
 long boot_mount_snapshot(BootMount*, unsigned capacity, unsigned& count);
 long append_legacy_mounts_locked(BootMount*, unsigned capacity, unsigned& count);
 long initialize_boot_namespace();
+/// Borrow the permanently retained boot namespace; retain before storing ownership.
 MountNamespace* boot_mount_namespace();
 
-// Internal VFS lease integration; ancestry exclusion must already be held.
+/**
+ * Internal VFS lease integration; ancestry exclusion must already be held.
+ */
 void namespace_read_lock(MountNamespace&, unsigned& token);
 void namespace_read_unlock(MountNamespace&, unsigned token);
 const MountTopology& namespace_topology_locked(MountNamespace&);

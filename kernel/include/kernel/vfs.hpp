@@ -29,8 +29,10 @@ struct Attributes {
     uint32_t atime = 0, mtime = 0;
 };
 
-// Caller holds the topology writer. Backends prepare all objects before disk
-// publication and atomically update cached ancestry/metadata on success.
+/**
+ * Caller holds the topology writer. Backends prepare all objects before disk
+ * publication and atomically update cached ancestry/metadata on success.
+ */
 struct Mutations {
     long (*create)(Dentry&, const char*, uint32_t mode, uint32_t uid, uint32_t gid, unsigned mask,
                    const char* symlink, Path&);
@@ -40,28 +42,30 @@ struct Mutations {
     long (*attributes)(Node&, const Attributes&);
 };
 
-// Namespace operations may block and return backend errors. Future service
-// adapters can provide these operations without changing pathname semantics.
+/**
+ * Namespace operations may block and return backend errors. Future service
+ * adapters can provide these operations without changing pathname semantics.
+ */
 struct Filesystem {
     const char* name;
     long (*lookup)(Dentry&, const char*, Path&);
-    // Copy name, inode and next cookie under the backend directory lock.
+    ///< Copy name, inode and next cookie under the backend directory lock.
     long (*entry)(File&, int64_t, tunix_dirent&);
-    bool mountable = false;   // Explicit kernel backend publication, never user authority.
-    bool mountpoints = false; // Stable dentry identity required for cover edges.
+    bool mountable = false;   ///< Explicit kernel backend publication, never user authority.
+    bool mountpoints = false; ///< Stable dentry identity required for cover edges.
     // Published authorization/stat state must be coherent and cached. These
     // callbacks cannot perform I/O or allocate; null retains the mode-only path.
     bool (*authorize)(const Node&, const security::Credentials&, unsigned) = nullptr;
     void (*metadata)(const Node&, tunix_stat&) = nullptr;
-    // May block under the resolver's topology read lease. Return the exact
+    ///< May block under the resolver's topology read lease. Return the exact
     // target length (without NUL) or a negative errno; never truncate.
     long (*readlink)(const Node&, char*, size_t) = nullptr;
-    // Zero on a complete read, negative errno on failure.
+    ///< Zero on a complete read, negative errno on failure.
     // Explicit executable-image admission. Metadata and bytes stay immutable
     // while the owning Path is pinned. Writable backends need an execution lease
     // before implementing this contract; ordinary read() alone is insufficient.
     long (*image_read)(const Node&, uint64_t, void*, size_t) = nullptr;
-    // Mutable sources atomically authorize/capture metadata and exclude writable
+    ///< Mutable sources atomically authorize/capture metadata and exclude writable
     // open descriptions. Final end runs on the image reclaimer before Path release.
     long (*image_begin)(const Node&, const security::Credentials*, unsigned,
                         ImageMetadata&) = nullptr;
@@ -70,8 +74,10 @@ struct Filesystem {
     long (*acl)(Node&, bool defaults, security::PosixAcl&, bool set, bool clear_setgid) = nullptr;
 };
 
-// Backends see kernel staging buffers and a checked transfer adapter, never a
-// raw user address. Future RPC backends can replace operations behind a file.
+/**
+ * Backends see kernel staging buffers and a checked transfer adapter, never a
+ * raw user address. Future RPC backends can replace operations behind a file.
+ */
 struct Transfer {
     void* context;
     bool (*out)(void*, size_t, const void*, size_t);
@@ -85,11 +91,11 @@ struct Operations {
     void (*release)(File&);
     unsigned (*ready)(File&) = nullptr;
     ipc::PollSource* (*source)(File&) = nullptr;
-    // Overrides node metadata for per-open snapshots; also supplies anonymous metadata.
+    ///< Overrides node metadata for per-open snapshots; also supplies anonymous metadata.
     // Must not block or mutate the file position.
     void (*stat)(File&, tunix_stat&) = nullptr;
-    bool write_empty = false;  // Message sockets may enqueue an empty record.
-    bool transferable = false; // Anonymous leaf objects only; no outgoing file references.
+    bool write_empty = false;  ///< Message sockets may enqueue an empty record.
+    bool transferable = false; ///< Anonymous leaf objects only; no outgoing file references.
     // Nonblocking callback after table unlock. Final descriptor removal sets
     // File::slots' closing bit before unlocking; operation pins cannot reopen it.
     void (*close_last)(File&) = nullptr;
@@ -99,13 +105,13 @@ struct Operations {
     long (*sync)(File&) = nullptr;
     long (*read_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
     long (*write_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
-    // Nonfailing post-publication notification, outside namespace/table locks.
+    ///< Nonfailing post-publication notification, outside namespace/table locks.
     // Unlike open(), this never runs for a descriptor installation rollback.
     void (*opened)(File&, unsigned) = nullptr;
-    // Fallible preparation after pathname authorization/topology unlock, before
+    ///< Fallible preparation after pathname authorization/topology unlock, before
     // descriptor publication. The owning Path pins the resolved object across
     // rename/detach. Service backends may wait here without namespace/table locks;
-    // release() must reclaim partial state on any failure. Unlike opened(), this
+    ///< release() must reclaim partial state on any failure. Unlike opened(), this
     // runs before the descriptor is visible and cannot report success early.
     long (*open_unlocked)(File&, unsigned, const security::Credentials&) = nullptr;
 };
@@ -125,7 +131,7 @@ struct File {
     thread::Mutex position_lock;
     thread::WaitQueue position_changed;
     bool position_busy = false;
-    thread::Mutex flags_lock; // Serializes flag changes with checked attribute snapshots.
+    thread::Mutex flags_lock; ///< Serializes flag changes with checked attribute snapshots.
     int64_t position = 0;
     uint32_t flags = 0;
     void* context = nullptr;
@@ -138,22 +144,24 @@ struct Descriptor {
     File* file = nullptr;
     uint64_t rights = 0;
     bool close_on_exec = false;
-    bool reserved = false; // Unpublished multi-FD creation; excluded from fork.
+    bool reserved = false; ///< Unpublished multi-FD creation; excluded from fork.
 };
 
 struct Files {
     thread::Mutex enrollment_gate;
-    unsigned service_bindings = 0; // Atomic hint; authority gate serializes actual bindings.
+    unsigned service_bindings = 0; ///< Atomic hint; authority gate serializes actual bindings.
     unsigned references = 1;
-    unsigned process_owners = 1; // Includes unpublished process creation reservations.
-    SpinLock lock;               // Lookup/publication only; never held across backend calls.
+    unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
+    SpinLock lock;               ///< Lookup/publication only; never held across backend calls.
     Descriptor initial[initial_descriptors]{};
     Descriptor* entries = initial;
-    unsigned capacity = initial_descriptors; // Grows under lock, never shrinks.
+    unsigned capacity = initial_descriptors; ///< Grows under lock, never shrinks.
 };
 
-// Every successful lookup returns an owning path. Backends must pin results
-// while holding their directory lock; callers never receive an unowned lookup.
+/**
+ * Every successful lookup returns an owning path. Backends must pin results
+ * while holding their directory lock; callers never receive an unowned lookup.
+ */
 bool initialize();
 #if TUNIX_SELF_TESTS
 void namespace_self_test();
@@ -178,23 +186,31 @@ void retain(Files& files);
 void release(Files* files);
 bool attach_console(Files& files, MountNamespace* space = nullptr);
 void close_exec(Files& files);
-// Check authority and pin in the same table transaction. A successful pin
-// admits the operation even if the slot is subsequently closed or restricted.
+/**
+ * Check authority and pin in the same table transaction. A successful pin
+ * admits the operation even if the slot is subsequently closed or restricted.
+ */
 long get(Files& files, int descriptor, uint64_t required, File*& result);
-// Adds table references only after successful checked pair copyout. The caller
-// retains its original file references on both success and failure.
+/**
+ * Adds table references only after successful checked pair copyout. The caller
+ * retains its original file references on both success and failure.
+ */
 long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer);
 constexpr unsigned max_transfer_descriptors = 4;
 long install_reference(Files& files, File& file, bool cloexec);
 long pin_description(Files& files, int descriptor, uint64_t rights, Descriptor& result);
 long get_transfer(Files& files, int descriptor, Descriptor& result);
-// May install fewer than requested at the FD ceiling. Callback copies all user
-// results before publication; false rolls reservations back without consuming refs.
+/**
+ * May install fewer than requested at the FD ceiling. Callback copies all user
+ * results before publication; false rolls reservations back without consuming refs.
+ */
 long install_received(Files& files, const Descriptor* descriptions, unsigned count, bool cloexec,
                       bool (*copyout)(void*, const int*, unsigned), void* context);
 
-// Exact-count reserved publication for authority transactions. reserve may allocate;
-// commit/cancel only take the table lock and may run under an owner state lock.
+/**
+ * Exact-count reserved publication for authority transactions. reserve may allocate;
+ * commit/cancel only take the table lock and may run under an owner state lock.
+ */
 struct Reservation {
     int slots[max_transfer_descriptors]{};
     unsigned count = 0;
@@ -222,12 +238,16 @@ long ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t value);
 long seek(File& file, int64_t offset, int origin);
 long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space = nullptr);
 
-// Serialize offsets across I/O without holding a mutex across backend waits or
-// user copies. Caller pins the File and balances every successful reservation.
+/**
+ * Serialize offsets across I/O without holding a mutex across backend waits or
+ * user copies. Caller pins the File and balances every successful reservation.
+ */
 bool position_begin(File&, int64_t&);
 void position_end(File&, int64_t);
 
-// A short process-context mutex acquisition may yield, but must observe pending
-// signals/termination. Stream operations never retain this guard while waiting.
+/**
+ * A short process-context mutex acquisition may yield, but must observe pending
+ * signals/termination. Stream operations never retain this guard while waiting.
+ */
 bool lock(thread::Mutex& mutex);
 }

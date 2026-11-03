@@ -5,7 +5,9 @@
 
 namespace service_reference {
 
-// Private, post-READY protocol; setup/SCM_RIGHTS is a separate runtime contract.
+/**
+ * Private, post-READY protocol; setup/SCM_RIGHTS is a separate runtime contract.
+ */
 constexpr uint16_t protocol_version = 1;
 constexpr size_t wire_size = 80;
 constexpr uint32_t max_inline = 1024;
@@ -29,7 +31,9 @@ struct Key {
     uint32_t slot;
 };
 
-// Host representation only. Encode each field explicitly, never memcpy this object.
+/**
+ * Host representation only. Encode each field explicitly, never memcpy this object.
+ */
 struct Record {
     Kind kind{};
     Identity identity{};
@@ -43,8 +47,10 @@ struct Record {
 };
 
 bool valid_record(const Record& record);
-// Payload is separately copied by the caller. Encoding writes only the header;
-// decoding requires the exact complete record size and leaves output intact on error.
+/**
+ * Payload is separately copied by the caller. Encoding writes only the header;
+ * decoding requires the exact complete record size and leaves output intact on error.
+ */
 bool encode_header(const Record& record, void* bytes, size_t capacity);
 bool decode_record(const void* bytes, size_t size, Identity expected, Record& record);
 bool next_generation(uint64_t current, uint64_t& next);
@@ -61,9 +67,11 @@ struct Setup {
     Transport transport{Transport::copied};
 };
 
-// Operation mask 3. Copied mode 1 has no handles; shared mode 2 OFFER
-// carries input then output. Shared slot stride is payload_bytes rounded to 4096.
-// HELLO names the expected instance with connection=0; OFFER/READY name both.
+/**
+ * Operation mask 3. Copied mode 1 has no handles; shared mode 2 OFFER
+ * carries input then output. Shared slot stride is payload_bytes rounded to 4096.
+ * HELLO names the expected instance with connection=0; OFFER/READY name both.
+ */
 bool encode_setup(const Setup& setup, void* bytes, size_t capacity);
 bool decode_setup(const void* bytes, size_t size, Setup& setup);
 

@@ -451,3 +451,13 @@ implements private/shared/slave propagation; delegated compatibility publication
 is fixed to read-only, non-executable `/proc` and `/sys` trees. See
 [observation compatibility](docs/observation-compatibility.md) for APIs, bounds, existing-root setup
 and validation. This subset does not claim full Linux proc/sys compatibility.
+
+
+## Developer documentation
+
+Run `make docs` (alias `make doxygen`) to generate the API reference, source browser
+and Markdown guides at `build/docs/html/index.html`. Doxygen must be installed;
+no VM or kernel build is required. `DOCS_OUTPUT` overrides the destination.
+Start with [the guide index](docs/index.md), [architecture overview](docs/architecture-overview.md)
+and [development workflow](docs/development.md). Public header comments document
+caller obligations; subsystem guides retain detailed contracts and validation.

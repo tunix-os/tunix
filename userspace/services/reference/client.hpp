@@ -4,6 +4,7 @@
 
 namespace service_reference {
 
+/** Connection identity and request key; tokens must not be replayed on reconnect. */
 struct RequestToken {
     Identity identity{};
     Key key{};
@@ -11,18 +12,21 @@ struct RequestToken {
 
 enum class RequestState : uint8_t { submitted, accepted, terminal, rejected, unknown };
 
+/** Observation snapshot; terminal state and acceptance are distinct protocol facts. */
 struct RequestResult {
     RequestState state{};
     bool accepted{};
     Outcome outcome{};
     uint32_t size{};
-    // Copied private output or read-only shared output, valid until release/destruction.
+    ///< Copied private output or read-only shared output, valid until release/destruction.
     const uint8_t* data{};
 };
 
-// One event-loop owner, no concurrent calls (including close/destruction), no
-// signal-handler calls. Fixed storage, no per-request allocation. Never replay.
-// A client object connects once; reconnect uses a fresh object and fresh tokens.
+/**
+ * One event-loop owner, no concurrent calls (including close/destruction), no
+ * signal-handler calls. Fixed storage, no per-request allocation. Never replay.
+ * A client object connects once; reconnect uses a fresh object and fresh tokens.
+ */
 class ServiceClient {
 public:
     ServiceClient() = default;
@@ -37,33 +41,38 @@ public:
                        uint32_t payload_bytes = max_slot_bytes, unsigned timeout_ms = 2000,
                        uid_t expected_uid = UINT32_MAX);
 
-    // Borrow for poll only. No external receive/send/close or inherited users.
+    ///< Borrow for poll only. No external receive/send/close or inherited users.
     int descriptor() const {
         return fd_;
     }
-    ServiceNode peer() const { return {peer_pid_, session_.identity.instance}; }
+
+    /// Authenticated immediate peer, not proof of a complete distributed wait chain.
+    ServiceNode peer() const {
+        return {peer_pid_, session_.identity.instance};
+    }
+
     // Owner-only metadata, not a transport-readiness or successful-send promise.
     unsigned available() const;
     bool idle() const;
 
-    // Nonblocking publication. Success creates a token, not proof of acceptance.
+    ///< Nonblocking publication. Success creates a token, not proof of acceptance.
     // An ambiguous send closes the connection and creates an UNKNOWN token.
     // EAGAIN/validation failure leaves token and request/slot ownership unchanged.
     int submit(Operation operation, const void* input, uint32_t input_size,
                uint32_t output_capacity, RequestToken& token, uint64_t start_deadline = 0);
     int inspect(RequestToken token, RequestResult& result) const;
-    // Drain a bounded batch, correlating all requests; consume queued replies
+    ///< Drain a bounded batch, correlating all requests; consume queued replies
     // before EOF. A protocol/transport failure preserves known final results.
     int dispatch();
-    // Absolute CLOCK_MONOTONIC deadline, zero for infinite. ETIMEDOUT/EINTR
+    ///< Absolute CLOCK_MONOTONIC deadline, zero for infinite. ETIMEDOUT/EINTR
     // end only this call: token, slot, output and any acceptance remain owned.
     // Returns 0 for terminal/rejected/unknown; inspect result.state explicitly.
     int wait(RequestToken token, RequestResult& result, uint64_t deadline = 0);
     int cancel(RequestToken token);
-    // Final requests only. EAGAIN preserves ownership for retry. A terminal
+    ///< Final requests only. EAGAIN preserves ownership for retry. A terminal
     // sends RELEASE before local slot reuse; rejected/unknown need no wire record.
     int release(RequestToken token);
-    // Explicit local abandonment; unresolved requests become unknown. Unlike
+    ///< Explicit local abandonment; unresolved requests become unknown. Unlike
     // dispatch/EOF this does not drain queued replies. Known finals are retained.
     void abandon();
 #if TUNIX_PERF_TESTS
@@ -98,7 +107,9 @@ private:
     Pending pending_[max_slots]{};
 };
 
-// Source compatibility for the original copied-only API.
+/**
+ * Source compatibility for the original copied-only API.
+ */
 using CopiedClient = ServiceClient;
 
 }

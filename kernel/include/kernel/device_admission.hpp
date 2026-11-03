@@ -18,10 +18,12 @@ struct RegisterRegion {
     bool writable = false;
 };
 
-// Kernel-owned, immutable policy, never a userspace manifest. All exposed pages
-// and their indirect/command effects are one reviewed authority profile. Requests
-// can narrow enforced DMA/IRQ limits, not invent byte-level register permissions.
-// Device-specific handoff/retirement procedures remain trusted adapter code.
+/**
+ * Kernel-owned, immutable policy, never a userspace manifest. All exposed pages
+ * and their indirect/command effects are one reviewed authority profile. Requests
+ * can narrow enforced DMA/IRQ limits, not invent byte-level register permissions.
+ * Device-specific handoff/retirement procedures remain trusted adapter code.
+ */
 struct DevicePolicy {
     uint64_t id = 0;
     uint16_t vendor = 0, device = 0;
@@ -29,7 +31,7 @@ struct DevicePolicy {
     uint8_t revision_first = 0, revision_last = 0;
     const RegisterRegion* regions = nullptr;
     size_t region_count = 0;
-    const char* effects = nullptr; // Review description, not an executable filter.
+    const char* effects = nullptr; ///< Review description, not an executable filter.
     DeviceLimits limits{};
 };
 
@@ -37,8 +39,10 @@ bool valid_policy(const DevicePolicy&);
 bool matches(const DevicePolicy&, const pci::Function&);
 bool within(const DeviceLimits& requested, const DeviceLimits& ceiling);
 
-// One delegated group/profile. The runtime must pin and authenticate its manager
-// incarnation/image; these kernel-only values do not authenticate a syscall.
+/**
+ * One delegated group/profile. The runtime must pin and authenticate its manager
+ * incarnation/image; these kernel-only values do not authenticate a syscall.
+ */
 struct GroupAuthority {
     uint64_t epoch = 0, manager = 0;
     uint16_t group = 0;
@@ -52,14 +56,16 @@ struct UnitIdentity {
     bool operator==(const UnitIdentity&) const = default;
 };
 
-// Read-only trusted evidence check for EVERY member, including blocked siblings.
-// Verify current firmware/config/resource ownership, complete requester aliases,
-// consumed whole-unit handoff, healthy translation/IRQ protection, policy effects
-// and region extents. Diagnostic capability coverage needs explicit review.
-// Unexposed members must be exclusively handed over and remain blocked. Return
-// the pinned engine identity; cross-engine groups are rejected by the common code.
-// No hardware mutation, acquisition, reentry or userspace assertions here. The
-// caller serializes against changes in this evidence through final publication.
+/**
+ * Read-only trusted evidence check for EVERY member, including blocked siblings.
+ * Verify current firmware/config/resource ownership, complete requester aliases,
+ * consumed whole-unit handoff, healthy translation/IRQ protection, policy effects
+ * and region extents. Diagnostic capability coverage needs explicit review.
+ * Unexposed members must be exclusively handed over and remain blocked. Return
+ * the pinned engine identity; cross-engine groups are rejected by the common code.
+ * No hardware mutation, acquisition, reentry or userspace assertions here. The
+ * caller serializes against changes in this evidence through final publication.
+ */
 struct AdmissionProvider {
     void* context = nullptr;
     bool (*member)(void*, uint64_t record, const pci::Function&, const pci::CatalogRecord&,
@@ -70,8 +76,10 @@ struct AdmissionProvider {
 enum class AdmissionError { none, invalid, stale, policy, scope, busy, unsupported, protection };
 class GroupClaims;
 
-// Caller-owned and nonmovable. Pins to policy/catalog/lifecycle/engine and cleanup
-// ownership must outlive this record. Destruction never releases an owned group.
+/**
+ * Caller-owned and nonmovable. Pins to policy/catalog/lifecycle/engine and cleanup
+ * ownership must outlive this record. Destruction never releases an owned group.
+ */
 class GroupLease {
 public:
     constexpr GroupLease() = default;
@@ -97,11 +105,13 @@ private:
     bool closed_ = false;
 };
 
-// One externally serialized ownership index for a pinned immutable catalog.
-// Synchronous control plane only: no allocation, locks or hardware writes inside.
-// A lease reserves the entire group before setup. Revalidate before publishing
-// descriptors/starting hardware, under the same ownership serialization. This
-// gate alone grants no MMIO/DMA access and performs no reset.
+/**
+ * One externally serialized ownership index for a pinned immutable catalog.
+ * Synchronous control plane only: no allocation, locks or hardware writes inside.
+ * A lease reserves the entire group before setup. Revalidate before publishing
+ * descriptors/starting hardware, under the same ownership serialization. This
+ * gate alone grants no MMIO/DMA access and performs no reset.
+ */
 class GroupClaims {
 public:
     constexpr GroupClaims() = default;
@@ -110,11 +120,11 @@ public:
     bool initialize(const pci::Discovery&, const pci::Catalog&);
     AdmissionError acquire(const GroupAuthority&, uint64_t record, const DeviceLimits&,
                            AdmissionProvider, Lifecycle&, GroupLease&);
-    // Preparing only; repeat live evidence before committing descriptor or
+    ///< Preparing only; repeat live evidence before committing descriptor or
     // hardware publication. Failure revokes but retains the existing lease.
     AdmissionError revalidate(const GroupAuthority&, AdmissionProvider, GroupLease&);
     bool close(GroupLease&);
-    bool release(GroupLease&); // Bound lifecycle must prove reclamation AND reuse.
+    bool release(GroupLease&); ///< Bound lifecycle must prove reclamation AND reuse.
 
 private:
     const pci::Discovery* discovery_ = nullptr;
@@ -131,8 +141,10 @@ private:
 }
 
 namespace kernel::device {
-// Boot initialization precedes runtime admission. One shared registry for kernel
-// and userspace owners; kernel leases are boot-long, immutable after startup.
+/**
+ * Boot initialization precedes runtime admission. One shared registry for kernel
+ * and userspace owners; kernel leases are boot-long, immutable after startup.
+ */
 GroupClaims& platform_group_claims();
 bool initialize_platform_group_claims();
 }

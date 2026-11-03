@@ -4,9 +4,11 @@
 namespace kernel::thread {
 struct Thread;
 
-// Diagnostic wall-clock accounting, not host CPU residency or fair-policy debt.
-// Histogram bucket b is [2^b, 2^(b+1)) ns; bucket 0 includes zero and the final
-// bucket includes all larger values. Keep exact maxima alongside the buckets.
+/**
+ * Diagnostic wall-clock accounting, not host CPU residency or fair-policy debt.
+ * Histogram bucket b is [2^b, 2^(b+1)) ns; bucket 0 includes zero and the final
+ * bucket includes all larger values. Keep exact maxima alongside the buckets.
+ */
 struct RunStatistics {
     uint64_t scheduled_ns = 0, dispatches = 0, preemptions = 0, migrations = 0, parks = 0;
     uint64_t runnable_ns = 0, runnable_max_ns = 0, runnable_samples = 0;
@@ -33,9 +35,11 @@ struct SchedulerStatistics {
     uint64_t policy_checks = 0, policy_preempts = 0, dispatch_preempts = 0, short_events = 0;
 };
 
-// PERF_TESTS only. A thread snapshot requires the current or a retired thread
-// and an owning lifetime reference. CPU snapshots use a bounded owner-CPU RPC;
-// callers hold no locks, and snapshots are not simultaneous across CPUs.
+/**
+ * PERF_TESTS only. A thread snapshot requires the current or a retired thread
+ * and an owning lifetime reference. CPU snapshots use a bounded owner-CPU RPC;
+ * callers hold no locks, and snapshots are not simultaneous across CPUs.
+ */
 bool run_statistics(Thread&, RunStatistics&);
 bool scheduler_statistics(unsigned cpu, SchedulerStatistics&);
 }
