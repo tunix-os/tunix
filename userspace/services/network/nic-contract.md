@@ -1,6 +1,7 @@
 # NIC SQ/CQ v1 contract draft
 
-N0 specification, not a runtime implementation or published userspace ABI.
+N0 wire specification with N2 queue/control primitives under test; not yet a
+published userspace ABI or enrolled shared transport.
 `nic_contract.hpp` fixes the data records; setup and cancellation use the admitted
 control connection as specified below.
 
@@ -25,7 +26,8 @@ terminal CQE; failed validation that destroys framing instead closes the queue.
 
 Registration fixes buffer object, extent, access direction and attachment. SQEs
 carry only registered IDs and checked offset/length ranges. A lease cannot be in
-flight twice. Registered buffer IDs never repeat within an attachment; exhaustion requires
+flight twice. The initial profile requires strictly increasing nonzero buffer IDs per attachment
+and lease IDs per queue. IDs never repeat; exhaustion requires
 a fresh admitted attachment after retirement. An SQ producer relinquishes byte
 access when publishing, including before the driver has consumed the record.
 
@@ -67,8 +69,11 @@ unless their shared hardware containment scope requires shutdown.
 Validate layout with native and host compilers. Test wrap, stale identities, invalid
 ranges, duplicate leases, zero/nonzero reserved fields, completion reordering,
 full CQ, RX starvation, cancellation/completion races and peer loss. These cases
-must use the production queue state machine when N1 implements it; compile-time
-layout assertions alone are not protocol qualification.
+use the N2 private queue state machine and ring adapter in `nic_queue.hpp` and
+`nic_ring.hpp`; `nic_control.hpp` decodes private control snapshots. Host and native
+fixtures qualify these primitives. Mapping enrollment, delegation and real shared
+NIC traffic remain separate N2 integration gates; layout assertions alone are not
+protocol qualification.
 
 ## Control records and admission
 

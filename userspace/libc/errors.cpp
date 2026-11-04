@@ -150,6 +150,12 @@ extern "C" char* strerror(int error) {
     case ECONNREFUSED:
         message = "Connection refused";
         break;
+    case EALREADY:
+        message = "Operation already in progress";
+        break;
+    case ECANCELED:
+        message = "Operation canceled";
+        break;
     default:
         message = "Unknown error";
         break;

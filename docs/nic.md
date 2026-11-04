@@ -34,8 +34,9 @@ The kernel retains control/reset, NVM/flash, PHY/MDIO, MAC filters, PCI configur
 MSI/MSI-X routing and other BARs. Queue registers allow arbitrary descriptor
 addresses, but the IOMMU exposes only the grant's arena at IOVA `0x1000..0x8fff`.
 The arena has eight RX descriptors, eight TX descriptors, eight independent
-2048-byte RX buffers and one reusable TX buffer. The initial driver allows one
-outstanding TX; it reuses that buffer only after descriptor completion. Memory
+2048-byte RX buffers and four independent 2048-byte TX buffers. The nonblocking
+`E1000Queue` engine permits four outstanding TX requests and reclaims each buffer
+only after descriptor completion. The copied endpoint still submits one at a time. Memory
 publication/consumption uses release/acquire fences; MMIO uses UC mappings.
 
 The shared grant runtime now has a small trusted provider interface for interrupt
@@ -139,3 +140,17 @@ forced replacement through normal boot-owned engines, then require normal servic
 startup and the interactive prompt. `test-nic-production` and its UEFI variant
 boot with all lab/test modes disabled and execute `nic-info` from Bash through
 PS/2 input. Use `IOMMU_TEST_VENDOR=amd` or `intel` and run VMs sequentially.
+
+## N2 transport foundations
+
+The private NIC ledger, shared-ring view and control decoder are implemented under
+`userspace/services/network/`; see [network runtime](network-runtime.md). They are
+not connected to the live endpoint yet. Controlled multi-NIC admission, scoped
+network-role delegation, protected mapping enrollment and shared-queue traffic
+remain N2 work. The existing copied endpoint and its authority policy remain in use.
+
+`test-e1000-queue` exercises the production descriptor engine with four simultaneous
+TX slots, independent payloads, full-queue refusal, wrap, terminal errors and RX
+validation under ASan/UBSan. The live BIOS/UEFI NIC fixtures exercise the extracted
+engine through the existing sequential endpoint; they do not yet qualify concurrent
+hardware TX or the new shared transport.

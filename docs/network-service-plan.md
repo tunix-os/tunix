@@ -340,6 +340,26 @@ required-MWAITX service execution on the 9950X. This is functional coverage, not
 network throughput evidence. N2 next connects these primitives to admitted drivers
 and the existing event-wait mechanism.
 
+N2 is in progress. Its private registration/credit/cancellation ledger, shared-ring
+view and exact control decoder have host/native fixtures. The existing NIC driver
+now uses a nonblocking descriptor engine with four independent TX buffers, while
+the copied endpoint remains sequential. Next: trusted mapping enrollment and
+network-role delegation, per-device admission/restart reservations, asynchronous
+shared endpoint integration, then two-driver crash/restart and both-IOMMU coverage.
+Do not treat the foundational ring tests or legacy single-NIC tests as N2 completion.
+The foundation passed ASan/UBSan, host ThreadSanitizer, native userspace, the full
+host suite, required-MWAITX/AUTO/masked service profiles and required-MWAITX UEFI.
+The refactored copied NIC path passed BIOS/UEFI traffic and replacement tests on
+both emulated IOMMUs. No physical NIC or concurrent hardware TX claim follows.
+
+Admission integration must preserve exact device identity across replacement:
+`device::service_grant` currently picks any free binding matching the policy, while
+the supervisor restart path retains endpoint identity but no selected device key.
+Extend the trusted supervisor binding and grant selection together; merely raising
+role slots or fixture device counts would permit retargeting another card. Keep
+per-device retained-instance/restart reservations through final process reclamation,
+not only grant release, so zombies on one device cannot exhaust another's headroom.
+
 Each milestone ends with tests, concise contract documentation and a reviewable
 commit. Integration work is intentionally larger than the earlier Stage 6 plan.
 

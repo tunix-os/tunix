@@ -1,4 +1,5 @@
 #include "protocol.hpp"
+#include "e1000_queue.hpp"
 #include <tunix.h>
 #include <tunix/capability.h>
 #include <tunix/device.h>
@@ -40,36 +41,16 @@ bool call(int fd, tunix_device_request& r) {
     return ioctl(fd, TUNIX_DEVICE_IOCTL, &r) == 0;
 }
 
-struct Rx {
-    uint64_t address;
-    uint16_t length, checksum;
-    uint8_t status, errors;
-    uint16_t special;
-};
-
-struct Tx {
-    uint64_t address;
-    uint16_t length;
-    uint8_t cso, command, status, css;
-    uint16_t special;
-};
-
-static_assert(sizeof(Rx) == 16 && sizeof(Tx) == 16);
-
 struct Device {
-    volatile uint32_t* registers;
-    volatile uint8_t* arena;
-    volatile Rx* rx;
-    volatile Tx* tx;
-    unsigned rx_head = 0, tx_tail = 0;
+    E1000Queue queue;
     int irq;
     uint64_t mac, interrupts = 0, sent = 0, received = 0;
 
     void initialize() {
         auto r = request(TUNIX_DEVICE_PREPARE);
         check(call(0, r) && r.bytes == 32768 && r.argument == 0x1000, "dedicated NIC arena");
-        registers = reinterpret_cast<volatile uint32_t*>(r.mapping[0]);
-        arena = reinterpret_cast<volatile uint8_t*>(r.mapping[1]);
+        auto* registers = reinterpret_cast<volatile uint32_t*>(r.mapping[0]);
+        auto* arena = reinterpret_cast<volatile uint8_t*>(r.mapping[1]);
         irq = r.descriptors[0];
         r = request(TUNIX_DEVICE_ACTIVATE);
         check(call(0, r), "NIC activation");
@@ -77,25 +58,7 @@ struct Device {
         check(call(0, r) && r.bytes == max_frame && r.argument && !(r.argument & 1),
               "NIC identity");
         mac = r.argument;
-        rx = reinterpret_cast<volatile Rx*>(arena);
-        tx = reinterpret_cast<volatile Tx*>(arena + 0x100);
-        for (unsigned i = 0; i < 8; ++i) {
-            rx[i].address = 0x1000 + 0x2000 + i * 2048;
-            tx[i].address = 0x1000 + 0x6000;
-            tx[i].status = 1;
-        }
-        registers[0x800 / 4] = 0x1000;
-        registers[0x804 / 4] = 0;
-        registers[0x808 / 4] = 128;
-        registers[0x810 / 4] = 0;
-        registers[0x1800 / 4] = 0x1100;
-        registers[0x1804 / 4] = 0;
-        registers[0x1808 / 4] = 128;
-        registers[0x1810 / 4] = 0;
-        registers[0x1818 / 4] = 0;
-        registers[0x1828 / 4] = 0x01010000;
-        __atomic_thread_fence(__ATOMIC_RELEASE);
-        registers[0x818 / 4] = 7;
+        queue.initialize(registers, arena);
         r = request(TUNIX_DEVICE_START_IO);
         check(call(0, r), "enable configured RX/TX queues");
     }
@@ -123,23 +86,16 @@ struct Device {
     }
 
     bool transmit_frame(const uint8_t* bytes, unsigned size) {
-        auto& descriptor = tx[tx_tail];
-        if (!(descriptor.status & 1))
-            return false;
-        for (unsigned i = 0; i < size; ++i)
-            arena[0x6000 + i] = bytes[i];
-        descriptor.length = uint16_t(size);
-        descriptor.command = 1 | 2 | 8; // EOP, insert FCS, report status.
-        descriptor.status = 0;
-        __atomic_thread_fence(__ATOMIC_RELEASE);
-        tx_tail = (tx_tail + 1) % 8;
         const auto deadline = now() + 3000000000;
         const auto before = interrupts;
-        registers[0x1818 / 4] = tx_tail;
-        while (!(descriptor.status & 1))
+        if (!queue.submit(sent + 1, bytes, size))
+            return false;
+        E1000Queue::Result result{};
+        while (!queue.reap(result))
             if (!wait_irq(deadline))
                 return false;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (result.error || result.request != sent + 1 || result.length != size)
+            return false;
         while (interrupts == before)
             if (!wait_irq(deadline))
                 return false;
@@ -149,20 +105,14 @@ struct Device {
 
     unsigned receive_frame(uint8_t* bytes) {
         const auto deadline = now() + 3000000000;
-        auto& descriptor = rx[rx_head];
-        while (!(descriptor.status & 1))
-            if (!wait_irq(deadline))
+        unsigned size = 0;
+        for (;;) {
+            const auto result = queue.receive(bytes, size);
+            if (result == E1000Queue::Receive::frame)
+                break;
+            if (result == E1000Queue::Receive::malformed || !wait_irq(deadline))
                 return 0;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        const auto size = descriptor.length;
-        if (!(descriptor.status & 2) || descriptor.errors || size < 60 || size > max_frame)
-            return 0;
-        for (unsigned i = 0; i < size; ++i)
-            bytes[i] = arena[0x2000 + rx_head * 2048 + i];
-        descriptor.status = 0;
-        __atomic_thread_fence(__ATOMIC_RELEASE);
-        registers[0x818 / 4] = rx_head;
-        rx_head = (rx_head + 1) % 8;
+        }
         ++received;
         return size;
     }

@@ -1,0 +1,411 @@
+#include "userspace/services/network/nic_ring.hpp"
+#include "userspace/services/network/nic_control.hpp"
+#include <assert.h>
+#include <stdio.h>
+#include <pthread.h>
+
+namespace {
+using namespace network::nic;
+using Registry = Buffers<32>;
+using Ledger = Queue<16, 32>;
+using Admission = Ledger::Admission;
+constexpr Identity identity{7, 11, 19};
+
+Submission submission(unsigned id, uint64_t request, Operation operation = Operation::transmit) {
+    return {request,   request + 100,
+            request,   id,
+            0,         operation == Operation::transmit ? 60u : 1514u,
+            operation, 0,
+            {0, 0, 0}};
+}
+
+void populate(Registry& buffers, unsigned count, unsigned access = 1) {
+    for (unsigned i = 1; i <= count; ++i)
+        assert(!buffers.add({i, access, 0, 2048, 0}, i, 2048));
+}
+
+void control() {
+    // Deliberately unaligned wire storage; decoder takes private, typed copies.
+    uint8_t storage[sizeof(Control) + sizeof(Setup) + 2]{};
+    auto* wire = storage + 1;
+    Control header{version, ControlOperation::setup, 0, 1, identity, sizeof(Setup), 0, {0, 0}};
+    Setup setup{16, 1, 1514, 16, 0, 0};
+    memcpy(wire, &header, sizeof(header));
+    memcpy(wire + sizeof(header), &setup, sizeof(setup));
+    ControlDecoder::Request decoded;
+    ControlDecoder decoder(identity);
+    assert(decoder.decode(wire, sizeof(header) + sizeof(setup), 6, decoded));
+    assert(decoded.setup.entries == 16 && decoded.header.request == 1);
+    assert(!decoder.decode(wire, sizeof(header) + sizeof(setup), 6, decoded) && decoder.closed());
+    for (unsigned fault = 0; fault < 10; ++fault) {
+        ControlDecoder bad(identity);
+        auto damaged = header;
+        unsigned handles = 6;
+        size_t bytes = sizeof(header) + sizeof(setup);
+        switch (fault) {
+        case 0:
+            damaged.identity.driver_instance++;
+            break;
+        case 1:
+            damaged.identity.attachment++;
+            break;
+        case 2:
+            damaged.identity.queue++;
+            break;
+        case 3:
+            damaged.flags = 1;
+            break;
+        case 4:
+            damaged.reserved[1] = 1;
+            break;
+        case 5:
+            handles = 7;
+            break;
+        case 6:
+            ++bytes;
+            break;
+        case 7:
+            --bytes;
+            break;
+        case 8:
+            damaged.operation = static_cast<ControlOperation>(99);
+            break;
+        case 9:
+            damaged.error = EIO;
+            break;
+        }
+        memcpy(wire, &damaged, sizeof(damaged));
+        assert(!bad.decode(wire, bytes, handles, decoded) && bad.closed());
+    }
+    ControlDecoder empty_drain(identity);
+    header.operation = ControlOperation::drain;
+    header.payload_bytes = sizeof(Cancel);
+    Cancel fence{};
+    memcpy(wire, &header, sizeof(header));
+    memcpy(wire + sizeof(header), &fence, sizeof(fence));
+    assert(empty_drain.decode(wire, sizeof(header) + sizeof(fence), 0, decoded));
+    assert(!decoded.cancel.target_request);
+    header.operation = ControlOperation::close;
+    header.payload_bytes = 0;
+    header.request = UINT64_MAX;
+    memcpy(wire, &header, sizeof(header));
+    assert(empty_drain.decode(wire, sizeof(header), 0, decoded));
+    header.request = 2;
+    memcpy(wire, &header, sizeof(header));
+    assert(!empty_drain.decode(wire, sizeof(header), 0, decoded));
+}
+
+void registration() {
+    Registry buffers;
+    assert(!buffers.add({1, 1, 0, 2048, 0}, 99, 4096));
+    assert(buffers.add({2, 2, 1024, 2048, 0}, 99, 4096) == EEXIST);
+    assert(!buffers.add({2, 2, 2048, 2048, 0}, 99, 4096));
+    assert(buffers.add({3, 1, UINT64_MAX, 2, 0}, 100, UINT64_MAX) == EINVAL);
+    assert(buffers.add({3, 1, 0, 0, 0}, 100, 4096) == EINVAL);
+    assert(buffers.add({3, 1, 0, 1, 1}, 100, 4096) == EINVAL);
+    assert(!buffers.remove(1));
+    assert(buffers.add({1, 1, 0, 2048, 0}, 99, 4096) == EINVAL);
+    assert(!buffers.add({3, 1, 0, 2048, 0}, 99, 4096));
+    assert(buffers.remove(1) == ENOENT);
+}
+
+void credits() {
+    Registry buffers;
+    populate(buffers, 17);
+    Ledger ledger(identity, Operation::transmit, 1514, buffers, UINT64_MAX - 7);
+    for (unsigned i = 1; i <= 16; ++i)
+        assert(ledger.admit(submission(i, i)) == Admission::accepted);
+    assert(ledger.admit(submission(17, 17)) == Admission::pressure);
+    Completion result{};
+    uint64_t cursor{};
+    for (unsigned i = 16; i; --i) {
+        assert(ledger.commit(i));
+        assert(ledger.complete(i, 0, 60, result, cursor));
+        assert(result.request == i && result.lease == i && result.cookie == i + 100 &&
+               result.buffer == i && result.length == 60 && !result.error && !result.flags);
+        assert(buffers.remove(i) == EBUSY);
+        assert(!ledger.complete(i, 0, 60, result, cursor));
+    }
+    assert(ledger.admit(submission(17, 17)) == Admission::pressure);
+    assert(ledger.acknowledge(cursor) && !ledger.outstanding());
+    assert(ledger.admit(submission(17, 17)) == Admission::accepted);
+    assert(!ledger.seal(17) && !ledger.drained());
+    assert(ledger.admit(submission(1, 18)) == Admission::closed);
+    assert(!ledger.cancel(17, result, cursor) && result.error == ECANCELED && !result.length);
+    assert(ledger.acknowledge(cursor) && ledger.drained());
+    for (unsigned i = 1; i <= 17; ++i)
+        assert(!buffers.remove(i));
+}
+
+void cancellation_and_loss() {
+    Registry buffers;
+    populate(buffers, 3);
+    Ledger ledger(identity, Operation::transmit, 1514, buffers);
+    Completion result{};
+    uint64_t cursor{};
+    assert(ledger.cancel(1, result, cursor) == ENOENT);
+    assert(ledger.admit(submission(1, 1)) == Admission::accepted);
+    assert(!ledger.cancel(1, result, cursor));
+    assert(ledger.cancel(1, result, cursor) == EALREADY && !ledger.commit(1));
+    assert(buffers.remove(1) == EBUSY);
+    assert(ledger.admit(submission(2, 2)) == Admission::accepted && ledger.commit(2));
+    assert(ledger.cancel(2, result, cursor) == EALREADY);
+    assert(ledger.admit(submission(3, 3)) == Admission::accepted);
+    // A bogus consumer cursor cannot authorize release of uncompleted requests.
+    assert(!ledger.acknowledge(2) && ledger.closed());
+    assert(ledger.outstanding() == 3 && buffers.remove(2) == EBUSY);
+    assert(!ledger.commit(3));
+    ledger.close();
+    assert(buffers.remove(1) == EBUSY && buffers.remove(3) == EBUSY);
+    // Model the separately proved device/CPU retirement gate, never a timeout.
+    assert(ledger.reclaim_retired() && !ledger.outstanding());
+    for (unsigned i = 1; i <= 3; ++i)
+        assert(!buffers.remove(i));
+}
+
+void malformed() {
+    for (unsigned fault = 0; fault < 12; ++fault) {
+        Registry buffers;
+        populate(buffers, 2);
+        Ledger ledger(identity, Operation::transmit, 1514, buffers);
+        assert(ledger.admit(submission(1, 1)) == Admission::accepted);
+        auto request = submission(2, 2);
+        switch (fault) {
+        case 0:
+            request.request = 0;
+            break;
+        case 1:
+            request.request = 1;
+            break;
+        case 2:
+            request.lease = 0;
+            break;
+        case 3:
+            request.lease = 1;
+            break;
+        case 4:
+            request.buffer = 99;
+            break;
+        case 5:
+            request.buffer = 1;
+            break;
+        case 6:
+            request.offset = UINT32_MAX;
+            break;
+        case 7:
+            request.length = 59;
+            break;
+        case 8:
+            request.length = 1515;
+            break;
+        case 9:
+            request.operation = Operation::receive_post;
+            break;
+        case 10:
+            request.flags = 1;
+            break;
+        case 11:
+            request.reserved[2] = 1;
+            break;
+        }
+        assert(ledger.admit(request) == Admission::malformed);
+        assert(ledger.closed() && ledger.outstanding() == 1 && buffers.remove(1) == EBUSY);
+        assert(ledger.reclaim_retired());
+    }
+}
+
+void receive_and_isolation() {
+    Registry first, second;
+    populate(first, 2, 2);
+    populate(second, 2, 2);
+    Ledger a(identity, Operation::receive_post, 1514, first);
+    Ledger b({8, 12, 20}, Operation::receive_post, 1514, second);
+    assert(a.matches(identity) && !b.matches(identity));
+    auto request = submission(1, 1, Operation::receive_post);
+    assert(a.admit(request) == Admission::accepted && b.admit(request) == Admission::accepted);
+    // One attachment's failure retains only its own backing and credits.
+    a.close();
+    Completion result{};
+    uint64_t cursor{};
+    assert(b.commit(1) && b.complete(1, 0, 100, result, cursor));
+    assert(result.length == 100 && b.acknowledge(cursor));
+    assert(first.remove(1) == EBUSY && !second.remove(1));
+    assert(a.reclaim_retired() && !first.remove(1));
+    request = submission(2, 2, Operation::receive_post);
+    request.length = 1513;
+    assert(b.admit(request) == Admission::malformed);
+    Registry replacement;
+    populate(replacement, 1, 2);
+    Ledger c({8, 13, 21}, Operation::receive_post, 1514, replacement);
+    assert(!c.matches({8, 12, 20}) && !c.outstanding());
+}
+
+void rings() {
+    using Transport = Ring<16, 32>;
+    Registry buffers;
+    populate(buffers, 17);
+    constexpr uint64_t origin = UINT64_MAX - 7;
+    Ledger ledger(identity, Operation::transmit, 1514, buffers, origin);
+    Submission sq[16]{};
+    Completion cq[16]{};
+    Cursor sp{origin, {}}, sc{origin, {}}, cp{origin, {}}, cc{origin, {}};
+    Transport transport(ledger, {sq, &sp, &sc, cq, &cp, &cc}, origin);
+    Submission request{};
+    assert(transport.poll(request) == Transport::Poll::empty);
+    for (unsigned i = 0; i < 16; ++i)
+        sq[(origin + i) & 15] = submission(i + 1, i + 1);
+    __atomic_store_n(&sp.sequence, origin + 16, __ATOMIC_RELEASE);
+    for (unsigned i = 1; i <= 16; ++i) {
+        assert(transport.poll(request) == Transport::Poll::accepted && request.request == i);
+        assert(ledger.commit(i));
+    }
+    assert(sc.sequence == origin + 16);
+    // Refill SQ while all terminal credits remain held by in-flight requests.
+    sq[(origin + 16) & 15] = submission(17, 17);
+    __atomic_store_n(&sp.sequence, origin + 17, __ATOMIC_RELEASE);
+    assert(transport.poll(request) == Transport::Poll::pressure);
+    for (unsigned i = 16; i; --i)
+        assert(transport.complete(i, 0, 60));
+    assert(cp.sequence == origin + 16);
+    for (unsigned i = 0; i < 16; ++i)
+        assert(cq[(origin + i) & 15].request == 16 - i);
+    assert(transport.poll(request) == Transport::Poll::pressure);
+    __atomic_store_n(&cc.sequence, cp.sequence, __ATOMIC_RELEASE);
+    assert(transport.poll(request) == Transport::Poll::accepted && request.request == 17);
+    assert(!transport.cancel(17));
+    __atomic_store_n(&cc.sequence, cp.sequence, __ATOMIC_RELEASE);
+    assert(transport.acknowledge() && !ledger.outstanding());
+    // Producer rewind is not a new ringful of work, even across wrap.
+    __atomic_store_n(&sp.sequence, sp.sequence - 1, __ATOMIC_RELEASE);
+    assert(transport.poll(request) == Transport::Poll::malformed && ledger.closed());
+}
+
+struct ConcurrentRing {
+    Registry buffers;
+    Ledger ledger{identity, Operation::transmit, 1514, buffers};
+    Submission sq[16]{};
+    Completion cq[16]{};
+    Cursor sp{}, sc{}, cp{}, cc{};
+    Ring<16, 32> transport{ledger, {sq, &sp, &sc, cq, &cp, &cc}};
+    static constexpr unsigned count = 4096;
+
+    static void* driver(void* argument) {
+        auto& self = *static_cast<ConcurrentRing*>(argument);
+        using Poll = Ring<16, 32>::Poll;
+        for (unsigned done = 0; done < count;) {
+            Submission request{};
+            const auto result = self.transport.poll(request);
+            if (result == Poll::empty || result == Poll::pressure)
+                continue;
+            assert(result == Poll::accepted && request.request == done + 1);
+            assert(self.ledger.commit(request.request));
+            assert(self.transport.complete(request.request, 0, request.length));
+            ++done;
+        }
+        while (self.ledger.outstanding())
+            assert(self.transport.acknowledge());
+        assert(!self.ledger.seal(count) && self.ledger.drained());
+        return nullptr;
+    }
+};
+
+void concurrent_ring() {
+    ConcurrentRing state;
+    populate(state.buffers, 16);
+    pthread_t driver;
+    assert(!pthread_create(&driver, nullptr, ConcurrentRing::driver, &state));
+    unsigned submitted = 0, collected = 0;
+    while (collected < ConcurrentRing::count) {
+        // A buffer cannot be reposted until its terminal CQE was consumed.
+        while (submitted < ConcurrentRing::count && submitted - collected < 16) {
+            state.sq[submitted & 15] = submission((submitted & 15) + 1, submitted + 1);
+            __atomic_store_n(&state.sp.sequence, ++submitted, __ATOMIC_RELEASE);
+        }
+        const auto produced = __atomic_load_n(&state.cp.sequence, __ATOMIC_ACQUIRE);
+        while (collected != produced) {
+            const auto result = state.cq[collected & 15];
+            assert(result.request == collected + 1 && result.cookie == collected + 101 &&
+                   result.length == 60 && !result.error);
+            __atomic_store_n(&state.cc.sequence, ++collected, __ATOMIC_RELEASE);
+        }
+    }
+    assert(!pthread_join(driver, nullptr));
+    for (unsigned i = 1; i <= 16; ++i)
+        assert(!state.buffers.remove(i));
+}
+
+void corrupt_cursors() {
+    using Transport = Ring<16, 32>;
+    for (unsigned fault = 0; fault < 4; ++fault) {
+        Registry buffers;
+        populate(buffers, 1);
+        Ledger ledger(identity, Operation::transmit, 1514, buffers);
+        Submission sq[16]{};
+        Completion cq[16]{};
+        Cursor sp{}, sc{}, cp{}, cc{};
+        Transport transport(ledger, {sq, &sp, &sc, cq, &cp, &cc});
+        sq[0] = submission(1, 1);
+        sp.sequence = 1;
+        switch (fault) {
+        case 0:
+            sp.sequence = 17;
+            break;
+        case 1:
+            cc.sequence = 1;
+            break;
+        case 2:
+            sp.reserved[6] = 1;
+            break;
+        case 3:
+            cc.reserved[0] = 1;
+            break;
+        }
+        Submission result{};
+        assert(transport.poll(result) == Transport::Poll::malformed && ledger.closed());
+        assert(!ledger.outstanding() && !sc.sequence && !cp.sequence);
+    }
+}
+
+void completion_errors() {
+    for (unsigned fault = 0; fault < 3; ++fault) {
+        Registry buffers;
+        populate(buffers, 1);
+        Ledger ledger(identity, Operation::transmit, 1514, buffers);
+        assert(ledger.admit(submission(1, 1)) == Admission::accepted && ledger.commit(1));
+        Completion result{};
+        uint64_t cursor{};
+        assert(!ledger.complete(1, fault == 0 ? EIO : 0, fault == 1 ? 0 : 61, result, cursor));
+        assert(ledger.closed() && buffers.remove(1) == EBUSY);
+        assert(ledger.reclaim_retired());
+    }
+    Registry buffers;
+    populate(buffers, 1);
+    Ledger ledger(identity, Operation::transmit, 1514, buffers);
+    auto request = submission(1, UINT64_MAX);
+    assert(ledger.admit(request) == Admission::accepted);
+    Completion result{};
+    uint64_t cursor{};
+    assert(ledger.complete(UINT64_MAX, EIO, 0, result, cursor) && ledger.acknowledge(cursor));
+    assert(ledger.admit(submission(1, 1)) == Admission::malformed);
+}
+}
+
+extern "C" int tunix_network_nic_queue_test() {
+    control();
+    registration();
+    credits();
+    cancellation_and_loss();
+    malformed();
+    receive_and_isolation();
+    completion_errors();
+    rings();
+    corrupt_cursors();
+    concurrent_ring();
+    puts("network-nic: registration, credits, cancellation and retirement passed");
+    return 0;
+}
+#ifdef NETWORK_HOST_TEST
+int main() {
+    return tunix_network_nic_queue_test();
+}
+#endif

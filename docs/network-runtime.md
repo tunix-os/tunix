@@ -99,3 +99,49 @@ that loop is a deterministic test driver, not the future service idle policy.
 These are correctness tests, not NIC throughput, flow scalability or hardware
 performance evidence. Internet protocol and hostile shared-ring validation remain
 N2 and later stages.
+
+## NIC transport primitives (N2 in progress)
+
+`nic_queue.hpp` supplies a private registration table and one queue ledger.
+Registrations retain caller-owned backing by trusted object identity and interval;
+aliases of overlapping intervals are refused across queues using that table.
+The table itself does not acquire kernel pins or grant DMA access. Enrollment must
+retain the actual objects, serialize table access and prevent writable aliases.
+Buffer IDs increase within an attachment; request/lease IDs increase per queue.
+
+Each consumed valid request reserves a slot and terminal-result credit. Buffer
+ownership persists through CQ consumption. Completion can arrive out of order;
+TX commitment defeats cancellation, and cancellation produces exactly one ordinary
+terminal CQE. A control acknowledgment cannot return the buffer. Sealing prevents
+new submissions and drain waits for collected results. Malformed data closes
+admission without releasing live leases. `reclaim_retired` is a trusted-owner
+operation requiring observable closure, joined CPU users and proven device drain;
+it is not a peer operation or timeout escape hatch. Uncertain retirement retains
+both the ledger and its backing. Current table searches are bounded linear scans;
+these primitives make no throughput/scaling claim before transport integration.
+
+`nic_ring.hpp` reads acquired producer cursors and snapshots each SQE before
+validation. It never derives private slot indices from peer IDs. CQ consumption is
+sampled after acquiring SQ publication, so an immediate buffer repost cannot be
+mistaken for a duplicate lease due to an older CQ sample. Private completion tickets
+choose CQ positions; published/consumed distance cannot exceed reserved credits.
+A full CQ blocks admission without overwriting results. Counter wrap is separate
+from nonwrapping identities. The owner must route all completion/cancellation
+through the ring adapter once attached, rather than calling the ledger directly.
+
+Ring construction assumes already-proved mapping geometry, cursor-page ownership,
+object distinctness, zero initial reserved bytes and backing lifetime. The adapter
+checks the cursor record's reserved words and rejects rewind/overrun. It does not
+establish these mapping protections itself. The `ControlDecoder` accepts exact
+private seqpacket snapshots with expected incarnation/attachment/queue identity,
+monotonic control sequence and exact payload/handle counts. The dispatcher still
+checks semantic state, object rights, quotas and mapping admission; every received
+handle must be disposed of on rejection, including unexpected ancillary handles.
+
+`test-network-nic-queue` covers registration aliases, invalid records, exact control
+framing, cross-attachment identity rejection, CQ pressure/reordering, cancellation,
+closed-but-retained buffers and cursor wrap/corruption under ASan/UBSan. Its two
+threads transfer 4,096 requests through the ring adapter; the same fixture runs
+under `test-userspace`. `test-network-nic-queue-tsan` adds host ThreadSanitizer.
+These are same-address-space mapped-view tests, not cross-process mapping,
+capability delegation, DMA retirement or concurrent multi-NIC qualification.

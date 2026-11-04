@@ -41,6 +41,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: direct terminal writes/fork/rights/foreground/CLONE_VM passed' \
 	  --require 'userspace: sessions/inheritance/group isolation/SID lifetime passed' \
 	  --require 'network-runtime: two owners, leases, credits, timers and recovery passed' \
+	  --require 'network-nic: registration, credits, cancellation and retirement passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -1988,3 +1989,25 @@ test-network-runtime-tsan:
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_runtime_test.cpp -o "$(BUILD_DIR)/tests/network_runtime_tsan"
 	"$(BUILD_DIR)/tests/network_runtime_tsan"
 test: test-network-runtime
+
+.PHONY: test-network-nic-queue
+test-network-nic-queue: $(BUILD_DIR)/tests/network_nic_queue_test
+	$<
+$(BUILD_DIR)/tests/network_nic_queue_test: tests/network_nic_queue_test.cpp $(wildcard userspace/services/network/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+test: test-network-nic-queue
+
+.PHONY: test-network-nic-queue-tsan
+test-network-nic-queue-tsan:
+	@mkdir -p "$(BUILD_DIR)/tests"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_nic_queue_test.cpp -o "$(BUILD_DIR)/tests/network_nic_queue_tsan"
+	"$(BUILD_DIR)/tests/network_nic_queue_tsan"
+
+.PHONY: test-e1000-queue
+test-e1000-queue: $(BUILD_DIR)/tests/e1000_queue_test
+	$<
+$(BUILD_DIR)/tests/e1000_queue_test: tests/e1000_queue_test.cpp userspace/services/nic/e1000_queue.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+test: test-e1000-queue

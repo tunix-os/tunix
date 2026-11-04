@@ -211,7 +211,9 @@ enum tunix_errno {
     TU_EOVERFLOW = 75,
     TU_ENAMETOOLONG = 36,
     TU_ELOOP = 40,
-    TU_ETIMEDOUT = 110
+    TU_ETIMEDOUT = 110,
+    TU_EALREADY = 114,
+    TU_ECANCELED = 125
 };
 
 enum tunix_clone_flag {
