@@ -2041,15 +2041,16 @@ are private trusted-process objects, not the NIC wire parser. Preserve publicati
 pins, producer/owner roles and deferred allocator-owner reclamation. Run
 `test-network-runtime`, host-supported `test-network-runtime-tsan`, `test-userspace`
 and required/AUTO/masked service profiles for changes to these lifetime rules.
-No network-srv role or Internet packet protocol is running yet; N2 is driver transport.
-N2 queue/control primitives are not yet an enrolled shared endpoint. Read the NIC
-section in docs/network-runtime.md before connecting them. Mapping authority and
-device retirement remain external prerequisites; never reclaim on a timeout.
+N2 controlled role-8 delegation and protected shared NIC queues are implemented.
+N3 adds per-interface Internet owners; read docs/network-internet.md before changing
+ARP, IPv4/ICMP, reassembly or packet routing. Normal boot Internet configuration
+and application sockets remain later milestones. Mapping authority and device
+retirement remain external prerequisites; never reclaim on a timeout.
 Run test-network-nic-queue, test-network-nic-queue-tsan and test-userspace for these
 primitives. The e1000_queue.hpp engine is used by the existing copied NIC endpoint;
 run test-e1000-queue and sequential test-nic[-uefi] with both IOMMU vendors after
-descriptor changes. Multi-NIC admission/delegation and shared hardware traffic
-remain N2 work, not coverage supplied by the same-process ring harness.
+descriptor changes. The live multi-NIC fixture now exercises both the protected transport and Internet
+owners; same-process tests alone do not qualify shared hardware traffic.
 
 Controlled hardware supervisor directories retain exact catalog epoch/record
 identity across restart; never replace this with policy-only free-device selection.
@@ -2057,4 +2058,7 @@ The service ledger's per-device retained slots survive grant release until final
 process reclamation. NIC has four role slots for two bindings, two retained slots
 per binding. `test-nic-multi[-uefi]` checks two copied endpoints on separate DMA
 domains, paired concurrent traffic, exact-device restart and independent driver
-loss on both IOMMUs. Shared NIC queue enrollment/delegation remains separate N2 work.
+loss on both IOMMUs. Run test-network-internet and test-userspace for protocol
+changes, then test-network-internet-live[-uefi] sequentially with both IOMMU vendors
+and NIC_TEST_MULTI_UNIT=1 for split engines. Retain independent Internet peer
+transcripts. Reference adaptation/provenance is in third_party/freebsd-net/INTERNET-PORT.md.

@@ -1,10 +1,8 @@
 # Native FreeBSD-derived network service implementation plan
 
-Status: recorded implementation direction, 2026-11-04; wire layouts and detailed
-contracts are finalized in N0. No packet stack has been imported. This supersedes
-the initial single-owner lwIP recommendation. The user
-wants a substantial, many-threaded service with scalability designed in from the
-start. Stages 0–5 of the libc work remain completed and independent.
+Status: N0–N3 are implemented; N4 starts the socket broker and UDP integration.
+The implementation follows the approved many-owner FreeBSD-derived direction,
+replacing the initial lwIP proposal. Stages 0–5 of libc work remain independent.
 
 ## Scope and source strategy
 
@@ -14,10 +12,9 @@ This is neither a generic FreeBSD kernel emulator nor a new TCP implementation
 merely inspired by FreeBSD. Imported C can remain C behind narrow C interfaces;
 new runtime/ownership code can use freestanding C++20.
 
-Start with a reviewed exact commit from FreeBSD stable/15. The branch head
-observed during planning was `646a485c3b2f08906b3a75da656da3466438e758`; this is
-an evaluation candidate, not a tested import or an instruction to track HEAD.
-Stage N0 checks its fixes, dependency closure and individual source licenses.
+The reviewed FreeBSD stable/15 reference is pinned at
+`646a485c3b2f08906b3a75da656da3466438e758`. N0 records its fixes, dependency
+boundaries and individual source licenses; never track an untested moving HEAD.
 Retain copyright notices and exact original paths/hashes, a minimal build
 manifest, and a reviewable series of native-port changes. Track relevant upstream
 security fixes after import. Do not mix Linux and FreeBSD TCP implementations.
@@ -326,8 +323,8 @@ N0 is complete as a source-selection and native contract design stage. The pinne
 22-file reference subset, all 154 direct include classifications, ownership ledger,
 upstream review and exact NIC/socket record drafts are indexed by
 `third_party/freebsd-net/PORTING.md`. `make test-network-contracts` checks hashes,
-classification drift and native/host wire layouts. No packet stack is linked;
-Internet protocol qualification remains N3–N8 work.
+classification drift and native/host wire layouts. Native Internet adaptations
+are mapped to that source in `third_party/freebsd-net/INTERNET-PORT.md`.
 
 N1 is complete as a private runtime foundation: bounded ownership-transfer queues,
 reserved completion credits, sharded immutable packet pins with owner reclamation,
@@ -336,8 +333,8 @@ stale identities, retained readers and allocation-free shutdown. Contracts and
 limits live in `docs/network-runtime.md`; N1 itself starts no service or NIC traffic. Validation passed host ASan/UBSan and ThreadSanitizer, the full host suite,
 native userspace tests, BIOS required-MWAITX/AUTO/masked service profiles and UEFI
 required-MWAITX service execution on the 9950X. This is functional coverage, not
-network throughput evidence. N2 supplies the protected NIC transport; N3 will
-connect packet owners to the Internet protocols.
+network throughput evidence. N2 supplies the protected NIC transport; N3 connects
+private protocol owners to it.
 
 N2 is complete. Controlled role-8 launch and explicit live-process re-delegation
 bind independent NIC scopes to exact process/image/provider identities. Kernel
@@ -358,6 +355,25 @@ ThreadSanitizer covers the concurrent ring/runtime fixtures. Native userspace,
 required-MWAITX/AUTO/masked waits, UEFI required-MWAITX, stream-service and legacy
 NIC regressions also passed. This is functional KVM evidence on the 9950X, not
 physical NIC qualification or a throughput/scaling measurement.
+
+N3 is complete within its bounded end-host profile: Ethernet/ARP/IPv4, static
+multihomed route/source selection, loopback, ICMP echo/error/PMTU, output
+fragmentation and timed reassembly. Single-owner interface state is connected to
+protected NIC RX/TX queues with private snapshots and explicit lease retirement.
+Contracts, resource limits, source-route policy and the conservative non-DF ID
+reuse guard are documented in [Internet layer](network-internet.md).
+
+Qualification passed the full host suite with ASan/UBSan and native userspace
+protocol tests. The eight-profile BIOS/UEFI × AMD-Vi/VT-d × one/two-engine matrix
+checks five independent Internet sessions per run alongside all N2 traffic,
+restart and loss gates. The independent peer validates wire bytes, malformed
+quotes, PMTU, reversed input fragments, fragmented echo output and ICMP errors;
+host virtual-clock tests cover loss, overlap, expiry, floods and exhaustion.
+Required-MWAITX/AUTO/masked service execution and UEFI required-MWAITX also
+passed; Doxygen reports zero warnings. This is functional KVM coverage on the
+9950X, not physical NIC or scaling evidence.
+Normal boot Internet configuration, socket consumers, UDP/TCP and performance
+optimization remain N8, N4/N5 and N7, respectively.
 
 Each milestone ends with tests, concise contract documentation and a reviewable
 commit. Integration work is intentionally larger than the earlier Stage 6 plan.

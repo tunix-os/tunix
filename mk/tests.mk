@@ -42,6 +42,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: sessions/inheritance/group isolation/SID lifetime passed' \
 	  --require 'network-runtime: two owners, leases, credits, timers and recovery passed' \
 	  --require 'network-nic: registration, credits, cancellation and retirement passed' \
+	  --require 'network internet primitives: passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -2025,3 +2026,20 @@ test-network-nic-transport: $(BUILD_DIR)/tests/network_nic_transport_test
 $(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/shared.hpp $(wildcard userspace/services/network/*.hpp) include/tunix/nic_queue.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-internet
+test: test-network-internet
+test-network-internet: $(BUILD_DIR)/tests/network_internet_test
+	$<
+$(BUILD_DIR)/tests/network_internet_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp $(wildcard userspace/services/network/internet/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-internet-live test-network-internet-live-uefi
+test-network-internet-live: test-nic-multi
+test-network-internet-live-uefi: test-nic-multi-uefi
+
+.PHONY: test-internet-peer
+test: test-internet-peer
+test-internet-peer:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/internet_peer_test.py

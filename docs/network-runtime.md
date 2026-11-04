@@ -1,9 +1,13 @@
 # Network owner-runtime foundations
 
+See [Internet layer](network-internet.md) for N3 protocol owners, routing and
+protected NIC integration.
+
 N1 supplies internal building blocks under `userspace/services/network/`. It does
 not itself start a network service, expose Internet sockets, or process NIC traffic.
 N2 adds a separate controlled startup probe, documented in [NIC services](nic.md);
-that probe does not yet drive these owner queues.
+that probe exercises protected transport; N3 adds private protocol owners with
+bounded packet storage to the same qualification.
 These objects live inside one trusted service process. They are not the shared
 NIC wire ABI and must not be mapped writable by an untrusted peer.
 
@@ -100,7 +104,8 @@ that loop is a deterministic test driver, not the future service idle policy.
 
 These are correctness tests, not NIC throughput, flow scalability or hardware
 performance evidence. The NIC tests below qualify hostile shared-ring behavior;
-Internet protocol validation belongs to N3 and later stages.
+N3 Internet validation is documented in [Internet layer](network-internet.md);
+TCP/UDP and socket semantics remain separate N4/N5 gates.
 
 ## NIC transport primitives (N2)
 

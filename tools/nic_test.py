@@ -14,6 +14,7 @@ from smoke import LOCAL_QEMU, SGR
 from iommu_test import qmp_commands
 import pci_group_fixture
 import uefi
+from internet_peer import Peer
 
 
 def run(args):
@@ -22,6 +23,7 @@ def run(args):
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     frames = []
+    internet = [Peer(0), Peer(1)]
     info_sent = False
     with tempfile.TemporaryDirectory(prefix='tunix-nic-') as work:
         # A connected stream uses QEMU's four-byte network-order length framing.
@@ -91,6 +93,10 @@ def run(args):
                                 break
                             frame = bytes(pending[4:4 + size]); del pending[:4 + size]
                             mac = bytes.fromhex('525400123456' if port == 0 else '525400123457')
+                            if args.multi and frame[12:14] in (b'\x08\x00', b'\x08\x06'):
+                                for response in internet[port].handle(frame):
+                                    host.sendall(struct.pack('!I', len(response)) + response)
+                                continue
                             if args.multi and frame[12:14] == b'\x88\xb7':
                                 if size != 128 or frame[6:12] != mac or frame[:6] != bytes.fromhex('020000000002') or frame[14:] != bytes([0x55]) * 114:
                                     raise RuntimeError('bad RX starvation packet')
@@ -174,6 +180,11 @@ def run(args):
                             raise RuntimeError(f'expected RX starvation traffic, got {starvation_counts}')
                         if args.multi and shared_counts != [96, 64]:
                             raise RuntimeError(f'expected shared traffic on both NICs, got {shared_counts}')
+                        if args.multi:
+                            for peer, count in zip(internet, (3, 2)):
+                                peer.verify(count)
+                            if text.count('network-srv: Internet ARP/echo/errors/PMTU/fragments passed') != 5:
+                                raise RuntimeError('missing Internet owner qualification markers')
                         if any(count != 40 for count in counts):
                             raise RuntimeError(f'expected 40 frames per port, got {counts}')
                         print(f'nic: {label} raw TX/RX and restart passed ({len(frames)} host-observed frames)')
@@ -187,6 +198,7 @@ def run(args):
                     process.kill(); process.wait()
                 for host in hosts:
                     host.close()
+                (args.output / (label + '.internet.json')).write_text(json.dumps([peer.events for peer in internet], indent=2) + '\n')
                 (args.output / (label + '.frames.json')).write_text(json.dumps(frames, indent=2) + '\n')
 
 

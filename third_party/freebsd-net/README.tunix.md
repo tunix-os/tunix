@@ -4,7 +4,8 @@ N0 source acquisition for the native `network-srv` port. `sources.json` pins the
 exact FreeBSD revision and SHA-256 of each unmodified file under `upstream/`.
 Original copyright notices and license terms remain in each source file. This
 subset is reference material, not a complete dependency closure or build input.
-No FreeBSD network code is linked into Tunix yet.
+Native N3 Internet adaptations now use the reviewed protocol workflows; see
+INTERNET-PORT.md for exact boundaries and deliberate changes.
 
 Run `make test-network-source-audit` to verify provenance and generate a direct
 include inventory under BUILD_DIR. Conditional includes are retained; the report
@@ -28,5 +29,6 @@ Initial review boundaries:
 
 N0 design closure is recorded in PORTING.md, DEPENDENCIES.md, OWNERSHIP.md and
 UPSTREAM-REVIEW.md. `make test-network-contracts` also validates the internal wire
-record drafts. No-op lock/epoch/timer adapters are forbidden. N1 runtime work is
-next; actual protocol compilation and traffic qualification remain later stages.
+record drafts. No-op lock/epoch/timer adapters are forbidden. N1 runtime and N2
+NIC transport are implemented; N3 qualification covers the Internet layer.
+Socket and TCP/UDP integration remain N4/N5.

@@ -44,6 +44,7 @@ extern "C" void libc_io_tests();
 extern "C" int tunix_libc_network_test();
 extern "C" int tunix_network_runtime_test();
 extern "C" int tunix_network_nic_queue_test();
+extern "C" int tunix_network_internet_test();
 extern "C" void libc_random_spawn_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
@@ -1657,6 +1658,7 @@ extern "C" int main(int argc, char** argv, char**) {
         check(!tunix_libc_network_test(), "network libc helpers");
         check(!tunix_network_runtime_test(), "network runtime foundations");
         check(!tunix_network_nic_queue_test(), "network NIC queue foundations");
+        check(!tunix_network_internet_test(), "network Internet primitives");
         libc_random_spawn_tests();
         libc_allocation_tests();
         libc_stdio_tests();

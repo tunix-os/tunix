@@ -1,6 +1,7 @@
 #include "control.hpp"
 #include "nic_client.hpp"
 #include "qualification.hpp"
+#include "internet/qualification.hpp"
 #include <pthread.h>
 #include "../nic/protocol.hpp"
 #include <tunix/network_service.h>
@@ -42,6 +43,12 @@ void probe(int scope, uint64_t* tokens = nullptr, unsigned index = 0) {
     network::nic::qualify(client);
 #endif
     check(client.close_clean(), "shared queue retirement");
+#if TUNIX_NIC_MULTI_TEST
+    network::nic::Client internet;
+    check(internet.open(scope), "Internet queue enrollment");
+    network::internet::qualify(internet);
+    check(internet.close_clean(), "Internet queue retirement");
+#endif
 }
 
 struct Probe {
