@@ -1,0 +1,125 @@
+#pragma once
+#include <sys/socket.h>
+
+typedef uint16_t in_port_t;
+typedef uint32_t in_addr_t;
+
+struct in_addr {
+    in_addr_t s_addr;
+}; /* Network byte order. */
+
+struct sockaddr_in {
+    sa_family_t sin_family;
+    in_port_t sin_port;
+    struct in_addr sin_addr;
+    unsigned char sin_zero[8];
+};
+
+struct in6_addr {
+    union {
+        uint8_t bytes[16];
+        uint16_t words[8];
+        uint32_t dwords[4];
+    } __data;
+};
+
+#define s6_addr __data.bytes
+#define s6_addr16 __data.words
+#define s6_addr32 __data.dwords
+
+struct sockaddr_in6 {
+    sa_family_t sin6_family;
+    in_port_t sin6_port;
+    uint32_t sin6_flowinfo;
+    struct in6_addr sin6_addr;
+    uint32_t sin6_scope_id; /* Native interface index, host byte order. */
+};
+
+#define INET_ADDRSTRLEN 16
+#define INET6_ADDRSTRLEN 46
+#define INADDR_ANY ((in_addr_t)0)
+#define INADDR_BROADCAST ((in_addr_t)0xffffffffU)
+#define INADDR_NONE INADDR_BROADCAST
+#define INADDR_LOOPBACK ((in_addr_t)0x7f000001U)
+#define IN6ADDR_ANY_INIT                                                                           \
+    {                                                                                              \
+        {{0}}                                                                                      \
+    }
+#define IN6ADDR_LOOPBACK_INIT                                                                      \
+    {                                                                                              \
+        {{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1}}                                                        \
+    }
+#define IPPROTO_IP 0
+#define IPPROTO_ICMP 1
+#define IPPROTO_TCP 6
+#define IPPROTO_UDP 17
+#define IPPROTO_IPV6 41
+#define IPPROTO_ICMPV6 58
+#define IPPROTO_RAW 255
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern const struct in6_addr in6addr_any, in6addr_loopback;
+uint16_t htons(uint16_t);
+uint16_t ntohs(uint16_t);
+uint32_t htonl(uint32_t);
+uint32_t ntohl(uint32_t);
+#ifdef __cplusplus
+}
+#endif
+
+static inline int __tunix_in6_prefix_zero(const struct in6_addr* a, unsigned bytes) {
+    unsigned i;
+    for (i = 0; i < bytes; ++i)
+        if (a->s6_addr[i])
+            return 0;
+    return 1;
+}
+
+#define IN6_IS_ADDR_UNSPECIFIED(a) __tunix_in6_prefix_zero((a), 16)
+
+static inline int __tunix_in6_loopback(const struct in6_addr* a) {
+    return __tunix_in6_prefix_zero(a, 15) && a->s6_addr[15] == 1;
+}
+
+static inline int __tunix_in6_mapped(const struct in6_addr* a) {
+    return __tunix_in6_prefix_zero(a, 10) && a->s6_addr[10] == 255 && a->s6_addr[11] == 255;
+}
+
+static inline int __tunix_in6_compatible(const struct in6_addr* a) {
+    return __tunix_in6_prefix_zero(a, 12) &&
+           (a->s6_addr[12] || a->s6_addr[13] || a->s6_addr[14] || a->s6_addr[15] > 1);
+}
+
+static inline int __tunix_in6_linklocal(const struct in6_addr* a) {
+    return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0x80;
+}
+
+static inline int __tunix_in6_sitelocal(const struct in6_addr* a) {
+    return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0xc0;
+}
+
+static inline int __tunix_in6_scope(const struct in6_addr* a, unsigned scope) {
+    return a->s6_addr[0] == 255 && (a->s6_addr[1] & 15) == scope;
+}
+
+static inline int __tunix_in6_equal(const struct in6_addr* a, const struct in6_addr* b) {
+    unsigned i;
+    for (i = 0; i < 16; ++i)
+        if (a->s6_addr[i] != b->s6_addr[i])
+            return 0;
+    return 1;
+}
+
+#define IN6_IS_ADDR_LOOPBACK(a) __tunix_in6_loopback(a)
+#define IN6_IS_ADDR_V4MAPPED(a) __tunix_in6_mapped(a)
+#define IN6_IS_ADDR_V4COMPAT(a) __tunix_in6_compatible(a)
+#define IN6_IS_ADDR_LINKLOCAL(a) __tunix_in6_linklocal(a)
+#define IN6_IS_ADDR_SITELOCAL(a) __tunix_in6_sitelocal(a)
+#define IN6_IS_ADDR_MULTICAST(a) ((a)->s6_addr[0] == 255)
+#define IN6_IS_ADDR_MC_NODELOCAL(a) __tunix_in6_scope((a), 1)
+#define IN6_IS_ADDR_MC_LINKLOCAL(a) __tunix_in6_scope((a), 2)
+#define IN6_IS_ADDR_MC_SITELOCAL(a) __tunix_in6_scope((a), 5)
+#define IN6_IS_ADDR_MC_ORGLOCAL(a) __tunix_in6_scope((a), 8)
+#define IN6_IS_ADDR_MC_GLOBAL(a) __tunix_in6_scope((a), 14)
+#define IN6_ARE_ADDR_EQUAL(a, b) __tunix_in6_equal((a), (b))

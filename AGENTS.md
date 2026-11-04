@@ -2007,6 +2007,11 @@ superblock; verify state explicitly before native writable admission.
 
 ## Randomness and spawn
 
+Internet address and numeric resolver APIs are documented in docs/network-addresses.md.
+Run test-libc-network and test-userspace after changing their parsing or ownership.
+Headers do not imply working Internet sockets. Stage 6 stack selection and proposed
+service integration are recorded separately in docs/network-stack-evaluation.md.
+
 Read docs/random.md and docs/spawn.md before changing these APIs. Crypto lives
 in kernel/crypto; preserve the FreeBSD notice/provenance and consult LibreSSL
 before adding primitives. Hardware readiness requires successful source output;

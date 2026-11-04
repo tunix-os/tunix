@@ -12,6 +12,13 @@ struct sockaddr {
     char sa_data[14];
 };
 
+/** Address storage independent of Internet family; alignment permits sockaddr casts. */
+struct sockaddr_storage {
+    sa_family_t ss_family;
+    unsigned char __padding[118];
+    uint64_t __align;
+};
+
 struct ucred {
     pid_t pid;
     uid_t uid;
@@ -68,10 +75,14 @@ enum {
     MSG_TRUNC = TU_MSG_TRUNC,
     MSG_DONTWAIT = TU_MSG_DONTWAIT,
     MSG_NOSIGNAL = TU_MSG_NOSIGNAL,
+    AF_UNSPEC = 0,
+    AF_INET = 2,
+    AF_INET6 = 10,
     AF_UNIX = TU_AF_UNIX,
     AF_LOCAL = AF_UNIX,
     SOCK_STREAM = TU_SOCK_STREAM,
     SOCK_DGRAM = 2,
+    SOCK_RAW = 3,
     SOCK_SEQPACKET = 5,
     SOCK_NONBLOCK = TU_O_NONBLOCK,
     SOCK_CLOEXEC = TU_O_CLOEXEC,
@@ -83,6 +94,12 @@ enum {
     SHUT_WR = 1,
     SHUT_RDWR = 2
 };
+
+#define PF_UNSPEC AF_UNSPEC
+#define PF_INET AF_INET
+#define PF_INET6 AF_INET6
+#define PF_UNIX AF_UNIX
+#define PF_LOCAL AF_LOCAL
 
 int socketpair(int, int, int, int[2]);
 ssize_t send(int, const void*, size_t, int);

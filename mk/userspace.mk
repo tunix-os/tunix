@@ -23,7 +23,7 @@ $(BUILD_DIR)/generated/busybox_applets.inc: ports/busybox/applets tools/busybox_
 USER_FLAGS := -m64 -march=x86-64-v3 -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE \
   -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -fcf-protection=return -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
-USER_COMMON := $(addprefix $(BUILD_DIR)/userspace/libc/,config.o random.o spawn.o glob.o path_extra.o memory.o string_extra.o early.o) \
+USER_COMMON := $(addprefix $(BUILD_DIR)/userspace/libc/,config.o inet.o netdb.o random.o spawn.o glob.o path_extra.o memory.o string_extra.o early.o) \
   $(BUILD_DIR)/userspace/libc/service_adapters.o $(BUILD_DIR)/userspace/libc/service_dispatch.o $(BUILD_DIR)/userspace/libc/stream_direct.o $(BUILD_DIR)/userspace/libc/loader.o $(BUILD_DIR)/userspace/libc/usage.o $(BUILD_DIR)/userspace/libc/terminal_direct.o $(BUILD_DIR)/userspace/libc/checked_copy.o $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o \
   $(BUILD_DIR)/userspace/libc/directory.o $(BUILD_DIR)/userspace/libc/thread.o \
   $(BUILD_DIR)/userspace/libc/sync.o $(BUILD_DIR)/userspace/libc/wait.o \
@@ -96,7 +96,7 @@ ifeq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/diagnostic/main.o $(BUILD_DIR)/userspace/diagnostic/wait.o
 else
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/mount_namespaces.o $(BUILD_DIR)/userspace/tests/process_accounting.o $(BUILD_DIR)/userspace/tests/device_queue.o $(BUILD_DIR)/userspace/tests/device_retirement.o $(BUILD_DIR)/userspace/tests/device.o $(BUILD_DIR)/userspace/init/main.o \
-  $(BUILD_DIR)/userspace/tests/libc_port.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_random_spawn.o $(BUILD_DIR)/userspace/tests/libc_io.o $(BUILD_DIR)/userspace/tests/libc_expansion.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
+  $(BUILD_DIR)/userspace/tests/libc_port.o $(BUILD_DIR)/userspace/tests/libc_network.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_random_spawn.o $(BUILD_DIR)/userspace/tests/libc_io.o $(BUILD_DIR)/userspace/tests/libc_expansion.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
   $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/tests/capability.o $(BUILD_DIR)/userspace/tests/credentials.o $(BUILD_DIR)/userspace/tests/ipc.o $(BUILD_DIR)/userspace/tests/ipc_rights.o $(BUILD_DIR)/userspace/tests/services.o $(BUILD_DIR)/userspace/tests/shared_memory.o $(BUILD_DIR)/userspace/tests/pshared.o $(BUILD_DIR)/userspace/tests/event_wait.o $(BUILD_DIR)/userspace/tests/ring.o $(BUILD_DIR)/userspace/tests/resources.o $(BUILD_DIR)/userspace/tests/identity.o $(BUILD_DIR)/userspace/tests/checked_copy_x86.o $(BUILD_DIR)/userspace/tests/checked_copy.o $(BUILD_DIR)/userspace/tests/terminal_direct.o $(BUILD_DIR)/userspace/tests/terminal_control.o $(BUILD_DIR)/userspace/tests/sysv_sem.o $(BUILD_DIR)/userspace/tests/sysv_msg.o $(BUILD_DIR)/userspace/tests/mqueue.o $(BUILD_DIR)/userspace/tests/named_memory.o $(BUILD_DIR)/userspace/tests/sysv_memory.o $(BUILD_DIR)/userspace/bench/tasks.o $(BUILD_DIR)/userspace/bench/sync.o $(BUILD_DIR)/userspace/bench/service.o $(BUILD_DIR)/userspace/bench/ipc.o
 endif
 $(BUILD_DIR)/userspace/init.elf: $(USER_COMMON) userspace/linker.ld mk/userspace.mk $(BUILD_DIR)/userspace/flags
@@ -388,3 +388,33 @@ $(BUILD_DIR)/userspace/libc/early.o: USER_FLAGS += -mgeneral-regs-only -fno-tree
 
 $(BUILD_DIR)/userspace/libc/memory.o: USER_FLAGS += -mno-avx -mno-avx2 -fno-tree-vectorize -fno-tree-loop-distribute-patterns
 $(BUILD_DIR)/userspace/libc/memory_bootstrap.o: USER_FLAGS += -mgeneral-regs-only -fno-tree-loop-distribute-patterns
+
+.PHONY: test-libc-network
+test-libc-network: native-libc
+	@mkdir -p "$(BUILD_DIR)/tests"
+	$(HOST_CC) -std=c11 -ffreestanding -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -nostdinc -isystem "$(shell $(HOST_CC) -print-file-name=include)" -Iuserspace/include -Iinclude -c tests/libc_network_test.c -o "$(BUILD_DIR)/tests/libc_network_test.o"
+	$(HOST_CXX) -std=c++20 -ffreestanding -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -nostdinc -isystem "$(shell $(HOST_CXX) -print-file-name=include)" -Iuserspace/include -Iinclude userspace/libc/inet.cpp userspace/libc/netdb.cpp "$(BUILD_DIR)/tests/libc_network_test.o" -o "$(BUILD_DIR)/tests/libc_network_test"
+	"$(BUILD_DIR)/tests/libc_network_test"
+
+$(BUILD_DIR)/userspace/tests/libc_network.o: tests/libc_network_test.c $(BUILD_DIR)/userspace/flags tools/native-cc.py
+	@mkdir -p "$(@D)"
+	$(PYTHON) tools/native-cc.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" -Dmain=tunix_libc_network_test -MMD -MP -c "$<" -o "$@"
+-include $(BUILD_DIR)/userspace/tests/libc_network.d
+
+NETWORK_HOST_FLAGS = -std=c++20 -ffreestanding -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -nostdinc -isystem "$(shell $(HOST_CXX) -print-file-name=include)" -Iuserspace/include -Iinclude
+NETWORK_RENAME := $(foreach name,inet_pton inet_ntop inet_aton inet_addr inet_ntoa htons ntohs htonl ntohl in6addr_any in6addr_loopback,-D$(name)=tunix_$(name))
+.PHONY: test-inet-differential
+test-libc-network: test-inet-differential test-netdb-allocation
+test-inet-differential: $(BUILD_DIR)/tests/inet_differential_test
+	$<
+$(BUILD_DIR)/tests/inet-native.o: userspace/libc/inet.cpp userspace/include/arpa/inet.h userspace/include/netinet/in.h userspace/include/sys/socket.h mk/userspace.mk
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) $(NETWORK_HOST_FLAGS) $(NETWORK_RENAME) -c "$<" -o "$@"
+$(BUILD_DIR)/tests/inet_differential_test: tests/inet_differential_test.cpp $(BUILD_DIR)/tests/inet-native.o
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie $^ -o "$@"
+
+.PHONY: test-netdb-allocation
+test-netdb-allocation:
+	@mkdir -p "$(BUILD_DIR)/tests"
+	$(HOST_CXX) $(NETWORK_HOST_FLAGS) -no-pie tests/netdb_allocation_test.cpp userspace/libc/inet.cpp userspace/libc/netdb.cpp -Wl,--wrap=calloc,--wrap=free -o "$(BUILD_DIR)/tests/netdb_allocation_test"
+	"$(BUILD_DIR)/tests/netdb_allocation_test"

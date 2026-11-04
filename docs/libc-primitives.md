@@ -90,3 +90,8 @@ exercises positioned disk operations with persistent-image/e2fsck checks.
 
 See [secure randomness](random.md) for Fortuna, random devices and libc APIs,
 and [process spawning](spawn.md) for posix_spawn attributes, file actions and limits.
+
+## Internet address utilities
+
+See [network addresses](network-addresses.md) for IPv4/IPv6 conversion, numeric
+resolver ownership and errors, and the explicit absence of a name provider.

@@ -1,7 +1,7 @@
 # Libc expansion and networking work plan
 
 Implementation note; not part of the Doxygen navigation. Approved scope for the
-current work includes Stage 4, approved after review.
+current work includes Stage 5 and evaluation of existing stacks for Stage 6.
 
 ## Completed stages 0–2
 
@@ -57,13 +57,29 @@ BIOS/UEFI and with AVX-512 masked. Pinned 9950X primitive/state-save measurement
 are retained under build/crypto-bench and are not guest syscall or Intel results.
 No networking implementation is part of this stage.
 
-## Subsequent stages
+## Stage 5
 
-5. Internet address headers and conversion, numeric resolver operations.
+Internet address headers, conversions and numeric resolver operations are
+implemented. Contracts and explicit provider limits live in
+[network addresses](network-addresses.md). IPv6 numeric support does not imply
+IPv6 packet support. No Internet socket stubs are exposed as working transports.
+
+Validation: host suite, ASan/UBSan API and partial-allocation tests, 50,000
+conversion differential rounds with guard pages, live userspace, required MWAITX
+UEFI service execution, and production BusyBox ext2 root passed on the 9950X.
+Doxygen builds without warnings. This is not protocol or native NIC qualification.
+
+## Subsequent stage
+
 6. Service-backed Internet sockets and hostname resolution through network-srv.
    nic-drv retains device transport; network-srv owns protocol/routing state.
    Kernel owns FD authority, readiness, lifetime and mediated fallback. Explicit
    scoped delegation replaces the NIC endpoint's current UID-0 client restriction.
+
+The user requested existing-stack evaluation first, with FreeBSD and Linux as
+references. Initial packet scope is ARP, IPv4, TCP and UDP. See
+[the stack evaluation](network-stack-evaluation.md) for the proposed engine and
+integration milestones; engine adoption is not yet implemented.
 
 ## Future validation guidance
 

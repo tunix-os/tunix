@@ -40,6 +40,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: terminal service authority/hangup/restart passed' \
 	  --require 'userspace: direct terminal writes/fork/rights/foreground/CLONE_VM passed' \
 	  --require 'userspace: sessions/inheritance/group isolation/SID lifetime passed' \
+	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
 	  --require 'userspace: libc expansion strings/options/paths/glob/config passed' \
@@ -1959,3 +1960,5 @@ $(BUILD_DIR)/tests/fortuna_test: tests/fortuna_test.cpp kernel/crypto/fortuna.cp
 test-random-unseeded:
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/random-unseeded" SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=0 BASH=0 USER_EXTRA_CPPFLAGS=-DTUNIX_RANDOM_UNSEEDED_TEST=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/random-unseeded/images/tunix.img" --cpu 'host,migratable=off,-rdseed,-rdrand' --cpus 2 --timeout 60 --expect 'userspace: unseeded random refusal, poll, write and signal tests passed' --require 'Fortuna RDSEED=0 RDRAND=0 fallback=0 seeded=0'
+
+test: test-libc-network

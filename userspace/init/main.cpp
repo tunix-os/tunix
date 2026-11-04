@@ -41,6 +41,7 @@ extern "C" void terminal_service_tests(pid_t*);
 extern "C" void libc_string_tests();
 extern "C" void libc_expansion_tests();
 extern "C" void libc_io_tests();
+extern "C" int tunix_libc_network_test();
 extern "C" void libc_random_spawn_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
@@ -1651,6 +1652,7 @@ extern "C" int main(int argc, char** argv, char**) {
         libc_string_tests();
         libc_expansion_tests();
         libc_io_tests();
+        check(!tunix_libc_network_test(), "network libc helpers");
         libc_random_spawn_tests();
         libc_allocation_tests();
         libc_stdio_tests();
