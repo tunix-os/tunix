@@ -66,6 +66,7 @@ enum tunix_syscall {
     TU_NAMED_MEMORY_OPEN = 539,
     TU_NAMED_MEMORY_UNLINK = 540,
     TU_FTRUNCATE = 77,
+    TU_GETRANDOM = 318,
     TU_READV = 19,
     TU_WRITEV = 20,
     TU_PREADV = 295,

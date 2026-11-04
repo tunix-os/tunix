@@ -7,6 +7,8 @@ guarantees.
 - @subpage md_docs_2process-observation "Process observation and accounting"
 - @subpage md_docs_2runtime-loader "Native runtime loading"
 - @subpage md_docs_2libc-primitives "Libc primitives and porting utilities"
+- @subpage md_docs_2random "Secure randomness and crypto primitives"
+- @subpage md_docs_2spawn "Process spawning"
 - @subpage md_docs_2task-scalability-plan "Dynamic task and process scalability"
 - @subpage md_docs_2synchronization "Synchronization and wait policy"
 - @subpage md_docs_2scheduler-model "EEVDF accounting models and CPU-local policy core"

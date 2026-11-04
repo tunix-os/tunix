@@ -2004,3 +2004,15 @@ The N100 root target enables LOG_DISK: /recovery/bin/dmesg --record writes a
 new /var/log/kernel-NN.log (16 slots, 4 MiB each, fsync per batch). Archive logs
 from Linux before deleting them. A read-only fsck pass does not clear a dirty
 superblock; verify state explicitly before native writable admission.
+
+## Randomness and spawn
+
+Read docs/random.md and docs/spawn.md before changing these APIs. Crypto lives
+in kernel/crypto; preserve the FreeBSD notice/provenance and consult LibreSSL
+before adding primitives. Hardware readiness requires successful source output;
+RDSEED is preferred, CPUID absence permits the approved RDRAND fallback. No
+clock-only or unprivileged-input seeding. Preserve rekey/counter reservation,
+checked copy boundaries and full-state preservation around explicit SIMD code.
+Spawn uses normal fork/exec and a private CLOEXEC error channel excluded from
+all action descriptors. Run test-fortuna (host libcrypto development headers),
+test-userspace and service execution profiles, plus production disk-root coverage.

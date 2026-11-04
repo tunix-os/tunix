@@ -551,6 +551,10 @@ int tunix_service_accept(int listener, int flags) {
 
 static_assert(IOV_MAX == TU_IOV_MAX && sizeof(iovec) == sizeof(tunix_iovec));
 
+ssize_t getrandom(void* output, size_t count, unsigned flags) {
+    return call(TU_GETRANDOM, reinterpret_cast<uintptr_t>(output), count, flags);
+}
+
 ssize_t readv(int fd, const struct iovec* vectors, int count) {
     return call(TU_READV, fd, pointer(vectors), count);
 }

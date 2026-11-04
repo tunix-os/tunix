@@ -28,7 +28,7 @@ endif
 KERNEL_ASM := $(sort $(wildcard kernel/arch/$(ARCH)/*.S))
 KERNEL_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(KERNEL_CPP)) \
   $(patsubst %.S,$(BUILD_DIR)/%.o,$(KERNEL_ASM))
-GPR_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(filter-out kernel/tests/xstate.cpp kernel/tests/scheduler.cpp,$(KERNEL_CPP)))
+GPR_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(filter-out kernel/tests/xstate.cpp kernel/tests/scheduler.cpp kernel/crypto/chacha_simd.cpp,$(KERNEL_CPP)))
 MONOCYPHER_OBJS := $(BUILD_DIR)/third_party/monocypher/monocypher.o $(BUILD_DIR)/third_party/monocypher/monocypher-ed25519.o
 KERNEL_OBJS += $(MONOCYPHER_OBJS)
 GPR_OBJS += $(MONOCYPHER_OBJS)
@@ -81,9 +81,10 @@ $(KERNEL_ELF): $(KERNEL_OBJS) kernel/arch/$(ARCH)/linker.ld
 
 # Production C++ and its entire hard-IRQ call chain never implicitly use SIMD.
 # Explicit state tests are isolated SIMD code; their IRQ handlers opt in.
+# Crypto SIMD is isolated behind random.cpp's bounded full-xstate preservation scope.
 $(BUILD_DIR)/kernel/%.o: kernel/%.cpp mk/config.mk mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter kernel/arch/x86_64/cpu_policy.cpp,$<),,$(MODERN_GPR_FLAGS)) $(if $(filter kernel/tests/xstate.cpp kernel/tests/scheduler.cpp,$<),,-mgeneral-regs-only) -MMD -MP -c "$<" -o "$@"
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter kernel/arch/x86_64/cpu_policy.cpp,$<),,$(MODERN_GPR_FLAGS)) $(if $(filter kernel/tests/xstate.cpp kernel/tests/scheduler.cpp kernel/crypto/chacha_simd.cpp,$<),,-mgeneral-regs-only) -MMD -MP -c "$<" -o "$@"
 
 $(BUILD_DIR)/kernel/%.o: kernel/%.S mk/config.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"

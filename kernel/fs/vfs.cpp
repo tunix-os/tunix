@@ -1,3 +1,4 @@
+#include <kernel/random.hpp>
 #include <kernel/mount_namespace.hpp>
 extern "C" const unsigned char tunix_loaderso_start[], tunix_loaderso_end[];
 extern "C" const unsigned char tunix_observeso_start[], tunix_observeso_end[];
@@ -61,8 +62,8 @@ constexpr unsigned busybox_names_count = sizeof(busybox_names) / sizeof(busybox_
 #else
 constexpr unsigned busybox_names_count = 0;
 #endif
-constinit Node nodes[base_nodes + TUNIX_BUSYBOX]{};
-constinit Dentry dentries[base_nodes + busybox_names_count]{};
+constinit Node nodes[base_nodes + busybox_names_count + 2]{};
+constinit Dentry dentries[base_nodes + busybox_names_count + 2]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 Dentry* runtime_root;
@@ -341,7 +342,9 @@ const Device devices[] = {{"console", 5, 1, &tty_ops, 6},
                           {"tty0", 4, 0, &tty_device_ops, 7},
                           {"null", 1, 3, &null_ops, 8},
                           {"zero", 1, 5, &zero_ops, 9},
-                          {"tty", 5, 0, &tty_alias_ops, 19 + TUNIX_BASH}};
+                          {"tty", 5, 0, &tty_alias_ops, 19 + TUNIX_BASH},
+                          {"random", 1, 8, &random::operations, base_nodes + busybox_names_count},
+                          {"urandom", 1, 9, &random::operations, base_nodes + busybox_names_count + 1}};
 
 // Prepare storage outside the IRQ-masked table lock. Readers retain file pins,
 // never slot pointers, so the displaced array can be freed after publication.

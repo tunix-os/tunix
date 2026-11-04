@@ -9,6 +9,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** Kernel-backed, fork-safe cryptographic randomness; no userspace secret cache. */
+uint32_t arc4random(void);
+void arc4random_buf(void*, size_t);
+uint32_t arc4random_uniform(uint32_t);
 void abort(void) __attribute__((noreturn));
 void qsort(void*, size_t, size_t, int (*)(const void*, const void*));
 void qsort_r(void*, size_t, size_t, int (*)(const void*, const void*, void*), void*);

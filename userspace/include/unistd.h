@@ -54,3 +54,5 @@ int ttyname_r(int, char*, size_t);
 #ifdef __cplusplus
 }
 #endif
+
+#include <sys/random.h>

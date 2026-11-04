@@ -47,6 +47,17 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 2 && equal(argv[1], "spawn-test")) {
+        sigset_t mask;
+        unsigned char byte = 1;
+        const char* value = getenv("TUNIX_SPAWN");
+        return value && !strcmp(value, "ok") && getpgrp() == getpid() &&
+               !sigprocmask(SIG_SETMASK, nullptr, &mask) &&
+               (mask & (1ull << (SIGUSR1 - 1))) &&
+               fcntl(9, F_GETFD) == -1 && errno == EBADF &&
+               read(10, &byte, 1) == 1 && byte == 0 ? 0 : 109;
+    }
+
     if (argc == 3 && equal(argv[1], "service-adapter")) {
         loadable_adapter_tests(atoi(argv[2]));
         return 0;

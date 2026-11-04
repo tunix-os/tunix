@@ -1,3 +1,4 @@
+#include <kernel/random.hpp>
 #include <kernel/scheduler_stats.hpp>
 #include <kernel/compatibility.hpp>
 #include <kernel/log.hpp>
@@ -175,6 +176,16 @@ long dispatch(x86::InterruptFrame& frame) {
         return ipc::create_pair(a, 0, ipc::TransportKind::pipe);
     case TU_PIPE2:
         return ipc::create_pair(a, unsigned(b), ipc::TransportKind::pipe);
+    case TU_GETRANDOM: {
+        if (c & ~uint64_t(3)) return -TU_EINVAL;
+        struct Output { Space& space; uintptr_t address; } output{*current_task()->process->space, a};
+        if (b && !valid_range(a, b)) return -TU_EFAULT;
+        vfs::Transfer transfer{&output, [](void* p, size_t offset, const void* data, size_t bytes) {
+            auto& out = *static_cast<Output*>(p);
+            return copy_to(out.space, out.address + offset, data, bytes);
+        }, nullptr};
+        return random::read(transfer, b, c & 1);
+    }
     case TU_PPOLL:
         return ipc::ppoll(a, b, c, d);
     case TU_PSELECT:

@@ -128,8 +128,9 @@ The loader checks ELF sizes, ranges, alignment, segment permissions, and entry.
 ET_EXEC and ET_DYN/PIE are supported. The kernel handles static relative
 relocations and PT_TLS, and maps PT_INTERP through the immutable VFS. Main images,
 the interpreter, library mappings, stack and bootstrap TLS use layout randomization;
-ET_EXEC text retains its specified address. Entropy is deliberately non-cryptographic:
-a mixed atomic sequence and TSC, with no security-strength claim or RDRAND dependency.
+ET_EXEC text retains its specified address. Layout choices use Fortuna when initialized,
+with a non-cryptographic mixed atomic sequence/TSC fallback for early boot fixtures.
+See [secure randomness](random.md) for source trust and readiness limits.
 Stacks supply argc, argv, envp, AT_PAGESZ, AT_ENTRY, AT_PHDR, AT_PHENT, AT_PHNUM
 and AT_BASE. Static TLS uses x86 variant II before FS:0; the bootstrap TCB preserves
 self/errno at offsets 0/8.

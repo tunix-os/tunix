@@ -1,3 +1,4 @@
+#include <kernel/random.hpp>
 #include <kernel/user_memory.hpp>
 #include <tunix/abi.h>
 #include <kernel/heap.hpp>
@@ -902,6 +903,10 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
 }
 
 uint64_t layout_random() {
+    uint64_t secure;
+    if (random::bytes(&secure, sizeof(secure)))
+        return secure;
+    // Early boot fixtures may precede entropy admission. No security claim for this fallback.
     static uint64_t sequence = 0x9e3779b97f4a7c15ull;
     uint32_t low, high;
     asm volatile("rdtsc" : "=a"(low), "=d"(high));

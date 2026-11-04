@@ -114,6 +114,20 @@ int replace(const char* name, size_t length, char* value, Owned* allocation) {
 }
 
 extern "C" {
+// Internal bounded snapshot: callers never retain a getenv pointer across a
+// concurrent setenv/unsetenv reclamation. Caller supplies private stack storage.
+int __tunix_environment_path(char* output, size_t capacity) {
+    Guard guard;
+    const char* value = find("PATH", 4);
+    if (!value)
+        value = "/bin";
+    const auto length = strnlen(value, capacity);
+    if (length == capacity)
+        return ENAMETOOLONG;
+    memcpy(output, value, length + 1);
+    return 0;
+}
+
 bool __tunix_utc_environment() {
     Guard guard;
     const char* zone = find("TZ", 2);

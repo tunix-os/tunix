@@ -112,7 +112,7 @@ void retain_space(Space& space);
  */
 bool share_process_space(Space& space);
 void release_space(Space& space); // Last reference requires all CPUs off this root.
-uint64_t layout_random();         // Fast non-cryptographic layout entropy; no security guarantee.
+uint64_t layout_random();         // Fortuna when ready; early boot retains a non-cryptographic fallback.
 /**
  * Every lazy region retains the immutable image through split/fork/unmap.
  */

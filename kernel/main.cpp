@@ -1,3 +1,4 @@
+#include <kernel/random.hpp>
 #include <kernel/log.hpp>
 #include <kernel/console.hpp>
 #include <kernel/memory.hpp>
@@ -74,6 +75,8 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     kernel::diagnostic::checkpoint("16 deferred workers");
     if (!kernel::thread::start_workers())
         kernel::debug::panic("thread", "worker startup failed");
+    if (!kernel::random::initialize())
+        kernel::debug::panic("random", "entropy collector startup failed");
     if (!kernel::logging::initialize())
         kernel::debug::panic("log", "notification worker startup failed");
     if (TUNIX_SELF_TESTS && !kernel::x86::hardware_self_test())

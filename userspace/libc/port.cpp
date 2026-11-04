@@ -299,15 +299,9 @@ extern "C" int mkstemp(char* pattern) {
         return -1;
     }
     // Uniqueness comes from O_EXCL, not secrecy of this name generator.
-    // The relaxed counter also avoids racing concurrent calls in one process.
-    static uint64_t counter;
-    timespec now{};
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    uint64_t state = uint64_t(now.tv_nsec) ^ (uint64_t(getpid()) << 32) ^
-        __atomic_add_fetch(&counter, 1, __ATOMIC_RELAXED);
-    for (unsigned attempt = 0; attempt < 256; ++attempt) {
-        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
-        uint64_t value = state >> 16;
+    for (unsigned attempt = 0; attempt < 128; ++attempt) {
+        uint64_t value;
+        if (getentropy(&value, sizeof(value))) return -1;
         for (size_t i = length - 6; i < length; ++i) {
             pattern[i] = "abcdefghijklmnopqrstuvwxyz0123456789"[value % 36];
             value /= 36;

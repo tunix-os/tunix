@@ -1,0 +1,360 @@
+#include <spawn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+extern "C" int __tunix_environment_path(char*, size_t);
+
+namespace {
+constexpr short supported =
+    POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+
+struct SavedErrno {
+    int value = errno;
+
+    ~SavedErrno() {
+        errno = value;
+    }
+};
+
+bool valid_fd(int fd) {
+    return fd >= 0 && fd < 256;
+}
+
+int add(posix_spawn_file_actions_t* actions, int kind, int fd, int target, const char* path,
+        int flags, mode_t mode) {
+    SavedErrno saved;
+    if (!actions)
+        return EINVAL;
+    if (!valid_fd(fd) || (kind == 2 && !valid_fd(target)))
+        return EBADF;
+    if (actions->count >= 32)
+        return ENOMEM;
+    char* copy = nullptr;
+    if (kind == 3) {
+        if (!path)
+            return EINVAL;
+        if (strnlen(path, PATH_MAX) == PATH_MAX)
+            return ENAMETOOLONG;
+        copy = strdup(path);
+        if (!copy)
+            return ENOMEM;
+    }
+    actions->actions[actions->count++] = {kind, fd, target, flags, mode, copy};
+    return 0;
+}
+
+// Keep the failure channel outside every action's source and destination set.
+// This also handles actions which refer to descriptors that were initially shut.
+bool mentioned(const posix_spawn_file_actions_t* actions, int fd) {
+    if (actions)
+        for (unsigned i = 0; i < actions->count; ++i) {
+            const auto& a = actions->actions[i];
+            if (a.fd == fd || (a.kind == 2 && a.target == fd))
+                return true;
+        }
+    return false;
+}
+
+int private_fd(int fd, const posix_spawn_file_actions_t* actions) {
+    for (int minimum = 3; minimum < 256;) {
+        const int next = fcntl(fd, F_DUPFD_CLOEXEC, minimum);
+        if (next < 0)
+            return -1;
+        if (!mentioned(actions, next))
+            return next;
+        close(next);
+        minimum = next + 1;
+    }
+    errno = EMFILE;
+    return -1;
+}
+
+int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_actions_t* actions,
+          const posix_spawnattr_t* attributes, char* const argv[], char* const envp[]) {
+    SavedErrno saved;
+    if (!file || !argv || !envp || (actions && actions->count > 32))
+        return EINVAL;
+    const posix_spawnattr_t attr = attributes ? *attributes : posix_spawnattr_t{};
+    if (attr.flags & ~supported)
+        return ENOTSUP;
+    if (!*file)
+        return ENOENT;
+    if (strnlen(file, PATH_MAX) == PATH_MAX)
+        return ENAMETOOLONG;
+    // Snapshot PATH before fork. The child performs only syscall-backed actions;
+    // no allocator, environment or stdio lock is acquired before exec.
+    char path[PATH_MAX];
+    if (search) {
+        if (const auto error = __tunix_environment_path(path, sizeof(path)))
+            return error;
+    }
+    int pipefd[2];
+    if (pipe2(pipefd, O_CLOEXEC))
+        return errno;
+    const int report = private_fd(pipefd[1], actions);
+    close(pipefd[1]);
+    if (report < 0) {
+        const int error = errno;
+        close(pipefd[0]);
+        return error;
+    }
+    sigset_t all, previous;
+    sigfillset(&all);
+    if (sigprocmask(SIG_SETMASK, &all, &previous)) {
+        const int error = errno;
+        close(report);
+        close(pipefd[0]);
+        return error;
+    }
+    const auto child = fork();
+    const int fork_error = errno;
+    if (child == 0) {
+        close(pipefd[0]);
+        int error = 0;
+        if ((attr.flags & POSIX_SPAWN_RESETIDS) && (setegid(getgid()) || seteuid(getuid())))
+            error = errno;
+        if (!error && (attr.flags & POSIX_SPAWN_SETPGROUP) && setpgid(0, attr.pgroup))
+            error = errno;
+        if (!error && (attr.flags & POSIX_SPAWN_SETSIGDEF)) {
+            struct sigaction disposition{};
+            disposition.sa_handler = SIG_DFL;
+            for (int sig = 1; sig < NSIG; ++sig)
+                if (attr.defaults & (uint64_t(1) << (sig - 1))) {
+                    if (sig == SIGKILL || sig == SIGSTOP)
+                        continue;
+                    if (sigaction(sig, &disposition, nullptr)) {
+                        error = errno;
+                        break;
+                    }
+                }
+        }
+        if (actions)
+            for (unsigned i = 0; !error && i < actions->count; ++i) {
+                const auto& a = actions->actions[i];
+                if (a.kind == 1) {
+                    if (close(a.fd) && errno != EBADF)
+                        error = errno;
+                } else if (a.kind == 2) {
+                    if (a.fd == a.target) {
+                        const int flags = fcntl(a.fd, F_GETFD);
+                        if (flags < 0 || fcntl(a.fd, F_SETFD, flags & ~FD_CLOEXEC))
+                            error = errno;
+                    } else if (dup2(a.fd, a.target) < 0)
+                        error = errno;
+                } else if (a.kind == 3) {
+                    close(a.fd);
+                    const int fd = open(a.path, a.flags, a.mode);
+                    if (fd < 0)
+                        error = errno;
+                    else if (fd != a.fd) {
+                        if (dup2(fd, a.fd) < 0)
+                            error = errno;
+                        close(fd);
+                    }
+                } else
+                    error = EINVAL;
+            }
+        // Caught handlers must not run in the post-fork child during the final
+        // mask/exec window. Ignored dispositions survive unless explicitly reset.
+        for (int sig = 1; !error && sig < NSIG; ++sig) {
+            if (sig == SIGKILL || sig == SIGSTOP)
+                continue;
+            struct sigaction disposition{};
+            if (sigaction(sig, nullptr, &disposition))
+                continue; // Unsupported signals.
+            if (disposition.sa_handler != SIG_IGN && disposition.sa_handler != SIG_DFL) {
+                disposition = {};
+                disposition.sa_handler = SIG_DFL;
+                if (sigaction(sig, &disposition, nullptr))
+                    error = errno;
+            }
+        }
+        const auto mask = (attr.flags & POSIX_SPAWN_SETSIGMASK) ? attr.mask : previous;
+        if (!error && sigprocmask(SIG_SETMASK, &mask, nullptr))
+            error = errno;
+        if (!error && (!search || strchr(file, '/'))) {
+            execve(file, argv, envp);
+            error = errno;
+        } else if (!error) {
+            const char* cursor = path;
+            bool denied = false;
+            for (;;) {
+                const char* end = strchr(cursor, ':');
+                const auto prefix = end ? size_t(end - cursor) : strlen(cursor);
+                const auto length = strlen(file);
+                if (prefix + length + 2 > PATH_MAX) {
+                    error = ENAMETOOLONG;
+                    break;
+                }
+                char candidate[PATH_MAX];
+                memcpy(candidate, cursor, prefix);
+                size_t used = prefix;
+                if (prefix)
+                    candidate[used++] = '/';
+                memcpy(candidate + used, file, length + 1);
+                execve(candidate, argv, envp);
+                error = errno;
+                if (error == EACCES)
+                    denied = true;
+                else if (error != ENOENT && error != ENOTDIR)
+                    break;
+                if (!end) {
+                    error = denied ? int(EACCES) : int(ENOENT);
+                    break;
+                }
+                cursor = end + 1;
+            }
+        }
+        // One PIPE_BUF-sized write, retrying EINTR, followed by no libc cleanup.
+        while (write(report, &error, sizeof(error)) < 0 && errno == EINTR) {
+        }
+        _exit(127);
+    }
+    sigprocmask(SIG_SETMASK, &previous, nullptr);
+    close(report);
+    if (child < 0) {
+        close(pipefd[0]);
+        return fork_error;
+    }
+    int error = 0;
+    size_t received = 0;
+    while (received < sizeof(error)) {
+        const auto n =
+            read(pipefd[0], reinterpret_cast<char*>(&error) + received, sizeof(error) - received);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0) {
+            error = errno;
+            break;
+        }
+        if (!n)
+            break;
+        received += size_t(n);
+    }
+    close(pipefd[0]);
+    if (received && received != sizeof(error))
+        error = EIO;
+    if (error) {
+        while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
+        }
+        return error;
+    }
+    if (output)
+        *output = child;
+    return 0;
+}
+}
+
+extern "C" {
+int posix_spawn(pid_t* p, const char* f, const posix_spawn_file_actions_t* a,
+                const posix_spawnattr_t* t, char* const v[], char* const e[]) {
+    return spawn(false, p, f, a, t, v, e);
+}
+
+int posix_spawnp(pid_t* p, const char* f, const posix_spawn_file_actions_t* a,
+                 const posix_spawnattr_t* t, char* const v[], char* const e[]) {
+    return spawn(true, p, f, a, t, v, e);
+}
+
+int posix_spawnattr_init(posix_spawnattr_t* a) {
+    if (!a)
+        return EINVAL;
+    *a = {};
+    return 0;
+}
+
+int posix_spawnattr_destroy(posix_spawnattr_t* a) {
+    return posix_spawnattr_init(a);
+}
+
+int posix_spawnattr_setflags(posix_spawnattr_t* a, short f) {
+    if (!a)
+        return EINVAL;
+    if (f & ~supported)
+        return ENOTSUP;
+    a->flags = f;
+    return 0;
+}
+
+int posix_spawnattr_getflags(const posix_spawnattr_t* a, short* f) {
+    if (!a || !f)
+        return EINVAL;
+    *f = a->flags;
+    return 0;
+}
+
+int posix_spawnattr_setpgroup(posix_spawnattr_t* a, pid_t p) {
+    if (!a || p < 0)
+        return EINVAL;
+    a->pgroup = p;
+    return 0;
+}
+
+int posix_spawnattr_getpgroup(const posix_spawnattr_t* a, pid_t* p) {
+    if (!a || !p)
+        return EINVAL;
+    *p = a->pgroup;
+    return 0;
+}
+
+int posix_spawnattr_setsigmask(posix_spawnattr_t* a, const sigset_t* s) {
+    if (!a || !s)
+        return EINVAL;
+    a->mask = *s;
+    return 0;
+}
+
+int posix_spawnattr_getsigmask(const posix_spawnattr_t* a, sigset_t* s) {
+    if (!a || !s)
+        return EINVAL;
+    *s = a->mask;
+    return 0;
+}
+
+int posix_spawnattr_setsigdefault(posix_spawnattr_t* a, const sigset_t* s) {
+    if (!a || !s)
+        return EINVAL;
+    a->defaults = *s;
+    return 0;
+}
+
+int posix_spawnattr_getsigdefault(const posix_spawnattr_t* a, sigset_t* s) {
+    if (!a || !s)
+        return EINVAL;
+    *s = a->defaults;
+    return 0;
+}
+
+int posix_spawn_file_actions_init(posix_spawn_file_actions_t* a) {
+    if (!a)
+        return EINVAL;
+    *a = {};
+    return 0;
+}
+
+int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t* a) {
+    SavedErrno saved;
+    if (!a || a->count > 32)
+        return EINVAL;
+    for (unsigned i = 0; i < a->count; ++i)
+        free(a->actions[i].path);
+    *a = {};
+    return 0;
+}
+
+int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t* a, int fd) {
+    return add(a, 1, fd, 0, nullptr, 0, 0);
+}
+
+int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t* a, int fd, int target) {
+    return add(a, 2, fd, target, nullptr, 0, 0);
+}
+
+int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t* a, int fd, const char* path,
+                                     int flags, mode_t mode) {
+    return add(a, 3, fd, 0, path, flags, mode);
+}
+}

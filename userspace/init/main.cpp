@@ -3,6 +3,7 @@ extern "C" void process_accounting_tests();
 extern "C" void nic_tests();
 extern "C" void service_launch_tests();
 #include <tunix.h>
+#include <poll.h>
 #include <tunix/futex_hash.hpp>
 #include <tunix/service.h>
 #include <tunix/input_service.h>
@@ -40,6 +41,7 @@ extern "C" void terminal_service_tests(pid_t*);
 extern "C" void libc_string_tests();
 extern "C" void libc_expansion_tests();
 extern "C" void libc_io_tests();
+extern "C" void libc_random_spawn_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
 extern "C" void libc_format_tests();
@@ -990,7 +992,7 @@ void vfs_tests() {
         if (strlen(entry->d_name) == 4 && entry->d_name[0] == 't')
             found = true;
     }
-    check(count == 7 && found, "devfs enumeration");
+    check(count == 9 && found, "devfs enumeration");
     rewinddir(directory);
     check(readdir(directory)->d_name[0] == '.', "directory rewind");
     check(closedir(directory) == 0, "closedir");
@@ -1373,6 +1375,41 @@ extern "C" int main(int argc, char** argv, char**) {
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
+#ifdef TUNIX_RANDOM_UNSEEDED_TEST
+    {
+        char bytes[32]{};
+        check(getrandom(bytes, sizeof(bytes), GRND_NONBLOCK) == -1 && errno == EAGAIN,
+              "unseeded syscall refusal");
+        const int fd = open("/dev/urandom", O_RDWR | O_NONBLOCK);
+        check(fd >= 0 && read(fd, bytes, sizeof(bytes)) == -1 && errno == EAGAIN,
+              "unseeded device refusal");
+        check(write(fd, bytes, sizeof(bytes)) == sizeof(bytes), "untrusted seed write");
+        pollfd descriptor{fd, POLLIN, 0};
+        check(poll(&descriptor, 1, 0) == 0 &&
+              getrandom(bytes, sizeof(bytes), GRND_NONBLOCK) == -1 && errno == EAGAIN,
+              "untrusted write cannot seed");
+        struct sigaction action{};
+        action.sa_handler = +[](int) {};
+        check(!sigaction(SIGUSR1, &action, nullptr), "unseeded signal handler");
+        const auto parent = getpid();
+        const auto child = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
+        check(child >= 0, "unseeded raw fork");
+        if (!child) {
+            timespec delay{0, 10000000};
+            nanosleep(&delay, nullptr);
+            kill(parent, SIGUSR1);
+            _exit(0);
+        }
+        check(getrandom(bytes, sizeof(bytes), 0) == -1 && errno == EINTR,
+              "unseeded blocking read interruption");
+        int status;
+        check(waitpid(child, &status, 0) == child && !status, "unseeded child retirement");
+        close(fd);
+        print("userspace: unseeded random refusal, poll, write and signal tests passed\n");
+        for (;;) { timespec delay{1, 0}; nanosleep(&delay, nullptr); }
+    }
+#endif
+
 #if TUNIX_SELF_TESTS || TUNIX_PROCESS_INFO_TEST
     {
         struct tunix_process_query query{};
@@ -1614,6 +1651,7 @@ extern "C" int main(int argc, char** argv, char**) {
         libc_string_tests();
         libc_expansion_tests();
         libc_io_tests();
+        libc_random_spawn_tests();
         libc_allocation_tests();
         libc_stdio_tests();
         libc_format_tests();

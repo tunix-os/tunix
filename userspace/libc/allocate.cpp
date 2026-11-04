@@ -1,3 +1,4 @@
+#include <sys/random.h>
 #include <stdlib.h>
 #include <string.h>
 #include "wait_internal.hpp"
@@ -43,18 +44,10 @@ extern "C" void __tunix_malloc_postfork(long result) {
 }
 
 extern "C" uint64_t __tunix_malloc_secret() {
-    uint32_t low, high;
-    asm volatile("rdtsc" : "=a"(low), "=d"(high));
-    uint64_t value = (uint64_t(high) << 32) | low;
-    value ^= uintptr_t(&allocation_lock);
-    value ^= uint64_t(getpid()) << 32;
-    // A corruption cookie, not cryptographic entropy. Replace its seed when
-    // the kernel supplies secure startup randomness (ASLR has the same limit).
-    value ^= value >> 30;
-    value *= 0xbf58476d1ce4e5b9ull;
-    value ^= value >> 27;
-    value *= 0x94d049bb133111ebull;
-    return value ^ (value >> 31);
+    uint64_t value;
+    // The random syscall needs no allocator or userspace cache/lock.
+    if (getentropy(&value, sizeof(value))) abort();
+    return value;
 }
 
 extern "C" void* malloc(size_t size) {

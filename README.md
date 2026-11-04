@@ -10,7 +10,7 @@ a native POSIX-oriented pthread lifecycle/TLS/key and private/shared synchroniza
 and a driver-thread IRQ API. Memory uses demand paging, concurrent page domains,
 SMEP/SMAP, always-on KPTI, and kernel/userspace CET shadow stacks. INVPCID and
 PKU are required; PKRU is preserved per thread. The loader supports static/dynamic PIE, startup TLS
-and non-cryptographic ASLR. CPU-local EEVDF is the default scheduler, with 50-us
+and layout randomization with [documented entropy admission](docs/random.md). CPU-local EEVDF is the default scheduler, with 50-us
 bounded dispatch protection and bounded LLC peer assistance.
 `SCHED_LLC_ASSIST=0` retains the CPU-local baseline.
 `SCHED_POLICY=eevdf-shared` enables the experimental shared-LLC H2 policy.
@@ -130,7 +130,7 @@ signing; the freestanding kernel uses vendored Monocypher verification.
 On Debian/Ubuntu:
 
 ```sh
-sudo apt install build-essential binutils openssl grub-common grub-pc-bin python3 python3-venv \
+sudo apt install build-essential libssl-dev binutils openssl grub-common grub-pc-bin python3 python3-venv \
   curl xz-utils ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
 git submodule update --init -- busybox
 make qemu-build

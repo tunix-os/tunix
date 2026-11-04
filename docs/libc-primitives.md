@@ -85,3 +85,8 @@ positioned ext2 I/O, pending and asynchronous signals with SA_RESTART, handler
 mask/context restoration, readiness, timeout, invalid descriptors and copyout
 failure. `test-userspace` requires the Stage 3 completion marker; `test-ext2-write`
 exercises positioned disk operations with persistent-image/e2fsck checks.
+
+## Randomness and process spawning
+
+See [secure randomness](random.md) for Fortuna, random devices and libc APIs,
+and [process spawning](spawn.md) for posix_spawn attributes, file actions and limits.
