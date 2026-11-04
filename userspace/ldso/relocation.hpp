@@ -1,19 +1,28 @@
 #pragma once
 #include <tunix/loader_object.hpp>
+#include "ifunc.hpp"
 
 namespace tunix::loader {
 struct Definition {
     uintptr_t value = 0;
     uint64_t tls_id = 0;
     size_t tls_value = 0, tls_offset = 0;
-    bool tls = false, static_tls = false;
+    bool tls = false, static_tls = false, indirect = false;
 };
 
 // Resolution supplies scope/lifetime policy. This routine only applies checked
 // eager native RELA relocations to a private staging image, before W^X/RELRO.
-template <class Resolve>
+struct RejectIndirect {
+    bool operator()(uintptr_t, uintptr_t&, const char*& error) const {
+        error = "indirect resolver unavailable";
+        return false;
+    }
+};
+
+template <class Resolve, class Invoke = RejectIndirect>
 bool relocate(Object& object, const Rela* entries, size_t bytes, uint64_t tls_id, bool static_tls,
-              Resolve resolve, const char*& error) {
+              Resolve resolve, const char*& error, bool indirect_phase = false,
+              Invoke invoke = {}) {
     error = nullptr;
     if (bytes % sizeof(Rela) || (bytes && !entries)) {
         error = "relocation table";
@@ -24,13 +33,27 @@ bool relocate(Object& object, const Rela* entries, size_t bytes, uint64_t tls_id
         const unsigned type = uint32_t(r.info), index = r.info >> 32;
         if (!type)
             continue;
+        if (r.offset > UINTPTR_MAX - object.base) {
+            error = "relocation overflow";
+            return false;
+        }
         const auto target = object.base + r.offset;
         if (!range(object, target, sizeof(uint64_t), 6)) {
             error = "relocation target";
             return false;
         }
         uint64_t value = 0;
-        if (type == 8) {
+        if (type == 37) {
+            IndirectRelocation pending;
+            if (!indirect_relative(object, r, pending, error))
+                return false;
+            if (!indirect_phase)
+                continue;
+            if (!invoke(pending.resolver, value, error))
+                return false;
+        } else if (type == 8) {
+            if (indirect_phase)
+                continue;
             if (index) {
                 error = "relative symbol";
                 return false;
@@ -49,6 +72,18 @@ bool relocate(Object& object, const Rela* entries, size_t bytes, uint64_t tls_id
                 definition.tls_offset = object.tls_offset;
             } else if (!resolve(index, definition, error)) {
                 return false;
+            }
+            if (definition.indirect) {
+                if (type != 1 && type != 6 && type != 7) {
+                    error = "indirect relocation type";
+                    return false;
+                }
+                if (!indirect_phase)
+                    continue;
+                if (!invoke(definition.value, definition.value, error))
+                    return false;
+            } else if (indirect_phase) {
+                continue;
             }
             switch (type) {
             case 1:
@@ -102,9 +137,10 @@ inline const char* name(const Object& object, size_t offset) {
 inline bool definition(const Object& object, const Symbol& symbol, uint64_t id, bool startup,
                        Definition& out) {
     const auto kind = symbol.info & 15;
-    if (kind == 10 || (symbol.info >> 4) > 2)
-        return false; // IFUNC callbacks need a separate policy.
+    if ((symbol.info >> 4) > 2 || (kind == 10 && symbol.section == 0xfff1))
+        return false;
     out = {};
+    out.indirect = kind == 10;
     if (kind == 6) {
         if (!object.tls || symbol.value >= object.tls->memory_bytes ||
             symbol.size > object.tls->memory_bytes - symbol.value)
@@ -115,9 +151,11 @@ inline bool definition(const Object& object, const Symbol& symbol, uint64_t id, 
         out.tls_value = symbol.value;
         out.tls_offset = object.tls_offset;
     } else {
+        if (symbol.section != 0xfff1 && symbol.value > UINTPTR_MAX - object.base)
+            return false;
         out.value = symbol.section == 0xfff1 ? symbol.value : object.base + symbol.value;
-        if (symbol.section != 0xfff1 &&
-            !range(object, out.value, symbol.size ? symbol.size : 1, kind == 2 ? 5 : 4))
+        if (symbol.section != 0xfff1 && !range(object, out.value, symbol.size ? symbol.size : 1,
+                                               (kind == 2 || kind == 10) ? 5 : 4))
             return false;
     }
     return true;

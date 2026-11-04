@@ -1,0 +1,123 @@
+#include <tunix.h>
+#include <tunix/cpu_features.h>
+#include <tunix/tls_layout.hpp>
+#include "../ldso/ifunc.hpp"
+#include "../ldso/protection.hpp"
+
+extern "C" {
+uint64_t __tunix_cpu_features;
+}
+
+namespace {
+[[noreturn]] void fail_at(unsigned line) {
+    char message[] = "early IFUNC failure at 000\n";
+    message[22] = '0' + line / 100 % 10;
+    message[23] = '0' + line / 10 % 10;
+    message[24] = '0' + line % 10;
+    register long result asm("rax") = 1;
+    asm volatile("syscall"
+                 : "+a"(result)
+                 : "D"(2L), "S"(message), "d"(sizeof(message) - 1)
+                 : "rcx", "r11", "memory");
+    _exit(126);
+}
+
+#define fail() fail_at(__LINE__)
+
+// No ordinary libc primitive may be called before its IFUNC has been resolved.
+void copy_bytes(void* output, const void* input, size_t bytes) {
+    auto* d = static_cast<volatile unsigned char*>(output);
+    auto* s = static_cast<const volatile unsigned char*>(input);
+    while (bytes--)
+        *d++ = *s++;
+}
+}
+
+extern "C" void __tunix_early_start(uintptr_t* stack) {
+    using namespace tunix::loader;
+    auto* aux = stack + stack[0] + 2;
+    while (*aux)
+        ++aux;
+    uintptr_t encoded = 0;
+    Object object{};
+    tunix::tls::Layout* tls = nullptr;
+    for (++aux; *aux; aux += 2) {
+        if (aux[0] == TU_AT_CPU_FEATURES_V1)
+            __tunix_cpu_features = aux[1];
+        if (aux[0] == TU_AT_STATIC_IFUNC_V1)
+            encoded = aux[1];
+        if (aux[0] == 3)
+            object.phdr = reinterpret_cast<const Phdr*>(aux[1]);
+        if (aux[0] == 5)
+            object.count = aux[1];
+        if (aux[0] == tunix::tls::auxiliary)
+            tls = reinterpret_cast<tunix::tls::Layout*>(aux[1]);
+    }
+    if (!encoded)
+        return;
+    object.base = encoded - 1;
+    if (!object.phdr || !object.count || object.count > 32)
+        fail();
+    for (unsigned i = 0; i < object.count; ++i) {
+        const auto& p = object.phdr[i];
+        if (p.type == 2) {
+            if (!range(object, object.base + p.address, p.memory_bytes))
+                fail();
+            object.dynamic = reinterpret_cast<const Dynamic*>(object.base + p.address);
+            object.dynamic_count = p.memory_bytes / sizeof(Dynamic);
+        }
+        if (p.type == 7)
+            object.tls = &p;
+    }
+    if (!object.dynamic || object.dynamic_count > 4096)
+        fail();
+    for (size_t i = 0; i < object.dynamic_count && object.dynamic[i].tag; ++i) {
+        const auto& d = object.dynamic[i];
+        if ((d.tag == 7 || d.tag == 23) && d.value > UINTPTR_MAX - object.base)
+            fail();
+        if (d.tag == 7)
+            object.rela = reinterpret_cast<const Rela*>(object.base + d.value);
+        if (d.tag == 8)
+            object.rela_bytes = d.value;
+        if (d.tag == 23)
+            object.plt = reinterpret_cast<const Rela*>(object.base + d.value);
+        if (d.tag == 2)
+            object.plt_bytes = d.value;
+    }
+    for (unsigned table = 0; table < 2; ++table) {
+        const auto* entries = table ? object.plt : object.rela;
+        const auto bytes = table ? object.plt_bytes : object.rela_bytes;
+        if (bytes % sizeof(Rela) || bytes > 1048576 ||
+            (bytes && !range(object, uintptr_t(entries), bytes)))
+            fail();
+        for (size_t i = 0; i < bytes / sizeof(Rela); ++i) {
+            if (entries[i].info == 8)
+                continue; // Already relocated by the kernel.
+            IndirectRelocation pending;
+            const char* error = nullptr;
+            if (!indirect_relative(object, entries[i], pending, error))
+                fail();
+            const auto value = reinterpret_cast<uintptr_t (*)()>(pending.resolver)();
+            if (!range(object, value, 1, 5))
+                fail();
+            copy_bytes(reinterpret_cast<void*>(pending.target), &value, sizeof(value));
+        }
+    }
+    // The kernel took the provisional TLS snapshot before userspace callbacks.
+    // Refresh it so future pthreads inherit relocated IFUNC pointers as well.
+    if (object.tls && object.tls->file_bytes) {
+        if (!tls || !tunix::tls::valid(*tls) || tls->count != 1)
+            fail();
+        const auto bytes = object.tls->file_bytes;
+        const auto extent = (sizeof(*tls) + bytes + 4095) & ~size_t(4095);
+        if (mprotect(tls, extent, PROT_READ | PROT_WRITE))
+            fail();
+        copy_bytes(reinterpret_cast<void*>(tls->modules[0].initializer),
+                   reinterpret_cast<void*>(object.base + object.tls->address), bytes);
+        if (mprotect(tls, extent, PROT_READ))
+            fail();
+    }
+    const char* error = nullptr;
+    if (!seal_relro(object, error))
+        fail();
+}

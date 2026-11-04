@@ -7,6 +7,8 @@ _start:
     mov %rcx, %r14
     mov %rsp, %rdi
     and $-16, %rsp
+    call __tunix_early_start
+    mov %r12, %rdi
     call __tunix_thread_startup
     test %r13, %r13
     jz 1f

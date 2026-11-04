@@ -30,6 +30,8 @@ with tempfile.TemporaryDirectory(prefix='native-link-', dir=build) as temporary:
     subprocess.run(wrapper + ['-L' + str(directory), '-lentry', '-o', str(elf)], check=True)
     assert not subprocess.check_output(['nm', '-u', str(elf)], text=True).strip()
     report = subprocess.check_output(['readelf', '-hlndW', str(elf)], text=True)
+    assert 'DYN (Position-Independent Executable file)' in report
+    assert 'IRELATIVE' in subprocess.check_output(['readelf', '-rW', str(elf)], text=True)
     assert 'SHSTK' in report and 'INTERP' not in report and '(NEEDED)' not in report
     rejected = subprocess.run(wrapper + [str(obj), '-lm', '-o', str(elf)], capture_output=True, text=True)
     assert rejected.returncode and 'no native static archive' in rejected.stderr

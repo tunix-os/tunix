@@ -1,0 +1,62 @@
+# Libc primitives and porting utilities
+
+Tunix's native implementations preserve the public C/POSIX interfaces while
+using its own process, namespace, descriptor and loader contracts. These are
+source-port APIs, not Linux binary compatibility. Existing selective musl
+imports keep their provenance; the additions described here are native code.
+
+## CPU selection
+
+[ELF IFUNC](runtime-loader.md#indirect-functions) chooses implementations before
+application startup. The input is the kernel's usable common CPU feature word,
+including enabled extended state, rather than raw CPUID from whichever CPU is
+currently running the resolver. Ordinary kernel code remains GPR-only.
+
+- `memcpy`, `memmove`, `memset`: scalar fallback, AVX2 bulk loops, optional
+  AVX-512 F/BW/VL loops from 256 bytes. FSRM selects REP copies below 32 bytes.
+- `memcmp`, `memchr`, `strlen`, `strnlen`, `strcmp`, `strncmp`, `strchr`, `strrchr`:
+  AVX2 byte masks and BMI bit scans, with unsigned-byte comparisons.
+- Early-terminating searches never issue a vector load across a page boundary.
+  This includes `memchr`, whose caller may supply a bound beyond the first match.
+  Copy/fill operations touch only the specified extent; moves preserve overlap.
+
+There is no automatic boot benchmark, persistent `/etc` tuning, unconditional
+prefetch or cache flush. ERMS is published but does not force REP for large
+copies. Streaming-store candidates remain benchmark-only; completion fences and
+cache reuse can outweigh their benefit. Recoverable shared-memory copies retain
+their separate fault/progress implementation; IFUNC does not replace that API.
+
+`make test-libc-memory` checks production candidates against host libc, including
+alignments, overlap and guarded strings. `make benchmark-libc-memory-host
+LIBC_BENCH_CPU=1` compares scalar, AVX2, REP, AVX-512 and streaming copies on one
+pinned host CPU. Run without concurrent builds/VMs. Output is a host microbenchmark,
+not a service/guest latency qualification. The initial 9950X run showed AVX-512
+helping 256–4096-byte copies, short REP helping 16-byte copies, and REP losing
+substantially at 4 MiB. These observations justify a conservative initial policy,
+not a universal optimum across Zen 3/Tiger Lake and newer systems. Intel native
+performance qualification and richer workload-specific tuning remain future work.
+
+## Additional APIs
+
+| Interface | Contract |
+| --- | --- |
+| `memccpy`, `memmem` | Bounded binary copying/search, including empty needles. `memmem` uses first-byte SIMD filtering; repetitive worst cases remain quadratic. |
+| `strlcpy`, `strlcat` | Return attempted length, terminate when capacity permits. No overlapping input/output. |
+| `strerror_r` | POSIX integer result, not GNU's pointer result. Preserves errno; returns ERANGE for insufficient storage and EINVAL for unknown error numbers. |
+| `getopt_long` | Unique prefixes, `--name=value`, required/optional arguments and flag outputs. POSIX operand order; no permutation, single-dash long options or `-W` extension. `optind=0` resets state. |
+| `realpath` | Current namespace and credentials, symlink expansion, `.`/`..`, trailing-directory checks. NULL output allocates storage; supplied storage needs PATH_MAX bytes. All components must exist. Not a race-free authorization primitive. |
+| `scandir`, `alphasort` | Copied entries, optional filter, locale collation (currently C/POSIX). Free each entry and then the vector. Failure releases provisional allocations. |
+| `glob`, `globfree` | POSIX flags ERR, MARK, NOSORT, DOOFFS, NOCHECK, APPEND, NOESCAPE; uses native fnmatch and iterative component traversal. No tilde, braces, globstar or alternate-directory extensions. |
+| `sysconf` | Page size, clock conversion rate, descriptor/group/argv/key bounds, symlink-loop bound, job control and saved IDs. ARG_MAX is 8192 bytes; exec separately limits combined argv/envp to 64 entries. No full POSIX version claim. |
+| `pathconf`, `fpathconf` | Validate the path/descriptor through VFS, report path/name limits and no-truncation/restricted-chown policy. Backend-dependent link, pipe and symlink-size limits remain indeterminate. |
+
+Unknown configuration names fail with EINVAL. Recognized indeterminate limits
+return -1 with errno unchanged; callers should clear errno before querying.
+Paths do not escape capabilities or mount namespaces. These helpers do not add
+kernel authority or manufacture Unix metadata for FAT32.
+
+`test-userspace` exercises the new APIs alongside process, TLS, signal, loader,
+namespace and service tests. POSIX behavior is guided by the standard interfaces;
+reference documentation includes the [glibc long-option contract](https://sourceware.org/glibc/manual/latest/html_node/Getopt-Long-Options.html),
+[musl source](https://git.musl-libc.org/cgit/musl/tree/src), and
+[FreeBSD SIMD interfaces](https://man.freebsd.org/cgi/man.cgi?query=simd&sektion=7).

@@ -35,10 +35,32 @@ extern "C" int getrusage(int who, struct rusage* result) {
 }
 
 extern "C" long sysconf(int name) {
-    if (name == _SC_CLK_TCK)
+    switch (name) {
+    case _SC_CLK_TCK:
         return 100;
-    errno = EINVAL;
-    return -1;
+    case _SC_PAGESIZE:
+        return 4096;
+    case _SC_OPEN_MAX:
+        return 256;
+    case _SC_NGROUPS_MAX:
+        return 16;
+    case _SC_ARG_MAX:
+        return 8192;
+    case _SC_SYMLOOP_MAX:
+        return 40;
+    case _SC_THREAD_KEYS_MAX:
+        return 128;
+    case _SC_JOB_CONTROL:
+    case _SC_SAVED_IDS:
+        return 1;
+    // No claim of complete POSIX conformance: unsupported/indeterminate
+    // feature queries return -1 without changing errno.
+    case _SC_VERSION:
+        return -1;
+    default:
+        errno = EINVAL;
+        return -1;
+    }
 }
 
 extern "C" clock_t times(struct tms* result) {

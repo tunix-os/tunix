@@ -3,50 +3,33 @@
 Implementation note; not part of the Doxygen navigation. Approved scope for the
 current work is stages 0–2. Stages 3–6 remain subsequent work.
 
-## Implementation status
+## Completed stages 0–2
 
-Stage 0 is in progress; IFUNC remains rejected by the current loaders.
-The shared loader protection helper now separates RX segment publication from
-RELRO sealing, with existing combined callers preserved. The host protection
-test covers phase ordering, W^X, holes and syscall failure propagation.
+- Stage 0: usable common CPU capabilities; userspace IFUNC/IRELATIVE resolution
+  for static PIE, startup dynamic linking and runtime loading; selected-code
+  lifetime edges and phased RX/RELRO protection. Init and native ports use PIE.
+- Stage 1: scalar/AVX2 primitives, optional AVX-512 bulk paths and FSRM short
+  copies; page-safe searches, guard/overlap tests and a pinned host benchmark.
+- Stage 2: binary/string helpers, POSIX strerror_r, getopt_long, realpath,
+  scandir/alphasort, glob/globfree and native configuration queries.
 
-Next: publish usable CPU metadata; design the validated static-PIE startup
-handoff (kernel still permits only RELATIVE and seals RELRO); add two-phase
-relocation to startup/runtime loaders and track resolved target ownership.
-Do not enable IFUNC libc symbols before all three entry paths are qualified.
-Stages 1 and 2 have not begun.
+Contracts and deliberate limits are now in [runtime loading](runtime-loader.md)
+and [libc primitives](libc-primitives.md), rather than unfinished implementation
+instructions here. No networking layer was added.
 
-## Stage 0: CPU capabilities and ELF IFUNC
+Validation on the 9950X: full host `make test`; focused loader/protection/memory
+and native compiler tests; full userspace; required MWAITX, AUTO and masked
+service runs; required MWAITX UEFI; BusyBox default, ext2 root and USB shell;
+writable ext2 symlink/glob/scandir tests; zero-warning Doxygen build. Masked
+coverage disabled AVX-512, FSRM and hardware user waits. Required MWAITX showed
+actual worker/dispatcher attempts and no PAUSE fallback. Final UEFI also covered
+invalid IFUNC results and default-scope lookup followed by actual finalization.
 
-Publish versioned userspace-usable CPU capabilities, accounting for enabled
-extended state and migration. Keep bootstrap routines independent of IFUNC.
-Implement STT_GNU_IFUNC and R_X86_64_IRELATIVE for static PIE, startup dynamic
-linking, dlopen and dlsym. All resolvers execute in userspace. Ordinary relocations
-precede resolver execution; executable segments become RX before calls and RELRO
-is sealed afterward. Keep eager binding, W^X, CET, scope and module lifetime rules.
-Resolvers are deterministic/idempotent, without allocation, file I/O, constructor
-state, recursive loading or thread creation. Track selected implementation owners
-through unload; preserve application quiescence requirements. Test invalid targets,
-ordering, feature masks, fork/exec and concurrent runtime loading.
-
-## Stage 1: optimized primitives
-
-Use IFUNC-selected native memory and string routines: memcpy, memmove, memset,
-memcmp, memchr, strlen, strnlen, strcmp, strncmp, strchr and strrchr, followed by
-related helpers. AVX2/BMI are baseline candidates; optional AVX-512 requires usable
-state. Compare tiny/scalar, SIMD and REP strategies, then measured non-temporal
-thresholds. No unconditional cache flushing or prefetch. Keep recoverable shared
-copies separate until their fault/progress contract is explicitly qualified.
-Use capability-based defaults and optional offline tuning, not noisy automatic
-boot benchmarking. Tuning can never authorize unsupported instructions.
-
-## Stage 2: porting utilities
-
-Implement memccpy, memmem, strlcpy/strlcat, POSIX strerror_r, getopt_long,
-realpath, scandir/alphasort, glob/globfree and broader sysconf/pathconf coverage.
-Distinguish POSIX and extension APIs, retain capability/namespace boundaries,
-validate overflow and ownership, and document unsupported options explicitly.
-Use musl, FreeBSD and glibc as references, preserving provenance for derived code.
+Host copy measurements are retained under build/libc-memory-9950x.csv with
+metadata beside it. They are not guest/service latency results or Intel hardware
+qualification. Native N100 performance measurements, broader workload tuning and
+optional persistent tuning profiles are follow-up optimization work, not a
+prerequisite for correctness or permission to enable unsupported instructions.
 
 ## Subsequent stages
 
@@ -60,9 +43,9 @@ Use musl, FreeBSD and glibc as references, preserving provenance for derived cod
    Kernel owns FD authority, readiness, lifetime and mediated fallback. Explicit
    scoped delegation replaces the NIC endpoint's current UID-0 client restriction.
 
-## Validation
+## Future validation guidance
 
-Host sanitizer/differential cases and native guard-page, overlap, signal and
+Retain host sanitizer/differential cases and native guard-page, overlap, signal and
 extended-state tests. Validate static PIE, dynamic ELF and dlopen independently.
 Use sequential two-vCPU performance VMs with verified affinity; compare N100 and
 9950X, including same/split LLC transfer. These hosts do not establish optimum

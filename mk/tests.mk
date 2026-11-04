@@ -40,6 +40,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: terminal service authority/hangup/restart passed' \
 	  --require 'userspace: direct terminal writes/fork/rights/foreground/CLONE_VM passed' \
 	  --require 'userspace: sessions/inheritance/group isolation/SID lifetime passed' \
+	  --require 'userspace: libc expansion strings/options/paths/glob/config passed' \
 	  --require 'userspace: libc UTC calendar/formatting passed' \
 	  --require 'userspace: libc path access/real IDs/confinement passed' \
 	  --require 'userspace: libc account/sleep/terminal/abort passed' \
@@ -1918,3 +1919,28 @@ test-loader-protection: $(BUILD_DIR)/tests/loader_protection_test
 $(BUILD_DIR)/tests/loader_protection_test: tests/loader_protection_test.cpp userspace/ldso/protection.hpp include/tunix/loader_object.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Iinclude "$<" -o "$@"
+
+.PHONY: test-loader-ifunc
+test: test-loader-ifunc
+test-loader-ifunc: $(BUILD_DIR)/tests/loader_ifunc_test
+	"$<"
+$(BUILD_DIR)/tests/loader_ifunc_test: tests/loader_ifunc_test.cpp userspace/ldso/ifunc.hpp userspace/ldso/relocation.hpp include/tunix/loader_object.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude "$<" -o "$@"
+
+.PHONY: test-libc-memory
+test: test-libc-memory
+test-libc-memory: $(BUILD_DIR)/tests/libc_memory_test
+	$<
+$(BUILD_DIR)/tests/libc_memory_test: tests/libc_memory_test.cpp userspace/libc/memory.cpp include/tunix/cpu_features.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Iinclude -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: benchmark-libc-memory-host
+# Explicit host microbenchmark; this is not guest/service latency qualification.
+LIBC_BENCH_CPU ?= 1
+benchmark-libc-memory-host: $(BUILD_DIR)/tests/libc_memory_benchmark
+	taskset -c "$(LIBC_BENCH_CPU)" $<
+$(BUILD_DIR)/tests/libc_memory_benchmark: tests/libc_memory_benchmark.cpp userspace/libc/memory.cpp include/tunix/cpu_features.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Iinclude -fno-tree-vectorize -fno-tree-loop-distribute-patterns "$<" -o "$@"

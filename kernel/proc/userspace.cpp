@@ -1,3 +1,5 @@
+#include <tunix/cpu_features.h>
+#include <kernel/xstate.hpp>
 #include <kernel/compatibility.hpp>
 #include <kernel/stream_service.hpp>
 #include <tunix/stream_service.h>
@@ -646,7 +648,7 @@ bool seal_relro(Space& space, const Loaded& object) {
 
 // Static PIE requires only relative relocations. Symbol resolution belongs to
 // the native userspace interpreter; unsupported static relocation forms fail.
-bool relocate_static(Space& space, const Loaded& object) {
+bool relocate_static(Space& space, const Loaded& object, bool allow_ifunc = false) {
     if (!object.dynamic)
         return seal_relro(space, object);
 
@@ -655,8 +657,9 @@ bool relocate_static(Space& space, const Loaded& object) {
         uint64_t value;
     };
 
-    uintptr_t rela = 0;
-    size_t bytes = 0, stride = 24;
+    uintptr_t rela = 0, plt = 0;
+    size_t bytes = 0, stride = 24, plt_bytes = 0, plt_type = 7;
+    bool indirect = false;
     bool terminated = false;
     for (size_t offset = 0; offset + sizeof(Dynamic) <= object.dynamic_bytes;
          offset += sizeof(Dynamic)) {
@@ -667,8 +670,17 @@ bool relocate_static(Space& space, const Loaded& object) {
             terminated = true;
             break;
         }
-        if (d.tag == 1 || d.tag == 17 || d.tag == 22 || d.tag == 23 || d.tag == 35)
-            return false; // NEEDED, REL, TEXTREL, JMPREL and RELR need ld.so.
+        if (d.tag == 1 || d.tag == 17 || d.tag == 22 || d.tag == 35)
+            return false; // NEEDED, REL, TEXTREL and RELR need ld.so.
+        if (d.tag == 23) {
+            if (!allow_ifunc || d.value > top - object.bias)
+                return false;
+            plt = object.bias + d.value;
+        }
+        if (d.tag == 2)
+            plt_bytes = d.value;
+        if (d.tag == 20)
+            plt_type = d.value;
         if (d.tag == 7) {
             if (d.value > top - object.bias)
                 return false;
@@ -681,18 +693,52 @@ bool relocate_static(Space& space, const Loaded& object) {
     }
     if (!terminated || stride != 24 || bytes % 24 || bytes > 1048576 || (bytes && !rela))
         return false;
-    for (size_t offset = 0; offset < bytes; offset += 24) {
-        struct Rela {
-            uint64_t address, info;
-            int64_t addend;
-        } r;
+    if (plt_type != 7 || plt_bytes % 24 || plt_bytes > 1048576 || (plt_bytes && !plt))
+        return false;
+    for (unsigned table = 0; table < 2; ++table) {
+        const auto table_bytes = table ? plt_bytes : bytes;
+        const auto table_address = table ? plt : rela;
+        for (size_t offset = 0; offset < table_bytes; offset += 24) {
+            struct Rela {
+                uint64_t address, info;
+                int64_t addend;
+            } r;
 
-        if (!copy_from(space, &r, rela + offset, sizeof(r)) || r.info != 8 ||
-            r.address > top - object.bias)
-            return false;
-        const auto value = object.bias + uint64_t(r.addend);
-        if (!copy_to(space, object.bias + r.address, &value, sizeof(value)))
-            return false;
+            if (!copy_from(space, &r, table_address + offset, sizeof(r)) ||
+                (r.info != 8 && !(allow_ifunc && r.info == 37)) || r.address > top - object.bias)
+                return false;
+            if (r.info == 37) {
+                if (!object.phdr || r.addend < 0 || uint64_t(r.addend) > top - object.bias ||
+                    !executable(space, object.bias + uint64_t(r.addend)))
+                    return false;
+                // Check the destination without running arbitrary user callbacks in
+                // the kernel. The userspace bootstrap validates image ranges again.
+                bool writable = false;
+                for (unsigned i = 0; i < object.elf->phnum; ++i) {
+                    const auto& p = *reinterpret_cast<const Segment*>(
+                        reinterpret_cast<const uint8_t*>(object.elf) + object.elf->phoff +
+                        i * sizeof(Segment));
+                    if (p.type == 1 && (p.flags & 7) == 6 && r.address >= p.address &&
+                        r.address - p.address <= p.memory_bytes &&
+                        sizeof(uint64_t) <= p.memory_bytes - (r.address - p.address))
+                        writable = true;
+                }
+                if (!writable)
+                    return false;
+                uint64_t zero = 0;
+                if (!copy_to(space, object.bias + r.address, &zero, sizeof(zero)))
+                    return false;
+                indirect = true;
+                continue;
+            }
+            const auto value = object.bias + uint64_t(r.addend);
+            if (!copy_to(space, object.bias + r.address, &value, sizeof(value)))
+                return false;
+        }
+    }
+    if (indirect) {
+        space.static_ifunc = object.bias + 1;
+        return true;
     }
     return seal_relro(space, object);
 }
@@ -744,7 +790,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             goto fail;
         entry = interpreter.entry;
         space->interpreter_base = interpreter.bias;
-    } else if (!relocate_static(*space, main)) {
+    } else if (!relocate_static(*space, main, true)) {
         goto fail;
     }
     if (!install_copy_helper(*space))
@@ -963,7 +1009,7 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     const auto strings = frame.rsp - args.used;
     if (!copy_to(space, strings, args.data, args.used))
         return false;
-    uint64_t words[100]{};
+    uint64_t words[112]{};
     unsigned n = 0;
     words[n++] = args.argc;
     for (unsigned i = 0; i < args.argc; ++i)
@@ -998,6 +1044,10 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     words[n++] = space.checked_copy;
     words[n++] = tunix::loader::auxiliary;
     words[n++] = 0; // Filled only by the native interpreter.
+    words[n++] = TU_AT_CPU_FEATURES_V1;
+    words[n++] = x86::xstate::userspace_features();
+    words[n++] = TU_AT_STATIC_IFUNC_V1;
+    words[n++] = space.static_ifunc;
     words[n++] = tunix::tls::auxiliary;
     words[n++] = space.tls_layout;
     words[n++] = 0;

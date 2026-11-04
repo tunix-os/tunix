@@ -65,3 +65,80 @@ extern "C" int dirfd(DIR* directory) {
     }
     return directory->fd;
 }
+
+#include <dirent.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+
+extern "C" int alphasort(const struct dirent** a, const struct dirent** b) {
+    return strcoll((*a)->d_name, (*b)->d_name);
+}
+
+extern "C" int scandir(const char* path, struct dirent*** output,
+                       int (*select)(const struct dirent*),
+                       int (*compare)(const struct dirent**, const struct dirent**)) {
+    auto* directory = opendir(path);
+    if (!directory)
+        return -1;
+    const auto saved = errno;
+    struct dirent** entries = nullptr;
+    size_t count = 0, capacity = 0;
+    int error = 0;
+    for (;;) {
+        errno = 0;
+        auto* entry = readdir(directory);
+        if (!entry) {
+            error = errno;
+            break;
+        }
+        if (select && !select(entry))
+            continue;
+        if (count == INT_MAX) {
+            error = EOVERFLOW;
+            break;
+        }
+        if (count == capacity) {
+            const auto next = capacity ? capacity * 2 : 16;
+            auto* grown =
+                static_cast<struct dirent**>(reallocarray(entries, next, sizeof(*entries)));
+            if (!grown) {
+                error = ENOMEM;
+                break;
+            }
+            entries = grown;
+            capacity = next;
+        }
+        auto* copy = static_cast<struct dirent*>(malloc(sizeof(*entry)));
+        if (!copy) {
+            error = ENOMEM;
+            break;
+        }
+        *copy = *entry;
+        entries[count++] = copy;
+    }
+    if (closedir(directory) && !error)
+        error = errno;
+    if (error) {
+        for (size_t i = 0; i < count; ++i)
+            free(entries[i]);
+        free(entries);
+        errno = error;
+        return -1;
+    }
+    // Adapt the POSIX typed callback without calling through an incompatible
+    // function-pointer type. qsort_r's context is invocation-local and reentrant.
+    if (compare && count > 1)
+        qsort_r(
+            entries, count, sizeof(*entries),
+            [](const void* a, const void* b, void* context) {
+                const auto fn = *static_cast<decltype(compare)*>(context);
+                const auto* x = *static_cast<struct dirent* const*>(a);
+                const auto* y = *static_cast<struct dirent* const*>(b);
+                return fn(&x, &y);
+            },
+            &compare);
+    *output = entries;
+    errno = saved;
+    return int(count);
+}

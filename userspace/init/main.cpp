@@ -38,6 +38,7 @@ extern "C" void busybox_fat32_tests();
 extern "C" void checked_copy_tests();
 extern "C" void terminal_service_tests(pid_t*);
 extern "C" void libc_string_tests();
+extern "C" void libc_expansion_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
 extern "C" void libc_format_tests();
@@ -1610,6 +1611,7 @@ extern "C" int main(int argc, char** argv, char**) {
               "kernel pointer rejection");
         check(tunix_syscall6(9999, 0, 0, 0, 0, 0, 0) == -ENOSYS, "unknown syscall");
         libc_string_tests();
+        libc_expansion_tests();
         libc_allocation_tests();
         libc_stdio_tests();
         libc_format_tests();

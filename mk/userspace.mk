@@ -23,7 +23,8 @@ $(BUILD_DIR)/generated/busybox_applets.inc: ports/busybox/applets tools/busybox_
 USER_FLAGS := -m64 -march=x86-64-v3 -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE \
   -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -fcf-protection=return -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
-USER_COMMON := $(BUILD_DIR)/userspace/libc/service_adapters.o $(BUILD_DIR)/userspace/libc/service_dispatch.o $(BUILD_DIR)/userspace/libc/stream_direct.o $(BUILD_DIR)/userspace/libc/loader.o $(BUILD_DIR)/userspace/libc/usage.o $(BUILD_DIR)/userspace/libc/terminal_direct.o $(BUILD_DIR)/userspace/libc/checked_copy.o $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o \
+USER_COMMON := $(addprefix $(BUILD_DIR)/userspace/libc/,config.o glob.o path_extra.o memory.o string_extra.o early.o) \
+  $(BUILD_DIR)/userspace/libc/service_adapters.o $(BUILD_DIR)/userspace/libc/service_dispatch.o $(BUILD_DIR)/userspace/libc/stream_direct.o $(BUILD_DIR)/userspace/libc/loader.o $(BUILD_DIR)/userspace/libc/usage.o $(BUILD_DIR)/userspace/libc/terminal_direct.o $(BUILD_DIR)/userspace/libc/checked_copy.o $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o \
   $(BUILD_DIR)/userspace/libc/directory.o $(BUILD_DIR)/userspace/libc/thread.o \
   $(BUILD_DIR)/userspace/libc/sync.o $(BUILD_DIR)/userspace/libc/wait.o \
   $(BUILD_DIR)/userspace/libc/wait_x86.o $(BUILD_DIR)/userspace/libc/ring.o $(BUILD_DIR)/userspace/libc/named_semaphore.o
@@ -33,6 +34,7 @@ endif
 # Reuse ISA/state/PIE policy while keeping C compilation free of host libc headers.
 USER_CFLAGS = $(filter-out -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit,$(USER_FLAGS)) -std=c11
 USER_STRING_SOURCES := $(wildcard userspace/libc/upstream/musl/string/*.c)
+USER_STRING_SOURCES := $(filter-out $(addprefix userspace/libc/upstream/musl/string/,memcmp.c memchr.c strlen.c strnlen.c strcmp.c strncmp.c strchr.c strrchr.c),$(USER_STRING_SOURCES))
 USER_STRING_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_STRING_SOURCES))
 USER_ALLOC_SOURCES := $(wildcard userspace/libc/upstream/musl/mallocng/*.c)
 USER_ALLOC_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_ALLOC_SOURCES))
@@ -94,17 +96,17 @@ ifeq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/diagnostic/main.o $(BUILD_DIR)/userspace/diagnostic/wait.o
 else
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/mount_namespaces.o $(BUILD_DIR)/userspace/tests/process_accounting.o $(BUILD_DIR)/userspace/tests/device_queue.o $(BUILD_DIR)/userspace/tests/device_retirement.o $(BUILD_DIR)/userspace/tests/device.o $(BUILD_DIR)/userspace/init/main.o \
-  $(BUILD_DIR)/userspace/tests/libc_port.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
+  $(BUILD_DIR)/userspace/tests/libc_port.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_expansion.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
   $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/tests/capability.o $(BUILD_DIR)/userspace/tests/credentials.o $(BUILD_DIR)/userspace/tests/ipc.o $(BUILD_DIR)/userspace/tests/ipc_rights.o $(BUILD_DIR)/userspace/tests/services.o $(BUILD_DIR)/userspace/tests/shared_memory.o $(BUILD_DIR)/userspace/tests/pshared.o $(BUILD_DIR)/userspace/tests/event_wait.o $(BUILD_DIR)/userspace/tests/ring.o $(BUILD_DIR)/userspace/tests/resources.o $(BUILD_DIR)/userspace/tests/identity.o $(BUILD_DIR)/userspace/tests/checked_copy_x86.o $(BUILD_DIR)/userspace/tests/checked_copy.o $(BUILD_DIR)/userspace/tests/terminal_direct.o $(BUILD_DIR)/userspace/tests/terminal_control.o $(BUILD_DIR)/userspace/tests/sysv_sem.o $(BUILD_DIR)/userspace/tests/sysv_msg.o $(BUILD_DIR)/userspace/tests/mqueue.o $(BUILD_DIR)/userspace/tests/named_memory.o $(BUILD_DIR)/userspace/tests/sysv_memory.o $(BUILD_DIR)/userspace/bench/tasks.o $(BUILD_DIR)/userspace/bench/sync.o $(BUILD_DIR)/userspace/bench/service.o $(BUILD_DIR)/userspace/bench/ipc.o
 endif
 $(BUILD_DIR)/userspace/init.elf: $(USER_COMMON) userspace/linker.ld mk/userspace.mk $(BUILD_DIR)/userspace/flags
-	$(LD) -z shstk -m elf_x86_64 -nostdlib --gc-sections -T userspace/linker.ld -o "$@" $(filter %.o,$^)
+	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/shared.o: userspace/tests/shared.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/libtest.so: $(BUILD_DIR)/userspace/tests/shared.o
 	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtest.so -o "$@" "$<"
-$(BUILD_DIR)/userspace/ld.so: $(BUILD_DIR)/userspace/ldso/main.o $(BUILD_DIR)/userspace/ldso/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o
+$(BUILD_DIR)/userspace/ld.so: $(BUILD_DIR)/userspace/ldso/main.o $(BUILD_DIR)/userspace/ldso/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o $(BUILD_DIR)/userspace/libc/memory_bootstrap.o
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/child.elf: $(BUILD_DIR)/userspace/tests/compat.o $(BUILD_DIR)/userspace/tests/loader.o $(BUILD_DIR)/userspace/tests/child.o $(USER_COMMON) $(BUILD_DIR)/userspace/libtest.so
 	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /lib/ld-tunix.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
@@ -380,3 +382,9 @@ $(BUILD_DIR)/userspace/dependency-flags: force-user-flags
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 $(BUILD_DIR)/userspace/services/demo/main.o: $(BUILD_DIR)/userspace/dependency-flags
 $(BUILD_DIR)/userspace/services/demo/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_DEPENDENCY_WARM=$(DEPENDENCY_WARM)
+
+# Early relocation must not recursively use dispatched libc primitives.
+$(BUILD_DIR)/userspace/libc/early.o: USER_FLAGS += -mgeneral-regs-only -fno-tree-loop-distribute-patterns
+
+$(BUILD_DIR)/userspace/libc/memory.o: USER_FLAGS += -mno-avx -mno-avx2 -fno-tree-vectorize -fno-tree-loop-distribute-patterns
+$(BUILD_DIR)/userspace/libc/memory_bootstrap.o: USER_FLAGS += -mgeneral-regs-only -fno-tree-loop-distribute-patterns

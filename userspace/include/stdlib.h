@@ -31,6 +31,8 @@ int atoi(const char*);
 long atol(const char*);
 long long atoll(const char*);
 int mkstemp(char*);
+/** Resolve through the current namespace; NULL output requests malloc storage. */
+char* realpath(const char*, char*);
 void* malloc(size_t);
 void* calloc(size_t, size_t);
 void* realloc(void*, size_t);

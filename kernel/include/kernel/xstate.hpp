@@ -3,6 +3,8 @@
 #include <stddef.h>
 
 namespace kernel::x86::xstate {
+uint64_t userspace_features(); // Intersection across admitted CPUs; published before userspace.
+
 constexpr size_t maximum_bytes = 4096; // x87/SSE/AVX/AVX-512 and PKRU; no AMX/MPX.
 constexpr unsigned component_count = 10;
 

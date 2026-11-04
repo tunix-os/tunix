@@ -137,10 +137,10 @@ self/errno at offsets 0/8.
 The native interpreter supports up to 16 startup objects in an acyclic dependency
 graph, loaded from /lib. It validates bounded ELF64/SysV symbol and RELA tables,
 resolves symbols eagerly, applies RELATIVE/64/GLOB_DAT/JUMP_SLOT and classic TLS
-relocations, installs TLS, enforces segment W^X and GNU_RELRO, and runs dependency
+relocations and userspace IFUNC resolvers, installs TLS, enforces segment W^X and GNU_RELRO, and runs dependency
 constructors/finalizers. Compiler global-dynamic TLS uses its __tls_get_addr;
 local/initial-exec offsets use the same startup layout. It rejects text relocations,
-IFUNC, REL/RELR, symbol versions and unsupported relocation types. GNU-hash-only
+REL/RELR, symbol versions and unsupported relocation types. GNU-hash-only
 libraries, audit/interposition controls, preinit arrays,
 cyclic dependency initialization and general ELF/Linux ABI compatibility remain
 outside this initial contract. Library image staging uses read plus anonymous
@@ -983,3 +983,7 @@ task, including libc's hidden helper and retiring tasks. Libc quiesces its helpe
 before entry and recreates it lazily; application siblings cause EBUSY. Unsupported
 CLONE_FS/per-thread combinations fail explicitly. Copy preserves shared/slave
 relationships; `TU_NS_ISOLATE` requests a private cloned tree.
+
+The additional native porting helpers and their limits are described in
+[libc primitives and utilities](libc-primitives.md). They include long options,
+pathname expansion, canonical paths, directory sorting and configuration queries.

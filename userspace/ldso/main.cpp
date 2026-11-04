@@ -1,3 +1,4 @@
+#include <tunix/cpu_features.h>
 #include "../libc/service_dispatch.hpp"
 #include <tunix/loader_handoff.hpp>
 #include <tunix/loader_object.hpp>
@@ -20,7 +21,7 @@
 
 // Native ELF64 interpreter: bounded startup graph, eager relocations and static
 // TLS. Runtime loading lives in libc; both use checked staging/relocation helpers.
-// No environment search paths, lazy binding, symbol versions or IFUNC.
+// No environment search paths, lazy binding or symbol versions.
 namespace {
 using namespace tunix::loader;
 
@@ -108,7 +109,6 @@ struct Definition {
 Definition resolve(Object& source, unsigned index) {
     require(index < source.symbol_count, "symbol index");
     const auto& requested = source.symbols[index];
-    require((requested.info & 15) != 10, "IFUNC unsupported");
     if (requested.section && ((requested.info >> 4) == 0 || (requested.other & 3)))
         return {&source, &requested,
                 requested.section == 0xfff1 ? requested.value : pointer(source, requested.value)};
@@ -121,7 +121,6 @@ Definition resolve(Object& source, unsigned index) {
             const auto& symbol = object.symbols[j];
             if (symbol.section && (symbol.info >> 4) && !(symbol.other & 3) &&
                 equal(name, string(object, symbol.name))) {
-                require((symbol.info & 15) != 10, "IFUNC unsupported");
                 return {&object, &symbol,
                         symbol.section == 0xfff1 ? symbol.value : pointer(object, symbol.value)};
             }
@@ -131,7 +130,7 @@ Definition resolve(Object& source, unsigned index) {
     return {};
 }
 
-void relocate(Object& object, const Rela* entries, size_t bytes) {
+void relocate(Object& object, const Rela* entries, size_t bytes, bool indirect = false) {
     const char* error = nullptr;
     // Local fixture objects may be copies; identify startup modules by base.
     uint64_t id = 0;
@@ -153,13 +152,28 @@ void relocate(Object& object, const Rela* entries, size_t bytes) {
             }
             return true;
         },
-        error);
+        error, indirect,
+        [&](uintptr_t resolver, uintptr_t& result, const char*& why) {
+            bool executable = false;
+            for (unsigned i = 0; i < object_count; ++i)
+                executable |= range(objects[i], resolver, 1, 5);
+            if (!executable) {
+                why = "IFUNC resolver bounds";
+                return false;
+            }
+            result = reinterpret_cast<uintptr_t (*)()>(resolver)();
+            for (unsigned i = 0; i < object_count; ++i)
+                if (range(objects[i], result, 1, 5))
+                    return true;
+            why = "IFUNC implementation bounds";
+            return false;
+        });
     require(okay, error);
 }
 
 void protect(Object& object) {
     const char* error = nullptr;
-    const bool okay = tunix::loader::protect(object, error);
+    const bool okay = tunix::loader::seal_relro(object, error);
     require(okay, error);
 }
 
@@ -244,11 +258,14 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
         ++cursor;
     ++cursor;
     uintptr_t entry = 0;
+    uint64_t cpu_features = 0;
     uintptr_t* layout_slot = nullptr;
     uintptr_t* loader_slot = nullptr;
     auto& main = objects[0];
     object_count = 1;
     for (unsigned i = 0; i < 32 && cursor[0]; ++i, cursor += 2) {
+        if (cursor[0] == TU_AT_CPU_FEATURES_V1)
+            cpu_features = cursor[1];
         if (cursor[0] == tunix::loader::auxiliary)
             loader_slot = cursor + 1;
         if (cursor[0] == tunix::tls::auxiliary)
@@ -297,6 +314,32 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
         auto& object = objects[i];
         relocate(object, object.rela, object.rela_bytes);
         relocate(object, object.plt, object.plt_bytes);
+    }
+    // Publish the reserved libc capability word after ordinary relocations,
+    // before IFUNC executes. It is independent of TLS/constructor startup.
+    for (unsigned i = 0; i < object_count; ++i) {
+        const auto& object = objects[i];
+        for (size_t j = 1; j < object.symbol_count; ++j) {
+            const auto& symbol = object.symbols[j];
+            if (symbol.section && equal(string(object, symbol.name), "__tunix_cpu_features")) {
+                const auto address = pointer(object, symbol.value);
+                require(symbol.size == sizeof(cpu_features) && range(object, address, 8, 6),
+                        "CPU capability symbol");
+                memcpy(reinterpret_cast<void*>(address), &cpu_features, sizeof(cpu_features));
+            }
+        }
+    }
+    for (unsigned i = 0; i < object_count; ++i) {
+        const char* why = nullptr;
+        require(tunix::loader::protect_segments(objects[i], why), why);
+    }
+    for (unsigned i = 0; i < object_count; ++i) {
+        auto& object = objects[i];
+        relocate(object, object.rela, object.rela_bytes, true);
+        relocate(object, object.plt, object.plt_bytes, true);
+    }
+    for (unsigned i = 0; i < object_count; ++i) {
+        auto& object = objects[i];
         if (object.tls) {
             const auto& t = *object.tls;
             layout->modules[layout->count++] = {template_address,

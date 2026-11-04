@@ -32,3 +32,13 @@ extern "C" int shared_answer() {
 }
 
 extern "C" int loader_scope_value() { return 31; }
+
+extern "C" int shared_ifunc_impl() {
+    return 83;
+}
+
+extern "C" auto shared_ifunc_resolve() -> int (*)() {
+    return shared_ifunc_impl;
+}
+
+extern "C" int shared_ifunc() __attribute__((ifunc("shared_ifunc_resolve")));

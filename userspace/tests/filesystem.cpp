@@ -1,6 +1,9 @@
 #include <tunix.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <glob.h>
+#include <dirent.h>
 #include <time.h>
 #include <pthread.h>
 #include <sys/acl.h>
@@ -143,6 +146,39 @@ extern "C" void filesystem_tests() {
     fd = open("/mnt/work/dangling", O_CREAT | O_RDWR, 0600);
     REQUIRE(fd >= 0 && !close(fd) && !stat("/mnt/work/created", &status));
     REQUIRE(readlink("/mnt/work/dangling", bytes, 3) == 3 && !memcmp(bytes, "cre", 3));
+    char canonical[4096];
+    REQUIRE(realpath("/mnt/work/dangling", canonical) && !strcmp(canonical, "/mnt/work/created"));
+    REQUIRE(!symlink("/mnt/work", "/mnt/work/absolute"));
+    REQUIRE(realpath("/mnt/work/absolute/../work/dangling", canonical) &&
+            !strcmp(canonical, "/mnt/work/created"));
+    REQUIRE(!symlink("loop", "/mnt/work/loop"));
+    REQUIRE(!realpath("/mnt/work/loop", canonical) && errno == ELOOP);
+    REQUIRE(!unlink("/mnt/work/loop"));
+    REQUIRE(!symlink("absent", "/mnt/work/broken"));
+    REQUIRE(!realpath("/mnt/work/broken", canonical) && errno == ENOENT);
+    glob_t paths{};
+    REQUIRE(!glob("/mnt/work/brok*", 0, nullptr, &paths) && paths.gl_pathc == 1);
+    globfree(&paths);
+    REQUIRE(glob("/mnt/work/brok*/", 0, nullptr, &paths) == GLOB_NOMATCH);
+    REQUIRE(!glob("/mnt/work/absol*/", GLOB_MARK, nullptr, &paths) && paths.gl_pathc == 1 &&
+            !strcmp(paths.gl_pathv[0], "/mnt/work/absolute/"));
+    globfree(&paths);
+    REQUIRE(!unlink("/mnt/work/broken") && !unlink("/mnt/work/absolute"));
+    fd = open("/mnt/work/literal*", O_CREAT | O_WRONLY, 0600);
+    REQUIRE(fd >= 0 && !close(fd));
+    REQUIRE(!glob("/mnt/work/literal\\*", 0, nullptr, &paths) && paths.gl_pathc == 1 &&
+            !strcmp(paths.gl_pathv[0], "/mnt/work/literal*"));
+    globfree(&paths);
+    REQUIRE(!unlink("/mnt/work/literal*"));
+    struct dirent** selected = nullptr;
+    const auto selected_count = scandir(
+        "/mnt/work", &selected,
+        [](const struct dirent* entry) -> int { return !strcmp(entry->d_name, "created"); }, alphasort);
+    REQUIRE(selected_count == 1 && !strcmp(selected[0]->d_name, "created"));
+    free(selected[0]);
+    free(selected);
+    puts("userspace: libc disk paths, symlinks, glob and scandir passed");
+
     REQUIRE(!mkdir("/mnt/work/old", 0700) && !chdir("/mnt/work/old"));
     REQUIRE(!rename("/mnt/work/old", "/mnt/work/new"));
     char cwd[128];

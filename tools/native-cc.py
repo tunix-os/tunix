@@ -59,8 +59,8 @@ def main():
         # Partial links combine port objects; they must not acquire CRT/libc.
         command += ['-nostdlib', '-no-pie']
     elif linking:
-        command += ['-nostdlib', '-static', '-no-pie',
-                    '-Wl,-z,shstk,--gc-sections,-T,' + str(root / 'userspace/linker.ld'),
+        command += ['-nostdlib', '-static-pie',
+                    '-Wl,-z,shstk,-z,now,-z,relro,--gc-sections',
                     str(build / 'userspace/libc.a'), '-lgcc']
     return subprocess.call(command)
 

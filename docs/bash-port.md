@@ -39,7 +39,7 @@ The deliberately reduced profile has these limits:
 - `read -t` uses select, including POSIX mode. Interactive TMOUT reports an error
   and exits because alarm timers are unavailable. No libc alarm/realtime stub is
   installed. Random fallback seeds are not a cryptographic entropy source.
-- The static executable is ET_EXEC, not PIE. Existing exec argument/environment
+- The executable is static PIE, with userspace IFUNC startup. Existing exec argument/environment
   limits apply. This is a source port, not a glibc ABI or full POSIX implementation.
 
 ## Sources and port constraints
@@ -158,7 +158,7 @@ follow-ups, not hidden prerequisites for the current shell.
 reaping. Retain full userspace, forced-FXSAVE and production SELF_TESTS=0 profiles
 when libc/ABI changes. Host formatter/scanner/calendar/support harnesses exercise
 production routines but do not establish native shell execution by themselves.
-ELF inspection must retain native TLS, SHSTK and the static ET_EXEC contract.
+ELF inspection must retain native TLS, SHSTK and the static-PIE/IFUNC contract.
 
 The upstream build environment strips inherited MAKEFLAGS/MAKEOVERRIDES so
 Tunix's BUILD_DIR cannot override Bash's unrelated recursive-build variable.

@@ -1,4 +1,5 @@
 #include <kernel/xstate.hpp>
+#include <tunix/cpu_features.h>
 #include <kernel/cpu.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/x86_io.hpp>
@@ -25,6 +26,7 @@ Cpuid cpuid(uint32_t leaf, uint32_t sub = 0) {
 }
 
 bool use_avx2;
+uint64_t user_features = UINT64_MAX;
 uint32_t component_sizes[component_count], component_offsets[component_count];
 
 // Query hardware state support before enabling OSXSAVE/XCR0. AVX instruction
@@ -57,6 +59,10 @@ size_t bytes() {
 
 uint64_t mask() {
     return x86_xstate_mask;
+}
+
+uint64_t userspace_features() {
+    return __atomic_load_n(&user_features, __ATOMIC_ACQUIRE);
 }
 
 bool avx2() {
@@ -120,6 +126,14 @@ void initialize_local() {
                (x86_xstate_mode == 3 && !f.xsavec) || (use_avx2 && !f.avx2)) {
         debug::panic("xstate", "AP lacks the selected common execution state");
     }
+
+    const auto seven = cpuid(7);
+    const uint32_t vector512 = (1u << 16) | (1u << 30) | (1u << 31);
+    const uint64_t usable =
+        (use_avx2 ? TU_CPU_AVX2 : 0) |
+        (((mask() & 0xe6) == 0xe6 && (seven.b & vector512) == vector512) ? TU_CPU_AVX512 : 0) |
+        ((seven.b & (1u << 9)) ? TU_CPU_ERMS : 0) | ((seven.d & (1u << 4)) ? TU_CPU_FSRM : 0);
+    __atomic_fetch_and(&user_features, usable, __ATOMIC_RELEASE);
 
     // Enable architectural controls before executing XSETBV or restoring an
     // extended image. Diagnostic backends deliberately keep disabled controls clear.

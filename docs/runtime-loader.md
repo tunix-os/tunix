@@ -48,10 +48,47 @@ library. TLS templates are at most 64 KiB, aligned to at most 4096 bytes. Module
 and handle identities never wrap or reuse; exhaustion returns an error.
 
 Unsupported features are rejected: lazy binding, `RTLD_NEXT`, `RTLD_NODELETE`,
-`dlmopen`, IFUNC, GNU-unique symbols, symbol versions, GNU-hash-only libraries,
+`dlmopen`, GNU-unique symbols, symbol versions, GNU-hash-only libraries,
 REL/RELR, text relocations, preinit arrays, RPATH/RUNPATH and cyclic `DT_NEEDED`
 initialization. New runtime modules cannot require initial-exec TLS offsets;
 global-dynamic TLS is supported. Existing startup TLS offsets remain fixed.
+
+## Indirect functions
+
+Static PIE startup, the interpreter, `dlopen` and `dlsym` support
+`STT_GNU_IFUNC` and x86-64 `R_X86_64_IRELATIVE`. Ordinary relocations finish
+across the graph first; segment permissions become RX/RW before resolver calls,
+and RELRO becomes read-only afterward. The kernel validates static relocation
+records but never executes resolvers. Static libc startup performs those calls
+before thread initialization and refreshes the TLS initializer snapshot afterward.
+Init now uses this same static-PIE path. The interpreter retains independent
+bootstrap memory routines, with no dependency on unresolved libc IFUNCs.
+
+A resolver has the native x86 signature `implementation_pointer resolver(void)`.
+It must be deterministic/idempotent and must not allocate, perform I/O, access
+TLS, assume constructors have run, create threads, call unresolved IFUNCs, or
+reenter the loader. Runtime loader recursion is explicitly refused. Resolvers
+can run repeatedly; there is no per-symbol result cache. Malformed resolver
+addresses and results outside executable image segments are rejected, including
+NULL results. Runtime calls occur under the loader gate; a resolver must not
+block waiting for another thread to enter the loader.
+
+Selected runtime implementation owners become dependency pins, separate from
+symbol lookup visibility. `dlsym` retains the selected owner through its source
+handle's module, or the defining module for default-scope lookup. Default lookup
+does not permanently pin a runtime library through the main executable. The caller must still keep the handle and quiesce exported
+pointers before `dlclose`. Startup graph owners are permanent. This prevents
+reclamation through the loader; it does not sandbox a resolver's arbitrary code.
+
+Native auxv `TU_AT_CPU_FEATURES_V1` publishes the intersection of online CPUs'
+usable AVX2, AVX-512 F/BW/VL, ERMS and FSRM capabilities. Vector bits also require
+the enabled xstate layout. CPU hotplug is not supported; future admission must
+preserve this published contract. Startup initializes reserved
+`__tunix_cpu_features` before IFUNC calls; plugins use the application's exported
+word, not an independent libc. It is a selection input, never an authority grant.
+`TU_AT_STATIC_IFUNC_V1` is a private libc/kernel handoff encoding main bias plus
+one when static resolution is pending. [Libc primitives](libc-primitives.md)
+describes the resulting selection policy.
 
 ## Lifetime and synchronization
 

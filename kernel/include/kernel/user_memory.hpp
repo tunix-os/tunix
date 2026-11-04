@@ -54,6 +54,7 @@ struct Space {
     }
 
     uint32_t active_cpus = 0;
+    uintptr_t static_ifunc = 0; // Encoded main bias + 1 when userspace must finish IFUNC/RELRO.
     uintptr_t image_entry = 0, image_phdr = 0, image_base = 0, interpreter_base = 0;
     unsigned image_phnum = 0;
     uintptr_t initial_shadow = 0;

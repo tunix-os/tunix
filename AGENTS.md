@@ -1242,6 +1242,27 @@ timers, H1/VA scaling and libc registries. Historical AMD qualification reached
 65,536 application pthreads in a 32-GiB guest. This is not N100 capacity evidence
 or million-task qualification. H2 remains a bounded experiment.
 
+## Libc IFUNC and porting utilities
+
+Read docs/runtime-loader.md and docs/libc-primitives.md. Native programs and
+ports use static PIE or the native dynamic interpreter; the port compiler no
+longer links fixed ET_EXEC images. Ordinary relocations precede userspace IFUNC
+execution, RX precedes callbacks, and RELRO follows them. Keep interpreter and
+early-startup primitives independent of unresolved IFUNC/TLS. Resolvers cannot
+allocate, block, reenter the loader or assume constructors/TLS. Selected code
+owners retain loader dependency edges; default-scope lookup must not make a
+runtime library permanent through the main executable. Preserve application
+quiescence before dlclose.
+
+The auxv usable CPU word intersects admitted CPUs and enabled xstate. Future
+hotplug must preserve that contract. AVX2/BMI primitives and optional AVX-512
+bulk paths use IFUNC; short REP requires FSRM. Keep checked-copy fault/progress
+helpers separate. Run test-loader-ifunc, test-loader-protection, test-libc-memory,
+test-native-cc and live userspace/service profiles, including AVX-512/FSRM masks,
+plus BusyBox/ext2-root regressions. benchmark-libc-memory-host is explicitly a
+pinned host microbenchmark, not guest/service performance evidence. Native new
+utility coverage emits `userspace: libc expansion strings/options/paths/glob/config passed`.
+
 ## Native Bash port
 
 Read `docs/bash-port.md` for the accepted scope and current status. `make bash-source`

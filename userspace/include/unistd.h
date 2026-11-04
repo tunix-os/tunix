@@ -3,6 +3,23 @@
 
 // ABI conversion units, independent of scheduler tick frequency.
 #define _SC_CLK_TCK 1
+#define _SC_PAGESIZE 2
+#define _SC_PAGE_SIZE _SC_PAGESIZE
+#define _SC_OPEN_MAX 3
+#define _SC_NGROUPS_MAX 4
+#define _SC_VERSION 5
+#define _SC_JOB_CONTROL 6
+#define _SC_SAVED_IDS 7
+#define _SC_ARG_MAX 8
+#define _SC_SYMLOOP_MAX 9
+#define _SC_THREAD_KEYS_MAX 10
+#define _PC_NAME_MAX 1
+#define _PC_PATH_MAX 2
+#define _PC_NO_TRUNC 3
+#define _PC_CHOWN_RESTRICTED 4
+#define _PC_LINK_MAX 5
+#define _PC_PIPE_BUF 6
+#define _PC_SYMLINK_MAX 7
 
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
@@ -17,6 +34,9 @@
 extern "C" {
 #endif
 long sysconf(int name);
+/** Backend-dependent unknown limits return -1 with errno unchanged. */
+long pathconf(const char*, int);
+long fpathconf(int, int);
 extern char** environ;
 int execv(const char*, char* const[]);
 int execvp(const char*, char* const[]);

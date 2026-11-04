@@ -7,6 +7,7 @@
 #include <string.h>
 #include <libgen.h>
 #include <limits.h>
+#include <getopt.h>
 
 extern "C" {
 char* optarg;
@@ -71,6 +72,69 @@ extern "C" int getopt(int argc, char* const argv[], const char* options) {
         }
     }
     return option;
+}
+
+extern "C" int getopt_long(int argc, char* const argv[], const char* options,
+                           const struct option* choices, int* selected) {
+    if (optind <= 0) {
+        optind = 1;
+        option_offset = 1;
+        end_index = -1;
+    }
+    if (end_index == optind || option_offset != 1 || optind >= argc || !argv[optind] ||
+        strncmp(argv[optind], "--", 2) || !argv[optind][2])
+        return getopt(argc, argv, options);
+    optarg = nullptr;
+    const auto* word = argv[optind++] + 2;
+    const auto* equals = strchr(word, '=');
+    const auto length = equals ? size_t(equals - word) : strlen(word);
+    int match = -1;
+    bool ambiguous = false;
+    for (int i = 0; choices && choices[i].name; ++i) {
+        if (strncmp(word, choices[i].name, length))
+            continue;
+        if (strlen(choices[i].name) == length) {
+            match = i;
+            ambiguous = false;
+            break;
+        }
+        if (match >= 0)
+            ambiguous = true;
+        match = i;
+    }
+    const auto* mode = options + (*options == '+');
+    const bool quiet = *mode == ':';
+    if (match < 0 || ambiguous || !length) {
+        optopt = 0;
+        if (opterr && !quiet)
+            fprintf(stderr, "%s: unknown or ambiguous option -- %s\n", argv[0], word);
+        return '?';
+    }
+    const auto& choice = choices[match];
+    if ((equals && choice.has_arg == no_argument) || choice.has_arg < 0 || choice.has_arg > 2) {
+        optopt = choice.val;
+        if (opterr && !quiet)
+            fprintf(stderr, "%s: option does not accept an argument -- %s\n", argv[0], word);
+        return '?';
+    }
+    if (equals)
+        optarg = const_cast<char*>(equals + 1);
+    else if (choice.has_arg == required_argument) {
+        if (optind == argc) {
+            optopt = choice.val;
+            if (opterr && !quiet)
+                fprintf(stderr, "%s: option requires an argument -- %s\n", argv[0], word);
+            return quiet ? ':' : '?';
+        }
+        optarg = argv[optind++];
+    }
+    if (selected)
+        *selected = match;
+    if (choice.flag) {
+        *choice.flag = choice.val;
+        return 0;
+    }
+    return choice.val;
 }
 
 extern "C" char* basename(char* path) {

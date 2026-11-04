@@ -10,7 +10,10 @@ macro through the C build rule. The upstream rule disables the parentheses-style
 and signed-comparison warnings for musl's word-test macros and bounded pointer
 differences; other warnings remain errors. No host libc headers or Linux syscall
 interfaces are used. Keep upstream formatting for straightforward provenance comparisons.
-The existing Tunix memory-copy/set/move and strlen implementations remain in use.
+The native IFUNC primitives in `userspace/libc/memory.cpp` replace the imported
+compare/search/length symbols selected out by `mk/userspace.mk`. Unselected
+upstream files remain unchanged for provenance; other imported string helpers
+call the native primitives. See `docs/libc-primitives.md`.
 
 
 ## mallocng adaptation

@@ -34,6 +34,7 @@ uint64_t declared[Registry::capacity]{};
 pid_t owner_pid;
 uint32_t gate, changes;
 bool initialized, finishing;
+thread_local bool in_resolver;
 void finish_process();
 
 // The loader lock never covers application constructors/finalizers. Futex
@@ -141,6 +142,10 @@ bool initialize() {
 }
 
 bool allowed() {
+    if (in_resolver) {
+        error("loader reentry from IFUNC resolver");
+        return false;
+    }
     if (!caller())
         return false;
     if (tunix_service_role() != TU_ROLE_NONE) {
@@ -251,6 +256,31 @@ uint64_t search_closure(uint64_t roots) {
             return roots;
         roots = next;
     }
+}
+
+// The loader gate pins this graph throughout resolution. Resolvers cannot
+// reenter loader operations; their selected code becomes a lifetime edge.
+bool invoke_indirect(unsigned source, uint64_t scope, uintptr_t resolver, uintptr_t& result,
+                     const char*& reason) {
+    bool executable = false;
+    for (unsigned i = 0; i < Registry::capacity; ++i)
+        if ((scope & bit(i)) && range(objects[i], resolver, 1, 5))
+            executable = true;
+    if (!executable || in_resolver) {
+        reason = "IFUNC resolver bounds or recursion";
+        return false;
+    }
+    in_resolver = true;
+    result = reinterpret_cast<uintptr_t (*)()>(resolver)();
+    in_resolver = false;
+    for (unsigned i = 0; i < Registry::capacity; ++i)
+        if ((scope & bit(i)) && range(objects[i], result, 1, 5)) {
+            if (source != i)
+                registry.module(source).dependencies |= bit(i);
+            return true;
+        }
+    reason = "IFUNC implementation bounds";
+    return false;
 }
 
 bool find_symbol(unsigned source, unsigned index, uint64_t scope, Definition& result,
@@ -484,8 +514,28 @@ extern "C" void* dlopen(const char* path, int flags) {
                    relocate(object, object.plt, object.plt_bytes, tls_identity(i), false, resolver,
                             reason) &&
                    callbacks(object, false, initializers[i]) &&
-                   callbacks(object, true, finalizers[i]) && protect(object, reason);
+                   callbacks(object, true, finalizers[i]);
         }
+    for (unsigned i = 0; i < Registry::capacity && okay; ++i)
+        if (created & bit(i))
+            okay = protect_segments(objects[i], reason);
+    for (unsigned i = 0; i < Registry::capacity && okay; ++i)
+        if (created & bit(i)) {
+            auto resolve = [&](unsigned index, Definition& out, const char*& why) {
+                return find_symbol(i, index, scope, out, why);
+            };
+            auto invoke = [&](uintptr_t entry, uintptr_t& target, const char*& why) {
+                return invoke_indirect(i, scope, entry, target, why);
+            };
+            auto& object = objects[i];
+            okay = relocate(object, object.rela, object.rela_bytes, tls_identity(i), false, resolve,
+                            reason, true, invoke) &&
+                   relocate(object, object.plt, object.plt_bytes, tls_identity(i), false, resolve,
+                            reason, true, invoke);
+        }
+    for (unsigned i = 0; i < Registry::capacity && okay; ++i)
+        if (created & bit(i))
+            okay = seal_relro(objects[i], reason);
     if (!okay) {
         rollback(created);
         error(reason ? reason : "initializer/finalizer bounds");
@@ -602,6 +652,13 @@ extern "C" void* dlsym(void* handle, const char* text) {
             Definition found;
             if (!definition(object, symbol, tls_identity(i), i < startup_count, found)) {
                 error("invalid symbol definition");
+                unlock();
+                return nullptr;
+            }
+            const char* why = nullptr;
+            if (found.indirect && !invoke_indirect(handle && root ? unsigned(root) : i, scope,
+                                                   found.value, found.value, why)) {
+                error(why);
                 unlock();
                 return nullptr;
             }

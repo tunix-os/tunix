@@ -2,7 +2,7 @@
 
 Normal init launches BusyBox `sh`, with 28 reviewed
 applet names installed alongside `/bin/busybox`. The result is a static x86-64
-ET_EXEC with CET shadow stacks, no unresolved symbols and no host libraries.
+static PIE with CET shadow stacks, no unresolved symbols and no host libraries.
 Init retains signed service authority; the ordinary shell child receives none.
 
 `make run` and `make run-uefi` use BusyBox. `BASH=1` selects the existing Bash

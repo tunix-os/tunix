@@ -1,3 +1,13 @@
+// Compiler-generated static PIE IRELATIVE fixture, also used in production boots.
+extern "C" int static_ifunc_impl() {
+    return 73;
+}
+
+extern "C" auto static_ifunc_resolve() -> int (*)() {
+    return static_ifunc_impl;
+}
+
+extern "C" int static_ifunc_probe() __attribute__((ifunc("static_ifunc_resolve")));
 #include <tunix.h>
 #include <pthread.h>
 #include <poll.h>
@@ -205,6 +215,7 @@ static void* static_pie_thread(void*) {
 #endif
 
 extern "C" int main(int, char**, char**) {
+    check(static_ifunc_probe() == 73, "static IFUNC");
     check(static_tls_probe++ == 73 && static_tls_probe == 74, "static PIE TLS");
     check(static_tls_pointer == &static_value && *static_tls_pointer == 19,
           "static PIE initial TLS relocation");

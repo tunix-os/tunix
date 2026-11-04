@@ -105,9 +105,9 @@ def main():
             raise RuntimeError('Unexpected native applet set: ' + repr(applets))
         elf = output / 'busybox_unstripped'
         headers = subprocess.check_output(['readelf', '-hlndW', str(elf)], text=True)
-        if ('EXEC (Executable file)' not in headers or 'SHSTK' not in headers or
+        if ('DYN (Position-Independent Executable file)' not in headers or 'SHSTK' not in headers or
                 'INTERP' in headers or '(NEEDED)' in headers):
-            raise RuntimeError('BusyBox must be a static executable with CET shadow stacks')
+            raise RuntimeError('BusyBox must be a static PIE with CET shadow stacks')
         undefined = subprocess.check_output(['nm', '-u', str(elf)], text=True)
         if undefined.strip():
             raise RuntimeError('BusyBox has unresolved symbols: ' + undefined)

@@ -125,3 +125,32 @@ unsigned loader_adapter_entered() { return __atomic_load_n(&entered, __ATOMIC_AC
 void loader_adapter_malformed(unsigned value) { malformed = value; }
 void loader_adapter_signal() { signal_once = 1; }
 }
+
+extern "C" int shared_ifunc_impl();
+
+extern "C" auto loader_ifunc_resolve() -> int (*)() {
+    return shared_ifunc_impl;
+}
+
+extern "C" int loader_ifunc() __attribute__((ifunc("loader_ifunc_resolve")));
+extern "C" {
+int (*loader_ifunc_pointer)() = loader_ifunc;
+}
+
+// No relocation references this deliberately invalid IFUNC. dlsym must reject
+// its result without losing the containing module or corrupting a later lookup.
+extern "C" auto loader_bad_resolver() -> int (*)() {
+    return nullptr;
+}
+
+extern "C" int loader_bad_ifunc() __attribute__((ifunc("loader_bad_resolver")));
+
+extern "C" int loader_local_impl() {
+    return 91;
+}
+
+extern "C" auto loader_local_resolver() -> int (*)() {
+    return loader_local_impl;
+}
+
+extern "C" int loader_local_ifunc() __attribute__((ifunc("loader_local_resolver")));

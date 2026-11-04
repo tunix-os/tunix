@@ -64,7 +64,22 @@ extern "C" void loader_event(int event) {
 extern "C" void compatibility_tests();
 extern "C" void loadable_adapter_tests(int);
 
+extern "C" int shared_ifunc();
 extern "C" void loader_tests() {
+    check(shared_ifunc() == 83, "startup IFUNC call");
+    auto* indirect_handle = dlopen("libloader.so", RTLD_NOW | RTLD_GLOBAL);
+    check(indirect_handle, "IFUNC library load");
+    auto indirect = reinterpret_cast<int (*)()>(dlsym(indirect_handle, "loader_ifunc"));
+    auto slot = reinterpret_cast<int (**)()>(dlsym(indirect_handle, "loader_ifunc_pointer"));
+    check(indirect && indirect() == 83 && slot && *slot == indirect && (*slot)() == 83,
+          "IFUNC dlsym and data relocation");
+    check(!dlsym(indirect_handle, "loader_bad_ifunc") && dlerror(), "IFUNC invalid target refusal");
+    check(dlsym(indirect_handle, "loader_ifunc") == reinterpret_cast<void*>(indirect),
+          "IFUNC lookup after refusal");
+    auto local = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "loader_local_ifunc"));
+    check(local && local() == 91, "IFUNC default-scope lookup");
+    check(!dlclose(indirect_handle) && events[2] == 1, "IFUNC library retirement");
+    memset(events, 0, sizeof(events));
     check(!dlopen("missing-library.so", RTLD_NOW) && dlerror() && !dlerror(),
           "missing/error consumption");
     check(!dlopen("libloader.so", RTLD_LAZY) && dlerror(), "unsupported lazy binding");
