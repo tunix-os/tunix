@@ -322,6 +322,12 @@ Reserve completion/retirement capacity before accepting work, including at OOM.
 
 ## Implementation milestones
 
+N0 started: `third_party/freebsd-net` contains 22 unmodified, hash-pinned reference
+files and an initial adaptation ledger. `make test-network-source-audit` verifies
+the snapshot and generates its direct include inventory. This is not yet a
+buildable dependency closure; synchronization/configuration review and the exact
+wire layouts remain outstanding. No packet stack is linked into Tunix yet.
+
 Each milestone ends with tests, concise contract documentation and a reviewable
 commit. Integration work is intentionally larger than the earlier Stage 6 plan.
 

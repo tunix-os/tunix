@@ -1,0 +1,95 @@
+{
+  "repository": "https://github.com/freebsd/freebsd-src",
+  "revision": "646a485c3b2f08906b3a75da656da3466438e758",
+  "purpose": "N0 reference subset; not a buildable dependency closure",
+  "files": [
+    {
+      "path": "sys/net/netisr.c",
+      "sha256": "459044730b5c6eda3a1610adcef99abef36823902fb09e2c14918da789c136b4"
+    },
+    {
+      "path": "sys/netinet/cc/cc_newreno.c",
+      "sha256": "f5cc760097496136c954539c0cc58569c527382c8b8d5150d31ca81e370d162f"
+    },
+    {
+      "path": "sys/netinet/if_ether.c",
+      "sha256": "11500bc75b8bd963469b47de823e664f29d4fd27e2e7097b8efb82a6f0453789"
+    },
+    {
+      "path": "sys/netinet/in_pcb.c",
+      "sha256": "290f5bd01e56cb8e62fe38fb523d7ce0795ad4a1664b1e3004368bdca9daf4a6"
+    },
+    {
+      "path": "sys/netinet/in_pcb.h",
+      "sha256": "a281930ea2c368d935099e0b788022e1686e53dea8b1c24db0fbb25fe216b9e9"
+    },
+    {
+      "path": "sys/netinet/ip_icmp.c",
+      "sha256": "a2ef8ef498869638b11b93b220244bcf1f689a9c5738b07633663fe5525c38f1"
+    },
+    {
+      "path": "sys/netinet/ip_input.c",
+      "sha256": "206914254bb3f0c61e3f68946c86ad325c366b55f40ac5404c074277206e7ee5"
+    },
+    {
+      "path": "sys/netinet/ip_output.c",
+      "sha256": "97c50196af1343a73c1971068f3f913a835aff53c0286fa272e4a66d6a186082"
+    },
+    {
+      "path": "sys/netinet/ip_reass.c",
+      "sha256": "670a42d6ec775564327cf6d0026b98dd5b0da212c9297be043225ccfb2a1fadc"
+    },
+    {
+      "path": "sys/netinet/tcp.h",
+      "sha256": "4890d0a05e757b75a2248dc032bd781232d40aeda004f79ee29f9a2c178dddf0"
+    },
+    {
+      "path": "sys/netinet/tcp_input.c",
+      "sha256": "2a48c1dd5347fefb699bfcc555a8f4cc843243cb02ec34ef167e95a5566f003b"
+    },
+    {
+      "path": "sys/netinet/tcp_output.c",
+      "sha256": "a647b3d174457c641e6ee533753f7d8c61c3f33ce64533ea08d1db0effc0533a"
+    },
+    {
+      "path": "sys/netinet/tcp_reass.c",
+      "sha256": "c5ee4ff3868a99c97065fae3557c9f477baa7cbb3efb2d49f7a773203edad089"
+    },
+    {
+      "path": "sys/netinet/tcp_sack.c",
+      "sha256": "98a575da6d2291e6fee17f17548a8d56267810a75b23ebd13be0036215e3ff66"
+    },
+    {
+      "path": "sys/netinet/tcp_subr.c",
+      "sha256": "f932b4a56edfb463cd43112e5db1ab12ae7ac94658bbdf3efd16f2bb76d09f87"
+    },
+    {
+      "path": "sys/netinet/tcp_syncache.c",
+      "sha256": "07411d57d4f4b90cb34ee8de9f82d7abbb1799423205ae6f065f0c766bc433d3"
+    },
+    {
+      "path": "sys/netinet/tcp_timer.c",
+      "sha256": "22b63806adfa8975a7ee07c11e22bcb12878739de68ff85b1ae4bb373c400281"
+    },
+    {
+      "path": "sys/netinet/tcp_timewait.c",
+      "sha256": "2a7beca6a27ce0844ba8d61d821e8e0d24624a5732cf4f75947008395381eced"
+    },
+    {
+      "path": "sys/netinet/tcp_usrreq.c",
+      "sha256": "c761f4528f039956f23347d24d500ef92589534dd0e813f8d45c3e2565848b0b"
+    },
+    {
+      "path": "sys/netinet/tcp_var.h",
+      "sha256": "6618cdc8f9c9b49a6a6899be48eedf1e0ba579fce3315a44a64d23a9d739945d"
+    },
+    {
+      "path": "sys/netinet/udp_usrreq.c",
+      "sha256": "698a0e215e64fa966a6d64ce700baee8c023a81647b20be2e44f3b1d9f9f1972"
+    },
+    {
+      "path": "sys/sys/mbuf.h",
+      "sha256": "c2326913cb0a2f78ef37b1135d5de16b1fbedfbc81ac57521c6fd1e81d0654cd"
+    }
+  ]
+}

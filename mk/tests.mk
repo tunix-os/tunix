@@ -1962,3 +1962,7 @@ test-random-unseeded:
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/random-unseeded/images/tunix.img" --cpu 'host,migratable=off,-rdseed,-rdrand' --cpus 2 --timeout 60 --expect 'userspace: unseeded random refusal, poll, write and signal tests passed' --require 'Fortuna RDSEED=0 RDRAND=0 fallback=0 seeded=0'
 
 test: test-libc-network
+
+.PHONY: test-network-source-audit
+test-network-source-audit:
+	$(PYTHON) tools/network_source_audit.py --output "$(BUILD_DIR)/network/source-audit.json"
