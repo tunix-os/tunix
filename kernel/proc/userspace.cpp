@@ -7,6 +7,7 @@
 #include <tunix/checked_copy.h>
 #include <kernel/fat32_vfs.hpp>
 #include <kernel/ext2_vfs.hpp>
+#include <kernel/nvme.hpp>
 #include <kernel/device_runtime.hpp>
 #include <kernel/service_image.hpp>
 #include "user_internal.hpp"
@@ -2075,6 +2076,7 @@ bool start() {
 #endif
                    fat32::boot_test();
                    ext2::boot_test();
+                   nvme::persistence_boot();
                    vfs::disk_root_boot();
                    if (vfs::initialize_boot_namespace())
                        debug::panic("vfs", "boot mount namespace import failed");

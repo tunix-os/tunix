@@ -16,7 +16,8 @@ ACS controls and IOMMU coverage must agree. Domains enroll blocked before
 interrupt-remapping initialization, including AMD-Vi requester provisioning.
 The separate exact-board N100 path consumes retained whole-platform authority;
 it does not reinterpret that board's shared group as a singleton. It rejects any
-reserved DMA range for the storage requester and publishes read-only geometry.
+reserved DMA range for the storage requester and normally publishes read-only geometry.
+The explicit persistence profile below admits only a verified partition write window.
 Native qualification status is recorded in [the hardware report](n100-hardware.md).
 
 Startup checks the CAP/VS register profile, 4-KiB host pages, conventional NVM
@@ -151,3 +152,34 @@ belongs under BUILD_DIR. Emulator functional coverage is not throughput,
 latency, physical-device or power-loss qualification. Hotplug, multipath,
 userspace rings, discard, registered buffers and advanced power management
 remain outside this initial driver.
+
+## Explicit native persistence qualification
+
+`make nvme-persist-uefi NVME_PERSIST_PARTUUID=... NVME_PERSIST_FSUUID=...` builds
+an isolated USB shell with `NVME_PERSIST_TEST=1`. Both identities are exactly 32
+lowercase hex digits in raw on-disk byte order (GPT GUID fields use little-endian
+encoding; filesystem UUID bytes use their ordinary order). No defaults identify
+a physical disk. The target only builds; deployment remains separate.
+
+Bootstrap requires an unambiguous NVMe NSID 1, valid primary/backup GPT, matching
+partition GUID, zero partition attributes, matching filesystem UUID, exact TUNIX
+label and an admitted clean ext2 layout. It retires its read leases, opens one
+immutable, page-aligned write window and mounts that partition at `/mnt` with
+nosuid. The embedded root and shell remain unchanged. No files are automatically
+created, and no filesystem is formatted or repaired.
+
+The backend checks each write against that window before staging or queue
+publication. Closed windows and crossing/outside requests fail; GPT, other
+partitions and unselected namespaces remain unwritable. The namespace's writable
+geometry in this test build indicates conditional support, not unrestricted disk
+permission. Flush retains normal namespace-wide ordering. The window is boot-only,
+never transferable to userspace, and cannot replace whole-platform DMA authority.
+Default native read-only builds cannot open it. Reboot/shutdown freeze and close
+this mount through the normal power registry before controller shutdown.
+
+`test-nvme-write-window` checks bounds, overflow, one-shot publication and identity
+matching under sanitizers. With the same UUID arguments, `test-nvme-persist-uefi`
+checks a disposable GPT/ext2 image over two guest boots, disk-backed shell execution,
+external e2fsck and unchanged bytes outside the partition. A mismatched-identity
+boot must refuse without modifying any disk byte. `IOMMU_TEST_VENDOR` selects the
+virtual remapper; this fixture never opens a host block device.

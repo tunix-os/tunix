@@ -12,6 +12,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/drivers/handoff.hpp>
+#include <kernel/nvme_write_window.hpp>
 
 namespace kernel::nvme::detail {
 constexpr uint64_t command_timeout = 5000000000ull;
@@ -30,6 +31,7 @@ struct Namespace {
     Controller* controller = nullptr;
     uint32_t id = 0;
     NamespaceIdentity identity;
+    WriteWindow writes; ///< Closed until the explicit persistence probe verifies its partition.
     block::Queue* ledger = nullptr; ///< One flush barrier shared by every hardware queue.
     thread::Mutex mutex;
     thread::WaitQueue changed;
@@ -85,7 +87,7 @@ struct Controller {
     uint64_t identify_iova = 0;
     unsigned namespace_count = 0, queue_count = 0;
     bool failed = false, live = false, stopping = false;
-    bool physical_readonly = false; ///< Exact-board retained authority; never permits writes.
+    bool physical_readonly = false; ///< Exact-board authority; writes require the explicit probe window.
 #if TUNIX_NVME_TEST
     bool deny_staging = false;
     bool corrupt_completion = false;

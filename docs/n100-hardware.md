@@ -857,3 +857,50 @@ The typed `reboot` command returned to Linux without a manual reset. Linux
 reported an empty GRUB `next_entry`; the default entry remains unchanged.
 Concise checked evidence is in `build/linkr/ext2-verified.txt`. Captures and
 obsolete transfer files were deleted after verification.
+
+## NVMe/ext2 native write persistence (2026-11-03)
+
+The explicitly authorized write profile binds TUNIX partition GUID
+`8aac15b6-3e38-4a5a-8878-9314b3482206` and ext2 UUID
+`31e1a996-b8ff-421f-abbb-b4da237ad1eb`. Linux preflight found the partition
+unmounted and clean; offline e2fsck passed before deployment. No partition was
+formatted. Payload SHA-256
+`1e963a3e1d59e32b610a113fcc9a971e16eb3afcccb033f3f6b24e8fe9d85494`
+uses the existing one-time GRUB entry and embedded USB shell. Its verified `/mnt`
+extent is partition 3, LBA 938338304, 61876224 sectors of 512 bytes. The backend
+rejects writes outside this extent before staging or hardware publication.
+
+Boot one created `/tunix-write-20261103` on that filesystem, wrote a unique text
+marker and copied the 1,854,000-byte BusyBox executable there as `sh`. The copied
+shell executed successfully. Tunix `reboot` returned to Linux, where offline
+`e2fsck -fn` passed all five phases and the superblock state was clean. The
+partition was not mounted or modified in Linux between these two Tunix boots.
+
+Boot two read the exact marker and original executable size, then executed the
+disk-backed shell successfully (`N100-REBOOT-READ-PASS`). This proves persistence
+across clean Tunix reboots on this controller, beyond emulator-only coverage.
+
+The second session appended another marker and renamed the file to `proof`.
+After another Tunix reboot, Linux verified both lines byte-for-byte and the
+copied executable against the original SHA-256
+`2b730ebab5b415e859d3bee684f5c2776f2f5c4e0225caf76e54819537284156`.
+The ext2 state was clean and offline e2fsck again passed all five phases; no
+repair was run. GRUB `next_entry` was empty and the default Linux entry unchanged.
+
+These results qualify file creation, data writes, append, rename, disk execution
+and clean reboot persistence through this N100 NVMe/ext2 path. They do not
+qualify abrupt power loss, native writable S5, surprise removal, general physical
+assignment or indexed-directory splits on this disk. The small test directory
+remained linear. The first boot used ACPI-PM after common-TSC qualification
+rejected a round trip; this is functional evidence, not a timing benchmark.
+
+Host write-window/protocol tests and the full host suite passed. Equivalent
+UEFI/KVM two-boot tests passed with VT-d and AMD-Vi, checking external e2fsck and
+unchanged bytes outside the partition. The mismatched-GUID fixture refused
+without changing any byte. See [the explicit profile](nvme.md) for build controls.
+Concise native evidence is in `build/linkr/nvme-write-verified.txt` (recordings
+`awul1n9b` and `4tfomgrw`); verified captures and transfer staging are removed.
+The copied test executable and temporary metadata backup were removed after
+verification. The small two-line `/tunix-write-20261103/proof` remains on TUNIX
+(`/mnt/tunix-write-20261103/proof` in this test payload). Linux is running, the
+partition is unmounted, and a final post-cleanup offline e2fsck also passed.

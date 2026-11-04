@@ -20,6 +20,10 @@ block::Error submit(void* context, const block::Request& request, const void* so
                     block::Ticket& ticket) {
     auto& ns = *static_cast<Namespace*>(context);
     auto& c = *ns.controller;
+    // Check before staging, ledger publication or any hardware command. The
+    // native probe never authorizes GPT, ESP, Linux or another namespace.
+    if ((c.physical_readonly || TUNIX_NVME_PERSIST_TEST) && !ns.writes.allows(request))
+        return block::Error::read_only;
     const bool reserved = request.service == block::Service::writeback;
     memory::PageAllocation staging;
     if (!reserved && request.bytes) {
@@ -342,3 +346,22 @@ void worker(void* context) {
     }
 }
 }
+
+#if TUNIX_NVME_PERSIST_TEST
+namespace kernel::nvme {
+bool allow_partition_writes(const block::Device& device, uint64_t first, uint64_t sectors) {
+    // Bootstrap only, before VFS publication. Match an actual retained namespace
+    // instead of treating a caller-supplied context pointer as authority.
+    for (unsigned i = 0; i < detail::controller_count; ++i) {
+        auto& c = *detail::controllers[i];
+        for (unsigned n = 0; n < c.namespace_count; ++n) {
+            auto& ns = c.namespaces[n];
+            if (device.context == &ns && device.geometry.writable && c.live && !detail::failed(c))
+                return ns.writes.open(first, sectors, device.geometry.sectors,
+                                      device.geometry.sector_bytes);
+        }
+    }
+    return false;
+}
+}
+#endif

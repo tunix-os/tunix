@@ -69,3 +69,16 @@ nvme-hardware-uefi:
 	  BUSYBOX=1 BASH=0 TASK_SCALE_COUNT=0 ACPI_NAMESPACE=1 ACPI_RUNTIME=1 ACPI_HARDWARE=1 \
 	  PCI_DISCOVERY=auto IOMMU_BOOT=1 LOG_LEVEL=2 \
 	  UEFI_LOADER="$(NVME_HARDWARE_BUILD_DIR)/images/tunix-nvme-readonly.efi"
+
+# Deliberate native write qualification. UUIDs are exact raw-byte hex strings,
+# never inferred from registry order or an attached controller's class code.
+NVME_PERSIST_BUILD_DIR ?= $(BUILD_DIR)/nvme-persist
+.PHONY: nvme-persist-uefi
+nvme-persist-uefi:
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(NVME_PERSIST_BUILD_DIR)" \
+	  $(foreach option,$(DIAGNOSTIC_DISABLED_OPTIONS),$(option)=0) \
+	  DIAGNOSTIC_BOOT=0 N100_HANDOFF=1 USB_BOOT=1 NVME_BOOT=1 NVME_PERSIST_TEST=1 \
+	  NVME_PERSIST_PARTUUID="$(NVME_PERSIST_PARTUUID)" NVME_PERSIST_FSUUID="$(NVME_PERSIST_FSUUID)" \
+	  BUSYBOX=1 BASH=0 TASK_SCALE_COUNT=0 ACPI_NAMESPACE=1 ACPI_RUNTIME=1 ACPI_HARDWARE=1 \
+	  PCI_DISCOVERY=auto IOMMU_BOOT=1 LOG_LEVEL=2 \
+	  UEFI_LOADER="$(NVME_PERSIST_BUILD_DIR)/images/tunix-nvme-persist.efi"

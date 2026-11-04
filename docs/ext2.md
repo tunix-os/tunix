@@ -14,9 +14,9 @@ partition at `/mnt`.
 [Disk executable snapshots](disk-exec.md) support static/dynamic programs and
 native dependencies. Writable files, ACL mutation/inheritance and privileged
 execution are implemented.
-General userspace mount/unmount and native writable-storage qualification remain
-future work. The [N100 read-only probe](n100-hardware.md) accepts its existing ext2
-partition without changing its format.
+General userspace mount/unmount and broad physical-platform coverage remain
+future work. The [N100 qualification](n100-hardware.md) covers its existing ext2
+layout and bounded file writes across clean reboots, without reformatting.
 
 ## Format admission
 

@@ -170,7 +170,7 @@ bool initialize(Controller& c) {
                  uint64_t(p[30]));
             return false;
         }
-        if (c.physical_readonly)
+        if (c.physical_readonly && !TUNIX_NVME_PERSIST_TEST)
             ns.identity.geometry.writable = false;
         auto* backing = memory::allocate(sizeof(block::Queue), alignof(block::Queue));
         if (!backing)

@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Two clean guest reboots over one disposable GPT/ext2 disk; never host disks."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import time
+import uuid
+import zlib
+from smoke import LOCAL_QEMU, SGR
+from iommu_test import qmp_commands
+import pci_group_fixture
+import uefi
+
+
+def fixture(work, part, fs):
+    volume = work / 'volume.img'
+    with volume.open('wb') as out:
+        out.truncate(64 << 20)
+    subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext2', '-b', '4096', '-L', 'TUNIX',
+                    '-U', str(uuid.UUID(hex=fs)), '-O',
+                    'none,filetype,ext_attr,sparse_super,large_file,resize_inode,dir_index',
+                    str(volume)], check=True)
+    first, size = 2048, (68 << 20) // 512
+    count = volume.stat().st_size // 512
+    data = bytearray(size * 512)
+    data[510:512] = b'\x55\xaa'
+    data[450] = 0xee
+    struct.pack_into('<II', data, 454, 1, size - 1)
+    entries = bytearray(16384)
+    entries[256:272] = uuid.UUID('0fc63daf-8483-4772-8e79-3d69d8477de4').bytes_le
+    entries[272:288] = bytes.fromhex(part)
+    struct.pack_into('<QQQ', entries, 288, first, first + count - 1, 0)
+    for current, other, table in ((1, size-1, 2), (size-1, 1, size-33)):
+        header = bytearray(512)
+        struct.pack_into('<8sIIIIQQQQ16sQIII', header, 0, b'EFI PART', 0x10000, 92, 0, 0,
+                         current, other, 34, size-34, uuid.UUID(int=1).bytes_le,
+                         table, 128, 128, zlib.crc32(entries))
+        struct.pack_into('<I', header, 16, zlib.crc32(header[:92]))
+        data[current*512:(current+1)*512] = header
+        data[table*512:table*512+len(entries)] = entries
+    data[first*512:(first+count)*512] = volume.read_bytes()
+    disk = work / 'disk.img'
+    disk.write_bytes(data)
+    return disk, volume, first*512, count*512, data
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--disk', type=Path, required=True)
+    parser.add_argument('--partuuid', required=True)
+    parser.add_argument('--fsuuid', required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--vendor', choices=('amd', 'intel'), default='intel')
+    parser.add_argument('--refuse', action='store_true', help='expect UUID mismatch; no disk changes')
+    uefi.arguments(parser)
+    args = parser.parse_args()
+    for value in (args.partuuid, args.fsuuid):
+        if len(value) != 32 or len(bytes.fromhex(value)) != 16:
+            parser.error('identities must be 32 hex digits')
+    args.output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='tunix-persist-') as directory:
+        work = Path(directory)
+        partuuid = (("0" if args.partuuid[0] != "0" else "1") + args.partuuid[1:]) if args.refuse else args.partuuid
+        data, volume, begin, count, original = fixture(work, partuuid, args.fsuuid)
+        for boot in range(1 if args.refuse else 2):
+            qmp, qtest = work / 'qmp', work / 'qtest'
+            serial = (args.output / f'boot{boot}.serial').resolve()
+            serial.unlink(missing_ok=True)
+            command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
+                       '-cpu', 'host,migratable=off,waitpkg=off', '-smp', '2', '-m', '2G',
+                       '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0,snapshot=on',
+                       '-drive', f'file={data},format=raw,if=none,id=data,cache=writeback',
+                       '-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
+                       '-device', 'nvme,id=storage,bus=storageport,addr=0,serial=TUNIXTEST,max_ioqpairs=4,msix_qsize=5',
+                       '-device', 'nvme-ns,bus=storage,drive=data,nsid=1,shared=off',
+                       '-device', ('intel-iommu,intremap=on' if args.vendor == 'intel' else
+                                   'amd-iommu,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
+                       '-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1',
+                       '-boot', 'c', '-display', 'none', '-monitor', 'none', '-nic', 'none',
+                       '-serial', f'file:{serial}', '-qmp', f'unix:{qmp},server=on,wait=off',
+                       '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null',
+                       '-S', '-no-reboot', *uefi.flags(args, work)]
+            (args.output / f'boot{boot}.command.json').write_text(json.dumps(command, indent=2))
+            with (args.output / f'boot{boot}.stderr').open('w') as errors:
+                proc = subprocess.Popen(command, stdout=errors, stderr=errors)
+                try:
+                    pci_group_fixture.configure(qtest, True, ports=(5,))
+                    qmp_commands(qmp, [('cont', {})])
+                    def text():
+                        return SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    def wait(marker):
+                        deadline = time.monotonic() + 120
+                        while time.monotonic() < deadline:
+                            log = text()
+                            if marker in log:
+                                return
+                            if '[panic]' in log or proc.poll() is not None:
+                                raise RuntimeError(f'guest stopped before {marker}; see {serial}')
+                            time.sleep(.1)
+                        raise RuntimeError(f'timeout waiting for {marker}; see {serial}')
+                    if args.refuse:
+                        wait('identity, mount or write-window refused')
+                    else:
+                        wait('tunix$ ')
+                        if 'verified ext2 at /mnt' not in text():
+                            raise RuntimeError('mount proof missing')
+                        def type_line(line):
+                            mapping = {' ': 'spc', '/': 'slash', '-': 'minus', '.': 'dot',
+                                       '>': 'shift-dot', '=': 'equal', '&': 'shift-7', ';': 'semicolon'}
+                            for c in line:
+                                key = mapping.get(c, c)
+                                qmp_commands(qmp, [('human-monitor-command', {'command-line': f'sendkey {key} 10'})])
+                                time.sleep(.025)
+                            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ret 10'})])
+                        if boot == 0:
+                            type_line('echo nvme-persistent-a > /mnt/proof')
+                            type_line('cp /bin/sh /mnt/sh')
+                        else:
+                            type_line('grep -q nvme-persistent-a /mnt/proof && echo verified-persistence')
+                            wait('\nverified-persistence\r\n')
+                            type_line('/mnt/sh -c true && echo disk-exec-pass')
+                            wait('\ndisk-exec-pass\r\n')
+                            type_line('echo nvme-persistent-b >> /mnt/proof')
+                        type_line('reboot')
+                        proc.wait(timeout=60)
+                        if 'filesystems frozen and clean; ACPI ' not in text() or 'normal shutdown complete; backing retained' not in text():
+                            raise RuntimeError('missing clean filesystem/controller shutdown')
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        proc.wait(timeout=10)
+            contents = data.read_bytes()
+            if args.refuse:
+                assert contents == original, 'refused identity modified disk'
+                print('PASS: identity mismatch refused without disk changes')
+                return
+            assert contents[:begin] == original[:begin] and contents[begin+count:] == original[begin+count:]
+            volume.write_bytes(contents[begin:begin+count])
+            checked = subprocess.run(['e2fsck', '-fn', str(volume)], capture_output=True)
+            (args.output / f'boot{boot}.fsck').write_bytes(checked.stdout + checked.stderr)
+            assert checked.returncode == 0
+            proof = subprocess.run(['debugfs', '-R', 'cat /proof', str(volume)], check=True, capture_output=True).stdout
+            assert proof == b'nvme-persistent-a\n' + (b'nvme-persistent-b\n' if boot else b'')
+            program = subprocess.run(['debugfs', '-R', 'cat /sh', str(volume)], check=True, capture_output=True).stdout
+            assert program == (args.disk.parent.parent / 'userspace/busybox.elf').read_bytes()
+        (args.output / 'result.json').write_text(json.dumps({'passed': True, 'boots': 2,
+            'outside_partition_unchanged': True, 'payload_sha256': hashlib.sha256(args.disk.read_bytes()).hexdigest()}, indent=2))
+        print('PASS: ext2 persistence across two clean NVMe boots; fsck and outside-partition bytes checked')
+
+
+if __name__ == '__main__':
+    main()

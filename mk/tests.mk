@@ -1891,3 +1891,22 @@ $(BUILD_DIR)/tests/ext2_hash_test: tests/ext2_hash_test.cpp kernel/fs/ext2_hash.
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude $(filter %.cpp,$^) -o "$@"
 test-ext2-index: test-ext2-hash
+
+.PHONY: test-nvme-write-window
+test: test-nvme-write-window
+test-nvme-write-window: $(BUILD_DIR)/tests/nvme_write_window_test
+	$<
+$(BUILD_DIR)/tests/nvme_write_window_test: tests/nvme_write_window_test.cpp kernel/include/kernel/nvme_write_window.hpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include $< -o "$@"
+
+.PHONY: test-nvme-persist-uefi
+test-nvme-persist-uefi: nvme-persist-uefi check-qemu test-nvme-write-window
+	$(PYTHON) tools/nvme_persist_test.py --disk "$(NVME_PERSIST_BUILD_DIR)/images/tunix-uefi.img" \
+	  --partuuid "$(NVME_PERSIST_PARTUUID)" --fsuuid "$(NVME_PERSIST_FSUUID)" \
+	  --vendor "$(IOMMU_TEST_VENDOR)" --output "$(NVME_PERSIST_BUILD_DIR)/vm-$(IOMMU_TEST_VENDOR)" \
+	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)"
+	$(PYTHON) tools/nvme_persist_test.py --disk "$(NVME_PERSIST_BUILD_DIR)/images/tunix-uefi.img" \
+	  --partuuid "$(NVME_PERSIST_PARTUUID)" --fsuuid "$(NVME_PERSIST_FSUUID)" --refuse \
+	  --vendor "$(IOMMU_TEST_VENDOR)" --output "$(NVME_PERSIST_BUILD_DIR)/vm-refused-$(IOMMU_TEST_VENDOR)" \
+	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)"

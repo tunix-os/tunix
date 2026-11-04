@@ -81,3 +81,9 @@ flush or other firmware reset-register implementations.
 The N100 NVMe read-only probe also completed normal controller SHN/SHST shutdown
 and returned to Linux through the `reboot` command. This does not qualify native
 filesystem writes or their flush durability; see [the hardware report](n100-hardware.md).
+
+A later explicit native persistence profile also qualified writable ext2 close,
+NVMe flush/shutdown and ACPI reboot on the N100. Text and a 1.85-MB executable
+survived a subsequent Tunix boot; Linux independently checked exact bytes, the
+clean state and offline e2fsck. This qualifies orderly reboot persistence, not
+power-loss recovery or writable S5. See [the native write report](n100-hardware.md).

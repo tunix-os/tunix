@@ -1916,8 +1916,14 @@ ROOT_TRANSPORT=nvme and POWER_MIXED=1, plus AHCI regressions and service-executi
 profiles. All VMs run sequentially. Hardware readback, disk hashes and independent
 filesystem checks complement guest markers. nvme-hardware-uefi builds an exact
 N100 read-only probe/USB shell; it never deploys a boot entry. Physical write
-qualification requires a separately selected destination. See the hardware
-report for current native status; do not infer it from emulator success.
+qualification requires a separately selected destination. The explicit
+nvme-persist-uefi profile binds raw GPT GUID/ext2 UUID hex values, validates the
+TUNIX label/clean layout, and mounts only that partition at /mnt with nosuid.
+Its immutable backend write window rejects writes outside the partition before
+staging; other namespaces stay closed. Default native builds remain read-only.
+Run test-nvme-write-window and test-nvme-persist-uefi (same UUID arguments) for
+window/refusal and two-boot filesystem checks. See the hardware report for current
+native status; do not infer it from emulator success.
 
 
 ## ext2 indexes and licensing
@@ -1936,4 +1942,5 @@ or shared/exclusive I/O contract. Staged dirty changes and edit retirement must
 invalidate them, including failed preparation. Keep index edits within the
 64-page mutation budget and preserve poisoned-mount behavior after publication
 failure. Run test-ext2-index/test-ext2-mutation and indexed AHCI/NVMe profiles
-sequentially on both IOMMU vendors. Native N100 tests remain read-only.
+sequentially on both IOMMU vendors. Native writes require the explicitly selected
+persistence profile described above; ordinary native probes stay read-only.

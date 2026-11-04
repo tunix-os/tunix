@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/iommu.hpp>
+#include <kernel/block_device.hpp>
 
 namespace kernel::nvme {
 /**
@@ -8,7 +9,7 @@ namespace kernel::nvme {
  * @see [NVMe ownership, queues and containment](nvme.md)
  */
 bool claim(size_t function, uint64_t bar, size_t bytes);
-/** Exact N100 whole-platform handoff only; retains board ownership and forbids writes. */
+/** Exact N100 whole-platform handoff; read-only except an explicit persistence-test window. */
 bool retain_readonly(size_t function, uint64_t bar, size_t bytes);
 /** Attach blocked domains before interrupt remapping is initialized. */
 bool enroll(iommu::Engine*, size_t, const iommu::TakeoverPlan&, pci::Config);
@@ -16,6 +17,11 @@ bool enroll(iommu::Engine*, size_t, const iommu::TakeoverPlan&, pci::Config);
 bool start();
 void test();
 void read_test();
+void persistence_boot();
+#if TUNIX_NVME_PERSIST_TEST
+/** Bootstrap-only, after GPT and filesystem identity checks; grants no device ownership. */
+bool allow_partition_writes(const block::Device&, uint64_t first, uint64_t sectors);
+#endif
 uint64_t interrupt_count();
 #if TUNIX_NVME_TEST
 bool inject_dma_fault(bool command = false);
