@@ -31,7 +31,20 @@ def audit(root):
         entries.append({'path': name, 'direct_includes': sorted(set(includes))})
     if not entries:
         raise ValueError('empty source inventory')
+    policy = json.loads((root / 'dependencies.json').read_text())
+    if policy['revision'] != manifest['revision']:
+        raise ValueError('dependency policy revision differs from source pin')
+    includes = {name for entry in entries for name in entry['direct_includes']}
+    if includes != set(policy['includes']):
+        raise ValueError('dependency inventory changed; review missing/stale classifications')
+    categories = {'excluded', 'authority', 'synchronization', 'memory', 'workers',
+                  'timers', 'observation', 'configuration', 'primitives', 'crypto',
+                  'sockets', 'interfaces', 'checksum', 'build-profile',
+                  'protocol-definition'}
+    if any(value not in categories for value in policy['includes'].values()):
+        raise ValueError('unknown dependency classification')
     return {'revision': manifest['revision'], 'dependency_closure_complete': False,
+            'classified_direct_includes': len(includes),
             'sources': entries}
 
 

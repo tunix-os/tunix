@@ -1,0 +1,116 @@
+# NIC SQ/CQ v1 contract draft
+
+N0 specification, not a runtime implementation or published userspace ABI.
+`nic_contract.hpp` fixes the data records; setup and cancellation use the admitted
+control connection as specified below.
+
+## Queue and identity
+
+Every attachment is bound to a controlled driver incarnation and its own mapping
+set. Every direction has an SQ and CQ with separate producer/consumer cursor pages.
+Each cursor is written only by its owner. RX and TX use different queue identities;
+interface labels, pool-local integers and correlation cookies cannot select a peer.
+Queue sizes are powers of two from 16 through 4096. Cursor difference is unsigned
+modulo 2^64 and must not exceed capacity. Advance cannot exceed published work.
+Read shared descriptors into private snapshots; validate all fields from that
+snapshot. Corrupt framing/cursors terminate the queue through control lifetime.
+
+Requests start at 1 and increase strictly within a queue. Before request or lease
+identity exhaustion, stop admission and establish a fresh queue; these identities
+never wrap. Ring cursor wrap is independent of request identity. Unsupported opcodes,
+nonzero reserved fields and flags fail admission. A valid consumed request gets one
+terminal CQE; failed validation that destroys framing instead closes the queue.
+
+## Buffers and ownership
+
+Registration fixes buffer object, extent, access direction and attachment. SQEs
+carry only registered IDs and checked offset/length ranges. A lease cannot be in
+flight twice. Registered buffer IDs never repeat within an attachment; exhaustion requires
+a fresh admitted attachment after retirement. An SQ producer relinquishes byte
+access when publishing, including before the driver has consumed the record.
+
+TX length is one whole frame within negotiated bounds. Initial RX posting requires
+room for the negotiated maximum frame: truncating a packet silently is forbidden.
+The driver reserves private request state and terminal CQ capacity before consuming
+a valid submission. RX owns the posted buffer until a terminal result returns it.
+TX owns the submitted bytes until descriptor completion and all driver access end.
+Hardware completion is not remote delivery. CQ consumption releases result credit;
+it does not itself repost an RX buffer. A new post uses a fresh lease identity.
+
+Valid operation failure returns a positive native errno, zero length and the exact
+request/cookie/lease/buffer. Successful TX returns the original frame length;
+successful RX returns actual frame length. Initial metadata flags are zero. Future
+offload metadata requires negotiated capabilities and a versioned extension.
+
+## Queue pressure, cancellation and loss
+
+Full completion capacity stops admission, never overwrites unread CQEs. Posted RX
+requests have reserved terminal capacity; no RX credit means count/drop incoming
+frames while continuing TX/control work. Fair work budgets prevent RX flood from
+starving timers or retirement. Completion order may differ from submission order;
+per-flow transmit enqueue ordering is separately maintained by the owner.
+
+Cancellation identifies the attachment, queue and request, not the cookie. Its
+acknowledgment cannot serve as the target's terminal completion or proof of no
+transmission. A queued request cancelled before hardware commitment returns
+ECANCELED; an already committed TX may complete normally. Exactly one target
+result wins. The control record is specified below.
+
+Timeout or lost control lifetime never fabricates buffer return. Stop admission,
+close the incarnation, retire CPU access and drain device access under the existing
+DMA grant protocol. Uncertain access retains backing and charges under quarantine.
+A replacement cannot adopt old queue identity. Unaffected attachments keep running
+unless their shared hardware containment scope requires shutdown.
+
+## Required tests in N1/N2
+
+Validate layout with native and host compilers. Test wrap, stale identities, invalid
+ranges, duplicate leases, zero/nonzero reserved fields, completion reordering,
+full CQ, RX starvation, cancellation/completion races and peer loss. These cases
+must use the production queue state machine when N1 implements it; compile-time
+layout assertions alone are not protocol qualification.
+
+## Control records and admission
+
+The 64-byte Control envelope and operation payloads are defined in nic_contract.hpp.
+Control sequences start at 1 and never wrap. Flags are exactly 0 (request) or 1
+(reply); all reserved fields are zero. Framing is exact envelope plus payload,
+with no trailing bytes. Errors are positive native errno and have no payload or
+transferred handles. Successful replies echo identity and operation, with no
+payload unless specified below. Requests carry error=0. The identity must match
+an already admitted driver/attachment/queue tuple; it is not self-authenticating.
+An authorized supervisor obtains this identity from the trusted binding path
+before exchanging setup records. Packet or control fields cannot mint authority.
+
+| Operation | Request payload / handles | Success condition |
+| --- | --- | --- |
+| SETUP | Setup / six shared objects in the documented order | Geometry, rights and quotas reserved; all objects mapped; no partial publication |
+| REGISTER_BUFFER | RegisterBuffer / one shared object | New nonzero ID and checked nonempty interval registered for the queue direction |
+| UNREGISTER_BUFFER | RegisterBuffer with only buffer nonzero / none | No in-flight lease or queued terminal result references it; otherwise EBUSY |
+| CANCEL | Cancel / none | Exact live target selected before commitment; target CQE will carry ECANCELED |
+| DRAIN | Cancel with target_request=last published data request / none | Admission sealed at that fence; all admitted work through fence has terminal results and device access ended |
+| CLOSE | empty / none | Admission sealed, queued work cancelled where possible, CPU/device access retired |
+
+Zero data fence is valid for an empty queue. Before DRAIN the producer stops SQ
+publication and cannot resume it; only CLOSE may follow. A fence below already
+consumed work is invalid. Completion draining must continue during DRAIN; waiting
+for its response while refusing to consume the CQ can deadlock and is forbidden.
+The receiver reserves a control-reply slot independent of data completion credit.
+No blocking RPC or allocation occurs under shared queue/descriptor table locks.
+
+Initial shared-object mappings must cover exactly the negotiated ring extents:
+entries*64 bytes of records and one page per cursor. Entry arrays are page-rounded;
+unused tail bytes are never descriptors. Cursor pages require zero reserved bytes.
+The producer can write only its entries/cursor pages, the consumer only its cursor;
+CQ reverses these roles. Objects must be distinct and have no unauthorized writable
+aliases under the trusted binding policy. Queue state remains private to each peer.
+Buffer registration forbids overlapping intervals of the same backing object,
+including aliases under different handles, until prior registration is retired.
+
+CANCEL reports ENOENT if the target is absent/retired and EALREADY if committed or
+already terminal. Its response does not release the buffer; only the target CQE
+or proved whole-queue retirement does. Failure to receive the response means an
+unknown result, never permission to retry a transmitted frame. CLOSE can encounter
+retirement failure: report EIO through control lifetime and retain uncertain backing,
+not a successful close acknowledgment. Safe retirement may reclaim data results
+without individual CQ delivery only after the closed incarnation is observable.

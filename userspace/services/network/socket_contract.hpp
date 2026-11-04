@@ -1,0 +1,83 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+namespace network::socket {
+constexpr uint32_t version = 1;
+enum class Operation : uint16_t {
+    create = 1,
+    bind = 2,
+    connect = 3,
+    listen = 4,
+    accept = 5,
+    send = 6,
+    receive = 7,
+    shutdown = 8,
+    local_name = 9,
+    peer_name = 10,
+    get_option = 11,
+    set_option = 12,
+    cancel = 13,
+    release = 14,
+    acknowledge = 15
+};
+
+/** Internal broker envelope, never a caller-selected replacement for FD rights.
+ * Broker stamps endpoint and incarnation from the pinned open-file description.
+ * No native pointers or numeric file descriptors cross the service boundary.
+ */
+struct Request {
+    uint32_t abi_version;
+    Operation operation;
+    uint16_t flags;
+    uint64_t request;
+    uint64_t endpoint;
+    uint64_t incarnation;
+    uint64_t cookie;
+    uint32_t payload_bytes;
+    uint32_t reserved;
+    uint64_t argument[2];
+};
+
+enum class Outcome : uint16_t { rejected_no_effect = 1, completed = 2, unknown = 3, offered = 4 };
+
+/** Offered reserves an accept/read result until acknowledge or cancellation.
+ * error and result follow operation semantics, not Linux binary errno values.
+ */
+struct Reply {
+    uint32_t abi_version;
+    Operation operation;
+    Outcome outcome;
+    uint64_t request;
+    uint64_t endpoint;
+    uint64_t incarnation;
+    uint64_t cookie;
+    uint32_t error;
+    uint32_t payload_bytes;
+    uint64_t result;
+    uint64_t token;
+};
+
+/** Canonical IPv4 address. Address and port arrays are network byte order;
+ * reserved is zero. Never serialize host sockaddr padding across IPC.
+ */
+struct Address {
+    uint8_t address[4];
+    uint8_t port[2];
+    uint8_t reserved[2];
+};
+
+/** UDP receive payload prefix; original length allows MSG_TRUNC reporting even
+ * when the API returns only the copied byte count. flags bit0 means truncated.
+ */
+struct Datagram {
+    Address peer;
+    uint32_t original_length;
+    uint32_t flags;
+};
+
+static_assert(sizeof(Datagram) == 16);
+static_assert(sizeof(Request) == 64 && offsetof(Request, argument) == 48);
+static_assert(sizeof(Reply) == 64 && offsetof(Reply, token) == 56);
+static_assert(sizeof(Address) == 8);
+}

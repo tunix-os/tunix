@@ -26,8 +26,7 @@ Initial review boundaries:
 | netisr | Flow ordering and placement reference for native workers, not a kernel dispatch implementation to copy wholesale |
 | NewReno | Preserve congestion-control behavior behind an internal native interface |
 
-Remaining N0 work: transitive dependency/configuration closure, per-file license
-inventory, upstream-fix review, per-call synchronization ledger, and exact versioned
-socket/NIC SQ/CQ layouts with transition tables. Do not use no-op lock/epoch/timer
-adapters to make the reference code compile. See docs/network-service-plan.md for
-N0–N8 and the separate multi-driver authority/retirement requirements.
+N0 design closure is recorded in PORTING.md, DEPENDENCIES.md, OWNERSHIP.md and
+UPSTREAM-REVIEW.md. `make test-network-contracts` also validates the internal wire
+record drafts. No-op lock/epoch/timer adapters are forbidden. N1 runtime work is
+next; actual protocol compilation and traffic qualification remain later stages.

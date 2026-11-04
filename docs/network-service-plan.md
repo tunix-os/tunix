@@ -322,11 +322,12 @@ Reserve completion/retirement capacity before accepting work, including at OOM.
 
 ## Implementation milestones
 
-N0 started: `third_party/freebsd-net` contains 22 unmodified, hash-pinned reference
-files and an initial adaptation ledger. `make test-network-source-audit` verifies
-the snapshot and generates its direct include inventory. This is not yet a
-buildable dependency closure; synchronization/configuration review and the exact
-wire layouts remain outstanding. No packet stack is linked into Tunix yet.
+N0 is complete as a source-selection and native contract design stage. The pinned
+22-file reference subset, all 154 direct include classifications, ownership ledger,
+upstream review and exact NIC/socket record drafts are indexed by
+`third_party/freebsd-net/PORTING.md`. `make test-network-contracts` checks hashes,
+classification drift and native/host wire layouts. No packet stack is linked;
+runtime ownership proofs and protocol qualification remain N1–N8 gates.
 
 Each milestone ends with tests, concise contract documentation and a reviewable
 commit. Integration work is intentionally larger than the earlier Stage 6 plan.

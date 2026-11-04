@@ -1966,3 +1966,10 @@ test: test-libc-network
 .PHONY: test-network-source-audit
 test-network-source-audit:
 	$(PYTHON) tools/network_source_audit.py --output "$(BUILD_DIR)/network/source-audit.json"
+
+.PHONY: test-network-contracts
+test: test-network-contracts
+test-network-contracts: test-network-source-audit
+	$(PYTHON) tests/network_source_audit_test.py
+	$(HOST_CXX) -std=c++20 -ffreestanding -Wall -Wextra -Werror -I. -fsyntax-only tests/network_contract_layout.cpp
+	$(CXX) -std=c++20 -ffreestanding -Wall -Wextra -Werror -nostdinc -isystem "$(shell $(CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -I. -fsyntax-only tests/network_contract_layout.cpp
