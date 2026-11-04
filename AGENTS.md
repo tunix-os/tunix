@@ -1543,7 +1543,8 @@ are under `build/fat32/checkpoint` and `build/fat32/results`.
 ## Read-only ext2 and ACLs (2026-10-28)
 
 Read `docs/ext2.md` before changing format admission or read-only mounts. The kernel
-backend supports a strict plain-ext2 feature profile, 1/2/4-KiB blocks, 128/256-byte
+backend supports a bounded ext2 profile including dir_index and preserved
+resize_inode layout (no online resize), 1/2/4-KiB blocks, 128/256-byte
 inodes, direct through triple-indirect maps, sparse regular files, hard links and
 inline/block symlinks. `Volume::open` borrows a caller-owned Workspace through
 final retirement; never reuse it for another open while the volume is live.
@@ -1917,3 +1918,22 @@ filesystem checks complement guest markers. nvme-hardware-uefi builds an exact
 N100 read-only probe/USB shell; it never deploys a boot entry. Physical write
 qualification requires a separately selected destination. See the hardware
 report for current native status; do not infer it from emulator success.
+
+
+## ext2 indexes and licensing
+
+Original Tunix code uses GPL-2.0-or-later; third-party licenses stay intact.
+FreeBSD HTree/hash adaptations retain BSD-2-Clause/RSA-MD notices and pinned
+origin/hashes under third_party/freebsd-ext2. Do not infer that a later GPLv2-only
+import grants the combined kernel an "or later" distribution option.
+
+Read docs/ext2.md before changing HTree or resize_inode admission. Inode 7,
+reserved GDT extents and its non-prefix indirect page are structural metadata;
+never treat them as allocatable file data. Indexed lookup proof requires unique
+node/leaf coverage and correct hash placement, then collision-chain duplicate
+checking. Cache entries are atomic and valid only under the existing stable-media
+or shared/exclusive I/O contract. Staged dirty changes and edit retirement must
+invalidate them, including failed preparation. Keep index edits within the
+64-page mutation budget and preserve poisoned-mount behavior after publication
+failure. Run test-ext2-index/test-ext2-mutation and indexed AHCI/NVMe profiles
+sequentially on both IOMMU vendors. Native N100 tests remain read-only.

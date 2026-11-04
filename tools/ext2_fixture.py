@@ -17,7 +17,7 @@ def run(*args):
     return result.stdout + result.stderr
 
 
-def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None):
+def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None, indexed=False):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     root = directory / 'root'
@@ -80,10 +80,13 @@ def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None)
         assert dynamic.count(b'/mnt/ld-disk.so') == 1
         (root / 'bad-interp').write_bytes(dynamic.replace(b'/mnt/ld-disk.so', b'/mnt/no-disk.so'))
         os.chmod(root / 'bad-interp', 0o755)
+    if indexed:
+        for n in range(64):
+            (root / (f'index-{n:03d}-' + 'x' * 80)).write_bytes(b'indexed fixture\n')
     path = directory / 'ext2.raw'
     with path.open('wb') as f: f.truncate(64 * 1024 * 1024)
     log = run('mke2fs', '-q', '-F', '-t', 'ext2', '-b', str(block), '-I', str(inode_bytes),
-              '-O', 'none,filetype,ext_attr,sparse_super,large_file', '-d', str(root), str(path))
+              '-O', 'none,filetype,ext_attr,sparse_super,large_file' + (',resize_inode,dir_index' if indexed else ''), '-d', str(root), str(path))
     (directory / 'mkfs.txt').write_bytes(log)
     commands = ['set_inode_field /acl uid 2000', 'set_inode_field /acl gid 3000',
                 'set_inode_field /search uid 2000', 'set_inode_field /search gid 3000',
@@ -106,14 +109,14 @@ def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None)
     (directory / 'debugfs.txt').write_bytes(run('debugfs', '-w', '-f', str(script), str(path)))
     # debugfs operations do not update all summary counts; repair only this
     # disposable host fixture, then require a clean read-only verification.
-    result = subprocess.run(['e2fsck', '-fy', str(path)], capture_output=True)
+    result = subprocess.run(['e2fsck', '-fyD' if indexed else '-fy', str(path)], capture_output=True)
     if result.returncode not in (0, 1): raise RuntimeError(result.stderr.decode())
     (directory / 'fsck.txt').write_bytes(run('e2fsck', '-fn', str(path)))
     return path
 
 
-def disk(directory, executables=None, tools=None):
-    data = volume(directory, executables=executables, tools=tools).read_bytes()
+def disk(directory, executables=None, tools=None, indexed=False):
+    data = volume(directory, executables=executables, tools=tools, indexed=indexed).read_bytes()
     prefix = bytearray(2048 * 512)
     prefix[510:512] = b'\x55\xaa'
     prefix[450] = 0x83

@@ -37,6 +37,7 @@ public:
     }
 
     ~Edit() {
+        m_.volume_.invalidate_indexes(); // Discard proofs of uncommitted staged bytes too.
         m_.active_ = false;
         m_.work_->used = 0;
     }
@@ -77,6 +78,8 @@ long Mutator::read(uint64_t offset, void* output, size_t count) const {
 }
 
 long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty) {
+    if (dirty)
+        volume_.invalidate_indexes();
     if (!active_ || block >= volume_.blocks_)
         return -TU_EIO;
     for (unsigned i = 0; i < work_->used; ++i)
@@ -226,7 +229,8 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
                 continue;
             const auto block = uint32_t(start + bit);
             const auto& g = volume_.groups_[group];
-            if (block < g.prefix_end || block == g.block_bitmap || block == g.inode_bitmap ||
+            if (block == volume_.resize_indirect_ || block < g.prefix_end ||
+                block == g.block_bitmap || block == g.inode_bitmap ||
                 (block >= g.table && block - g.table < volume_.table_blocks_))
                 return -TU_EIO;
             bits[bit / 8] |= 1u << (bit % 8);
@@ -283,6 +287,7 @@ long Mutator::store(const Inode& node) {
     p32(data + 16, node.mtime);
     p16(data + 26, node.links);
     p32(data + 28, node.sectors);
+    p32(data + 32, node.flags);
     p32(data + 104, node.xattr);
     if (node.fast_link) {
         for (unsigned i = 0; i < 60; ++i)
@@ -581,6 +586,10 @@ long Mutator::allocate_inode(const Inode& parent, Inode& node) {
 }
 
 long Mutator::entry_offset(const Inode& directory, const char* name, uint64_t& output) {
+    if (directory.flags & htree::indexed) {
+        Inode found;
+        return volume_.indexed_lookup(directory, name, found, &output);
+    }
     uint64_t cursor = 0;
     while (cursor < directory.size) {
         uint8_t raw[8];
@@ -612,7 +621,7 @@ long Mutator::add_entry(Inode& directory, const char* name, const Inode& node) {
         return length;
     if ((directory.mode & TU_S_IFMT) != TU_S_IFDIR)
         return -TU_ENOTDIR;
-    if (directory.flags & ~0xc0u)
+    if (directory.flags & ~(0xc0u | htree::indexed))
         return -TU_ENOTSUP;
     Inode existing;
     const auto found = volume_.lookup(directory, name, existing);
@@ -620,6 +629,8 @@ long Mutator::add_entry(Inode& directory, const char* name, const Inode& node) {
         return -TU_EEXIST;
     if (found != -TU_ENOENT)
         return found;
+    if (directory.flags & htree::indexed)
+        return indexed_add(directory, name, node);
     const auto needed = (8 + unsigned(length) + 3) & ~3u;
     uint64_t slot = 0;
     unsigned span = 0;
@@ -652,6 +663,11 @@ long Mutator::add_entry(Inode& directory, const char* name, const Inode& node) {
     }
     uint32_t block;
     if (!span) {
+        if ((volume_.compat_ & 0x20) && directory.size == volume_.block_bytes_) {
+            if (auto error = convert_index(directory))
+                return error;
+            return indexed_add(directory, name, node);
+        }
         if (directory.size >= directory_limit)
             return -TU_ENOSPC;
         slot = directory.size;
@@ -836,7 +852,8 @@ long Mutator::unlink(Inode& parent, const char* name, Inode& original, bool dire
     const bool is_dir = (original.mode & TU_S_IFMT) == TU_S_IFDIR;
     if (directory != is_dir)
         return directory ? -TU_ENOTDIR : -TU_EISDIR;
-    if (original.number < 11 || !original.links || (parent.flags | original.flags) & ~0xc0u)
+    if (original.number < 11 || !original.links ||
+        (parent.flags | original.flags) & ~(0xc0u | htree::indexed))
         return -TU_EPERM;
     if (is_dir)
         if (auto error = directory_empty(original))
@@ -888,7 +905,7 @@ long Mutator::rename(Inode& from, const char* old_name, Inode& to, const char* n
         replaced = {};
         return 0;
     }
-    if ((node.flags | from.flags | to.flags | victim.flags) & ~0xc0u)
+    if ((node.flags | from.flags | to.flags | victim.flags) & ~(0xc0u | htree::indexed))
         return -TU_ENOTSUP;
     const bool directory = (node.mode & TU_S_IFMT) == TU_S_IFDIR;
     if (!found) {
@@ -1233,7 +1250,7 @@ long Mutator::acl(Inode& original, bool defaults, const security::PosixAcl& acl,
     if ((original.mode & TU_S_IFMT) == TU_S_IFLNK ||
         (defaults && (original.mode & TU_S_IFMT) != TU_S_IFDIR))
         return -TU_ENOTSUP;
-    if (original.flags & ~0xc0u)
+    if (original.flags & ~(0xc0u | htree::indexed))
         return -TU_ENOTSUP;
     Edit edit(*this);
     Inode node = original;
@@ -1263,7 +1280,7 @@ long Mutator::metadata(Inode& original, uint16_t mode, uint32_t uid, uint32_t gi
     if (!mounted_ || active_ || uid == UINT32_MAX || gid == UINT32_MAX ||
         (mode & TU_S_IFMT) != (original.mode & TU_S_IFMT))
         return -TU_EINVAL;
-    if (original.flags & ~0xc0u)
+    if (original.flags & ~(0xc0u | htree::indexed))
         return -TU_ENOTSUP;
     Edit edit(*this);
     Inode node = original;

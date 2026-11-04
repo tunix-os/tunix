@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/partition.hpp>
 #include <kernel/posix_acl.hpp>
+#include <kernel/ext2_htree.hpp>
 
 namespace kernel::ext2 {
 constexpr unsigned group_limit = 1024;
@@ -12,7 +13,8 @@ struct Group {
 
 struct Workspace {
     Group groups[group_limit];
-    uint8_t scratch[4096]; // Open-time only; ordinary concurrent reads use local scratch.
+    uint64_t validated[64]{}; ///< Opportunistic atomic proof cache; staged edits invalidate it.
+    uint8_t scratch[4096];    // Open-time only; ordinary concurrent reads use local scratch.
 };
 
 struct Inode {
@@ -51,13 +53,22 @@ private:
     friend class Mutator;
     partition::Reader reader_{};
     const Group* groups_ = nullptr;
+    Workspace* work_ = nullptr;
+    uint32_t hash_seed_[4]{};
+    unsigned default_hash_ = 1;
+    bool unsigned_hash_ = false;
     uint64_t bytes_ = 0;
     uint32_t block_bytes_ = 0, blocks_ = 0, inodes_ = 0, first_ = 0, per_group_ = 0,
              inodes_per_group_ = 0, group_count_ = 0, inode_bytes_ = 0, table_blocks_ = 0,
-             incompat_ = 0, compat_ = 0, readonly_ = 0;
+             incompat_ = 0, compat_ = 0, readonly_ = 0, reserved_gdt_ = 0, resize_indirect_ = 0;
     long bytes(uint64_t, void*, size_t) const;
     long allocated(uint32_t block) const;
     long map(const Inode&, uint64_t logical, uint32_t& physical) const;
+    long resize_layout();
+    void invalidate_indexes();
+    long index_cursor(const Inode&, htree::Cursor&) const;
+    long validate_index(const Inode&, htree::Cursor&) const;
+    long indexed_lookup(const Inode&, const char*, Inode&, uint64_t* offset = nullptr) const;
     long attributes(uint32_t block, Inode&, bool& defaults) const;
 };
 }

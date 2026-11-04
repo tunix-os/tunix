@@ -63,9 +63,21 @@ long Volume::open(partition::Reader reader, Workspace& work) {
     v.compat_ = revision ? u32(s + 92) : 0;
     v.incompat_ = revision ? u32(s + 96) : 0;
     v.readonly_ = revision ? u32(s + 100) : 0;
-    // Plain ext2 only. No journal, resize inode, directory index, extents,
+    // Plain ext2 only. Preserve resize metadata, but do not resize the volume.
+    // No journal, extents,
     // checksums, inline file data or feature-dependent descriptor layouts.
-    if ((v.compat_ & ~8u) || (v.incompat_ & ~2u) || (v.readonly_ & ~3u))
+    if ((v.compat_ & ~0x38u) || (v.incompat_ & ~2u) || (v.readonly_ & ~3u))
+        return -TU_ENOTSUP;
+    v.work_ = &work;
+    for (unsigned i = 0; i < 4; ++i)
+        v.hash_seed_[i] = u32(s + 236 + i * 4);
+    v.default_hash_ = s[252];
+    v.unsigned_hash_ = u32(s + 352) & 2;
+    if ((v.compat_ & 0x20) && (v.default_hash_ > 5 || (u32(s + 352) & 3) == 3))
+        return -TU_ENOTSUP;
+    v.invalidate_indexes();
+    v.reserved_gdt_ = u16(s + 206);
+    if ((v.reserved_gdt_ && !(v.compat_ & 0x10)) || v.reserved_gdt_ > v.block_bytes_ / 4)
         return -TU_ENOTSUP;
     if (v.first_ != (v.block_bytes_ == 1024 ? 1u : 0u) || v.blocks_ <= v.first_ ||
         uint64_t(v.blocks_) * v.block_bytes_ > v.bytes_ || v.inodes_ < 11 || !v.per_group_ ||
@@ -73,7 +85,7 @@ long Volume::open(partition::Reader reader, Workspace& work) {
         !v.inodes_per_group_ || v.inodes_per_group_ > v.block_bytes_ * 8 ||
         (v.inodes_per_group_ & 7) || (v.inode_bytes_ != 128 && v.inode_bytes_ != 256) ||
         (v.inode_bytes_ & (v.inode_bytes_ - 1)) || (revision && u32(s + 84) != 11) ||
-        u32(s + 12) > v.blocks_ || u32(s + 16) > v.inodes_ || u16(s + 206) || u32(s + 232))
+        u32(s + 12) > v.blocks_ || u32(s + 16) > v.inodes_ || u32(s + 232))
         return -TU_EINVAL;
     v.group_count_ = uint32_t((uint64_t(v.blocks_ - v.first_) + v.per_group_ - 1) / v.per_group_);
     if (v.group_count_ > group_limit ||
@@ -90,8 +102,9 @@ long Volume::open(partition::Reader reader, Workspace& work) {
             return -TU_EIO;
         const uint64_t start = v.first_ + uint64_t(i) * v.per_group_;
         const uint64_t end = start + v.per_group_ < v.blocks_ ? start + v.per_group_ : v.blocks_;
-        Group g{u32(descriptor), u32(descriptor + 4), u32(descriptor + 8),
-                uint32_t(start + (backup(i, v.readonly_ & 1) ? 1 + descriptors : 0))};
+        Group g{
+            u32(descriptor), u32(descriptor + 4), u32(descriptor + 8),
+            uint32_t(start + (backup(i, v.readonly_ & 1) ? 1 + descriptors + v.reserved_gdt_ : 0))};
         if (g.prefix_end >= end || g.block_bitmap < g.prefix_end || g.block_bitmap >= end ||
             g.inode_bitmap < g.prefix_end || g.inode_bitmap >= end || g.table < g.prefix_end ||
             uint64_t(g.table) + v.table_blocks_ > end || g.block_bitmap == g.inode_bitmap ||
@@ -115,6 +128,8 @@ long Volume::open(partition::Reader reader, Workspace& work) {
         if (!marked(g.block_bitmap) || !marked(g.inode_bitmap))
             return -TU_EIO;
     }
+    if (auto error = v.resize_layout())
+        return error;
     Inode root;
     if (auto error = v.inode(2, root))
         return error;
@@ -124,10 +139,67 @@ long Volume::open(partition::Reader reader, Workspace& work) {
     return 0;
 }
 
+long Volume::resize_layout() {
+    if (!(compat_ & 0x10))
+        return 0;
+    // Inode 7 is structural metadata, never a user-visible regular file. Its
+    // double-indirect page points to reserved primary GDT blocks; each contains
+    // the corresponding backup addresses. Validate that exact bounded layout.
+    uint8_t raw[256], bit;
+    if (bytes(uint64_t(groups_[0].inode_bitmap) * block_bytes_, &bit, 1) || !(bit & (1u << 6)) ||
+        bytes(uint64_t(groups_[0].table) * block_bytes_ + 6 * inode_bytes_, raw, inode_bytes_))
+        return -TU_EIO;
+    if ((u16(raw) & TU_S_IFMT) != TU_S_IFREG || u16(raw + 26) != 1 || u32(raw + 20) ||
+        u32(raw + 32) || u32(raw + 104))
+        return -TU_EIO;
+    for (unsigned i = 0; i < 15; ++i)
+        if (i != 13 && u32(raw + 40 + i * 4))
+            return -TU_EIO;
+    const auto indirect = u32(raw + 40 + 13 * 4);
+    if (!indirect)
+        return reserved_gdt_ || u32(raw + 28) ? -TU_EIO : 0;
+    if (auto error = allocated(indirect))
+        return error;
+    uint8_t pointers[4096], backups[4096];
+    if (bytes(uint64_t(indirect) * block_bytes_, pointers, block_bytes_))
+        return -TU_EIO;
+    const unsigned count = block_bytes_ / 4;
+    const unsigned descriptors = (group_count_ * 32 + block_bytes_ - 1) / block_bytes_;
+    unsigned copies = 0;
+    for (unsigned g = 1; g < group_count_; ++g)
+        copies += backup(g, readonly_ & 1);
+    if (copies > count ||
+        uint64_t(u32(raw + 28)) !=
+            (1ull + uint64_t(reserved_gdt_) * (copies + 1)) * (block_bytes_ / 512))
+        return -TU_EIO;
+    for (unsigned at = 0; at < count; ++at) {
+        const unsigned slot = (at + count - descriptors % count) % count;
+        const uint32_t expected = slot < reserved_gdt_ ? first_ + 1 + descriptors + slot : 0;
+        if (u32(pointers + at * 4) != expected)
+            return -TU_EIO;
+        if (!expected)
+            continue;
+        if (bytes(uint64_t(expected) * block_bytes_, backups, block_bytes_))
+            return -TU_EIO;
+        unsigned n = 0;
+        for (unsigned g = 1; g < group_count_; ++g) {
+            if (!backup(g, readonly_ & 1))
+                continue;
+            if (u32(backups + n++ * 4) != uint64_t(expected) + uint64_t(g) * per_group_)
+                return -TU_EIO;
+        }
+        for (; n < count; ++n)
+            if (u32(backups + n * 4))
+                return -TU_EIO;
+    }
+    resize_indirect_ = indirect; // Exclude this non-prefix metadata page from ordinary I/O.
+    return 0;
+}
+
 long Volume::allocated(uint32_t block) const {
     // File data, pointer blocks and external xattrs all use this gate. A block
     // being allocated does not make structural filesystem metadata file data.
-    if (block < first_ || block >= blocks_)
+    if (block < first_ || block >= blocks_ || block == resize_indirect_)
         return -TU_EIO;
     const auto group = (block - first_) / per_group_;
     const auto& g = groups_[group];
@@ -236,7 +308,8 @@ long Volume::inode(uint32_t number, Inode& output) const {
     const auto type = node.mode & TU_S_IFMT;
     if (type != TU_S_IFREG && type != TU_S_IFDIR && type != symlink)
         return -TU_ENOTSUP;
-    if (u32(data + 32) & ~0x300f8u)
+    if ((u32(data + 32) & ~0x310f8u) ||
+        ((u32(data + 32) & htree::indexed) && (!(compat_ & 0x20) || type != TU_S_IFDIR)))
         return -TU_ENOTSUP;
     if (u32(data + 112) || data[116] || data[117])
         return -TU_ENOTSUP; // Fragment addressing is outside the admitted format.
@@ -390,6 +463,11 @@ long Volume::read(const Inode& node, uint64_t offset, void* output, size_t count
 long Volume::next(const Inode& directory, uint64_t& cursor, Entry& output) const {
     if ((directory.mode & TU_S_IFMT) != TU_S_IFDIR)
         return -TU_ENOTDIR;
+    if (directory.flags & htree::indexed) {
+        htree::Cursor tree;
+        if (auto error = index_cursor(directory, tree))
+            return error;
+    }
     while (cursor < directory.size) {
         uint8_t raw[8];
         if (auto error = read(directory, cursor, raw, sizeof(raw)))
@@ -421,6 +499,8 @@ long Volume::next(const Inode& directory, uint64_t& cursor, Entry& output) const
 }
 
 long Volume::lookup(const Inode& directory, const char* name, Inode& output) const {
+    if (directory.flags & htree::indexed)
+        return indexed_lookup(directory, name, output);
     uint64_t cursor = 0;
     uint32_t found = 0;
     uint8_t type = 0;

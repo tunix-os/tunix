@@ -16,6 +16,13 @@ struct MutationWorkspace {
         uint8_t data[4096];
     } pages[capacity];
 
+    struct HashEntry {
+        uint32_t hash;
+        uint16_t offset, size;
+    };
+
+    HashEntry hash_entries[513];              ///< One full 4-KiB leaf plus its pending insertion.
+    uint8_t index_old[4096], index_new[4096]; ///< Split scratch, never kernel-stack arrays.
     unsigned used = 0;
     // Attribute reconstruction stays off the small kernel stack.
     uint8_t attribute_old[4096], attribute_new[4096];
@@ -66,6 +73,10 @@ private:
     long store(const Inode&);
     long allocate_inode(const Inode& parent, Inode&);
     long add_entry(Inode&, const char*, const Inode&);
+    long indexed_add(Inode&, const char*, const Inode&);
+    long convert_index(Inode&);
+    long index_insert(Inode&, htree::Cursor&, uint32_t hash, uint32_t block);
+    long append_directory(Inode&, uint32_t& logical, uint32_t& physical);
     long remove_entry(const Inode&, const char*, uint32_t expected);
     long entry_offset(const Inode&, const char*, uint64_t&);
     long directory_empty(const Inode&) const;

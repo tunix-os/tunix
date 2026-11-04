@@ -1,3 +1,5 @@
+EXT2_INDEXED ?= 0
+
 HOST_CXX ?= g++
 HOST_CC ?= cc
 
@@ -1227,15 +1229,15 @@ test-fat32-io test-fat32-io-uefi: fat32-images
 test-ext2: $(BUILD_DIR)/tests/ext2_test $(BUILD_DIR)/kernel/fs/ext2.o $(BUILD_DIR)/kernel/fs/posix_acl.o
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ext2_fixture.py "$(BUILD_DIR)/tests/ext2"
 	@set -e; for block in 1024 2048 4096 128; do "$(BUILD_DIR)/tests/ext2_test" "$(BUILD_DIR)/tests/ext2/$$block/ext2.raw"; done
-$(BUILD_DIR)/tests/ext2_test: tests/ext2_test.cpp kernel/fs/ext2.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/posix_acl.hpp
+$(BUILD_DIR)/tests/ext2_test: tests/ext2_test.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_htree.hpp kernel/include/kernel/posix_acl.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_test.cpp kernel/fs/ext2.cpp kernel/fs/posix_acl.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_test.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp -o "$@"
 
 .PHONY: ext2-images test-ext2-io test-ext2-io-uefi
 ext2-images: check-qemu
 	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/ext2" EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-ext2-io test-ext2-io-uefi: ext2-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2 --nic \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2 $(if $(filter 1,$(EXT2_INDEXED)),--ext2-indexed) --nic \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --disk "$(BUILD_DIR)/ext2/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ext2/results"
 
@@ -1263,9 +1265,9 @@ test-ext2-mutation: test-ext2 $(BUILD_DIR)/tests/ext2_mutation_test $(BUILD_DIR)
 	  e2fsck -fn "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
 	  $(PYTHON) tools/ext2_mutation_check.py "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
 	done
-$(BUILD_DIR)/tests/ext2_mutation_test: tests/ext2_mutation_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_mutation.hpp
+$(BUILD_DIR)/tests/ext2_mutation_test: tests/ext2_mutation_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_mutation.hpp kernel/include/kernel/ext2_htree.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_mutation_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2.cpp kernel/fs/posix_acl.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_mutation_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp -o "$@"
 
 .PHONY: test-rtc
 test: test-rtc
@@ -1279,7 +1281,7 @@ $(BUILD_DIR)/tests/rtc_test: tests/rtc_test.cpp kernel/include/kernel/rtc.hpp
 ext2-write-images: check-qemu
 	$(MAKE) disk disk-uefi userspace privileged-programs check-gpr BUILD_DIR="$(BUILD_DIR)/ext2-write" EXT2_WRITE_TEST=1 EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-ext2-write test-ext2-write-uefi: ext2-write-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write --nic \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write $(if $(filter 1,$(EXT2_INDEXED)),--ext2-indexed) --nic \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/ext2-write/userspace" --disk "$(BUILD_DIR)/ext2-write/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ext2-write/results"
 
@@ -1295,7 +1297,7 @@ $(BUILD_DIR)/tests/exec_policy_test: tests/exec_policy_test.cpp kernel/include/k
 privileged-images: check-qemu
 	$(MAKE) disk disk-uefi userspace privileged-programs check-gpr BUILD_DIR="$(BUILD_DIR)/privileged" PRIV_EXEC_TEST=1 EXT2_WRITE_TEST=1 EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-privileged-exec test-privileged-exec-uefi: privileged-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write --nic \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write $(if $(filter 1,$(EXT2_INDEXED)),--ext2-indexed) --nic \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/privileged/userspace" --disk "$(BUILD_DIR)/privileged/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/privileged/results"
 
@@ -1862,7 +1864,7 @@ test-nvme-fat32 test-nvme-fat32-uefi test-nvme-ext2 test-nvme-ext2-uefi: check-q
 	  NVME_BOOT=1 NVME_TEST=0 AHCI_BOOT=0 AHCI_TEST=0 IOMMU_BOOT=1 \
 	  BUSYBOX=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/ahci_test.py --transport nvme --vendor "$(IOMMU_TEST_VENDOR)" --nic \
-	  --profile $(if $(findstring fat32,$@),fat32-write,ext2-write) \
+	  --profile $(if $(findstring fat32,$@),fat32-write,ext2-write) $(if $(and $(filter 1,$(EXT2_INDEXED)),$(findstring ext2,$@)),--ext2-indexed) \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/nvme-$(if $(findstring fat32,$@),fat32,ext2)/userspace" \
 	  --disk "$(BUILD_DIR)/nvme-$(if $(findstring fat32,$@),fat32,ext2)/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
@@ -1873,3 +1875,19 @@ test-nvme-read-uefi: nvme-hardware-uefi check-qemu
 	$(PYTHON) tools/nvme_test.py --profile filesystems-read --vendor "$(IOMMU_TEST_VENDOR)" \
 	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --disk "$(NVME_HARDWARE_BUILD_DIR)/images/tunix-uefi.img" --output "$(BUILD_DIR)/nvme/read-probe"
+
+.PHONY: test-ext2-index
+$(BUILD_DIR)/tests/ext2_index_test: tests/ext2_index_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_mutation.hpp kernel/include/kernel/ext2_htree.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude $(filter %.cpp,$^) -o "$@"
+
+test-ext2-index: $(BUILD_DIR)/tests/ext2_index_test
+	$(PYTHON) tools/ext2_index_fixture.py "$(BUILD_DIR)/tests/ext2-index-matrix" --test "$<"
+
+.PHONY: test-ext2-hash
+test-ext2-hash: $(BUILD_DIR)/tests/ext2_hash_test
+	$(PYTHON) tools/ext2_hash_test.py "$<"
+$(BUILD_DIR)/tests/ext2_hash_test: tests/ext2_hash_test.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/include/kernel/ext2_htree.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude $(filter %.cpp,$^) -o "$@"
+test-ext2-index: test-ext2-hash

@@ -815,9 +815,9 @@ NVMe disk at `0000:02:00.0`.
 The Linux ext4 partition and existing TUNIX ext2 partition were refused by the
 filesystem parser. A subsequent read-only Linux `dumpe2fs -h` query confirmed
 TUNIX is clean, uses 4096-byte blocks and advertises `ext_attr resize_inode
-dir_index filetype sparse_super large_file`. Tunix explicitly rejects
-`resize_inode` and `dir_index`; this is a filesystem admission limit, not evidence
-of failed NVMe reads. No format changes or native Write commands were issued.
+dir_index filetype sparse_super large_file`. That first driver revision rejected
+`resize_inode` and `dir_index`; this was a filesystem admission limit, not evidence
+of failed NVMe reads. The follow-up below removes that admission limit. No format changes or native Write commands were issued.
 
 The typed Tunix `reboot` command completed normal NVMe shutdown, retained backing
 and reset through ACPI (frame 502). Linux returned without manual reset (frame
@@ -826,3 +826,34 @@ This qualifies controller SHN/SHST shutdown following read-only use, not native
 write durability, filesystem flush, surprise removal or power-loss recovery.
 Concise verified evidence remains in `build/linkr/nvme-verified.txt`; captures and
 obsolete transfer staging are removed after transcription.
+
+### ext2 feature admission follow-up (2026-11-03)
+
+The FreeBSD-derived HTree implementation and checked `resize_inode` preservation
+passed a second read-only native probe. Payload SHA-256
+`4e16c1dbea7e8c7b19f35126323c068b6462d2e2ba6eb32587bff3351d3e299b`
+used the existing one-time GRUB entry without changing the default Linux boot.
+Recording `3q105e81`, visually checked frame 155, shows:
+
+- Namespace 1, three GPT partitions, read-only block geometry; both VT-d units
+  and remapped interrupts remain active.
+- Partition 1 (Linux ext4) remains unsupported and untouched.
+- Partition 2 FAT32 root contains `EFI`.
+- Partition 3 ext2 root is accepted and enumerates `.`, `..`, `lost+found`, `tunix`.
+- Completion reports one disk, one FAT32 volume, one ext2 volume and 1,285 NVMe
+  interrupts during this probe.
+
+Linux's preceding read-only inode query showed root inode 2 has flags zero and
+size 4096. This native result therefore qualifies the existing resize layout and
+`dir_index` feature admission, not indexed-directory traversal on hardware.
+Host/e2fsprogs interoperability and AHCI/NVMe VM fixtures cover actual HTree
+lookup, collision traversal, conversion, splitting and mutations; see
+[ext2](ext2.md). Native filesystem writes remain unqualified.
+
+This boot selected ACPI-PM after common-TSC round-trip qualification failed on
+CPU 1, round 3. It supplies filesystem functionality evidence, not new WAITPKG or
+clock-performance qualification. USB input reached the BusyBox shell.
+The typed `reboot` command returned to Linux without a manual reset. Linux
+reported an empty GRUB `next_entry`; the default entry remains unchanged.
+Concise checked evidence is in `build/linkr/ext2-verified.txt`. Captures and
+obsolete transfer files were deleted after verification.

@@ -464,3 +464,12 @@ no VM or kernel build is required. `DOCS_OUTPUT` overrides the destination.
 Start with [the guide index](docs/index.md), [architecture overview](docs/architecture-overview.md)
 and [development workflow](docs/development.md). Public header comments document
 caller obligations; subsystem guides retain detailed contracts and validation.
+
+## License
+
+Tunix's original code is licensed under the GNU General Public License, version 2
+or (at your option) any later version (`GPL-2.0-or-later`). See [LICENSE](LICENSE).
+This grant excludes third-party components, which retain their own licenses and
+notices, including submodules and vendored code. Incorporating GPLv2-only code
+requires distributing the resulting combined work under GPLv2; it does not
+relicense that code as GPLv2-or-later.

@@ -5,7 +5,7 @@ contracts are in [Writable filesystems](writable-filesystems.md). The reader and
 read-only fixture contracts below apply to those explicit profiles.
 
 Tunix now reads ext2 through kernel-owned partition views, the shared block cache,
-and AHCI. The backend exposes regular files, directories, hard links and symlinks
+and the AHCI/NVMe block backends. The backend exposes regular files, directories, hard links and symlinks
 through the existing VFS. It imports uid/gid, mode, link count, allocated sectors
 and second-resolution timestamps, and enforces access ACLs. Normal boot still
 uses the embedded root; the explicit storage fixture mounts a disposable ext2
@@ -14,7 +14,9 @@ partition at `/mnt`.
 [Disk executable snapshots](disk-exec.md) support static/dynamic programs and
 native dependencies. Writable files, ACL mutation/inheritance and privileged
 execution are implemented.
-General userspace mount/unmount and physical qualification remain future work.
+General userspace mount/unmount and native writable-storage qualification remain
+future work. The [N100 read-only probe](n100-hardware.md) accepts its existing ext2
+partition without changing its format.
 
 ## Format admission
 
@@ -25,11 +27,11 @@ geometry, metadata extents and the root inode validate. Concurrent reads use
 independent local scratch. The VFS owner places the workspace on the heap.
 
 The initial profile accepts Linux-created revision 0/1 ext2 with 1-, 2- or 4-KiB
-blocks and 128- or 256-byte inodes. The only admitted optional feature bits are
-`ext_attr`, `filetype`, `sparse_super` and `large_file`. Unknown compatible bits
-are also refused deliberately. Journals/recovery, resize inodes, directory
-indexes, extents, metadata checksums, fragmentation, inline file data and other
-ext4 features are not supported. A clean superblock and empty orphan chain are
+blocks and 128- or 256-byte inodes. Admitted optional feature bits are
+`ext_attr`, `filetype`, `sparse_super`, `large_file`, `resize_inode` and `dir_index`.
+Unknown compatible bits are also refused deliberately. Journals/recovery,
+extents, metadata checksums, fragmentation, inline file data and other ext4
+features remain unsupported. A clean superblock and empty orphan chain are
 required. This is stricter than general Linux read-only mounting.
 
 Use explicit formatting options rather than distribution defaults:
@@ -49,8 +51,9 @@ or unallocated blocks. Direct, single-, double- and triple-indirect reads check
 each visited pointer and reject cycles along that path. Holes return zeroes only
 for regular files; directory/symlink holes fail. Inode flags and sizes must fit
 the supported representation. Directories are limited to 16 MiB; record sizes,
-boundaries, names, inode references and type agreement are checked. Lookup scans
-the whole directory and refuses duplicate matching names.
+boundaries, names, inode references and type agreement are checked. Linear lookup scans
+the whole directory; indexed lookup searches the checked hash bucket and its
+collision continuation. Both refuse duplicate matching names.
 
 This reader is not fsck. It does not exhaustively walk unused indirect branches,
 prove global single ownership of all data blocks, or reconcile every free-space
@@ -59,6 +62,57 @@ error. Offline e2fsck remains the repair tool. Stable views exclude Tunix raw
 mutation but do not protect against an external host writer changing an image.
 Live qualification uses 512-byte logical sectors; 4-KiB filesystem blocks are
 independent of a device's logical sector size.
+
+## Resize metadata and indexed directories
+
+`resize_inode` admission preserves the existing filesystem layout; Tunix does
+not implement online resizing. Mount validates inode 7's double-indirect page,
+reserved primary/backup group-descriptor blocks and allocation bits. These
+extents and the indirect page are excluded from ordinary file/xattr/pointer
+references, allocation and freeing. Inode 7 remains inaccessible through VFS.
+Ordinary mutations preserve its bytes and reserved descriptors.
+
+`dir_index` permits both linear and indexed directories. The HTree implementation
+adapts pinned FreeBSD code (provenance and notices in
+`third_party/freebsd-ext2/`) to Tunix's
+checked reads and prepared writes. It supports legacy, half-MD4 and TEA hashes,
+signed/unsigned name bytes, filesystem seeds, collision continuation, and a root
+with at most one internal index level. The existing 16-MiB directory cap applies;
+ext4 `large_dir`, checksums, encryption and case folding are not admitted.
+
+Before using an imported index, validate node limits/order, unique block coverage,
+leaf records and hash placement. This prevents an index from hiding duplicate
+names in an unreferenced or incorrectly routed leaf. Successful proof is cached
+in 64 bounded atomic slots by inode/size while the media revision stays unchanged.
+Concurrent immutable readers may replace cache entries; misses simply revalidate.
+Every staged dirty edit and edit retirement clears the cache. The filesystem's
+existing shared/exclusive I/O guard still excludes mutations from readers; this
+cache introduces no lock spanning backend I/O.
+
+Lookup searches the relevant leaf and all same-hash continuation leaves. Readdir
+retains physical byte cookies and skips index metadata, including internal nodes
+encoded as unused directory records. Mutations update indexes rather than
+silently clearing the indexed-inode flag. A full one-block linear directory is
+converted when it needs to grow; existing larger linear directories remain
+linear. Inserts compact/split leaves, split internal nodes and promote full roots.
+Delete preserves valid empty leaves and hash boundaries; index shrinking is not
+implemented. Cross-directory rename updates `..` and uses the same staging path.
+
+All changes fit the existing 64-page prepared-edit budget. Preparation failure
+publishes nothing; publication failure poisons the mount and retains backing.
+This preserves ext2's dirty/flush/clean-close contract, without claiming journaled
+crash atomicity. Block allocation and record packing do not borrow userspace
+buffers or require SIMD. Scratch for sorting/splitting lives in the mount's
+heap-owned mutation workspace.
+
+`make test-ext2-index` requires e2fsprogs and checks all six hash variants against
+`debugfs`, independent `e2fsck -D` indexes, conversion/growth/rename/unlink, malformed
+metadata, reserved-byte preservation and failed-publication containment. Fixtures
+cover 1/2/4-KiB blocks and 128/256-byte inodes; final images must pass offline
+`e2fsck`. Use `EXT2_INDEXED=1` with `test-ext2-write[-uefi]`, `test-nvme-ext2[-uefi]`
+and `test-ext2-io[-uefi]` to exercise these features through real protected I/O.
+All test images are disposable regular files. Physical writes remain separately
+gated; feature admission alone grants no disk ownership.
 
 ## Permissions and ACLs
 
