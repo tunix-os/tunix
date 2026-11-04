@@ -13,6 +13,7 @@
 #define _SC_ARG_MAX 8
 #define _SC_SYMLOOP_MAX 9
 #define _SC_THREAD_KEYS_MAX 10
+#define _SC_IOV_MAX 11
 #define _PC_NAME_MAX 1
 #define _PC_PATH_MAX 2
 #define _PC_NO_TRUNC 3

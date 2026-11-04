@@ -66,6 +66,12 @@ enum tunix_syscall {
     TU_NAMED_MEMORY_OPEN = 539,
     TU_NAMED_MEMORY_UNLINK = 540,
     TU_FTRUNCATE = 77,
+    TU_READV = 19,
+    TU_WRITEV = 20,
+    TU_PREADV = 295,
+    TU_PWRITEV = 296,
+    TU_PSELECT = 270,
+    TU_PPOLL = 271,
     TU_PREAD = 17,
     TU_PWRITE = 18,
     TU_FSYNC = 74,
@@ -507,6 +513,8 @@ enum tunix_fd_right {
     TU_RIGHT_SYNC = 1ull << 20,
     TU_RIGHT_ALL = (1ull << 21) - 1
 };
+
+#define TU_IOV_MAX 16
 
 struct tunix_iovec {
     uint64_t base, length;

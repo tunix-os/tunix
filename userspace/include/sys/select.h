@@ -35,6 +35,7 @@ static inline int __tunix_fd_isset(int fd, const fd_set* set) {
 extern "C" {
 #endif
 int select(int, fd_set*, fd_set*, fd_set*, struct timeval*);
+int pselect(int, fd_set*, fd_set*, fd_set*, const struct timespec*, const sigset_t*);
 #ifdef __cplusplus
 }
 #endif

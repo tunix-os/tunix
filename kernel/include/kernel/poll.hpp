@@ -31,8 +31,10 @@ private:
 };
 
 long poll(uintptr_t address, uint64_t count, int timeout);
+long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask);
 long event_wait(uintptr_t request);
-long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, uintptr_t time);
+long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, uintptr_t time,
+            bool precise = false, uintptr_t mask = 0);
 enum class TransportKind { channel, pipe, stream, packet, datagram };
 long create_pair(uintptr_t address, unsigned flags, TransportKind kind);
 long socket_message(int descriptor, uintptr_t address, size_t bytes, unsigned flags, bool sending);

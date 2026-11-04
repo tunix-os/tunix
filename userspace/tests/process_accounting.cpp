@@ -747,7 +747,16 @@ void hardware_observation_tests() {
 }
 }
 
+extern "C" const unsigned char __executable_start[], etext[];
+
 extern "C" void process_accounting_tests() {
+    // Exact RSS deltas below describe data mappings. A fork-only branch can
+    // straddle a demand-paged text boundary after an unrelated link-layout
+    // change. Make code resident before sampling, rather than weakening the
+    // COW/PROT_NONE/unmap assertions to tolerate unexplained resident pages.
+    for (auto address = uintptr_t(__executable_start); address < uintptr_t(etext); address += 4096)
+        (void)*reinterpret_cast<const volatile unsigned char*>(address);
+
     kernel_log_tests();
     hardware_observation_tests();
     posix_accounting_tests();

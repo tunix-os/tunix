@@ -59,6 +59,7 @@ struct Task {
     x86::InterruptFrame initial{};
     uint64_t mask = 0, pending = 0;
     bool suspended_mask = false;
+    bool wait_mask = false; ///< Temporary ppoll/pselect mask awaiting return/delivery.
     uint64_t previous_mask = 0;
     tunix_siginfo info[65]{};
     uintptr_t clear_tid = 0;
@@ -290,6 +291,8 @@ long signal_action(int signo, uintptr_t action, uintptr_t previous);
 long signal_mask(int how, uintptr_t mask, uintptr_t previous);
 long signal_pending(uintptr_t mask);
 long signal_suspend(uintptr_t mask, bool pause);
+long signal_wait_mask(uintptr_t mask);
+void signal_wait_restore(bool interrupted);
 long signal_send(int32_t pid, int signo, int32_t tid = 0);
 long jump_restore(x86::InterruptFrame& frame, uintptr_t address, int value);
 long signal_return(x86::InterruptFrame& frame);

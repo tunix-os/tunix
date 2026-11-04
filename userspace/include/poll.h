@@ -20,6 +20,8 @@ enum {
 };
 
 int poll(struct pollfd*, nfds_t, int);
+/** Atomically wait with an optional temporary signal mask; timeout is unchanged. */
+int ppoll(struct pollfd*, nfds_t, const struct timespec*, const sigset_t*);
 #ifdef __cplusplus
 }
 #endif

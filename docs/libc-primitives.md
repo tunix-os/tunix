@@ -60,3 +60,28 @@ namespace and service tests. POSIX behavior is guided by the standard interfaces
 reference documentation includes the [glibc long-option contract](https://sourceware.org/glibc/manual/latest/html_node/Getopt-Long-Options.html),
 [musl source](https://git.musl-libc.org/cgit/musl/tree/src), and
 [FreeBSD SIMD interfaces](https://man.freebsd.org/cgi/man.cgi?query=simd&sektion=7).
+
+## Vectored I/O and signal-aware waits
+
+`<sys/uio.h>` provides `readv`, `writev`, `preadv` and `pwritev`. The kernel copies
+up to 16 vector descriptors once, rejects totals above SSIZE_MAX and dispatches
+one logical VFS operation. Payload copying remains fault-checked. Shared file
+positions, append admission, pipe atomicity and socket record boundaries belong
+to that operation, not to individual vector elements. Positioned variants do not
+change the descriptor's shared offset and reject negative offsets/nonseekable
+objects. `IOV_MAX` and `sysconf(_SC_IOV_MAX)` report the bound. This is native
+source compatibility; syscall register layouts need not match Linux binaries.
+
+`ppoll` in `<poll.h>` and `pselect` in `<sys/select.h>` accept a const timespec and
+optional signal mask. NULL timeout waits indefinitely; NULL mask retains the
+current mask. Invalid timespec fields fail EINVAL. Large valid durations saturate
+the kernel deadline instead of overflowing. Inputs are not modified, including
+on EINTR. The kernel owns mask replacement through readiness subscription and
+signal delivery; libc never emulates this with separate sigprocmask calls.
+
+Tests cover segmented/short I/O, zero elements, malformed tables, sum overflow,
+sequenced-packet boundaries, concurrent scalar/vector atomic pipe writes,
+positioned ext2 I/O, pending and asynchronous signals with SA_RESTART, handler
+mask/context restoration, readiness, timeout, invalid descriptors and copyout
+failure. `test-userspace` requires the Stage 3 completion marker; `test-ext2-write`
+exercises positioned disk operations with persistent-image/e2fsck checks.

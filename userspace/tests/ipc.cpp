@@ -1,5 +1,6 @@
 #include <pthread.h>
 #include <poll.h>
+#include <sys/uio.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <tunix/ipc.h>
@@ -30,8 +31,14 @@ void* writer(void* pointer) {
     uint8_t bytes[4096];
     for (auto& byte : bytes)
         byte = writer.pattern;
-    for (unsigned i = 0; i < 32; ++i)
-        check(write(writer.fd, bytes, sizeof(bytes)) == sizeof(bytes), "atomic pipe write");
+    for (unsigned i = 0; i < 32; ++i) {
+        iovec vectors[16];
+        for (unsigned j = 0; j < 16; ++j)
+            vectors[j] = {bytes + j * 256, 256};
+        const auto sent = writer.pattern == 0x5a ? writev(writer.fd, vectors, 16)
+                                                 : write(writer.fd, bytes, sizeof(bytes));
+        check(sent == sizeof(bytes), "atomic scalar/vector pipe write");
+    }
     return nullptr;
 }
 

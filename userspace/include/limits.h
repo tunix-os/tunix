@@ -35,3 +35,6 @@
 
 #define RE_DUP_MAX 255
 #define CHARCLASS_NAME_MAX 14
+
+/* Native scatter/gather bound; _SC_IOV_MAX reports the same value. */
+#define IOV_MAX 16

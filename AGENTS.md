@@ -1263,6 +1263,17 @@ plus BusyBox/ext2-root regressions. benchmark-libc-memory-host is explicitly a
 pinned host microbenchmark, not guest/service performance evidence. Native new
 utility coverage emits `userspace: libc expansion strings/options/paths/glob/config passed`.
 
+Stage 3 native readv/writev/preadv/pwritev use one VFS operation over a copied
+16-element vector table; never replace them with loops of scalar syscalls.
+Aggregate lengths fit SSIZE_MAX, positioned I/O requires SEEK authority, and
+backends retain atomic pipe/record/position semantics. ppoll/pselect mask leases
+live in the kernel: EINTR defers restoration to signal selection/context return,
+while other exits restore directly. If a peer consumed the wake signal, restore
+and rescan instead of waiting forever. Preserve the Stage 3 userspace marker,
+concurrent scalar/vector pipe tests and positioned ext2 tests. Exact RSS tests
+prefault their executable text so link-layout changes cannot masquerade as COW
+resident growth; retain the strict equality checks.
+
 ## Native Bash port
 
 Read `docs/bash-port.md` for the accepted scope and current status. `make bash-source`

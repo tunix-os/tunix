@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <glob.h>
 #include <dirent.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <pthread.h>
 #include <sys/acl.h>
@@ -118,6 +119,14 @@ extern "C" void filesystem_tests() {
     REQUIRE(fd >= 0 && !fstat(fd, &status) && (status.st_mode & 0777) == 0640);
     REQUIRE(open("/mnt/work/file", O_CREAT | O_EXCL | O_WRONLY, 0600) == -1 && errno == EEXIST);
     REQUIRE(write(fd, "hello", 5) == 5);
+    char vectored_bytes[5]{};
+    iovec written[]{{const_cast<char*>("he"), 2}, {const_cast<char*>("llo"), 3}};
+    iovec readback[]{{vectored_bytes, 1}, {vectored_bytes + 1, 4}};
+    REQUIRE(pwritev(fd, written, 2, 0) == 5 && lseek(fd, 0, SEEK_CUR) == 5);
+    REQUIRE(preadv(fd, readback, 2, 0) == 5 && !memcmp(vectored_bytes, "hello", 5) &&
+            lseek(fd, 0, SEEK_CUR) == 5);
+    REQUIRE(preadv(fd, readback, 2, -1) == -1 && errno == EINVAL);
+    puts("userspace: positioned vector disk I/O and shared-offset preservation passed");
     REQUIRE(pwrite(fd, "!", 1, 8192) == 1 && lseek(fd, 0, SEEK_CUR) == 5);
     char bytes[32]{};
     REQUIRE(pread(fd, bytes, 5, 0) == 5 && !memcmp(bytes, "hello", 5));

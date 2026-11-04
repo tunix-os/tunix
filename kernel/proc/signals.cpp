@@ -245,6 +245,40 @@ long signal_pending(uintptr_t address) {
     return copy_to(*p.space, address, &pending, 8) ? 0 : -TU_EFAULT;
 }
 
+long signal_wait_mask(uintptr_t address) {
+    if (!address)
+        return 0;
+    auto& task = *current_task();
+    auto& process = *task.process;
+    uint64_t mask;
+    if (!copy_from(*process.space, &mask, address, sizeof(mask)))
+        return -TU_EFAULT;
+    if (mask & ~supported)
+        return -TU_EINVAL;
+    LockedIrq guard(process.tasks_lock);
+    if (task.wait_mask || task.suspended_mask)
+        return -TU_EINVAL;
+    task.previous_mask = task.mask;
+    task.wait_mask = true;
+    __atomic_store_n(&task.mask, mask & ~unmaskable, __ATOMIC_RELEASE);
+    if ((task.pending | process.pending) & ~task.mask)
+        __atomic_store_n(&task.thread->interrupt_requested, true, __ATOMIC_RELEASE);
+    return 0;
+}
+
+void signal_wait_restore(bool interrupted) {
+    auto& task = *current_task();
+    // EINTR keeps the temporary mask until return-to-user selects a handler.
+    // Its saved context restores the original mask, just as for sigsuspend.
+    if (!task.wait_mask || interrupted)
+        return;
+    LockedIrq guard(task.process->tasks_lock);
+    __atomic_store_n(&task.mask, task.previous_mask, __ATOMIC_RELEASE);
+    task.wait_mask = false;
+    if ((task.pending | task.process->pending) & ~task.mask)
+        __atomic_store_n(&task.thread->interrupt_requested, true, __ATOMIC_RELEASE);
+}
+
 long signal_suspend(uintptr_t address, bool pause) {
     auto& task = *current_task();
     auto& p = *task.process;
@@ -490,6 +524,12 @@ void deliver_signals(x86::InterruptFrame& frame) {
                 p.events.wait([](void*) { return false; }, nullptr, UINT64_MAX, true);
                 continue;
             }
+            // Unlike sigsuspend, a completed poll must not wait indefinitely
+            // if another task consumed the process-directed wakeup signal.
+            if (task.wait_mask) {
+                signal_wait_restore(false);
+                continue; // Reconsider signals made eligible by the original mask.
+            }
             if (task.terminal_retry) {
                 task.terminal_retry = false;
                 if (frame.vector == 256 && int64_t(frame.rax) == -TU_EINTR) {
@@ -519,18 +559,21 @@ void deliver_signals(x86::InterruptFrame& frame) {
         const bool terminal_retry = task.terminal_retry;
         task.terminal_retry = false;
         if (frame.vector == 256 && int64_t(frame.rax) == -TU_EINTR && (a.flags & TU_SA_RESTART) &&
-            (terminal_retry || task.syscall_number == TU_WAITPID || task.syscall_number == TU_FUTEX ||
-             task.syscall_number == TU_IRQ_WAIT || task.syscall_number == TU_READ ||
-             task.syscall_number == TU_WRITE || task.syscall_number == TU_SENDTO ||
-             task.syscall_number == TU_RECVFROM || task.syscall_number == TU_SENDMSG ||
-             task.syscall_number == TU_RECVMSG || task.syscall_number == TU_SERVICE_ACCEPT ||
+            (terminal_retry || task.syscall_number == TU_WAITPID ||
+             task.syscall_number == TU_FUTEX || task.syscall_number == TU_IRQ_WAIT ||
+             task.syscall_number == TU_READ || task.syscall_number == TU_WRITE ||
+             task.syscall_number == TU_READV || task.syscall_number == TU_WRITEV ||
+             task.syscall_number == TU_PREADV || task.syscall_number == TU_PWRITEV ||
+             task.syscall_number == TU_SENDTO || task.syscall_number == TU_RECVFROM ||
+             task.syscall_number == TU_SENDMSG || task.syscall_number == TU_RECVMSG ||
+             task.syscall_number == TU_SERVICE_ACCEPT ||
              task.syscall_number == TU_SERVICE_CONNECT)) {
             frame.rax = task.syscall_number;
             frame.rip -= 2; // Retry the two-byte SYSCALL after sigreturn.
         }
         auto& save = task.signals[task.signal_depth];
         save.frame = frame;
-        save.mask = task.suspended_mask ? task.previous_mask : task.mask;
+        save.mask = (task.suspended_mask || task.wait_mask) ? task.previous_mask : task.mask;
         save.shadow_ssp = x86::rdmsr(0x6a7);
         if (!valid_shadow_stack(task.shadow_base, save.shadow_ssp) ||
             save.shadow_ssp < task.shadow_base + 4096 + 8 ||
@@ -559,6 +602,7 @@ void deliver_signals(x86::InterruptFrame& frame) {
         }
         ++task.signal_depth;
         task.suspended_mask = false;
+        task.wait_mask = false;
         __atomic_store_n(&task.mask,
                          (task.mask | a.mask | ((a.flags & TU_SA_NODEFER) ? 0 : bit(signo))) &
                              ~unmaskable,

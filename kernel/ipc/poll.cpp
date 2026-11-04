@@ -31,9 +31,22 @@ void PollSource::notify() {
 namespace {
 long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadline,
                       bool selection = false, const user::FutexKey* key = nullptr,
-                      uint64_t expected = 0, bool* event_ready = nullptr) {
+                      uint64_t expected = 0, bool* event_ready = nullptr, uintptr_t mask = 0) {
     if (count > vfs::max_descriptors)
         return -TU_EINVAL;
+    long result = 0;
+    if (auto error = user::signal_wait_mask(mask))
+        return error;
+
+    struct MaskLease {
+        long& result;
+        bool active;
+
+        ~MaskLease() {
+            if (active)
+                user::signal_wait_restore(result == -TU_EINTR);
+        }
+    } mask_lease{result, mask != 0};
     auto& process = *user::current_task()->process;
 
     struct Entry {
@@ -55,7 +68,6 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
                                   user::current_task()->thread, {}, &event};
     if (key)
         user::futex_subscribe(subscription);
-    long result = 0;
     for (unsigned i = 0; i < count; ++i) {
         auto& entry = entries[i];
         entry.descriptor = descriptors[i];
@@ -154,15 +166,15 @@ uint64_t after(uint64_t duration) {
 }
 }
 
-long poll(uintptr_t address, uint64_t count, int timeout) {
+static long poll_until(uintptr_t address, uint64_t count, uint64_t deadline, uintptr_t mask) {
     if (count > vfs::max_descriptors)
         return -TU_EINVAL;
     auto& space = *user::current_task()->process->space;
     tunix_pollfd descriptors[vfs::max_descriptors];
-    const auto deadline = timeout < 0 ? UINT64_MAX : after(uint64_t(timeout) * 1000000);
     if (count && !user::copy_from(space, descriptors, address, count * sizeof(tunix_pollfd)))
         return -TU_EFAULT;
-    const auto result = wait_descriptors(descriptors, unsigned(count), deadline);
+    const auto result =
+        wait_descriptors(descriptors, unsigned(count), deadline, false, nullptr, 0, nullptr, mask);
     if (result >= 0)
         for (unsigned i = 0; i < count; ++i) {
             const auto offset = i * sizeof(tunix_pollfd) + offsetof(tunix_pollfd, revents);
@@ -172,6 +184,28 @@ long poll(uintptr_t address, uint64_t count, int timeout) {
                 return -TU_EFAULT;
         }
     return result;
+}
+
+long poll(uintptr_t address, uint64_t count, int timeout) {
+    return poll_until(address, count, timeout < 0 ? UINT64_MAX : after(uint64_t(timeout) * 1000000),
+                      0);
+}
+
+long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask) {
+    uint64_t deadline = UINT64_MAX;
+    if (time) {
+        tunix_timespec timeout;
+        if (!user::copy_from(*user::current_task()->process->space, &timeout, time,
+                             sizeof(timeout)))
+            return -TU_EFAULT;
+        if (timeout.tv_sec < 0 || timeout.tv_nsec < 0 || timeout.tv_nsec >= 1000000000)
+            return -TU_EINVAL;
+        deadline =
+            after(uint64_t(timeout.tv_sec) > (UINT64_MAX - uint64_t(timeout.tv_nsec)) / 1000000000
+                      ? UINT64_MAX
+                      : uint64_t(timeout.tv_sec) * 1000000000 + timeout.tv_nsec);
+    }
+    return poll_until(address, count, deadline, mask);
 }
 
 long event_wait(uintptr_t address) {
@@ -214,19 +248,24 @@ long event_wait(uintptr_t address) {
                          &request.event_ready, sizeof(request.event_ready)) ? result : -TU_EFAULT;
 }
 
-long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, uintptr_t time) {
+long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, uintptr_t time,
+            bool precise, uintptr_t mask) {
     if (count < 0 || unsigned(count) > vfs::max_descriptors)
         return -TU_EINVAL;
     auto& space = *user::current_task()->process->space;
     uint64_t deadline = UINT64_MAX;
     if (time) {
-        tunix_timeval timeout;
+        tunix_timespec timeout; // timeval has the same two signed 64-bit fields.
         if (!user::copy_from(space, &timeout, time, sizeof(timeout)))
             return -TU_EFAULT;
-        if (timeout.tv_sec < 0 || timeout.tv_usec < 0 || timeout.tv_usec >= 1000000 ||
-            uint64_t(timeout.tv_sec) > (UINT64_MAX - uint64_t(timeout.tv_usec) * 1000) / 1000000000)
+        const uint64_t scale = precise ? 1 : 1000;
+        const int64_t limit = precise ? 1000000000 : 1000000;
+        if (timeout.tv_sec < 0 || timeout.tv_nsec < 0 || timeout.tv_nsec >= limit)
             return -TU_EINVAL;
-        deadline = after(uint64_t(timeout.tv_sec) * 1000000000 + uint64_t(timeout.tv_usec) * 1000);
+        const auto fraction = uint64_t(timeout.tv_nsec) * scale;
+        deadline = after(uint64_t(timeout.tv_sec) > (UINT64_MAX - fraction) / 1000000000
+                             ? UINT64_MAX
+                             : uint64_t(timeout.tv_sec) * 1000000000 + fraction);
     }
     // Only words covering nfds are accessed; bits at or above nfds are ignored.
     constexpr unsigned words = (vfs::max_descriptors + 63) / 64;
@@ -250,7 +289,8 @@ long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, 
         if (events)
             descriptors[used++] = {fd, int16_t(events), 0};
     }
-    const auto result = wait_descriptors(descriptors, used, deadline, true);
+    const auto result =
+        wait_descriptors(descriptors, used, deadline, true, nullptr, 0, nullptr, mask);
     if (result < 0)
         return result;
     long ready = 0;
@@ -270,8 +310,8 @@ long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, 
     for (unsigned set = 0; set < 3; ++set)
         if (addresses[set] && bytes && !user::copy_to(space, addresses[set], output[set], bytes))
             return -TU_EFAULT;
-    // POSIX permits leaving timeval unchanged. No signal-mask swap is provided
-    // by select; pselect needs a separate atomic admission contract.
+    // Both timeout structures remain unchanged; pselect requires this, and
+    // POSIX permits it for select. The wait lease owns temporary-mask restoration.
     return ready;
 }
 }

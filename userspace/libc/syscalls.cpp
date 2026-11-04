@@ -549,6 +549,35 @@ int tunix_service_accept(int listener, int flags) {
     return call(TU_SERVICE_ACCEPT, listener, unsigned(flags));
 }
 
+static_assert(IOV_MAX == TU_IOV_MAX && sizeof(iovec) == sizeof(tunix_iovec));
+
+ssize_t readv(int fd, const struct iovec* vectors, int count) {
+    return call(TU_READV, fd, pointer(vectors), count);
+}
+
+ssize_t writev(int fd, const struct iovec* vectors, int count) {
+    return call(TU_WRITEV, fd, pointer(vectors), count);
+}
+
+ssize_t preadv(int fd, const struct iovec* vectors, int count, off_t offset) {
+    return call(TU_PREADV, fd, pointer(vectors), count, offset);
+}
+
+ssize_t pwritev(int fd, const struct iovec* vectors, int count, off_t offset) {
+    return call(TU_PWRITEV, fd, pointer(vectors), count, offset);
+}
+
+int ppoll(struct pollfd* descriptors, nfds_t count, const struct timespec* time,
+          const sigset_t* mask) {
+    return call(TU_PPOLL, pointer(descriptors), count, pointer(time), pointer(mask));
+}
+
+int pselect(int count, fd_set* reads, fd_set* writes, fd_set* exceptions,
+            const struct timespec* time, const sigset_t* mask) {
+    return call(TU_PSELECT, count, pointer(reads), pointer(writes), pointer(exceptions),
+                pointer(time), pointer(mask));
+}
+
 int poll(struct pollfd* descriptors, nfds_t count, int timeout) {
     return call(TU_POLL, pointer(descriptors), count, timeout);
 }

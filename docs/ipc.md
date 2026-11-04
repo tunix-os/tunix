@@ -183,7 +183,26 @@ produce POLLNVAL in poll and EBADF in select; negative poll FDs are ignored.
 `select` supports up to FD_SETSIZE=256 with microsecond relative timeouts. It
 leaves timeval unchanged, counts ready bits across sets, and reports EOF as read
 readiness. POLLPRI is defined, but no current backend produces exceptional data.
-Atomic signal-mask replacement (pselect/ppoll), kqueue and epoll are pending.
+`pselect` and `ppoll` add nanosecond relative timeouts and optional temporary
+signal masks. The kernel installs the mask under the process task lock before
+wait admission; pending and racing signals participate in the ordinary wait
+interrupt protocol. On EINTR the temporary mask remains in effect until signal
+selection, and the handler's saved context restores the original mask. If a
+peer consumed the process-directed signal, return restores the mask without
+turning the operation into an indefinite sigsuspend. Readiness, timeout and
+error returns also restore it. Timeout inputs remain unchanged; these waits
+are not restarted by SA_RESTART. kqueue and epoll remain future work.
+
+`readv`/`writev` submit at most IOV_MAX=16 elements as one logical backend
+operation. The kernel snapshots vector metadata, checks address/aggregate-size
+overflow and pins one descriptor with its required rights. Backends retain their
+normal chunking, short-transfer, atomic pipe and message-boundary contracts;
+vector boundaries do not introduce separate syscalls or position reservations.
+Zero-length elements are skipped. Checked payload transfers may fault after
+copying a prefix; no operation promises a transactional rollback of user memory.
+Vectored operations currently use the kernel path, including service-backed FDs.
+`preadv`/`pwritev` additionally require SEEK authority, preserve shared position,
+and refuse nonseekable transports. See [libc APIs](libc-primitives.md#vectored-io-and-signal-aware-waits).
 Signals and process retirement wake the exact registered IPC wait queue. Poll
 and select return EINTR even with SA_RESTART; blocking read/write may restart.
 Contended reader reservations park on a targeted queue instead of yield polling.

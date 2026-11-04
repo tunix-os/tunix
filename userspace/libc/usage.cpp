@@ -44,6 +44,8 @@ extern "C" long sysconf(int name) {
         return 256;
     case _SC_NGROUPS_MAX:
         return 16;
+    case _SC_IOV_MAX:
+        return TU_IOV_MAX;
     case _SC_ARG_MAX:
         return 8192;
     case _SC_SYMLOOP_MAX:

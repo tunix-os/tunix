@@ -175,6 +175,10 @@ long dispatch(x86::InterruptFrame& frame) {
         return ipc::create_pair(a, 0, ipc::TransportKind::pipe);
     case TU_PIPE2:
         return ipc::create_pair(a, unsigned(b), ipc::TransportKind::pipe);
+    case TU_PPOLL:
+        return ipc::ppoll(a, b, c, d);
+    case TU_PSELECT:
+        return ipc::select(int(a), b, c, d, e, true, frame.r9);
     case TU_SELECT:
         return ipc::select(int(a), b, c, d, e);
     case TU_POLL:
@@ -321,6 +325,10 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_GETDENTS:
     case TU_WRITE:
     case TU_READ:
+    case TU_READV:
+    case TU_WRITEV:
+    case TU_PREADV:
+    case TU_PWRITEV:
     case TU_CLOSE:
     case TU_DUP:
     case TU_DUP2:

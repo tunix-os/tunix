@@ -24,6 +24,42 @@ struct Buffer {
     }
 };
 
+// A single backend operation sees the logical concatenation. In particular,
+// vectors must not split an atomic pipe write or a sequenced-packet message.
+struct VectorBuffer {
+    Space& space;
+    tunix_iovec vectors[TU_IOV_MAX]{};
+    unsigned count = 0;
+
+    bool copy(size_t offset, void* data, size_t bytes, bool output) {
+        auto* cursor = static_cast<uint8_t*>(data);
+        for (unsigned i = 0; i < count && bytes; ++i) {
+            const auto& vector = vectors[i];
+            if (offset >= vector.length) {
+                offset -= vector.length;
+                continue;
+            }
+            const auto part = vector.length - offset < bytes ? vector.length - offset : bytes;
+            if (offset > UINTPTR_MAX - vector.base ||
+                !(output ? copy_to(space, vector.base + offset, cursor, part)
+                         : copy_from(space, cursor, vector.base + offset, part)))
+                return false;
+            cursor += part;
+            bytes -= part;
+            offset = 0;
+        }
+        return !bytes;
+    }
+
+    static bool out(void* p, size_t offset, const void* data, size_t bytes) {
+        return static_cast<VectorBuffer*>(p)->copy(offset, const_cast<void*>(data), bytes, true);
+    }
+
+    static bool in(void* p, size_t offset, void* data, size_t bytes) {
+        return static_cast<VectorBuffer*>(p)->copy(offset, data, bytes, false);
+    }
+};
+
 struct Pin {
     vfs::File* file;
 
@@ -81,6 +117,37 @@ long base_directory(Process& process, int fd, const char* name, vfs::Path& base,
 long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
     auto& process = *current_task()->process;
     auto& files = *process.files;
+    if (operation == TU_READV || operation == TU_WRITEV || operation == TU_PREADV ||
+        operation == TU_PWRITEV) {
+        if (c > TU_IOV_MAX)
+            return -TU_EINVAL;
+        VectorBuffer buffer{*process.space};
+        buffer.count = unsigned(c);
+        if (c && !copy_from(*process.space, buffer.vectors, b, c * sizeof(tunix_iovec)))
+            return -TU_EFAULT;
+        size_t total = 0;
+        for (unsigned i = 0; i < buffer.count; ++i) {
+            const auto& v = buffer.vectors[i];
+            if (v.length > INT64_MAX - total)
+                return -TU_EINVAL;
+            if (v.length && !valid_range(v.base, v.length))
+                return -TU_EFAULT;
+            total += v.length;
+        }
+        const bool writing = operation == TU_WRITEV || operation == TU_PWRITEV;
+        const bool positioned = operation == TU_PREADV || operation == TU_PWRITEV;
+        Pin pin{};
+        const auto rights = (writing ? TU_RIGHT_WRITE : TU_RIGHT_READ) |
+                            (positioned ? uint64_t(TU_RIGHT_SEEK) : uint64_t(0));
+        if (auto error = vfs::get(files, int(a), rights, pin.file))
+            return error;
+        vfs::Transfer transfer{&buffer, VectorBuffer::out, VectorBuffer::in};
+        if (positioned)
+            return vfs::positioned(*pin.file, transfer, total, d, writing);
+        return writing ? vfs::write(*pin.file, transfer, total)
+                       : vfs::read(*pin.file, transfer, total);
+    }
+
     auto* mounts = process.filesystem->mounts;
     const bool capability = capability_mode(process);
     const auto mask = creation_mask(process);
