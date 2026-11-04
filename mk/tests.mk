@@ -40,6 +40,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: terminal service authority/hangup/restart passed' \
 	  --require 'userspace: direct terminal writes/fork/rights/foreground/CLONE_VM passed' \
 	  --require 'userspace: sessions/inheritance/group isolation/SID lifetime passed' \
+	  --require 'network-runtime: two owners, leases, credits, timers and recovery passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -1973,3 +1974,17 @@ test-network-contracts: test-network-source-audit
 	$(PYTHON) tests/network_source_audit_test.py
 	$(HOST_CXX) -std=c++20 -ffreestanding -Wall -Wextra -Werror -I. -fsyntax-only tests/network_contract_layout.cpp
 	$(CXX) -std=c++20 -ffreestanding -Wall -Wextra -Werror -nostdinc -isystem "$(shell $(CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -I. -fsyntax-only tests/network_contract_layout.cpp
+
+.PHONY: test-network-runtime
+test-network-runtime: $(BUILD_DIR)/tests/network_runtime_test
+	$<
+$(BUILD_DIR)/tests/network_runtime_test: tests/network_runtime_test.cpp $(wildcard userspace/services/network/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-runtime-tsan
+test-network-runtime-tsan:
+	@mkdir -p "$(BUILD_DIR)/tests"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_runtime_test.cpp -o "$(BUILD_DIR)/tests/network_runtime_tsan"
+	"$(BUILD_DIR)/tests/network_runtime_tsan"
+test: test-network-runtime

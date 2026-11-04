@@ -4,6 +4,7 @@ Authority, transport protocols and lifecycle rules for isolated services. Start
 with the native service author guide in Start here; these pages provide the
 detailed contracts.
 
+- @subpage md_docs_2network-runtime "Network owner-runtime foundations"
 - @subpage md_docs_2ipc "IPC architecture and contracts"
 - @subpage md_docs_2service-identity "Service identity and initial kernel authority"
 - @subpage md_docs_2service-authority-audit "Service dispatch authority audit"

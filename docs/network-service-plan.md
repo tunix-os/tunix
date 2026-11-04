@@ -327,7 +327,18 @@ N0 is complete as a source-selection and native contract design stage. The pinne
 upstream review and exact NIC/socket record drafts are indexed by
 `third_party/freebsd-net/PORTING.md`. `make test-network-contracts` checks hashes,
 classification drift and native/host wire layouts. No packet stack is linked;
-runtime ownership proofs and protocol qualification remain N1–N8 gates.
+protocol qualification remains N2–N8 work.
+
+N1 is complete as a private runtime foundation: bounded ownership-transfer queues,
+reserved completion credits, sharded immutable packet pins with owner reclamation,
+and indexed owner timers. The two-owner virtual-clock harness exercises exhaustion,
+stale identities, retained readers and allocation-free shutdown. Contracts and
+limits live in `docs/network-runtime.md`; no network service or NIC traffic starts
+yet. Validation passed host ASan/UBSan and ThreadSanitizer, the full host suite,
+native userspace tests, BIOS required-MWAITX/AUTO/masked service profiles and UEFI
+required-MWAITX service execution on the 9950X. This is functional coverage, not
+network throughput evidence. N2 next connects these primitives to admitted drivers
+and the existing event-wait mechanism.
 
 Each milestone ends with tests, concise contract documentation and a reviewable
 commit. Integration work is intentionally larger than the earlier Stage 6 plan.

@@ -2022,3 +2022,13 @@ checked copy boundaries and full-state preservation around explicit SIMD code.
 Spawn uses normal fork/exec and a private CLOEXEC error channel excluded from
 all action descriptors. Run test-fortuna (host libcrypto development headers),
 test-userspace and service execution profiles, plus production disk-root coverage.
+
+## Network runtime foundations
+
+Read docs/network-runtime.md and docs/network-service-plan.md before extending the
+network service. N1 owner queues/lanes, immutable packet pins and indexed timers
+are private trusted-process objects, not the NIC wire parser. Preserve publication
+pins, producer/owner roles and deferred allocator-owner reclamation. Run
+`test-network-runtime`, host-supported `test-network-runtime-tsan`, `test-userspace`
+and required/AUTO/masked service profiles for changes to these lifetime rules.
+No network-srv role or Internet packet protocol is running yet; N2 is driver transport.
