@@ -18,5 +18,9 @@ struct Controller {
 bool add_controller(Controller&);
 bool add(Storage&);
 void remove(Storage&, void (*retire)(void*) = nullptr);
+/** IRQ-safe physical-button latch; no allocation, firmware evaluation or I/O. */
+void button_pressed();
+/** Consume the coalesced latch. Syscall admission restricts this to root PID 1. */
+bool take_button();
 long request(unsigned operation);
 }

@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <time.h>
+#include <fcntl.h>
 
 namespace {
 struct Entry {
@@ -38,21 +39,21 @@ int compare(const void* left, const void* right) {
     return a.ordinal == b.ordinal ? 0 : a.ordinal < b.ordinal ? -1 : 1;
 }
 
-void escaped(const char* text, unsigned bytes) {
+void escaped(FILE* output, const char* text, unsigned bytes) {
     for (unsigned i = 0; i < bytes; ++i) {
         const auto c = static_cast<unsigned char>(text[i]);
         if (c >= 32 && c < 127 && c != '\\')
-            putchar(c);
+            fputc(c, output);
         else if (c == '\\')
-            fputs("\\\\", stdout);
+            fputs("\\\\", output);
         else if (c == '\n')
-            fputs("\\n", stdout);
+            fputs("\\n", output);
         else if (c == '\t')
-            fputs("\\t", stdout);
+            fputs("\\t", output);
         else if (c == '\r')
-            fputs("\\r", stdout);
+            fputs("\\r", output);
         else
-            printf("\\x%02x", unsigned(c));
+            fprintf(output, "\\x%02x", unsigned(c));
     }
 }
 
@@ -63,42 +64,63 @@ bool valid(const tunix_log_record& r) {
            !(r.flags & ~(TU_LOG_TIMESTAMP | TU_LOG_TRUNCATED | TU_LOG_LOSS | TU_LOG_EARLY));
 }
 
-void emit(Entry* entries, unsigned count, uint64_t& watermark) {
+bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, bool recording) {
     qsort(entries, count, sizeof(*entries), compare);
     constexpr const char* levels[]{"error", "warn", "info", "debug", "trace"};
     for (unsigned i = 0; i < count; ++i) {
+        // The worst escaped native record fits within 2048 bytes. Stop before
+        // exceeding the file budget; never truncate or recycle another boot log.
+        if (recording) {
+            const auto offset = ftello(output);
+            if (offset < 0)
+                return false;
+            if (offset > 4 * 1024 * 1024 - 2048) {
+                fputs("[recording stopped: 4 MiB limit]\n", output);
+                fflush(output);
+                fsync(fileno(output));
+                return false;
+            }
+        }
         const auto& r = entries[i].record;
         if (r.flags & TU_LOG_LOSS) {
-            printf("[lost %llu records ring=%u next-sequence=%llu]\n", (unsigned long long)r.lost,
+            fprintf(output, "[lost %llu records ring=%u next-sequence=%llu]\n", (unsigned long long)r.lost,
                    r.ring, (unsigned long long)r.sequence);
             continue;
         }
         if (r.flags & TU_LOG_TIMESTAMP) {
-            printf("[%llu.%06llu]%s ", (unsigned long long)(r.timestamp_ns / 1000000000),
+            fprintf(output, "[%llu.%06llu]%s ", (unsigned long long)(r.timestamp_ns / 1000000000),
                    (unsigned long long)((r.timestamp_ns / 1000) % 1000000),
                    r.timestamp_ns < watermark ? " [late]" : "");
             if (r.timestamp_ns > watermark)
                 watermark = r.timestamp_ns;
         } else
-            fputs("[time unknown] ", stdout);
-        printf("cpu=%u [%s] ", r.cpu, levels[r.level]);
-        escaped(r.component, r.component_bytes);
-        fputs(": ", stdout);
-        escaped(r.text, r.text_bytes);
+            fputs("[time unknown] ", output);
+        fprintf(output, "cpu=%u [%s] ", r.cpu, levels[r.level]);
+        escaped(output, r.component, r.component_bytes);
+        fputs(": ", output);
+        escaped(output, r.text, r.text_bytes);
         if (r.flags & TU_LOG_TRUNCATED)
-            fputs(" [truncated]", stdout);
-        putchar('\n');
+            fputs(" [truncated]", output);
+        fputc('\n', output);
     }
-    fflush(stdout);
+    if (fflush(output) || ferror(output))
+        return false;
+    // Run only in this userspace collector, never in the kernel log producer.
+    // Persist every emitted batch, including a final USB-containment record.
+    return !recording || !count || fsync(fileno(output)) == 0;
 }
 }
 
 int kernel_log_main(int argc, char** argv) {
     bool follow = false;
+    const char* destination = nullptr;
     if (argc == 2 && (!strcmp(argv[1], "-w") || !strcmp(argv[1], "--follow")))
         follow = true;
-    else if (argc != 1) {
-        fputs("usage: dmesg [-w|--follow]\n", stderr);
+    else if (argc == 3 && !strcmp(argv[1], "--record")) {
+        follow = true;
+        destination = argv[2];
+    } else if (argc != 1) {
+        fputs("usage: dmesg [-w|--follow | --record FILE]\n", stderr);
         return 2;
     }
     const int fd = tunix_log_open(follow ? TU_LOG_FOLLOW | TU_LOG_NONBLOCK : 0);
@@ -106,6 +128,27 @@ int kernel_log_main(int argc, char** argv) {
         perror("dmesg");
         return 1;
     }
+    FILE* output = stdout;
+    if (destination) {
+        const int disk = open(destination, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (disk < 0) {
+            close(fd);
+            perror("dmesg record open");
+            return 1;
+        }
+        output = fdopen(disk, "w");
+        if (!output) {
+            close(disk);
+            close(fd);
+            perror("dmesg record stream");
+            return 1;
+        }
+    }
+    struct OutputCleanup {
+        FILE* stream;
+        bool owned;
+        ~OutputCleanup() { if (owned) fclose(stream); }
+    } output_cleanup{output, destination != nullptr};
     const unsigned capacity = follow ? 256 : 8192;
     auto* entries = static_cast<Entry*>(malloc(capacity * sizeof(Entry)));
     if (!entries) {
@@ -131,8 +174,7 @@ int kernel_log_main(int argc, char** argv) {
         tunix_log_record record{};
         const auto size = read(fd, &record, sizeof(record));
         if (size == 0) {
-            emit(entries, count, watermark);
-            return ferror(stdout) ? 1 : 0;
+            return emit(entries, count, watermark, output, destination != nullptr) ? 0 : 1;
         }
         if (size > 0) {
             if (size != sizeof(record) || !valid(record)) {
@@ -144,16 +186,22 @@ int kernel_log_main(int argc, char** argv) {
                     fputs("dmesg: snapshot capacity exceeded\n", stderr);
                     return 1;
                 }
-                emit(entries, count, watermark);
+                if (!emit(entries, count, watermark, output, destination != nullptr)) {
+                    fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
+                    return 1;
+                }
                 count = 0;
             }
             if (!count)
                 started = now();
             entries[count++] = {record, ordinal++};
             if (follow && (count == capacity || now() - started >= reorder_ns)) {
-                emit(entries, count, watermark);
+                if (!emit(entries, count, watermark, output, destination != nullptr)) {
+                    fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
+                    return 1;
+                }
                 count = 0;
-                if (ferror(stdout))
+                if (ferror(output))
                     return 1;
             }
             continue;
@@ -168,12 +216,15 @@ int kernel_log_main(int argc, char** argv) {
         if (count) {
             const auto elapsed = now() - started;
             if (elapsed >= reorder_ns) {
-                emit(entries, count, watermark);
+                if (!emit(entries, count, watermark, output, destination != nullptr)) {
+                    fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
+                    return 1;
+                }
                 count = 0;
             } else
                 timeout = int((reorder_ns - elapsed + 999999) / 1000000);
         }
-        if (ferror(stdout))
+        if (ferror(output))
             return 1;
         pollfd event{fd, POLLIN, 0};
         if (poll(&event, 1, timeout) < 0 && errno != EINTR) {

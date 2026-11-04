@@ -183,3 +183,35 @@ checks a disposable GPT/ext2 image over two guest boots, disk-backed shell execu
 external e2fsck and unchanged bytes outside the partition. A mismatched-identity
 boot must refuse without modifying any disk byte. `IOMMU_TEST_VENDOR` selects the
 virtual remapper; this fixture never opens a host block device.
+
+## Installed N100 disk root
+
+`make -j32 n100-root-uefi NVME_PERSIST_PARTUUID=... NVME_PERSIST_FSUUID=...`
+builds `build/n100-root/images/tunix-root.efi` and the complete userspace tree.
+It selects the reviewed N100 handoff, USB keyboard and NVMe namespace 1, GPT
+partition 3. Both explicit identities use the raw-byte format described above.
+The persistence gate verifies that the root selector matches its authorized
+partition, then the ordinary root owner mounts it at `/` instead of `/mnt`.
+Self-tests and diagnostic replay are disabled. Init retains its authenticated
+embedded image; the shell, applications and libraries use the disk root, with
+embedded `/recovery` retained. Writes remain restricted to the verified partition.
+
+Create a host-side installation archive with:
+
+```sh
+python3 tools/root_bundle.py --programs build/n100-root/userspace \
+  --loader build/n100-root/images/tunix-root.efi --output build/root-bundle
+```
+
+The archive includes the complete selected recovery inventory, disk conveniences,
+`/tunix/installed/tunix-root.efi` and `/etc/tunix-install.json` with file hashes,
+modes and symlink targets. Archive ownership is root; `/tmp` is mode 1777.
+Neither command installs, mounts, formats or changes a host boot entry. Deployment
+requires separately verifying the destination identities and clean filesystem,
+installing the archive without following existing destination symlinks, and
+verifying the manifest after copying. Preserve unrelated files and Linux boot.
+
+`tools/nvme_persist_test.py --root` uses the built profile's userspace tree in a
+disposable GPT/ext2 fixture. With the existing disk/UUID/UEFI arguments it checks
+root activation, two clean boots, persisted writes, copied executable contents,
+external e2fsck and unchanged bytes outside the selected partition.

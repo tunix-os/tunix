@@ -16,15 +16,20 @@ import pci_group_fixture
 import uefi
 
 
-def fixture(work, part, fs):
+def fixture(work, part, fs, programs=None):
     volume = work / 'volume.img'
     with volume.open('wb') as out:
-        out.truncate(64 << 20)
+        out.truncate(256 << 20)
+    extra = []
+    if programs:
+        import root_image
+        root_image.stage_tree(programs, work / 'tree')
+        extra = ['-d', str(work / 'tree')]
     subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext2', '-b', '4096', '-L', 'TUNIX',
                     '-U', str(uuid.UUID(hex=fs)), '-O',
                     'none,filetype,ext_attr,sparse_super,large_file,resize_inode,dir_index',
-                    str(volume)], check=True)
-    first, size = 2048, (68 << 20) // 512
+                    *extra, str(volume)], check=True)
+    first, size = 2048, (260 << 20) // 512
     count = volume.stat().st_size // 512
     data = bytearray(size * 512)
     data[510:512] = b'\x55\xaa'
@@ -55,6 +60,7 @@ def main():
     parser.add_argument('--fsuuid', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--vendor', choices=('amd', 'intel'), default='intel')
+    parser.add_argument('--root', action='store_true')
     parser.add_argument('--refuse', action='store_true', help='expect UUID mismatch; no disk changes')
     uefi.arguments(parser)
     args = parser.parse_args()
@@ -65,7 +71,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='tunix-persist-') as directory:
         work = Path(directory)
         partuuid = (("0" if args.partuuid[0] != "0" else "1") + args.partuuid[1:]) if args.refuse else args.partuuid
-        data, volume, begin, count, original = fixture(work, partuuid, args.fsuuid)
+        data, volume, begin, count, original = fixture(work, partuuid, args.fsuuid, args.disk.parent.parent / 'userspace' if args.root else None)
         for boot in range(1 if args.refuse else 2):
             qmp, qtest = work / 'qmp', work / 'qtest'
             serial = (args.output / f'boot{boot}.serial').resolve()
@@ -106,9 +112,11 @@ def main():
                         wait('identity, mount or write-window refused')
                     else:
                         wait('tunix$ ')
-                        if 'verified ext2 at /mnt' not in text():
+                        if ('ext2 root active;' if args.root else 'verified ext2 at /mnt') not in text():
                             raise RuntimeError('mount proof missing')
                         def type_line(line):
+                            if args.root:
+                                line = line.replace('/mnt/', '/tmp/')
                             mapping = {' ': 'spc', '/': 'slash', '-': 'minus', '.': 'dot',
                                        '>': 'shift-dot', '=': 'equal', '&': 'shift-7', ';': 'semicolon'}
                             for c in line:
@@ -143,9 +151,9 @@ def main():
             checked = subprocess.run(['e2fsck', '-fn', str(volume)], capture_output=True)
             (args.output / f'boot{boot}.fsck').write_bytes(checked.stdout + checked.stderr)
             assert checked.returncode == 0
-            proof = subprocess.run(['debugfs', '-R', 'cat /proof', str(volume)], check=True, capture_output=True).stdout
+            proof = subprocess.run(['debugfs', '-R', 'cat /tmp/proof' if args.root else 'cat /proof', str(volume)], check=True, capture_output=True).stdout
             assert proof == b'nvme-persistent-a\n' + (b'nvme-persistent-b\n' if boot else b'')
-            program = subprocess.run(['debugfs', '-R', 'cat /sh', str(volume)], check=True, capture_output=True).stdout
+            program = subprocess.run(['debugfs', '-R', 'cat /tmp/sh' if args.root else 'cat /sh', str(volume)], check=True, capture_output=True).stdout
             assert program == (args.disk.parent.parent / 'userspace/busybox.elf').read_bytes()
         (args.output / 'result.json').write_text(json.dumps({'passed': True, 'boots': 2,
             'outside_partition_unchanged': True, 'payload_sha256': hashlib.sha256(args.disk.read_bytes()).hexdigest()}, indent=2))

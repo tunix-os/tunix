@@ -27,6 +27,32 @@ def command(*args):
     return subprocess.run(args, check=True, capture_output=True)
 
 
+def stage_tree(programs, tree, shell="busybox", include_bash=False):
+    """Populate a fresh OS tree from the shared recovery inventory."""
+    programs, tree = Path(programs), Path(tree)
+    for name in ('bin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'mnt', 'recovery', 'proc', 'sys'):
+        (tree / name).mkdir(parents=True)
+        (tree / name).chmod(0o755)
+    (tree / 'tmp').chmod(0o1777)
+    inventory = recovery_manifest.entries(shell, include_bash)
+    for destination, (kind, source) in inventory.items():
+        target = tree / destination
+        if kind == 'LINK':
+            target.symlink_to(source)
+        elif source != 'busybox.elf':
+            shutil.copyfile(programs / source, target)
+            target.chmod(0o755)
+    if shell == 'busybox':
+        busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
+    # Disk-only conveniences are a superset of the recovery inventory.
+    for name in ('getfacl', 'setfacl', 'root-demo', 'input-service'):
+        shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
+        (tree / 'bin' / name).chmod(0o755)
+    (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
+    tree.chmod(0o755)
+    return inventory
+
+
 def create(path, programs, shell="keytest", replace=False, include_bash=False):
     """Caller holds the image lock; replacement publishes only after verification."""
     path = Path(path)
@@ -39,26 +65,7 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False):
     with tempfile.TemporaryDirectory(prefix='root-image-', dir=path.parent) as tmp:
         tmp = Path(tmp)
         tree = tmp / 'tree'
-        for name in ('bin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'mnt', 'recovery', 'proc', 'sys'):
-            (tree / name).mkdir(parents=True)
-            (tree / name).chmod(0o755)
-        (tree / 'tmp').chmod(0o1777)
-        inventory = recovery_manifest.entries(shell, include_bash)
-        for destination, (kind, source) in inventory.items():
-            target = tree / destination
-            if kind == 'LINK':
-                target.symlink_to(source)
-            elif source != 'busybox.elf':
-                shutil.copyfile(programs / source, target)
-                target.chmod(0o755)
-        if shell == 'busybox':
-            busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
-        # Disk-only conveniences are a superset of the recovery inventory.
-        for name in ('getfacl', 'setfacl', 'root-demo', 'input-service'):
-            shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
-            (tree / 'bin' / name).chmod(0o755)
-        (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
-        tree.chmod(0o755)
+        inventory = stage_tree(programs, tree, shell, include_bash)
         raw = tmp / 'volume'
         with raw.open('wb') as out:
             out.truncate(SIZE)

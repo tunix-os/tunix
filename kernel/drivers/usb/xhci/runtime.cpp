@@ -8,6 +8,28 @@
 
 namespace kernel::usb::xhci::detail {
 namespace {
+void close_device(Controller& c, Controller::Device& d) {
+    if (d.retiring)
+        return;
+    KLOG(info, "usb", "retiring controller=%u slot=%u port=%u route=%x",
+         uint64_t(c.ordinal), uint64_t(d.slot), uint64_t(d.port), uint64_t(d.route.route));
+    d.retiring = true;
+    if (d.observation)
+        inventory::update(d.observation,
+                          TU_USB_DESCRIPTOR | TU_USB_RETAINED | (d.hub ? TU_USB_HUB : 0));
+    for (auto& h : d.hid)
+        if (h.active)
+            runtime::withdraw(h.handle);
+}
+
+// Close every member before draining events: no sibling on an unplugged root
+// port may publish another report or ring its doorbell while retirement waits.
+void close_root(Controller& c, unsigned port) {
+    for (auto& d : c.devices)
+        if (d.slot && d.port == port)
+            close_device(c, d);
+}
+
 bool arm(Controller& c, Controller::Device& d, Controller::Device::Hid& h) {
     const Trb request{iova(h.page + 1), h.bytes, (1u << 10) | (1u << 5) | (1u << 2)};
     uint64_t ignored;
@@ -122,48 +144,76 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
     return true;
 }
 
+bool retire_disconnected_transfer(Controller& c, Controller::Device& d, const Trb& event,
+                                  const TransferRing& ring, unsigned endpoint) {
+    if (!c.persistent || !d.slot || !d.port || d.port > c.capability.ports)
+        return false;
+    const auto status = read(c, c.capability.operation + 0x400 + (d.port - 1) * 16);
+    if (!disconnected_transfer(event, d.slot, endpoint, ring.owns(event.parameter), status))
+        return false;
+    if (!d.retiring)
+        KLOG(info, "usb", "disconnect completion controller=%u slot=%u endpoint=%u code=%u portsc=%x; retaining backing until Disable Slot",
+             uint64_t(c.ordinal), uint64_t(d.slot), uint64_t(endpoint),
+             uint64_t(event.status >> 24), uint64_t(status));
+    close_root(c, d.port);
+    return true;
+}
+
 bool runtime_event(Controller& c, const Trb& event) {
     const unsigned slot = event.control >> 24;
     const unsigned endpoint = (event.control >> 16) & 31;
-    if (((event.control >> 10) & 63) != 32 || !slot || slot > max_slots || (event.control & 4))
+    auto rejected = [&](const char* reason) {
+        const auto* device = slot && slot <= max_slots ? &c.devices[slot - 1] : nullptr;
+        const unsigned port = device ? device->port : 0;
+        const auto status = port && port <= c.capability.ports
+            ? read(c, c.capability.operation + 0x400 + (port - 1) * 16) : 0;
+        KLOG(error, "usb", "transfer rejected reason=%s controller=%u slot=%u endpoint=%u type=%u code=%u residual=%u pointer=%x control=%x port=%u portsc=%x retiring=%u",
+             reason, uint64_t(c.ordinal), uint64_t(slot), uint64_t(endpoint),
+             uint64_t((event.control >> 10) & 63), uint64_t(event.status >> 24),
+             uint64_t(event.status & 0xffffff), event.parameter, uint64_t(event.control),
+             uint64_t(port), uint64_t(status), uint64_t(device && device->retiring));
         return false;
+    };
+    if (((event.control >> 10) & 63) != 32 || !slot || slot > max_slots || (event.control & 4))
+        return rejected("event-shape");
     auto& d = c.devices[slot - 1];
     if (d.slot != slot)
-        return false;
+        return rejected("slot-identity");
+    // Control/OUT transfers can finish while Disable Slot is outstanding too.
+    if (d.retiring && endpoint == 1 &&
+        (d.ep0.owns(event.parameter) || disabled_doorbell(event, true, slot, 1)))
+        return true;
     for (auto& h : d.hid) {
         if (h.active && (disabled_doorbell(event, d.retiring, slot, h.endpoint) ||
                          disabled_doorbell(event, d.retiring, slot, h.output_endpoint)))
             return true;
+        if (d.retiring && h.active && h.output_endpoint == endpoint &&
+            h.output.owns(event.parameter))
+            return true;
         if (!h.active || h.endpoint != endpoint)
             continue;
         if (!h.ring.owns(event.parameter))
-            return false;
-        if (d.retiring)
+            return rejected("ring-ownership");
+        if (d.retiring || retire_disconnected_transfer(c, d, event, h.ring, h.endpoint))
             return true;
         const unsigned code = event.status >> 24, residual = event.status & 0xffffff;
         if ((code != 1 && code != 13) || residual > h.bytes || !h.ring.complete(event.parameter))
-            return false;
+            return rejected("completion");
         const unsigned bytes = h.bytes - residual;
         if (bytes && !runtime::report(h.handle, page(c, h.page + 1), bytes))
-            return false;
+            return rejected("report-publication");
         if (bytes && TUNIX_USB_RUNTIME_TEST)
             KLOG(info, "usb-test", "report generation=%u bytes=%u total=%u", h.handle.generation,
                  uint64_t(bytes), ++h.reports);
-        return arm(c, d, h);
+        return arm(c, d, h) || rejected("rearm");
     }
-    return false;
+    return rejected("endpoint-identity");
 }
 
 bool retire(Controller& c, Controller::Device& d) {
     if (!d.slot)
         return true;
-    d.retiring = true;
-    if (d.observation)
-        inventory::update(d.observation,
-                          TU_USB_DESCRIPTOR | TU_USB_RETAINED | (d.hub ? TU_USB_HUB : 0));
-    for (auto& h : d.hid)
-        if (h.active)
-            runtime::withdraw(h.handle);
+    close_device(c, d);
     Trb completion;
     if (!command(c, {0, 0, (10u << 10) | (uint32_t(d.slot) << 24)}, completion))
         return false;
@@ -213,8 +263,8 @@ bool send_output(Controller& c, const runtime::Output& request, long& result) {
         const bool completed = control(
             c, d, {0x21, 9, uint16_t(0x200 | request.report_id), h.interface_number, request.bytes},
             actual);
-        result = completed && actual == request.bytes ? 0 : -TU_EIO;
-        return completed;
+        result = d.retiring ? -TU_ENODEV : completed && actual == request.bytes ? 0 : -TU_EIO;
+        return completed || d.retiring;
     }
     if (request.bytes > h.output_bytes) {
         result = -TU_EMSGSIZE;
@@ -238,6 +288,10 @@ bool send_output(Controller& c, const runtime::Output& request, long& result) {
                 continue;
             if (type == 32 && (event.control >> 24) == d.slot &&
                 ((event.control >> 16) & 31) == h.output_endpoint) {
+                if (retire_disconnected_transfer(c, d, event, h.output, h.output_endpoint)) {
+                    result = -TU_ENODEV;
+                    return true;
+                }
                 if ((event.control & 4) || event.parameter != ticket || (event.status >> 24) != 1 ||
                     (event.status & 0xffffff) || !h.output.complete(ticket))
                     return false;
@@ -246,6 +300,10 @@ bool send_output(Controller& c, const runtime::Output& request, long& result) {
             }
             if (!runtime_event(c, event))
                 return false;
+            if (d.retiring) {
+                result = -TU_ENODEV;
+                return true;
+            }
         }
         thread::sleep_until(clock::now() + 100000);
     } while (clock::now() < deadline);
@@ -253,12 +311,23 @@ bool send_output(Controller& c, const runtime::Output& request, long& result) {
 }
 
 bool scan(Controller& c) {
+    // Root-port disconnect observation precedes event draining, but each owned
+    // completion rechecks it too: the cable may be removed between these steps.
+    for (auto& d : c.devices)
+        if (d.slot && d.port && !(read(c, c.capability.operation + 0x400 + (d.port - 1) * 16) & 1))
+            close_root(c, d.port);
     Trb event;
     for (unsigned budget = 0; budget < 256 && c.events.pop(event); ++budget) {
         acknowledge(c);
         if (((event.control >> 10) & 63) != 34 && !runtime_event(c, event))
             return false;
     }
+    // A rapid reconnect does not undo closure. Finish the old incarnation's
+    // Disable Slot, deepest descendants first, before enumerating a replacement.
+    for (int depth = 5; depth >= 0; --depth)
+        for (auto& d : c.devices)
+            if (d.slot && d.retiring && d.depth == unsigned(depth) && !retire(c, d))
+                return false;
     for (unsigned port = 1; port <= c.capability.ports; ++port) {
         const auto& protocol = c.protocols.ports[port - 1];
         if (protocol.major != 2)
@@ -294,7 +363,7 @@ bool scan(Controller& c) {
             return false;
     }
     for (auto& d : c.devices) {
-        if (!d.slot || !d.hub || !d.published)
+        if (!d.slot || !d.hub || !d.published || d.retiring)
             continue;
         unsigned count = 0;
         if (!scan_hub(c, d, count))
@@ -347,6 +416,7 @@ void worker(void* context) {
     auto* config = static_cast<volatile uint8_t*>(c.config.base);
     auto* command = reinterpret_cast<volatile uint16_t*>(config + 4);
     *command = *command & ~4u;
-    KLOG(error, "usb", "controller contained; all interfaces closed and DMA backing retained");
+    KLOG(error, "usb", "controller contained; all interfaces closed and DMA backing retained controller=%u",
+         uint64_t(c.ordinal));
 }
 }

@@ -70,6 +70,9 @@ bool command(Controller&, Trb request, Trb& completion);
 bool enumerate(Controller&);
 bool prepare_hid(Controller&, Controller::Device&, const Configuration&);
 bool runtime_event(Controller&, const Trb&);
+// Mark disconnected root-port backing closed; never wait/submit another command here.
+bool retire_disconnected_transfer(Controller&, Controller::Device&, const Trb&,
+                                  const TransferRing&, unsigned endpoint);
 bool retire(Controller&, Controller::Device&);
 bool scan_hub(Controller&, Controller::Device&, unsigned& count);
 bool retire_subtree(Controller&, unsigned port, uint32_t route, unsigned depth);

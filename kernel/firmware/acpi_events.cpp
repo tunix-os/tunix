@@ -9,12 +9,14 @@
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/console.hpp>
+#include <kernel/power.hpp>
 #include <kernel/x86_io.hpp>
 #include <uacpi/kernel_api.h>
 #include <uacpi/event.h>
 #include <uacpi/acpi.h>
 #include <uacpi/notify.h>
 #include <uacpi/namespace.h>
+#include <uacpi/utilities.h>
 
 namespace {
 using namespace kernel;
@@ -137,6 +139,14 @@ bool pause_runtime_delivery() {
 bool initialize_runtime_events() {
 #if TUNIX_ACPI_HARDWARE
     const auto notify = [](void*, uacpi_namespace_node* node, uacpi_u64 value) -> uacpi_status {
+        // Notify callbacks run in sleepable firmware work context. Match the
+        // standard power-button identity; unrelated 0x80 notifications are not
+        // permission to reset the machine. The callback never performs reset.
+        const char* power_ids[]{"PNP0C0C", nullptr};
+        if (value == 0x80 && uacpi_device_matches_pnp_id(node, power_ids)) {
+            power::button_pressed();
+            KLOG(info, "acpi", "control-method power-button request queued for init");
+        }
         const char* path = uacpi_namespace_node_generate_absolute_path(node);
         KLOG(info, "acpi", "Notify %s value=%x; no device ownership change",
              path ? path : "<unavailable>", value);
@@ -154,7 +164,8 @@ bool initialize_runtime_events() {
         auto handler = [](void*) -> uacpi_interrupt_ret {
             // Upstream clears fixed status before invoking us. Reporting is
             // bounded, allocation-free, and runs on the notification worker.
-            defer_runtime_log("fixed power-button event\n");
+            power::button_pressed();
+            defer_runtime_log("fixed power-button event queued for init\n");
             return UACPI_INTERRUPT_HANDLED;
         };
         if (uacpi_install_fixed_event_handler(UACPI_FIXED_EVENT_POWER_BUTTON, handler, nullptr) !=

@@ -109,15 +109,18 @@ def run(args, action):
                                     return response['return']
                         execute('qmp_capabilities')
                         events.clear()
-                        for key in [*action, 'ret']:
+                        for key in ([] if action == 'button' else [*action, 'ret']):
                             execute('human-monitor-command', {'command-line': f'sendkey {key} 20'})
                             time.sleep(.08)
+                        if action == 'button':
+                            execute('system_powerdown')
+                            wait_text('init: power button; launching /bin/reboot')
                         if args.unsupported:
                             wait_text(action + ': Operation not supported')
                             if execute('query-status')['status'] != 'running':
                                 raise RuntimeError('unsupported operation stopped the guest')
                         else:
-                            expected = 'RESET' if action == 'reboot' else 'SHUTDOWN'
+                            expected = 'RESET' if action in ('reboot', 'button') else 'SHUTDOWN'
                             while not any(e.get('event') == expected and e.get('data', {}).get('guest') is True for e in events):
                                 event = json.loads(stream.readline())
                                 if 'event' in event:
@@ -147,6 +150,12 @@ def run(args, action):
                                           check=True, capture_output=True)
                     if data.stdout != b'power persisted\n':
                         raise RuntimeError('persistent bytes differ')
+                    if args.logs:
+                        captured = subprocess.run(['debugfs', '-R', 'cat /var/log/kernel-00.log', str(raw)],
+                                                  check=True, capture_output=True).stdout
+                        if b'ext2 root active;' not in captured or len(captured) > 4 * 1024 * 1024:
+                            raise RuntimeError('missing or oversized persistent kernel log')
+                        record['disk_log_verified'] = True
                     checked = subprocess.run(['e2fsck', '-fn', str(raw)], capture_output=True)
                     (args.output / (label + '.fsck')).write_bytes(checked.stdout + checked.stderr)
                     if checked.returncode:
@@ -174,15 +183,18 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--cpu', default='host,migratable=off')
     p.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
+    p.add_argument('--logs', action='store_true', help='require persistent kernel log in root')
     p.add_argument('--mixed', action='store_true', help='also enroll an unused disk on the other transport')
     p.add_argument('--cpu-pm', action='store_true')
     p.add_argument('--unsupported', action='store_true')
     p.add_argument('--programs', type=Path, help='create a fresh ext2 root from these guest binaries')
     uefi.arguments(p)
     args = p.parse_args()
+    if args.logs and not args.programs:
+        p.error('--logs requires --programs')
     if args.mixed and (not args.programs or args.unsupported):
         p.error('--mixed requires a supported disk-root profile')
-    for action in ('reboot', 'shutdown'):
+    for action in (('reboot', 'shutdown') if args.unsupported else ('reboot', 'shutdown', 'button')):
         run(args, action)
 
 if __name__ == '__main__':

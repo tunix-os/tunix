@@ -96,6 +96,23 @@ int main() {
         assert(t.complete(terminal) && !t.pending());
         assert(!t.complete(terminal) && !t.owns(terminal));
     }
+    // Replay the native N100 ordering: owned error completion arrives before
+    // the worker observes port removal. Classification must retain the TD.
+    Trb normal{0x6000, 64, (1u << 10) | (1u << 5)};
+    uint64_t pending;
+    assert(t.submit(&normal, 1, pending));
+    Trb unplug{pending, (4u << 24) | 64, (3u << 24) | (3u << 16) | (32u << 10)};
+    assert(disconnected_transfer(unplug, 3, 3, t.owns(unplug.parameter), 0x202a0));
+    assert(t.pending()); // Observation is not completion or reuse permission.
+    assert(!disconnected_transfer(unplug, 3, 3, true, 0x202a1));
+    assert(!disconnected_transfer(unplug, 2, 3, true, 0x202a0));
+    assert(!disconnected_transfer(unplug, 3, 5, true, 0x202a0));
+    unplug.parameter += 1;
+    assert(!disconnected_transfer(unplug, 3, 3, t.owns(unplug.parameter), 0x202a0));
+    unplug.parameter = pending;
+    unplug.control |= 4;
+    assert(!disconnected_transfer(unplug, 3, 3, true, 0x202a0));
+    assert(t.complete(pending));
     Trb forbidden{0, 0, 6u << 10};
     uint64_t refused;
     assert(!t.submit(&forbidden, 1, refused));

@@ -1466,7 +1466,7 @@ $(BUILD_DIR)/tests/usb_descriptor_test: tests/usb_descriptor_test.cpp kernel/inc
 test: test-xhci-rings
 test-xhci-rings: $(BUILD_DIR)/tests/xhci_ring_test
 	$<
-$(BUILD_DIR)/tests/xhci_ring_test: tests/xhci_ring_test.cpp kernel/drivers/usb/xhci/ring.cpp kernel/include/kernel/usb/xhci_ring.hpp
+$(BUILD_DIR)/tests/xhci_ring_test: tests/xhci_ring_test.cpp kernel/drivers/usb/xhci/ring.cpp kernel/include/kernel/usb/xhci_ring.hpp kernel/include/kernel/usb/xhci_completion.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -1618,7 +1618,7 @@ test-power test-power-uefi test-power-unsupported test-power-root test-power-roo
 	  --output "$(BUILD_DIR)/power-results" --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  $(if $(findstring unsupported,$@),--unsupported) \
-	  $(if $(findstring root,$@),--programs "$(BUILD_DIR)/power-root/userspace") \
+	  $(if $(findstring root,$@),--programs "$(BUILD_DIR)/power-root/userspace" $(if $(filter 1,$(LOG_DISK)),--logs)) \
 	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
 
 .PHONY: test-execution-account

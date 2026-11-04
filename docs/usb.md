@@ -34,7 +34,16 @@ Interface identifiers carry monotonic generations. Disconnect closes publication
 before Disable Slot, and only successful command completion permits slot/buffer
 reuse. Unknown completions, malformed devices and uncertain hardware completion
 currently contain the whole controller, retaining DMA backing and IOMMU mappings.
-Per-device fault recovery is not implemented. Endpoint Not Enabled notifications
+General endpoint-error recovery is not implemented. A confirmed root-port
+disconnect closes that port's devices before event draining; owned IN/control/OUT
+completions also recheck connection state to cover removal during a drain.
+They retain pending rings until successful Disable Slot and do not rearm or
+publish reports. Old closed incarnations retire deepest-first even if a rapid
+reconnect makes the port appear connected again. Unrelated ports remain live.
+A child disconnect behind a still-connected hub is not covered by this new
+root-port completion rule. Rejected runtime events log
+controller/slot/endpoint, event type/completion code, residual, DMA pointer, raw
+control bits, root-port status and retirement state before containment. Endpoint Not Enabled notifications
 for known closing endpoints can describe a doorbell racing disable; they never
 complete a transfer or authorize reuse.
 

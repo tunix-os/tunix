@@ -78,6 +78,41 @@ int main() {
     assert(text.find('\033') == std::string::npos);
     assert(run(true) == text);
     assert(opened_flags == (TU_LOG_FOLLOW | TU_LOG_NONBLOCK));
+    // The real record command writes and syncs a regular file, refuses existing
+    // files (including symlinks), and never overwrites an earlier boot's evidence.
+    char path[] = "/tmp/tunix-log-test-XXXXXX";
+    const int temporary = mkstemp(path);
+    assert(temporary >= 0);
+    close(temporary);
+    unlink(path);
+    char name[] = "dmesg", option[] = "--record";
+    char* args[]{name, option, path, nullptr};
+    assert(kernel_log_main(3, args) == 0);
+    FILE* recorded = fopen(path, "r");
+    assert(recorded);
+    std::string disk_text;
+    char bytes[1024];
+    while (size_t size = fread(bytes, 1, sizeof(bytes), recorded))
+        disk_text.append(bytes, size);
+    fclose(recorded);
+    assert(disk_text == text);
+    assert(kernel_log_main(3, args) == 1);
+    unlink(path);
+    assert(symlink("/dev/null", path) == 0);
+    assert(kernel_log_main(3, args) == 1);
+    unlink(path);
+
+    FILE* bounded = tmpfile();
+    assert(bounded);
+    Entry entry{message("", 1), 0};
+    memset(entry.record.text, 0xff, sizeof(entry.record.text));
+    entry.record.text_bytes = sizeof(entry.record.text);
+    uint64_t watermark = 0;
+    unsigned batches = 0;
+    while (emit(&entry, 1, watermark, bounded, true))
+        assert(++batches < 4096);
+    assert(ftello(bounded) <= 4 * 1024 * 1024);
+    fclose(bounded);
     source[0].version++;
     run(false, 1);
     puts("kernel log command: ordering, escaping, loss and invalid records passed");

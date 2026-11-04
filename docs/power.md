@@ -87,3 +87,24 @@ NVMe flush/shutdown and ACPI reboot on the N100. Text and a 1.85-MB executable
 survived a subsequent Tunix boot; Linux independently checked exact bytes, the
 clean state and offline e2fsck. This qualifies orderly reboot persistence, not
 power-loss recovery or writable S5. See [the native write report](n100-hardware.md).
+
+## Physical power button
+
+Fixed ACPI power-button events and `Notify(0x80)` from a device matching
+`PNP0C0C` latch a coalesced request. IRQ callbacks do no allocation, disk I/O or
+reset. Other Notify events retain their observational behavior.
+Root PID 1 outside capability mode consumes the latch using
+`TU_POWER_TAKE_BUTTON` (0 means empty, 1 means one or more presses). Other
+processes cannot steal the request, even with effective UID 0.
+
+Init checks every 100 ms in its normal supervisor loop and launches `/bin/reboot`,
+falling back to `/recovery/bin/reboot` only if the disk command is absent. Only
+one reboot child is active at a time. A returned/refused transition is reported;
+a later press can retry. The ordinary storage freeze/clean/ACPI path is unchanged.
+This policy needs live SCI delivery, scheduling and init; it cannot recover a
+complete kernel hang. A long physical button hold remains firmware/hardware policy.
+
+Supported power VM profiles additionally inject QMP `system_powerdown` and require
+a guest **reset**, proving the button went through init's reboot policy. With
+`LOG_DISK=1`, root profiles also inspect the persisted kernel log through debugfs
+after clean reboot/shutdown/button transitions, then run offline e2fsck.

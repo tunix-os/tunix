@@ -86,3 +86,29 @@ The 9950X validation passed BIOS/UEFI live tests, a BIOS LOG_MIRROR=0 run,
 the full host suite and AUTO/MWAITX/masked service execution. Evidence is under
 `build/kernel-log-{uefi,no-mirror,full-host,service,host}.log`. Native N100 logging
 has not been qualified in this stage.
+
+## File-backed diagnostic capture
+
+`dmesg --record FILE` follows the same structured stream and ordering rules,
+creates a new mode-0600 file exclusively with `O_NOFOLLOW`, and flushes stdio plus
+`fsync` after each nonempty batch. It stops on output failure or before its 4-MiB
+limit; it never overwrites or rotates an existing file. Errors go to stderr, not
+back into the kernel log. The collector runs entirely in userspace, outside IRQ,
+console and kernel log locks. Fatal/unstructured messages remain outside this API.
+
+`LOG_DISK=1 ROOT_DISK=1` starts this collector from init when `/etc/tunix-root`
+exists. It uses the authenticated build's `/recovery/bin/dmesg` and picks the first
+unused `/var/log/kernel-00.log` through `kernel-15.log`. All sixteen occupied means
+no collector is started: archive/remove old logs explicitly. Ordinary profiles
+default off; `n100-root-uefi` enables it. No test workload is enabled by logging.
+
+After a clean reboot into Linux, verify the TUNIX partition is unmounted and
+check ext2 before reading its logs with debugfs or a read-only mount. Transfer
+only the selected log to the development host. Forced reset may lose the final
+unflushed batch or leave ext2 needing recovery; this is not a crash dump or a
+power-loss guarantee. Screenshots still cover early boot and storage failures.
+
+A successful read-only `e2fsck -fn` proves structural consistency for the checks
+it ran, but does not clear the unclean flag left by a forced reset. Before a
+new writable Tunix boot, use an offline checking/repair workflow and explicitly
+verify the ext2 superblock clean state. Do not bypass Tunix's dirty-volume refusal.

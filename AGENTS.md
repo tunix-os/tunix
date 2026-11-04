@@ -1944,3 +1944,22 @@ invalidate them, including failed preparation. Keep index edits within the
 failure. Run test-ext2-index/test-ext2-mutation and indexed AHCI/NVMe profiles
 sequentially on both IOMMU vendors. Native writes require the explicitly selected
 persistence profile described above; ordinary native probes stay read-only.
+
+
+The installed N100 root profile is `n100-root-uefi`, with explicit raw GPT/ext2
+UUID arguments as documented in docs/nvme.md. It shares the bounded native write
+gate and uses partition 3 as `/`; ordinary probes remain read-only.
+`tools/root_bundle.py` stages the complete recovery inventory and a hashed
+installation manifest without touching a disk. Keep Linux the default and the
+separate `tunix-root` GRUB entry when refreshing this installation. Run the
+`nvme_persist_test.py --root` two-boot fixture after root-profile changes.
+
+
+Physical ACPI power-button requests are coalesced for root PID 1 via
+TU_POWER_TAKE_BUTTON; init launches /bin/reboot (ENOENT recovery fallback).
+Never reset or flush filesystems from SCI/AML callbacks. test-power profiles
+include QMP button injection; root profiles with LOG_DISK=1 verify saved logs.
+The N100 root target enables LOG_DISK: /recovery/bin/dmesg --record writes a
+new /var/log/kernel-NN.log (16 slots, 4 MiB each, fsync per batch). Archive logs
+from Linux before deleting them. A read-only fsck pass does not clear a dirty
+superblock; verify state explicitly before native writable admission.

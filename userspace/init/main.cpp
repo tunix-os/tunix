@@ -10,6 +10,8 @@ extern "C" void service_launch_tests();
 #include <tunix/process_info.h>
 #include <tunix/terminal_service.h>
 #include <stdio.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <string.h>
 #include "../services/supervisor.hpp"
 extern "C" void pthread_tests();
@@ -1474,6 +1476,8 @@ extern "C" int main(int argc, char** argv, char**) {
         const auto child = fork();
         check(child >= 0, "power authority fork");
         if (!child) {
+            if (tunix_power(TU_POWER_TAKE_BUTTON) != -1 || errno != EPERM)
+                _exit(5);
             if (confined) {
                 if (tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0))
                     _exit(2);
@@ -1717,6 +1721,40 @@ extern "C" int main(int argc, char** argv, char**) {
     else
         printf("init: compatibility startup failed errno=%d\n", errno);
 #endif
+#if TUNIX_LOG_DISK && TUNIX_ROOT_DISK
+    // Exclusive numbered files retain previous boots, including the last log
+    // after a forced reset. At most sixteen 4-MiB collectors' files are kept;
+    // Linux or an administrator archives/removes them explicitly.
+    if (access("/etc/tunix-root", F_OK) == 0 && (mkdir("/var/log", 0700) == 0 || errno == EEXIST)) {
+        char log_path[64]{};
+        bool available = false;
+        for (unsigned slot = 0; slot < 16; ++slot) {
+            snprintf(log_path, sizeof(log_path), "/var/log/kernel-%02u.log", slot);
+            if (access(log_path, F_OK) && errno == ENOENT) {
+                available = true;
+                break;
+            }
+        }
+        if (available) {
+            const auto logger = fork();
+            if (!logger) {
+                // Do not keep unrelated provider/supervision handles alive.
+                for (int fd = 3; fd < 256; ++fd)
+                    close(fd);
+                char name[] = "dmesg", option[] = "--record";
+                char* arguments[]{name, option, log_path, nullptr};
+                execve("/recovery/bin/dmesg", arguments, nullptr);
+                perror("init log collector");
+                _exit(1);
+            }
+            if (logger > 0)
+                printf("init: kernel log collector %s\n", log_path);
+            else
+                perror("init log collector fork");
+        } else
+            print("init: kernel log slots full; archive logs before next boot\n");
+    }
+#endif
     const auto interactive_child = fork();
     check(interactive_child >= 0, "interactive process fork");
     if (!interactive_child) {
@@ -1771,11 +1809,16 @@ extern "C" int main(int argc, char** argv, char**) {
 #endif
         fail("interactive process exec");
     }
+    pid_t button_child = -1;
     // Init remains the orphan reaper. PID 1 exiting is a fatal system error.
     for (;;) {
         int status;
         pid_t child;
         while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
+            if (child == button_child) {
+                button_child = -1;
+                print("init: power-button reboot returned; press again to retry\n");
+            }
             if (child == terminal_pid)
                 print("init: terminal service exited; endpoints closed, no automatic restart\n");
             if (compatibility.collected(child, status)) {
@@ -1798,6 +1841,23 @@ extern "C" int main(int argc, char** argv, char**) {
                           : "init: Bash exited abnormally\n");
             }
 #endif
+        }
+        // Physical button policy belongs in init, never SCI/AML callback context.
+        // Consume at most one coalesced request while a reboot child is active.
+        if (button_child < 0 && tunix_power(TU_POWER_TAKE_BUTTON) == 1) {
+            print("init: power button; launching /bin/reboot\n");
+            button_child = fork();
+            if (!button_child) {
+                char name[] = "/bin/reboot";
+                char* arguments[]{name, nullptr};
+                execve(name, arguments, nullptr);
+                if (errno == ENOENT)
+                    execve("/recovery/bin/reboot", arguments, nullptr);
+                perror("init power-button exec");
+                _exit(1);
+            }
+            if (button_child < 0)
+                perror("init power-button fork");
         }
         delay(100000000);
     }

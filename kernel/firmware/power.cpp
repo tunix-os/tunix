@@ -20,8 +20,17 @@ namespace {
 // Mount lifetimes and transitions share one sleepable control-plane lock. A
 // successful freeze keeps it until power-off, preventing a late writable mount.
 constinit thread::Mutex mutex;
+bool button_pending = false;
 Storage* storage[32]{};
 Controller* controllers[8]{};
+}
+
+void button_pressed() {
+    __atomic_store_n(&button_pending, true, __ATOMIC_RELEASE);
+}
+
+bool take_button() {
+    return __atomic_exchange_n(&button_pending, false, __ATOMIC_ACQ_REL);
 }
 
 bool add_controller(Controller& entry) {

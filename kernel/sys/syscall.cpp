@@ -9,6 +9,7 @@
 #include <kernel/smp.hpp>
 #include <kernel/power.hpp>
 #include <tunix/jump.h>
+#include <tunix/power.h>
 
 namespace kernel::user {
 namespace {
@@ -90,6 +91,8 @@ long dispatch(x86::InterruptFrame& frame) {
             if (p.credentials.user.effective != 0 || p.capability_mode)
                 return -TU_EPERM;
         }
+        if (a == TU_POWER_TAKE_BUTTON)
+            return p.pid == 1 ? long(power::take_button()) : -TU_EPERM;
         return power::request(unsigned(a));
     }
     case TU_SERVICE_CONTROL:

@@ -904,3 +904,89 @@ The copied test executable and temporary metadata backup were removed after
 verification. The small two-line `/tunix-write-20261103/proof` remains on TUNIX
 (`/mnt/tunix-write-20261103/proof` in this test payload). Linux is running, the
 partition is unmounted, and a final post-cleanup offline e2fsck also passed.
+
+## Installed ext2 root (2026-11-04)
+
+The existing TUNIX filesystem now contains the current OS tree and boot payload;
+no reformat was needed. The installer verified 74 entries (including every
+selected recovery member), hashes, modes, root ownership and symlink targets.
+Offline e2fsck passed before and after installation. Existing diagnostic payloads
+and the earlier persistence proof were preserved.
+
+`/etc/grub.d/42_tunix_root` supplies **Tunix (ext2 root)**, entry ID `tunix-root`.
+It searches for filesystem UUID `31e1a996-b8ff-421f-abbb-b4da237ad1eb` and
+chainloads `/tunix/installed/tunix-root.efi`. Linux remains the default; use
+`sudo grub-reboot tunix-root` before a Linux reboot for one-time selection.
+The older diagnostic entry remains separate. Rebuild and staging commands are
+in [NVMe](nvme.md); `/etc/tunix-install.json` records the installed inventory.
+
+Payload SHA-256
+`14d90bdf3179203acf33ce788bd63698d6446459b5e85577911ba5e57a999de0`
+booted with `verified root partition=3; bounded writes enabled` followed by
+`ext2 root active; devfs=/dev embedded=/recovery init=authenticated-embedded`.
+The USB shell read the disk marker, listed the installed commands and libraries,
+read the earlier persistence proof, and executed `/bin/sh` successfully.
+Init remains authenticated embedded code; applications use the writable disk root.
+
+The full host suite, GPR audit and a two-boot UEFI/KVM disk-root fixture passed;
+the latter also checked persisted bytes, executable contents, e2fsck and unchanged
+bytes outside the selected partition. Doxygen built without warnings.
+
+A native write to `/tmp/n100-root-proof` survived clean Tunix reboot. Linux
+verified its exact bytes through debugfs and offline e2fsck passed all five
+phases. A second native boot again reported the ext2 root active. The machine
+was left running with the installed USB shell; subsequent ordinary reboots still select Linux.
+Concise evidence is in `build/linkr/n100-root-verified.txt`; transcribed captures
+and temporary transfer files were deleted. This does not extend the earlier
+qualification to power-loss recovery or native writable S5.
+
+## USB disconnect diagnostics and power-button policy (2026-11-04)
+
+The mouse disconnect reproduction showed controller-wide containment after
+controller 1, slot 3 (VID 046d, PID c548) published three HID interfaces. The
+keyboard then stopped because containment withdraws every interface on that
+controller. The original message did not identify the rejected completion;
+new diagnostics retain its slot, endpoint, code, pointer, port status and phase.
+
+Payload `a190d7f8cbea1d172372a8599fa881b5fdad609fab4ffc88fd41bd28a092ad0d`
+adds init-owned physical power-button reboot policy and automatic bounded disk
+logging. Linux exposes `PNP0C0C:00`. The payload reached the USB shell and a live
+read confirmed `/var/log/kernel-00.log` contains kernel records. The user reproduced keyboard loss and confirmed that a short physical power
+button press cleanly returned the N100 to Linux. Offline e2fsck passed and the
+superblock state was 1. The 13,081-byte log transferred successfully with SHA-256
+`448e8a79a412b347b6fab7e39564af4a738fcfca79f0547172adef54758c42a9`.
+
+The saved failure was an owned transfer on controller 1, slot 3, endpoint 3:
+completion code 4, residual 64, pointer 0x54120, control 0x3038000, root port 2
+status 0x202a0, retiring=0. The port was already disconnected when the worker
+rejected the completion. This identifies the event-before-retirement race, and
+qualifies file-backed logging plus keyboard-independent physical reboot after
+USB containment.
+
+Fixed payload
+`18fb5a802066cd015cae9adf387405d2f772aa715e6a044a1e237662a58254cb`
+passed the same native mouse connect/disconnect test: controller 1, slot 3
+retired normally, while the keyboard remained usable. Both the user's `ls` and
+a Linkr-injected shell command completed afterward. This qualifies the observed
+root-port HID disconnect; it does not qualify arbitrary hub disconnect races or
+general recovery from unknown controller completions. Intel and AMD UEFI/KVM
+runtime tests also passed mouse removal with the keyboard remaining usable;
+the Intel hub fixture and host completion-policy replay passed.
+
+After a clean `/bin/reboot`, Linux recovered the 12,925-byte
+`/var/log/kernel-01.log` (SHA-256
+`1144059fe477029ed520fbe9e7b14952d871ab689bd7f94113655c4fc492a6e9`).
+It records normal slot retirement with no controller containment. Offline e2fsck
+passed all five phases and the superblock clean state was 1. The N100 was left
+in Linux after verification; the fixed Tunix payload remains installed.
+
+An initial retry stopped safely before init because the preceding forced reset
+left ext2's clean flag clear. `e2fsck -fn` returned zero for structural consistency
+but did not clear that flag; a normal Linux mount/unmount retained it. Offline
+`e2fsck -fp`, followed by read-only verification and an explicit clean-state read,
+restored admission without reformatting or bypassing Tunix's checks.
+
+UEFI/KVM root tests passed ordinary reboot, shutdown and ACPI-button-triggered
+reboot, including saved log readback, clean-state checks and e2fsck. NVMe two-boot
+persistence, unsupported-power BIOS checks, host tests and GPR audit also passed.
+See [power](power.md) and [kernel logging](kernel-log.md) for policy and limits.

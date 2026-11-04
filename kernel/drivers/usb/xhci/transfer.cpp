@@ -109,10 +109,12 @@ bool control(Controller& c, Controller::Device& device, Setup setup, size_t& act
             if (type == 34)
                 continue;
             if (c.persistent && type == 32 && ((event.control >> 16) & 31) != 1) {
-                if (!runtime_event(c, event))
+                if (!runtime_event(c, event) || device.retiring)
                     return false;
                 continue;
             }
+            if (retire_disconnected_transfer(c, device, event, device.ep0, 1))
+                return false; // Caller sees retiring; pending DMA remains pinned.
             const auto code = event.status >> 24;
             if (type != 32 || (event.control >> 24) != device.slot ||
                 ((event.control >> 16) & 31) != 1 || (event.control & 4) ||

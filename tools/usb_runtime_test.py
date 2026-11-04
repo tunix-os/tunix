@@ -41,7 +41,7 @@ def main():
                    '-device', 'qemu-xhci,id=usb,msi=on,msix=off',
                    *(['-device', 'usb-hub,id=hub,bus=usb.0,port=1,ports=4'] if args.hub else []),
                    '-device', 'usb-kbd,id=keys,bus=usb.0,port=' + ('1.1' if args.hub else '1'),
-                   '-device', 'usb-mouse,bus=usb.0,port=2', *iommu_flags(args.vendor),
+                   '-device', 'usb-mouse,id=mouse,bus=usb.0,port=2', *iommu_flags(args.vendor),
                    *uefi.flags(args, work)]
         if args.cpu_pm:
             command += ['-overcommit', 'cpu-pm=on']
@@ -96,6 +96,9 @@ def main():
                     return value
 
                 first_inventory = inventory()
+                # Removing another device must not close the still-connected
+                # keyboard on this controller. Do this after the generation
+                # checks below so their retirement counters remain meaningful.
                 for round in range(3):
                     generation = generations(text())[-1]
                     marker = f'report generation={generation} bytes=8 '
@@ -139,6 +142,14 @@ def main():
                         key(code)
                     wait(lambda t: '\nps2-ok\r\n' in t or '\nps2-ok\n' in t)
                     evidence['ps2_shared_service_shell'] = True
+                retired = text().count('slot retired controller=0')
+                qmp_commands(qmp, [('device_del', {'id': 'mouse'})])
+                wait(lambda t: t.count('slot retired controller=0') > retired)
+                key('ctrl-u')
+                for code in ['e','c','h','o','spc','m','o','u','s','e','minus','g','o','n','e','ret']:
+                    key(code)
+                wait(lambda t: '\nmouse-gone\r\n' in t or '\nmouse-gone\n' in t)
+                evidence['unrelated_mouse_removal'] = True
                 evidence['generations'] = generations(text())
                 evidence['passed'] = True
                 result.write_text(json.dumps(evidence, indent=2) + '\n')
