@@ -2010,7 +2010,8 @@ superblock; verify state explicitly before native writable admission.
 Internet address and numeric resolver APIs are documented in docs/network-addresses.md.
 Run test-libc-network and test-userspace after changing their parsing or ownership.
 Headers do not imply working Internet sockets. Stage 6 stack selection and proposed
-service integration are recorded separately in docs/network-stack-evaluation.md.
+service integration are recorded in docs/network-service-plan.md; it supersedes
+the initial lwIP recommendation with a proposed scalable native FreeBSD port.
 
 Read docs/random.md and docs/spawn.md before changing these APIs. Crypto lives
 in kernel/crypto; preserve the FreeBSD notice/provenance and consult LibreSSL

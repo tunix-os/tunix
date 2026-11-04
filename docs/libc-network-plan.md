@@ -1,7 +1,8 @@
 # Libc expansion and networking work plan
 
 Implementation note; not part of the Doxygen navigation. Approved scope for the
-current work includes Stage 5 and evaluation of existing stacks for Stage 6.
+current work has completed Stage 5. Stage 6's implementation plan is recorded as
+a scalable FreeBSD-derived service with io_uring-inspired native NIC queues.
 
 ## Completed stages 0–2
 
@@ -76,10 +77,10 @@ Doxygen builds without warnings. This is not protocol or native NIC qualificatio
    Kernel owns FD authority, readiness, lifetime and mediated fallback. Explicit
    scoped delegation replaces the NIC endpoint's current UID-0 client restriction.
 
-The user requested existing-stack evaluation first, with FreeBSD and Linux as
-references. Initial packet scope is ARP, IPv4, TCP and UDP. See
-[the stack evaluation](network-stack-evaluation.md) for the proposed engine and
-integration milestones; engine adoption is not yet implemented.
+The user expanded Stage 6 to a many-threaded native FreeBSD-derived stack,
+initially ARP, IPv4, TCP, UDP and ICMP. The [service proposal](network-service-plan.md)
+supersedes the initial lwIP recommendation and defines N0–N8 milestones. DNS and
+other resolver-provider work remain deferred beyond the initial protocol scope.
 
 ## Future validation guidance
 
