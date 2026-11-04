@@ -13,13 +13,16 @@ endpoint `ethernet`, and the same controlled launch/directory replacement protoc
 as EDU. Only init's active role can launch it. Ordinary exec does not grant the
 role. The controlled launch inherits no ambient descriptors or environment; the
 driver enters capability mode before publishing readiness. Its private endpoint
-accepts UID-0 clients that possess the connection directory and checks the service
-incarnation and increasing request sequence on every request.
+accepts UID-0 diagnostic clients with a connection directory and authenticated
+network-role delegates. Each protocol checks its provider/queue identity and
+increasing request sequences. Numeric UID 7 alone never grants network authority.
 
 The profile reserves one 32-KiB DMA arena, one DMA object and one IRQ route per
-instance. Two role slots allow an old retired-but-held instance and its replacement;
-there is only one NIC binding in the initial fixture. Quarantine keeps both the
-resource charge and binding unavailable. The legacy experimental EDU manager does
+instance. Four role slots cover two reviewed NIC bindings with up to two retained
+instances per device. Device partitions are keyed by role and catalog epoch/record;
+their charges survive grant release until final process reclamation. Quarantine
+keeps the resource charge and device binding unavailable. The normal interactive
+launcher still supplies one NIC; the explicit multi-NIC fixture supplies two. The legacy experimental EDU manager does
 not enumerate or grant NIC bindings.
 
 The reviewed provider matches `8086:10d3`, class `020000`, revision 0. All four
@@ -66,7 +69,7 @@ and payloads; this is a driver-development interface, not network isolation poli
 
 One client is serviced at a time. TX/RX waits have a three-second deadline and also
 observe the stop pipe. Invalid RX completion or uncertain TX exits the service;
-kernel retirement owns cleanup. There is no shared packet pool, scatter/gather,
+kernel retirement owns cleanup. The copied path has no scatter/gather,
 offload, VLAN/jumbo support, RSS/multiqueue, interrupt moderation tuning, packet
 scheduler or performance claim. Blocking receive deliberately serializes this
 minimal endpoint; future client concurrency should use explicit bounded queueing.
@@ -141,16 +144,135 @@ startup and the interactive prompt. `test-nic-production` and its UEFI variant
 boot with all lab/test modes disabled and execute `nic-info` from Bash through
 PS/2 input. Use `IOMMU_TEST_VENDOR=amd` or `intel` and run VMs sequentially.
 
-## N2 transport foundations
+## Protected shared transport
 
-The private NIC ledger, shared-ring view and control decoder are implemented under
-`userspace/services/network/`; see [network runtime](network-runtime.md). They are
-not connected to the live endpoint yet. Controlled multi-NIC admission, scoped
-network-role delegation, protected mapping enrollment and shared-queue traffic
-remain N2 work. The existing copied endpoint and its authority policy remain in use.
+The signed `network-srv` (role 8, UID/GID 7) receives one or two NIC scopes through
+`START_NETWORK`. It creates one owner thread per interface; each NIC retains a
+separate driver process, DMA domain and private arena. Normal init does not start
+this service yet. The current executable qualifies the transport and accepts
+supervisor attachment probes; Internet protocols and socket policy start in N3.
 
-`test-e1000-queue` exercises the production descriptor engine with four simultaneous
-TX slots, independent payloads, full-queue refusal, wrap, terminal errors and RX
-validation under ASan/UBSan. The live BIOS/UEFI NIC fixtures exercise the extracted
-engine through the existing sequential endpoint; they do not yet qualify concurrent
-hardware TX or the new shared transport.
+The driver implements 16-entry TX and RX SQ/CQ lanes, up to 16 registered intervals
+per lane, and four outstanding hardware TX descriptors. Ring and cancellation
+records are defined in `userspace/services/network/nic_contract.hpp`; the reusable
+client, mappings and owner ledger live beside it. Driver control/packet dispatch
+is in `userspace/services/nic/shared.hpp`. No per-packet allocation or central
+cross-interface packet lock is used. Registration and enrollment are fallible,
+bounded setup operations, outside the packet loop.
+
+### Enrollment and mapping lifetime
+
+`TU_SERVICE_NIC_QUEUE` creates six distinct, zeroed shared objects per lane: SQ
+records, producer and consumer cursors, then CQ records and both cursors. The
+kernel assigns a nonrecycled bundle identity and binds it to exact network/driver
+process incarnations and image epochs. CREATE requires the delegated NIC scope;
+ATTACH requires a matching kernel-authenticated accepted transport. A packet ID,
+PID, UID, or foreign NIC's bundle ID cannot authorize attachment. SETUP references
+this admitted bundle and transfers no descriptors, preserving the existing
+four-descriptor ancillary limit.
+
+Each side receives ordinary shared mappings with immutable access ceilings:
+network writes SQ records/producer and CQ consumer; driver writes the other
+objects. No object FDs are exported, so the other side cannot create writable
+aliases. `mprotect` cannot raise these ceilings or add execution. Buffer objects
+are separate: the driver accepts fixed native shared objects up to 64 KiB, verifies
+bounds/rights and rejects overlapping registrations, including aliases across
+lanes. TX handles are attenuated to read-only mapping authority before transfer.
+Resizable named/SysV memory is not admitted as a registered packet object.
+
+The broker allows 16 retained bundles globally and four per network incarnation.
+The compiled network role's native shared allocation/enrollment may use up to 64
+objects per UID; ordinary allocation remains limited to 16. The global limit is
+still 64 objects/64 MiB, with 16 MiB per UID. This is a bounded initial two-interface
+profile, not an unlimited NIC or memory promise.
+
+Mapping references pin backing independently of broker references. RELEASE or
+peer death cannot free pages underneath a surviving mapping. Exec/exit withdraws
+the process's bundle membership; old identities never attach to replacements.
+Failed exports unwind their aliases, checking backing identity under the VM
+transaction before unmapping so unrelated replacements are preserved. These NIC
+mappings are not terminal-style inert-VA bindings: their single local owner must
+stop/join its users before unmapping. Abandonment closes the control connection,
+releases local aliases and never fabricates completion or replays unknown work.
+Peer aliases retain backing and quota charges until the peer retires them/exits.
+
+### Packet/control progress and retirement
+
+The authenticated seqpacket connection carries SETUP, REGISTER/UNREGISTER, CANCEL,
+DRAIN, CLOSE and typed statistics. Packet bytes travel through registered shared
+storage. One-byte scan hints coalesce notifications; the driver scans bounded
+work before parking on control/IRQ/stop readiness. A full notification channel
+already contains a wakeup. Deferred DRAIN continues accepting hints so CQ credit
+returns can wake it; callers must keep draining completions while waiting.
+
+The owner privately snapshots and validates SQEs/cursors. It reserves a terminal
+CQ credit before admission, never overwrites unread CQEs, and returns buffers only
+through terminal results/confirmed whole-queue retirement. Queued cancellation
+produces ECANCELED; committed TX returns EALREADY and completes normally or with
+its actual hardware error. TX completion is not remote delivery. DRAIN seals its
+exact published fence and waits for terminal results to be consumed. CLOSE cancels
+uncommitted work and waits for outstanding private TX descriptors before releasing
+CPU mappings. Unknown framing/cursors or uncertain hardware completion exits the
+driver and invokes the existing kernel grant-retirement/quarantine path.
+
+RX starvation drops/counts frames while TX/control continue. Bounded batches
+prevent an RX flood from monopolizing the owner. TX copies into the private DMA
+arena before commitment; RX copies out after validated hardware completion.
+Shared packet pages are never directly exposed to NIC DMA. Native SIMD memcpy
+selection remains available for userspace copies. Zero-copy DMA, offloads,
+multiqueue/RSS, adaptive moderation and measured throughput tuning are later work.
+
+### Delegation and replacement
+
+`START_NETWORK` accepts only original NIC supervisor scopes owned by the active
+init supervisor. Duplicate device identities, including aliased handles, fail.
+Startup FDs are publication/stop/ready at 3/4/5 and one or two NIC scopes at 6/7.
+The scopes are process/image-bound, nontransferable and mandatory CLOEXEC; they
+provide lookup, not publication, restart, re-delegation, PCI, MMIO or DMA authority.
+Network threads are supported; fork/cross-process VM or file-table sharing is not.
+
+Delegated connect requires nonblocking setup, with image-gated endpoint publication.
+`TUNIX_SO_SERVICE_PEER` reports immutable role/incarnation/image/provider metadata.
+A network supervisor connection has the distinct SUPERVISOR flag and authenticated
+init identity. Both kinds of protected transport are nontransferable/CLOEXEC.
+Private supervisor requests cannot be authenticated by UID alone.
+
+A supervisor directory retains the device's catalog epoch/record. RESTART_DEVICE
+can choose only that binding after current isolation and retirement checks, even
+when another NIC is free. Per-device instance charges survive grant release until
+final process reclamation, preventing one failed card from consuming its peer's
+replacement slots. Delegated snapshots stay bound to the old provider; they never
+follow the supervisor's replacement automatically.
+
+`DELEGATE_NIC` / `tunix_service_delegate_nic` explicitly installs a fresh scope in
+an existing network process and returns its recipient FD number to init. It holds
+image gates in the sole init-to-network order and publishes only after successful
+result copyout. Init then notifies the authenticated network control endpoint.
+A fresh scope establishes a new attachment, not continuation or replay of the old
+queue. Active sibling interfaces retain their identities and work independently.
+
+### Validation
+
+`test-network-nic-queue` runs the private ledger/ring/parser under ASan/UBSan;
+`test-network-nic-queue-tsan` adds concurrent host race coverage. The same ring
+fixture runs in `test-userspace`. `test-network-nic-transport` runs the production
+owner/control loop with simulated hardware completions under ASan/UBSan, including
+TX errors, cancellation, deferred drain hints and malformed-cursor retirement.
+
+`make -j32 test-nic-multi` and `test-nic-multi-uefi` run normal boot-owned protection
+with two e1000e devices on separate ACS groups/domains. Select `IOMMU_TEST_VENDOR=
+intel` or `amd`; `NIC_TEST_MULTI_UNIT=1` places the NICs on separate emulated engines.
+Run VMs sequentially. Each run verifies 160 shared data frames, 20 starvation
+frames and 80 copied regression frames on isolated host socket peers. No host NIC,
+TAP or external network is used. The runner requires signed-role evidence, exact
+packet contents, live isolation, peak four hardware TX slots and lifecycle markers;
+it retains command JSON, ACS readback, serial and frame records under BUILD_DIR.
+
+Coverage includes one/two-interface launch, failed-copyout rollback beyond the
+object budget, wrong-driver queue rejection, readonly cursor ceilings, full CQ,
+RX starvation, cancellation after hardware commitment, delayed CQ consumption
+during DRAIN, and joined registration/mapping retirement. It kills one driver
+with posted RX while the other carries shared traffic, verifies retained backing
+without invented completion, and attaches a replacement through fresh delegation.
+Copied-path checks additionally restart the second card while the first is free.
+These are functional KVM results, not physical NIC or throughput qualification.

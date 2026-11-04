@@ -41,7 +41,7 @@ The subsystem split is recorded in [the hybrid architecture](userspace-kernelspa
 The initial service authority uses compiled kernel role policy, with
 build-signed executable identity and controlled launch. A userspace policy daemon
 and manager hierarchy are deferred. The kernel verifies Ed25519/SHA-512 identity records for immutable embedded
-init, EDU, NIC, terminal, input, compatibility and stream-srv images before
+init, EDU, NIC, terminal, input, compatibility, stream-srv and network-srv images before
 userspace starts; compiled role ceilings are also validated before startup.
 Controlled launch binds service instances to process/image lifetimes and enforces
 retained-instance and device-resource limits. Ordinary exec/fork acquires no role.

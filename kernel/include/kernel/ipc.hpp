@@ -1,5 +1,7 @@
 #pragma once
 #include <kernel/poll.hpp>
+#include <tunix/network_service.h>
+#include <kernel/service_device_identity.hpp>
 #include <kernel/vfs.hpp>
 
 namespace kernel::user {
@@ -27,13 +29,24 @@ void semaphore_exit(user::Process& process);
 // Returns two owning endpoint references. The caller publishes or drops both.
 long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]);
 void set_peer(vfs::File& unpublished, const tunix_ucred& peer);
+long nic_buffer_map(int, bool, uint64_t&, uint64_t&, uint32_t&);
+long network_delegate(uintptr_t);
+long nic_queue_control(unsigned, uintptr_t);
+void nic_queues_retire(user::Process&);
+long service_peer(int descriptor, tunix_service_peer&);
+void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer);
 // Before publication only. Server endpoints of a controlled service cannot
 // survive exec; anonymous transports already prohibit descriptor transfer.
 void bind_service_transport(vfs::File& unpublished);
 long create_service_scope(user::Process& publisher, vfs::File*& publication,
                           vfs::File*& connection);
+// Trusted launch only: snapshot an original supervisor's NIC scope for one
+// unpublished network recipient. No authority to publish, restart or redelegate.
+long create_nic_delegation(user::Process& recipient, int source, vfs::File*& result,
+                           service_instance::DeviceIdentity& device);
 // Caller image lock serializes replacements by the exact original supervisor.
-long prepare_service_restart(int descriptor, uint32_t role, vfs::File*& retained);
+long prepare_service_restart(int descriptor, uint32_t role, vfs::File*& retained,
+                             service_instance::DeviceIdentity& device);
 void replace_service_scope(vfs::File& retained, vfs::File& prepared);
 long service_query(int descriptor, uintptr_t output);
 // Explicit connection capability, returning a pinned exact active provider.

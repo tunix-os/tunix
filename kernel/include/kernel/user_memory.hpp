@@ -121,7 +121,7 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
 struct SharedObject;
-SharedObject* create_shared(size_t bytes, uint32_t uid, long& error);
+SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, unsigned object_limit = 16);
 void retain_shared(SharedObject& object);
 void release_shared(SharedObject& object);
 size_t shared_size(const SharedObject& object);
@@ -142,6 +142,11 @@ long seal_shared(SharedObject& object, unsigned seals);
 long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                 SharedObject& object, size_t offset, unsigned allowed,
                 const SharedAttachment* attachment = nullptr, bool beyond_eof = false);
+/** Roll back only aliases of the expected object under one topology transaction.
+ * Concurrent replacement with unrelated backing is left untouched. A false result
+ * retains any remaining mapping pins until its owner unmaps or exits.
+ */
+bool unmap_shared_if(Space&, uintptr_t, size_t, uint64_t identity);
 long detach_shared(Space& space, uintptr_t address);
 long unmap_checked(Space& space, uintptr_t address, size_t bytes);
 

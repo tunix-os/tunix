@@ -309,7 +309,17 @@ active-role dlopen refusal is libc policy; native VM still allows anonymous
 executable mappings under W^X. Privileged operations must always enforce kernel
 role/grant ceilings independently of which code a service executes.
 Signed roles are init=1, EDU=2, NIC=3, terminal=4, input=5, compatibility=6
-and stream=7. The opt-in stream fixture uses the existing controlled provider
+stream=7 and network=8. The network bootstrap receives process/image-bound NIC
+scopes through START_NETWORK, never device grants. Read docs/nic.md before changing
+its delegated-peer attestation, mandatory CLOEXEC or fork refusal. Queue CREATE/
+ATTACH binds six kernel-created objects with immutable per-peer mapping ceilings;
+shared backing pins outlive peer loss. DELEGATE_NIC requires init-to-network image
+lock ordering and explicit notification, never silent retargeting. Run the host
+NIC transport tests and test-nic-multi[-uefi] on both IOMMUs, with and without
+NIC_TEST_MULTI_UNIT=1. NIC data workers allocate nothing and continue accepting
+scan hints while DRAIN waits for CQ consumption. Normal boot
+does not start the network bootstrap; test-nic-multi[-uefi] covers it.
+The opt-in stream fixture uses the existing controlled provider
 and scoped connection-directory factory. Run test-service-stream[-uefi] for its
 shared/copied, transfer, confinement, crash/restart and delayed-pointer tests.
 Service mappings also back USB input; preserve inert fork inheritance and the
@@ -2040,3 +2050,11 @@ primitives. The e1000_queue.hpp engine is used by the existing copied NIC endpoi
 run test-e1000-queue and sequential test-nic[-uefi] with both IOMMU vendors after
 descriptor changes. Multi-NIC admission/delegation and shared hardware traffic
 remain N2 work, not coverage supplied by the same-process ring harness.
+
+Controlled hardware supervisor directories retain exact catalog epoch/record
+identity across restart; never replace this with policy-only free-device selection.
+The service ledger's per-device retained slots survive grant release until final
+process reclamation. NIC has four role slots for two bindings, two retained slots
+per binding. `test-nic-multi[-uefi]` checks two copied endpoints on separate DMA
+domains, paired concurrent traffic, exact-device restart and independent driver
+loss on both IOMMUs. Shared NIC queue enrollment/delegation remains separate N2 work.

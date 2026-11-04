@@ -33,6 +33,11 @@ int main() {
     assert(stream.instances == 2 && !stream.device_count && !stream.launch_count &&
            !stream.endpoint_count && !stream.per_instance.filesystem_instances);
     assert(!may_launch(stream, Role::init) && !may_launch(stream, Role::terminal));
+    const auto& network = *lookup(Role::network);
+    assert(may_launch(init, Role::network) && valid_launch(network, *launch(Role::network)));
+    assert(network.instances == 2 && !network.device_count && !network.launch_count &&
+           !network.endpoint_count && !network.total.device_grants && !network.total.dma_bytes);
+    assert(!may_launch(network, Role::nic_driver) && !may_launch(network, Role::network));
     const Role test_launches[]{Role::edu_driver};
     init.launches = test_launches;
     init.launch_count = 1;

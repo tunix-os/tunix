@@ -1,7 +1,9 @@
 # Network owner-runtime foundations
 
 N1 supplies internal building blocks under `userspace/services/network/`. It does
-not start a network service, expose Internet sockets, or process NIC traffic yet.
+not itself start a network service, expose Internet sockets, or process NIC traffic.
+N2 adds a separate controlled startup probe, documented in [NIC services](nic.md);
+that probe does not yet drive these owner queues.
 These objects live inside one trusted service process. They are not the shared
 NIC wire ABI and must not be mapped writable by an untrusted peer.
 
@@ -54,8 +56,8 @@ bounded deferred-reclaim list. Only the allocator owner calls `collect` to recyc
 slots. This keeps reuse under owner control without synchronous cross-owner calls.
 A closed pool cannot allocate or publish; existing pins still work. Shutdown is
 close, drain/join all users, release all pins, collect, verify live==0, then destroy.
-There is no DMA retirement contract here: N2 must independently retain device
-backing whenever CPU/device access cannot be proved finished.
+There is no DMA retirement contract in this pool. The NIC transport separately
+retains device backing whenever CPU/device access cannot be proved finished.
 
 Capacity and byte size are template-selected profile bounds, not public ABI limits.
 Backing is supplied by the enclosing object's lifetime; there is no per-packet heap
@@ -97,10 +99,10 @@ that loop is a deterministic test driver, not the future service idle policy.
   existing hardware-wait qualification independently of this virtual-clock harness.
 
 These are correctness tests, not NIC throughput, flow scalability or hardware
-performance evidence. Internet protocol and hostile shared-ring validation remain
-N2 and later stages.
+performance evidence. The NIC tests below qualify hostile shared-ring behavior;
+Internet protocol validation belongs to N3 and later stages.
 
-## NIC transport primitives (N2 in progress)
+## NIC transport primitives (N2)
 
 `nic_queue.hpp` supplies a private registration table and one queue ledger.
 Registrations retain caller-owned backing by trusted object identity and interval;
@@ -118,7 +120,7 @@ admission without releasing live leases. `reclaim_retired` is a trusted-owner
 operation requiring observable closure, joined CPU users and proven device drain;
 it is not a peer operation or timeout escape hatch. Uncertain retirement retains
 both the ledger and its backing. Current table searches are bounded linear scans;
-these primitives make no throughput/scaling claim before transport integration.
+these bounded searches make no measured throughput/scaling claim.
 
 `nic_ring.hpp` reads acquired producer cursors and snapshots each SQE before
 validation. It never derives private slot indices from peer IDs. CQ consumption is
@@ -143,5 +145,8 @@ framing, cross-attachment identity rejection, CQ pressure/reordering, cancellati
 closed-but-retained buffers and cursor wrap/corruption under ASan/UBSan. Its two
 threads transfer 4,096 requests through the ring adapter; the same fixture runs
 under `test-userspace`. `test-network-nic-queue-tsan` adds host ThreadSanitizer.
-These are same-address-space mapped-view tests, not cross-process mapping,
-capability delegation, DMA retirement or concurrent multi-NIC qualification.
+These unit fixtures use same-address-space views. Cross-process enrollment,
+capability delegation, live DMA retirement and concurrent NIC qualification use
+`test-nic-multi[-uefi]`; see [the protected transport](nic.md#protected-shared-transport).
+`test-network-nic-transport` additionally runs the production driver control/owner
+loop under ASan/UBSan with injected hardware errors and malformed retirement.

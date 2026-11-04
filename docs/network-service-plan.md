@@ -104,8 +104,8 @@ multiport driver need not pretend to be several processes.
   Replacement requires fresh admission and a new generation, with old quarantined
   backing still charged until retirement is proved.
 
-N2 must replace the current one-binding/two-role-slot fixture policy with bounded
-multi-instance admission, per-device supervision and replacement headroom. Retained
+N2 now has bounded two-NIC admission, exact-device supervision and per-device
+retained-instance/replacement headroom, qualified through copied and shared endpoints. Retained
 old instances cannot evade quotas; one quarantined device must not consume another
 device's reserved restart budget. Boot with at least two NICs and independent
 drivers, exercise concurrent traffic, then kill/restart one while verifying the
@@ -327,38 +327,37 @@ N0 is complete as a source-selection and native contract design stage. The pinne
 upstream review and exact NIC/socket record drafts are indexed by
 `third_party/freebsd-net/PORTING.md`. `make test-network-contracts` checks hashes,
 classification drift and native/host wire layouts. No packet stack is linked;
-protocol qualification remains N2–N8 work.
+Internet protocol qualification remains N3–N8 work.
 
 N1 is complete as a private runtime foundation: bounded ownership-transfer queues,
 reserved completion credits, sharded immutable packet pins with owner reclamation,
 and indexed owner timers. The two-owner virtual-clock harness exercises exhaustion,
 stale identities, retained readers and allocation-free shutdown. Contracts and
-limits live in `docs/network-runtime.md`; no network service or NIC traffic starts
-yet. Validation passed host ASan/UBSan and ThreadSanitizer, the full host suite,
+limits live in `docs/network-runtime.md`; N1 itself starts no service or NIC traffic. Validation passed host ASan/UBSan and ThreadSanitizer, the full host suite,
 native userspace tests, BIOS required-MWAITX/AUTO/masked service profiles and UEFI
 required-MWAITX service execution on the 9950X. This is functional coverage, not
-network throughput evidence. N2 next connects these primitives to admitted drivers
-and the existing event-wait mechanism.
+network throughput evidence. N2 supplies the protected NIC transport; N3 will
+connect packet owners to the Internet protocols.
 
-N2 is in progress. Its private registration/credit/cancellation ledger, shared-ring
-view and exact control decoder have host/native fixtures. The existing NIC driver
-now uses a nonblocking descriptor engine with four independent TX buffers, while
-the copied endpoint remains sequential. Next: trusted mapping enrollment and
-network-role delegation, per-device admission/restart reservations, asynchronous
-shared endpoint integration, then two-driver crash/restart and both-IOMMU coverage.
-Do not treat the foundational ring tests or legacy single-NIC tests as N2 completion.
-The foundation passed ASan/UBSan, host ThreadSanitizer, native userspace, the full
-host suite, required-MWAITX/AUTO/masked service profiles and required-MWAITX UEFI.
-The refactored copied NIC path passed BIOS/UEFI traffic and replacement tests on
-both emulated IOMMUs. No physical NIC or concurrent hardware TX claim follows.
+N2 is complete. Controlled role-8 launch and explicit live-process re-delegation
+bind independent NIC scopes to exact process/image/provider identities. Kernel
+CREATE/ATTACH supplies six protected objects per SQ/CQ lane; SETUP transfers no
+object handles, preserving the four-descriptor ancillary limit. Shared packet
+registration, bounded asynchronous RX/TX, cancellation, deferred drain, close and
+statistics are integrated with the e1000e descriptor engine. Each interface has
+one owner and four hardware TX slots; ordinary normal boot still runs no Internet
+stack. Contracts, bounds and lifecycle rules are consolidated in `docs/nic.md`.
 
-Admission integration must preserve exact device identity across replacement:
-`device::service_grant` currently picks any free binding matching the policy, while
-the supervisor restart path retains endpoint identity but no selected device key.
-Extend the trusted supervisor binding and grant selection together; merely raising
-role slots or fixture device counts would permit retargeting another card. Keep
-per-device retained-instance/restart reservations through final process reclamation,
-not only grant release, so zombies on one device cannot exhaust another's headroom.
+The N2 acceptance matrix passed BIOS/UEFI on AMD-Vi and VT-d, each with one and two
+IOMMU engines. Every run validated 160 shared frames, 20 starvation frames and 80
+copied frames, foreign-interface rejection, failed-export rollback beyond the
+object budget, full CQ, committed/queued cancellation, delayed-consumer drain,
+forced peer loss with concurrent unaffected traffic, and fresh replacement. Host
+ASan/UBSan covers the production control/owner loop and packet state machines;
+ThreadSanitizer covers the concurrent ring/runtime fixtures. Native userspace,
+required-MWAITX/AUTO/masked waits, UEFI required-MWAITX, stream-service and legacy
+NIC regressions also passed. This is functional KVM evidence on the 9950X, not
+physical NIC qualification or a throughput/scaling measurement.
 
 Each milestone ends with tests, concise contract documentation and a reviewable
 commit. Integration work is intentionally larger than the earlier Stage 6 plan.

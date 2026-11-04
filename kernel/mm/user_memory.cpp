@@ -1409,14 +1409,14 @@ SpinLock shared_budget_lock;
 unsigned shared_objects;
 size_t shared_pages;
 
-bool charge_shared(uint32_t uid, size_t pages) {
+bool charge_shared(uint32_t uid, size_t pages, unsigned object_limit) {
     LockedIrq guard(shared_budget_lock);
     if (shared_objects == 64 || pages > 16384 - shared_pages)
         return false;
     SharedCharge* empty = nullptr;
     for (auto& charge : shared_charges) {
         if (charge.objects && charge.uid == uid) {
-            if (charge.objects == 16 || pages > 4096 - charge.pages)
+            if (charge.objects >= object_limit || pages > 4096 - charge.pages)
                 return false;
             ++charge.objects;
             charge.pages += pages;
@@ -1449,13 +1449,13 @@ void uncharge_shared(uint32_t uid, size_t pages) {
 }
 }
 
-SharedObject* create_shared(size_t bytes, uint32_t uid, long& error) {
+SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, unsigned object_limit) {
     error = -TU_EINVAL;
     if (bytes > 4096 * 4096)
         return nullptr;
     const size_t pages = (bytes + 4095) / 4096;
     error = -TU_ENFILE;
-    if (!charge_shared(uid, pages))
+    if (!charge_shared(uid, pages, object_limit))
         return nullptr;
     error = -TU_ENOMEM;
     auto* storage = memory::allocate(sizeof(SharedObject), alignof(SharedObject));
@@ -1896,6 +1896,17 @@ long unmap_checked(Space& space, uintptr_t address, size_t bytes) {
              address + bytes < attachment.address + attachment.bytes))
             return -TU_EINVAL;
     return unmap_locked(space, address, bytes, false) ? 0 : -TU_ENOMEM;
+}
+
+bool unmap_shared_if(Space& space, uintptr_t address, size_t bytes, uint64_t identity) {
+    if (!identity || !page_range(address, bytes)) return false;
+    Guard guard(space);
+    if (!space.regions.covered(address, address + bytes)) return false;
+    for (auto* region = space.regions.first_overlap(address, address + bytes);
+         region && region->begin < address + bytes; region = space.regions.lower_bound(region->end))
+        if (region->kind != RegionKind::ordinary || !region->backing->shared ||
+            shared_identity(*region->backing->shared) != identity) return false;
+    return unmap_locked(space, address, bytes, false);
 }
 
 long detach_shared(Space& space, uintptr_t address) {
@@ -2549,6 +2560,13 @@ bool shared_fault_result_self_test() {
         ok = ok && !copy_from(*space, &value, uintptr_t(address), sizeof(value));
         object->bytes = 4096;
         ok = ok && resolve_fault_result(*space, uintptr_t(address), 4) == FaultResult::resolved;
+        const auto identity = shared_identity(*object);
+        ok = ok && !unmap_shared_if(*space, address, 4096, identity + 1) &&
+             unmap_shared_if(*space, address, 4096, identity) &&
+             map_anonymous(*space, address, 4096, read | write) == uintptr_t(address) &&
+             !unmap_shared_if(*space, address, 4096, identity);
+        value = 0x12345678;
+        ok = ok && copy_to(*space, address, &value, sizeof(value));
     }
     release_space(*space);
     release_shared(*object);

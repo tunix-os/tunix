@@ -1012,7 +1012,7 @@ test-service-policy: $(BUILD_DIR)/tests/service_policy_test $(BUILD_DIR)/kernel/
 test: test-service-policy
 
 SERVICE_INSTANCE_SOURCES := tests/service_instance_test.cpp kernel/security/service_instance.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
-$(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_device_identity.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_INSTANCE_SOURCES) -o "$@"
@@ -2011,3 +2011,17 @@ $(BUILD_DIR)/tests/e1000_queue_test: tests/e1000_queue_test.cpp userspace/servic
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 test: test-e1000-queue
+
+.PHONY: nic-multi-images test-nic-multi test-nic-multi-uefi
+nic-multi-images: check-qemu
+	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/nic-multi" IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 NIC_LAB=0 NIC_BOOT_TEST=1 NIC_MULTI_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+test-nic-multi test-nic-multi-uefi: nic-multi-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --multi $(if $(filter 1,$(NIC_TEST_MULTI_UNIT)),--multi-unit) --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-multi/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-multi/results"
+
+.PHONY: test-network-nic-transport
+test: test-network-nic-transport
+test-network-nic-transport: $(BUILD_DIR)/tests/network_nic_transport_test
+	$<
+$(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/shared.hpp $(wildcard userspace/services/network/*.hpp) include/tunix/nic_queue.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

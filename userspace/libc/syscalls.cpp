@@ -1,4 +1,6 @@
+#include <tunix/nic_queue.h>
 #include <tunix/event.h>
+#include <tunix/network_service.h>
 #include <tunix/service_io.h>
 #include "service_dispatch.hpp"
 #include <tunix/compatibility.h>
@@ -1259,4 +1261,18 @@ extern "C" int tunix_stream_open(int scope, unsigned flags) {
 }
 extern "C" long tunix_stream_service(unsigned operation, struct tunix_stream_message* message) {
     return call(TU_SERVICE_CONTROL, TU_SERVICE_STREAM, operation, pointer(message));
+}
+
+extern "C" int tunix_service_delegate_nic(struct tunix_network_delegate* request) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_DELEGATE_NIC, 0, pointer(request)));
+}
+
+extern "C" int tunix_nic_queue_control(unsigned operation, struct tunix_nic_queue* request) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_NIC_QUEUE, operation, pointer(request)));
+}
+
+int tunix_service_start_network(const struct tunix_network_launch* input,
+                                           struct tunix_service_launch* output) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_NETWORK, TU_ROLE_NETWORK,
+                    pointer(output), pointer(input)));
 }

@@ -46,7 +46,7 @@ public:
         switch (header.operation) {
         case ControlOperation::setup:
             payload = sizeof(Setup);
-            expected_handles = 6;
+            expected_handles = 0; // Six objects are already bound by kernel enrollment.
             break;
         case ControlOperation::register_buffer:
             payload = sizeof(RegisterBuffer);
@@ -59,6 +59,7 @@ public:
         case ControlOperation::drain:
             payload = sizeof(Cancel);
             break;
+        case ControlOperation::query:
         case ControlOperation::close:
             break;
         default:
@@ -87,6 +88,7 @@ public:
             if (result.cancel.reserved)
                 return fail();
             break;
+        case ControlOperation::query:
         case ControlOperation::close:
             break;
         }

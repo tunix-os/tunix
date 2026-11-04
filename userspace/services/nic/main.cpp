@@ -1,10 +1,12 @@
 #include "protocol.hpp"
 #include "e1000_queue.hpp"
+#include "shared.hpp"
 #include <tunix.h>
 #include <tunix/capability.h>
 #include <tunix/device.h>
 #include <tunix/ipc.h>
 #include <tunix/service.h>
+#include <tunix/network_service.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <poll.h>
@@ -140,44 +142,97 @@ extern "C" int main(int argc, char** argv, char** env) {
     check(write(5, &ready, 1) == 1, "NIC readiness");
     close(5);
     int client = -1;
+    bool delegated_client = false, shared_client = false;
+    Shared shared(instance);
     uint64_t last = 0;
     for (;;) {
-        pollfd events[]{{4, POLLIN, 0}, {listener, POLLIN, 0}, {client, POLLIN, 0}};
-        const auto count = poll(events, 3, -1);
+        if (shared_client && !shared.tick(device.queue)) break;
+        if (shared_client && client >= 0 && !shared.flush(client)) break;
+        pollfd events[]{{4, POLLIN, 0}, {listener, POLLIN, 0},
+                         {client, short((!shared_client || shared.input() ? POLLIN : 0) |
+                                        (shared_client && shared.output() ? POLLOUT : 0)), 0},
+                         {shared_client ? device.irq : -1, POLLIN, 0}};
+        const auto count = poll(events, 4, -1);
         if (count < 0 && errno == EINTR)
             continue;
         check(count > 0, "NIC dispatcher poll");
         if (events[0].revents)
             break;
+        if (events[3].revents) {
+            auto status = request(TUNIX_DEVICE_STATUS);
+            if (!call(device.irq, status) || status.state != TUNIX_DEVICE_ACTIVE || !status.sequence) break;
+            const auto sequence = status.sequence;
+            status = request(TUNIX_DEVICE_ARM); status.argument = sequence;
+            if (!call(device.irq, status)) break;
+            ++device.interrupts;
+        }
         if (events[1].revents & POLLIN) {
             const int accepted = tunix_service_accept(listener, SOCK_NONBLOCK);
             if (accepted >= 0) {
                 ucred peer{};
                 socklen_t bytes = sizeof(peer);
+                tunix_service_peer delegation{};
+                socklen_t delegation_bytes = sizeof(delegation);
+                const bool authorized =
+                    !getsockopt(accepted, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &delegation,
+                                &delegation_bytes) &&
+                    delegation_bytes == sizeof(delegation) && delegation.role == TU_ROLE_NETWORK &&
+                    delegation.flags == TUNIX_SERVICE_PEER_DELEGATED && delegation.incarnation &&
+                    delegation.image && delegation.provider == instance;
                 if (client >= 0 || getsockopt(accepted, SOL_SOCKET, SO_PEERCRED, &peer, &bytes) ||
-                    bytes != sizeof(peer) || peer.uid != 0)
+                    bytes != sizeof(peer) || (peer.uid != 0 && !authorized))
                     close(accepted);
                 else {
                     client = accepted;
+                    delegated_client = authorized;
+                    shared_client = false;
                     last = 0;
                 }
             }
         }
-        if (client < 0 || !events[2].revents)
+        if (client < 0 || !(events[2].revents & (POLLIN | POLLHUP | POLLERR)) ||
+            (shared_client && !shared.input()))
             continue;
         uint8_t message[max_message];
         iovec vector{message, sizeof(message)};
+        alignas(cmsghdr) uint8_t ancillary[CMSG_SPACE(4 * sizeof(int))]{};
         msghdr msg{};
         msg.msg_iov = &vector;
         msg.msg_iovlen = 1;
-        const auto bytes = recvmsg(client, &msg, MSG_DONTWAIT);
+        msg.msg_control = ancillary;
+        msg.msg_controllen = sizeof(ancillary);
+        const auto bytes = recvmsg(client, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
         if (bytes < 0 && (errno == EINTR || errno == EAGAIN))
             continue;
+        int handles[4]{}; unsigned handle_count = 0;
+        for (auto* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(0)) {
+                msg.msg_flags |= MSG_CTRUNC; continue;
+            }
+            const auto count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            for (unsigned i = 0; i < count; ++i) {
+                int fd; memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof(fd));
+                if (handle_count < 4) handles[handle_count++] = fd;
+                else { close(fd); msg.msg_flags |= MSG_CTRUNC; }
+            }
+        }
+        const bool shared_record = delegated_client && bytes > 0 &&
+            ((bytes == 1 && message[0] == 0) || (bytes >= 4 && get(message, 4) == network::nic::version));
+        if (shared_record && !msg.msg_flags) {
+            shared_client = true;
+            const bool okay = shared.control(client, message, size_t(bytes), handles, handle_count);
+            for (unsigned i = 0; i < handle_count; ++i) close(handles[i]);
+            if (!okay) break; // Unknown retirement keeps backing until kernel grant revocation.
+            continue;
+        }
+        for (unsigned i = 0; i < handle_count; ++i) close(handles[i]);
+        if (shared_client && (shared.active() || bytes > 0 || msg.msg_flags)) break;
         Header h{};
-        if (bytes <= 0 || msg.msg_flags || !decode(message, size_t(bytes), h) ||
+        if (bytes <= 0 || handle_count || msg.msg_flags || !decode(message, size_t(bytes), h) ||
             (h.operation & reply) || h.instance != instance || h.sequence <= last) {
             close(client);
             client = -1;
+            shared_client = false;
             continue;
         }
         last = h.sequence;
@@ -205,8 +260,11 @@ extern "C" int main(int argc, char** argv, char** env) {
             client = -1;
         }
     }
+    printf("nic: shared TX=%llu RX=%llu drops=%llu peak-TX=%u\n",
+           (unsigned long long)shared.tx, (unsigned long long)shared.rx,
+           (unsigned long long)shared.dropped, shared.peak_tx);
     auto r = request(TUNIX_DEVICE_REVOKE);
-    (void)call(0, r);
+    if (call(0, r)) shared.retired();
     printf("nic: raw service stopped TX=%llu RX=%llu IRQ=%llu\n", (unsigned long long)device.sent,
            (unsigned long long)device.received, (unsigned long long)device.interrupts);
     return 0;

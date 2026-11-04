@@ -35,6 +35,7 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `input-srv` | Central input handling, HID decoding, layout, repeat and LEDs | 5 |
 | `compat-srv` | Optional observation compatibility views | 6 |
 | `stream-srv` | Service-backed stream qualification provider | 7 |
+| `network-srv` | Controlled NIC delegation bootstrap (stack pending) | 8 |
 | `edu-drv` | EDU device qualification driver | 2 |
 | `nic-drv` | Reviewed NIC driver | 3 |
 
@@ -54,7 +55,7 @@ original names.
 1. **Image authentication:** Ed25519 verification of a domain-separated service
    record containing the full ELF's SHA-512 digest, role, ABI versions and build
    identity. Implemented for embedded init, EDU, NIC, terminal-srv, input-srv,
-   compat-srv and stream-srv images. All are checked
+   compat-srv, stream-srv and network-srv images. All are checked
    in ordinary kernel thread context before any userspace execution. A failed
    check stops startup. Exact immutable image spans subsequently identify the
    verified role without rehashing on every exec. This supplies identity only.
@@ -105,7 +106,7 @@ metadata and nonloaded sections; stripping or changing the ELF requires re-signi
 | 16 | 4 | Record format version: 1 |
 | 20 | 4 | Signed payload length: 160 |
 | 24 | 4 | Algorithm suite: 1 = PureEd25519 + ELF SHA-512 |
-| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture |
+| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture, 8 = network service |
 | 32 | 4 | Required image ABI: 1 |
 | 36 | 4 | Required role-policy ABI: 1 (compiled ceilings described below) |
 | 40 | 8 | Exact ELF byte length, nonzero and at most 64 MiB |
@@ -303,9 +304,10 @@ The kernel chooses a free binding matching the compiled launch policy, then runs
 admission and revalidation before installing an operating handle. No caller BDF,
 manifest, policy, ticket, arguments or inherited descriptors enter this path.
 The trusted provider must still establish acquisition, complete requester coverage,
-IOMMU protection and reuse. Currently that provider is the qualified laboratory
-adapter (`IOMMU_USER_LAB=1`); normal images without it return ENODEV. This does not
-claim arbitrary physical device assignment. The old laboratory manager/ticket and
+IOMMU protection and reuse. EDU uses the qualified laboratory adapter
+(`IOMMU_USER_LAB=1`); reviewed virtual NICs also use normal boot-owned protection.
+A missing eligible binding returns ENODEV. This does not claim arbitrary physical
+device assignment. The old laboratory manager/ticket and
 bootstrap PIT paths remain separate; neither is inherited by controlled services.
 
 Fixed argv is `[/bin/edu-drv, --service-device, <incarnation>]`, with the decimal
@@ -387,9 +389,18 @@ and escalates to SIGKILL after a configurable grace period. Final wait still obe
 kernel retirement and is not a hard real-time guarantee. Explicit restart reuses
 the directory, with bounded retries for retained role/group cleanup. There is no
 automatic crash loop, restart budget service, dependency graph or transparent RPC
-replay. Quarantine remains charged even when another eligible device can serve a
-replacement. The supervisor owns its descriptors and child wait status; callers
-must not close or reap them independently.
+replay. Hardware directories retain immutable catalog epoch/record identity;
+replacement must reacquire that exact binding. Quarantine cannot redirect a
+supervisor to another card. Other supervised devices may continue if their shared
+hardware containment scope permits it. The supervisor owns its descriptors and
+child wait status; callers must not close or reap them independently.
+
+Controlled hardware charging also reserves a per-role/device retained-instance
+partition (two slots), released only with final process reclamation. Releasing a
+grant or revoking a role does not free this slot. The NIC role has four total slots
+and four bundles for two reviewed devices; unbound bootstrap roles still consume
+the global role limit. The existing trusted launch policy remains authoritative;
+these quotas neither admit new devices nor confer delegation rights.
 
 Guest coverage includes a confined ordinary client that retains only connection
 and coordination handles, copied requests before replacement, shared requests
@@ -530,3 +541,13 @@ alone can enroll in their private shared ring; its mappings close together on
 peer retirement, and fork inherits inert pages without role authority. No public
 raw-input endpoint or ordinary application subscription is granted. See [USB input](usb.md)
 for bounds, loss handling, keyboard interpretation and qualification commands.
+
+### Network bootstrap authority
+
+Role 8 uses controlled `START_NETWORK` with one or two NIC scopes owned by its
+init supervisor. Two retained role slots permit replacement overlap; it has no
+hardware grants, launch rights or protected endpoint rights. Process/image-bound
+scope snapshots and immutable accepted-peer attestation supply NIC access without
+trusting a numeric UID. Fork is refused; threads remain supported. See the
+[delegation contract](nic.md#controlled-network-service-delegation) for descriptor,
+exec, rollback and provider-loss semantics. Normal boot does not start this service.

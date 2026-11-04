@@ -4,8 +4,8 @@ namespace kernel::service_instance {
 namespace {
 using service_policy::Budget;
 constexpr uint64_t Budget::* fields[]{&Budget::device_grants, &Budget::dma_bytes,
-                                      &Budget::dma_objects, &Budget::irq_routes,
-                                      &Budget::publications, &Budget::filesystem_instances};
+                                      &Budget::dma_objects,   &Budget::irq_routes,
+                                      &Budget::publications,  &Budget::filesystem_instances};
 
 bool empty(const Budget& budget) {
     return !budget.device_grants && !budget.dma_bytes && !budget.dma_objects &&
@@ -61,6 +61,20 @@ bool Ledger::reclaim(Lease& lease) {
     if (lease.owner_ != this || (lease.active_ && !lease.closed_) || !empty(lease.used_)) {
         return false;
     }
+    if (lease.device_.valid()) {
+        DeviceRetention* partition = nullptr;
+        for (auto& entry : devices_)
+            if (entry.retained && entry.identity == lease.device_ &&
+                entry.role == lease.profile_->role) {
+                partition = &entry;
+                break;
+            }
+        if (!partition)
+            return false;
+        if (!--partition->retained)
+            *partition = {};
+        lease.device_ = {};
+    }
     --retained_[index(lease.profile_->role)];
     lease.owner_ = nullptr;
     lease.profile_ = nullptr;
@@ -84,6 +98,37 @@ bool Ledger::charge(Lease& lease, uint64_t incarnation, uint64_t image, const Bu
     charge.owner_ = this;
     charge.lease_ = &lease;
     charge.amount_ = amount;
+    return true;
+}
+
+DeviceIdentity Ledger::device(const Lease& lease) const {
+    return lease.owner_ == this ? lease.device_ : DeviceIdentity{};
+}
+
+bool Ledger::charge_device(Lease& lease, uint64_t incarnation, uint64_t image,
+                           DeviceIdentity identity, const Budget& amount, Charge& resource) {
+    const auto current = role(lease, incarnation, image);
+    if (!identity.valid() || current == Role::none || !lease.device_.empty() ||
+        !lease.profile_->device_count || amount.device_grants != 1)
+        return false;
+    DeviceRetention* partition = nullptr;
+    for (auto& entry : devices_) {
+        if (entry.retained && entry.role == current && entry.identity == identity) {
+            partition = &entry;
+            break;
+        }
+        if (!entry.retained)
+            partition = &entry;
+    }
+    if (!partition || partition->retained == instances_per_device ||
+        !charge(lease, incarnation, image, amount, resource))
+        return false;
+    // No fallible operation follows the resource charge. Both publications are
+    // under the caller's service ledger lock, including preparation rollback.
+    partition->identity = identity;
+    partition->role = current;
+    ++partition->retained;
+    lease.device_ = identity;
     return true;
 }
 

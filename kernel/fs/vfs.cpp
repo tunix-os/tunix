@@ -32,6 +32,7 @@ extern "C" const uint8_t tunix_busybox_start[], tunix_busybox_end[];
 extern "C" const uint8_t tunix_power_start[], tunix_power_end[];
 extern "C" const uint8_t tunix_process_start[], tunix_process_end[];
 extern "C" const uint8_t tunix_stream_start[], tunix_stream_end[];
+extern "C" const uint8_t tunix_network_start[], tunix_network_end[];
 extern "C" const uint8_t tunix_compat_start[], tunix_compat_end[];
 extern "C" const uint8_t tunix_compat_run_start[], tunix_compat_run_end[];
 

@@ -1,9 +1,11 @@
 #include "../services/nic/protocol.hpp"
+#include "../services/network/control.hpp"
 #include "../services/supervisor.hpp"
 #include <tunix.h>
 #include <tunix/ipc.h>
 #include <tunix/device.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -11,6 +13,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <poll.h>
+#include <pthread.h>
+#include <tunix/network_service.h>
 
 #if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
 namespace {
@@ -96,6 +100,184 @@ struct Client {
         }
     }
 };
+#if TUNIX_NIC_MULTI_TEST
+uint64_t device_mac(service::Supervisor& supervisor) {
+    Client client(supervisor.scope());
+    check(client.exchange(info) == 8, "multi NIC identity");
+    const auto mac = get(client.message + header_size, 6);
+    // Duplicate-sequence rejection observes remote close before the next client
+    // connects; local close alone does not acknowledge remote retirement.
+    client.rejected(false);
+    return mac;
+}
+
+void* concurrent_traffic(void* scope) {
+    Client client(*static_cast<int*>(scope));
+    client.traffic(20);
+    return nullptr;
+}
+
+void delegation_tests(service::Supervisor& first_driver, service::Supervisor& second_driver) {
+    const int first = first_driver.scope(), second = second_driver.scope();
+    const auto child = fork();
+    check(child >= 0, "UID forgery child");
+    if (!child) {
+        check(!setuid(7), "ordinary UID matches service UID");
+        const int connection = tunix_service_connect(first, "ethernet", SOCK_NONBLOCK);
+        check(connection >= 0, "ordinary explicit scope connection");
+        tunix_service_peer peer{};
+        socklen_t size = sizeof(peer);
+        check(!getsockopt(connection, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &size) &&
+                  size == sizeof(peer) && !peer.role && !peer.flags && !peer.incarnation &&
+                  !peer.image && !peer.provider,
+              "ordinary transport carries no delegation");
+        pollfd event{connection, POLLIN, 0};
+        char byte;
+        check(poll(&event, 1, 5000) == 1 && recv(connection, &byte, 1, 0) == 0,
+              "UID alone does not authorize NIC");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "UID forgery denied");
+    tunix_network_launch input{
+        TUNIX_NETWORK_LAUNCH_VERSION, sizeof(input), 2, 0, {first, first}, 0};
+    tunix_service_launch service{};
+    check(tunix_service_start_network(&input, &service) == -1 && errno == EINVAL,
+          "duplicate NIC delegation rollback");
+    input.scopes[1] = second;
+    // Failed publication must return every provisional directory and role slot.
+    auto* readonly = mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(readonly != MAP_FAILED, "read-only launch result");
+    int failed = -1;
+    for (unsigned i = 0; i < 5000; ++i) {
+        failed = tunix_service_start_network(
+            &input, static_cast<tunix_service_launch*>(readonly));
+        if (!failed || errno != EAGAIN)
+            break;
+        const timespec delay{0, 1000000};
+        nanosleep(&delay, nullptr);
+    }
+    check(failed == -1 && errno == EFAULT, "delegation copyout rollback");
+    check(!munmap(readonly, 4096), "release read-only launch result");
+    // Exercise both cardinalities, including absence of the optional FD 7.
+    for (unsigned count = 2; count; --count) {
+        input.count = count;
+        input.scopes[1] = count == 2 ? second : -1;
+        int result = -1;
+        for (unsigned i = 0; i < 5000; ++i) {
+            result = tunix_service_start_network(&input, &service);
+            if (!result || errno != EAGAIN)
+                break;
+            const timespec delay{0, 1000000};
+            nanosleep(&delay, nullptr);
+        }
+        check(!result, "controlled network launch");
+        pollfd ready{service.ready, POLLIN, 0};
+        char byte;
+        const auto polled = poll(&ready, 1, 10000);
+        const auto got = polled == 1 ? read(service.ready, &byte, 1) : -1;
+        if (polled != 1 || got != 1 || byte != 1) {
+            const auto child = waitpid(service.pid, &status, WNOHANG);
+            printf("nic-test: network pid=%d poll=%d events=%x read=%ld collected=%d status=%x\n",
+                   service.pid, polled, ready.revents, long(got), child, status);
+        }
+        check(polled == 1 && got == 1 && byte == 1, "network delegated startup ready");
+        if (count == 2) {
+            const auto begin_control = [&](int descriptor, unsigned operation) {
+                const network::ControlRequest request{1, operation, descriptor, 0};
+                const int fd = tunix_service_connect(service.scope, "network", SOCK_NONBLOCK);
+                check(fd >= 0 && send(fd, &request, sizeof(request), MSG_NOSIGNAL) == sizeof(request),
+                      "network supervisor notification");
+                return fd;
+            };
+            const auto finish_control = [&](int fd, char expected) {
+                pollfd ready{fd, POLLIN, 0}; char done;
+                check(poll(&ready, 1, 15000) == 1 && recv(fd, &done, 1, 0) == 1 && done == expected,
+                      "network supervisor response");
+            };
+            const auto control_request = [&](int descriptor, unsigned operation) {
+                const int fd = begin_control(descriptor, operation);
+                finish_control(fd, 1); close(fd);
+            };
+            tunix_service_endpoint before{}, after{};
+            check(!tunix_service_query(second, &before), "peer before network replacement");
+            const int loss = begin_control(6, 3);
+            finish_control(loss, 2);
+            const int unaffected = begin_control(7, 1);
+            check(!kill(first_driver.pid(), SIGSTOP) && !first_driver.stop(20) &&
+                      WIFSIGNALED(first_driver.status()), "forced shared NIC loss");
+            finish_control(loss, 1); close(loss);
+            finish_control(unaffected, 1); close(unaffected);
+            check(!first_driver.start(5000), "replace delegated NIC");
+            control_request(6, 2);
+            tunix_network_delegate fresh{1, sizeof(fresh), service.scope, first, -1, 0, 0};
+            check(!tunix_service_delegate_nic(&fresh) && fresh.recipient == service.instance,
+                  "fresh process-bound delegation");
+            control_request(fresh.descriptor, 1);
+            check(!tunix_service_query(second, &after) && before.instance == after.instance,
+                  "fresh attachment leaves peer incarnation unchanged");
+            puts("nic-test: stale scope refused and fresh live-process delegation passed");
+        }
+        close(service.stop);
+        check(waitpid(service.pid, &status, 0) == service.pid && WIFEXITED(status) &&
+                  !WEXITSTATUS(status),
+              "network probe service retirement");
+        close(service.ready);
+        close(service.scope);
+    }
+    puts("nic-test: process-bound delegation, UID forgery and launch rollback passed");
+}
+
+void multi_nic_tests() {
+    service::Supervisor first(TU_ROLE_NIC), second(TU_ROLE_NIC);
+    check(!first.start(5000) && !second.start(5000), "two independent NIC drivers");
+    const auto a = device_mac(first), b = device_mac(second);
+    check(a != b, "distinct device identities");
+    delegation_tests(first, second);
+    int scopes[]{first.scope(), second.scope()};
+    pthread_t workers[2];
+    check(!pthread_create(&workers[0], nullptr, concurrent_traffic, &scopes[0]) &&
+              !pthread_create(&workers[1], nullptr, concurrent_traffic, &scopes[1]),
+          "two NIC traffic workers");
+    check(!pthread_join(workers[0], nullptr) && !pthread_join(workers[1], nullptr),
+          "join NIC traffic");
+    check(!first.stop() && !second.stop(), "stop both NIC drivers");
+    // The lower catalog record is free. Policy-only selection would incorrectly
+    // restart the second supervisor on that first card; exact binding must win.
+    check(!second.start(5000) && device_mac(second) == b, "restart selects exact second NIC");
+    {
+        Client client(second.scope());
+        client.traffic(12);
+    }
+    check(!first.start(5000) && device_mac(first) == a, "restart selects exact first NIC");
+    {
+        Client client(first.scope());
+        client.traffic(12);
+    }
+    tunix_service_endpoint before{}, after{};
+    check(!tunix_service_query(second.scope(), &before), "unaffected peer before crash");
+    check(!kill(first.pid(), SIGSTOP) && !first.stop(20) && WIFSIGNALED(first.status()) &&
+              WTERMSIG(first.status()) == SIGKILL,
+          "force first NIC retirement");
+    {
+        Client client(second.scope());
+        client.traffic(8);
+    }
+    check(!tunix_service_query(second.scope(), &after) && before.instance == after.instance &&
+              before.pid == after.pid,
+          "other NIC survives independently");
+    check(!first.start(5000) && device_mac(first) == a, "exact restart after forced retirement");
+    {
+        Client client(first.scope());
+        client.traffic(8);
+    }
+    check(!first.stop() && !second.stop(), "retire both NICs");
+    puts(
+        "nic-test: two drivers, concurrent traffic, exact-device restart and independent loss passed");
+}
+#endif
+
 }
 
 extern "C" void nic_tests() {
@@ -116,6 +298,10 @@ extern "C" void nic_tests() {
     check(waitpid(ordinary, &status, 0) == ordinary && WIFEXITED(status) &&
               WEXITSTATUS(status) == 77,
           "signed NIC exec confers no authority");
+#if TUNIX_NIC_MULTI_TEST
+    multi_nic_tests();
+    return;
+#endif
     service::Supervisor supervisor(TU_ROLE_NIC);
     check(!supervisor.start(5000), "start NIC driver");
     uint64_t old;

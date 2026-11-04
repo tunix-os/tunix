@@ -3,6 +3,8 @@
 #include <kernel/service_policy.hpp>
 
 extern "C" {
+extern const uint8_t tunix_network_start[], tunix_network_end[];
+extern const uint8_t tunix_service_network_record_start[], tunix_service_network_record_end[];
 extern const uint8_t tunix_stream_start[], tunix_stream_end[];
 extern const uint8_t tunix_service_stream_record_start[], tunix_service_stream_record_end[];
 extern const uint8_t tunix_compat_start[], tunix_compat_end[];
@@ -28,6 +30,8 @@ struct Entry {
 };
 
 const Entry entries[] = {
+    {tunix_network_start, tunix_network_end, tunix_service_network_record_start,
+     tunix_service_network_record_end, Role::network},
     {tunix_stream_start, tunix_stream_end, tunix_service_stream_record_start,
      tunix_service_stream_record_end, Role::stream},
     {tunix_compat_start, tunix_compat_end, tunix_service_compat_record_start,
@@ -77,6 +81,7 @@ bool initialize() {
     console::write("service-image: Ed25519/SHA-512 verified terminal-srv; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified input-srv; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified compatibility and stream services; identity only\n");
+    console::write("service-image: Ed25519/SHA-512 verified network-srv; identity only\n");
     return true;
 }
 

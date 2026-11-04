@@ -34,13 +34,13 @@ void control() {
     memcpy(wire + sizeof(header), &setup, sizeof(setup));
     ControlDecoder::Request decoded;
     ControlDecoder decoder(identity);
-    assert(decoder.decode(wire, sizeof(header) + sizeof(setup), 6, decoded));
+    assert(decoder.decode(wire, sizeof(header) + sizeof(setup), 0, decoded));
     assert(decoded.setup.entries == 16 && decoded.header.request == 1);
-    assert(!decoder.decode(wire, sizeof(header) + sizeof(setup), 6, decoded) && decoder.closed());
+    assert(!decoder.decode(wire, sizeof(header) + sizeof(setup), 0, decoded) && decoder.closed());
     for (unsigned fault = 0; fault < 10; ++fault) {
         ControlDecoder bad(identity);
         auto damaged = header;
-        unsigned handles = 6;
+        unsigned handles = 0;
         size_t bytes = sizeof(header) + sizeof(setup);
         switch (fault) {
         case 0:

@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/service_policy.hpp>
+#include <kernel/service_device_identity.hpp>
 
 namespace kernel::service_instance {
 using service_image::Role;
@@ -29,6 +30,7 @@ private:
     uint64_t incarnation_ = 0, image_ = 0;
     bool active_ = false, closed_ = false;
     service_policy::Budget used_{};
+    DeviceIdentity device_{};
 };
 
 // A reserved authority bundle. Its adapter pins the lease owner until release,
@@ -63,8 +65,22 @@ public:
     bool charge(Lease&, uint64_t incarnation, uint64_t image, const service_policy::Budget&,
                 Charge&);
     bool release(Charge&);
+    /// Atomically charge a hardware bundle and its per-device retained-instance
+    /// slot. The slot survives grant release/revoke until final Lease reclamation.
+    bool charge_device(Lease&, uint64_t incarnation, uint64_t image, DeviceIdentity,
+                       const service_policy::Budget&, Charge&);
+    DeviceIdentity device(const Lease&) const;
 
 private:
+    struct DeviceRetention {
+        DeviceIdentity identity{};
+        Role role = Role::none;
+        unsigned retained = 0;
+    };
+
+    // Bounded control-plane partitions; no allocation while holding service_lock.
+    static constexpr unsigned device_partitions = 16, instances_per_device = 2;
+    DeviceRetention devices_[device_partitions]{};
     uint32_t retained_[service_image::role_count]{};
     service_policy::Budget used_[service_image::role_count]{};
 };

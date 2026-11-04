@@ -1,0 +1,418 @@
+#pragma once
+#include "e1000_queue.hpp"
+#include "protocol.hpp"
+#include "../network/nic_mappings.hpp"
+#include "../network/nic_ring.hpp"
+#include "../network/nic_control.hpp"
+#include <sys/socket.h>
+#include <stdlib.h>
+#include <string.h>
+#include <new>
+
+namespace raw_nic {
+/** Single driver owner; control admission is fallible, the packet path allocates
+ * nothing. DMA always uses the private granted arena, never peer shared pages.
+ * The outer dispatcher supplies IRQ/stop waits and retires the device on failure.
+ */
+class Shared {
+    using Control = network::nic::Control;
+    using Op = network::nic::ControlOperation;
+    using Submission = network::nic::Submission;
+    using Ring = network::nic::Ring<16, 16>;
+
+    struct Lane {
+        network::nic::Mappings mappings;
+        network::nic::Buffers<16> buffers;
+        Ring::Ledger ledger;
+        Ring ring;
+        network::nic::ControlDecoder decoder;
+
+        struct Buffer {
+            uint32_t id{};
+            uint64_t object{};
+            uint8_t* address{};
+            uint64_t offset{}, extent{};
+            uint32_t bytes{};
+        } memory[16];
+
+        struct Pending {
+            Submission request{};
+            bool committed{};
+        } pending[16];
+
+        uint64_t last{};
+        bool closing{}, draining{}, sealed{};
+        uint64_t fence{};
+
+        Lane(network::nic::Mappings maps)
+            : mappings(maps), ledger(maps.identity(), network::nic::Operation(maps.value.direction),
+                                     max_frame, buffers),
+              ring(ledger, {maps.submissions(), maps.cursor(1), maps.cursor(2), maps.completions(),
+                            maps.cursor(4), maps.cursor(5)}),
+              decoder(maps.identity()) {}
+
+        Buffer* buffer(uint32_t id) {
+            for (auto& b : memory)
+                if (b.id == id)
+                    return &b;
+            return nullptr;
+        }
+
+        bool busy() const {
+            for (const auto& p : pending)
+                if (p.request.request)
+                    return true;
+            return false;
+        }
+
+        ~Lane() {
+            for (auto& b : memory)
+                if (b.address)
+                    munmap(b.address, b.bytes);
+            mappings.release();
+        }
+    };
+
+    Lane* lanes_[2]{};
+    Control reply_{};
+    network::nic::Statistics statistics_{};
+    Lane* deferred_{};
+    bool reply_pending_{}, notify_{};
+    uint64_t instance_;
+
+    void destroy(Lane*& lane) {
+        if (!lane)
+            return;
+        lane->ledger.close();
+        lane->ledger.reclaim_retired(); // Outer loop has proved no outstanding private DMA.
+        lane->~Lane();
+        free(lane);
+        lane = nullptr;
+    }
+
+    void respond(Control request, int error) {
+        request.flags = 1;
+        request.error = error;
+        request.payload_bytes = 0;
+        reply_ = request;
+        reply_pending_ = true;
+    }
+
+public:
+    explicit Shared(uint64_t instance) : instance_(instance) {}
+
+    Shared(const Shared&) = delete;
+    Shared& operator=(const Shared&) = delete;
+
+    /// Only after the outer device owner proves grant retirement. No callback,
+    /// timeout or peer-supplied CLOSE may substitute for that proof.
+    void retired() {
+        deferred_ = nullptr;
+        for (auto& lane : lanes_)
+            destroy(lane);
+        reply_pending_ = notify_ = false;
+    }
+
+    bool active() const {
+        return lanes_[0] || lanes_[1];
+    }
+
+    bool output() const {
+        return reply_pending_ || notify_;
+    }
+
+    bool input() const {
+        return !reply_pending_;
+    }
+
+    uint64_t tx{}, rx{}, dropped{};
+    unsigned peak_tx{};
+
+    bool flush(int fd) {
+        if (reply_pending_) {
+            uint8_t wire[sizeof(reply_) + sizeof(statistics_)];
+            memcpy(wire, &reply_, sizeof(reply_));
+            if (reply_.payload_bytes)
+                memcpy(wire + sizeof(reply_), &statistics_, sizeof(statistics_));
+            const auto length = sizeof(reply_) + reply_.payload_bytes;
+            const auto sent = send(fd, wire, length, MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (sent < 0 && (errno == EAGAIN || errno == EINTR))
+                return true;
+            if (sent != ssize_t(length))
+                return false;
+            reply_pending_ = false;
+        }
+        if (notify_) {
+            const char byte = 0;
+            const auto sent = send(fd, &byte, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (sent < 0 && (errno == EAGAIN || errno == EINTR))
+                return true;
+            if (sent != 1)
+                return false;
+            notify_ = false;
+        }
+        return true;
+    }
+
+    // All received ancillary handles are disposed of, including malformed extras.
+    bool control(int fd, const uint8_t* wire, size_t bytes, const int* handles, unsigned count) {
+        if (bytes == 1 && !wire[0] && !count)
+            return true; // Coalescible scan hint, no authority.
+        if (!input() || deferred_ || bytes < sizeof(Control))
+            return false;
+        Control header{};
+        memcpy(&header, wire, sizeof(header));
+        if (header.identity.driver_instance != instance_ || header.identity.queue < 1 ||
+            header.identity.queue > 2)
+            return false;
+        auto*& lane = lanes_[header.identity.queue - 1];
+        const bool fresh = !lane;
+        if (lane && header.operation == Op::setup)
+            return false;
+        if (!lane) {
+            if (header.operation != Op::setup || count)
+                return false;
+            network::nic::Mappings maps;
+            if (maps.attach(fd, header.identity.attachment)) {
+                respond(header, errno);
+                return true;
+            }
+            if (maps.value.entries != 16 || maps.value.direction != header.identity.queue ||
+                maps.value.driver != instance_) {
+                maps.release();
+                return false;
+            }
+            void* storage = malloc(sizeof(Lane));
+            if (!storage) {
+                maps.release();
+                respond(header, ENOMEM);
+                return true;
+            }
+            lane = new (storage) Lane(maps);
+        }
+        network::nic::ControlDecoder::Request request;
+        if (!lane->decoder.decode(wire, bytes, count, request))
+            return false;
+        int error = 0;
+        switch (header.operation) {
+        case Op::setup:
+            if (!fresh || request.setup.entries != 16 ||
+                request.setup.direction != lane->mappings.value.direction ||
+                request.setup.max_frame != max_frame || request.setup.max_buffers != 16 ||
+                lane->last)
+                return false;
+            break;
+        case Op::register_buffer: {
+            if (lane->closing || lane->draining || !request.buffer.extent ||
+                request.buffer.access != lane->mappings.value.direction) {
+                error = EINVAL;
+                break;
+            }
+            tunix_nic_queue mapping{TUNIX_NIC_QUEUE_VERSION,
+                                    sizeof(mapping),
+                                    handles[0],
+                                    request.buffer.access,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    {}};
+            if (tunix_nic_queue_control(TU_NIC_BUFFER_MAP, &mapping)) {
+                error = errno;
+                break;
+            }
+            auto* address = reinterpret_cast<uint8_t*>(mapping.mapping[0]);
+            for (auto* other : lanes_)
+                if (other)
+                    for (const auto& b : other->memory)
+                        if (b.id && b.object == mapping.identity &&
+                            request.buffer.offset < b.offset + b.extent &&
+                            b.offset < request.buffer.offset + request.buffer.extent)
+                            error = EEXIST;
+            if (!error)
+                error = lane->buffers.add(request.buffer, mapping.identity, mapping.entries);
+            if (error) {
+                munmap(address, mapping.entries);
+                break;
+            }
+            for (auto& b : lane->memory)
+                if (!b.id) {
+                    b = {request.buffer.buffer, mapping.identity,      address,
+                         request.buffer.offset, request.buffer.extent, mapping.entries};
+                    break;
+                }
+            break;
+        }
+        case Op::unregister_buffer: {
+            error = lane->buffers.remove(request.buffer.buffer);
+            if (!error) {
+                auto* b = lane->buffer(request.buffer.buffer);
+                munmap(b->address, b->bytes);
+                *b = {};
+            }
+            break;
+        }
+        case Op::cancel:
+            error = lane->ring.cancel(request.cancel.target_request);
+            if (!error) {
+                for (auto& p : lane->pending)
+                    if (p.request.request == request.cancel.target_request)
+                        p = {};
+                notify_ = true;
+            }
+            break;
+        case Op::drain:
+            lane->draining = true;
+            lane->fence = request.cancel.target_request;
+            if (lane->fence < lane->last)
+                return false;
+            deferred_ = lane;
+            reply_ = header;
+            return true;
+        case Op::query:
+            statistics_ = {tx, rx, dropped, peak_tx};
+            respond(header, 0);
+            reply_.payload_bytes = sizeof(statistics_);
+            return true;
+        case Op::close:
+            lane->closing = true;
+            deferred_ = lane;
+            reply_ = header;
+            return true;
+        default:
+            return false;
+        }
+        respond(header, error);
+        return true;
+    }
+
+    bool tick(E1000Queue& hardware) {
+        E1000Queue::Result result;
+        while (hardware.reap(result)) {
+            auto* lane = lanes_[0];
+            if (!lane || !lane->ring.complete(result.request, result.error ? EIO : 0,
+                                              result.error ? 0 : result.length))
+                return false;
+            bool found = false;
+            for (auto& p : lane->pending)
+                if (p.request.request == result.request && p.committed) {
+                    p = {};
+                    found = true;
+                    break;
+                }
+            if (!found)
+                return false;
+            ++tx;
+            notify_ = true;
+        }
+        for (auto* lane : lanes_) {
+            if (!lane)
+                continue;
+            if (!lane->ring.acknowledge())
+                return false;
+            if (!lane->closing && !lane->sealed) {
+                for (unsigned budget = 0; budget < 16; ++budget) {
+                    if (lane->draining && lane->last == lane->fence)
+                        break;
+                    Submission submission;
+                    const auto state = lane->ring.poll(submission);
+                    if (state == Ring::Poll::empty || state == Ring::Poll::pressure)
+                        break;
+                    if (state != Ring::Poll::accepted)
+                        return false;
+                    bool installed = false;
+                    for (auto& p : lane->pending)
+                        if (!p.request.request) {
+                            p = {submission, false};
+                            installed = true;
+                            break;
+                        }
+                    if (!installed)
+                        return false;
+                    lane->last = submission.request;
+                }
+            }
+            if (lane->closing) {
+                for (auto& p : lane->pending)
+                    if (p.request.request && !p.committed) {
+                        if (lane->ring.cancel(p.request.request))
+                            return false;
+                        p = {};
+                        notify_ = true;
+                    }
+            } else if (lane == lanes_[0]) {
+                for (unsigned budget = 0; budget < E1000Queue::tx_capacity; ++budget) {
+                    if (hardware.pending() == E1000Queue::tx_capacity)
+                        break;
+                    Lane::Pending* next = nullptr;
+                    for (auto& p : lane->pending)
+                        if (p.request.request && !p.committed &&
+                            (!next || p.request.request < next->request.request))
+                            next = &p;
+                    if (!next)
+                        break;
+                    auto* b = lane->buffer(next->request.buffer);
+                    if (!b || !lane->ledger.commit(next->request.request) ||
+                        !hardware.submit(next->request.request,
+                                         b->address + b->offset + next->request.offset,
+                                         next->request.length))
+                        return false;
+                    next->committed = true;
+                    if (hardware.pending() > peak_tx)
+                        peak_tx = hardware.pending();
+                }
+            }
+        }
+        for (unsigned budget = 0; budget < 16; ++budget) {
+            uint8_t frame[max_frame];
+            unsigned length = 0;
+            const auto received = hardware.receive(frame, length);
+            if (received == E1000Queue::Receive::empty)
+                break;
+            if (received != E1000Queue::Receive::frame)
+                return false;
+            auto* lane = lanes_[1];
+            Lane::Pending* next = nullptr;
+            if (lane && !lane->closing)
+                for (auto& p : lane->pending)
+                    if (p.request.request && (!next || p.request.request < next->request.request))
+                        next = &p;
+            if (!next) {
+                ++dropped;
+                continue;
+            }
+            auto* b = lane->buffer(next->request.buffer);
+            if (!b)
+                return false;
+            memcpy(b->address + b->offset + next->request.offset, frame, length);
+            if (!lane->ring.complete(next->request.request, 0, length))
+                return false;
+            *next = {};
+            ++rx;
+            notify_ = true;
+        }
+        if (deferred_) {
+            auto* lane = deferred_;
+            bool done = false;
+            if (lane->closing)
+                done = !lane->busy();
+            else {
+                if (!lane->sealed && lane->last == lane->fence) {
+                    if (lane->ledger.seal(lane->fence))
+                        return false;
+                    lane->sealed = true;
+                }
+                done = lane->ledger.drained();
+            }
+            if (done) {
+                const bool closing = lane->closing;
+                deferred_ = nullptr;
+                respond(reply_, 0);
+                if (closing)
+                    destroy(lanes_[lane->mappings.value.direction - 1]);
+            }
+        }
+        return true;
+    }
+};
+}

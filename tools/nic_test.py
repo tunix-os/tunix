@@ -18,14 +18,16 @@ import uefi
 
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor
+    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + ('-multi' if args.multi else '') + ('-engines' if args.multi_unit else '')
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     frames = []
     info_sent = False
     with tempfile.TemporaryDirectory(prefix='tunix-nic-') as work:
         # A connected stream uses QEMU's four-byte network-order length framing.
-        host, guest = socket.socketpair()
+        pairs = [socket.socketpair() for _ in range(2 if args.multi else 1)]
+        hosts = [pair[0] for pair in pairs]
+        host, guest = pairs[0]
         qmp, qtest = Path(work) / 'qmp', Path(work) / 'qtest'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
                    '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', '1G',
@@ -43,6 +45,12 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
+        if args.multi_unit:
+            command = [part + ',tunix-split-devfn=32' if part.startswith(('intel-iommu,id=vi,', 'amd-iommu,id=vi,')) else part for part in command]
+        if args.multi:
+            command += ['-device', 'pcie-root-port,id=rp3,bus=pcie.0,addr=4,chassis=3',
+                        '-device', 'e1000e,id=nic1,bus=rp3,addr=0,romfile=,mac=52:54:00:12:34:57,netdev=wire1',
+                        '-netdev', f'socket,id=wire1,fd={pairs[1][1].fileno()}']
         if args.normal:
             for device in ('pcie-root-port,id=rp1,bus=pcie.0,addr=2,chassis=1',
                            'pcie-pci-bridge,id=bridge1,bus=rp1',
@@ -50,41 +58,80 @@ def run(args):
                 index = command.index(device)
                 del command[index - 1:index + 1]
             command += ['-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1']
+        (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2) + '\n')
         with (args.output / (label + '.stderr')).open('w') as error:
-            process = subprocess.Popen(command, pass_fds=(guest.fileno(),), stderr=error, stdout=error)
-            guest.close()
+            process = subprocess.Popen(command, pass_fds=tuple(pair[1].fileno() for pair in pairs), stderr=error, stdout=error)
+            for _, peer in pairs:
+                peer.close()
             try:
-                evidence = pci_group_fixture.configure(qtest, True, ports=(3,) if args.normal else (2, 3))
+                evidence = pci_group_fixture.configure(qtest, True, ports=(3, 4) if args.multi else (3,) if args.normal else (2, 3))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2) + '\n')
                 qmp_commands(qmp, [('cont', {})])
-                pending = bytearray()
+                pending_by_port = [bytearray() for _ in hosts]
+                counts = [0 for _ in hosts]
+                shared_counts = [0 for _ in hosts]
+                starvation_counts = [0 for _ in hosts]
+                paired_echo = [None for _ in hosts]
                 deadline = time.monotonic() + 120
                 while time.monotonic() < deadline:
                     if process.poll() is not None:
                         raise RuntimeError('QEMU exited')
-                    if select.select([host], [], [], .02)[0]:
+                    for host in select.select(hosts, [], [], .02)[0]:
+                        port = hosts.index(host)
+                        pending = pending_by_port[port]
                         block = host.recv(65536)
                         if not block:
                             raise RuntimeError('raw peer closed')
                         pending.extend(block)
-                    while len(pending) >= 4:
-                        size = struct.unpack('!I', pending[:4])[0]
-                        if not 60 <= size <= 1514:
-                            raise RuntimeError(f'invalid raw frame size {size}')
-                        if len(pending) < size + 4:
-                            break
-                        frame = bytes(pending[4:4 + size]); del pending[:4 + size]
-                        if frame[6:12] != bytes.fromhex('525400123456') or frame[12:14] != b'\x88\xb5':
-                            raise RuntimeError('unexpected raw frame source or EtherType')
-                        index = len(frames)
-                        round_index = index if index < 20 else index - 20 if index < 32 else index - 32
-                        if (index >= 40 or size != [60, 128, 512, 1514][round_index % 4] or
-                                frame[:6] != bytes.fromhex('020000000002') or
-                                frame[14:] != bytes((j + round_index) & 255 for j in range(14, size))):
-                            raise RuntimeError('raw frame differs from independent expected payload')
-                        response = frame[6:12] + frame[:6] + frame[12:]
-                        frames.append({'tx': frame.hex(), 'rx': response.hex()})
-                        host.sendall(struct.pack('!I', size) + response)
+                        while len(pending) >= 4:
+                            size = struct.unpack('!I', pending[:4])[0]
+                            if not 60 <= size <= 1514:
+                                raise RuntimeError(f'invalid raw frame size {size}')
+                            if len(pending) < size + 4:
+                                break
+                            frame = bytes(pending[4:4 + size]); del pending[:4 + size]
+                            mac = bytes.fromhex('525400123456' if port == 0 else '525400123457')
+                            if args.multi and frame[12:14] == b'\x88\xb7':
+                                if size != 128 or frame[6:12] != mac or frame[:6] != bytes.fromhex('020000000002') or frame[14:] != bytes([0x55]) * 114:
+                                    raise RuntimeError('bad RX starvation packet')
+                                host.sendall(struct.pack('!I', size) + frame[6:12] + frame[:6] + frame[12:])
+                                starvation_counts[port] += 1
+                                frames.append({'port': port, 'starvation': True, 'tx': frame.hex()})
+                                continue
+                            if args.multi and frame[12:14] == b'\x88\xb6':
+                                n = shared_counts[port] % 32
+                                if size != 128 or frame[6:12] != mac or frame[:6] != bytes.fromhex('020000000002') or any(frame[j] != (j + n) % 256 for j in range(14, size)):
+                                    raise RuntimeError('bad shared queue packet')
+                                response = frame[6:12] + frame[:6] + frame[12:]
+                                host.sendall(struct.pack('!I', size) + response)
+                                shared_counts[port] += 1
+                                frames.append({'port': port, 'shared': True, 'tx': frame.hex(), 'rx': response.hex()})
+                                continue
+                            if frame[6:12] != mac or frame[12:14] != b'\x88\xb5':
+                                raise RuntimeError('unexpected raw frame source or EtherType')
+                            index = counts[port]
+                            round_index = index if index < 20 else index - 20 if index < 32 else index - 32
+                            if (index >= 40 or size != [60, 128, 512, 1514][round_index % 4] or
+                                    frame[:6] != bytes.fromhex('020000000002') or
+                                    frame[14:] != bytes((j + round_index) & 255 for j in range(14, size))):
+                                raise RuntimeError('raw frame differs from independent expected payload')
+                            response = frame[6:12] + frame[:6] + frame[12:]
+                            frames.append({'port': port, 'tx': frame.hex(), 'rx': response.hex()})
+                            counts[port] += 1
+                            encoded = struct.pack('!I', size) + response
+                            if args.multi and index < 20:
+                                # Withhold each echo until both independent NICs
+                                # have sent this round. Sequential traffic cannot
+                                # accidentally satisfy the concurrency gate.
+                                if paired_echo[port] is not None:
+                                    raise RuntimeError('unexpected unpaired NIC request')
+                                paired_echo[port] = encoded
+                                if all(item is not None for item in paired_echo):
+                                    for peer, item in zip(hosts, paired_echo):
+                                        peer.sendall(item)
+                                    paired_echo = [None for _ in hosts]
+                            else:
+                                host.sendall(encoded)
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
                     if 'FAILED' in text or 'PANIC' in text or '[panic]' in text:
                         raise RuntimeError('guest failure; see serial')
@@ -99,7 +146,9 @@ def run(args):
                             print(f'nic: {label} production Bash capability client passed')
                             return
                         continue
-                    if ('nic-test: raw TX/RX ring wrap, identity, graceful/forced restart passed' in text and
+                    marker = ('nic-test: two drivers, concurrent traffic, exact-device restart and independent loss passed'
+                              if args.multi else 'nic-test: raw TX/RX ring wrap, identity, graceful/forced restart passed')
+                    if (marker in text and
                             (not args.normal or ('init: signed NIC service ready' in text and
                                                  'keytest: ready>' in text))):
                         required = ['nic: reviewed fixture handoff with default-deny DMA and IRQ remapping ready',
@@ -107,14 +156,27 @@ def run(args):
                                     'runtime retained profile=hardware',
                                     'iommu: whole-unit handoff epoch=']
                         if args.normal:
-                            required = ['normal runtime ready units=1 DMA=default-deny IRQ=remapped grants=0 bindings=1',
+                            required = [f'normal runtime ready units={2 if args.multi_unit else 1} DMA=default-deny IRQ=remapped grants=0 bindings={len(hosts)}',
                                         'service-image: Ed25519/SHA-512 verified nic-drv; identity only',
                                         'runtime retained profile=hardware']
-                        if any(marker not in text for marker in required) or text.count('pci: provider acquired epoch=') != (1 if args.normal else 2):
+                        if args.multi:
+                            required += ['service-image: Ed25519/SHA-512 verified network-srv; identity only',
+                                         'network-srv: 2 delegated NIC probes passed; packet stack not started',
+                                         'network-srv: 1 delegated NIC probes passed; packet stack not started',
+                                         'nic-test: process-bound delegation, UID forgery and launch rollback passed',
+                                         'network-srv: foreign NIC queue enrollment refused',
+                                         'network-srv: peer loss retained backing without fabricated completion',
+                                         'nic-test: stale scope refused and fresh live-process delegation passed',
+                                         'drops=8 peak-TX=4']
+                        if any(marker not in text for marker in required) or text.count('pci: provider acquired epoch=') != (len(hosts) if args.normal else 2):
                             raise RuntimeError('missing live ownership/remapping evidence')
-                        if len(frames) != 40:
-                            raise RuntimeError(f'expected 40 real frames, got {len(frames)}')
-                        print(f'nic: {label} raw TX/RX and restart passed (40 host-observed frames)')
+                        if args.multi and starvation_counts != [12, 8]:
+                            raise RuntimeError(f'expected RX starvation traffic, got {starvation_counts}')
+                        if args.multi and shared_counts != [96, 64]:
+                            raise RuntimeError(f'expected shared traffic on both NICs, got {shared_counts}')
+                        if any(count != 40 for count in counts):
+                            raise RuntimeError(f'expected 40 frames per port, got {counts}')
+                        print(f'nic: {label} raw TX/RX and restart passed ({len(frames)} host-observed frames)')
                         return
                 raise RuntimeError('NIC test timeout; see serial')
             finally:
@@ -123,7 +185,8 @@ def run(args):
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill(); process.wait()
-                host.close()
+                for host in hosts:
+                    host.close()
                 (args.output / (label + '.frames.json')).write_text(json.dumps(frames, indent=2) + '\n')
 
 
@@ -134,8 +197,14 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     uefi.arguments(parser)
     parser.add_argument('--normal', action='store_true')
+    parser.add_argument('--multi', action='store_true')
+    parser.add_argument('--multi-unit', action='store_true')
     parser.add_argument('--interactive', action='store_true')
     args = parser.parse_args()
     if args.interactive and not args.normal:
         parser.error('--interactive requires --normal')
+    if args.multi and (not args.normal or args.interactive):
+        parser.error('--multi requires noninteractive --normal')
+    if args.multi_unit and not args.multi:
+        parser.error('--multi-unit requires --multi')
     run(args)

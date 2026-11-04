@@ -81,7 +81,8 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::terminal) == TU_ROLE_TERMINAL &&
               uint32_t(service_image::Role::input) == TU_ROLE_INPUT &&
               uint32_t(service_image::Role::compatibility) == TU_ROLE_COMPATIBILITY &&
-              uint32_t(service_image::Role::stream) == TU_ROLE_STREAM);
+              uint32_t(service_image::Role::stream) == TU_ROLE_STREAM &&
+              uint32_t(service_image::Role::network) == TU_ROLE_NETWORK);
 
 // Permanent CPU-local queues own creator references after off-stack publication.
 struct alignas(64) Reaper {
@@ -1376,10 +1377,11 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     }
     if (!same_process) {
         const auto* profile = service_policy::lookup(service_role(parent));
-        if (profile && (profile->device_count || (flags & (TU_CLONE_VM | TU_CLONE_FILES)))) {
+        if (profile && (profile->device_count || profile->role == service_image::Role::network ||
+                        (flags & (TU_CLONE_VM | TU_CLONE_FILES)))) {
             parent.image_lock.unlock();
-            // Hardware roles use threads or separately authorized launches. A
-            // fork must not inherit their provider endpoints/shared-ring backing.
+            // Hardware and network roles use threads or authorized launches.
+            // Fork must not inherit provider endpoints or delegated authority.
             return -TU_EPERM;
         }
     }
@@ -1787,7 +1789,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     return 0;
 }
 
-bool service_device_charge(Process& p, uint64_t policy, const device::DeviceLimits& limits,
+bool service_device_charge(Process& p, uint64_t policy, service_instance::DeviceIdentity device,
+                           const device::DeviceLimits& limits,
                            service_instance::Charge& charge) {
     if (!p.service.held()) {
         return false;
@@ -1798,9 +1801,14 @@ bool service_device_charge(Process& p, uint64_t policy, const device::DeviceLimi
     const auto* profile = service_policy::lookup(role);
     return !__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) && profile &&
            service_policy::eligible_device(*profile, policy, limits) &&
-           service_ledger.charge(p.service, p.incarnation, image,
+           service_ledger.charge_device(p.service, p.incarnation, image, device,
                                  {1, limits.dma_bytes, limits.dma_objects, limits.irq_routes, 0},
                                  charge);
+}
+
+service_instance::DeviceIdentity service_device_identity(Process& p) {
+    LockedIrq guard(service_lock);
+    return service_ledger.device(p.service);
 }
 
 service_image::Role active_service_role(Process& p) {
@@ -1827,11 +1835,12 @@ void service_release_charge(service_instance::Charge& charge) {
 
 // All outputs remain unpublished until the caller's final descriptor commit.
 long service_startup_files(Process& parent, Process& child, uintptr_t output,
-                           vfs::File* replacement, int scope_descriptor) {
+                           vfs::File* replacement, int scope_descriptor, const tunix_network_launch* network = nullptr) {
     struct Files {
         vfs::File *publication = nullptr, *connection = nullptr;
         vfs::File* stop[2]{};
         vfs::File* ready[2]{};
+        vfs::File* delegated[2]{};
 
         ~Files() {
             vfs::put(publication);
@@ -1839,6 +1848,8 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
             for (auto* file : stop)
                 vfs::put(file);
             for (auto* file : ready)
+                vfs::put(file);
+            for (auto* file : delegated)
                 vfs::put(file);
         }
     } files;
@@ -1848,16 +1859,28 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
         error = ipc::create_transport(0, ipc::TransportKind::pipe, files.stop);
     if (!error)
         error = ipc::create_transport(0, ipc::TransportKind::pipe, files.ready);
+    service_instance::DeviceIdentity devices[2]{};
+    const unsigned delegates = network ? network->count : 0;
+    for (unsigned i = 0; !error && i < delegates; ++i) {
+        error = ipc::create_nic_delegation(child, network->scopes[i], files.delegated[i], devices[i]);
+        if (!error && i && devices[0] == devices[1]) error = -TU_EINVAL;
+    }
     if (error)
         return error;
-    vfs::Reservation child_slots, parent_slots;
+    vfs::Reservation child_slots, parent_slots, delegate_slots;
     error = vfs::reserve_descriptors(*child.files, 3, child_slots);
+    if (!error && delegates)
+        error = vfs::reserve_descriptors(*child.files, delegates, delegate_slots);
     if (!error)
         error = vfs::reserve_descriptors(*parent.files, replacement ? 2 : 3, parent_slots);
     if (error) {
         vfs::cancel_descriptors(*child.files, child_slots);
+        vfs::cancel_descriptors(*child.files, delegate_slots);
         return error;
     }
+    const vfs::Descriptor delegate_files[]{
+        {files.delegated[0], TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true},
+        {files.delegated[1], TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true}};
     const vfs::Descriptor child_files[]{
         {files.publication, TU_RIGHT_WRITE | TU_RIGHT_STAT, true},
         {files.stop[0], TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT, true},
@@ -1873,12 +1896,15 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
                                       child.credentials.user.effective,
                                       0,
                                       child.incarnation};
-    if (child_slots.slots[0] != 3 || child_slots.slots[1] != 4 || child_slots.slots[2] != 5) {
+    if (child_slots.slots[0] != 3 || child_slots.slots[1] != 4 || child_slots.slots[2] != 5 ||
+        (delegates && delegate_slots.slots[0] != 6) ||
+        (delegates == 2 && delegate_slots.slots[1] != 7)) {
         error = -TU_EINVAL;
     } else if (!copy_to(*parent.space, output, &result, sizeof(result))) {
         error = -TU_EFAULT;
     } else if (__atomic_load_n(&parent.dying, __ATOMIC_ACQUIRE) ||
                !vfs::commit_descriptors(*child.files, child_slots, child_files) ||
+               (delegates && !vfs::commit_descriptors(*child.files, delegate_slots, delegate_files)) ||
                !vfs::commit_descriptors(*parent.files, parent_slots,
                                         parent_files + (replacement ? 1 : 0))) {
         error = -TU_EAGAIN;
@@ -1887,12 +1913,25 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
         ipc::replace_service_scope(*replacement, *files.connection);
     }
     vfs::cancel_descriptors(*child.files, child_slots);
+    vfs::cancel_descriptors(*child.files, delegate_slots);
     vfs::cancel_descriptors(*parent.files, parent_slots);
     return error;
 }
 
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
+    if (operation == TU_SERVICE_DELEGATE_NIC) {
+        if (scope || target) return -TU_EINVAL;
+        auto& process = *current_task()->process;
+        ImageGuard image(process);
+        return image ? ipc::network_delegate(output) : -TU_EAGAIN;
+    }
+    if (operation == TU_SERVICE_NIC_QUEUE) {
+        if (scope || target > UINT32_MAX) return -TU_EINVAL;
+        auto& process = *current_task()->process;
+        ImageGuard image(process);
+        return image ? ipc::nic_queue_control(unsigned(target), output) : -TU_EAGAIN;
+    }
     if (operation == TU_SERVICE_STREAM) {
         if (target > TU_STREAM_WAKE) return -TU_EINVAL;
         if (target == TU_STREAM_BIND || target == TU_STREAM_OPEN) {
@@ -1934,12 +1973,13 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     auto& parent = *current_task()->process;
     const bool restart =
         operation == TU_SERVICE_RESTART_DEVICE || operation == TU_SERVICE_RESTART_PROVIDER;
-    const bool provider =
+    const bool network_start = operation == TU_SERVICE_START_NETWORK;
+    const bool provider = network_start ||
         operation == TU_SERVICE_START_PROVIDER || operation == TU_SERVICE_RESTART_PROVIDER;
     const bool hardware =
         operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
     const bool endpoint = hardware || provider;
-    if ((!restart && scope) || (restart && scope >= vfs::max_descriptors)) {
+    if ((!restart && !network_start && scope) || (restart && scope >= vfs::max_descriptors)) {
         return -TU_EINVAL;
     }
     if (operation == TU_SERVICE_QUERY) {
@@ -1968,8 +2008,19 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
     if (!entry || (hardware && !entry->device_policy) ||
-        (provider && role != Role::compatibility && role != Role::stream)) {
+        (network_start && role != Role::network) ||
+        (provider && !network_start && role != Role::compatibility && role != Role::stream)) {
         return -TU_EPERM;
+    }
+
+    tunix_network_launch network{};
+    if (network_start) {
+        if (!copy_from(*parent.space, &network, scope, sizeof(network))) return -TU_EFAULT;
+        if (network.version != TUNIX_NETWORK_LAUNCH_VERSION || network.size != sizeof(network) ||
+            !network.count || network.count > 2 || network.flags || network.reserved ||
+            network.scopes[0] < 0 ||
+            (network.count == 1 ? network.scopes[1] != -1 : network.scopes[1] < 0))
+            return -TU_EINVAL;
     }
 
     struct Replacement {
@@ -1980,13 +2031,16 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         }
     } replacement;
 
+    service_instance::DeviceIdentity restart_device{};
     if (restart) {
         const auto error =
-            ipc::prepare_service_restart(int(scope), uint32_t(role), replacement.file);
+            ipc::prepare_service_restart(int(scope), uint32_t(role), replacement.file, restart_device);
         if (error) {
             return error;
         }
     }
+    if (restart && (hardware ? !restart_device.valid() : !restart_device.empty()))
+        return -TU_EPERM;
     const uint8_t* data;
     size_t bytes;
     if (!service_image::backing(role, data, bytes)) {
@@ -2064,7 +2118,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return -TU_EAGAIN;
     }
     if (endpoint) {
-        auto error = hardware ? device::service_grant(*child, entry->device_policy) : 0;
+        auto error = hardware ? device::service_grant(*child, entry->device_policy, restart_device) : 0;
         if (provider) {
             // Device launches occupy slot zero with their operating handle.
             // Software providers receive an inert stdin so the common private
@@ -2077,7 +2131,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
                 error = vfs::rights_limit(*child->files, 0, TU_RIGHT_READ | TU_RIGHT_STAT);
         }
         if (!error) {
-            error = service_startup_files(parent, *child, output, replacement.file, int(scope));
+            error = service_startup_files(parent, *child, output, replacement.file, network_start ? 0 : int(scope),
+                                          network_start ? &network : nullptr);
         }
         if (error) {
             revoke_service(*child);

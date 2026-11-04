@@ -1571,13 +1571,18 @@ bool bootstrap(user::Process& p) {
     return fd == 3;
 }
 
-long service_grant(user::Process& p, uint64_t policy) {
+long service_grant(user::Process& p, uint64_t policy, service_instance::DeviceIdentity exact) {
+    if (!exact.empty() && !exact.valid())
+        return -TU_EINVAL;
+    const auto epoch = pci::platform_catalog().epoch;
+    if (exact.valid() && exact.epoch != epoch)
+        return -TU_ENODEV;
     if (!initialized) {
         return -TU_ENODEV; // Physical handoff remains a separate qualification gate.
     }
     bool available = false;
     for (const auto& d : devices) {
-        available |= d.provider->policy->id == policy;
+        available |= d.provider->policy->id == policy && (exact.empty() || d.record == exact.record);
     }
     if (!available) {
         return -TU_ENODEV;
@@ -1592,13 +1597,15 @@ long service_grant(user::Process& p, uint64_t policy) {
         if (!dying(p) && retained < retained_limit && generation != UINT64_MAX) {
             for (unsigned i = 0; i < devices.count; ++i) {
                 if (devices[i].provider->policy->id == policy && !devices[i].grant &&
+                    (exact.empty() || devices[i].record == exact.record) &&
                     !__atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE)) {
                     g = new (storage) Grant(++generation, i);
-                    if (!user::service_device_charge(p, policy, devices[i].provider->policy->limits,
+                    if (!user::service_device_charge(p, policy, {epoch, devices[i].record},
+                                                     devices[i].provider->policy->limits,
                                                      g->service_charge)) {
                         g->~Grant();
                         g = nullptr;
-                        break;
+                        continue;
                     }
                     const auto& catalog = pci::platform_catalog();
                     g->authority = {

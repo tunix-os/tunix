@@ -29,3 +29,4 @@ IMAGE(32 + TUNIX_BASH, 97, 11, "libtunix-observe.so", tunix_observeso, "libtunix
 IMAGE(35 + TUNIX_BASH, 103, 1, "compat-srv", tunix_compat, "compat-srv.elf")
 IMAGE(36 + TUNIX_BASH, 104, 1, "compat-run", tunix_compat_run, "compat-run.elf")
 IMAGE(37 + TUNIX_BASH, 105, 1, "stream-srv", tunix_stream, "stream-srv.elf")
+IMAGE(38 + TUNIX_BASH, 106, 1, "network-srv", tunix_network, "network-srv.elf")

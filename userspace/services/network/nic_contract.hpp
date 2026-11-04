@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 namespace network::nic {
-/** N0 wire draft, not an enrolled ABI yet. See nic-contract.md.
+/** Private controlled NIC/network transport. See nic-contract.md.
  * Fixed-width little-endian fields; receivers snapshot before validation.
  * These records contain no process pointers or DMA addresses.
  */
@@ -78,7 +78,8 @@ enum class ControlOperation : uint16_t {
     unregister_buffer = 3,
     cancel = 4,
     drain = 5,
-    close = 6
+    close = 6,
+    query = 7
 };
 
 /** Fixed control envelope. Payload/ancillary counts are operation-specific.
@@ -96,9 +97,9 @@ struct Control {
     uint64_t reserved[2];
 };
 
-/** Setup fixes one direction. Exactly six shared objects accompany admission:
+/** Setup fixes one direction. Kernel enrollment supplies exactly six distinct shared objects:
  * SQ entries, SQ producer cursor, SQ consumer cursor, CQ entries and two cursors.
- * Rights and mapping geometry are verified by the existing trusted binding path.
+ * SETUP carries no handles; ATTACH validates the bundle and authenticated peer.
  */
 struct Setup {
     uint32_t entries;
@@ -129,4 +130,9 @@ static_assert(sizeof(Control) == 64 && offsetof(Control, identity) == 16);
 static_assert(offsetof(Control, payload_bytes) == 40);
 static_assert(sizeof(Setup) == 32 && sizeof(RegisterBuffer) == 32);
 static_assert(sizeof(Cancel) == 16);
+}
+
+namespace network::nic {
+struct Statistics { uint64_t tx, rx, dropped, peak_tx; };
+static_assert(sizeof(Statistics) == 32);
 }

@@ -97,6 +97,7 @@ struct Endpoint {
     Queue* input;
     Queue* output;
     tunix_ucred peer{};
+    tunix_service_peer service_peer{};
 };
 
 struct Transport {
@@ -595,6 +596,10 @@ void set_peer(vfs::File& file, const tunix_ucred& peer) {
     static_cast<Endpoint*>(file.context)->peer = peer;
 }
 
+void set_service_peer(vfs::File& file, const tunix_service_peer& peer) {
+    static_cast<Endpoint*>(file.context)->service_peer = peer;
+}
+
 long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
     vfs::File* files[2];
     const auto error = create_transport(flags, kind, files);
@@ -668,6 +673,21 @@ long socket_shutdown(int descriptor, int how) {
     return result;
 }
 
+long service_peer(int descriptor, tunix_service_peer& result) {
+    vfs::File* file;
+    const auto error =
+        vfs::get(*user::current_task()->process->files, descriptor, TU_RIGHT_SOCKET_CONTROL, file);
+    if (error)
+        return error;
+    long status = -TU_ENOTSOCK;
+    if (transport_file(*file)) {
+        result = static_cast<Endpoint*>(file->context)->service_peer;
+        status = 0;
+    }
+    vfs::put(file);
+    return status;
+}
+
 long socket_option(int descriptor, int level, int option, uintptr_t value, uintptr_t length) {
     auto& process = *user::current_task()->process;
     vfs::File* file;
@@ -681,7 +701,8 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
         if (socket(transport)) {
             result = -TU_ENOPROTOOPT;
             if (level == TU_SOL_SOCKET &&
-                (option == TU_SO_PEERCRED || option == TU_SO_TYPE || option == TU_SO_ERROR)) {
+                (option == TU_SO_PEERCRED || option == TU_SO_TYPE || option == TU_SO_ERROR ||
+                 option == TUNIX_SO_SERVICE_PEER)) {
                 const int integer = option != TU_SO_TYPE                        ? 0
                                     : transport.kind == TransportKind::stream   ? TU_SOCK_STREAM
                                     : transport.kind == TransportKind::datagram ? TU_SOCK_DGRAM
@@ -690,6 +711,10 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
                                        ? static_cast<const void*>(&endpoint.peer)
                                        : static_cast<const void*>(&integer);
                 uint32_t size = option == TU_SO_PEERCRED ? sizeof(endpoint.peer) : sizeof(integer);
+                if (option == TUNIX_SO_SERVICE_PEER) {
+                    data = &endpoint.service_peer;
+                    size = sizeof(endpoint.service_peer);
+                }
                 uint32_t supplied;
                 result = -TU_EFAULT;
                 if (user::copy_from(*process.space, &supplied, length, sizeof(supplied))) {

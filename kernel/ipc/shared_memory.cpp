@@ -57,7 +57,9 @@ long shared_create(size_t bytes, unsigned flags) {
     auto& process = *user::current_task()->process;
     const auto credentials = user::credentials(process);
     long error;
-    auto* object = user::create_shared(bytes, credentials.user.real, error);
+    auto* object = user::create_shared(
+        bytes, credentials.user.real, error,
+        user::active_service_role(process) == service_image::Role::network ? 64 : 16);
     if (!object)
         return error;
     auto* file = shared_file(*object, credentials.user.effective, credentials.group.effective,
@@ -96,6 +98,38 @@ long shared_control(int descriptor, unsigned seals, bool add) {
     }
     vfs::put(file);
     return result;
+}
+
+long nic_buffer_map(int descriptor, bool write, uint64_t& address, uint64_t& identity,
+                    uint32_t& bytes) {
+    auto& process = *user::current_task()->process;
+    vfs::Descriptor description;
+    auto error =
+        vfs::pin_description(*process.files, descriptor,
+                             TU_RIGHT_MAP_READ | (write ? TU_RIGHT_MAP_WRITE : 0), description);
+    if (error)
+        return error;
+    auto& file = *description.file;
+    error = -TU_EINVAL;
+    if (file.operations == &operations) {
+        auto& shared = *static_cast<SharedFile*>(file.context);
+        if (!shared.resizable && user::shared_size(*shared.object) &&
+            user::shared_size(*shared.object) <= 65536 &&
+            (!write ||
+             (__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_RDWR)) {
+            const unsigned permissions = user::read | (write ? unsigned(user::write) : 0u);
+            bytes = user::shared_size(*shared.object);
+            const auto mapped = user::map_shared(*process.space, 0, bytes, permissions,
+                                                 *shared.object, 0, permissions);
+            error = mapped < 0 ? mapped : 0;
+            if (!error) {
+                address = mapped;
+                identity = user::shared_identity(*shared.object);
+            }
+        }
+    }
+    vfs::put(description.file);
+    return error;
 }
 
 long shared_map(int descriptor, uintptr_t hint, size_t bytes, unsigned permissions, size_t offset) {

@@ -4,7 +4,60 @@
 
 using namespace kernel::service_instance;
 
+namespace {
+void device_partitions() {
+    Ledger ledger, foreign;
+    Lease old_a, new_a, old_b, new_b;
+    Charge a1, a2, b1, b2;
+    constexpr DeviceIdentity a{1, 10}, b{1, 11};
+    const kernel::service_policy::Budget bundle{1, 32768, 1, 1, 0};
+    Lease* leases[]{&old_a, &new_a, &old_b, &new_b};
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(ledger.reserve(*leases[i], Role::nic_driver, i + 1, 1));
+        assert(ledger.activate(*leases[i], i + 1, 1));
+    }
+    assert(!ledger.charge_device(old_a, 1, 1, {}, bundle, a1));
+    assert(!ledger.charge_device(old_a, 1, 1, {1, 0}, bundle, a1));
+    assert(!ledger.charge_device(old_a, 1, 2, a, bundle, a1));
+    assert(!foreign.charge_device(old_a, 1, 1, a, bundle, a1));
+    auto oversized = bundle;
+    oversized.dma_bytes = UINT64_MAX;
+    assert(!ledger.charge_device(old_a, 1, 1, a, oversized, a1));
+    assert(ledger.device(old_a).empty());
+    assert(ledger.charge_device(old_a, 1, 1, a, bundle, a1));
+    assert(ledger.device(old_a) == a && foreign.device(old_a).empty());
+    assert(!ledger.charge_device(old_a, 1, 1, b, bundle, b1));
+    ledger.revoke(old_a);
+    assert(!ledger.reclaim(old_a)); // Quarantined resource and process both retained.
+    assert(ledger.charge_device(new_a, 2, 1, a, bundle, a2));
+    assert(ledger.charge_device(old_b, 3, 1, b, bundle, b1));
+    assert(ledger.release(a1));
+    assert(ledger.device(old_a) == a); // Grant release is not process reclamation.
+    assert(!ledger.charge_device(new_b, 4, 1, a, bundle, b2));
+    assert(ledger.device(new_b).empty()); // Failed partition admission is transactional.
+    assert(ledger.charge_device(new_b, 4, 1, b, bundle, b2));
+    assert(ledger.reclaim(old_a) && ledger.device(old_a).empty());
+    // Final process reclamation alone makes A's retained slot reusable.
+    assert(ledger.reserve(old_a, Role::nic_driver, 5, 1));
+    assert(ledger.activate(old_a, 5, 1));
+    assert(ledger.charge_device(old_a, 5, 1, a, bundle, a1));
+    assert(ledger.release(a1) && ledger.release(a2) && ledger.release(b1) && ledger.release(b2));
+    for (auto* lease : leases) {
+        ledger.revoke(*lease);
+        assert(ledger.reclaim(*lease));
+    }
+    assert(ledger.reserve(old_a, Role::nic_driver, 6, 1));
+    assert(ledger.activate(old_a, 6, 1));
+    // A record number from a different catalog epoch is not the old identity.
+    assert(ledger.charge_device(old_a, 6, 1, {2, 10}, bundle, a1));
+    assert(!(ledger.device(old_a) == a));
+    ledger.revoke(old_a);
+    assert(ledger.release(a1) && ledger.reclaim(old_a));
+}
+}
+
 int main() {
+    device_partitions();
     Ledger ledger, foreign;
     Lease init, first, second, third;
     assert(!ledger.reserve(init, Role::none, 1, 1));

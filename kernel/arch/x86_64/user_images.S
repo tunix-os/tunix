@@ -158,3 +158,14 @@ tunix_stream_end:
 tunix_service_stream_record_start:
 .incbin TUNIX_SERVICE_STREAM_RECORD
 tunix_service_stream_record_end:
+
+.balign 16
+.global tunix_network_start, tunix_network_end
+tunix_network_start:
+.incbin TUNIX_NETWORK_ELF
+tunix_network_end:
+.balign 16
+.global tunix_service_network_record_start, tunix_service_network_record_end
+tunix_service_network_record_start:
+.incbin TUNIX_SERVICE_NETWORK_RECORD
+tunix_service_network_record_end:

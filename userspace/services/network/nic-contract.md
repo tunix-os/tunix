@@ -1,7 +1,7 @@
-# NIC SQ/CQ v1 contract draft
+# NIC SQ/CQ v1 private contract
 
-N0 wire specification with N2 queue/control primitives under test; not yet a
-published userspace ABI or enrolled shared transport.
+N2 private transport contract, used by the controlled NIC/network roles.
+This is not an application Internet-socket ABI.
 `nic_contract.hpp` fixes the data records; setup and cancellation use the admitted
 control connection as specified below.
 
@@ -64,16 +64,15 @@ DMA grant protocol. Uncertain access retains backing and charges under quarantin
 A replacement cannot adopt old queue identity. Unaffected attachments keep running
 unless their shared hardware containment scope requires shutdown.
 
-## Required tests in N1/N2
+## Validation
 
 Validate layout with native and host compilers. Test wrap, stale identities, invalid
 ranges, duplicate leases, zero/nonzero reserved fields, completion reordering,
 full CQ, RX starvation, cancellation/completion races and peer loss. These cases
 use the N2 private queue state machine and ring adapter in `nic_queue.hpp` and
 `nic_ring.hpp`; `nic_control.hpp` decodes private control snapshots. Host and native
-fixtures qualify these primitives. Mapping enrollment, delegation and real shared
-NIC traffic remain separate N2 integration gates; layout assertions alone are not
-protocol qualification.
+fixtures qualify these primitives. Kernel enrollment, delegation and real shared NIC traffic are qualified separately
+by `test-nic-multi[-uefi]`; layout assertions alone are not protocol qualification.
 
 ## Control records and admission
 
@@ -84,23 +83,27 @@ with no trailing bytes. Errors are positive native errno and have no payload or
 transferred handles. Successful replies echo identity and operation, with no
 payload unless specified below. Requests carry error=0. The identity must match
 an already admitted driver/attachment/queue tuple; it is not self-authenticating.
-An authorized supervisor obtains this identity from the trusted binding path
-before exchanging setup records. Packet or control fields cannot mint authority.
+The delegated network owner obtains this identity from kernel queue CREATE;
+the driver verifies it through ATTACH against the accepted connection before
+exchanging setup records. No caller-provided shared object can replace a queue page. Packet or control fields cannot mint authority.
 
 | Operation | Request payload / handles | Success condition |
 | --- | --- | --- |
-| SETUP | Setup / six shared objects in the documented order | Geometry, rights and quotas reserved; all objects mapped; no partial publication |
+| SETUP | Setup / no handles | Exact kernel-enrolled six-object bundle attached through the authenticated transport |
 | REGISTER_BUFFER | RegisterBuffer / one shared object | New nonzero ID and checked nonempty interval registered for the queue direction |
 | UNREGISTER_BUFFER | RegisterBuffer with only buffer nonzero / none | No in-flight lease or queued terminal result references it; otherwise EBUSY |
 | CANCEL | Cancel / none | Exact live target selected before commitment; target CQE will carry ECANCELED |
 | DRAIN | Cancel with target_request=last published data request / none | Admission sealed at that fence; all admitted work through fence has terminal results and device access ended |
 | CLOSE | empty / none | Admission sealed, queued work cancelled where possible, CPU/device access retired |
+| QUERY | empty / none | Reply carries Statistics: TX/RX completions, starvation drops, peak committed TX |
 
 Zero data fence is valid for an empty queue. Before DRAIN the producer stops SQ
 publication and cannot resume it; only CLOSE may follow. A fence below already
 consumed work is invalid. Completion draining must continue during DRAIN; waiting
 for its response while refusing to consume the CQ can deadlock and is forbidden.
 The receiver reserves a control-reply slot independent of data completion credit.
+Only one control RPC is outstanding per connection. One-byte zero scan hints are
+separate coalescible notifications; even a deferred DRAIN accepts these hints.
 No blocking RPC or allocation occurs under shared queue/descriptor table locks.
 
 Initial shared-object mappings must cover exactly the negotiated ring extents:
@@ -119,3 +122,8 @@ unknown result, never permission to retry a transmitted frame. CLOSE can encount
 retirement failure: report EIO through control lifetime and retain uncertain backing,
 not a successful close acknowledgment. Safe retirement may reclaim data results
 without individual CQ delivery only after the closed incarnation is observable.
+
+The initial driver profile implements 16 entries per lane, 16 registrations per
+lane, 60–1514-byte frames and four outstanding TX descriptors. The generic wire
+capacity bounds do not promise larger live hardware queues. Fixed native shared
+packet objects are at most 64 KiB; resize-capable objects are refused.

@@ -16,7 +16,7 @@
  * active role; a numeric role is not transferable authority. */
 enum tunix_service_role_id {
     TU_ROLE_NONE = 0, TU_ROLE_INIT = 1, TU_ROLE_EDU = 2, TU_ROLE_NIC = 3,
-    TU_ROLE_TERMINAL = 4, TU_ROLE_INPUT = 5, TU_ROLE_COMPATIBILITY = 6, TU_ROLE_STREAM = 7
+    TU_ROLE_TERMINAL = 4, TU_ROLE_INPUT = 5, TU_ROLE_COMPATIBILITY = 6, TU_ROLE_STREAM = 7, TU_ROLE_NETWORK = 8
 };
 
 enum tunix_service_operation {
@@ -30,7 +30,10 @@ enum tunix_service_operation {
     TU_SERVICE_START_PROVIDER = 7,
     TU_SERVICE_RESTART_PROVIDER = 8,
     TU_SERVICE_BINDING = 9,
-    TU_SERVICE_STREAM = 10
+    TU_SERVICE_STREAM = 10,
+    TU_SERVICE_START_NETWORK = 11,
+    TU_SERVICE_NIC_QUEUE = 12,
+    TU_SERVICE_DELEGATE_NIC = 13
 };
 
 /** Output only. Descriptor numbers are tentative until successful return. The
