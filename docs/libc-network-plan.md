@@ -3,6 +3,8 @@
 Implementation note; not part of the Doxygen navigation. Approved scope for the
 current work has completed Stage 5. Stage 6's implementation plan is recorded as
 a scalable FreeBSD-derived service with io_uring-inspired native NIC queues.
+Multiple independently admitted NIC driver instances are part of the initial
+design, with per-interface authority, queues, routing and retirement.
 
 ## Completed stages 0–2
 

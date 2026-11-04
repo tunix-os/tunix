@@ -53,7 +53,7 @@ compiling out an extension must never bypass validation or required errors.
 | `network-srv` | Packet buffers, interfaces/routes/neighbors, protocol state, socket buffers and worker placement |
 | Libc | POSIX-facing socket functions, native service dispatch, checked application copies and fallback |
 
-The signed network role receives an explicit NIC connection capability; it does
+The signed network role receives explicit per-instance NIC connection capabilities; it does
 not receive MMIO/DMA authority. Replace the NIC endpoint's UID-0 client check with
 admitted scoped delegation, preserving controlled launch and incarnation checks.
 Separate ordinary socket-use authority from interface configuration and raw-frame
@@ -61,6 +61,59 @@ authority. Define process-default socket access through existing launch/capabili
 machinery; ordinary `socket()` must not require an application-specific IPC API.
 Use an opaque network-domain identity internally, but implement only one domain
 initially. Mount namespace membership does not grant or isolate network access.
+One network domain can contain multiple interfaces and multiple NIC drivers;
+it is unrelated to an IOMMU translation domain.
+
+### Multiple NIC drivers from the beginning
+
+`network-srv` manages a collection of independently admitted driver connections,
+not a singleton `ethernet` endpoint. Start with one driver instance per admitted
+card/device bundle, allowing different driver executables and queue capabilities.
+Keep driver, interface, queue and DMA-domain identities separate so a future
+multiport driver need not pretend to be several processes.
+
+- **Identity and authority:** each driver has its own controlled instance,
+  supervision handles, connect scope and resource grant. Each interface has a
+  network-service-owned identity plus an attachment generation bound to the
+  driver incarnation. Human-readable names are labels, not authority. Derive
+  ingress identity from the admitted connection, never an untrusted packet field.
+  Old SQEs/CQEs cannot target a replacement or another interface.
+- **Independent transport:** negotiate SQ/CQ groups, pools, MTU, offloads and
+  RSS separately for every driver attachment. Use separate cross-trust events,
+  descriptor mappings and buffer leases; one driver cannot access another's
+  pools. Network workers may serve several interfaces without combining their
+  capabilities or writable peer notification state. Schedule fairly across
+  attachments with per-interface credits and quotas plus aggregate service caps.
+- **DMA isolation:** the kernel retains actual device/group/domain ownership.
+  Different IOMMU domains may use the same translation engine; different PCI
+  functions are not automatically independently assignable. Preserve whole-group
+  admission and shared reset-scope constraints. Never reuse a DMA address or
+  device grant across attachments because their registered buffer IDs match.
+- **Routing:** interface/address configuration and route selection choose a live
+  egress attachment and source address. Neighbor entries include interface identity;
+  identical neighbor IPs on different links must not alias. Route snapshots and
+  caches retain attachment generations. Specify local-address ingress policy,
+  route precedence and source selection explicitly for multihomed hosts. TCP flow
+  ownership stays independent of which NIC carries traffic. Forwarding/bridging
+  remain disabled; multiple cards do not implicitly enable either.
+- **Loss and replacement:** close only the affected attachment, withdraw its
+  routes/neighbor state and retire its queues. Other drivers continue unless the
+  kernel reports a shared reset/IOMMU containment scope requiring wider shutdown.
+  Existing sockets follow explicit link-error, timeout and route-revalidation
+  rules; do not promise transparent TCP recovery or replay uncertain TX requests.
+  Replacement requires fresh admission and a new generation, with old quarantined
+  backing still charged until retirement is proved.
+
+N2 must replace the current one-binding/two-role-slot fixture policy with bounded
+multi-instance admission, per-device supervision and replacement headroom. Retained
+old instances cannot evade quotas; one quarantined device must not consume another
+device's reserved restart budget. Boot with at least two NICs and independent
+drivers, exercise concurrent traffic, then kill/restart one while verifying the
+other continues. Test wrong-interface tokens, cross-pool IDs, starvation and late
+completions. Cover distinct DMA domains on one IOMMU engine and the existing
+multi-engine fixtures where applicable, under both AMD and Intel backends.
+N3 adds multihomed route/ARP isolation tests; N7 includes mixed queue counts and
+driver capabilities. This includes driver loss/replacement, not general PCI hotplug.
 
 Each application socket remains a real kernel open-file description. Do not put
 TCP in the kernel or allocate one kernel transport per TCP packet. The kernel
@@ -276,8 +329,8 @@ commit. Integration work is intentionally larger than the earlier Stage 6 plan.
 | --- | --- | --- |
 | N0: source and contracts | Exact FreeBSD source set, provenance, dependency/lock ledger, socket and SQ/CQ ABI contracts | No fake synchronization stubs; buffer ownership/completion transitions and omitted-feature boundaries reviewed |
 | N1: concurrent runtime | Multi-owner queues, packet pools, timers, allocation and reclamation, virtual clock harness | ASan/UBSan and supported host race tests; forced scheduling, OOM, stale IDs and shutdown; at least two active owners |
-| N2: NIC transport | Signed network role/delegation, io_uring-inspired RX/TX SQ/CQ lanes, registered buffers and asynchronous e1000e | Bidirectional traffic while RX is idle; full CQ, RX starvation, cancellation races, ring wrap, malformed descriptors and crash/retirement under both IOMMUs |
-| N3: Internet layer | ARP, IPv4, ICMP, routes and loopback | Real peer echo/error tests; MTU, fragment loss/overlap/timeout, malformed options and bounded flood behavior |
+| N2: NIC transport | Multi-instance driver admission/delegation, per-interface io_uring-inspired RX/TX SQ/CQ lanes, registered buffers and asynchronous e1000e | Two concurrent NIC drivers; independent crash/restart, cross-interface token rejection, full CQ, RX starvation, cancellation races and retirement under both IOMMUs |
+| N3: Internet layer | ARP, IPv4, ICMP, multihomed routes and loopback | Route/source selection and per-interface ARP isolation; real peer echo/error tests, MTU, fragment loss/overlap/timeout, malformed options and bounded flood behavior |
 | N4: UDP and socket broker | Native socket FDs, capacity/quota work, binding, datagrams, readiness and libc wrappers | Multi-owner live UDP; cross-shard bind conflicts, truncation, poll races, rights, fork/exec/transfer and partial copy failures |
 | N5: TCP port | FreeBSD state machine, input/output/reassembly, timers, syncache/backlog protection, NewReno and BSD socket behavior | Scripted wire/time tests plus Linux/FreeBSD peers: loss, reorder, wrap, zero windows, half-close, reset, simultaneous close and TIME_WAIT |
 | N6: direct application I/O | General socket adapter, batched shared data path, bounded cancellation and provider loss | Mediated/direct equivalence; shared-VM fallback; hostile mappings, signals, competing close and no replay of unknown effects |
