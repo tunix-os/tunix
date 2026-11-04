@@ -1910,3 +1910,11 @@ test-nvme-persist-uefi: nvme-persist-uefi check-qemu test-nvme-write-window
 	  --partuuid "$(NVME_PERSIST_PARTUUID)" --fsuuid "$(NVME_PERSIST_FSUUID)" --refuse \
 	  --vendor "$(IOMMU_TEST_VENDOR)" --output "$(NVME_PERSIST_BUILD_DIR)/vm-refused-$(IOMMU_TEST_VENDOR)" \
 	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)"
+
+.PHONY: test-loader-protection
+test: test-loader-protection
+test-loader-protection: $(BUILD_DIR)/tests/loader_protection_test
+	"$<"
+$(BUILD_DIR)/tests/loader_protection_test: tests/loader_protection_test.cpp userspace/ldso/protection.hpp include/tunix/loader_object.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Iinclude "$<" -o "$@"

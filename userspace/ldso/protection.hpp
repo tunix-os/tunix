@@ -32,7 +32,9 @@ inline bool relro_range(const Object& object, const Phdr& relro) {
     return false;
 }
 
-inline bool protect(Object& object, const char*& error) {
+// Resolver execution needs RX code while relocation destinations remain writable.
+// Call seal_relro only after all ordinary and IFUNC relocations are complete.
+inline bool protect_segments(Object& object, const char*& error) {
     error = nullptr;
     // Library holes were writable only while staging. Reserve them as PROT_NONE
     // before restoring each segment's final permissions.
@@ -50,6 +52,11 @@ inline bool protect(Object& object, const char*& error) {
                              ((p.flags & 1) ? PROT_EXEC : 0)),
                "segment protection");
     }
+    return true;
+}
+
+inline bool seal_relro(Object& object, const char*& error) {
+    error = nullptr;
     for (unsigned i = 0; i < object.count; ++i) {
         const auto& p = object.phdr[i];
         if (p.type != 0x6474e552)
@@ -62,6 +69,12 @@ inline bool protect(Object& object, const char*& error) {
                "RELRO protection");
     }
     return true;
+}
+
+// Existing callers retain the complete protection transaction until their
+// explicit resolver phase is wired between these two operations.
+inline bool protect(Object& object, const char*& error) {
+    return protect_segments(object, error) && seal_relro(object, error);
 }
 
 #undef VERIFY
