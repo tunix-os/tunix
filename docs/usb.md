@@ -93,7 +93,7 @@ and [HID usage tables, LED page](https://www.usb.org/sites/default/files/hut1_12
 complex HID collections remain future work.
 
 With USB_BOOT enabled, the PS/2 IRQ worker publishes normalized keyboard snapshots
-into the same input-service path, suppressing hardware typematic. Its initial
+into the same input-srv path, suppressing hardware typematic. Its initial
 snapshot carries six ordinary keys plus modifiers; PS/2 LED output is not yet
 implemented. Without USB_BOOT, the existing kernel PS/2 decoder remains active.
 

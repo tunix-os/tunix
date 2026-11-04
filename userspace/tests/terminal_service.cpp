@@ -9,7 +9,8 @@ namespace {
 void check(bool value, const char* text) {
     if (value)
         return;
-    write(2, "terminal-service: FAILED ", 25);
+    constexpr char prefix[] = "terminal-srv: FAILED ";
+    write(2, prefix, sizeof(prefix) - 1);
     write(2, text, strlen(text));
     write(2, "\n", 1);
     _exit(96);
@@ -33,7 +34,7 @@ extern "C" void terminal_service_tests(pid_t* service) {
         message.argument = SIGINT;
         check(tunix_terminal_service(TU_TERMINAL_SIGNAL, &message) == -1 && errno == EPERM,
               "ordinary signal authority refused");
-        char name[] = "/bin/terminal-service", entry[] = "--service-bootstrap";
+        char name[] = "/bin/terminal-srv", entry[] = "--service-bootstrap";
         char* arguments[]{name, entry, nullptr};
         execve(name, arguments, nullptr);
         _exit(97);
@@ -46,7 +47,8 @@ extern "C" void terminal_service_tests(pid_t* service) {
     check(reader >= 0, "blocked reader fork");
     if (!reader) {
         check(setsid() == getpid() && !ioctl(0, TU_TIOCSCTTY, 0), "death-test controlling session");
-        check(write(1, "terminal-service: active direct client before retirement\n", 56) == 56,
+        constexpr char active[] = "terminal-srv: active direct client before retirement\n";
+        check(write(1, active, sizeof(active) - 1) == sizeof(active) - 1,
               "death-test direct write");
         tunix_terminal_message enrollment{};
         enrollment.argument = 1;

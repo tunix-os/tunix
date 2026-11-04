@@ -84,12 +84,12 @@ with tempfile.TemporaryDirectory() as name:
     programs = directory / 'programs'
     programs.mkdir()
     inventory = module.recovery_manifest.entries('busybox', include_bash=True)
-    assert 'bin/terminal-service' in inventory and 'bin/lsblk' in inventory
+    assert 'bin/terminal-srv' in inventory and 'bin/lsblk' in inventory
     assert 'bin/bash' in inventory and 'bin/sh' in inventory
     for kind, source in inventory.values():
         if kind == 'IMAGE':
             (programs / source).write_bytes(('fixture ' + source).encode())
-    for extra in ('getfacl', 'setfacl', 'root-demo', 'input-service'):
+    for extra in ('getfacl', 'setfacl', 'root-demo', 'input-srv'):
         (programs / (extra + '.elf')).write_bytes(extra.encode())
     image = directory / 'root.img'
     image.write_bytes(b'old demo data')
@@ -110,8 +110,8 @@ with tempfile.TemporaryDirectory() as name:
     (tree / 'bin').mkdir(parents=True)
     tree.chmod(0o755)
     (tree / 'bin').chmod(0o755)
-    target = tree / 'bin/terminal-service'
-    target.write_bytes((programs / 'terminal-service.elf').read_bytes())
+    target = tree / 'bin/terminal-srv'
+    target.write_bytes((programs / 'terminal-srv.elf').read_bytes())
     target.chmod(0o755)
     module.verify_contents(volume, tree)
     try:
@@ -120,20 +120,20 @@ with tempfile.TemporaryDirectory() as name:
         assert 'staged root missing' in str(error)
     else:
         raise AssertionError('installer omission accepted')
-    module.command('debugfs', '-w', '-R', 'rm /bin/terminal-service', str(volume))
+    module.command('debugfs', '-w', '-R', 'rm /bin/terminal-srv', str(volume))
     try:
         module.verify_contents(volume, tree)
     except RuntimeError as error:
-        assert '/bin/terminal-service' in str(error)
+        assert '/bin/terminal-srv' in str(error)
     else:
         raise AssertionError('missing recovery binary accepted')
     # A second fresh build must pick up changed binary bytes, even with a disk
     # already present. A failed verification must leave that disk untouched.
-    (programs / 'terminal-service.elf').write_bytes(b'new terminal')
+    (programs / 'terminal-srv.elf').write_bytes(b'new terminal')
     module.create(image, programs, 'busybox', replace=True)
     old = image.read_bytes()
     volume.write_bytes(old[module.FIRST:])
-    assert module.command('debugfs', '-R', 'cat /bin/terminal-service', str(volume)).stdout == b'new terminal'
+    assert module.command('debugfs', '-R', 'cat /bin/terminal-srv', str(volume)).stdout == b'new terminal'
     with patch.object(module, 'verify_contents', side_effect=RuntimeError('injected omission')):
         try:
             module.create(image, programs, 'busybox', replace=True)

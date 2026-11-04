@@ -7,12 +7,12 @@ USER_ELFS := $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/child.elf $(
 ifeq ($(BASH),1)
 USER_ELFS += $(BUILD_DIR)/userspace/bash.elf
 endif
-USER_ELFS += $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-driver.elf $(BUILD_DIR)/userspace/nic-driver.elf
+USER_ELFS += $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf
 USER_ELFS += $(BUILD_DIR)/userspace/libloader.so $(BUILD_DIR)/userspace/libtunix-observe.so
 USER_ELFS += $(BUILD_DIR)/userspace/process.elf $(BUILD_DIR)/userspace/power.elf
-USER_ELFS += $(BUILD_DIR)/userspace/stream-service.elf
-USER_ELFS += $(BUILD_DIR)/userspace/compat-service.elf $(BUILD_DIR)/userspace/compat-run.elf
-USER_ELFS += $(BUILD_DIR)/userspace/terminal-service.elf $(BUILD_DIR)/userspace/input-service.elf
+USER_ELFS += $(BUILD_DIR)/userspace/stream-srv.elf
+USER_ELFS += $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/compat-run.elf
+USER_ELFS += $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf
 ifeq ($(BUSYBOX),1)
 USER_ELFS += $(BUILD_DIR)/userspace/busybox.elf
 $(BUILD_DIR)/kernel/fs/vfs.o: $(BUILD_DIR)/generated/busybox_applets.inc
@@ -110,7 +110,7 @@ $(BUILD_DIR)/userspace/child.elf: $(BUILD_DIR)/userspace/tests/compat.o $(BUILD_
 	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /lib/ld-tunix.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
 $(BUILD_DIR)/userspace/keytest.elf: $(BUILD_DIR)/userspace/keytest/main.o $(USER_COMMON) userspace/linker.ld
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
-$(BUILD_DIR)/userspace/edu-driver.elf: $(BUILD_DIR)/userspace/services/edu/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
+$(BUILD_DIR)/userspace/edu-drv.elf: $(BUILD_DIR)/userspace/services/edu/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tests/device_retirement.d
 -include $(BUILD_DIR)/userspace/tests/device_queue.d
@@ -120,12 +120,12 @@ $(BUILD_DIR)/userspace/service-demo.elf: $(BUILD_DIR)/userspace/services/demo/ma
 -include $(BUILD_DIR)/userspace/services/demo/main.d
 SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin init.record edu.record nic.record terminal.record input.record compat.record stream.record)
 .PHONY: force-service-signing
-$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-driver.elf $(BUILD_DIR)/userspace/nic-driver.elf $(BUILD_DIR)/userspace/terminal-service.elf $(BUILD_DIR)/userspace/input-service.elf $(BUILD_DIR)/userspace/compat-service.elf $(BUILD_DIR)/userspace/stream-service.elf tools/sign_services.py force-service-signing
-	$(PYTHON) tools/sign_services.py --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-driver.elf" --nic "$(BUILD_DIR)/userspace/nic-driver.elf" --terminal "$(BUILD_DIR)/userspace/terminal-service.elf" --input-service "$(BUILD_DIR)/userspace/input-service.elf" --compatibility "$(BUILD_DIR)/userspace/compat-service.elf" --stream "$(BUILD_DIR)/userspace/stream-service.elf"
+$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/stream-srv.elf tools/sign_services.py force-service-signing
+	$(PYTHON) tools/sign_services.py --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-drv.elf" --nic "$(BUILD_DIR)/userspace/nic-drv.elf" --terminal "$(BUILD_DIR)/userspace/terminal-srv.elf" --input "$(BUILD_DIR)/userspace/input-srv.elf" --compatibility "$(BUILD_DIR)/userspace/compat-srv.elf" --stream "$(BUILD_DIR)/userspace/stream-srv.elf"
 
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS) $(SERVICE_SIGN_FILES)
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_STREAM_ELF='"$(abspath $(BUILD_DIR)/userspace/stream-service.elf)"' -DTUNIX_SERVICE_STREAM_RECORD='"$(abspath $(BUILD_DIR)/service-signing/stream.record)"' -DTUNIX_COMPAT_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-service.elf)"' -DTUNIX_COMPAT_RUN_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-run.elf)"' -DTUNIX_SERVICE_COMPAT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/compat.record)"' -DTUNIX_PROCESS_ELF='"$(abspath $(BUILD_DIR)/userspace/process.elf)"' -DTUNIX_POWER_ELF='"$(abspath $(BUILD_DIR)/userspace/power.elf)"' -DTUNIX_INPUT_ELF='"$(abspath $(BUILD_DIR)/userspace/input-service.elf)"' -DTUNIX_SERVICE_INPUT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/input.record)"' -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-service.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-driver.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-driver.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
+	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_STREAM_ELF='"$(abspath $(BUILD_DIR)/userspace/stream-srv.elf)"' -DTUNIX_SERVICE_STREAM_RECORD='"$(abspath $(BUILD_DIR)/service-signing/stream.record)"' -DTUNIX_COMPAT_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-srv.elf)"' -DTUNIX_COMPAT_RUN_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-run.elf)"' -DTUNIX_SERVICE_COMPAT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/compat.record)"' -DTUNIX_PROCESS_ELF='"$(abspath $(BUILD_DIR)/userspace/process.elf)"' -DTUNIX_POWER_ELF='"$(abspath $(BUILD_DIR)/userspace/power.elf)"' -DTUNIX_INPUT_ELF='"$(abspath $(BUILD_DIR)/userspace/input-srv.elf)"' -DTUNIX_SERVICE_INPUT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/input.record)"' -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-srv.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-drv.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-drv.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
 	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' \
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
 	  -DTUNIX_OBSERVESO_ELF='"$(abspath $(BUILD_DIR)/userspace/libtunix-observe.so)"' -DTUNIX_LOADERSO_ELF='"$(abspath $(BUILD_DIR)/userspace/libloader.so)"' -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \
@@ -197,7 +197,7 @@ $(BUILD_DIR)/userspace/bash.elf: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/user
 
 -include $(BUILD_DIR)/userspace/tests/bash.d
 
-$(BUILD_DIR)/userspace/nic-driver.elf: $(BUILD_DIR)/userspace/services/nic/main.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/nic-drv.elf: $(BUILD_DIR)/userspace/services/nic/main.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/nic/main.d
 
@@ -301,7 +301,7 @@ test-busybox: busybox-build check-qemu
 	$(MAKE) -j4 disk root-programs native-libc BUILD_DIR="$(BUILD_DIR)/busybox-guest" ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/busybox_guest_test.py --build-dir "$(BUILD_DIR)/busybox-guest" --busybox "$(BUILD_DIR)/userspace/busybox.elf" --vendor "$(IOMMU_TEST_VENDOR)"
 
-$(BUILD_DIR)/userspace/terminal-service.elf: $(BUILD_DIR)/userspace/services/terminal/main.o $(BUILD_DIR)/userspace/services/terminal/discipline.o $(BUILD_DIR)/userspace/services/terminal/transactions.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/terminal-srv.elf: $(BUILD_DIR)/userspace/services/terminal/main.o $(BUILD_DIR)/userspace/services/terminal/discipline.o $(BUILD_DIR)/userspace/services/terminal/transactions.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(addprefix $(BUILD_DIR)/userspace/services/terminal/,main.d discipline.d transactions.d)
 
@@ -319,7 +319,7 @@ $(BUILD_DIR)/userspace/tests/busybox.o: $(BUILD_DIR)/generated/busybox_applets.i
 $(BUILD_DIR)/userspace/tests/busybox.o: USER_EXTRA_CPPFLAGS := -I$(BUILD_DIR)/generated
 endif
 
-$(BUILD_DIR)/userspace/input-service.elf: $(addprefix $(BUILD_DIR)/userspace/services/input/,main.o layout.o hid/keyboard.o) $(USER_COMMON)
+$(BUILD_DIR)/userspace/input-srv.elf: $(addprefix $(BUILD_DIR)/userspace/services/input/,main.o layout.o hid/keyboard.o) $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(addprefix $(BUILD_DIR)/userspace/services/input/,main.d layout.d hid/keyboard.d)
 
@@ -357,7 +357,7 @@ $(BUILD_DIR)/userspace/libtunix-observe.a: $(BUILD_DIR)/userspace/compat/observe
 
 -include $(BUILD_DIR)/userspace/tests/mount_namespaces.d
 
-$(BUILD_DIR)/userspace/compat-service.elf: $(BUILD_DIR)/userspace/services/compat/main.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/compat-srv.elf: $(BUILD_DIR)/userspace/services/compat/main.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/compat-run.elf: $(BUILD_DIR)/userspace/compat/run.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
@@ -366,7 +366,7 @@ $(BUILD_DIR)/userspace/compat-run.elf: $(BUILD_DIR)/userspace/compat/run.o $(USE
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/compatibility_service.o
 -include $(BUILD_DIR)/userspace/tests/compatibility_service.d
 
-$(BUILD_DIR)/userspace/stream-service.elf: $(BUILD_DIR)/userspace/services/stream/main.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/stream-srv.elf: $(BUILD_DIR)/userspace/services/stream/main.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_stream.o
 -include $(BUILD_DIR)/userspace/services/stream/main.d $(BUILD_DIR)/userspace/tests/service_stream.d

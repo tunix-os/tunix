@@ -72,10 +72,10 @@ bool initialize() {
     }
     console::write("service-policy: compiled ceilings validated\n");
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
-    console::write("service-image: Ed25519/SHA-512 verified init and edu-driver; identity only\n");
-    console::write("service-image: Ed25519/SHA-512 verified nic-driver; identity only\n");
-    console::write("service-image: Ed25519/SHA-512 verified terminal-service; identity only\n");
-    console::write("service-image: Ed25519/SHA-512 verified input-service; identity only\n");
+    console::write("service-image: Ed25519/SHA-512 verified init and edu-drv; identity only\n");
+    console::write("service-image: Ed25519/SHA-512 verified nic-drv; identity only\n");
+    console::write("service-image: Ed25519/SHA-512 verified terminal-srv; identity only\n");
+    console::write("service-image: Ed25519/SHA-512 verified input-srv; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified compatibility and stream services; identity only\n");
     return true;
 }

@@ -1771,7 +1771,7 @@ test-compatibility-service test-compatibility-service-uefi: check-qemu
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)",) \
 	  --expect 'userspace: signed compatibility views, scoped authority, sysctl and restart passed' \
 	  --require 'userspace: signed compatibility views, scoped authority, sysctl and restart passed' \
-	  --expect-any 'compat-service: FAILED'
+	  --expect-any 'compat-srv: FAILED'
 
 .PHONY: test-compatibility-root test-compatibility-root-uefi
 test-compatibility-root test-compatibility-root-uefi: check-qemu
@@ -1803,7 +1803,7 @@ test-service-stream test-service-stream-uefi: check-qemu
 	  --disk "$(BUILD_DIR)/service-stream/images/$(if $(findstring uefi,$@),tunix-uefi,tunix).img" \
 	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  --cpus 2 --memory 512M --timeout 120 --expect 'userspace: service stream dispatch/authority/lifetime passed' \
-	  --require 'stream-service: uncertain detach inert reservations passed' \
+	  --require 'stream-srv: uncertain detach inert reservations passed' \
 	  --expect-any 'service-stream: FAILED' --require 'userspace: service stream dispatch/authority/lifetime passed' \
 	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
 

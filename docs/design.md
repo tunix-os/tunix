@@ -41,7 +41,7 @@ The subsystem split is recorded in [the hybrid architecture](userspace-kernelspa
 The initial service authority uses compiled kernel role policy, with
 build-signed executable identity and controlled launch. A userspace policy daemon
 and manager hierarchy are deferred. The kernel verifies Ed25519/SHA-512 identity records for immutable embedded
-init, EDU, NIC, terminal, input, compatibility and stream-service images before
+init, EDU, NIC, terminal, input, compatibility and stream-srv images before
 userspace starts; compiled role ceilings are also validated before startup.
 Controlled launch binds service instances to process/image lifetimes and enforces
 retained-instance and device-resource limits. Ordinary exec/fork acquires no role.
@@ -491,7 +491,7 @@ OVMF runners use a private temporary variable store and the ordinary disk boot
 path, never QEMU's direct kernel loader. `make test-uefi QEMU_CPUS=2` reaches
 BusyBox (or Bash/keytest with `BASH=1`/`BUSYBOX=0`), while `test-keyboard-uefi` injects PS/2 keys and
 checks actual screenshot pixels. Opt-in [USB input](usb.md) uses the same terminal
-service through a private input-service ring. Secure Boot and EFI runtime services
+service through a private input-srv ring. Secure Boot and EFI runtime services
 are not implemented.
 
 `make diagnostic-uefi` selects a separate signed diagnostic init, retaining full

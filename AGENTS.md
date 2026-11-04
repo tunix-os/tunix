@@ -457,6 +457,15 @@ rejects incomplete/unqualified evidence and is part of `make test`.
 
 ## Service image identity
 
+Core userspace subsystem executables end in `-srv`; device-specific driver
+executables end in `-drv`. Central input handling is a subsystem service; a
+future Xbox controller driver would be device-specific. Ordinary userland daemons
+conventionally end in `d`, without strict enforcement. The current inventory is
+terminal-srv, input-srv, compat-srv, stream-srv, edu-drv and nic-drv. Keep build artifacts,
+signed launch argv, recovery/root inventories and test expectations consistent.
+Role IDs and IPC API names are independent of executable names. See the naming
+section in docs/service-identity.md for persistent-root upgrade notes.
+
 The accepted initial service authority is kernel-first: build-authenticated roles,
 compiled permission profiles and controlled launch. A manager hierarchy is deferred.
 Read docs/service-identity.md before changing image trust, role launch or granting
@@ -1318,7 +1327,7 @@ and AMD-Vi are supported. Read the D5 implementation section in
 (two KVM vCPUs), selecting each IOMMU_TEST_VENDOR, plus qualified hardware-wait,
 AUTO and masked service regressions. The descriptor-3
 bootstrap ticket creates one scoped manager for two EDU devices. Native
-`/bin/edu-driver` uses the authenticated service runtime, direct dedicated DMA
+`/bin/edu-drv` uses the authenticated service runtime, direct dedicated DMA
 and one reviewed MMIO page. Default boots expose no such authority.
 `IOMMU_RETIRE_TEST=1` adds D6 qualification. Run `test-device-retirement`,
 `test-device-retirement-uefi`, `test-device-invalidation-timeout` and
@@ -1701,7 +1710,7 @@ split places line processing in userspace from the outset; kernel retains sessio
 foreground and endpoint authority. Direct shared requests must not trust client
 PID fields or inheritable mappings as identity. Preserve the installed/default-shell
 contracts in docs/busybox-port.md.
-The signed terminal-service role now launches at normal init startup, in a
+The signed terminal-srv role now launches at normal init startup, in a
 separate session with UID/GID 3 and no device/launch/publication grants. Ordinary
 exec of its image does not acquire its role. The old kernel line discipline has
 been removed; kernel VFS calls use the bounded broker in kernel/tty/service.cpp.

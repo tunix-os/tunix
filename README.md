@@ -41,6 +41,11 @@ partition/mount metadata; USB output covers managed USB2 transports. Observation
 Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/power.md),
 with writable filesystems frozen and flushed before reset or S5.
 
+Core userspace subsystem services use `-srv` names (`terminal-srv`, `input-srv`);
+device-specific drivers use `-drv` (`nic-drv`, `edu-drv`). Ordinary daemons may use
+the conventional `d` suffix. See [service naming](docs/service-identity.md#executable-naming)
+for the complete inventory and existing-root upgrade notes.
+
 [NVMe storage](docs/nvme.md) shares the kernel block/cache/filesystem interfaces
 with AHCI. `make demo ROOT_TRANSPORT=nvme` selects a virtual NVMe ext2 root.
 
@@ -110,7 +115,7 @@ and opt-in bridge/BAR allocation through a reviewed virtual-platform provider.
 Physical assignment and native `_OSC` hotplug/power ownership remain gated.
 
 Build-approved service identity uses Ed25519 signatures and SHA-512 ELF digests.
-The kernel verifies embedded init, EDU/NIC driver and terminal-service images before userspace starts;
+The kernel verifies embedded init, EDU/NIC driver and terminal-srv images before userspace starts;
 this establishes identity without adding permissions. Compiled role ceilings are
 validated at boot. Controlled service launches bind roles to process/image lifetimes
 and enforce instance and resource limits. The controlled EDU hardware entry uses

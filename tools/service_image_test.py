@@ -14,7 +14,7 @@ from smoke import LOCAL_QEMU, SGR
 import uefi
 
 ROOT = Path(__file__).resolve().parents[1]
-VERIFIED = 'service-image: Ed25519/SHA-512 verified init and edu-driver; identity only'
+VERIFIED = 'service-image: Ed25519/SHA-512 verified init and edu-drv; identity only'
 POLICY = 'service-policy: compiled ceilings validated'
 REJECTED = 'build authentication failed before userspace'
 # Internal x86-64 C++ fixture layout, not a serialized policy ABI. Check the

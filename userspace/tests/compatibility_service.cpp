@@ -10,7 +10,7 @@
 namespace {
 void check(bool okay, const char* what) {
     if (!okay) {
-        dprintf(2, "compat-service: FAILED %s errno=%d\n", what, errno);
+        dprintf(2, "compat-srv: FAILED %s errno=%d\n", what, errno);
         _exit(110);
     }
 }

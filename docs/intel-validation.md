@@ -43,7 +43,7 @@ direct terminal waits use the qualified libc backend.
   worker/dispatcher hardware attempts. PAUSE/futex fallback remained functional.
 - All four service profiles also passed checked-copy boundary/COW/fork/exec/
   signal/protection tests, direct-terminal mapping/rights/foreground/CLONE_VM
-  tests, terminal-service death/restart, CET enforcement, PKRU preservation and
+  tests, terminal-srv death/restart, CET enforcement, PKRU preservation and
   pthread synchronization. These are actual guest tests, not host simulations.
 
 Principal commands, run separately and sequentially:

@@ -10,17 +10,17 @@ constexpr Budget edu_budget{1, 8192, 1, 1, 0};
 constexpr DeviceRule nic_devices[]{{&device::nic::policy, device::nic::policy.limits}};
 constexpr Budget nic_budget{1, 32768, 1, 1, 0};
 constexpr Launch launches[]{
-    {Role::stream, 6, 6, 0077, "/bin/stream-service", "--service-bootstrap", "--service-provider",
+    {Role::stream, 6, 6, 0077, "/bin/stream-srv", "--service-bootstrap", "--service-provider",
      "stream", 0},
-    {Role::compatibility, 5, 5, 0077, "/bin/compat-service", "--service-bootstrap", "--service-provider",
+    {Role::compatibility, 5, 5, 0077, "/bin/compat-srv", "--service-bootstrap", "--service-provider",
      "compatibility", 0},
-    {Role::input, 4, 4, 0077, "/bin/input-service", "--service-bootstrap", "--no-device",
+    {Role::input, 4, 4, 0077, "/bin/input-srv", "--service-bootstrap", "--no-device",
      "input", 0},
-    {Role::terminal, 3, 3, 0077, "/bin/terminal-service", "--service-bootstrap", "--no-device",
+    {Role::terminal, 3, 3, 0077, "/bin/terminal-srv", "--service-bootstrap", "--no-device",
      "terminal", 0},
-    {Role::edu_driver, 1, 1, 0077, "/bin/edu-driver", "--service-bootstrap", "--service-device",
+    {Role::edu_driver, 1, 1, 0077, "/bin/edu-drv", "--service-bootstrap", "--service-device",
      "edu", device::edu::policy.id},
-    {Role::nic_driver, 2, 2, 0077, "/bin/nic-driver", "--service-bootstrap", "--service-device",
+    {Role::nic_driver, 2, 2, 0077, "/bin/nic-drv", "--service-bootstrap", "--service-device",
      "ethernet", device::nic::policy.id},
 };
 constexpr Profile profiles[]{

@@ -115,7 +115,7 @@ Signed transport and delegated publication are described below.
 ## Signed provider and opt-in views
 
 Build/run with `make demo COMPAT_FS=1` (or `make run COMPAT_FS=1`). Init starts
-role 6, `compat-service`, with fixed uid/gid 5, no device grants and no authority
+role 6, `compat-srv`, with fixed uid/gid 5, no device grants and no authority
 to mount arbitrary backends. The interactive shell inherits only its controlled
 connection directory in FD 4, named by `TUNIX_COMPAT_FD`. Neither the shell nor
 init changes namespace automatically. For example:

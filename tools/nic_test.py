@@ -103,12 +103,12 @@ def run(args):
                             (not args.normal or ('init: signed NIC service ready' in text and
                                                  'keytest: ready>' in text))):
                         required = ['nic: reviewed fixture handoff with default-deny DMA and IRQ remapping ready',
-                                    'service-image: Ed25519/SHA-512 verified nic-driver; identity only',
+                                    'service-image: Ed25519/SHA-512 verified nic-drv; identity only',
                                     'runtime retained profile=hardware',
                                     'iommu: whole-unit handoff epoch=']
                         if args.normal:
                             required = ['normal runtime ready units=1 DMA=default-deny IRQ=remapped grants=0 bindings=1',
-                                        'service-image: Ed25519/SHA-512 verified nic-driver; identity only',
+                                        'service-image: Ed25519/SHA-512 verified nic-drv; identity only',
                                         'runtime retained profile=hardware']
                         if any(marker not in text for marker in required) or text.count('pci: provider acquired epoch=') != (1 if args.normal else 2):
                             raise RuntimeError('missing live ownership/remapping evidence')

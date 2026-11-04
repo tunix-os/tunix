@@ -81,7 +81,7 @@ must not be merged or raised merely because one is reached first.
 ## Independent stream fixture
 
 `make test-service-stream` and `make test-service-stream-uefi` start the signed
-role-7 `stream-service` through the existing Supervisor/controlled-provider path.
+role-7 `stream-srv` through the existing Supervisor/controlled-provider path.
 `STREAM_TEST=1` is opt-in; normal shell and demo startup never launch it. Its image
 is included in the embedded and generated ext2 program sets. Ordinary execution
 of that image cannot acquire the role. The profile grants no device, mount,

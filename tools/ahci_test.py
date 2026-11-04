@@ -317,7 +317,9 @@ def run(args):
                             reserve_ready and media_ready and images_ready and busybox_ready and
                             (not args.compatibility or 'userspace: signed compatibility views, scoped authority, sysctl and restart passed' in text)):
                         if not exercised_input:
-                            qmp_commands(qmp, [('system_powerdown', {})])
+                            # The power button now asks init to reboot. Keep this
+                            # storage/keyboard fixture running; power_test.py
+                            # covers SCI delivery and clean power transitions.
                             if args.shell:
                                 keys = ['spc' if c == ' ' else 'shift-dot' if c == '>' else
                                         'slash' if c == '/' else c
@@ -336,7 +338,7 @@ def run(args):
                             input_done = '\nstorage\n' in text.replace('\r', '')
                         else:
                             input_done = 'keytest: received: storage' in text
-                        if input_done and 'fixed power-button event' in text:
+                        if input_done:
                             break
                     time.sleep(.05)
                 else:
@@ -418,7 +420,7 @@ def run(args):
                     trace = (args.output / (label + '.trace')).read_text()
                     assert trace.count('cmd 0xea') >= 2, 'ATA FLUSH CACHE EXT not observed'
                 if args.production:
-                    detail = 'production driver, keyboard and SCI startup; disks unchanged'
+                    detail = 'production driver and keyboard startup; disks unchanged'
                 elif args.profile in ('ext2-write','root'):
                     detail = 'userspace mutations, abrupt VM stop, persistent bytes and clean e2fsck'
                 elif args.profile == 'exec':

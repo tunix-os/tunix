@@ -111,12 +111,12 @@ def main():
     parser.add_argument('--edu', type=Path, required=True)
     parser.add_argument('--nic', type=Path)
     parser.add_argument('--terminal', type=Path)
-    parser.add_argument('--input-service', type=Path)
+    parser.add_argument('--input', type=Path)
     parser.add_argument('--compatibility', type=Path)
     parser.add_argument('--stream', type=Path)
     args = parser.parse_args()
     try:
-        sign(args.output, args.init, args.edu, args.nic, args.terminal, args.input_service, args.compatibility, args.stream)
+        sign(args.output, args.init, args.edu, args.nic, args.terminal, args.input, args.compatibility, args.stream)
     except (OSError, ValueError) as error:
         parser.exit(1, f'service signing: {error}\n')
 

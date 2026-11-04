@@ -163,7 +163,7 @@ extern "C" int main(int argc, char** argv) {
                         if (child < 0 || waitpid(child, &status, 0) != child || status)
                             return 13;
                         constexpr char evidence[] =
-                            "stream-service: uncertain detach inert reservations passed\n";
+                            "stream-srv: uncertain detach inert reservations passed\n";
                         write(1, evidence, sizeof(evidence) - 1);
                     }
 #endif

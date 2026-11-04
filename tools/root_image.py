@@ -45,7 +45,7 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False):
     if shell == 'busybox':
         busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
     # Disk-only conveniences are a superset of the recovery inventory.
-    for name in ('getfacl', 'setfacl', 'root-demo', 'input-service'):
+    for name in ('getfacl', 'setfacl', 'root-demo', 'input-srv'):
         shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
         (tree / 'bin' / name).chmod(0o755)
     (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')

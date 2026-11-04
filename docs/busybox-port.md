@@ -216,7 +216,7 @@ Native SIGTSTP handling defers terminal I/O out of the signal handler, restores
 modes before stopping, then restores pager modes and redraws after foreground
 resume. A bounded input poll covers a suspend arriving just before wait entry.
 Quit and handled fatal signals restore terminal modes/descriptor flags. SIGKILL
-and terminal-service failure cannot promise application cleanup.
+and terminal-srv failure cannot promise application cleanup.
 
 `test-less` and `test-less-uefi` exercise real keyboard input, pipe paging, search,
 page movement, suspension/resume, quit, interrupt recovery, safe control display

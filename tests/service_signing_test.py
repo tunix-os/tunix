@@ -60,7 +60,7 @@ def main():
             assert actual == hashlib.sha512(data).hexdigest()
         # Separate make processes share the same key, without partial publication.
         command = [sys.executable, ROOT / 'tools/sign_services.py', '--output', output,
-                   '--init', image, '--edu', edu, '--nic', edu, '--terminal', edu, '--input-service', edu, '--compatibility', edu]
+                   '--init', image, '--edu', edu, '--nic', edu, '--terminal', edu, '--input', edu, '--compatibility', edu]
         jobs = [subprocess.Popen(command) for _ in range(2)]
         assert all(job.wait() == 0 for job in jobs)
         assert before == [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]

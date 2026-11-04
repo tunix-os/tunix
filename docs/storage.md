@@ -199,7 +199,7 @@ Run `test-partition-io` and `test-partition-io-uefi` sequentially for both
 `IOMMU_TEST_VENDOR=amd` and `intel`. The AHCI test profile `partitions` reads a
 GPT disk and an MBR disk through actual DMA/IRQ and the shared cache, checking
 unaligned slices, parent closure, aliases and EOF rejection. The host compares
-every byte afterward. Two KVM CPUs, a live NIC service and keyboard/SCI progress
+every byte afterward. Two KVM CPUs, a live NIC service and keyboard progress
 are required. Live sectors are 512 bytes; 4-KiB sectors retain host coverage only.
 The admission fixture also writes/restores a scratch sector outside partitions,
 proves stale-cache invalidation, dirty/pinned refusal, completed-request retention,
@@ -237,10 +237,12 @@ does not authorize IOMMU takeover. Ordinary
 `AHCI_TEST=0` builds contain no injection entrypoint.
 
 The runner uses two disposable 16-MiB raw disks, an isolated NIC and two KVM CPUs.
+Power-button SCI delivery is covered by the [power tests](power.md); injecting
+that event here would now ask init to reboot during storage validation.
 It checks real IRQs, reads/writes, bounds, queued flush ordering, concurrent
 producers, write-buffer snapshots, queue exhaustion/cancellation, retained uncertain
 backing, BME readback,
-late completion, untouched disk extents, keyboard/SCI progress and NIC admission.
+late completion, untouched disk extents, keyboard progress and NIC admission.
 The normal profile also fills all 32 ordinary slots with retained completed
 requests, denies ordinary staging allocation and requires real shared-cache
 read/write/flush to complete through the reserved slots. Host queue tests verify
@@ -254,7 +256,7 @@ Serial, command JSON, ACS/configuration/MMIO readbacks, traces and image/data
 hashes remain under `BUILD_DIR/ahci/results`. Temporary disks are deleted after
 the run. To qualify an `AHCI_TEST=0` image, invoke `tools/ahci_test.py --production`
 with its `--disk`, `--vendor` and optional `--uefi --nic`; it expects discovery,
-keyboard/SCI and unchanged data. Debug builds should also run the normal profile
+keyboard input and unchanged data. Debug builds should also run the normal profile
 with `SELF_TESTS=1 SCHED_DEBUG=1`. Preserve existing NIC, unit-containment and
 required MWAITX/AUTO/masked-fallback service regressions when changing ownership
 or fault handling. None of these tests is a storage performance benchmark.

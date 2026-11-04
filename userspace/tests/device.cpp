@@ -154,7 +154,7 @@ int manager() {
         for (unsigned i = 0; i < 4; ++i) {
             snprintf(values[i], sizeof(values[i]), "%d", fds[i]);
         }
-        char* args[] = {const_cast<char*>("/bin/edu-driver"),
+        char* args[] = {const_cast<char*>("/bin/edu-drv"),
                         values[0],
                         values[1],
                         values[2],
