@@ -6,8 +6,8 @@ struct Process;
 }
 
 /** Kernel-owned socket descriptions and copied RPC admission. The provider owns
- * UDP protocol state, not FD rights, caller credentials or process selection.
- * See docs/network-udp.md for offer, retirement and weak-context contracts. */
+ * UDP/TCP protocol state, not FD rights, caller credentials or process selection.
+ * See docs/network-udp.md and docs/network-tcp.md for offer, retirement and weak-context contracts. */
 namespace kernel::network_socket {
 /** Role-gated provider operations or capability-selected context entry. Entry
  * and provider enrollment require the caller's process image gate. Other calls
@@ -18,8 +18,12 @@ long control(unsigned command, uintptr_t message, uint64_t scope);
  * matching descriptions failed and wakes waiters; never retargets a new role. */
 void retire(user::Process&);
 
-/// Allocate a bounded UDP endpoint; publish its FD before committing CREATE.
+/// Allocate a bounded Internet endpoint; publish its FD before committing CREATE.
 long create(int domain, int type, int protocol);
+/// Configure the bounded listener backlog through the pinned socket authority.
+long listen(int descriptor, int backlog);
+/// Reserve/copy/publish/commit an accepted child; failed preparation cancels its offer.
+long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags);
 
 /// Classification only; dispatch entry points independently pin/check FD rights.
 bool matches(const vfs::File&);
@@ -32,7 +36,7 @@ long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t le
 long option(int descriptor, int level, int option, uintptr_t value, uintptr_t length, bool set);
 long shutdown(int descriptor, int how);
 
-/// Datagram gather/scatter reserves one receive until all payload/metadata copies finish.
+/// Gather/scatter reserves one datagram or stream prefix until all payload/metadata copies finish.
 long message(int descriptor, uintptr_t header, unsigned flags, bool send);
 long buffer(int descriptor, uintptr_t address, size_t bytes, unsigned flags, bool send,
             uintptr_t peer = 0, uintptr_t peer_length = 0);

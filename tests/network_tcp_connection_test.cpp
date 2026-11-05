@@ -1,0 +1,539 @@
+#include "userspace/services/network/tcp/connection.hpp"
+#include "userspace/services/network/tcp/syncache.hpp"
+#include <assert.h>
+#include <deque>
+#include <stdio.h>
+#include <vector>
+
+namespace {
+using namespace network;
+using namespace network::tcp;
+using internet::Bytes;
+
+struct Packet {
+    Header header;
+    Options options;
+    std::vector<uint8_t> bytes;
+
+    Segment segment() const {
+        Segment s;
+        s.header = header;
+        s.options = options;
+        s.payload = {bytes.data(), bytes.size()};
+        return s;
+    }
+};
+
+struct Output {
+    std::deque<Packet> packets;
+    bool blocked{};
+
+    bool emit(uint32_t, uint32_t, Header h, Options o, Bytes bytes) {
+        if (blocked)
+            return false;
+        Packet p{h, o, {}};
+        if (bytes.size)
+            p.bytes.assign(bytes.data, bytes.data + bytes.size);
+        packets.push_back(p);
+        return true;
+    }
+
+    Packet pop() {
+        assert(!packets.empty());
+        auto p = packets.front();
+        packets.pop_front();
+        return p;
+    }
+};
+
+using Conn = Connection<Output>;
+
+Segment incoming(uint32_t seq, uint32_t acknowledgement, uint8_t flags = ack,
+                 uint16_t window = 32768, Bytes bytes = {}) {
+    Segment s;
+    s.header = {2000, 1000, seq, acknowledgement, window, 0, flags};
+    s.payload = bytes;
+    s.options.has_mss = flags & syn;
+    s.options.mss = 1460;
+    return s;
+}
+
+void buffers() {
+    SendBuffer<16> send;
+    send.reset(0xfffffffc);
+    uint8_t bytes[32];
+    for (unsigned i = 0; i < sizeof(bytes); ++i)
+        bytes[i] = i;
+    assert(send.append({bytes, 32}) == 16 && send.available() == 0);
+    uint8_t out[32]{};
+    assert(send.copy(0, out, 32) == 12 && out[0] == 4 && out[11] == 15);
+    assert(!send.acknowledge(13) && !send.acknowledge(0xfffffffb));
+    assert(send.acknowledge(4) && send.size() == 8);
+    assert(send.append({bytes + 16, 8}) == 8);
+    assert(send.copy(4, out, 32) == 16 && out[0] == 8 && out[15] == 23);
+    assert(send.acknowledge(20) && !send.size());
+
+    ReceiveBuffer<16> receive;
+    receive.reset(0xfffffffc);
+    assert(receive.insert(4, {bytes + 8, 8}, false));
+    assert(!receive.size() && receive.window() == 16);
+    // Duplicate/overlap bytes cannot replace the first accepted values.
+    assert(receive.insert(0, {bytes + 4, 12}, false));
+    uint8_t bad[16]{};
+    assert(!receive.insert(0, {bad, 12}, false));
+    assert(receive.insert(0xfffffffc, {bytes, 4}, false));
+    assert(receive.size() == 16 && receive.next() == 12 && !receive.window());
+    assert(!receive.insert(12, {}, true)); // FIN outside the advertised window.
+    assert(receive.copy(out, sizeof(out)) == 16 && !memcmp(out, bytes, 16));
+    assert(!receive.consume(17) && receive.consume(8));
+    assert(receive.insert(12, {}, true) && receive.eof());
+    assert(receive.next() == 13 && receive.size() == 8);
+    assert(receive.consume(8) && !receive.size() && !receive.window());
+
+    receive.reset(100);
+    assert(receive.insert(104, {bytes + 4, 4}, true));
+    assert(!receive.eof());
+    assert(receive.insert(100, {bytes, 4}, false));
+    assert(receive.eof() && receive.size() == 8 && receive.next() == 109);
+}
+
+void recovery() {
+    Rto rto;
+    assert(rto.interval() == second);
+    rto.sample(second / 10);
+    assert(rto.interval() == 3 * second / 10);
+    rto.backoff();
+    assert(rto.interval() == 6 * second / 10);
+    rto.progress();
+    assert(rto.interval() == 3 * second / 10);
+    for (unsigned i = 0; i < 100; ++i)
+        rto.backoff();
+    assert(rto.interval() == 64 * second);
+    rto.sample(0);
+    assert(rto.interval() >= second / 5);
+    assert(deadline(UINT64_MAX - 1, second) == UINT64_MAX);
+
+    NewReno reno;
+    reno.initialize(1000);
+    assert(reno.window() == 10000);
+    assert(!reno.acknowledged(1000, 1000, false) && reno.window() == 10000);
+    assert(!reno.acknowledged(2000, 1000, true) && reno.window() == 11000);
+    assert(!reno.duplicate(10000, 8000));
+    assert(!reno.duplicate(10000, 8000));
+    assert(reno.duplicate(10000, 8000) && reno.recovering());
+    assert(reno.threshold() == 4000 && reno.window() == 7000);
+    assert(reno.acknowledged(4000, 2000, true) && reno.recovering());
+    assert(reno.window() == 6000);
+    assert(!reno.acknowledged(10000, 6000, true) && !reno.recovering());
+    assert(reno.window() == 4000);
+    reno.timeout(8000, 6000, true);
+    assert(reno.window() == 1000 && reno.threshold() == 3000);
+}
+
+void handshake() {
+    Output ao, bo;
+    Conn a(ao, 1, 2, 1000, 2000, 0xffffffff, 0);
+    Conn b(bo, 2, 1, 2000, 1000, 100, 0);
+    a.active_open();
+    auto p = ao.pop();
+    assert(p.header.flags == syn && p.header.sequence == 0xffffffff);
+    b.passive_open(p.segment());
+    p = bo.pop();
+    assert(p.header.flags == (syn | ack) && p.header.acknowledgement == 0);
+    a.input(p.segment(), 1000000);
+    assert(a.state() == State::established);
+    b.input(ao.pop().segment(), 2000000);
+    assert(b.state() == State::established && !a.retained());
+    uint8_t bytes[]{1, 2, 3};
+    assert(a.append({bytes, 3}) == 3);
+    p = ao.pop();
+    assert(p.header.sequence == 0 && a.retained() == 3);
+    b.input(p.segment(), 3000000);
+    assert(b.readable() == 3);
+    a.input(bo.pop().segment(), 4000000);
+    assert(a.retained() == 0);
+    uint8_t out[3];
+    assert(b.copy(out, 3) == 3 && !memcmp(out, bytes, 3));
+    assert(b.copy(out, 3) == 3); // A cancelled receive offer consumes nothing.
+    assert(b.consume(3) && !b.readable());
+    a.input(bo.pop().segment(), 5000000);
+    a.shutdown(1);
+    b.input(ao.pop().segment(), 6000000);
+    assert(b.eof() && b.state() == State::close_wait && b.writable());
+    a.input(bo.pop().segment(), 7000000);
+    assert(a.state() == State::fin_wait_2);
+    // A live application may wait indefinitely for its peer's half-close.
+    a.tick(100 * second);
+    assert(a.state() == State::fin_wait_2);
+    b.shutdown(1);
+    p = bo.pop();
+    a.input(p.segment(), 101 * second);
+    assert(a.state() == State::time_wait);
+    b.input(ao.pop().segment(), 102 * second);
+    assert(b.state() == State::closed);
+    a.input(p.segment(), 150 * second); // Duplicate FIN restarts TIME_WAIT.
+    ao.packets.clear();
+    a.input(incoming(a.receive_next(), a.maximum()), 151 * second);
+    assert(ao.packets.empty()); // TIME_WAIT must not produce an ACK loop.
+    a.tick(209 * second);
+    assert(a.state() == State::time_wait);
+    a.tick(210 * second);
+    assert(a.state() == State::closed);
+}
+
+void loss_and_backpressure() {
+    Output output;
+    Conn c(output, 1, 2, 1000, 2000, 100, 0);
+    c.active_open();
+    output.pop(); // Lost SYN.
+    output.blocked = true;
+    for (unsigned i = 0; i < 100; ++i)
+        c.tick(second + i);
+    assert(c.state() == State::syn_sent);
+    output.blocked = false;
+    c.tick(2 * second);
+    assert(output.pop().header.flags == syn);
+    c.input(incoming(200, 101, syn | ack), 2 * second + 1);
+    assert(c.state() == State::established);
+    output.packets.clear();
+    uint8_t bytes[2000]{};
+    assert(c.append({bytes, 3}) == 3);
+    assert(output.pop().bytes.size() == 3);
+    output.blocked = true;
+    assert(c.append({bytes, 2000}) == 2000);
+    // A retransmission must not send unsent bytes as part of the old flight.
+    c.tick(10 * second);
+    for (unsigned i = 0; i < 100; ++i)
+        c.tick(10 * second + i);
+    assert(c.state() == State::established && c.retained() == 2003);
+    output.blocked = false;
+    c.tick(11 * second);
+    auto p = output.pop();
+    assert(p.header.sequence == 101 && p.bytes.size() == 3);
+    // Cumulative ACK frees exactly accepted bytes; an ACK for unsent data cannot.
+    auto maximum = c.maximum();
+    c.input(incoming(201, maximum + 1), 11 * second + 1);
+    assert(c.retained() == 2003);
+    output.packets.clear();
+    c.input(incoming(201, maximum), 11 * second + 2);
+    assert(c.retained() == 2003 - (maximum - 101));
+}
+
+void retransmit_and_reassembly() {
+    Output output;
+    Conn c(output, 1, 2, 1000, 2000, 100, 0);
+    c.established(200, 32768, 1000);
+    uint8_t bytes[6000];
+    for (unsigned i = 0; i < sizeof(bytes); ++i)
+        bytes[i] = uint8_t(i);
+    assert(c.append({bytes, sizeof(bytes)}) == 6000);
+    assert(output.packets.size() == 6);
+    output.packets.clear();
+    for (unsigned i = 0; i < 3; ++i)
+        c.input(incoming(201, 101), i + 1);
+    auto p = output.pop();
+    assert(p.header.sequence == 101 && p.bytes.size() == 1000);
+    c.input(incoming(201, 1101), 4); // Partial ACK retransmits next hole.
+    p = output.pop();
+    assert(p.header.sequence == 1101 && p.bytes.size() == 1000 && c.retained() == 5000);
+    c.input(incoming(201, 6101), 5);
+    assert(!c.retained());
+    c.input(incoming(204, 6101, ack, 32768, {bytes + 3, 3}), 6);
+    assert(!c.readable());
+    c.input(incoming(201, 6101, ack, 32768, {bytes, 4}), 7);
+    assert(c.readable() == 6);
+    uint8_t out[6];
+    assert(c.copy(out, 6) == 6 && !memcmp(out, bytes, 6));
+    assert(c.consume(6));
+    c.input(incoming(207, 6101, fin | ack), 8);
+    assert(c.eof() && c.state() == State::close_wait);
+}
+
+void reset_and_persist() {
+    Output output;
+    Conn c(output, 1, 2, 1000, 2000, 100, 0);
+    c.established(200, 0, 1460);
+    uint8_t bytes[]{1, 2, 3};
+    assert(c.append({bytes, 3}) == 3 && output.packets.empty());
+    c.tick(second);
+    auto probe = output.pop();
+    assert(probe.header.sequence == 101 && probe.bytes.size() == 1 && c.retained() == 3);
+    c.input(incoming(201, 101, ack, 0), second + 1);
+    assert(output.packets.empty());
+    c.tick(3 * second);
+    assert(output.pop().bytes.size() == 1);
+    c.input(incoming(201, 102), 3 * second + 1);
+    assert(c.retained() == 2 && !output.packets.empty());
+    output.packets.clear();
+    c.input(incoming(202, 0, rst), 3 * second + 2);
+    assert(c.state() == State::established && output.pop().header.flags == ack);
+    c.input(incoming(201, 0, rst), 3 * second + 3);
+    assert(c.state() == State::closed && c.error() == ECONNRESET);
+    c.clear_error();
+    assert(c.append({bytes, 3}) == -EPIPE);
+
+    Output refused;
+    Conn d(refused, 1, 2, 1000, 2000, 100, 0);
+    d.active_open();
+    d.input(incoming(0, 100, rst | ack), 1);
+    assert(d.state() == State::syn_sent);
+    d.input(incoming(0, 101, rst | ack), 2);
+    assert(d.state() == State::closed && d.error() == ECONNREFUSED);
+}
+
+void negotiation() {
+    Output output;
+    Conn c(output, 1, 2, 1000, 2000, 100, second);
+    c.active_open();
+    auto syn_packet = output.pop();
+    assert(syn_packet.options.has_scale && syn_packet.options.has_timestamp &&
+           syn_packet.options.sack_permitted);
+    auto peer = incoming(200, 101, syn | ack, 100);
+    peer.options.has_scale = true;
+    peer.options.scale = 3;
+    peer.options.has_timestamp = true;
+    peer.options.timestamp = 1000;
+    peer.options.sack_permitted = true;
+    c.input(peer, second + 1);
+    assert(c.state() == State::established);
+    auto reply = output.pop();
+    assert(reply.options.has_timestamp && reply.options.echo == 1000);
+    uint8_t bytes[3000]{};
+    assert(c.append({bytes, sizeof(bytes)}) == 3000);
+    assert(output.pop().bytes.size() == 100); // SYN window is not scaled.
+    assert(output.packets.empty());
+    peer = incoming(201, 201, ack, 100);
+    peer.options.has_timestamp = true;
+    peer.options.timestamp = 1001;
+    c.input(peer, second + 2);
+    assert(output.pop().bytes.size() == 800); // Ordinary window is scaled.
+    output.packets.clear();
+    const auto retained = c.retained();
+    peer.header.acknowledgement = c.maximum();
+    peer.options.timestamp = 999;
+    c.input(peer, second + 3);
+    assert(c.retained() == retained); // PAWS prevents stale ACK side effects.
+    assert(output.pop().header.flags == ack);
+    peer.options.timestamp = 1002;
+    c.input(peer, second + 4);
+    assert(c.retained() < retained);
+    output.packets.clear();
+    peer = incoming(204, c.unacknowledged(), ack, 100, {bytes, 3});
+    peer.options.has_timestamp = true;
+    peer.options.timestamp = 1003;
+    c.input(peer, second + 5);
+    reply = output.pop();
+    assert(reply.options.sacks == 1 && reply.options.blocks[0].first == 204 &&
+           reply.options.blocks[0].last == 207);
+    // A stale reset is handled by exact sequence validation, not TS negotiation.
+    peer = incoming(201, 0, rst);
+    c.input(peer, second + 6);
+    assert(c.error() == ECONNRESET);
+}
+
+void selective_ack() {
+    SendBuffer<32> send;
+    send.reset(0xfffffff0);
+    uint8_t bytes[32]{};
+    assert(send.append({bytes, 32}) == 32);
+    assert(!send.sack({0xfffffff0, 0}, 0xfffffff0, 16));
+    assert(!send.sack({0, 17}, 0xfffffff0, 16));
+    assert(!send.sack({1, 0}, 0xfffffff0, 16));
+    assert(send.sack({0, 8}, 0xfffffff0, 16));
+    assert(send.size() == 32 && send.sacked(0) && send.sacked(7) && !send.sacked(8));
+    assert(send.acknowledge(4) && send.sacked(4) && !send.sacked(0));
+    send.clear_sacks();
+    assert(!send.sacked(4) && send.size() == 12);
+
+    ReceiveBuffer<32> receive;
+    receive.reset(100);
+    receive.insert(104, {bytes, 4}, false);
+    receive.insert(112, {bytes, 4}, false);
+    Sack sacks[4];
+    assert(receive.sacks(sacks, 4) == 2 && sacks[0].first == 112 && sacks[1].first == 104);
+    receive.insert(108, {bytes, 4}, false);
+    assert(receive.sacks(sacks, 4) == 1 && sacks[0].first == 104 && sacks[0].last == 116);
+    receive.insert(100, {bytes, 4}, false);
+    assert(receive.sacks(sacks, 4) == 0 && receive.size() == 16);
+}
+
+void fin_zero_window_and_nagle() {
+    Output output;
+    Conn c(output, 1, 2, 1000, 2000, 100, 0);
+    c.established(200, 32768, 1460);
+    uint8_t bytes[]{1, 2, 3};
+    assert(c.append({bytes, 3}) == 3);
+    output.pop();
+    assert(c.append({bytes, 3}) == 3 && output.packets.empty());
+    c.nodelay(true);
+    assert(output.pop().bytes.size() == 3);
+    c.shutdown(1);
+    assert(output.pop().header.flags == (fin | ack));
+    c.input(incoming(201, 101, ack, 0), 1);
+    c.tick(second + 1);
+    auto probe = output.pop();
+    assert(probe.bytes.size() == 1 && !(probe.header.flags & fin));
+    c.input(incoming(201, 107, ack, 0), second + 2);
+    c.tick(3 * second + 1);
+    probe = output.pop();
+    assert(probe.bytes.empty() && probe.header.sequence == 106);
+    c.input(incoming(201, 107, ack, 32768), 3 * second + 2);
+    assert(output.pop().header.flags == (fin | ack));
+    c.input(incoming(201, 108), 3 * second + 3);
+    auto closing = incoming(201, 108, ack | fin, 32768, {bytes, 3});
+    c.input(closing, 3 * second + 4);
+    assert(c.state() == State::time_wait && c.readable() == 3);
+    output.packets.clear();
+    assert(c.consume(3) && output.packets.empty());
+}
+
+void timeout_flight_recovery() {
+    Output output;
+    Conn c(output, 1, 2, 1000, 2000, 100, 0);
+    c.established(200, 32768, 1000);
+    uint8_t bytes[5000]{};
+    assert(c.append({bytes, sizeof(bytes)}) == sizeof(bytes));
+    c.shutdown(1);
+    output.packets.clear(); // Lose the entire original flight, including FIN.
+    const auto maximum = c.maximum();
+    c.tick(second);
+    uint32_t next = 101;
+    bool finish = false;
+    for (unsigned budget = 0; budget < 16 && !finish; ++budget) {
+        assert(!output.packets.empty());
+        auto packet = output.pop();
+        assert(packet.header.sequence == next);
+        next += packet.bytes.size() + bool(packet.header.flags & fin);
+        finish = packet.header.flags & fin;
+        c.input(incoming(201, next), second + budget + 1);
+        assert(c.maximum() == maximum); // Recovery must not shrink the ACK bound.
+    }
+    assert(finish && !c.retained() && c.state() == State::fin_wait_2);
+}
+
+void path_mtu() {
+    Output output;
+    Conn c(output, 1, 2, 1000, 2000, 100, 0);
+    c.established(200, 32768, 1460);
+    uint8_t bytes[3000]{};
+    assert(c.append({bytes, sizeof(bytes)}) == sizeof(bytes));
+    output.packets.clear();
+    c.path_error(99, EMSGSIZE, 200);
+    assert(output.packets.empty());
+    c.path_error(101, EMSGSIZE, 200);
+    assert(output.pop().bytes.size() == 160 && c.retained() == sizeof(bytes));
+    while (!output.packets.empty())
+        assert(output.pop().bytes.size() <= 160);
+    c.path_error(101, ECONNREFUSED, 0);
+    assert(c.state() == State::established && !c.error());
+    c.path_error(101, EMSGSIZE, 67);
+    assert(output.packets.empty());
+    c.path_error(101, EMSGSIZE, 68);
+    assert(output.pop().bytes.size() == 28);
+}
+
+void cache_and_lifetime() {
+    SynCache<2> cache;
+    Output output;
+    Tuple tuple{1, 2, 1000, 2000};
+    auto syn_segment = incoming(200, 0, syn);
+    assert(cache.insert(1, 1, tuple, syn_segment, 100, 0, output));
+    assert(cache.size() == 1 && output.pop().header.flags == (syn | ack));
+    assert(cache.insert(1, 1, tuple, syn_segment, 999, 1, output));
+    assert(output.packets.empty() && cache.find(tuple)->iss == 100);
+    auto other = tuple;
+    ++other.peer_port;
+    assert(!cache.insert(1, 1, other, syn_segment, 101, 1, output));
+    assert(cache.insert(2, 1, other, syn_segment, 102, 1, output));
+    assert(cache.size() == 2);
+    ++other.peer_port;
+    assert(!cache.insert(3, 1, other, syn_segment, 103, 1, output));
+    auto final = incoming(201, 102);
+    assert(!cache.acknowledged(tuple, final));
+    final.header.acknowledgement = 101;
+    auto* e = cache.acknowledged(tuple, final);
+    assert(e && e->listener == 1);
+    // Failed expansion keeps this exact cache entry available for retry.
+    assert(cache.acknowledged(tuple, final) == e);
+    Conn c(output, tuple.local, tuple.peer, tuple.local_port, tuple.peer_port, e->iss, 1);
+    c.established(e->syn_segment(), final);
+    cache.erase(*e);
+    assert(!cache.find(tuple) && c.state() == State::established);
+    cache.release(2);
+    assert(!cache.size());
+    assert(cache.insert(1, 1, tuple, syn_segment, 200, 0, output));
+    output.packets.clear();
+    output.blocked = true;
+    for (unsigned i = 0; i < 100; ++i)
+        cache.tick(second + i, output);
+    assert(cache.size() == 1);
+    cache.tick(75 * second, output);
+    assert(!cache.size());
+
+    Output orphan_output;
+    Conn orphan(orphan_output, 1, 2, 1000, 2000, 100, 0);
+    orphan.established(200, 32768, 1460);
+    orphan.orphan();
+    assert(orphan_output.pop().header.flags == (fin | ack));
+    orphan.input(incoming(201, 102), 1);
+    assert(orphan.state() == State::fin_wait_2);
+    orphan.tick(60 * second + 1);
+    assert(orphan.state() == State::closed && orphan.error() == ETIMEDOUT);
+
+    Output keep_output;
+    Conn keep(keep_output, 1, 2, 1000, 2000, 100, 0);
+    keep.established(200, 32768, 1460);
+    keep.keepalive(true);
+    for (unsigned i = 0; i < 9; ++i) {
+        keep.tick((7200 + i * 75) * second);
+        assert(keep_output.pop().header.sequence == 100);
+    }
+    keep.tick((7200 + 9 * 75) * second);
+    assert(keep.state() == State::closed && keep.error() == ETIMEDOUT);
+}
+
+void simultaneous() {
+    Output ao, bo;
+    Conn a(ao, 1, 2, 1000, 2000, 100, 0);
+    Conn b(bo, 2, 1, 2000, 1000, 200, 0);
+    a.active_open();
+    b.active_open();
+    auto asyn = ao.pop(), bsyn = bo.pop();
+    a.input(bsyn.segment(), 1);
+    b.input(asyn.segment(), 1);
+    assert(a.state() == State::syn_received && b.state() == State::syn_received);
+    auto asa = ao.pop(), bsa = bo.pop();
+    a.input(bsa.segment(), 2);
+    b.input(asa.segment(), 2);
+    assert(a.state() == State::established && b.state() == State::established);
+    ao.packets.clear();
+    bo.packets.clear();
+    a.shutdown(1);
+    b.shutdown(1);
+    auto afin = ao.pop(), bfin = bo.pop();
+    a.input(bfin.segment(), 3);
+    b.input(afin.segment(), 3);
+    assert(a.state() == State::closing && b.state() == State::closing);
+    auto aack = ao.pop(), back = bo.pop();
+    a.input(back.segment(), 4);
+    b.input(aack.segment(), 4);
+    assert(a.state() == State::time_wait && b.state() == State::time_wait);
+}
+}
+
+int main() {
+    buffers();
+    recovery();
+    handshake();
+    loss_and_backpressure();
+    retransmit_and_reassembly();
+    reset_and_persist();
+    simultaneous();
+    negotiation();
+    selective_ack();
+    cache_and_lifetime();
+    path_mtu();
+    timeout_flight_recovery();
+    fin_zero_window_and_nagle();
+    puts("network TCP connection tests passed");
+}

@@ -1,0 +1,606 @@
+#pragma once
+#include "connection.hpp"
+#include "directory.hpp"
+#include "../socket_ids.hpp"
+#include <tunix/network_socket.hpp>
+#include <poll.h>
+#include <new>
+
+namespace network::tcp {
+/** Owner-confined stream socket broker. Transport supplies bounded copying emit,
+ * local/select, random ISS and fatal(). A receive/accept offer reserves state
+ * until the kernel confirms checked copyout and FD publication. All connection
+ * buffers are prepaid in this owner's fixed table; SYNs use the smaller cache. */
+template <class Transport, unsigned Capacity = 64> class Server {
+    using Conn = Connection<Transport>;
+
+    struct Socket {
+        Binding binding;
+        uint64_t cookie{}, parent{}, order{}, sequence{}, offer{}, request{}, last_offer{},
+            last_request{};
+        uint64_t accepted{}, accept_cookie{};
+        unsigned count{}, backlog{}, last_ready{}, offered_error{};
+        socket::Operation offered{}, last_finish{};
+        bool used{}, published{}, connection{}, orphan{}, peek{}, keepalive{}, nodelay{};
+        alignas(Conn) uint8_t storage[sizeof(Conn)];
+
+        Conn& tcp() {
+            return *reinterpret_cast<Conn*>(storage);
+        }
+    } sockets_[Capacity]{};
+
+    Directory<>& directory_;
+    Transport& transport_;
+    socket::Tokens& tokens_;
+    unsigned owner_;
+    uint64_t now_{};
+    SynCache<> cache_;
+    uint64_t reset_epoch_{};
+    unsigned resets_{};
+    bool clearing_{};
+
+    static bool fields(const socket::Request& r) {
+        using Op = socket::Operation;
+        switch (r.operation) {
+        case Op::create:
+            return r.argument[0] == 1 && !r.argument[1] && !r.payload_bytes;
+        case Op::bind:
+            return !r.argument[0] && !r.argument[1] && r.payload_bytes == sizeof(socket::Address);
+        case Op::connect:
+            return !r.argument[1] &&
+                   ((!r.argument[0] && r.payload_bytes == sizeof(socket::Address)) ||
+                    (r.argument[0] == 1 && !r.payload_bytes));
+        case Op::listen:
+            return !r.argument[1] && !r.payload_bytes;
+        case Op::accept:
+            return r.argument[0] && !r.argument[1] && !r.payload_bytes;
+        case Op::send:
+            return !(r.argument[0] & ~uint64_t(3)) && r.argument[1] <= 1;
+        case Op::receive:
+            return r.argument[0] <= 8164 && !(r.argument[1] & ~uint64_t(3)) && !r.payload_bytes;
+        case Op::shutdown:
+            return r.argument[0] <= 2 && !r.argument[1] && !r.payload_bytes;
+        case Op::release:
+        case Op::local_name:
+        case Op::peer_name:
+            return !r.argument[0] && !r.argument[1] && !r.payload_bytes;
+        case Op::get_option:
+            return !r.argument[1] && !r.payload_bytes;
+        case Op::set_option:
+            return !r.argument[1];
+        case Op::acknowledge:
+        case Op::cancel:
+            return r.argument[0] && r.argument[1] && !r.payload_bytes;
+        default:
+            return true;
+        }
+    }
+
+    Socket* find(uint64_t id) {
+        for (auto& s : sockets_)
+            if (s.used && s.binding.endpoint == id)
+                return &s;
+        return nullptr;
+    }
+
+    Socket* allocate() {
+        for (auto& s : sockets_)
+            if (!s.used) {
+                const auto id = tokens_.endpoint(owner_);
+                if (!id)
+                    return nullptr;
+                s.used = true;
+                s.binding.endpoint = id;
+                s.binding.owner = owner_;
+                return &s;
+            }
+        return nullptr;
+    }
+
+    void connection(Socket& s, uint32_t iss) {
+        const auto& t = s.binding.tuple;
+        new (s.storage) Conn(transport_, t.local, t.peer, t.local_port, t.peer_port, iss, now_);
+        s.connection = true;
+        s.tcp().keepalive(s.keepalive);
+        s.tcp().nodelay(s.nodelay);
+    }
+
+    unsigned queued(const Socket& listener) const {
+        unsigned count = 0;
+        for (const auto& s : sockets_)
+            count += s.used && s.parent == listener.binding.endpoint;
+        return count;
+    }
+
+    void destroy(Socket& s, bool reset = false) {
+        const auto id = s.binding.endpoint;
+        cache_.release(id);
+        for (auto& child : sockets_)
+            if (child.used && child.parent == id)
+                destroy(child, true);
+        if (s.binding.tuple.local_port)
+            directory_.release(s.binding);
+        if (s.connection) {
+            if (reset && !clearing_)
+                s.tcp().abort(ECONNRESET, true);
+            s.tcp().~Conn();
+        }
+        s.~Socket();
+        new (&s) Socket{};
+    }
+
+    unsigned readiness(Socket& s) {
+        if (!s.published || s.orphan)
+            return 0;
+        if (s.binding.listener)
+            return queued(s) && !s.offer ? POLLIN : 0;
+        if (!s.connection)
+            return 0;
+        auto& c = s.tcp();
+        return ((c.readable() || c.eof()) && !s.offer ? POLLIN : 0) |
+               (c.writable() || c.error() ? POLLOUT : 0) | (c.error() ? POLLERR : 0) |
+               (c.state() == State::closed ? POLLHUP : 0);
+    }
+
+    void state(Socket& s, socket::Message& m) {
+        if (s.sequence == UINT64_MAX)
+            transport_.fatal();
+        m.state_endpoint = s.binding.endpoint;
+        m.state_sequence = ++s.sequence;
+        m.readiness = s.last_ready = readiness(s);
+    }
+
+    bool offer(Socket& s, socket::Message& m) {
+        const auto token = tokens_.take();
+        if (s.offer || !token)
+            return false;
+        s.offer = token;
+        s.request = m.request.request;
+        s.offered = m.request.operation;
+        m.reply.outcome = socket::Outcome::offered;
+        m.reply.token = token;
+        return true;
+    }
+
+    int bind(Socket& s, uint32_t ip, uint16_t port, bool privileged) {
+        if (s.binding.tuple.local_port)
+            return EINVAL;
+        if (ip && !transport_.local(ip))
+            return EADDRNOTAVAIL;
+        auto value = s.binding;
+        value.tuple.local = ip;
+        value.tuple.local_port = port;
+        const auto result = directory_.bind(value, privileged);
+        if (!result)
+            s.binding = value;
+        return result;
+    }
+
+    static socket::Address address(uint32_t ip, uint16_t port) {
+        socket::Address a{};
+        write32(a.address, ip);
+        write16(a.port, port);
+        return a;
+    }
+
+    bool finish(Socket*& s, const socket::Request& r) {
+        using Op = socket::Operation;
+        if (r.argument[0] == s->last_request && r.argument[1] == s->last_offer &&
+            r.operation == s->last_finish)
+            return true;
+        if (!s->offer || r.argument[0] != s->request || r.argument[1] != s->offer)
+            return false;
+        const bool commit = r.operation == Op::acknowledge;
+        s->last_request = s->request;
+        s->last_offer = s->offer;
+        s->last_finish = r.operation;
+        if (s->offered == Op::create) {
+            if (!commit) {
+                destroy(*s);
+                s = nullptr;
+                return true;
+            }
+            s->published = true;
+        } else if (s->offered == Op::receive) {
+            if (commit && !s->peek && !s->tcp().consume(s->count))
+                transport_.fatal();
+        } else if (s->offered == Op::accept) {
+            auto* child = find(s->accepted);
+            if (!child || child->parent != s->binding.endpoint)
+                transport_.fatal();
+            if (commit) {
+                child->cookie = s->accept_cookie;
+                child->parent = 0;
+                child->published = true;
+            }
+            s->accepted = s->accept_cookie = 0;
+        } else if (s->offered == Op::get_option && commit && s->connection &&
+                   s->tcp().error() == s->offered_error)
+            s->tcp().clear_error();
+        s->offer = s->request = 0;
+        return true;
+    }
+
+public:
+    Server(unsigned owner, Directory<>& directory, Transport& transport, socket::Tokens& tokens)
+        : directory_(directory), transport_(transport), tokens_(tokens), owner_(owner) {}
+
+    ~Server() {
+        clear();
+    }
+
+    void clear() {
+        // Service/transport retirement has already joined packet producers.
+        // Do not manufacture fresh output leases while draining socket backing.
+        clearing_ = true;
+        for (auto& s : sockets_)
+            if (s.used)
+                destroy(s);
+        clearing_ = false;
+    }
+
+    bool contains(uint64_t endpoint) {
+        return find(endpoint) != nullptr;
+    }
+
+    void request(socket::Message& m, uint64_t now) {
+        now_ = now;
+        using Op = socket::Operation;
+        const auto r = m.request;
+        m.reply = {socket::version,
+                   r.operation,
+                   socket::Outcome::completed,
+                   r.request,
+                   r.endpoint,
+                   r.incarnation,
+                   r.cookie,
+                   0,
+                   0,
+                   0,
+                   0};
+        m.state_sequence = m.state_endpoint = m.readiness = 0;
+        auto* s = find(r.endpoint);
+        if (r.operation == Op::create)
+            for (auto& existing : sockets_)
+                if (existing.used && existing.cookie == r.cookie)
+                    s = &existing;
+        int error = 0;
+        if (r.abi_version != socket::version || r.flags || r.reserved || !r.request || !r.cookie ||
+            r.payload_bytes > socket::maximum_payload || !fields(r))
+            error = EINVAL;
+        else if (r.operation == Op::create) {
+            if (s || r.endpoint || r.argument[0] != 1 || r.argument[1] || r.payload_bytes)
+                error = EINVAL;
+            else {
+                s = allocate();
+                if (!s)
+                    error = ENOBUFS;
+                else {
+                    s->cookie = r.cookie;
+                    if (!offer(*s, m)) {
+                        destroy(*s);
+                        s = nullptr;
+                        error = EOVERFLOW;
+                    } else
+                        m.reply.result = s->binding.endpoint;
+                }
+            }
+        } else if (!s || s->cookie != r.cookie || s->orphan)
+            error = EBADF;
+        else if (r.operation == Op::release) {
+            if (s->connection && s->tcp().state() != State::closed) {
+                s->orphan = true;
+                s->published = false;
+                s->tcp().orphan();
+            } else {
+                destroy(*s);
+                s = nullptr;
+            }
+        } else if (r.operation == Op::acknowledge || r.operation == Op::cancel) {
+            if (r.payload_bytes || !finish(s, r))
+                error = EINVAL;
+        } else if (!s->published || s->offer)
+            error = EBUSY;
+        else if (r.operation == Op::bind || r.operation == Op::connect) {
+            if (r.operation == Op::connect && r.argument[0] == 1 && !r.payload_bytes) {
+                error =
+                    !s->connection     ? int(ENOTCONN)
+                    : s->tcp().error() ? int(s->tcp().error())
+                    : s->tcp().state() == State::syn_sent || s->tcp().state() == State::syn_received
+                        ? EINPROGRESS
+                    : s->tcp().state() == State::closed ? ENOTCONN
+                                                        : 0;
+            } else if (r.payload_bytes != sizeof(socket::Address) || r.argument[0] || r.argument[1])
+                error = EINVAL;
+            else {
+                socket::Address a;
+                memcpy(&a, m.data, sizeof(a));
+                const uint32_t ip = read32(a.address);
+                const uint16_t port = read16(a.port);
+                if (a.reserved[0] || a.reserved[1])
+                    error = EINVAL;
+                else if (s->binding.listener)
+                    error = EINVAL;
+                else if (s->connection)
+                    error = s->tcp().connected() ? int(EISCONN) : int(EALREADY);
+                else if (r.operation == Op::bind)
+                    error = bind(*s, ip, port, m.uid == 0);
+                else if (!ip || !port)
+                    error = EINVAL;
+                else {
+                    uint32_t source = 0;
+                    unsigned route = 0;
+                    if (!transport_.select(ip, s->binding.tuple.local, source, route))
+                        error = ENETUNREACH;
+                    if (!error && !s->binding.tuple.local_port)
+                        error = bind(*s, 0, 0, true);
+                    if (!error) {
+                        auto value = s->binding;
+                        value.tuple = {source, ip, s->binding.tuple.local_port, port};
+                        error = directory_.update(value);
+                        if (!error) {
+                            s->binding = value;
+                            connection(*s, transport_.random());
+                            s->tcp().active_open();
+                            error = EINPROGRESS;
+                        }
+                    }
+                }
+            }
+        } else if (r.operation == Op::listen) {
+            if (s->connection || r.payload_bytes || r.argument[1])
+                error = EINVAL;
+            else {
+                if (!s->binding.tuple.local_port)
+                    error = bind(*s, 0, 0, true);
+                if (!error) {
+                    auto value = s->binding;
+                    value.listener = true;
+                    error = directory_.update(value);
+                    if (!error) {
+                        s->binding = value;
+                        s->backlog = r.argument[0] < 1    ? 1
+                                     : r.argument[0] > 32 ? 32
+                                                          : r.argument[0];
+                    }
+                }
+            }
+        } else if (r.operation == Op::accept) {
+            if (!s->binding.listener)
+                error = EINVAL;
+            else if (!r.argument[0] || r.argument[1] || r.payload_bytes)
+                error = EINVAL;
+            else {
+                Socket* child = nullptr;
+                for (auto& c : sockets_)
+                    if (c.used && c.parent == s->binding.endpoint &&
+                        (!child || c.order < child->order))
+                        child = &c;
+                if (!child)
+                    error = EAGAIN;
+                else if (!offer(*s, m))
+                    error = EOVERFLOW;
+                else {
+                    s->accepted = child->binding.endpoint;
+                    s->accept_cookie = r.argument[0];
+                    m.reply.result = s->accepted;
+                    const auto a =
+                        address(child->binding.tuple.peer, child->binding.tuple.peer_port);
+                    memcpy(m.data, &a, sizeof(a));
+                    m.reply.payload_bytes = sizeof(a);
+                }
+            }
+        } else if (r.operation == Op::local_name || r.operation == Op::peer_name) {
+            if (r.payload_bytes || r.argument[0] || r.argument[1])
+                error = EINVAL;
+            else if (r.operation == Op::peer_name && (!s->connection || !s->tcp().connected()))
+                error = ENOTCONN;
+            else {
+                const auto& t = s->binding.tuple;
+                const auto a = r.operation == Op::local_name ? address(t.local, t.local_port)
+                                                             : address(t.peer, t.peer_port);
+                memcpy(m.data, &a, sizeof(a));
+                m.reply.payload_bytes = sizeof(a);
+            }
+        } else if (r.operation == Op::send) {
+            if (r.argument[1])
+                error = EISCONN;
+            else if (r.argument[0] & ~uint64_t(3))
+                error = EINVAL;
+            else if (!s->connection)
+                error = ENOTCONN;
+            else if (s->tcp().error()) {
+                error = s->tcp().error();
+                s->tcp().clear_error();
+            } else {
+                const long result = s->tcp().append({m.data, r.payload_bytes});
+                if (result < 0)
+                    error = -result;
+                else
+                    m.reply.result = result;
+            }
+        } else if (r.operation == Op::receive) {
+            if (r.argument[0] > 8164 || r.payload_bytes || (r.argument[1] & ~uint64_t(3)))
+                error = EINVAL;
+            else if (!s->connection)
+                error = ENOTCONN;
+            else if (!r.argument[0] || s->tcp().readable() ||
+                     (!s->tcp().error() && s->tcp().eof())) {
+                // Empty/EOF offers still carry peer metadata. recvmsg must clear
+                // output flags and commit checked address/header copyout too.
+                s->count = s->tcp().copy(m.data + sizeof(socket::Datagram), r.argument[0]);
+                s->peek = r.argument[1] & 2;
+                socket::Datagram meta{address(s->binding.tuple.peer, s->binding.tuple.peer_port),
+                                      s->count, 0};
+                memcpy(m.data, &meta, sizeof(meta));
+                if (!offer(*s, m))
+                    error = EOVERFLOW;
+                else {
+                    m.reply.result = s->count;
+                    m.reply.payload_bytes = sizeof(meta) + s->count;
+                }
+            } else if (s->tcp().error()) {
+                error = s->tcp().error();
+                s->tcp().clear_error();
+            } else if (!s->tcp().eof())
+                error = EAGAIN;
+        } else if (r.operation == Op::shutdown) {
+            if (r.argument[0] > 2 || r.argument[1] || r.payload_bytes)
+                error = EINVAL;
+            else if (!s->connection || !s->tcp().connected())
+                error = ENOTCONN;
+            else
+                s->tcp().shutdown(r.argument[0]);
+        } else if (r.operation == Op::get_option || r.operation == Op::set_option) {
+            const auto option = r.argument[0];
+            if (r.argument[1])
+                error = EINVAL;
+            else if (r.operation == Op::set_option) {
+                unsigned value = 0;
+                if (r.payload_bytes != 4)
+                    error = EINVAL;
+                else {
+                    memcpy(&value, m.data, 4);
+                    if (option == 6 && !s->binding.tuple.local_port)
+                        s->binding.reuse = value != 0;
+                    else if (option == 4) {
+                        s->keepalive = value != 0;
+                        if (s->connection)
+                            s->tcp().keepalive(s->keepalive);
+                    } else if (option == 5) {
+                        s->nodelay = value != 0;
+                        if (s->connection)
+                            s->tcp().nodelay(s->nodelay);
+                    } else
+                        error = ENOPROTOOPT;
+                }
+            } else if (r.payload_bytes)
+                error = EINVAL;
+            else {
+                uint64_t value = 0;
+                if (option == 1)
+                    value = s->connection ? s->tcp().error() : 0;
+                else if (option == 2 || option == 3)
+                    value = 32768;
+                else if (option == 6)
+                    value = s->binding.reuse;
+                else if (option == 4)
+                    value = s->keepalive;
+                else if (option == 5)
+                    value = s->nodelay;
+                else
+                    error = ENOPROTOOPT;
+                if (!error) {
+                    m.reply.payload_bytes = option == 2 || option == 3 ? 8 : 4;
+                    memcpy(m.data, &value, m.reply.payload_bytes);
+                    if (option == 1) {
+                        s->offered_error = value;
+                        if (!offer(*s, m))
+                            error = EOVERFLOW;
+                    }
+                }
+            }
+        } else
+            error = ENOTSUP;
+        if (error) {
+            m.reply.error = error;
+            m.reply.outcome = socket::Outcome::completed;
+            m.reply.token = m.reply.result = m.reply.payload_bytes = 0;
+        }
+        if (s)
+            state(*s, m);
+    }
+
+    /** Immutable input pin belongs to caller until return. Cache expansion is
+     * transactional: reserve socket, publish tuple, then consume the SYN entry. */
+    void input(uint64_t endpoint, const Tuple& tuple, const Segment& segment, uint64_t now) {
+        now_ = now;
+        auto* s = find(endpoint);
+        if (!s)
+            return;
+        if (s->binding.listener) {
+            if (tuple.local_port != s->binding.tuple.local_port ||
+                (s->binding.tuple.local && tuple.local != s->binding.tuple.local))
+                return;
+            if (auto* entry = cache_.acknowledged(tuple, segment)) {
+                if (entry->listener != endpoint || queued(*s) >= s->backlog)
+                    return;
+                auto* child = allocate();
+                if (!child)
+                    return;
+                child->binding.tuple = tuple;
+                child->binding.reuse = s->binding.reuse;
+                child->keepalive = s->keepalive;
+                child->nodelay = s->nodelay;
+                if (directory_.child(endpoint, child->binding)) {
+                    destroy(*child);
+                    return;
+                }
+                child->parent = endpoint;
+                child->order = tokens_.take();
+                if (!child->order) {
+                    destroy(*child);
+                    return;
+                }
+                connection(*child, entry->iss);
+                child->tcp().established(entry->syn_segment(), segment);
+                cache_.erase(*entry);
+                child->tcp().input(segment, now);
+            } else if ((segment.header.flags & (syn | ack | rst | fin)) == syn) {
+                const auto count = queued(*s);
+                cache_.insert(endpoint, count < s->backlog ? s->backlog - count : 0, tuple, segment,
+                              transport_.random(), now, transport_);
+            } else if ((segment.header.flags & ack) && !(segment.header.flags & rst)) {
+                if (now - reset_epoch_ >= second) {
+                    resets_ = 0;
+                    reset_epoch_ = now;
+                }
+                if (resets_ < 32) {
+                    ++resets_;
+                    const Header reset{tuple.local_port,
+                                       tuple.peer_port,
+                                       segment.header.acknowledgement,
+                                       0,
+                                       0,
+                                       0,
+                                       rst};
+                    transport_.emit(tuple.local, tuple.peer, reset, {}, {});
+                }
+            } else if (segment.header.flags & rst) {
+                auto* entry = cache_.find(tuple);
+                if (entry && entry->listener == endpoint &&
+                    segment.header.sequence == entry->irs + 1)
+                    cache_.erase(*entry);
+            }
+        } else if (s->connection && s->binding.tuple == tuple)
+            s->tcp().input(segment, now);
+    }
+
+    void error(uint64_t endpoint, const Tuple& tuple, uint32_t sequence, unsigned value,
+               uint16_t mtu) {
+        auto* s = find(endpoint);
+        if (s && s->connection && s->binding.tuple == tuple)
+            s->tcp().path_error(sequence, value, mtu);
+    }
+
+    template <class Publish> void tick(uint64_t now, Publish publish) {
+        now_ = now;
+        cache_.tick(now, transport_);
+        for (auto& s : sockets_) {
+            if (!s.used)
+                continue;
+            if (s.connection)
+                s.tcp().tick(now);
+            if (s.orphan && s.tcp().state() == State::closed) {
+                destroy(s);
+                continue;
+            }
+            if (s.published && readiness(s) != s.last_ready) {
+                socket::Message m;
+                state(s, m);
+                publish(m);
+            }
+        }
+    }
+};
+}

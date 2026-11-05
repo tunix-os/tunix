@@ -1,6 +1,7 @@
 # Native FreeBSD-derived network service implementation plan
 
-Status: N0–N4 are implemented and qualified within their documented bounded profiles.
+Status: N0–N5 are implemented and qualified within their documented bounded profiles.
+N6 direct application I/O, N7 performance qualification and N8 deployment remain.
 The implementation follows the approved many-owner FreeBSD-derived direction,
 replacing the initial lwIP proposal. Stages 0–5 of libc work remain independent.
 
@@ -372,8 +373,8 @@ host virtual-clock tests cover loss, overlap, expiry, floods and exhaustion.
 Required-MWAITX/AUTO/masked service execution and UEFI required-MWAITX also
 passed; Doxygen reports zero warnings. This is functional KVM coverage on the
 9950X, not physical NIC or scaling evidence.
-Normal boot Internet configuration, TCP and performance optimization remain N8,
-N5 and N7, respectively.
+Normal boot Internet configuration and performance optimization remain N8 and
+N7, respectively; N5 supplies the TCP integration described below.
 
 N4 implements process-bound network contexts inherited across fork/exec, native
 socket FDs, copied kernel/provider brokerage, bounded UDP queues and POSIX-oriented
@@ -396,6 +397,22 @@ AMD-Vi/VT-d × one/two-engine runs passed, each with nine independently checked
 UDP datagrams including bidirectional fragmentation and empty payloads, alongside
 the N2/N3 gates. Doxygen reports zero warnings. Evidence is functional KVM
 coverage on the 9950X; physical networking and throughput are not claimed.
+
+N5 implements FreeBSD-derived TCP wire/state/recovery logic with prepaid stream
+buffers, bounded SYN admission, NewReno, negotiated timestamps/scaling/SACK hints,
+and native connect/listen/accept/accept4. Copyout and FD publication commit through
+transactional offers; protocol storage survives FD release until safe retirement.
+Contracts, exact feature limits and reference substitutions live in
+[TCP](network-tcp.md) and `third_party/freebsd-net/TCP-PORT.md`.
+
+Qualification passed host ASan/UBSan, native userspace and the eight BIOS/UEFI ×
+AMD-Vi/VT-d × one/two-engine profiles, preserving all earlier NIC/Internet/UDP gates.
+The independent wire peer exercises loss, SACK, reordered payload and sequence
+wrap; real Linux and checksum-pinned FreeBSD 15.0-RELEASE peers exchange validated
+streams across both interfaces and service replacement. Required-MWAITX/AUTO/masked
+service execution, UEFI service launch and stream-service regressions also pass.
+Fixed buffers, bounded cache/backlog, copied brokerage and the idle polling loop
+are explicit limits, not scalable throughput evidence. N6–N8 remain separate.
 
 Each milestone ends with tests, concise contract documentation and a reviewable
 commit. Integration work is intentionally larger than the earlier Stage 6 plan.

@@ -25,7 +25,7 @@ struct Endpoint {
     thread::Mutex operation;
     ipc::PollSource poll;
     uint64_t provider = 0, number = 0, remote = 0, ready_sequence = 0, release_request = 0;
-    uint32_t uid = 0, ready = 0;
+    uint32_t uid = 0, ready = 0, type = 2;
     uint64_t receive_timeout = 0, send_timeout = 0;
     bool used = false, alive = false, closing = false, releasing = false;
 } endpoints[endpoints_count];
@@ -165,6 +165,14 @@ long wait(Endpoint& e, vfs::File& file, bool writing, unsigned flags, uint64_t d
     };
     user::InterruptWait registration(events);
     const auto result = events.wait(predicate, &state, deadline, true);
+    if (result == thread::WaitResult::ready) {
+        LockedIrq guard(lock);
+        // close_last wakes pinned operations before final File reclamation.
+        // A blocked accept/connect must leave, not reissue EAGAIN in a busy loop
+        // while its own File pin prevents the provider RELEASE from running.
+        if (e.closing || !provider(e.provider))
+            return -TU_EIO;
+    }
     return result == thread::WaitResult::interrupted ? -TU_EINTR
            : result == thread::WaitResult::ready     ? 0
                                                      : -TU_EAGAIN;
@@ -199,9 +207,14 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         return -TU_ENOTSUP;
     if (send && (flags & (TU_MSG_PEEK | TU_MSG_TRUNC)))
         return -TU_ENOTSUP;
-    if (send && capacity > 8164)
-        return -TU_EMSGSIZE;
     auto& e = *static_cast<Endpoint*>(file.context);
+    if (e.type == 1 && (flags & TU_MSG_TRUNC))
+        return -TU_ENOTSUP;
+    if (send && capacity > 8164) {
+        if (e.type != 1)
+            return -TU_EMSGSIZE;
+        capacity = 8164; // Stream writes may accept a bounded prefix.
+    }
     e.operation.lock();
     const auto timeout = send ? e.send_timeout : e.receive_timeout;
     e.operation.unlock();
@@ -252,12 +265,18 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         }
         if (result) {
             e.operation.unlock();
+            if (send && result == -TU_EPIPE && e.type == 1 && !(flags & TU_MSG_NOSIGNAL)) {
+                auto& task = *user::current_task();
+                user::signal_send(task.process->pid, TU_SIGPIPE, task.tid);
+            }
             return result;
         }
         if (send) {
-            result = m.reply.result == capacity && m.reply.outcome == wire::Outcome::completed &&
+            result = (m.reply.result == capacity ||
+                      (e.type == 1 && m.reply.result && m.reply.result < capacity)) &&
+                             m.reply.outcome == wire::Outcome::completed &&
                              !m.reply.payload_bytes && !m.reply.token
-                         ? long(capacity)
+                         ? long(m.reply.result)
                          : -TU_EIO;
             e.operation.unlock();
             return result;
@@ -366,6 +385,40 @@ bool copy_address(uintptr_t address, uintptr_t length, const wire::Address& valu
     const size_t copied = supplied < actual ? supplied : actual;
     return (!copied || user::copy_to(*p.space, address, &out, copied)) &&
            user::copy_to(*p.space, length, &actual, 4);
+}
+
+long allocate_endpoint(uint64_t context, uint32_t uid, unsigned kind, Endpoint*& e) {
+    {
+        LockedIrq guard(lock);
+        if (!context || !provider(context))
+            return -TU_ENETUNREACH;
+        unsigned charged = 0;
+        for (auto& item : endpoints)
+            if (item.used && item.uid == uid)
+                ++charged;
+        if (charged >= 32)
+            return -TU_ENOBUFS;
+        if (!next_endpoint)
+            return -TU_EOVERFLOW;
+        for (auto& item : endpoints)
+            if (!item.used) {
+                e = &item;
+                break;
+            }
+        if (!e)
+            return -TU_ENOBUFS;
+        e->used = e->alive = true;
+        e->closing = e->releasing = false;
+        e->provider = context;
+        e->number = next_endpoint++;
+        e->remote = 0;
+        e->uid = uid;
+        e->type = kind;
+        e->ready = 0;
+        e->receive_timeout = e->send_timeout = 0;
+        e->ready_sequence = e->release_request = 0;
+    }
+    return 0;
 }
 
 struct Pinned {
@@ -581,42 +634,16 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
 long create(int domain, int type, int protocol) {
     if (domain != 2)
         return -TU_EAFNOSUPPORT;
-    if ((unsigned(type) & ~unsigned(TU_O_NONBLOCK | TU_O_CLOEXEC)) != 2 ||
-        (protocol && protocol != 17))
+    const auto kind = unsigned(type) & ~unsigned(TU_O_NONBLOCK | TU_O_CLOEXEC);
+    if ((kind != 1 && kind != 2) || (protocol && protocol != (kind == 1 ? 6 : 17)))
         return -TU_EPROTONOSUPPORT;
     auto& p = *user::current_task()->process;
     const auto context = __atomic_load_n(&p.network_context, __ATOMIC_ACQUIRE);
     const auto uid = user::credentials(p).user.real;
     Endpoint* e = nullptr;
-    {
-        LockedIrq guard(lock);
-        if (!context || !provider(context))
-            return -TU_ENETUNREACH;
-        unsigned charged = 0;
-        for (auto& item : endpoints)
-            if (item.used && item.uid == uid)
-                ++charged;
-        if (charged >= 32)
-            return -TU_ENOBUFS;
-        if (!next_endpoint)
-            return -TU_EOVERFLOW;
-        for (auto& item : endpoints)
-            if (!item.used) {
-                e = &item;
-                break;
-            }
-        if (!e)
-            return -TU_ENOBUFS;
-        e->used = e->alive = true;
-        e->closing = e->releasing = false;
-        e->provider = context;
-        e->number = next_endpoint++;
-        e->remote = 0;
-        e->uid = uid;
-        e->ready = 0;
-        e->receive_timeout = e->send_timeout = 0;
-        e->ready_sequence = e->release_request = 0;
-    }
+    const auto allocation = allocate_endpoint(context, uid, kind, e);
+    if (allocation)
+        return allocation;
     Buffer storage;
     auto* memory_file = memory::allocate(sizeof(vfs::File));
     if (!storage.message || !memory_file) {
@@ -632,7 +659,7 @@ long create(int domain, int type, int protocol) {
     auto& m = *storage.message;
     m.uid = user::credentials(p).user.effective;
     m.request.operation = wire::Operation::create;
-    m.request.argument[0] = 2;
+    m.request.argument[0] = kind;
     // A sibling may discover/transfer the installed FD before socket() returns.
     // Keep its operations behind the CREATE acknowledgement publication fence.
     e->operation.lock();
@@ -670,6 +697,121 @@ long create(int domain, int type, int protocol) {
     return result;
 }
 
+long listen(int descriptor, int backlog) {
+    Pinned pin(descriptor, TU_RIGHT_SOCKET_CONTROL);
+    if (pin.error)
+        return pin.error;
+    auto& e = *static_cast<Endpoint*>(pin.file->context);
+    if (e.type != 1)
+        return -TU_ENOTSUP;
+    Buffer storage;
+    if (!storage.message)
+        return -TU_ENOMEM;
+    auto& m = *storage.message;
+    m.request.operation = wire::Operation::listen;
+    m.request.argument[0] = backlog > 0 ? unsigned(backlog) : 1;
+    e.operation.lock();
+    const auto result = call(e, m);
+    e.operation.unlock();
+    return result;
+}
+
+long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags) {
+    if (flags & ~unsigned(TU_O_NONBLOCK | TU_O_CLOEXEC))
+        return -TU_EINVAL;
+    Pinned pin(descriptor, TU_RIGHT_SOCKET_CONTROL);
+    if (pin.error)
+        return pin.error;
+    auto& listener = *static_cast<Endpoint*>(pin.file->context);
+    if (listener.type != 1)
+        return -TU_ENOTSUP;
+    auto& process = *user::current_task()->process;
+    Endpoint* child = nullptr;
+    auto result =
+        allocate_endpoint(listener.provider, user::credentials(process).user.real, 1, child);
+    if (result)
+        return result;
+    Buffer storage;
+    auto* memory_file = memory::allocate(sizeof(vfs::File));
+    if (!storage.message || !memory_file) {
+        memory::deallocate(memory_file);
+        LockedIrq guard(lock);
+        child->used = false;
+        return -TU_ENOMEM;
+    }
+    auto* file = new (memory_file) vfs::File;
+    file->operations = &operations;
+    file->context = child;
+    file->flags = TU_O_RDWR | (flags & TU_O_NONBLOCK);
+    auto& m = *storage.message;
+    listener.operation.lock();
+    const auto timeout = listener.receive_timeout;
+    listener.operation.unlock();
+    const auto now = clock::now();
+    const auto deadline = timeout && timeout < UINT64_MAX - now ? now + timeout : UINT64_MAX;
+    for (;;) {
+        listener.operation.lock();
+        m.request = {};
+        m.request.operation = wire::Operation::accept;
+        m.request.argument[0] = child->number;
+        result = call(listener, m);
+        if (result != -TU_EAGAIN)
+            break;
+        listener.operation.unlock();
+        result = wait(listener, *pin.file, false, 0, deadline);
+        if (result) {
+            vfs::put(file);
+            return result;
+        }
+    }
+    if (!result) {
+        wire::Address peer{};
+        if (m.reply.outcome != wire::Outcome::offered || !m.reply.token || !m.reply.result ||
+            m.reply.payload_bytes != sizeof(peer))
+            result = -TU_EIO;
+        else {
+            x86::copy_ram(&peer, m.data, sizeof(peer));
+            if (peer.reserved[0] || peer.reserved[1])
+                result = -TU_EIO;
+            else {
+                LockedIrq guard(lock);
+                for (const auto& old : endpoints)
+                    if (&old != child && old.used && old.provider == child->provider &&
+                        old.remote == m.reply.result)
+                        result = -TU_EIO;
+                if (!result)
+                    child->remote = m.reply.result;
+            }
+        }
+        if (!result) {
+            // Sibling operations cannot reach the provisional child until the
+            // listener's offer has been committed. Failed copyout cancels it.
+            child->operation.lock();
+            if (address && !copy_address(address, length, peer))
+                result = -TU_EFAULT;
+            if (!result)
+                result = vfs::install_reference(*process.files, *file, flags & TU_O_CLOEXEC);
+            const auto finished = finish(listener, m, result >= 0);
+            if (result < 0) {
+                if (finished)
+                    result = -TU_EIO;
+                else {
+                    LockedIrq guard(lock);
+                    child->remote = 0;
+                }
+            }
+            child->operation.unlock();
+        }
+    }
+    if (result == -TU_EIO) {
+        LockedIrq guard(lock);
+        disconnect(listener.provider);
+    }
+    listener.operation.unlock();
+    vfs::put(file);
+    return result;
+}
+
 long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t length) {
     Pinned pin(descriptor, TU_RIGHT_SOCKET_CONTROL);
     if (pin.error)
@@ -702,7 +844,25 @@ long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t le
                 result = -TU_EFAULT;
         }
     }
+    const auto timeout = e.send_timeout;
     e.operation.unlock();
+    if (operation == unsigned(wire::Operation::connect) && e.type == 1 &&
+        result == -TU_EINPROGRESS &&
+        !(__atomic_load_n(&pin.file->flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK)) {
+        const auto now = clock::now();
+        const auto deadline = timeout && timeout < UINT64_MAX - now ? now + timeout : UINT64_MAX;
+        do {
+            result = wait(e, *pin.file, true, 0, deadline);
+            if (result)
+                return result == -TU_EAGAIN ? -TU_EINPROGRESS : result;
+            e.operation.lock();
+            m.request = {};
+            m.request.operation = wire::Operation::connect;
+            m.request.argument[0] = 1; // Status query never starts/replays a SYN.
+            result = call(e, m);
+            e.operation.unlock();
+        } while (result == -TU_EINPROGRESS);
+    }
     return result;
 }
 
@@ -729,11 +889,13 @@ long option(int descriptor, int level, int option, uintptr_t value, uintptr_t le
     Pinned pin(descriptor, TU_RIGHT_SOCKET_CONTROL);
     if (pin.error)
         return pin.error;
-    if (level != TU_SOL_SOCKET)
+    const bool tcp_nodelay =
+        level == 6 && option == 1 && static_cast<Endpoint*>(pin.file->context)->type == 1;
+    if (level != TU_SOL_SOCKET && !tcp_nodelay)
         return -TU_ENOPROTOOPT;
-    if (!set && option == TU_SO_TYPE) {
+    if (!set && level == TU_SOL_SOCKET && option == TU_SO_TYPE) {
         uint32_t bytes;
-        int type = 2;
+        const int type = static_cast<Endpoint*>(pin.file->context)->type;
         auto& p = *user::current_task()->process;
         if (!user::copy_from(*p.space, &bytes, length, 4))
             return -TU_EFAULT;
@@ -779,11 +941,13 @@ long option(int descriptor, int level, int option, uintptr_t value, uintptr_t le
                    ? 0
                    : -TU_EFAULT;
     }
-    unsigned mapped = option == TU_SO_ERROR ? 1
-                      : option == 8         ? 2
-                      : option == 7         ? 3
-                      : option == 2         ? 6
-                                            : 0;
+    unsigned mapped = tcp_nodelay             ? 5
+                      : option == TU_SO_ERROR ? 1
+                      : option == 8           ? 2
+                      : option == 7           ? 3
+                      : option == 2           ? 6
+                      : option == 9           ? 4
+                                              : 0;
     if (!mapped || (set && mapped == 1))
         return -TU_ENOPROTOOPT;
     auto& e = *static_cast<Endpoint*>(pin.file->context);
@@ -803,7 +967,7 @@ long option(int descriptor, int level, int option, uintptr_t value, uintptr_t le
         if (supplied < 0)
             return -TU_EINVAL;
         const uint64_t v = unsigned(supplied);
-        m.request.payload_bytes = mapped == 6 ? 4 : 8;
+        m.request.payload_bytes = (mapped >= 4 && mapped <= 6) ? 4 : 8;
         x86::copy_ram(m.data, &v, m.request.payload_bytes);
     }
     e.operation.lock();
@@ -811,7 +975,7 @@ long option(int descriptor, int level, int option, uintptr_t value, uintptr_t le
     if (!result && !set) {
         uint32_t bytes = 0;
         uint64_t data = 0;
-        if (m.reply.payload_bytes != (mapped == 1 || mapped == 6 ? 4u : 8u))
+        if (m.reply.payload_bytes != (mapped == 1 || (mapped >= 4 && mapped <= 6) ? 4u : 8u))
             result = -TU_EIO;
         else {
             x86::copy_ram(&data, m.data, m.reply.payload_bytes);

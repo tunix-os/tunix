@@ -3,8 +3,8 @@
 The shared records in `include/tunix/network_socket.hpp` use little-endian
 fixed-width fields except Address's network-order byte arrays. N4 implements the
 copied UDP path, kernel descriptions and POSIX-facing libc functions; see
-`docs/network-udp.md`. TCP operations remain N5, and direct shared bindings N6.
-The operation table records both implemented UDP and reserved TCP semantics.
+`docs/network-udp.md`. N5 adds copied TCP streams and transactional accept; see
+`docs/network-tcp.md` for qualification status. Direct shared bindings remain N6.
 
 ## Identity, framing and admission
 
@@ -38,9 +38,9 @@ Unlisted arguments are zero. Address payloads always use the 8-byte canonical fo
 | --- | --- | --- |
 | CREATE | arg0: 1=TCP stream, 2=UDP datagram; no payload | Reserve service socket, return OFFERED result=new endpoint ID/token. Publish kernel FD then ACK; cancellation before publication destroys the reservation. |
 | BIND | Address | Atomically claim local tuple under scoped bind policy; COMPLETED only after publication. |
-| CONNECT | Address; arg0 bit0=nonblocking | TCP initiates once; nonblocking result is EINPROGRESS after initiation and cannot use no-effect fallback. Final connection readiness/SO_ERROR is separate. UDP atomically selects peer. |
+| CONNECT | Address with zero arguments starts TCP/changes UDP peer. TCP-only arg0=1 with no payload queries an existing attempt. | TCP initiation returns EINPROGRESS and cannot use no-effect fallback. The kernel implements blocking/nonblocking policy through readiness; status queries never replay a SYN. Final SO_ERROR remains a separate offered read. |
 | LISTEN | arg0=backlog | Change socket state and effective bounded backlog atomically; no descriptor allocation. |
-| ACCEPT | arg0 bit0=nonblocking | OFFERED result=child endpoint ID/token and peer Address. Reserve pending child while broker prepares FD. ACK consumes reservation; prepublication cancellation restores pending child or retires an unusable child with explicit error. |
+| ACCEPT | arg0=fresh kernel child cookie; no payload | OFFERED result=child endpoint ID/token and peer Address. Reserve pending child while broker prepares FD. ACK consumes reservation; prepublication cancellation restores pending child or retires an unusable child with explicit error. |
 | SEND | arg0 bit0=nonblocking, bit1=suppress SIGPIPE; arg1=0 connected, 1=explicit UDP Address prefix | TCP result is accepted byte count, possibly partial; UDP commits the whole datagram or fails without accepting bytes. Zero-length UDP still creates a datagram. |
 | RECEIVE | arg0=requested capacity; arg1 bit0=nonblocking, bit1=peek, bit2=report full datagram length | OFFERED data/token: payload starts with the 16-byte Datagram metadata for UDP, followed by bytes. result gives returned logical byte count; ACK commits consumption except peek. Cancellation confirmed before copy success preserves queued input. |
 | SHUTDOWN | arg0: 0=read, 1=write, 2=both | Owner commits direction state once; shutdown-write follows already accepted TCP data. |
@@ -67,13 +67,12 @@ reassigned while an old client could still access its mappings.
 
 Initial option IDs: 1=socket error (GET only, signed 32-bit errno), 2=receive buffer
 bytes, 3=send buffer bytes (unsigned 64-bit effective limit), 4=keepalive,
-5=TCP_NODELAY, 6=reuse-address (unsigned 32-bit boolean), 7=receive timeout,
-8=send timeout (unsigned 64-bit nanoseconds, zero means disabled). All values are
+5=TCP_NODELAY, 6=reuse-address (unsigned 32-bit booleans). IDs 7/8 remain reserved;
+receive/send timeouts are kernel-local policy and are not sent to the service. All values are
 little-endian; validate exact size and range. Unsupported protocol/option pairs
 fail ENOPROTOOPT. SO_ERROR's read-and-clear requires an offered value with ACK;
-a failed copyout cannot silently clear it. N4 handles timeout options in the kernel
-using an absolute per-call readiness deadline; it does not send IDs 7/8 to the UDP
-owner. Keepalive/TCP_NODELAY are unavailable on UDP. Buffer setters cannot discard accepted
+a failed copyout cannot silently clear it. Timeouts use an absolute per-call
+readiness deadline. Keepalive/TCP_NODELAY are unavailable on UDP. Buffer setters cannot discard accepted
 bytes to satisfy a lower limit; reject infeasible reductions.
 
 Readiness is level state published through the kernel FD backend. Connecting TCP
@@ -96,3 +95,20 @@ qualify the TCP rows. N4 CANCEL requires a nonzero exact offer token and does no
 cancel accepted transmissions. Errors may complete with internal effects such as
 auto-binding or clearing pending error state; they are not generic no-effect
 fallback permission. SEND EAGAIN guarantees no datagram was accepted.
+
+## TCP retained-state profile
+
+A TCP accepted child receives a fresh service endpoint ID before its kernel FD
+cookie exists. ACCEPT carries that reserved kernel cookie; commit binds it and
+makes the child callable. Service endpoint IDs share a nonwrapping allocator
+across UDP/TCP and encode the two-owner placement. The kernel cookie remains an
+independent authority stamp; a matching endpoint with a wrong cookie is rejected.
+
+TCP receive reuses the 16-byte Datagram envelope for peer Address and byte count,
+with flags=0 and original_length equal to the copied stream prefix. It does not
+claim datagram boundaries. MSG_TRUNC and ancillary/OOB operations are rejected.
+A stream send may accept a prefix; a zero result is valid only for an empty send.
+TCP's prepaid send/receive buffers are 32 KiB and initially read-only options;
+UDP retains its reviewed adjustable limits. SO_KEEPALIVE and TCP_NODELAY are
+inherited by accepted children. New TCP connections use Nagle aggregation unless
+TCP_NODELAY is set; retransmission and close-tail flushing bypass Nagle.

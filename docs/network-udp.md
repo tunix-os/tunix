@@ -27,7 +27,7 @@ read/write, shutdown, poll/select, dup, fork/exec and ordinary UNIX FD transfer.
 Socket control, read, write, poll and transfer rights are checked independently;
 SCM_RIGHTS preserves attenuation. CLOEXEC and nonblocking flags use ordinary
 open-file-description rules. Unsupported families, protocols and ancillary data
-are rejected explicitly; TCP is N5 work.
+are rejected explicitly; TCP stream contracts are documented separately in [TCP](network-tcp.md).
 
 Reviewed SOL_SOCKET options are SO_TYPE, SO_ERROR, SO_REUSEADDR, SO_RCVBUF,
 SO_SNDBUF, SO_RCVTIMEO and SO_SNDTIMEO. Timeouts are copied/validated in the kernel

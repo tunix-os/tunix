@@ -1,5 +1,6 @@
 #pragma once
 #include "server.hpp"
+#include "../tcp/server.hpp"
 #include "../internet/transport.hpp"
 #include <tunix/service.h>
 #include <stdlib.h>
@@ -33,6 +34,13 @@ class Runtime {
     struct Output {
         uint32_t source{}, destination{};
         typename Pool::Pin packet;
+        uint8_t protocol = 17;
+    };
+
+    struct TcpInput {
+        uint64_t endpoint{};
+        tcp::Tuple tuple;
+        typename Pool::Pin packet;
     };
 
     struct Error {
@@ -40,6 +48,9 @@ class Runtime {
         unsigned code{};
         uint32_t peer{};
         uint16_t port{};
+        uint32_t source{}, sequence{};
+        uint16_t local_port{}, mtu{};
+        uint8_t protocol = 17;
     };
 
     struct Worker {
@@ -47,6 +58,7 @@ class Runtime {
         unsigned index;
         Pool pool;
         Server<Pool, Worker> server;
+        tcp::Server<Worker> streams;
         pthread_t thread{};
         bool ready{}, failed{};
         nic::Client client;
@@ -54,10 +66,11 @@ class Runtime {
         internet::Transport* transport{};
 
         Worker(Runtime& r, unsigned i)
-            : runtime(r), index(i), pool(i + 1), server(i, r.bindings_, *this, r.tokens_) {}
+            : runtime(r), index(i), pool(i + 1), server(i, r.bindings_, *this, r.tokens_),
+              streams(i, r.tcp_directory_, *this, r.tokens_) {}
 
         [[noreturn]] void fatal() {
-            dprintf(2, "network-srv: UDP owner protocol failure errno=%d\n", errno);
+            dprintf(2, "network-srv: socket owner protocol failure errno=%d\n", errno);
             _exit(1);
         }
 
@@ -114,6 +127,68 @@ class Runtime {
             return runtime.output_[index][route].push(output) ? 0 : EAGAIN;
         }
 
+        uint32_t random() {
+            return arc4random();
+        }
+
+        bool emit(uint32_t source, uint32_t destination, tcp::Header header, tcp::Options options,
+                  internet::Bytes bytes) {
+            unsigned route = 0;
+            uint32_t selected = 0;
+            if (!select(destination, source, selected, route))
+                return false;
+            uint8_t packet[1500];
+            const auto size =
+                tcp::encode(source, destination, header, options, bytes, packet, sizeof(packet));
+            if (!size)
+                fatal();
+            auto pin = pool.create(packet, size);
+            if (!pin)
+                return false;
+            Output output{source, destination, static_cast<Pool::Pin&&>(pin), 6};
+            return runtime.output_[index][route].push(output);
+        }
+
+        uint64_t reset_epoch{};
+        unsigned resets{};
+
+        static void tcp_input(void* context, const internet::IPv4& ip) {
+            auto& w = *static_cast<Worker*>(context);
+            tcp::Segment segment;
+            if (tcp::decode(ip, segment) != internet::Decode::okay || !segment.header.source ||
+                !segment.header.destination)
+                return;
+            const tcp::Tuple tuple{ip.destination, ip.source, segment.header.destination,
+                                   segment.header.source};
+            tcp::Binding binding;
+            if (!w.runtime.tcp_directory_.lookup(tuple, binding)) {
+                if (segment.header.flags & tcp::rst)
+                    return;
+                const auto now = nic::Client::now();
+                if (now - w.reset_epoch >= tcp::second) {
+                    w.resets = 0;
+                    w.reset_epoch = now;
+                }
+                if (w.resets >= 32)
+                    return;
+                ++w.resets;
+                tcp::Header reset{tuple.local_port, tuple.peer_port, 0, 0, 0, 0, tcp::rst};
+                if (segment.header.flags & tcp::ack)
+                    reset.sequence = segment.header.acknowledgement;
+                else {
+                    reset.flags |= tcp::ack;
+                    reset.acknowledgement = segment.header.sequence + segment.sequence_length();
+                }
+                w.emit(tuple.local, tuple.peer, reset, {}, {});
+                return;
+            }
+            auto pin = w.pool.create(ip.payload.data, ip.payload.size);
+            if (!pin)
+                return;
+            TcpInput delivery{binding.endpoint, tuple, static_cast<Pool::Pin&&>(pin)};
+            (void)w.runtime.tcp_input_[w.index][binding.owner].push(delivery);
+        }
+
         static bool input(void* context, const internet::IPv4& ip) {
             auto& w = *static_cast<Worker*>(context);
             const auto result = udp::route(ip, 1, w.pool, w.runtime.bindings_, [&](unsigned to) {
@@ -151,6 +226,7 @@ class Runtime {
                 if (!internet || !transport || !transport->start())
                     fatal();
                 internet->udp_input(this, input);
+                internet->tcp_input(this, tcp_input);
             }
             __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
             Output pending[2];
@@ -159,7 +235,12 @@ class Runtime {
                 socket::Message* command = nullptr;
                 for (unsigned budget = 0; budget < 16 && runtime.commands_[index].pop(command);
                      ++budget) {
-                    server.request(*command);
+                    if ((command->request.operation == socket::Operation::create &&
+                         command->request.argument[0] == 1) ||
+                        streams.contains(command->request.endpoint))
+                        streams.request(*command, nic::Client::now());
+                    else
+                        server.request(*command);
                     if (control(socket::Control::reply, command) < 0)
                         fatal();
                     dispose(command);
@@ -174,12 +255,34 @@ class Runtime {
                         publish(message);
                         work = true;
                     }
+                    TcpInput stream;
+                    for (unsigned budget = 0;
+                         budget < 16 && runtime.tcp_input_[from][index].pop(stream); ++budget) {
+                        internet::IPv4 ip;
+                        ip.source = stream.tuple.peer;
+                        ip.destination = stream.tuple.local;
+                        ip.protocol = 6;
+                        ip.payload = {stream.packet.data(), stream.packet.size()};
+                        tcp::Segment segment;
+                        if (tcp::decode(ip, segment) == internet::Decode::okay)
+                            streams.input(stream.endpoint, stream.tuple, segment,
+                                          nic::Client::now());
+                        stream.packet.reset();
+                        work = true;
+                    }
                     Error error;
                     for (unsigned budget = 0;
                          budget < 16 && runtime.errors_[from][index].pop(error); ++budget) {
                         socket::Message message;
-                        server.error(error.endpoint, error.code, message, error.peer, error.port);
-                        publish(message);
+                        if (error.protocol == 6)
+                            streams.error(error.endpoint,
+                                          {error.source, error.peer, error.local_port, error.port},
+                                          error.sequence, error.code, error.mtu);
+                        else {
+                            server.error(error.endpoint, error.code, message, error.peer,
+                                         error.port);
+                            publish(message);
+                        }
                         work = true;
                     }
                     if (!internet)
@@ -190,12 +293,30 @@ class Runtime {
                     if (out.packet) {
                         const bool local = out.destination == runtime.address_[index] ||
                                            out.destination >> 24 == 127;
-                        const auto result = internet->send(out.destination, 17,
-                                                           {out.packet.data(), out.packet.size()},
-                                                           false, {}, local ? out.source : 0);
+                        const auto result = internet->send(
+                            out.destination, out.protocol, {out.packet.data(), out.packet.size()},
+                            out.protocol == 6, {}, local ? out.source : 0);
                         if (result != internet::Owner::Send::full) {
-                            if (result != internet::Owner::Send::accepted)
-                                fatal();
+                            if (result != internet::Owner::Send::accepted) {
+                                if (out.protocol != 6 || result != internet::Owner::Send::too_large)
+                                    fatal();
+                                tcp::Binding binding;
+                                const tcp::Tuple tuple{out.source, out.destination,
+                                                       internet::read16(out.packet.data()),
+                                                       internet::read16(out.packet.data() + 2)};
+                                if (runtime.tcp_directory_.lookup(tuple, binding)) {
+                                    Error notification{binding.endpoint,
+                                                       EMSGSIZE,
+                                                       tuple.peer,
+                                                       tuple.peer_port,
+                                                       tuple.local,
+                                                       internet::read32(out.packet.data() + 4),
+                                                       tuple.local_port,
+                                                       internet->mtu(tuple.peer),
+                                                       6};
+                                    (void)runtime.errors_[index][binding.owner].push(notification);
+                                }
+                            }
                             out.packet.reset();
                             work = true;
                         }
@@ -206,6 +327,28 @@ class Runtime {
                         fatal();
                     internet::Owner::Error error;
                     while (internet->take_error(error)) {
+                        if (error.protocol == 6) {
+                            tcp::Binding binding;
+                            const tcp::Tuple tuple{error.source, error.destination,
+                                                   internet::read16(error.transport),
+                                                   internet::read16(error.transport + 2)};
+                            if (runtime.tcp_directory_.lookup(tuple, binding)) {
+                                Error notification{
+                                    binding.endpoint,
+                                    unsigned(error.type == 3 && error.code == 3   ? ECONNREFUSED
+                                             : error.type == 3 && error.code == 4 ? EMSGSIZE
+                                                                                  : ENETUNREACH),
+                                    tuple.peer,
+                                    tuple.peer_port,
+                                    tuple.local,
+                                    internet::read32(error.transport + 4),
+                                    tuple.local_port,
+                                    error.mtu,
+                                    6};
+                                (void)runtime.errors_[index][binding.owner].push(notification);
+                            }
+                            continue;
+                        }
                         Binding binding;
                         if (error.protocol != 17 ||
                             !runtime.bindings_.lookup(
@@ -228,6 +371,7 @@ class Runtime {
                 }
                 pool.collect();
                 server.refresh([&](socket::Message& m) { publish(m); });
+                streams.tick(nic::Client::now(), [&](socket::Message& m) { publish(m); });
                 if (__atomic_load_n(&runtime.stop_, __ATOMIC_ACQUIRE) &&
                     runtime.commands_[index].drained())
                     break;
@@ -249,11 +393,13 @@ class Runtime {
     };
 
     Bindings<> bindings_;
+    tcp::Directory<> tcp_directory_;
     Tokens tokens_;
     unsigned count_;
     uint32_t address_[2]{0x0a000b01, 0x0a000c01};
     runtime::OwnerQueue<socket::Message*, 32> commands_[2];
     runtime::OwnerQueue<Delivery<Pool>, 32> input_[2][2];
+    runtime::OwnerQueue<TcpInput, 32> tcp_input_[2][2];
     runtime::OwnerQueue<Output, 32> output_[2][2];
     runtime::OwnerQueue<Error, 32> errors_[2][2];
     Worker* workers_[2]{};
@@ -286,7 +432,9 @@ class Runtime {
             }
             // Kernel caps outstanding calls at 32 plus 128 prepaid releases.
             // Wait for this exact owner's lane, never replay or drop a command.
-            auto& lane = r.commands_[message->request.cookie % 2];
+            auto& lane = r.commands_[(message->request.endpoint ? message->request.endpoint
+                                                                : message->request.cookie) %
+                                     2];
             while (!lane.push(message)) {
                 const timespec delay{0, 1000000};
                 nanosleep(&delay, nullptr);
@@ -296,7 +444,8 @@ class Runtime {
     }
 
 public:
-    explicit Runtime(unsigned count) : bindings_(arc4random()), count_(count) {}
+    explicit Runtime(unsigned count)
+        : bindings_(arc4random()), tcp_directory_(arc4random()), count_(count) {}
 
     void start() {
         for (unsigned i = 0; i < 2; ++i) {
@@ -335,12 +484,17 @@ public:
                 Delivery<Pool> in;
                 while (input_[from][to].pop(in)) {
                 }
+                TcpInput stream;
+                while (tcp_input_[from][to].pop(stream)) {
+                }
                 Output out;
                 while (output_[from][to].pop(out)) {
                 }
             }
-        for (auto* w : workers_)
+        for (auto* w : workers_) {
             w->server.clear();
+            w->streams.clear();
+        }
         for (auto*& w : workers_) {
             w->pool.close();
             w->pool.collect();

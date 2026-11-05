@@ -328,7 +328,8 @@ USB shell, ext2 root and required/AUTO/masked service execution after changes.
 
 ## Internet sockets
 
-Read `docs/network-udp.md` and `docs/network-internet.md` before changing the
+Read `docs/network-udp.md`, `docs/network-tcp.md` and
+`docs/network-internet.md` before changing the
 network socket broker or packet owners. The process-wide default network context
 is a weak exact provider incarnation selected through a connection capability.
 Fork/exec inherit it; controlled service launch starts empty. Context changes
@@ -344,7 +345,18 @@ one consumer, and only immutable packet pins/value identities cross them.
 Run `test-network-udp`, `test-network-udp-server`, `test-network-udp-peer`,
 `test-network-udp-tsan`, native userspace and sequential `test-nic-multi[-uefi]`
 with both IOMMU vendors and `NIC_TEST_MULTI_UNIT=1`. Process/libc context changes
-also require required/AUTO/masked service execution. Static fixture addressing
+also require required/AUTO/masked service execution. TCP uses prepaid owner-confined
+connections and a bounded SYN cache; only cumulative ACKs reclaim transmit bytes.
+NIC completion and SACK hints cannot free retransmission storage. Service endpoint
+IDs encode owner placement independently of kernel cookies. Accept reserves a
+child through address copyout and FD publication; cancellation restores the queue.
+Final FD close must release blocked accept/connect waiters even while they retain
+file pins. Protocol orphans remain charged until safe closing/TIME_WAIT retirement.
+Run `test-network-tcp`, `test-network-tcp-connection`, `test-network-tcp-server`,
+`test-network-tcp-peer`, `test-network-tcp-linux` and `test-network-tcp-freebsd`
+after TCP changes, plus the eight-profile NIC matrix. The Linux peer uses a private
+user/network namespace; the FreeBSD peer uses a checksum-pinned disposable image.
+Static fixture addressing
 and functional KVM evidence do not qualify normal deployment or performance.
 
 ## Repository map

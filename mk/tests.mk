@@ -44,6 +44,7 @@ test-userspace test-user-irqs:
 	  --require 'network-nic: registration, credits, cancellation and retirement passed' \
 	  --require 'network internet primitives: passed' \
 	  --require 'network UDP: wire, bind shards and receive offers passed' \
+	  --require 'network TCP: sequence arithmetic, checked wire and options passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -2061,7 +2062,7 @@ test-network-udp-tsan:
 test: test-network-udp-server
 test-network-udp-server: $(BUILD_DIR)/tests/network_udp_server_test
 	$<
-$(BUILD_DIR)/tests/network_udp_server_test: tests/network_udp_server_test.cpp $(wildcard userspace/services/network/udp/*.hpp) include/tunix/network_socket.hpp
+$(BUILD_DIR)/tests/network_udp_server_test: tests/network_udp_server_test.cpp $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2069,3 +2070,38 @@ $(BUILD_DIR)/tests/network_udp_server_test: tests/network_udp_server_test.cpp $(
 test: test-network-udp-peer
 test-network-udp-peer:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/udp_peer_test.py
+
+.PHONY: test-network-tcp
+test: test-network-tcp
+test-network-tcp: $(BUILD_DIR)/tests/network_tcp_test
+	$<
+$(BUILD_DIR)/tests/network_tcp_test: tests/network_tcp_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/network/internet/wire.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-tcp-connection
+test: test-network-tcp-connection
+test-network-tcp-connection: $(BUILD_DIR)/tests/network_tcp_connection_test
+	$<
+$(BUILD_DIR)/tests/network_tcp_connection_test: tests/network_tcp_connection_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/network/internet/wire.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-tcp-server
+test: test-network-tcp-server
+test-network-tcp-server: $(BUILD_DIR)/tests/network_tcp_server_test
+	$<
+$(BUILD_DIR)/tests/network_tcp_server_test: tests/network_tcp_server_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-tcp-peer prepare-network-freebsd-peer test-network-tcp-linux test-network-tcp-freebsd
+test: test-network-tcp-peer
+test-network-tcp-peer:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/tcp_peer_test.py
+prepare-network-freebsd-peer:
+	$(PYTHON) tools/prepare_freebsd_tcp_peer.py --directory "$(BUILD_DIR)/network-peers"
+test-network-tcp-linux: nic-multi-images
+	unshare -Urn $(PYTHON) tools/nic_test.py --normal --multi --vendor "$(IOMMU_TEST_VENDOR)" --tcp-peer linux --disk "$(BUILD_DIR)/nic-multi/images/tunix.img" --output "$(BUILD_DIR)/nic-multi/linux-results"
+test-network-tcp-freebsd: nic-multi-images prepare-network-freebsd-peer
+	$(PYTHON) tools/nic_test.py --normal --multi --vendor "$(IOMMU_TEST_VENDOR)" --tcp-peer freebsd --tcp-peer-directory "$(BUILD_DIR)/network-peers" --disk "$(BUILD_DIR)/nic-multi/images/tunix.img" --output "$(BUILD_DIR)/nic-multi/freebsd-results"

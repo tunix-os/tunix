@@ -141,6 +141,8 @@ private:
     DatagramIds fragment_ids_{};
     bool active_ = true;
     void* udp_context_{};
+    void* tcp_context_{};
+    void (*tcp_input_)(void*, const IPv4&){};
     bool (*udp_input_)(void*, const IPv4&){};
     uint8_t assembly_[max_packet]{};
 
@@ -450,6 +452,10 @@ private:
             ++stats.malformed;
             return;
         }
+        if (ip.protocol == 6 && tcp_input_) {
+            tcp_input_(tcp_context_, ip);
+            return;
+        }
         if (ip.protocol == 17 && udp_input_) {
             if (!udp_input_(udp_context_, ip)) {
                 if (local && ip.payload.size >= 8)
@@ -535,6 +541,11 @@ public:
 
     /** Owner-thread hook. false means a validated datagram had no bound port;
      * malformed/congested packets are consumed without generating ICMP. */
+    void tcp_input(void* context, void (*input)(void*, const IPv4&)) {
+        tcp_context_ = context;
+        tcp_input_ = input;
+    }
+
     void udp_input(void* context, bool (*input)(void*, const IPv4&)) {
         udp_context_ = context;
         udp_input_ = input;

@@ -150,6 +150,15 @@ extern "C" char* strerror(int error) {
     case ENETUNREACH:
         message = "Network is unreachable";
         break;
+    case ECONNRESET:
+        message = "Connection reset by peer";
+        break;
+    case EISCONN:
+        message = "Socket is already connected";
+        break;
+    case EINPROGRESS:
+        message = "Operation in progress";
+        break;
     case ENOTCONN:
         message = "Socket is not connected";
         break;

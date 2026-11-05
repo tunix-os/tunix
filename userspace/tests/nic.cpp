@@ -35,6 +35,7 @@ void check(bool okay, const char* why) {
 }
 
 #include "network_udp_live.hpp"
+#include "network_tcp_live.hpp"
 
 struct Client {
     int fd;
@@ -193,6 +194,7 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         }
         check(polled == 1 && got == 1 && byte == 1, "network delegated startup ready");
         const int old_socket = udp_live(service.scope, count);
+        tcp_live(count);
         {
             const network::ControlRequest stop{1, 4, 6, 0};
             const int fd = tunix_service_connect(service.scope, "network", SOCK_NONBLOCK);

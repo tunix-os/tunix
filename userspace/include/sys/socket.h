@@ -88,6 +88,7 @@ enum {
     SOCK_CLOEXEC = TU_O_CLOEXEC,
     SOL_SOCKET = TU_SOL_SOCKET,
     SO_REUSEADDR = 2,
+    SO_KEEPALIVE = 9,
     SO_RCVTIMEO = 20,
     SO_SNDTIMEO = 21,
     SO_SNDBUF = 7,
@@ -109,6 +110,9 @@ enum {
 int socket(int, int, int);
 int bind(int, const struct sockaddr*, socklen_t);
 int connect(int, const struct sockaddr*, socklen_t);
+int listen(int, int);
+int accept(int, struct sockaddr*, socklen_t*);
+int accept4(int, struct sockaddr*, socklen_t*, int);
 int getsockname(int, struct sockaddr*, socklen_t*);
 int getpeername(int, struct sockaddr*, socklen_t*);
 int setsockopt(int, int, int, const void*, socklen_t);

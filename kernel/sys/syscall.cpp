@@ -159,6 +159,11 @@ long dispatch(x86::InterruptFrame& frame) {
         return ipc::service_accept(int(a), unsigned(b));
     case TU_SOCKET:
         return network_socket::create(int(a), int(b), int(c));
+    case TU_LISTEN:
+        return network_socket::listen(int(a), int(b));
+    case TU_ACCEPT:
+    case TU_ACCEPT4:
+        return network_socket::accept(int(a), b, c, frame.rax == TU_ACCEPT4 ? unsigned(d) : 0);
     case TU_BIND:
     case TU_CONNECT:
         return network_socket::address(int(a), frame.rax == TU_BIND ? 2 : 3, b, c);

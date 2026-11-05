@@ -1,31 +1,16 @@
 #pragma once
 #include "endpoint.hpp"
+#include "../socket_ids.hpp"
 #include "delivery.hpp"
 #include <tunix/network_socket.hpp>
 #include <poll.h>
 #include <new>
 
 namespace network::udp {
-/** Service-wide offer identity allocator shared by all owners. Exhaustion never
- * wraps; request+endpoint checks remain mandatory even with unique tokens. */
-class Tokens {
-    uint64_t next_;
-
-public:
-    explicit Tokens(uint64_t initial = 1) : next_(initial) {}
-
-    uint64_t take() {
-        auto value = __atomic_load_n(&next_, __ATOMIC_RELAXED);
-        while (value)
-            if (__atomic_compare_exchange_n(&next_, &value, value + 1, false, __ATOMIC_RELAXED,
-                                            __ATOMIC_RELAXED))
-                return value;
-        return 0;
-    }
-};
+using Tokens = socket::Tokens;
 
 /** Socket state belongs to one worker for its entire lifetime. The dispatcher
- * routes by the kernel's nonrecycled cookie; neither a client nor a wire packet
+ * routes by the service's nonrecycled endpoint; neither a client nor a wire packet
  * can select a pointer. Bindings are shared metadata; queues and offer ledgers
  * remain owner-local. Transport supplies immutable route selection and bounded
  * all-or-nothing output admission, never a synchronous wait on another owner. */
@@ -80,7 +65,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
 
     Socket* find(uint64_t id) {
         for (auto& s : sockets_)
-            if (s.active && s.cookie == id)
+            if (s.active && s.binding.endpoint == id)
                 return &s;
         return nullptr;
     }
@@ -138,7 +123,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
             return;
         }
         m.state_sequence = ++s.sequence;
-        m.state_endpoint = s.cookie;
+        m.state_endpoint = s.binding.endpoint;
         m.readiness = (s.queue.readable() ? POLLIN : 0) |
                       (s.queue.writable() && transport_.writable() ? POLLOUT : 0) |
                       (s.error ? POLLERR : 0);
@@ -177,7 +162,11 @@ public:
                    0,
                    0};
         m.readiness = m.state_endpoint = m.state_sequence = 0;
-        auto* s = find(r.cookie);
+        auto* s = find(r.endpoint);
+        if (r.operation == Op::create)
+            for (auto& existing : sockets_)
+                if (existing.active && existing.cookie == r.cookie)
+                    s = &existing;
         int error = 0;
         if (r.abi_version != socket::version || r.reserved || r.flags || !r.request || !r.cookie ||
             r.payload_bytes > socket::maximum_payload || !fields(r)) {
@@ -196,16 +185,16 @@ public:
                 else {
                     s->active = true;
                     s->cookie = r.cookie;
-                    s->binding = {1, r.cookie, owner_};
-                    if (!offer(*s, m, Op::create)) {
+                    s->binding = {1, tokens_.endpoint(owner_), owner_};
+                    if (!s->binding.endpoint || !offer(*s, m, Op::create)) {
                         destroy(*s);
                         s = nullptr;
                         error = EOVERFLOW;
                     } else
-                        m.reply.result = r.cookie;
+                        m.reply.result = s->binding.endpoint;
                 }
             }
-        } else if (!s || r.endpoint != s->cookie) {
+        } else if (!s || r.cookie != s->cookie) {
             error = EBADF;
         } else if (r.operation == Op::release) {
             destroy(*s);

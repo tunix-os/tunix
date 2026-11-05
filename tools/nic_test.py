@@ -16,6 +16,7 @@ import pci_group_fixture
 import uefi
 from internet_peer import Peer
 from udp_peer import UdpPeer
+from tcp_peer import TcpPeer
 
 
 def run(args):
@@ -26,6 +27,15 @@ def run(args):
     frames = []
     internet = [Peer(0), Peer(1)]
     udp = [UdpPeer(0), UdpPeer(1)]
+    if args.tcp_peer == 'linux':
+        from tcp_linux_peer import LinuxPeer
+        tcp = [LinuxPeer(0), LinuxPeer(1)]
+    elif args.tcp_peer == 'freebsd':
+        from tcp_freebsd_peer import FreeBSDGroup, FreeBSDPeer
+        group = FreeBSDGroup(args.tcp_peer_directory, args.output)
+        tcp = [FreeBSDPeer(group, 0), FreeBSDPeer(group, 1)]
+    else:
+        tcp = [TcpPeer(0), TcpPeer(1)]
     info_sent = False
     with tempfile.TemporaryDirectory(prefix='tunix-nic-') as work:
         # A connected stream uses QEMU's four-byte network-order length framing.
@@ -97,7 +107,9 @@ def run(args):
                             mac = bytes.fromhex('525400123456' if port == 0 else '525400123457')
                             if args.multi and frame[12:14] in (b'\x08\x00', b'\x08\x06'):
                                 is_udp = udp[port].handles(frame)
-                                for response in (udp[port] if is_udp else internet[port]).handle(frame):
+                                is_tcp = is_udp and frame[12:14] == b'\x08\x00' and frame[23] == 6
+                                selected = tcp[port] if is_tcp else udp[port] if is_udp else internet[port]
+                                for response in selected.handle(frame):
                                     host.sendall(struct.pack('!I', len(response)) + response)
                                     if is_udp:
                                         frames.append({'port': port, 'udp': True, 'tx': frame.hex(), 'rx': response.hex()})
@@ -143,6 +155,11 @@ def run(args):
                                     paired_echo = [None for _ in hosts]
                             else:
                                 host.sendall(encoded)
+                    if args.tcp_peer != 'scripted':
+                        for port, peer in enumerate(tcp):
+                            for response in peer.pump():
+                                hosts[port].sendall(struct.pack('!I', len(response)) + response)
+                                frames.append({'port': port, 'tcp_linux': True, 'rx': response.hex()})
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
                     if 'FAILED' in text or 'PANIC' in text or '[panic]' in text:
                         raise RuntimeError('guest failure; see serial')
@@ -191,6 +208,10 @@ def run(args):
                                 raise RuntimeError('missing independent UDP traffic on both NICs')
                             if text.count('nic-test: UDP lifecycle, timeouts, rights, quota and exec passed') != 2:
                                 raise RuntimeError('missing UDP lifecycle qualification')
+                            for peer, count in zip(tcp, (2, 1)):
+                                peer.verify(count)
+                            if text.count('network TCP: live stream, transactional accept/read, half-close and refusal passed') != 2:
+                                raise RuntimeError('missing TCP socket qualification')
                             for peer, count in zip(internet, (3, 2)):
                                 peer.verify(count)
                             if text.count('network-srv: Internet ARP/echo/errors/PMTU/fragments passed') != 5:
@@ -206,6 +227,10 @@ def run(args):
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill(); process.wait()
+                if args.tcp_peer != 'scripted':
+                    (args.output / (label + '.tcp-' + args.tcp_peer + '.json')).write_text(json.dumps([peer.metadata() for peer in tcp], indent=2) + '\n')
+                    for peer in tcp:
+                        peer.close()
                 for host in hosts:
                     host.close()
                 (args.output / (label + '.internet.json')).write_text(json.dumps([peer.events for peer in internet], indent=2) + '\n')
@@ -222,6 +247,8 @@ if __name__ == '__main__':
     parser.add_argument('--multi', action='store_true')
     parser.add_argument('--multi-unit', action='store_true')
     parser.add_argument('--interactive', action='store_true')
+    parser.add_argument('--tcp-peer', choices=['scripted', 'linux', 'freebsd'], default='scripted')
+    parser.add_argument('--tcp-peer-directory', type=Path, default=Path('build/network-peers'))
     args = parser.parse_args()
     if args.interactive and not args.normal:
         parser.error('--interactive requires --normal')
@@ -229,4 +256,6 @@ if __name__ == '__main__':
         parser.error('--multi requires noninteractive --normal')
     if args.multi_unit and not args.multi:
         parser.error('--multi-unit requires --multi')
+    if args.tcp_peer != 'scripted' and not args.multi:
+        parser.error('--tcp-peer requires --multi')
     run(args)

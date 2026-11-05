@@ -1,0 +1,217 @@
+#pragma once
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+
+static volatile sig_atomic_t tcp_pipe_signals;
+
+/** Public syscall/libc TCP qualification in the isolated two-owner NIC fixture. */
+static void tcp_live(unsigned interfaces) {
+    const int listener = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+    const int client = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    check(listener >= 0 && client >= 0, "TCP socket descriptions");
+    int enabled = 1;
+    check(!setsockopt(listener, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) &&
+              !setsockopt(listener, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof(enabled)),
+          "TCP listener option inheritance");
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    check(!bind(listener, reinterpret_cast<sockaddr*>(&local), sizeof(local)) &&
+              !listen(listener, 8),
+          "TCP bind and listen");
+    socklen_t size = sizeof(local);
+    check(!getsockname(listener, reinterpret_cast<sockaddr*>(&local), &size), "TCP local address");
+    check(accept(listener, nullptr, nullptr) == -1 && errno == EAGAIN,
+          "TCP empty nonblocking accept");
+    check(connect(client, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == -1 &&
+              errno == EINPROGRESS,
+          "TCP asynchronous connect");
+    pollfd connected{client, POLLOUT, 0};
+    check(poll(&connected, 1, 5000) == 1 && (connected.revents & POLLOUT), "TCP connect readiness");
+    int error = -1;
+    size = sizeof(error);
+    check(!getsockopt(client, SOL_SOCKET, SO_ERROR, &error, &size) && !error,
+          "TCP connect SO_ERROR");
+    pollfd incoming{listener, POLLIN, 0};
+    check(poll(&incoming, 1, 5000) == 1 && (incoming.revents & POLLIN), "TCP accept readiness");
+    auto* bad = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(bad != MAP_FAILED, "TCP failed copy fixture");
+    sockaddr_in peer{};
+    size = sizeof(peer);
+    check(accept(listener, static_cast<sockaddr*>(bad), &size) == -1 && errno == EFAULT,
+          "TCP failed accept copy cancels offer");
+    int aliases[300];
+    unsigned alias_count = 0;
+    while (alias_count < 300) {
+        const int alias = dup(listener);
+        if (alias < 0) {
+            check(errno == EMFILE, "TCP FD table pressure");
+            break;
+        }
+        aliases[alias_count++] = alias;
+    }
+    check(alias_count && alias_count < 300, "TCP FD capacity reached");
+    check(accept(listener, nullptr, nullptr) == -1 && errno == EMFILE,
+          "TCP accept FD publication failure cancels offer");
+    for (unsigned i = 0; i < alias_count; ++i)
+        close(aliases[i]);
+    const int accepted =
+        accept4(listener, reinterpret_cast<sockaddr*>(&peer), &size, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    check(accepted >= 0 && peer.sin_family == AF_INET &&
+              peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK),
+          "TCP accept and peer address");
+    check(fcntl(accepted, F_GETFD) & FD_CLOEXEC, "TCP accept4 cloexec");
+    close(listener); // Accepted child retains its tuple and connection.
+    int type = 0;
+    size = sizeof(type);
+    check(!getsockopt(accepted, SOL_SOCKET, SO_TYPE, &type, &size) && type == SOCK_STREAM,
+          "TCP socket type");
+    int option = 0;
+    size = sizeof(option);
+    check(!getsockopt(accepted, IPPROTO_TCP, TCP_NODELAY, &option, &size) && option == 1 &&
+              !getsockopt(accepted, SOL_SOCKET, SO_KEEPALIVE, &option, &size) && option == 1,
+          "TCP accepted options");
+    char bytes[32]{};
+    check(send(client, "hello", 5, MSG_NOSIGNAL) == 5, "TCP stream write");
+    pollfd data{accepted, POLLIN, 0};
+    check(poll(&data, 1, 5000) == 1 && (data.revents & POLLIN), "TCP data readiness");
+    check(recv(accepted, bad, 5, 0) == -1 && errno == EFAULT,
+          "TCP failed receive copy cancels offer");
+    check(recv(accepted, bytes, 2, MSG_PEEK) == 2 && !memcmp(bytes, "he", 2), "TCP receive peek");
+    check(recv(accepted, bytes, 5, 0) == 5 && !memcmp(bytes, "hello", 5),
+          "TCP cancelled bytes retained");
+    check(recv(accepted, bytes, 0, 0) == 0, "TCP zero read does not wait");
+    // Fill the peer's receive window and our retained send buffer without
+    // reading. Backpressure must preserve accepted bytes and recover on reads.
+    unsigned char pressure[9000];
+    memset(pressure, 0x5a, sizeof(pressure));
+    size_t pressure_sent = 0;
+    bool full = false;
+    for (unsigned attempt = 0; attempt < 40; ++attempt) {
+        const auto n = send(client, pressure, sizeof(pressure), MSG_NOSIGNAL);
+        if (n < 0) {
+            check(errno == EAGAIN, "TCP bounded send backpressure");
+            full = true;
+            break;
+        }
+        check(n > 0 && n <= 8164, "TCP bounded partial stream write");
+        pressure_sent += n;
+    }
+    check(full && pressure_sent >= 32768, "TCP retained send window filled");
+    size_t pressure_read = 0;
+    while (pressure_read < pressure_sent) {
+        check(poll(&data, 1, 5000) == 1, "TCP window reopening progress");
+        const auto n = recv(accepted, pressure, sizeof(pressure), 0);
+        check(n > 0, "TCP pressure receive");
+        for (long i = 0; i < n; ++i)
+            check(pressure[i] == 0x5a, "TCP pressure bytes preserved");
+        pressure_read += n;
+    }
+    check(pressure_read == pressure_sent, "TCP accepted byte accounting");
+    check(!shutdown(client, SHUT_WR), "TCP outgoing half-close");
+    check(send(client, "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE, "TCP write after half-close");
+    struct sigaction action{}, old_action{};
+    action.sa_handler = [](int) { tcp_pipe_signals = tcp_pipe_signals + 1; };
+    sigemptyset(&action.sa_mask);
+    tcp_pipe_signals = 0;
+    check(!sigaction(SIGPIPE, &action, &old_action), "TCP SIGPIPE handler");
+    check(send(client, "x", 1, 0) == -1 && errno == EPIPE && tcp_pipe_signals == 1,
+          "TCP syscall delivers SIGPIPE");
+    check(!sigaction(SIGPIPE, &old_action, nullptr), "TCP restore SIGPIPE handler");
+    check(poll(&data, 1, 5000) == 1 && recv(accepted, bytes, 1, 0) == 0, "TCP peer EOF");
+    msghdr eof_message{};
+    eof_message.msg_flags = MSG_TRUNC;
+    check(recvmsg(accepted, &eof_message, 0) == 0 && !eof_message.msg_flags,
+          "TCP EOF receive metadata");
+    check(send(accepted, "reply", 5, MSG_NOSIGNAL) == 5, "TCP response after peer half-close");
+    data = {client, POLLIN, 0};
+    check(poll(&data, 1, 5000) == 1 && recv(client, bytes, 5, 0) == 5 && !memcmp(bytes, "reply", 5),
+          "TCP half-close keeps reverse stream");
+    check(!shutdown(accepted, SHUT_WR), "TCP second half-close");
+    check(poll(&data, 1, 5000) == 1 && recv(client, bytes, 1, 0) == 0, "TCP final EOF");
+    close(accepted);
+    close(client);
+    munmap(bad, 4096);
+
+    const int refused = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    check(refused >= 0, "TCP refused fixture socket");
+    local.sin_port = htons(39999);
+    check(connect(refused, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == -1 &&
+              errno == EINPROGRESS,
+          "TCP refused asynchronous attempt");
+    connected = {refused, POLLOUT, 0};
+    check(poll(&connected, 1, 5000) == 1, "TCP refused wake");
+    size = sizeof(error);
+    check(getsockopt(refused, SOL_SOCKET, SO_ERROR, nullptr, &size) == -1 && errno == EFAULT,
+          "TCP failed SO_ERROR copy preserves error");
+    check(!getsockopt(refused, SOL_SOCKET, SO_ERROR, &error, &size) && error == ECONNREFUSED,
+          "TCP refused SO_ERROR");
+    check(!getsockopt(refused, SOL_SOCKET, SO_ERROR, &error, &size) && !error,
+          "TCP SO_ERROR consumed once");
+    close(refused);
+
+    struct BlockedAccept {
+        int fd, error;
+        bool entered;
+    } blocked{};
+
+    blocked.fd = socket(AF_INET, SOCK_STREAM, 0);
+    check(blocked.fd >= 0 && !listen(blocked.fd, 1), "TCP blocking close fixture");
+    pthread_t waiter;
+    check(!pthread_create(
+              &waiter, nullptr,
+              [](void* pointer) -> void* {
+                  auto& state = *static_cast<BlockedAccept*>(pointer);
+                  __atomic_store_n(&state.entered, true, __ATOMIC_RELEASE);
+                  const int result = accept(state.fd, nullptr, nullptr);
+                  state.error = result < 0 ? errno : 0;
+                  if (result >= 0)
+                      close(result);
+                  return nullptr;
+              },
+              &blocked),
+          "TCP accept waiter");
+    while (!__atomic_load_n(&blocked.entered, __ATOMIC_ACQUIRE)) {
+        const timespec pause{0, 1000000};
+        nanosleep(&pause, nullptr);
+    }
+    const timespec settle{0, 50000000};
+    nanosleep(&settle, nullptr);
+    close(blocked.fd);
+    check(!pthread_join(waiter, nullptr) && blocked.error == EIO,
+          "TCP last descriptor close releases blocked accept pin");
+    for (unsigned i = 0; i < interfaces; ++i) {
+        const int wire = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        check(wire >= 0, "TCP wire socket");
+        timeval timeout{10, 0};
+        check(!setsockopt(wire, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
+                  !setsockopt(wire, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)),
+              "TCP wire deadlines");
+        sockaddr_in target{};
+        target.sin_family = AF_INET;
+        target.sin_addr.s_addr = htonl(0x0a000b02 + i * 256);
+        target.sin_port = htons(9001);
+        check(!connect(wire, reinterpret_cast<sockaddr*>(&target), sizeof(target)),
+              "TCP wire connect after lost SYN");
+        unsigned char payload[6000], reply[6000];
+        for (unsigned j = 0; j < sizeof(payload); ++j)
+            payload[j] = j % 251;
+        size_t sent = 0;
+        while (sent < sizeof(payload)) {
+            const auto n = send(wire, payload + sent, sizeof(payload) - sent, MSG_NOSIGNAL);
+            check(n > 0, "TCP wire send progress");
+            sent += n;
+        }
+        check(!shutdown(wire, SHUT_WR), "TCP wire FIN queued after data");
+        size_t received = 0;
+        while (received < sizeof(reply)) {
+            const auto n = recv(wire, reply + received, sizeof(reply) - received, 0);
+            check(n > 0, "TCP wire receive after loss/reorder");
+            received += n;
+        }
+        check(!memcmp(payload, reply, sizeof(payload)) && recv(wire, bytes, 1, 0) == 0,
+              "TCP wire wrapping reordered stream and FIN");
+        close(wire);
+    }
+    puts("network TCP: live stream, transactional accept/read, half-close and refusal passed");
+}

@@ -620,6 +620,21 @@ int connect(int fd, const struct sockaddr* address, socklen_t size) {
     return call(TU_CONNECT, fd, pointer(address), size);
 }
 
+int listen(int fd, int backlog) {
+    return call(TU_LISTEN, fd, backlog);
+}
+
+int accept4(int fd, struct sockaddr* address, socklen_t* size, int flags) {
+    const auto result = call(TU_ACCEPT4, fd, pointer(address), pointer(size), unsigned(flags));
+    if (result >= 0)
+        __tunix_service_reset(int(result));
+    return result;
+}
+
+int accept(int fd, struct sockaddr* address, socklen_t* size) {
+    return accept4(fd, address, size, 0);
+}
+
 int getsockname(int fd, struct sockaddr* address, socklen_t* size) {
     return call(TU_GETSOCKNAME, fd, pointer(address), pointer(size));
 }

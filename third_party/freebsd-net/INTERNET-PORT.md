@@ -1,4 +1,4 @@
-# N3 native Internet adaptation ledger
+# Native Internet adaptation ledger
 
 Reference revision: `646a485c3b2f08906b3a75da656da3466438e758` (FreeBSD stable/15).
 The exact, unmodified sources and hashes remain in `sources.json`. Native files
@@ -18,7 +18,7 @@ These are native adaptations of the selected protocol workflows, not a mechanica
 compiled FreeBSD stack. Byte decoding, route snapshots, fixed storage, owner
 execution and transport glue are Tunix implementations. Tests qualify the changed
 execution model independently; they do not establish full FreeBSD feature parity.
-No locks were replaced with no-op compatibility macros. TCP/UDP ports remain N4/N5.
+No locks were replaced with no-op compatibility macros. The N4 UDP path is qualified; TCP remains N5.
 
 Source routing is disabled with Destination Unreachable/source-route-failed;
 unknown well-framed options are ignored. RR and Timestamp framing/pointers are
@@ -31,7 +31,8 @@ claim to implement every legacy RFC 1122 optional/application interface.
 The fixed profile bounds, lifecycle contract and test commands are documented in
 `docs/network-internet.md`. The host peer uses independently encoded RFC packets,
 not production checksum/parser helpers. N3 is functional qualification only;
-physical NICs, RSS scaling, socket APIs and throughput remain later stages.
+physical NICs, RSS scaling and throughput remain later stages. N4 socket
+qualification is documented separately in `docs/network-udp.md`.
 
 ## N4 UDP input foundation
 
@@ -40,5 +41,6 @@ length-trimming and optional IPv4-checksum path of `udp_usrreq.c::udp_input` at 
 same pinned revision, retaining its notices. Native pseudoheader construction
 avoids temporary mutation of mbuf/IP headers. No checksum offload, UDP-Lite or
 multicast branches are imported. `bindings.hpp`, `delivery.hpp` and `endpoint.hpp`
-are native ownership/storage implementations. Socket-broker integration is still
-in progress; primitive tests are not evidence of application UDP connectivity.
+are native ownership/storage implementations. N4 socket-broker and live UDP
+qualification are documented in `docs/network-udp.md`; primitive tests alone do
+not establish application connectivity. N5 provenance is tracked in TCP-PORT.md.

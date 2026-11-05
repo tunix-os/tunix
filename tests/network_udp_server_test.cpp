@@ -40,6 +40,7 @@ struct Transport {
 };
 
 uint64_t sequence = 1;
+uint64_t endpoints[8]{};
 
 socket::Message request(socket::Operation operation, uint64_t cookie = 1) {
     socket::Message m;
@@ -47,7 +48,7 @@ socket::Message request(socket::Operation operation, uint64_t cookie = 1) {
                  operation,
                  0,
                  sequence++,
-                 operation == socket::Operation::create ? 0 : cookie,
+                 operation == socket::Operation::create ? 0 : endpoints[cookie],
                  42,
                  cookie,
                  0,
@@ -69,6 +70,7 @@ int main() {
     auto create = request(Op::create);
     create.request.argument[0] = 2;
     server.request(create);
+    endpoints[1] = create.reply.result;
     assert(!create.reply.error && create.reply.outcome == socket::Outcome::offered &&
            create.reply.token);
     // A second owner uses the same service-wide identity allocator.
@@ -76,6 +78,7 @@ int main() {
     auto other_create = request(Op::create, 2);
     other_create.request.argument[0] = 2;
     other_owner.request(other_create);
+    endpoints[2] = other_create.reply.result;
     assert(!other_create.reply.error && other_create.reply.token != create.reply.token);
     auto other_cancel = request(Op::cancel, 2);
     other_cancel.request.argument[0] = other_create.reply.request;
@@ -114,7 +117,7 @@ int main() {
     server.request(name);
     assert(!name.reply.error && !memcmp(name.data, &local, sizeof(local)));
     udp::Delivery<Pool> input;
-    input.endpoint = 1;
+    input.endpoint = endpoints[1];
     input.domain = 1;
     input.source = input.destination = 0x7f000001;
     input.source_port = 50000;
@@ -149,7 +152,7 @@ int main() {
     pool.collect();
     assert(pool.live() == 0 && pool.available() == 8);
     socket::Message error_state;
-    server.error(1, ECONNREFUSED, error_state);
+    server.error(endpoints[1], ECONNREFUSED, error_state);
     auto error = request(Op::get_option);
     error.request.argument[0] = 1;
     server.request(error);
@@ -158,7 +161,7 @@ int main() {
     memcpy(&code, error.data, 4);
     assert(code == ECONNREFUSED);
     // A later error must survive ACK of the earlier error snapshot.
-    server.error(1, ENETUNREACH, error_state);
+    server.error(endpoints[1], ENETUNREACH, error_state);
     ack = request(Op::acknowledge);
     ack.request.argument[0] = error.reply.request;
     ack.request.argument[1] = error.reply.token;
