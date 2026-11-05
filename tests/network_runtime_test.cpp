@@ -62,6 +62,42 @@ void packets() {
     assert(!pool.live() && pool.available() == 8);
 }
 
+void returned_credit_notification() {
+    struct State { Pool* pool; unsigned calls; } state{};
+    Pool pool(9, [](void* p) {
+        auto& state = *static_cast<State*>(p);
+        // Reentering metadata inspection would deadlock if release notified
+        // while holding the pool mutex. Recycling still belongs to the owner.
+        assert(!state.pool->live() && state.pool->available() == 7);
+        ++state.calls;
+    }, &state);
+    state.pool = &pool;
+    auto pin = pool.create(nullptr, 0);
+    assert(pin && pool.publish(pin));
+    auto other = pool.lookup(pin.key());
+    assert(pool.withdraw(pin.key()) && !state.calls);
+    pin.reset();
+    assert(!state.calls);
+    pthread_t thread;
+    assert(!pthread_create(&thread, nullptr, [](void* p) -> void* {
+        static_cast<Pool::Pin*>(p)->reset();
+        return nullptr;
+    }, &other));
+    assert(!pthread_join(thread, nullptr) && state.calls == 1);
+    pool.collect();
+    assert(pool.available() == 8);
+    for (unsigned by_close = 0; by_close < 2; ++by_close) {
+        auto published = pool.create(nullptr, 0);
+        const auto key = published.key();
+        assert(pool.publish(published));
+        published.reset(); // Publication is now the final owning reference.
+        if (by_close) pool.close();
+        else assert(pool.withdraw(key));
+        assert(state.calls == 2 + by_close);
+        pool.collect();
+    }
+}
+
 void timers() {
     network::runtime::OwnerTimers<unsigned, 8> timers;
     decltype(timers)::Ticket tickets[8];
@@ -360,6 +396,7 @@ void concurrent() {
 extern "C" int tunix_network_runtime_test() {
     queues();
     packets();
+    returned_credit_notification();
     timers();
     credits();
     lookup_retirement();

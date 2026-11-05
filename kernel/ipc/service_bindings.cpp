@@ -31,7 +31,7 @@ void Pool::drop(Binding& b) {
     // A confirmed detach permits server VA reuse. If the worker did not confirm,
     // replace its aliases with prepared inert backing as well: a delayed/stuck
     // worker must never mistake a new binding at the same VA for its old one.
-    const bool detached = !b.attached || backend_.detach(b.identity, b.incarnation);
+    const bool detached = !b.attached || backend_.detach(*b.file, b.identity, b.incarnation);
     for (unsigned i = 0; i < 3; ++i) {
         if (b.server_address[i]) {
             const bool retired =
@@ -95,10 +95,10 @@ bool Pool::complete(void* pointer) {
            __atomic_load_n(sequence(*b), __ATOMIC_ACQUIRE) >= wait.sequence;
 }
 
-void Pool::disconnected() {
+void Pool::disconnected(uint64_t incarnation) {
     LockedIrq guard(index_lock_);
     for (auto& b : bindings_)
-        if (b.control)
+        if (b.control && (!incarnation || b.incarnation == incarnation))
             __atomic_store_n(&b.control->open, 0u, __ATOMIC_RELEASE);
 }
 
@@ -266,13 +266,14 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
             control->descriptor = descriptor;
             control->rights = rights;
             control->flags = flags;
+            control->protocol = backend_.metadata ? backend_.metadata(*file) : 0;
             {
                 LockedIrq guard(index_lock_);
                 b->control = control;
             }
             // Even an uncertain attach reply requires coordinated retirement.
             b->attached = true;
-            result = backend_.attach(b->identity, b->incarnation, b->server_address);
+            result = backend_.attach(*file, b->identity, b->incarnation, b->server_address);
             if (!result && !__atomic_load_n(&process.dying, __ATOMIC_ACQUIRE)) {
                 b->exposed = true; // Partial failed copyout may expose the address.
                 result = export_to(process, output, backend_.interface, descriptor, b->identity,

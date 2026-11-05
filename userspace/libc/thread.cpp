@@ -4,6 +4,7 @@
 #include <tunix/sync.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/service.h>
+#include <tunix/affinity.h>
 extern "C" void __tunix_once_abandon();
 
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
@@ -615,6 +616,49 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     if (last)
         exit(0);
     thread_exit();
+}
+
+// Pin the libc control independently of the kernel task lease. A concurrent
+// join/detach cannot reclaim identity storage while the syscall resolves it.
+static long affinity_request(pthread_t id, unsigned operation, tunix_thread_affinity& request) {
+    registry.lock();
+    auto* c = lookup(id);
+    if (!c || c->life == Life::exiting || c->life == Life::exited) {
+        registry.unlock();
+        return -ESRCH;
+    }
+    __atomic_add_fetch(&c->references, 1u, __ATOMIC_RELAXED);
+    registry.unlock();
+    while (!__atomic_load_n(&c->clock_ready, __ATOMIC_ACQUIRE))
+        wait(&c->clock_ready, 0);
+    request.target = c->clock_target;
+    const auto result = raw(TU_THREAD_AFFINITY, operation, uintptr_t(&request));
+    registry.lock();
+    __atomic_sub_fetch(&c->references, 1u, __ATOMIC_RELEASE);
+    wake(&c->references);
+    queue_candidate(c);
+    registry.unlock();
+    notify_reaper();
+    return result;
+}
+
+int pthread_setaffinity_np(pthread_t id, size_t bytes, const cpu_set_t* set) {
+    if (bytes != sizeof(cpu_set_t) || !set)
+        return EINVAL;
+    tunix_thread_affinity request{};
+    request.mask = set->__bits;
+    return int(-affinity_request(id, TU_AFFINITY_SET, request));
+}
+
+int pthread_getaffinity_np(pthread_t id, size_t bytes, cpu_set_t* set) {
+    if (bytes != sizeof(cpu_set_t) || !set)
+        return EINVAL;
+    tunix_thread_affinity request{};
+    const auto result = affinity_request(id, TU_AFFINITY_GET, request);
+    if (result)
+        return int(-result);
+    set->__bits = request.mask;
+    return 0;
 }
 
 int pthread_getcpuclockid(pthread_t id, clockid_t* result) {

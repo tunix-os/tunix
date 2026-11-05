@@ -1688,3 +1688,23 @@ assigns the hidden root's bridge/EDU BARs before firmware runs; this is not a
 kernel resource-allocation implementation. RAM is bounded to 1 GiB and the new
 root supports remapped MSI only. Physical handoff, arbitrary segments and groups
 spanning multiple engines remain unqualified.
+
+### Message-register and BAR ownership
+
+The grant runtime's `MessageRegisters` helper keeps interrupt destinations in
+kernel-owned PCI configuration or MSI-X table mappings. Destination changes require
+a masked source and completed remapping setup; arming requires successful register
+readback. MSI-X enrollment masks every unused entry and retains whole-function
+control. This helper does not confer independent per-queue IRQ capabilities.
+Existing EDU/e1000e providers use MSI; the modern virtio path still needs live
+provider qualification before becoming an admitted device.
+
+A provider explicitly declares its register BAR index, width, prefetch attribute
+and complete extent. Admission checks that exact acquired resource; a high word of
+a 64-bit BAR is never a second mapping resource. Notify pages must be disjoint from
+common configuration, reset and MSI-X table/PBA pages.
+
+DMA arena publication uses fenced batches of at most 32 pages while bus mastering
+is disabled. `DEVICE_DMA_BATCH_PAGES=1|2|4|8|16|32` can qualify smaller transactions
+without expanding device authority. A completed partial enrollment can retire
+normally; an unacknowledged completion cannot release or reuse backing.

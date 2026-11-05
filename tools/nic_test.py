@@ -2,6 +2,7 @@
 """Isolated raw Ethernet peer; never attaches the guest to a host network."""
 import argparse
 import json
+import re
 from pathlib import Path
 import select
 import socket
@@ -17,6 +18,42 @@ import uefi
 from internet_peer import Peer
 from udp_peer import UdpPeer
 from tcp_peer import TcpPeer
+
+
+def verify_placement(text, owners, cpus):
+    """Functional guest placement only; this does not establish host affinity."""
+    records = re.findall(r'network-srv: worker=(\d+) cpu=(\d+) socket-owners=(\d+) '
+                         r'NICs=(\d+) placement verified', text)
+    groups = {1: {}, 2: {}}
+    for worker, cpu, count, nics in records:
+        worker, cpu, count, nics = map(int, (worker, cpu, count, nics))
+        if count != owners or nics not in groups or worker >= max(owners, nics) or cpu >= cpus:
+            raise RuntimeError('invalid network worker placement evidence')
+        if worker in groups[nics]:
+            raise RuntimeError('duplicate network worker placement evidence')
+        groups[nics][worker] = cpu
+    for nics, workers in groups.items():
+        if set(workers) != set(range(max(owners, nics))):
+            raise RuntimeError('missing network worker placement evidence')
+    return {'socket_owners': owners, 'guest_cpus': cpus, 'instances_by_nic_count': groups,
+            'kind': 'functional guest placement; host affinity not measured'}
+
+
+def verify_idle(text, owners):
+    """Require completion evidence for every worker in both service incarnations."""
+    rows = re.findall(r'network-srv: idle owner=(\d+) waits=(\d+) timed=(\d+)', text)
+    counts = {}
+    result = []
+    for owner, waits, timed in rows:
+        owner, waits, timed = map(int, (owner, waits, timed))
+        if owner >= max(owners, 2) or not waits or timed > waits:
+            raise RuntimeError('invalid network idle evidence')
+        counts[owner] = counts.get(owner, 0) + 1
+        result.append({'owner': owner, 'waits': waits, 'timed': timed})
+    expected = {i: 2 if i < owners else 1 for i in range(max(owners, 2))}
+    if counts != expected:
+        raise RuntimeError('missing or duplicate network idle evidence')
+    return result
 
 
 def run(args):
@@ -44,7 +81,7 @@ def run(args):
         host, guest = pairs[0]
         qmp, qtest = Path(work) / 'qmp', Path(work) / 'qtest'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
-                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', '1G',
+                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', str(args.cpus), '-m', '1G',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{qmp},server=on,wait=off',
@@ -188,11 +225,17 @@ def run(args):
                                         'service-image: Ed25519/SHA-512 verified nic-drv; identity only',
                                         'runtime retained profile=hardware']
                         if args.multi:
+                            if args.owners:
+                                placement = verify_placement(text, args.owners, args.cpus)
+                                placement['idle'] = verify_idle(text, args.owners)
+                                (args.output / (label + '.placement.json')).write_text(
+                                    json.dumps(placement, indent=2) + '\n')
                             required += ['service-image: Ed25519/SHA-512 verified network-srv; identity only',
                                          'network-srv: 2 delegated NIC probes passed; starting UDP owners',
                                          'network-srv: 1 delegated NIC probes passed; starting UDP owners',
                                          'nic-test: process-bound delegation, UID forgery and launch rollback passed',
                                          'network-srv: foreign NIC queue enrollment refused',
+                                         'network-srv: 64-lane admission, refusal and recovery passed',
                                          'network-srv: peer loss retained backing without fabricated completion',
                                          'nic-test: stale scope refused and fresh live-process delegation passed',
                                          'drops=8 peak-TX=4',
@@ -210,6 +253,8 @@ def run(args):
                                 raise RuntimeError('missing UDP lifecycle qualification')
                             for peer, count in zip(tcp, (2, 1)):
                                 peer.verify(count)
+                            if text.count('network direct: shared/copy, metadata faults, signals, fork/clone, rights and retirement passed') != 2:
+                                raise RuntimeError('missing direct socket qualification')
                             if text.count('network TCP: live stream, transactional accept/read, half-close and refusal passed') != 2:
                                 raise RuntimeError('missing TCP socket qualification')
                             for peer, count in zip(internet, (3, 2)):
@@ -246,6 +291,8 @@ if __name__ == '__main__':
     parser.add_argument('--normal', action='store_true')
     parser.add_argument('--multi', action='store_true')
     parser.add_argument('--multi-unit', action='store_true')
+    parser.add_argument('--cpus', type=int, choices=[2, 4, 8, 16], default=2)
+    parser.add_argument('--owners', type=int, choices=[1, 2, 4, 8, 16])
     parser.add_argument('--interactive', action='store_true')
     parser.add_argument('--tcp-peer', choices=['scripted', 'linux', 'freebsd'], default='scripted')
     parser.add_argument('--tcp-peer-directory', type=Path, default=Path('build/network-peers'))
@@ -256,6 +303,8 @@ if __name__ == '__main__':
         parser.error('--multi requires noninteractive --normal')
     if args.multi_unit and not args.multi:
         parser.error('--multi-unit requires --multi')
+    if args.owners and not args.multi:
+        parser.error('--owners requires --multi')
     if args.tcp_peer != 'scripted' and not args.multi:
         parser.error('--tcp-peer requires --multi')
     run(args)

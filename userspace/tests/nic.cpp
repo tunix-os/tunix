@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <tunix/network_service.h>
 #include <tunix/network_context.h>
+#include <tunix/network_direct.hpp>
 #include <tunix/service.h>
 #include <tunix/capability.h>
 #include <netinet/in.h>
@@ -35,6 +36,7 @@ void check(bool okay, const char* why) {
 }
 
 #include "network_udp_live.hpp"
+#include "network_direct_live.hpp"
 #include "network_tcp_live.hpp"
 
 struct Client {
@@ -193,8 +195,10 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
                    service.pid, polled, ready.revents, long(got), child, status);
         }
         check(polled == 1 && got == 1 && byte == 1, "network delegated startup ready");
+        network_direct_live(service.scope, service.pid);
         const int old_socket = udp_live(service.scope, count);
         tcp_live(count);
+        auto* retired_control = network_enroll(old_socket);
         {
             const network::ControlRequest stop{1, 4, 6, 0};
             const int fd = tunix_service_connect(service.scope, "network", SOCK_NONBLOCK);
@@ -246,6 +250,7 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         check(waitpid(service.pid, &status, 0) == service.pid && WIFEXITED(status) &&
                   !WEXITSTATUS(status),
               "network probe service retirement");
+        check(!retired_control->open, "provider loss closes exact socket mappings");
         pollfd old{old_socket, POLLIN | POLLOUT, 0};
         check(poll(&old, 1, 0) == 1 && (old.revents & POLLERR) &&
                   send(old_socket, "x", 1, 0) == -1 && errno == EIO,

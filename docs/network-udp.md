@@ -5,6 +5,9 @@ signed `network-srv`. The service owns UDP state and packet processing; the kern
 owns descriptor rights, process selection, credential stamps, blocking and checked
 copies. This is a bounded native/POSIX-oriented subset, not Linux binary compatibility.
 
+[Direct socket I/O](network-direct.md) supplements this authoritative copied path
+for eligible process-bound bindings; it preserves these datagram and FD contracts.
+
 ## Application API and authority
 
 `tunix_network_context(scope)` selects an exact network provider through its
@@ -132,7 +135,7 @@ active is not implemented; deployment/reconfiguration belongs to N8.
 - `test-network-udp-server`: ASan/UBSan offer history, error generations,
   privileged ports, stale identities and capacity/readiness transitions.
 - `test-userspace`: native foundation tests and existing process/namespace/IPC regressions.
-- `test-nic-multi[-uefi]`: public libc and kernel broker with two owner workers,
+- `test-nic-multi[-uefi]`: public libc and kernel broker with two owner workers by default,
   one/two delegated NICs, independent wire checksums, bidirectional fragmentation,
   empty wire datagrams, loopback, fork/exec,
   CLOEXEC, rights transfer, timeouts, copy failures, quota recovery, FD-publication

@@ -1,17 +1,12 @@
 #pragma once
 #include "wire.hpp"
 #include "recovery.hpp"
+#include "tuple.hpp"
 
 namespace network::tcp {
-/** Full four-tuple in host byte order. Interface identity is resolved by the
- * domain's routing policy; an ingress packet cannot choose a socket owner. */
-struct Tuple {
-    uint32_t local{}, peer{};
-    uint16_t local_port{}, peer_port{};
-
-    bool operator==(const Tuple& other) const {
-        return local == other.local && peer == other.peer && local_port == other.local_port &&
-               peer_port == other.peer_port;
+struct NoSynTicket {
+    bool active() const {
+        return true;
     }
 };
 
@@ -20,10 +15,11 @@ struct Tuple {
  * cache or listener budget drops SYNs; there is no unbounded fallback list.
  * The caller supplies unpredictable ISS values and authenticated listener IDs.
  * Output copies synchronously and never calls back into the cache. */
-template <unsigned Capacity = 64> class SynCache {
+template <unsigned Capacity = 64, class Ticket = NoSynTicket> class SynCache {
 public:
     struct Entry {
         Tuple tuple;
+        Ticket ticket;
         uint64_t listener{}, expires{}, retry{};
         uint32_t iss{}, irs{}, timestamp{};
         uint16_t mss{}, window{};
@@ -88,7 +84,7 @@ public:
 
     template <class Output>
     bool insert(uint64_t listener, unsigned limit, const Tuple& tuple, const Segment& s,
-                uint32_t iss, uint64_t now, Output& output) {
+                uint32_t iss, uint64_t now, Output& output, Ticket ticket = {}) {
         if (!listener || !tuple.local_port || !tuple.peer_port || !(s.header.flags & syn) ||
             (s.header.flags & (ack | rst | fin)))
             return false;
@@ -106,6 +102,7 @@ public:
         for (auto& e : entries_)
             if (!e.used) {
                 e = {};
+                e.ticket = static_cast<Ticket&&>(ticket);
                 e.tuple = tuple;
                 e.listener = listener;
                 e.iss = iss;
@@ -137,11 +134,23 @@ public:
                 erase(e);
     }
 
+    uint64_t next_deadline() const {
+        uint64_t result = UINT64_MAX;
+        for (const auto& e : entries_)
+            if (e.used) {
+                if (e.expires < result)
+                    result = e.expires;
+                if (e.retry < result)
+                    result = e.retry;
+            }
+        return result;
+    }
+
     template <class Output> void tick(uint64_t now, Output& output) {
         for (auto& e : entries_) {
             if (!e.used)
                 continue;
-            if (now >= e.expires) {
+            if (!e.ticket.active() || now >= e.expires) {
                 erase(e);
                 continue;
             }

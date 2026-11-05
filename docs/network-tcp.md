@@ -1,11 +1,11 @@
 # TCP adaptation
 
 N5 implements a bounded FreeBSD-derived TCP end host behind native socket FDs.
-Two owner workers retain connection state independently of NIC selection; the
-kernel mediates application I/O and enforces descriptor authority. Host state
+Startup-fixed owner workers retain connection state independently of NIC selection; the
+kernel enforces descriptor authority; [direct socket I/O](network-direct.md) adds
+shared data dispatch alongside the copied path. Host state
 and wire tests, live platform regressions, and Linux/FreeBSD interoperability
-qualify this functional profile. Direct shared application I/O and performance
-qualification remain separate N6/N7 work.
+qualify this functional profile. Performance qualification remains separate N7 work.
 
 ## Input and output
 
@@ -125,7 +125,7 @@ regression summaries are `build/network-n5-final-matrix.log` and
 TCP uses the existing process-bound network context and descriptor rights.
 `socket(AF_INET, SOCK_STREAM, 0/IPPROTO_TCP)`, bind, connect, listen, accept/accept4,
 endpoint names, read/write/vector/message forms, shutdown and poll/select use the
-copied broker. Nonblocking connect starts once and reports EINPROGRESS; blocking
+copied broker and the N6 data adapter. Nonblocking connect starts once and reports EINPROGRESS; blocking
 connect waits without the endpoint operation lock and queries that same attempt.
 SO_ERROR clearing commits after copyout. Send/write raises SIGPIPE on EPIPE unless
 MSG_NOSIGNAL suppresses it. Accepted FDs take only accept4's CLOEXEC/NONBLOCK flags.
@@ -160,3 +160,52 @@ functional test. The image runs with a disposable snapshot; no host/physical NIC
 is attached. Peer kernel identity, stream-validation records and commands remain
 under BUILD_DIR. The FreeBSD peer release is distinct from the stable/15 source
 commit pinned for the Tunix adaptation.
+
+## Established connection lookup
+
+The directory keeps port reservations/listeners separate from seeded four-tuple
+lookup shards. Established traffic takes only its tuple shard's short metadata
+lock. Bind/connect/child publication takes the port lock first, then the tuple
+lock; removal withdraws the tuple before releasing the port reservation. Both
+indexes are prepaid and bounded. A full tuple shard rejects publication without
+changing the existing bind. Connected endpoints cannot change their four-tuple
+in place.
+
+A tuple miss drops its lock before taking the port lock, then rechecks the tuple
+index in writer order before selecting a listener. This closes the race where a
+newly published child could otherwise have its final ACK routed to the listener
+and receive a spurious reset. Lookups still return copied advisory identities;
+the receiving owner validates the endpoint and tuple before processing packets.
+The seeded hash distributes load; it is not an authentication primitive or a
+claim of cryptographic collision-flood resistance.
+
+`test-network-tcp-directory` covers concurrent publication/lookup/withdrawal,
+retarget/duplicate refusal, child survival after listener close, and tuple-shard
+exhaustion rollback under ASan/UBSan.
+
+## Distributed listeners
+
+A seeded full-tuple hash selects the SYN-cache/connection owner independently of
+the listener owner. That owner keeps the connection after accept; accepting never
+moves mutable TCP state. A reference-counted listener ledger supplies at most 32
+shared backlog tickets across all workers. Tickets stay charged through half-open
+state, queued children and offered accepts. Only the listener owner selects and
+commits/cancels offers; producers publish immutable child identity and addressing.
+
+Successful accept commits the child's broker cookie before returning it. Its flow
+owner adopts that cookie before checking listener closure, so closing a listener
+immediately after accept cannot destroy the accepted child. Uncommitted tickets
+observe closure and retire on their owner. The ledger outlives its publication
+until every cache/child reference has gone. No listener mutex serializes packet
+processing; atomic admission is confined to new connections and accept lifecycle.
+
+Queued listener hints are revalidated against exact tuple and nonrecycled listener
+origin after child publication. This prevents a late ACK from generating a reset
+simply because expansion completed while that packet was queued. Established
+packets still use the tuple shard directly.
+
+`test-network-listener` exercises concurrent producers, bounded global backlog,
+oldest-ready selection, cancel/retry and commit-after-close lifetime. The server
+suite runs local and remote-owner accepts, including listener closure during SYN,
+before accept and immediately after commit. Live worker counters distinguish
+expanded connections from those expanded away from their listener owner.

@@ -109,7 +109,8 @@ public:
         return true;
     }
 
-    bool pump(Owner& owner, uint64_t now) {
+    bool pump(Owner& owner, uint64_t now, bool* progress = nullptr) {
+        const uint64_t before = submitted_[0] + submitted_[1] + consumed_[0] + consumed_[1];
         if (stopping_ || !collect(&owner))
             return false;
         if (idle_tx())
@@ -126,7 +127,12 @@ public:
                     return false;
                 owner.output_done();
             }
-        return client_.kick();
+        const bool changed = before != submitted_[0] + submitted_[1] + consumed_[0] + consumed_[1];
+        if (progress)
+            *progress |= changed;
+        // SQ publication and CQ credit return both need a hint. Idle inspection
+        // must not send a packet that merely wakes the driver to inspect again.
+        return !changed || client_.kick();
     }
 
     /** Stop output, return all leases, then unregister and unmap. Failure retains

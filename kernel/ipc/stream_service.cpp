@@ -247,7 +247,7 @@ user::Space* pin_owner(vfs::File& file, uint64_t& value) {
     return owner->space;
 }
 
-long attach(uint64_t identity, uint64_t value, const uintptr_t (&addresses)[3]) {
+long attach(vfs::File&, uint64_t identity, uint64_t value, const uintptr_t (&addresses)[3]) {
     tunix_stream_message message{};
     message.operation = TU_STREAM_ATTACH;
     message.token = identity;
@@ -257,7 +257,7 @@ long attach(uint64_t identity, uint64_t value, const uintptr_t (&addresses)[3]) 
     return call(message, value);
 }
 
-bool detach(uint64_t identity, uint64_t value) {
+bool detach(vfs::File&, uint64_t identity, uint64_t value) {
     tunix_stream_message message{};
     message.operation = TU_STREAM_DETACH;
     message.token = identity;

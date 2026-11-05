@@ -162,9 +162,9 @@ bounded setup operations, outside the packet loop.
 
 ### Enrollment and mapping lifetime
 
-`TU_SERVICE_NIC_QUEUE` creates six distinct, zeroed shared objects per lane: SQ
-records, producer and consumer cursors, then CQ records and both cursors. The
-kernel assigns a nonrecycled bundle identity and binds it to exact network/driver
+`TU_SERVICE_NIC_QUEUE` creates two zeroed backing objects per lane, grouped by
+write authority. Six component mappings expose SQ records/producer/consumer and
+CQ records/producer/consumer at the existing ABI addresses. The kernel assigns a nonrecycled bundle identity and binds it to exact network/driver
 process incarnations and image epochs. CREATE requires the delegated NIC scope;
 ATTACH requires a matching kernel-authenticated accepted transport. A packet ID,
 PID, UID, or foreign NIC's bundle ID cannot authorize attachment. SETUP references
@@ -173,18 +173,21 @@ four-descriptor ancillary limit.
 
 Each side receives ordinary shared mappings with immutable access ceilings:
 network writes SQ records/producer and CQ consumer; driver writes the other
-objects. No object FDs are exported, so the other side cannot create writable
+components. Every page within one backing has the same writer, so even a grown
+alias cannot reach fields belonging to the opposite writer. No object FDs are exported, so the other side cannot create writable
 aliases. `mprotect` cannot raise these ceilings or add execution. Buffer objects
 are separate: the driver accepts fixed native shared objects up to 64 KiB, verifies
 bounds/rights and rejects overlapping registrations, including aliases across
 lanes. TX handles are attenuated to read-only mapping authority before transfer.
 Resizable named/SysV memory is not admitted as a registered packet object.
 
-The broker allows 16 retained bundles globally and four per network incarnation.
-The compiled network role's native shared allocation/enrollment may use up to 64
-objects per UID; ordinary allocation remains limited to 16. The global limit is
-still 64 objects/64 MiB, with 16 MiB per UID. This is a bounded initial two-interface
-profile, not an unlimited NIC or memory promise.
+The broker permits 128 retained bundles globally and 64 per network incarnation:
+two retained instances, each with two 16-group NICs and RX/TX lanes. These are
+resource ceilings; e1000e still negotiates one group. Network-role native backing
+may use 512 objects per UID, including two instances' queue/data objects and
+worker events. Ordinary allocation remains limited to 16. The global object
+ceiling is 1024; byte limits remain 64 MiB globally and 16 MiB per UID. Objects,
+mappings and retained peers remain charged independently of live queue count.
 
 Mapping references pin backing independently of broker references. RELEASE or
 peer death cannot free pages underneath a surviving mapping. Exec/exit withdraws

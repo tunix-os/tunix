@@ -1,5 +1,7 @@
 #include <kernel/ipc.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/nic_queue_layout.hpp>
+#include <kernel/shared_limits.hpp>
 #include <tunix/nic_queue.h>
 #include "../proc/user_internal.hpp"
 
@@ -21,11 +23,13 @@ struct Bundle {
     Owner network{}, driver{};
     uint32_t entries{}, direction{};
     bool attached{}, network_closed{}, driver_closed{};
-    user::SharedObject* objects[6]{};
+    user::SharedObject* objects[2]{};
 };
 
 thread::Mutex gate;
-Bundle bundles[16]{};
+// Two simultaneously retained network instances, each with two 16-group
+// devices and a TX/RX lane per group. Backing bytes have independent VM quotas.
+Bundle bundles[128]{};
 uint64_t next_identity = 1;
 
 struct Guard {
@@ -40,7 +44,7 @@ struct Guard {
 };
 
 size_t extent(const Bundle& b, unsigned i) {
-    return i == 0 || i == 3 ? (size_t(b.entries) * 64 + 4095) & ~size_t(4095) : 4096;
+    return nic_layout::extent(b.entries, i);
 }
 
 void clear(Bundle& b) {
@@ -62,11 +66,11 @@ long publish(Bundle& b, user::Process& process, bool driver, uintptr_t output, i
     long error = 0;
     for (unsigned i = 0; i < 6; ++i) {
         // Network owns SQ records/producer and CQ consumer. Driver owns the rest.
-        const bool network_writes = i == 0 || i == 1 || i == 5;
+        const bool network_writes = nic_layout::network_writes(i);
         const unsigned permissions =
             user::read | ((network_writes != driver) ? unsigned(user::write) : 0u);
         const auto address = user::map_shared(*process.space, 0, extent(b, i), permissions,
-                                              *b.objects[i], 0, permissions);
+                                              *b.objects[nic_layout::object(i)], nic_layout::offset(b.entries, i), permissions);
         if (address < 0) {
             error = address;
             break;
@@ -79,7 +83,7 @@ long publish(Bundle& b, user::Process& process, bool driver, uintptr_t output, i
         for (unsigned i = 0; i < 6; ++i)
             if (result.mapping[i])
                 user::unmap_shared_if(*process.space, result.mapping[i], extent(b, i),
-                                      user::shared_identity(*b.objects[i]));
+                                      user::shared_identity(*b.objects[nic_layout::object(i)]));
     return error;
 }
 }
@@ -160,7 +164,7 @@ long nic_queue_control(unsigned operation, uintptr_t output) {
             else if (b.network.matches(process))
                 ++owned;
         }
-        if (!free || owned == 4 || next_identity == UINT64_MAX)
+        if (!free || owned >= 64 || next_identity == UINT64_MAX)
             return -TU_ENOSPC;
         auto& b = *free;
         b.identity = next_identity++;
@@ -168,9 +172,9 @@ long nic_queue_control(unsigned operation, uintptr_t output) {
         b.driver = driver;
         b.entries = request.entries;
         b.direction = request.direction;
-        for (unsigned i = 0; i < 6; ++i) {
-            b.objects[i] =
-                user::create_shared(extent(b, i), user::credentials(process).user.real, error, 64);
+        for (unsigned i = 0; i < 2; ++i) {
+            b.objects[i] = user::create_shared(nic_layout::bytes(b.entries),
+                user::credentials(process).user.real, error, user::shared_limits::network_objects);
             if (!b.objects[i]) {
                 clear(b);
                 return error;

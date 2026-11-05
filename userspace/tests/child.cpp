@@ -9,6 +9,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <tunix/capability.h>
+#include <tunix/affinity.h>
 
 extern "C" int shared_answer();
 extern "C" void loader_tests();
@@ -47,6 +48,13 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 4 && equal(argv[1], "thread-affinity")) {
+        tunix_thread_affinity request{};
+        return tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_GET, uintptr_t(&request),
+                              0, 0, 0, 0) ||
+                       request.mask != strtoull(argv[2], nullptr, 10) ||
+                       request.allowed != strtoull(argv[3], nullptr, 10) ? 110 : 0;
+    }
     if (argc == 2 && equal(argv[1], "spawn-test")) {
         sigset_t mask;
         unsigned char byte = 1;

@@ -4,6 +4,7 @@
 #include <tunix/network_service.h>
 #include <tunix/service_io.h>
 #include "service_dispatch.hpp"
+#include "socket_direct.hpp"
 #include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/hardware_info.h>
@@ -559,10 +560,26 @@ ssize_t getrandom(void* output, size_t count, unsigned flags) {
 }
 
 ssize_t readv(int fd, const struct iovec* vectors, int count) {
+    if (count >= 0) {
+        msghdr message{};
+        message.msg_iov = const_cast<iovec*>(vectors);
+        message.msg_iovlen = count;
+        const auto direct = tunix::dispatch::socket_message(fd, &message, 0, false, nullptr, true);
+        if (!direct.fallback())
+            return translate(direct.value);
+    }
     return call(TU_READV, fd, pointer(vectors), count);
 }
 
 ssize_t writev(int fd, const struct iovec* vectors, int count) {
+    if (count >= 0) {
+        msghdr message{};
+        message.msg_iov = const_cast<iovec*>(vectors);
+        message.msg_iovlen = count;
+        const auto direct = tunix::dispatch::socket_message(fd, &message, 0, true, nullptr, true);
+        if (!direct.fallback())
+            return translate(direct.value);
+    }
     return call(TU_WRITEV, fd, pointer(vectors), count);
 }
 
@@ -649,11 +666,31 @@ int setsockopt(int fd, int level, int option, const void* value, socklen_t size)
 
 ssize_t sendto(int fd, const void* bytes, size_t count, int flags, const struct sockaddr* address,
                socklen_t size) {
+    iovec vector{const_cast<void*>(bytes), count};
+    msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    message.msg_name = const_cast<sockaddr*>(address);
+    message.msg_namelen = size;
+    const auto direct = tunix::dispatch::socket_message(fd, &message, unsigned(flags), true);
+    if (!direct.fallback())
+        return translate(direct.value);
     return call(TU_SENDTO, fd, pointer(bytes), count, flags, pointer(address), size);
 }
 
 ssize_t recvfrom(int fd, void* bytes, size_t count, int flags, struct sockaddr* address,
                  socklen_t* size) {
+    if (!address || size) {
+        iovec vector{bytes, count};
+        msghdr message{};
+        message.msg_iov = &vector;
+        message.msg_iovlen = 1;
+        message.msg_name = address;
+        const auto direct = tunix::dispatch::socket_message(fd, &message, unsigned(flags), false,
+                                                            address ? size : nullptr);
+        if (!direct.fallback())
+            return translate(direct.value);
+    }
     return call(TU_RECVFROM, fd, pointer(bytes), count, flags, pointer(address), pointer(size));
 }
 
@@ -662,18 +699,25 @@ int socketpair(int domain, int type, int protocol, int descriptors[2]) {
 }
 
 ssize_t send(int fd, const void* data, size_t bytes, int flags) {
-    return call(TU_SENDTO, fd, pointer(data), bytes, unsigned(flags), 0, 0);
+    return sendto(fd, data, bytes, flags, nullptr, 0);
 }
 
 ssize_t recv(int fd, void* data, size_t bytes, int flags) {
-    return call(TU_RECVFROM, fd, pointer(data), bytes, unsigned(flags), 0, 0);
+    return recvfrom(fd, data, bytes, flags, nullptr, nullptr);
 }
 
 ssize_t sendmsg(int fd, const struct msghdr* message, int flags) {
+    const auto direct =
+        tunix::dispatch::socket_message(fd, const_cast<msghdr*>(message), unsigned(flags), true);
+    if (!direct.fallback())
+        return translate(direct.value);
     return call(TU_SENDMSG, fd, pointer(message), unsigned(flags));
 }
 
 ssize_t recvmsg(int fd, struct msghdr* message, int flags) {
+    const auto direct = tunix::dispatch::socket_message(fd, message, unsigned(flags), false);
+    if (!direct.fallback())
+        return translate(direct.value);
     return call(TU_RECVMSG, fd, pointer(message), unsigned(flags));
 }
 

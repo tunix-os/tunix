@@ -8,6 +8,7 @@ detailed contracts.
 - @subpage md_docs_2network-internet "Internet layer"
 - @subpage md_docs_2network-udp "UDP sockets and network contexts"
 - @subpage md_docs_2network-tcp "TCP adaptation"
+- @subpage md_docs_2network-direct "Direct socket I/O"
 - @subpage md_docs_2ipc "IPC architecture and contracts"
 - @subpage md_docs_2service-identity "Service identity and initial kernel authority"
 - @subpage md_docs_2service-authority-audit "Service dispatch authority audit"

@@ -2,7 +2,7 @@
 
 Ordinary libc `read`/`write` select trusted local adapters for kernel-enrolled service
 bindings. Explicitly registered loadable adapters precede built-ins; there is no
-automatic provider-supplied library loading. Terminal I/O and the independent echo-stream fixture use this path.
+automatic provider-supplied library loading. Terminal I/O, [Internet sockets](network-direct.md) and the independent echo-stream fixture use this path.
 Native syscalls keep the same descriptor operations, including blocking and
 nonblocking behavior, access modes, per-FD rights and kernel poll aggregation.
 There is no service-injected code, new vDSO or implicit dynamic-library loading.
@@ -33,7 +33,8 @@ confirmed cancellation. Contention uses try-only request arbitration so a signal
 handler cannot wait on a userspace lock held by its interrupted caller.
 
 `service_stream_adapter.hpp` shares the checked-copy, sequence, wait and ACK
-mechanics between the reviewed stream protocols. Concrete adapters retain their
+mechanics between the reviewed stream protocols. The socket adapter uses a separate bounded batch/metadata protocol; it shares enrollment
+and wait helpers, not the terminal byte-stream wire format. Concrete adapters retain their
 operation IDs, page types and instrumentation. This is not a universal RPC wire
 format. The reference ServiceClient still has its separate single-owner/no-signal
 contract. Native bootstrap I/O in the interpreter bypasses dispatch entirely.
@@ -52,7 +53,7 @@ classifies the immutable file operations **before** taking the backend policy
 gate. Otherwise a service's diagnostic or IPC calls could block on its own
 attachment RPC. The common pool owns mapping/description/Files/Space pins and
 completion parking. Terminal policy retains its existing authority mutex and
-foreground/session checks. The stream fixture has an independent policy mutex.
+foreground/session checks. The stream fixture and network sockets each have an independent policy mutex.
 Short index/table locks never span user copies, VM changes or service calls.
 
 Close, replacement and attenuation use the common FilesChange hook. It checks for

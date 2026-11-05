@@ -147,6 +147,8 @@ struct Process {
     process::Process* kernel_owner = nullptr;
     process::AddressSpace descriptor{process::AddressSpace::Kind::user};
     Space* space = nullptr;
+    /// Immutable scheduling ceiling, inherited across fork and retained by exec.
+    thread::CpuMask allowed_cpus = 0;
     thread::Mutex image_lock;
     SpinLock tasks_lock; // Membership, pending signals, wait status only.
     Task* tasks = nullptr;
@@ -274,6 +276,7 @@ long system_query(uintptr_t address);
 long usage_query(uintptr_t address);
 long cpu_clock(unsigned kind, uint64_t& value);
 long clock_reference(uint64_t operation, uintptr_t address);
+long thread_affinity(uint64_t operation, uintptr_t address);
 long referenced_clock(int32_t id, uint64_t* value);
 Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&,
                           tunix_process_info_v3* = nullptr);

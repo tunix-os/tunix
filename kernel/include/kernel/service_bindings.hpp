@@ -20,12 +20,16 @@ struct Backend {
     bool (*eligible)(user::Process&, vfs::File&); ///< Recheck policy on the actual description.
     /// Return a retained provider space and its exact service incarnation.
     user::Space* (*pin_owner)(vfs::File&, uint64_t& incarnation);
-    long (*attach)(uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses)[3]);
+    /// The pinned immutable description supplies backend identity, never a caller-selected FD.
+    long (*attach)(vfs::File&, uint64_t identity, uint64_t incarnation,
+                   const uintptr_t (&addresses)[3]);
     /// True proves peer pointers were dropped. False retains inert server VAs
     /// so a delayed worker can never access a replacement binding at that address.
-    bool (*detach)(uint64_t identity, uint64_t incarnation);
+    bool (*detach)(vfs::File&, uint64_t identity, uint64_t incarnation);
     bool (*activate)(uint64_t incarnation, uint32_t* open);
     void (*kick)(); ///< Prompt inspection; notification is not request completion.
+    uint32_t (*metadata)(const vfs::File&) =
+        nullptr; ///< Immutable backend-specific control metadata.
 };
 
 using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
@@ -112,7 +116,8 @@ public:
     void withdraw_description(vfs::File&);
     void retire_process(user::Process&);
     void retire_files(vfs::Files&, int descriptor);
-    void disconnected(); ///< Broker lock -> short pool index lock; no waiting.
+    /// Close matching controls; zero selects all. Broker lock -> short pool index lock, no waits.
+    void disconnected(uint64_t incarnation = 0);
     void wake();
 };
 

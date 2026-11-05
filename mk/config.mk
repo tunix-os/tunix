@@ -110,6 +110,10 @@ endif
 endif
 NIC_BOOT_TEST ?= 0
 NIC_MULTI_TEST ?= 0
+NETWORK_OWNERS ?= 2
+ifeq ($(filter $(NETWORK_OWNERS),1 2 4 8 16),)
+$(error NETWORK_OWNERS must be 1, 2, 4, 8 or 16)
+endif
 ifeq ($(NIC_MULTI_TEST),1)
 ifneq ($(NIC_BOOT_TEST),1)
 $(error NIC_MULTI_TEST requires NIC_BOOT_TEST=1)
@@ -125,6 +129,12 @@ ifneq ($(filter 1,$(IOMMU_QUEUE_TEST) $(IOMMU_RETIRE_TEST) $(IOMMU_FAULT_OVERFLO
 $(error NIC_LAB=1 excludes EDU fault-injection profiles)
 endif
 endif
+# Smaller values qualify fenced DMA enrollment using existing small NIC arenas.
+DEVICE_DMA_BATCH_PAGES ?= 32
+ifeq ($(filter $(DEVICE_DMA_BATCH_PAGES),1 2 4 8 16 32),)
+$(error DEVICE_DMA_BATCH_PAGES must be 1, 2, 4, 8, 16 or 32)
+endif
+CPPFLAGS += -DTUNIX_DEVICE_DMA_BATCH_PAGES=$(DEVICE_DMA_BATCH_PAGES)
 IOMMU_QUEUE_TEST ?= 0
 CPPFLAGS += -DTUNIX_IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST)
 ifeq ($(IOMMU_QUEUE_TEST),1)

@@ -79,6 +79,15 @@ public:
         }
     }
 
+    uint64_t next_deadline() const {
+        uint64_t result = UINT64_MAX;
+        for (const auto& e : entries_) {
+            const auto at = e.state == State::incomplete ? e.next : e.expires;
+            if (e.state != State::empty && at < result) result = at;
+        }
+        return result;
+    }
+
     void clear() {
         for (auto& e : entries_)
             e = {};

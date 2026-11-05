@@ -73,6 +73,12 @@ template <size_t Count> class Dispatcher {
     }
 
 public:
+    void* binding(unsigned index, int fd, const Adapter& adapter) {
+        if (index >= Count || fd < 0 || unsigned(fd) >= descriptors)
+            return nullptr;
+        return connection(index, unsigned(fd), adapter);
+    }
+
     void reset(int fd) {
         for (auto& cache : caches_) {
             if (fd < 0) {

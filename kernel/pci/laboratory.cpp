@@ -98,7 +98,9 @@ bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
         (msix_control & 0x8000)) {
         return false;
     }
-    auto mapping = memory::map_device({f.bars[0] & ~15ull}, provider->kernel_pages);
+    uint64_t physical;
+    if (!provider->register_address(f, physical)) return false;
+    auto mapping = memory::map_device({physical}, provider->kernel_pages);
     if (!mapping.base) {
         return false;
     }

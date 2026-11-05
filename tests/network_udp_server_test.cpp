@@ -131,6 +131,22 @@ int main() {
     server.request(receive);
     assert(receive.reply.result == 2 && receive.reply.outcome == socket::Outcome::offered &&
            !(receive.readiness & POLLIN));
+    auto competing = request(Op::receive);
+    competing.request.argument[0] = 1;
+    server.request(competing);
+    assert(competing.reply.error == EAGAIN &&
+           competing.reply.outcome == socket::Outcome::rejected_no_effect);
+    auto during_read = request(Op::send);
+    during_read.request.argument[1] = 1;
+    memcpy(during_read.data, &local, sizeof(local));
+    during_read.data[sizeof(local)] = 'x';
+    during_read.request.payload_bytes = sizeof(local) + 1;
+    server.request(during_read);
+    assert(!during_read.reply.error && during_read.reply.result == 1);
+    auto control_busy = request(Op::local_name);
+    server.request(control_busy);
+    assert(control_busy.reply.error == EBUSY &&
+           control_busy.reply.outcome == socket::Outcome::rejected_no_effect);
     auto cancel = request(Op::cancel);
     cancel.request.argument[0] = receive.reply.request;
     cancel.request.argument[1] = receive.reply.token;

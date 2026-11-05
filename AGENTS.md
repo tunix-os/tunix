@@ -120,6 +120,18 @@ service/shell qualification is tracked separately there. These results do not
 qualify general physical assignment or native storage writes. The separate
 NVMe section in that report qualifies read-only access and controller shutdown.
 
+## Thread affinity
+
+Read docs/thread-affinity.md before changing placement authority. The native
+TU_THREAD_AFFINITY API and pthread wrappers currently address only same-process
+threads using complete task identities and pinned registry leases. A process's
+immutable CPU ceiling is separate from thread affinity; fork/clone inherit the
+creator mask and exec retains it. Clock-reference identity is not mutation
+authority. SET has no copyout after mutation. Future taskset policy is same-UID
+process management and root access to any process, with confinement/ceiling rules
+and credential-transition semantics still to be specified. Run test-userspace
+and required/AUTO/masked service profiles after scheduler/affinity changes.
+
 ## Process observation
 
 Read docs/process-observation.md before changing process queries or accounting.
@@ -328,7 +340,7 @@ USB shell, ext2 root and required/AUTO/masked service execution after changes.
 
 ## Internet sockets
 
-Read `docs/network-udp.md`, `docs/network-tcp.md` and
+Read `docs/network-udp.md`, `docs/network-tcp.md`, `docs/network-direct.md` and
 `docs/network-internet.md` before changing the
 network socket broker or packet owners. The process-wide default network context
 is a weak exact provider incarnation selected through a connection capability.
@@ -356,6 +368,17 @@ Run `test-network-tcp`, `test-network-tcp-connection`, `test-network-tcp-server`
 `test-network-tcp-peer`, `test-network-tcp-linux` and `test-network-tcp-freebsd`
 after TCP changes, plus the eight-profile NIC matrix. The Linux peer uses a private
 user/network namespace; the FreeBSD peer uses a checksum-pinned disposable image.
+Direct sockets reuse common process-bound mappings with a kernel-published socket
+kind. Owner workers snapshot hostile requests, stamp trusted endpoint/cookie IDs,
+and bound each batch to four chunks. Direct read offers commit only after payload
+and metadata copyout; expiry/detach consumes exposed non-peek bytes. Unknown sends
+never replay. Large UDP sends and receive buffers remain mediated to preserve
+atomicity/truncation. Provider shutdown must unbind after joining workers and before
+freeing mapping ledgers. Keep disconnected provider slots claimed until actual
+role retirement. Read leases permit opposite-direction writes; copied controls
+wait for a newer owner sequence only after an explicit no-effect rejection.
+Run test-network-direct and the direct live marker on both
+service lifetimes. Refresh owner clocks before assigning packet/read-lease deadlines.
 Static fixture addressing
 and functional KVM evidence do not qualify normal deployment or performance.
 
@@ -2068,6 +2091,22 @@ test-userspace and service execution profiles, plus production disk-root coverag
 
 ## Network runtime foundations
 
+NETWORK_OWNERS selects startup-fixed 1/2/4/8/16 socket owners (default two),
+independent of up to two NIC interface owners. NIC_TEST_CPUS selects functional
+multi-NIC VM CPU count; verified guest placement is not host affinity or scaling
+evidence. OwnerMatrix lanes allocate for the active count before publication;
+join all producers/consumers and drain pins before reclaiming storage. Established
+TCP lookup uses separate tuple shards; writers lock port then tuple, and a missed
+lookup rechecks the tuple in that order before listener fallback. Follow
+`docs/network-scaling-work.md` for incomplete N7 work and current qualification.
+Distributed SYN owners retain children through transactional remote accept. Close
+must adopt committed cookies before retiring unaccepted tickets. Worker events
+cover cross-owner publications, packet credit returns and timer/FD readiness;
+provider capture precedes direct-binding scan requests and parking. Run multi-NIC
+coverage with 1 and 16 owners after changing this capture ordering.
+NIC lanes use two backing objects grouped by writer, with six component mappings.
+Never consolidate opposite-writer pages into the same growable shared object.
+
 Read docs/network-runtime.md and docs/network-service-plan.md before extending the
 network service. N1 owner queues/lanes, immutable packet pins and indexed timers
 are private trusted-process objects, not the NIC wire parser. Preserve publication
@@ -2077,7 +2116,7 @@ and required/AUTO/masked service profiles for changes to these lifetime rules.
 N2 controlled role-8 delegation and protected shared NIC queues are implemented.
 N3 adds per-interface Internet owners; read docs/network-internet.md before changing
 ARP, IPv4/ICMP, reassembly or packet routing. Normal boot Internet configuration
-and application sockets remain later milestones. Mapping authority and device
+remains a later milestone; UDP/TCP sockets and direct data I/O are implemented. Mapping authority and device
 retirement remain external prerequisites; never reclaim on a timeout.
 Run test-network-nic-queue, test-network-nic-queue-tsan and test-userspace for these
 primitives. The e1000_queue.hpp engine is used by the existing copied NIC endpoint;

@@ -1,3 +1,4 @@
+#include <kernel/shared_limits.hpp>
 #include <kernel/random.hpp>
 #include <kernel/user_memory.hpp>
 #include <tunix/abi.h>
@@ -1411,7 +1412,7 @@ size_t shared_pages;
 
 bool charge_shared(uint32_t uid, size_t pages, unsigned object_limit) {
     LockedIrq guard(shared_budget_lock);
-    if (shared_objects == 64 || pages > 16384 - shared_pages)
+    if (shared_objects >= shared_limits::system_objects || pages > 16384 - shared_pages)
         return false;
     SharedCharge* empty = nullptr;
     for (auto& charge : shared_charges) {

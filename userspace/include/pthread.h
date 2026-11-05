@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix.h>
+#include <sched.h>
 
 /* Native ABI version 1. Lifecycle, attributes and keys are implemented.
  * Synchronization supports private and shared objects; atfork handlers are ordered.
@@ -71,6 +72,15 @@ extern "C" {
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 pthread_t pthread_self(void);
 int pthread_getcpuclockid(pthread_t, clockid_t*);
+/** Choose eligible CPUs for a live thread in this process. No CPU reservation.
+ * Size must equal sizeof(cpu_set_t); empty/unavailable masks return EINVAL.
+ * The task is pinned by incarnation through scheduler handoff; stale handles
+ * return ESRCH. These extensions return error numbers without changing errno.
+ * @see docs/thread-affinity.md
+ */
+int pthread_setaffinity_np(pthread_t, size_t, const cpu_set_t*);
+/** Snapshot eligible CPUs; concurrent changes may immediately supersede it. */
+int pthread_getaffinity_np(pthread_t, size_t, cpu_set_t*);
 int pthread_equal(pthread_t, pthread_t);
 void pthread_exit(void*) __attribute__((noreturn));
 int pthread_join(pthread_t, void**);

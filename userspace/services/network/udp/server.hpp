@@ -124,7 +124,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
         }
         m.state_sequence = ++s.sequence;
         m.state_endpoint = s.binding.endpoint;
-        m.readiness = (s.queue.readable() ? POLLIN : 0) |
+        m.readiness = (!s.offer && s.queue.readable() ? POLLIN : 0) |
                       (s.queue.writable() && transport_.writable() ? POLLOUT : 0) |
                       (s.error ? POLLERR : 0);
         s.last_ready = m.readiness;
@@ -168,6 +168,7 @@ public:
                 if (existing.active && existing.cookie == r.cookie)
                     s = &existing;
         int error = 0;
+        bool lease_busy = false;
         if (r.abi_version != socket::version || r.reserved || r.flags || !r.request || !r.cookie ||
             r.payload_bytes > socket::maximum_payload || !fields(r)) {
             error = EINVAL;
@@ -226,8 +227,11 @@ public:
                 if (s)
                     s->offer = s->request = 0;
             }
-        } else if (!s->published || s->offer) {
+        } else if (!s->published) {
             error = EBUSY;
+        } else if (s->offer && !(s->offered == Op::receive && r.operation == Op::send)) {
+            lease_busy = true;
+            error = r.operation == Op::receive || r.operation == Op::send ? EAGAIN : EBUSY;
         } else if (r.operation == Op::bind || r.operation == Op::connect) {
             socket::Address a{};
             if (r.payload_bytes != sizeof(a))
@@ -383,7 +387,7 @@ public:
             // An error can still have consumed pending SO_ERROR or selected an
             // implicit local port. Do not advertise generic no-effect fallback.
             // SEND EAGAIN specifically guarantees that no datagram was queued.
-            m.reply.outcome = Outcome::completed;
+            m.reply.outcome = lease_busy ? Outcome::rejected_no_effect : Outcome::completed;
             m.reply.error = error;
             m.reply.token = m.reply.result = m.reply.payload_bytes = 0;
         }

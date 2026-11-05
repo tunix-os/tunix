@@ -18,7 +18,10 @@ template <class Transport, unsigned Capacity = 64> class Server {
         Binding binding;
         uint64_t cookie{}, parent{}, order{}, sequence{}, offer{}, request{}, last_offer{},
             last_request{};
-        uint64_t accepted{}, accept_cookie{};
+        Listener::Ref listener;
+        Listener::Ticket admission;
+        Listener::Offer accepted;
+        uint64_t accept_cookie{};
         unsigned count{}, backlog{}, last_ready{}, offered_error{};
         socket::Operation offered{}, last_finish{};
         bool used{}, published{}, connection{}, orphan{}, peek{}, keepalive{}, nodelay{};
@@ -34,10 +37,11 @@ template <class Transport, unsigned Capacity = 64> class Server {
     socket::Tokens& tokens_;
     unsigned owner_;
     uint64_t now_{};
-    SynCache<> cache_;
+    SynCache<64, Listener::Ticket> cache_;
     uint64_t reset_epoch_{};
     unsigned resets_{};
     bool clearing_{};
+    uint64_t expanded_{}, remote_listener_{}, stale_hints_{};
 
     static bool fields(const socket::Request& r) {
         using Op = socket::Operation;
@@ -105,19 +109,9 @@ template <class Transport, unsigned Capacity = 64> class Server {
         s.tcp().nodelay(s.nodelay);
     }
 
-    unsigned queued(const Socket& listener) const {
-        unsigned count = 0;
-        for (const auto& s : sockets_)
-            count += s.used && s.parent == listener.binding.endpoint;
-        return count;
-    }
-
     void destroy(Socket& s, bool reset = false) {
         const auto id = s.binding.endpoint;
         cache_.release(id);
-        for (auto& child : sockets_)
-            if (child.used && child.parent == id)
-                destroy(child, true);
         if (s.binding.tuple.local_port)
             directory_.release(s.binding);
         if (s.connection) {
@@ -129,11 +123,28 @@ template <class Transport, unsigned Capacity = 64> class Server {
         new (&s) Socket{};
     }
 
+    // Accept commits are published by the listener owner. The flow owner adopts
+    // the cookie before servicing any new command or packet, without moving TCP
+    // buffers. A committed child survives a subsequent listener close.
+    bool synchronize(Socket& s) {
+        if (!s.admission)
+            return true;
+        if (const auto cookie = s.admission.accepted()) {
+            s.cookie = cookie;
+            s.published = true;
+            s.admission.reset();
+        } else if (!s.admission.active()) {
+            destroy(s, true);
+            return false;
+        }
+        return true;
+    }
+
     unsigned readiness(Socket& s) {
         if (!s.published || s.orphan)
             return 0;
         if (s.binding.listener)
-            return queued(s) && !s.offer ? POLLIN : 0;
+            return s.listener && s.listener->readable() && !s.offer ? POLLIN : 0;
         if (!s.connection)
             return 0;
         auto& c = s.tcp();
@@ -205,15 +216,10 @@ template <class Transport, unsigned Capacity = 64> class Server {
             if (commit && !s->peek && !s->tcp().consume(s->count))
                 transport_.fatal();
         } else if (s->offered == Op::accept) {
-            auto* child = find(s->accepted);
-            if (!child || child->parent != s->binding.endpoint)
+            if (!s->listener || !s->listener->finish(s->accepted, commit ? s->accept_cookie : 0))
                 transport_.fatal();
-            if (commit) {
-                child->cookie = s->accept_cookie;
-                child->parent = 0;
-                child->published = true;
-            }
-            s->accepted = s->accept_cookie = 0;
+            s->accepted = {};
+            s->accept_cookie = 0;
         } else if (s->offered == Op::get_option && commit && s->connection &&
                    s->tcp().error() == s->offered_error)
             s->tcp().clear_error();
@@ -222,6 +228,15 @@ template <class Transport, unsigned Capacity = 64> class Server {
     }
 
 public:
+    /** Owner-local functional evidence, read by this owner or after its join. */
+    struct Counts {
+        uint64_t expanded, remote_listener, stale_hints;
+    };
+
+    Counts counts() const {
+        return {expanded_, remote_listener_, stale_hints_};
+    }
+
     Server(unsigned owner, Directory<>& directory, Transport& transport, socket::Tokens& tokens)
         : directory_(directory), transport_(transport), tokens_(tokens), owner_(owner) {}
 
@@ -260,11 +275,14 @@ public:
                    0};
         m.state_sequence = m.state_endpoint = m.readiness = 0;
         auto* s = find(r.endpoint);
+        if (s && !synchronize(*s))
+            s = nullptr;
         if (r.operation == Op::create)
             for (auto& existing : sockets_)
                 if (existing.used && existing.cookie == r.cookie)
                     s = &existing;
         int error = 0;
+        bool lease_busy = false;
         if (r.abi_version != socket::version || r.flags || r.reserved || !r.request || !r.cookie ||
             r.payload_bytes > socket::maximum_payload || !fields(r))
             error = EINVAL;
@@ -299,9 +317,14 @@ public:
         } else if (r.operation == Op::acknowledge || r.operation == Op::cancel) {
             if (r.payload_bytes || !finish(s, r))
                 error = EINVAL;
-        } else if (!s->published || s->offer)
+        } else if (!s->published)
             error = EBUSY;
-        else if (r.operation == Op::bind || r.operation == Op::connect) {
+        else if (s->offer && !(s->offered == Op::receive && r.operation == Op::send)) {
+            // Data can progress in the other direction while a reader copies.
+            // Other operations must wait for this lease, not expose internal EBUSY.
+            lease_busy = true;
+            error = r.operation == Op::receive || r.operation == Op::send ? EAGAIN : EBUSY;
+        } else if (r.operation == Op::bind || r.operation == Op::connect) {
             if (r.operation == Op::connect && r.argument[0] == 1 && !r.payload_bytes) {
                 error =
                     !s->connection     ? int(ENOTCONN)
@@ -356,12 +379,20 @@ public:
                 if (!error) {
                     auto value = s->binding;
                     value.listener = true;
-                    error = directory_.update(value);
-                    if (!error) {
-                        s->binding = value;
-                        s->backlog = r.argument[0] < 1    ? 1
-                                     : r.argument[0] > 32 ? 32
-                                                          : r.argument[0];
+                    auto publication = s->listener ? s->listener : Listener::create();
+                    if (!publication)
+                        error = ENOMEM;
+                    else {
+                        error = directory_.update(value, publication);
+                        if (!error) {
+                            s->listener = static_cast<Listener::Ref&&>(publication);
+                            s->binding = value;
+                            s->backlog = r.argument[0] < 1    ? 1
+                                         : r.argument[0] > 32 ? 32
+                                                              : r.argument[0];
+                            s->listener->configure(s->backlog, s->keepalive, s->nodelay,
+                                                   s->binding.reuse);
+                        }
                     }
                 }
             }
@@ -371,21 +402,18 @@ public:
             else if (!r.argument[0] || r.argument[1] || r.payload_bytes)
                 error = EINVAL;
             else {
-                Socket* child = nullptr;
-                for (auto& c : sockets_)
-                    if (c.used && c.parent == s->binding.endpoint &&
-                        (!child || c.order < child->order))
-                        child = &c;
-                if (!child)
+                Listener::Offer child;
+                if (!s->listener || !s->listener->offer(child))
                     error = EAGAIN;
-                else if (!offer(*s, m))
+                else if (!offer(*s, m)) {
+                    if (!s->listener->finish(child, 0))
+                        transport_.fatal();
                     error = EOVERFLOW;
-                else {
-                    s->accepted = child->binding.endpoint;
+                } else {
+                    s->accepted = child;
                     s->accept_cookie = r.argument[0];
-                    m.reply.result = s->accepted;
-                    const auto a =
-                        address(child->binding.tuple.peer, child->binding.tuple.peer_port);
+                    m.reply.result = child.endpoint;
+                    const auto a = address(child.tuple.peer, child.tuple.peer_port);
                     memcpy(m.data, &a, sizeof(a));
                     m.reply.payload_bytes = sizeof(a);
                 }
@@ -473,6 +501,9 @@ public:
                             s->tcp().nodelay(s->nodelay);
                     } else
                         error = ENOPROTOOPT;
+                    if (!error && s->listener)
+                        s->listener->configure(s->backlog, s->keepalive, s->nodelay,
+                                               s->binding.reuse);
                 }
             } else if (r.payload_bytes)
                 error = EINVAL;
@@ -504,7 +535,8 @@ public:
             error = ENOTSUP;
         if (error) {
             m.reply.error = error;
-            m.reply.outcome = socket::Outcome::completed;
+            m.reply.outcome =
+                lease_busy ? socket::Outcome::rejected_no_effect : socket::Outcome::completed;
             m.reply.token = m.reply.result = m.reply.payload_bytes = 0;
         }
         if (s)
@@ -516,22 +548,41 @@ public:
     void input(uint64_t endpoint, const Tuple& tuple, const Segment& segment, uint64_t now) {
         now_ = now;
         auto* s = find(endpoint);
-        if (!s)
+        if (s && !synchronize(*s))
+            s = nullptr;
+        if (s && s->connection && s->binding.tuple == tuple) {
+            s->tcp().input(segment, now);
             return;
-        if (s->binding.listener) {
-            if (tuple.local_port != s->binding.tuple.local_port ||
-                (s->binding.tuple.local && tuple.local != s->binding.tuple.local))
+        }
+        // Input may have been queued using a listener hint before its final ACK
+        // published a full tuple. Revalidate that exact listener-child lineage;
+        // never deliver a stale endpoint hint to an unrelated reused tuple.
+        Binding expanded;
+        if (directory_.lookup(tuple, expanded) && !expanded.listener && expanded.owner == owner_) {
+            auto* child = find(expanded.endpoint);
+            if (child && child->parent == endpoint && synchronize(*child) && child->connection &&
+                child->binding.tuple == tuple) {
+                if (stale_hints_ != UINT64_MAX)
+                    ++stale_hints_;
+                child->tcp().input(segment, now);
                 return;
+            }
+        }
+        // A listener publication is immutable in identity. Handshake work may
+        // run on any flow owner; only its bounded accept ledger is shared.
+        auto listener = directory_.listener(endpoint, tuple);
+        if (listener && !listener->closed()) {
             if (auto* entry = cache_.acknowledged(tuple, segment)) {
-                if (entry->listener != endpoint || queued(*s) >= s->backlog)
+                if (entry->listener != endpoint || !entry->ticket.active())
                     return;
                 auto* child = allocate();
                 if (!child)
                     return;
                 child->binding.tuple = tuple;
-                child->binding.reuse = s->binding.reuse;
-                child->keepalive = s->keepalive;
-                child->nodelay = s->nodelay;
+                const unsigned policy = entry->ticket.policy();
+                child->keepalive = policy & (1u << 8);
+                child->nodelay = policy & (1u << 9);
+                child->binding.reuse = policy & (1u << 10);
                 if (directory_.child(endpoint, child->binding)) {
                     destroy(*child);
                     return;
@@ -544,12 +595,26 @@ public:
                 }
                 connection(*child, entry->iss);
                 child->tcp().established(entry->syn_segment(), segment);
+                child->admission = static_cast<Listener::Ticket&&>(entry->ticket);
                 cache_.erase(*entry);
                 child->tcp().input(segment, now);
+                if (!child->admission.complete(child->binding.endpoint, tuple, child->order))
+                    destroy(*child, true);
+                else {
+                    if (expanded_ != UINT64_MAX)
+                        ++expanded_;
+                    if (tokens_.owner(endpoint) != owner_ && remote_listener_ != UINT64_MAX)
+                        ++remote_listener_;
+                }
             } else if ((segment.header.flags & (syn | ack | rst | fin)) == syn) {
-                const auto count = queued(*s);
-                cache_.insert(endpoint, count < s->backlog ? s->backlog - count : 0, tuple, segment,
-                              transport_.random(), now, transport_);
+                if (cache_.find(tuple))
+                    cache_.insert(endpoint, 64, tuple, segment, 0, now, transport_);
+                else {
+                    auto ticket = Listener::reserve(listener);
+                    if (ticket)
+                        cache_.insert(endpoint, 64, tuple, segment, transport_.random(), now,
+                                      transport_, static_cast<Listener::Ticket&&>(ticket));
+                }
             } else if ((segment.header.flags & ack) && !(segment.header.flags & rst)) {
                 if (now - reset_epoch_ >= second) {
                     resets_ = 0;
@@ -572,8 +637,7 @@ public:
                     segment.header.sequence == entry->irs + 1)
                     cache_.erase(*entry);
             }
-        } else if (s->connection && s->binding.tuple == tuple)
-            s->tcp().input(segment, now);
+        }
     }
 
     void error(uint64_t endpoint, const Tuple& tuple, uint32_t sequence, unsigned value,
@@ -583,11 +647,24 @@ public:
             s->tcp().path_error(sequence, value, mtu);
     }
 
+    bool is_listener(uint64_t endpoint) {
+        auto* s = find(endpoint);
+        return s && bool(s->listener);
+    }
+
+    uint64_t next_deadline() {
+        uint64_t result = cache_.next_deadline();
+        for (auto& s : sockets_)
+            if (s.used && s.connection && s.tcp().next_deadline() < result)
+                result = s.tcp().next_deadline();
+        return result;
+    }
+
     template <class Publish> void tick(uint64_t now, Publish publish) {
         now_ = now;
         cache_.tick(now, transport_);
         for (auto& s : sockets_) {
-            if (!s.used)
+            if (!s.used || !synchronize(s))
                 continue;
             if (s.connection)
                 s.tcp().tick(now);

@@ -174,8 +174,9 @@ bool run(Work& work) {
             if (!provider) {
                 return false;
             }
-            devices[i] =
-                memory::map_device({functions[i]->bars[0] & ~15ull}, provider->kernel_pages);
+            uint64_t physical;
+            if (!provider->register_address(*functions[i], physical)) return false;
+            devices[i] = memory::map_device({physical}, provider->kernel_pages);
             if (!devices[i].base || !units[i]->attach(domains[i], scopes[i]) ||
                 !units[i]->block(domains[i])) {
                 return false;

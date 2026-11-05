@@ -34,6 +34,7 @@ test-userspace test-user-irqs:
 	  --require 'servicefs: scoped private clones, provider retirement and stale replacement passed' \
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
+	  --require 'userspace: thread affinity identity, authority, inheritance and placement passed' \
 	  --require 'userspace: filesystem context thread/fork/exec ownership passed' \
 	  --require 'userspace: mount namespace handles, switching, inheritance and helper retirement passed' \
 	  --require 'userspace: checked copies/boundaries/COW/fork/exec/signals/protection passed' \
@@ -2016,10 +2017,11 @@ $(BUILD_DIR)/tests/e1000_queue_test: tests/e1000_queue_test.cpp userspace/servic
 test: test-e1000-queue
 
 .PHONY: nic-multi-images test-nic-multi test-nic-multi-uefi
+NIC_TEST_CPUS ?= 2
 nic-multi-images: check-qemu
 	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/nic-multi" IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 NIC_LAB=0 NIC_BOOT_TEST=1 NIC_MULTI_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-nic-multi test-nic-multi-uefi: nic-multi-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --multi $(if $(filter 1,$(NIC_TEST_MULTI_UNIT)),--multi-unit) --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-multi/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-multi/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --multi --owners "$(NETWORK_OWNERS)" --cpus "$(NIC_TEST_CPUS)" $(if $(filter 1,$(NIC_TEST_MULTI_UNIT)),--multi-unit) --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-multi/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-multi/results"
 
 .PHONY: test-network-nic-transport
 test: test-network-nic-transport
@@ -2105,3 +2107,82 @@ test-network-tcp-linux: nic-multi-images
 	unshare -Urn $(PYTHON) tools/nic_test.py --normal --multi --vendor "$(IOMMU_TEST_VENDOR)" --tcp-peer linux --disk "$(BUILD_DIR)/nic-multi/images/tunix.img" --output "$(BUILD_DIR)/nic-multi/linux-results"
 test-network-tcp-freebsd: nic-multi-images prepare-network-freebsd-peer
 	$(PYTHON) tools/nic_test.py --normal --multi --vendor "$(IOMMU_TEST_VENDOR)" --tcp-peer freebsd --tcp-peer-directory "$(BUILD_DIR)/network-peers" --disk "$(BUILD_DIR)/nic-multi/images/tunix.img" --output "$(BUILD_DIR)/nic-multi/freebsd-results"
+
+.PHONY: test-network-direct
+test: test-network-direct
+test-network-direct: $(BUILD_DIR)/tests/network_direct_test
+	$<
+$(BUILD_DIR)/tests/network_direct_test: tests/network_direct_test.cpp userspace/services/network/direct/owner.hpp include/tunix/network_direct.hpp include/tunix/network_socket.hpp include/tunix/service_io.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-owner-ids
+test: test-network-owner-ids test-network-placement-runner test-network-tcp-directory test-network-listener
+.PHONY: test-network-listener
+test-network-listener: $(BUILD_DIR)/tests/network_listener_test
+	$<
+$(BUILD_DIR)/tests/network_listener_test: tests/network_listener_test.cpp userspace/services/network/tcp/listener.hpp userspace/services/network/tcp/tuple.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+.PHONY: test-network-tcp-directory
+test-network-tcp-directory: $(BUILD_DIR)/tests/network_tcp_directory_test
+	$<
+$(BUILD_DIR)/tests/network_tcp_directory_test: tests/network_tcp_directory_test.cpp $(wildcard userspace/services/network/tcp/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+.PHONY: test-network-placement-runner
+test-network-placement-runner:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/network_placement_runner_test.py
+test-network-owner-ids: $(BUILD_DIR)/tests/network_owner_ids_test
+	$<
+$(BUILD_DIR)/tests/network_owner_ids_test: tests/network_owner_ids_test.cpp userspace/services/network/socket_ids.hpp userspace/services/network/owner_matrix.hpp userspace/services/network/owner_queue.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-virtio-split-queue
+test: test-virtio-split-queue
+test-virtio-split-queue: $(BUILD_DIR)/tests/virtio_split_queue_test
+	$<
+$(BUILD_DIR)/tests/virtio_split_queue_test: tests/virtio_split_queue_test.cpp userspace/services/nic/virtio/split_queue.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-virtio-pci
+test: test-virtio-pci
+test-virtio-pci: $(BUILD_DIR)/tests/virtio_pci_test
+	$<
+$(BUILD_DIR)/tests/virtio_pci_test: tests/virtio_pci_test.cpp kernel/include/kernel/virtio_pci.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-nic-queue-layout
+test: test-nic-queue-layout
+test-nic-queue-layout: $(BUILD_DIR)/tests/nic_queue_layout_test
+	$<
+$(BUILD_DIR)/tests/nic_queue_layout_test: tests/nic_queue_layout_test.cpp kernel/include/kernel/nic_queue_layout.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-virtio-pair
+test: test-virtio-pair
+test-virtio-pair: $(BUILD_DIR)/tests/virtio_pair_test
+	$<
+$(BUILD_DIR)/tests/virtio_pair_test: tests/virtio_pair_test.cpp userspace/services/nic/virtio/pair.hpp userspace/services/nic/virtio/split_queue.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-device-message
+test: test-device-message
+test-device-message: $(BUILD_DIR)/tests/device_message_test
+	$<
+$(BUILD_DIR)/tests/device_message_test: tests/device_message_test.cpp kernel/include/kernel/device_message.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-device-provider-bar
+test: test-device-provider-bar
+test-device-provider-bar: $(BUILD_DIR)/tests/device_provider_bar_test
+	$<
+$(BUILD_DIR)/tests/device_provider_bar_test: tests/device_provider_bar_test.cpp kernel/include/kernel/device_provider.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

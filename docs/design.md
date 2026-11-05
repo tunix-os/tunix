@@ -16,7 +16,8 @@ link to the terminal. Applications retain ordinary terminal descriptors.
 is CPU-local EEVDF; `SCHED_POLICY=fifo` retains the original comparison policy.
 Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback for unknown
 topology; placement now prefers idle physical cores and applies bounded LLC affinity.
-NUMA placement and SMT capacity weighting remain deferred. Performance-only scheduler diagnostics and
+Native [thread affinity](thread-affinity.md) permits same-process placement within
+an immutable process CPU ceiling. NUMA placement and SMT capacity weighting remain deferred. Performance-only scheduler diagnostics and
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
 An opt-in [kernel block layer](storage.md) with AHCI and [NVMe](nvme.md) backends now supports isolated virtual
@@ -33,7 +34,7 @@ see [writable filesystems](writable-filesystems.md).
 
 [Service-backed libc dispatch](service-dispatch.md) shares bounded binding
 lifetime, checked copies and explicit completion outcomes between terminal I/O
-and a scoped echo-stream qualification service. Real descriptors and native
+Internet sockets and a scoped echo-stream qualification service. Real descriptors and native
 syscall semantics remain authoritative. The accompanying
 [authority audit](service-authority-audit.md) records consolidation and limits.
 

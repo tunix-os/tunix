@@ -2,6 +2,8 @@
 #include <kernel/storage_faults.hpp>
 #include <kernel/device_contract.hpp>
 #include <kernel/device_event.hpp>
+#include <kernel/device_message.hpp>
+#include <kernel/virtio_pci.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/pci_laboratory.hpp>
@@ -45,12 +47,10 @@ struct Device {
     bool denial_reported = false; // Bounded boot-long diagnostic, controller submission held.
     iommu::Domain* domain = nullptr;
     Controller* controller = nullptr; // Immutable, boot-owned engine binding.
-    memory::DeviceMapping config{}, mmio{};
+    memory::DeviceMapping config{}, mmio{}, message_table{};
     uint64_t physical = 0;
     volatile uint16_t* command = nullptr;
-    volatile uint16_t* msi = nullptr;
-    volatile uint32_t* address = nullptr;
-    volatile uint16_t* data = nullptr;
+    MessageRegisters message_registers;
     irq::Message message;
     Grant* grant = nullptr;  // Membership owns a reference under catalog_lock.
     Grant* routed = nullptr; // BSP IRQ exclusion; lives until message retirement.
@@ -256,14 +256,24 @@ bool review_member(void* context, uint64_t record, const pci::Function& f,
     const auto* acquired = pci::fixture_acquisition(authority.epoch, record);
     if (!acquired || !acquired->count || acquired->owner != record + 1 ||
         device->domain->requester != entry.requester || device->domain->attached ||
-        (*device->command & 4) || (*device->msi & 1) ||
+        (*device->command & 4) || !device->message_registers.masked() ||
         !device->provider->quiescent(regs(*device))) {
         return false;
     }
-    const auto& extent = acquired->extents[0];
-    if (extent.index || extent.io || extent.wide || extent.prefetch ||
-        extent.range.begin != device->physical ||
-        extent.range.end - extent.range.begin != device->provider->bar0_bytes) {
+    const pci::Bar* selected = nullptr;
+    for (size_t i = 0; i < acquired->count; ++i)
+        if (acquired->extents[i].index == device->provider->register_bar) {
+            if (selected) return false;
+            selected = &acquired->extents[i];
+        }
+    uint64_t physical;
+    if (!selected || !device->provider->register_address(f, physical) ||
+        physical != device->physical) return false;
+    const auto& extent = *selected;
+    if (extent.io || extent.wide != device->provider->register_wide ||
+        extent.prefetch != device->provider->register_prefetch ||
+        extent.range.begin != physical ||
+        extent.range.end - extent.range.begin != device->provider->register_bytes) {
         return false;
     }
     for (size_t i = 0; i < acquired->count; ++i) {
@@ -314,8 +324,7 @@ bool review_member(void* context, uint64_t record, const pci::Function& f,
 
 void mask(Device& d) {
     d.provider->mask(regs(d));
-    *d.msi &= ~1u;
-    (void)*d.msi;
+    d.message_registers.mask();
 }
 
 bool master(Device& d, bool enable) {
@@ -1177,7 +1186,9 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             revoke(g);
             return -TU_EIO;
         }
-        const auto space = c.engine->admission(3 * (arena_pages(d) + 2));
+        constexpr unsigned batch_pages = TUNIX_DEVICE_DMA_BATCH_PAGES;
+        const unsigned first = arena_pages(d) < batch_pages ? arena_pages(d) : batch_pages;
+        const auto space = c.engine->admission(3 * (first + 2));
         if (space == iommu::QueueSpace::busy) {
             return -TU_EAGAIN; // No lifecycle/table/hardware publication yet.
         }
@@ -1200,7 +1211,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             !c.engine->prepare(*d.domain, &completion)) {
             uncertain();
         }
-        for (unsigned page = 0; page < arena_pages(d); ++page) {
+        for (unsigned page = 0; page < first; ++page) {
             if (!c.engine->map(*d.domain, d.provider->policy->limits.iova.begin + page * 4096,
                                g.physical + page * 4096, true, true, &completion)) {
                 uncertain();
@@ -1209,6 +1220,40 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     }
     if (!c.engine->wait(completion)) {
         uncertain();
+    }
+    // Larger queue arenas must not reserve more invalidation descriptors than
+    // the hardware queue can contain. Each bounded batch is fenced before the
+    // next admission. BME stays disabled throughout; CPU aliases are still inert.
+    for (unsigned first = TUNIX_DEVICE_DMA_BATCH_PAGES; first < arena_pages(d);) {
+        const unsigned remaining = arena_pages(d) - first;
+        const unsigned count = remaining < TUNIX_DEVICE_DMA_BATCH_PAGES
+            ? remaining : TUNIX_DEVICE_DMA_BATCH_PAGES;
+        const auto deadline = clock::now() + 1000000000;
+        bool submitted = false;
+        while (!submitted) {
+            if (!admission(g) || clock::now() >= deadline) {
+                // All prior batches are acknowledged. Ordinary cancellation or
+                // queue pressure can use normal retirement, never guessed reuse.
+                if (!g.lifecycle.finish(g.publication)) uncertain();
+                revoke(g);
+                return -TU_EAGAIN;
+            }
+            {
+                Lock unit(c.engine->submission_mutex());
+                const auto space = c.engine->admission(3 * count);
+                if (space == iommu::QueueSpace::invalid) uncertain();
+                if (space == iommu::QueueSpace::ready) {
+                    for (unsigned page = first; page < first + count; ++page)
+                        if (!c.engine->map(*d.domain,
+                            d.provider->policy->limits.iova.begin + page * 4096,
+                            g.physical + page * 4096, true, true, &completion)) uncertain();
+                    submitted = true;
+                }
+            }
+            if (!submitted) thread::sleep_until(clock::now() + 1000000);
+        }
+        if (!c.engine->wait(completion)) uncertain();
+        first += count;
     }
     if (!master(d, true)) {
         if (!g.lifecycle.finish(g.publication)) {
@@ -1255,10 +1300,9 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     if (!c.engine->wait(completion)) {
         uncertain();
     }
-    d.address[0] = c.engine->message_address(g.device);
-    d.address[1] = 0;
-    *d.data = c.engine->message_data(g.device);
-    *d.msi &= ~0x71u;
+    if (!d.message_registers.program(c.engine->message_address(g.device),
+                                     c.engine->message_data(g.device)))
+        uncertain();
     // No fallible user copy after any hardware publication. A cancellation
     // transfers the admitted transaction to the preallocated cleanup record.
     if (!g.lifecycle.finish(g.publication)) {
@@ -1296,8 +1340,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         }
         g.event_active = true;
         g.status_phase = TUNIX_DEVICE_ACTIVE;
-        *d.msi |= 1;
-        (void)*d.msi;
+        if (!d.message_registers.arm()) uncertain();
         d.provider->arm(regs(d));
     }
     return 0;
@@ -1436,8 +1479,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 if (!g.event.acknowledge(request.argument)) {
                     return -TU_EINVAL;
                 }
-                *d.msi |= 1;
-                (void)*d.msi;
+                if (!d.message_registers.arm()) uncertain();
                 d.provider->arm(regs(d));
                 if (d.provider->pending(regs(d))) {
                     mask(d);
@@ -1493,7 +1535,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         uint64_t address;
         d.provider = reviewed_provider(f);
         if (!ecam || !d.record || !d.provider || !valid_policy(*d.provider->policy) ||
-            d.provider->policy->region_count != 1 || d.provider->policy->regions[0].bar ||
+            d.provider->policy->region_count != 1 ||
+            d.provider->policy->regions[0].bar != d.provider->register_bar ||
             !d.provider->policy->regions[0].writable ||
             d.provider->policy->limits.dma_bytes % 4096 || arena_pages(d) > 8 ||
             !pci::ecam_address(*ecam, f.address, 0, 4, address) || domains[i].attached) {
@@ -1502,18 +1545,51 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         d.domain = &domains[i];
         d.config = memory::map_device({address}, 1);
         d.mmio = mmio[i];
-        d.physical = f.bars[0] & ~15ull;
-        if (!d.config.base) {
+        if (!d.config.base || !d.provider->register_address(f, d.physical)) {
             return false;
         }
         auto* config = static_cast<uint8_t*>(d.config.base);
-        const auto cap = f.capabilities[pci::msi];
         d.command = reinterpret_cast<volatile uint16_t*>(config + 4);
-        d.msi = reinterpret_cast<volatile uint16_t*>(config + cap + 2);
-        d.address = reinterpret_cast<volatile uint32_t*>(config + cap + 4);
-        d.data = reinterpret_cast<volatile uint16_t*>(config + cap + 12);
-        if (!cap || !(*d.msi & 128) || (*d.msi & 1) || (*d.command & 4)) {
-            return false;
+        if (*d.command & 4) return false;
+        if (d.provider->message_msix) {
+            // Initial modern virtio provider: all resources were acquired by
+            // the reviewed virtual handoff. Parse the actual capability chain;
+            // device IDs alone cannot authorize a notify or MSI-X mapping.
+            const auto* acquired = pci::fixture_acquisition(pci::platform_catalog().epoch, d.record);
+            if (!acquired || acquired->owner != d.record + 1) return false;
+            virtio::Bar bars[6]{};
+            for (size_t n = 0; n < acquired->count; ++n) {
+                const auto& extent = acquired->extents[n];
+                if (extent.index >= 6 || bars[extent.index].bytes) return false;
+                bars[extent.index] = {extent.range.end - extent.range.begin, !extent.io};
+            }
+            uint8_t snapshot[256];
+            const auto* volatile_config = reinterpret_cast<volatile uint8_t*>(config);
+            for (unsigned n = 0; n < sizeof(snapshot); ++n) snapshot[n] = volatile_config[n];
+            virtio::Layout layout;
+            if (!virtio::parse(snapshot, bars, layout) ||
+                layout.msix_capability != f.capabilities[pci::msix]) return false;
+            // Keep the first provider's MSI-X table in the reviewed BAR1 page.
+            // Wider layouts require an explicit acquisition/provider extension.
+            if (layout.msix_table.bar != 1 || layout.msix_pending.bar != 1 ||
+                (f.bars[1] & 15) || !f.bars[1] || layout.msix_table.offset ||
+                layout.msix_table.bytes > 4096 ||
+                uint64_t(layout.msix_pending.offset) + layout.msix_pending.bytes > 4096)
+                return false;
+            const auto& region = d.provider->policy->regions[0];
+            if (layout.notify.bar != region.bar || layout.notify.offset != region.offset ||
+                layout.notify.bytes != region.bytes) return false;
+            d.message_table = memory::map_device({f.bars[1]}, 1);
+            if (!d.message_table.base || !d.message_registers.initialize_msix(
+                reinterpret_cast<volatile uint16_t*>(config + layout.msix_capability + 2),
+                static_cast<volatile uint32_t*>(d.message_table.base), layout.vectors, 0))
+                return false;
+        } else {
+            const auto cap = f.capabilities[pci::msi];
+            if (!cap || !d.message_registers.initialize_msi(
+                    reinterpret_cast<volatile uint16_t*>(config + cap + 2),
+                    reinterpret_cast<volatile uint32_t*>(config + cap + 4),
+                    reinterpret_cast<volatile uint16_t*>(config + cap + 12))) return false;
         }
     }
     for (unsigned i = 0; i < controller_count; ++i) {

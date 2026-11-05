@@ -101,8 +101,8 @@ fallback permission. SEND EAGAIN guarantees no datagram was accepted.
 A TCP accepted child receives a fresh service endpoint ID before its kernel FD
 cookie exists. ACCEPT carries that reserved kernel cookie; commit binds it and
 makes the child callable. Service endpoint IDs share a nonwrapping allocator
-across UDP/TCP and encode the two-owner placement. The kernel cookie remains an
-independent authority stamp; a matching endpoint with a wrong cookie is rejected.
+across UDP/TCP and encode the startup-fixed logical owner layout (1/2/4/8/16
+owners). The kernel cookie remains an independent authority stamp; a matching endpoint with a wrong cookie is rejected.
 
 TCP receive reuses the 16-byte Datagram envelope for peer Address and byte count,
 with flags=0 and original_length equal to the copied stream prefix. It does not
@@ -112,3 +112,23 @@ TCP's prepaid send/receive buffers are 32 KiB and initially read-only options;
 UDP retains its reviewed adjustable limits. SO_KEEPALIVE and TCP_NODELAY are
 inherited by accepted children. New TCP connections use Nagle aggregation unless
 TCP_NODELAY is set; retransmission and close-tail flushing bypass Nagle.
+
+## Direct data attachment
+
+N6 adds kernel-only `attach_direct` / `detach_direct` commands to the copied
+provider envelope. They bind exact endpoint/cookie/incarnation identities to
+kernel-created mappings; shared clients cannot submit these operations. The
+provider's direct ledger admits only data and lease decisions and stamps its
+private socket requests from that attachment. Request IDs use the high half of
+the nonrecycled namespace; kernel RPC IDs remain in the low half.
+
+See @ref md_docs_2network-direct "Direct socket I/O" for page layout, batches,
+checked copies, timeout/no-replay policy and lifetime. Provider `unbind_provider`
+permanently closes the incarnation after workers join and before their mapping
+ledgers are freed. This does not select or authorize a replacement provider.
+
+A receive lease permits SEND but temporarily refuses another RECEIVE with EAGAIN.
+Other controls receive EBUSY with `rejected_no_effect`; the kernel waits for the
+exact reply's state sequence to advance and retries only that proven-unaccepted
+command. This internal refusal is distinct from an ordinary completed error and
+must not become a generic replay policy. ACK/cancel bypass the lease gate.

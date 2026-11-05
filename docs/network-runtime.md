@@ -156,3 +156,62 @@ capability delegation, live DMA retirement and concurrent NIC qualification use
 `test-nic-multi[-uefi]`; see [the protected transport](nic.md#protected-shared-transport).
 `test-network-nic-transport` additionally runs the production driver control/owner
 loop under ASan/UBSan with injected hardware errors and malformed retirement.
+
+## Socket owner placement
+
+`NETWORK_OWNERS=1|2|4|8|16` chooses the signed network runtime's fixed startup
+layout (default two). Endpoint identities encode logical owners using this same
+layout across UDP, TCP and direct I/O dispatch. It cannot change within a provider
+incarnation. Socket owners and interfaces are independent: one socket owner with
+two NICs retains a second I/O-only worker. Live redistribution of established
+connections is not implemented.
+
+The private `OwnerMatrix` allocates bounded SPSC lanes for the actual worker
+count before publication. Each row has one producer, each column one consumer;
+shutdown joins all producers/consumers, drains packet pins and closes pools before
+freeing lane storage. No packet-path allocation resizes the topology.
+
+Workers use the [same-process affinity API](thread-affinity.md) to select CPUs
+from the creator's allowed mask and check actual RDTSCP execution before readiness.
+This round-robin placement is startup policy, not ownership or a performance claim.
+`test-nic-multi NETWORK_OWNERS=16 NIC_TEST_CPUS=16 IOMMU_TEST_VENDOR=amd` runs
+functional multithread coverage; the runner rejects missing, duplicate or invalid
+placement records for the initial and restarted service. Host pinning, workload
+balance and multiqueue measurements remain separate N7 work.
+[Distributed SYN/accept ownership](network-tcp.md) is implemented. A single e1000e RX/TX group is still an interface throughput bottleneck.
+
+`test-network-owner-ids` covers all layouts and concurrent ownership transfer on
+every active lane under ASan/UBSan. `test-network-placement-runner` rejects
+incomplete functional placement evidence. These tests do not qualify throughput.
+
+
+## Runtime wake and timer contract
+
+Each worker owns a private `CompletionNotification`, initialized before starting
+any producer. Capture precedes queue inspection. Successful cross-owner enqueue,
+command publication, returned output credit and final packet-pin release notify
+the destination after publishing state. Packet-pool callbacks run outside the
+metadata mutex and their targets outlive every pin. Listener accept/close changes
+also wake remote ticket owners. All threads join before notification unmapping.
+
+An idle worker combines its private event, NIC control-FD readiness and the earliest
+TCP/SYN-cache, ARP, fragment or direct-offer deadline. Idle established TCP sockets
+have no periodic timer. Local delivery created behind a scan requests another turn;
+a past-due output retry uses a bounded one-millisecond deadline if backpressured.
+NIC hints are drained in bounded batches, and transport kicks occur only after SQ
+publication or CQ consumption. No idle kick/response loop is required.
+
+The signed provider captures a kernel-owned advisory broker generation before
+requesting direct-binding scans and fetching copied work. Waiting rechecks that
+generation and provider incarnation. Direct clients cannot write the private
+aggregate: their existing checked binding kick advances the kernel generation.
+A generation captured after a kick must still request a scan before parking.
+The aggregate currently covers all registered network providers; unrelated changes
+can cause a bounded rescan but grant no authority. Generation exhaustion fails
+explicitly. Dispatcher command-lane backpressure uses a separate private event.
+
+The shared-event helper performs the existing capability-qualified hardware brief
+wait followed by combined kernel parking. Normal execution selects libc AUTO;
+explicit backend measurements still require common-TSC/CPL3 qualification and
+hardware-attempt counters. Runtime idle counters report actual parks and timed
+parks; they alone do not prove WAITPKG/MWAITX execution or performance.

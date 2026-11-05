@@ -1,7 +1,9 @@
 # Native FreeBSD-derived network service implementation plan
 
-Status: N0–N5 are implemented and qualified within their documented bounded profiles.
-N6 direct application I/O, N7 performance qualification and N8 deployment remain.
+Status: N0–N6 are implemented and qualified within their documented bounded profiles.
+N7 scaling/performance work is in progress; N8 deployment remains.
+Active N7 checkpoints and the approved affinity policy are in
+`docs/network-scaling-work.md`.
 The implementation follows the approved many-owner FreeBSD-derived direction,
 replacing the initial lwIP proposal. Stages 0–5 of libc work remain independent.
 
@@ -412,7 +414,24 @@ wrap; real Linux and checksum-pinned FreeBSD 15.0-RELEASE peers exchange validat
 streams across both interfaces and service replacement. Required-MWAITX/AUTO/masked
 service execution, UEFI service launch and stream-service regressions also pass.
 Fixed buffers, bounded cache/backlog, copied brokerage and the idle polling loop
-are explicit limits, not scalable throughput evidence. N6–N8 remain separate.
+are explicit limits, not scalable throughput evidence. N7/N8 remain separate; N6 supplies the direct adapter below.
+
+N6 adds the built-in socket adapter, common process-bound network mapping pool,
+owner-side private snapshots and four-chunk TCP write batches. Receive offers
+include checked payload/address/header copies; cancellation preserves data only
+on confirmation, and unknown published operations never replay. Large UDP sends
+and receive buffers retain the copied path without added truncation. Kernel-only
+attachment stamps identities and rights; provider unbinding closes mappings before
+owner destruction. Contracts and exact limits live in [Direct socket I/O](network-direct.md).
+
+N6 qualification passed the full host suite; all eight BIOS/UEFI × AMD-Vi/VT-d ×
+one/two-engine network profiles; Linux and pinned FreeBSD peers; native userspace;
+required-MWAITX/AUTO/masked waits; BIOS/UEFI stream and UEFI service launch; USB shell
+on both IOMMUs; and writable ext2-root boot. Live tests require actual shared
+sequence progress and four-chunk TCP completion, including failed copies, raw fork,
+shared VM/files, rights, competing copied controls and paused-provider no-replay.
+Doxygen builds without warnings. This is functional coverage, not N7 throughput
+or physical NIC qualification.
 
 Each milestone ends with tests, concise contract documentation and a reviewable
 commit. Integration work is intentionally larger than the earlier Stage 6 plan.

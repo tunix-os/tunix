@@ -4,6 +4,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/ram_copy.hpp>
 #include <tunix/network_socket.hpp>
+#include <tunix/network_direct.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
 
@@ -14,6 +15,18 @@ constexpr unsigned providers_count = 4, endpoints_count = 128, slots_count = 32;
 SpinLock lock;
 thread::WaitQueue events;
 uint64_t next_endpoint = 1, next_request = 1;
+// Kernel-owned advisory generation, never writable by clients. It intentionally
+// covers all providers: a spurious scan grants no authority. Saturation fails
+// enrollment rather than wrapping a waiter into an indistinguishable epoch.
+uint64_t event_sequence = 1;
+
+void signal_provider() {
+    auto value = __atomic_load_n(&event_sequence, __ATOMIC_RELAXED);
+    while (value != INT64_MAX &&
+           !__atomic_compare_exchange_n(&event_sequence, &value, value + 1, false,
+                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+    events.wake_all();
+}
 
 struct Provider {
     user::Process* process = nullptr;
@@ -55,14 +68,17 @@ Provider* provider(uint64_t identity) {
 
 void notify() {
     events.wake_all();
+    bindings.wake();
     for (auto& e : endpoints)
         e.poll.notify();
 }
 
 void disconnect(uint64_t identity) {
+    bindings.disconnected(identity);
     if (auto* p = provider(identity)) {
         p->active = false;
-        p->process = nullptr;
+        // Keep the one-shot claim until role retirement. Otherwise another
+        // provider could reuse this slot and let the old incarnation bind again.
     }
     for (auto& slot : slots)
         if (slot.used && slot.message.request.incarnation == identity) {
@@ -80,7 +96,7 @@ bool completed(void* p) {
     return static_cast<Slot*>(p)->done;
 }
 
-long call(Endpoint& endpoint, wire::Message& message) {
+long call_once(Endpoint& endpoint, wire::Message& message) {
     Slot* slot = nullptr;
     {
         LockedIrq guard(lock);
@@ -93,7 +109,7 @@ long call(Endpoint& endpoint, wire::Message& message) {
             }
         if (!slot)
             return -TU_ENOBUFS; // Broker capacity exhausted before publication.
-        if (!next_request)
+        if (!next_request || next_request >= (uint64_t(1) << 63))
             return -TU_EOVERFLOW;
         message.request.abi_version = wire::version;
         message.request.request = next_request++;
@@ -106,7 +122,7 @@ long call(Endpoint& endpoint, wire::Message& message) {
         slot->used = true;
         slot->done = slot->fetched = false;
     }
-    events.wake_all();
+    signal_provider();
     const auto waited = events.wait(completed, slot, clock::now() + 5000000000ull);
     long result;
     {
@@ -121,6 +137,42 @@ long call(Endpoint& endpoint, wire::Message& message) {
     }
     notify();
     return result;
+}
+
+// Direct receive leases live outside the mediated operation mutex. A copied
+// control request may wait for that exact owner's publication to advance, but
+// only after the provider explicitly proves that its rejected command had no
+// effects. Direct ACK/cancel never needs this mutex and can release the lease.
+long call(Endpoint& endpoint, wire::Message& message) {
+    const auto deadline = clock::now() + 5000000000ull;
+    for (;;) {
+        const auto result = call_once(endpoint, message);
+        if (result != -TU_EBUSY || message.reply.outcome != wire::Outcome::rejected_no_effect)
+            return result;
+
+        struct State {
+            Endpoint* endpoint;
+            uint64_t sequence;
+        } state{&endpoint, message.state_sequence};
+
+        const auto changed = [](void* pointer) {
+            const auto& state = *static_cast<State*>(pointer);
+            LockedIrq guard(lock);
+            return !provider(state.endpoint->provider) || state.endpoint->closing ||
+                   state.endpoint->ready_sequence > state.sequence;
+        };
+        user::InterruptWait registration(events);
+        const auto waited = events.wait(changed, &state, deadline, true);
+        if (waited != thread::WaitResult::ready)
+            return waited == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EAGAIN;
+        {
+            LockedIrq guard(lock);
+            if (!provider(endpoint.provider) || endpoint.closing)
+                return -TU_EIO;
+        }
+        if (clock::now() >= deadline)
+            return -TU_EAGAIN;
+    }
 }
 
 long finish(Endpoint& endpoint, wire::Message& message, bool success) {
@@ -196,6 +248,7 @@ void release(vfs::File& file) {
         if (!e.remote || !provider(e.provider))
             e.used = false;
     }
+    signal_provider(); // Prepaid final RELEASE is new provider work.
     notify();
 }
 
@@ -421,6 +474,83 @@ long allocate_endpoint(uint64_t context, uint32_t uid, unsigned kind, Endpoint*&
     return 0;
 }
 
+// Only lifecycle RPC uses this prepaid envelope, under the backend authority
+// mutex. Withdrawal remains allocation-free even when heap admission fails.
+thread::Mutex binding_authority;
+wire::Message binding_message;
+
+bool eligible(user::Process&, vfs::File& file) {
+    auto& e = *static_cast<Endpoint*>(file.context);
+    LockedIrq guard(lock);
+    return e.alive && !e.closing && e.remote && provider(e.provider);
+}
+
+user::Space* pin_owner(vfs::File& file, uint64_t& incarnation) {
+    auto& e = *static_cast<Endpoint*>(file.context);
+    LockedIrq guard(lock);
+    auto* p = provider(e.provider);
+    if (!p || !p->process || e.closing)
+        return nullptr;
+    incarnation = p->incarnation;
+    user::retain_space(*p->process->space);
+    return p->process->space;
+}
+
+long attach(vfs::File& file, uint64_t identity, uint64_t incarnation,
+            const uintptr_t (&addresses)[3]) {
+    auto& e = *static_cast<Endpoint*>(file.context);
+    if (e.provider != incarnation)
+        return -TU_EIO;
+    binding_message = {};
+    binding_message.request.operation = wire::Operation::attach_direct;
+    const ::network::direct::Attachment a{addresses[0], addresses[1], addresses[2],
+                                          identity,     e.type,       0};
+    x86::copy_ram(binding_message.data, &a, sizeof(a));
+    binding_message.request.payload_bytes = sizeof(a);
+    const auto result = call(e, binding_message);
+    const auto& reply = binding_message.reply;
+    return result ? result
+                  : (reply.outcome == wire::Outcome::completed && !reply.token && !reply.result &&
+                             !reply.payload_bytes
+                         ? 0
+                         : -TU_EIO);
+}
+
+bool detach(vfs::File& file, uint64_t identity, uint64_t incarnation) {
+    auto& e = *static_cast<Endpoint*>(file.context);
+    if (e.provider != incarnation)
+        return false;
+    binding_message = {};
+    binding_message.request.operation = wire::Operation::detach_direct;
+    binding_message.request.argument[0] = identity;
+    const auto result = call(e, binding_message);
+    const auto& reply = binding_message.reply;
+    return !result && reply.outcome == wire::Outcome::completed && !reply.token && !reply.result &&
+           !reply.payload_bytes;
+}
+
+const service_binding::Backend binding_backend{
+    TU_INTERFACE_NETWORK,
+    [] {
+        if (!binding_authority.lock())
+            debug::panic("network", "binding gate outside thread");
+    },
+    [] { binding_authority.unlock(); },
+    matches,
+    eligible,
+    pin_owner,
+    attach,
+    detach,
+    [](uint64_t incarnation, uint32_t* open) {
+        LockedIrq guard(lock);
+        if (!provider(incarnation))
+            return false;
+        __atomic_store_n(open, 1u, __ATOMIC_RELEASE);
+        return true;
+    },
+    [] { signal_provider(); },
+    [](const vfs::File& file) { return static_cast<Endpoint*>(file.context)->type; }};
+
 struct Pinned {
     vfs::File* file = nullptr;
     long error;
@@ -437,6 +567,8 @@ struct Pinned {
 };
 }
 
+constinit service_binding::Pool bindings{binding_backend};
+
 bool matches(const vfs::File& file) {
     return file.operations == &operations;
 }
@@ -450,8 +582,10 @@ void retire(user::Process& process) {
     {
         LockedIrq guard(lock);
         for (auto& p : providers)
-            if (p.process == &process)
+            if (p.process == &process) {
                 disconnect(p.incarnation);
+                p.process = nullptr; // Role loss precedes Process destruction.
+            }
     }
     notify();
 }
@@ -483,8 +617,33 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         user::put(*target);
         return result;
     }
-    if (scope || user::active_service_role(process) != service_image::Role::network)
+    if (user::active_service_role(process) != service_image::Role::network)
         return -TU_EPERM;
+    if (command == unsigned(wire::Control::capture_event) ||
+        command == unsigned(wire::Control::wait_event)) {
+        if (address || (command == unsigned(wire::Control::capture_event) && scope) ||
+            scope >= INT64_MAX)
+            return -TU_EINVAL;
+        struct State { uint64_t incarnation, expected; } state{process.incarnation, scope};
+        const auto changed = [](void* pointer) {
+            const auto& state = *static_cast<State*>(pointer);
+            LockedIrq guard(lock);
+            return !provider(state.incarnation) ||
+                   __atomic_load_n(&event_sequence, __ATOMIC_ACQUIRE) != state.expected;
+        };
+        if (command == unsigned(wire::Control::wait_event)) {
+            user::InterruptWait registration(events);
+            if (events.wait(changed, &state, UINT64_MAX, true) == thread::WaitResult::interrupted)
+                return -TU_EINTR;
+        }
+        LockedIrq guard(lock);
+        if (!provider(process.incarnation))
+            return -TU_EIO;
+        const auto sequence = __atomic_load_n(&event_sequence, __ATOMIC_ACQUIRE);
+        return sequence == INT64_MAX ? -TU_EOVERFLOW : long(sequence);
+    }
+    if (scope)
+        return -TU_EINVAL;
     if (command == unsigned(wire::Control::bind_provider)) {
         if (address)
             return -TU_EINVAL;
@@ -493,13 +652,24 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             if (p.incarnation == process.incarnation)
                 return -TU_EBUSY;
         for (auto& p : providers)
-            if (!p.active) {
+            if (!p.process) {
                 p = {&process, process.incarnation, true};
                 return 0;
             }
         return -TU_ENOSPC;
     }
+    if (command == unsigned(wire::Control::unbind_provider)) {
+        if (address)
+            return -TU_EINVAL;
+        {
+            LockedIrq guard(lock);
+            disconnect(process.incarnation);
+        }
+        notify();
+        return 0;
+    }
     if (command == unsigned(wire::Control::wake)) {
+        signal_provider();
         notify();
         return 0;
     }
@@ -538,7 +708,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                         m.request.incarnation = e.provider;
                         m.request.endpoint = e.remote;
                         m.request.cookie = e.number;
-                        if (!next_request)
+                        if (!next_request || next_request >= (uint64_t(1) << 63))
                             return -TU_EOVERFLOW;
                         m.request.request = next_request++;
                         e.releasing = true;
@@ -613,6 +783,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                     result = -TU_EIO;
                 } else {
                     found->message.reply = m.reply;
+                    found->message.state_sequence = m.state_sequence;
                     x86::copy_ram(found->message.data, m.data, m.reply.payload_bytes);
                     found->done = true;
                     for (auto& e : endpoints)

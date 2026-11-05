@@ -222,3 +222,27 @@ and executable-code sealing remain separate design gates. The reference
 service client's stricter concurrency contract remains distinct; this audit does
 not silently make it signal-handler safe. Hardware evidence here remains QEMU/KVM
 functional coverage; this pass does not qualify new physical platforms.
+
+## N6 socket binding extension
+
+Socket attachment now receives the pool's pinned immutable file, allowing the
+backend to stamp endpoint/cookie/incarnation without a second FD lookup. The
+control page's backend metadata reports socket kind; it grants no additional
+rights. The network backend joins the existing Files/image/F_SETFL hooks and
+uses incarnation-filtered disconnects rather than closing unrelated providers.
+Lifecycle RPC has prepaid storage and confirmed detach remains the only proof
+that peer addresses may be reclaimed.
+
+Shared clients can submit only bounded data batches and decisions for their own
+read offer. Owner snapshots validate lengths/flags before protocol calls; neither
+shared request nor reply supplies an application pointer or endpoint identity.
+Receive payload and metadata copies precede commit. Expiry/detach consumes an
+exposed non-peek offer; unknown publication never authorizes fallback. Live tests
+cover raw fork, shared VM/files, attenuation, signal reentry, exposed-offer close
+and a suspended provider, supplementing the common binding allocation matrix.
+
+Mixed copied/direct operations retain protocol ordering: read leases allow opposite
+direction sends, competing reads return EAGAIN, and copied controls wait only after
+an explicit no-effect rejection. The reply's owner sequence prevents lost wakeups;
+ACK/cancel does not need the mediated operation mutex. Disconnected provider slots
+remain claimed until role retirement so reuse cannot resurrect a prior incarnation.

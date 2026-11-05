@@ -1,0 +1,289 @@
+#pragma once
+#include <tunix/network_direct.hpp>
+#include <tunix/abi.h>
+#include <string.h>
+
+namespace network::direct {
+/** Owner-local mapping ledger. Only copied kernel ATTACH commands admit pointers.
+ * Shared requests cannot choose a socket, cookie, incarnation or operation ID in
+ * the socket broker. Every shared input is copied before validation/use.
+ * Exposed reads expire by consuming their lease, never by making bytes replayable.
+ */
+class Owner {
+    struct Binding {
+        Attachment mapping{};
+        uint64_t endpoint{}, cookie{}, incarnation{}, offer{}, offered_request{}, expires{};
+        uint32_t sequence{};
+        bool used{}, poisoned{};
+    } bindings_[32];
+
+    uint64_t next_request_ = uint64_t(1) << 63;
+    socket::Message message_;
+    Request snapshot_;
+    Response response_;
+
+    template <class Run> void command(Binding& b, socket::Operation operation, Run& run) {
+        if (next_request_ < (uint64_t(1) << 63)) {
+            b.poisoned = true;
+            message_.reply.error = TU_EOVERFLOW;
+            return;
+        }
+        message_.request.abi_version = socket::version;
+        message_.request.operation = operation;
+        message_.request.request = next_request_++;
+        message_.request.endpoint = b.endpoint;
+        message_.request.cookie = b.cookie;
+        message_.request.incarnation = b.incarnation;
+        // Exhaustion is terminal, never wrap into the kernel request namespace.
+        if (!next_request_)
+            b.poisoned = true;
+        run(message_);
+    }
+
+    template <class Run> bool finish(Binding& b, bool consume, Run& run) {
+        if (!b.offer)
+            return false;
+        message_ = {};
+        message_.request.argument[0] = b.offered_request;
+        message_.request.argument[1] = b.offer;
+        command(b, consume ? socket::Operation::acknowledge : socket::Operation::cancel, run);
+        const bool okay = !message_.reply.error;
+        b.offer = b.offered_request = b.expires = 0;
+        if (!okay)
+            b.poisoned = true;
+        return okay;
+    }
+
+    template <class Run, class Clock> void execute(Binding& b, Clock& clock, Run& run) {
+        auto& r = snapshot_;
+        response_ = {};
+        response_.result = -TU_EINVAL;
+        if (r.reserved || r.destination > 1 || r.peer.reserved[0] || r.peer.reserved[1])
+            return;
+        auto* control = reinterpret_cast<const tunix_service_control_page*>(b.mapping.control);
+        if (r.operation == Operation::commit || r.operation == Operation::cancel) {
+            if (r.size || r.count || r.flags || r.destination || !b.offer || r.token != b.offer)
+                return;
+            response_.result = finish(b, r.operation == Operation::commit, run) ? 0 : -TU_EIO;
+            return;
+        }
+        if (b.offer) {
+            response_.result = -TU_EBUSY;
+            return;
+        }
+        if (r.token)
+            return;
+        if (r.operation == Operation::send) {
+            if (!(control->rights & TU_RIGHT_WRITE)) {
+                response_.result = -TU_EPERM;
+                return;
+            }
+            if (r.flags & ~(TU_MSG_DONTWAIT | TU_MSG_NOSIGNAL))
+                return;
+            if (!r.count || r.count > chunks || (b.mapping.kind == 2 && r.count != 1))
+                return;
+            unsigned total = 0;
+            for (unsigned i = 0; i < chunks; ++i) {
+                if (i >= r.count) {
+                    if (r.lengths[i])
+                        return;
+                    continue;
+                }
+                if (r.lengths[i] > (b.mapping.kind == 1 ? chunk_bytes : capacity) ||
+                    r.lengths[i] > capacity - total)
+                    return;
+                total += r.lengths[i];
+            }
+            if (r.size != total)
+                return;
+            unsigned offset = 0;
+            response_.result = 0;
+            for (unsigned i = 0; i < r.count; ++i) {
+                message_ = {};
+                message_.request.argument[0] = 1 | ((r.flags & TU_MSG_NOSIGNAL) ? 2 : 0);
+                message_.request.argument[1] = r.destination;
+                const unsigned prefix = r.destination ? sizeof(r.peer) : 0;
+                if (prefix)
+                    memcpy(message_.data, &r.peer, prefix);
+                memcpy(message_.data + prefix, r.data + offset, r.lengths[i]);
+                message_.request.payload_bytes = prefix + r.lengths[i];
+                command(b, socket::Operation::send, run);
+                if (message_.reply.error) {
+                    if (!offset)
+                        response_.result = -long(message_.reply.error);
+                    break;
+                }
+                const auto sent = message_.reply.result;
+                if (sent > r.lengths[i]) {
+                    b.poisoned = true;
+                    response_.result = -TU_EIO;
+                    break;
+                }
+                offset += sent;
+                response_.result = offset;
+                ++response_.completed;
+                if (sent < r.lengths[i])
+                    break;
+            }
+        } else if (r.operation == Operation::receive) {
+            if (!(control->rights & TU_RIGHT_READ)) {
+                response_.result = -TU_EPERM;
+                return;
+            }
+            if (r.count || r.destination || r.size > capacity ||
+                (r.flags & ~(TU_MSG_DONTWAIT | TU_MSG_PEEK | TU_MSG_TRUNC)))
+                return;
+            if (b.mapping.kind == 1 && (r.flags & TU_MSG_TRUNC)) {
+                response_.result = -TU_ENOTSUP;
+                return;
+            }
+            message_ = {};
+            message_.request.argument[0] = r.size;
+            message_.request.argument[1] =
+                1 | ((r.flags & TU_MSG_PEEK) ? 2 : 0) | ((r.flags & TU_MSG_TRUNC) ? 4 : 0);
+            command(b, socket::Operation::receive, run);
+            if (message_.reply.error) {
+                response_.result = -long(message_.reply.error);
+                return;
+            }
+            if (message_.reply.outcome == socket::Outcome::completed && !message_.reply.result &&
+                !message_.reply.payload_bytes && !message_.reply.token) {
+                response_.result = 0;
+                return;
+            }
+            if (message_.reply.outcome != socket::Outcome::offered || !message_.reply.token ||
+                message_.reply.payload_bytes < sizeof(socket::Datagram) ||
+                message_.reply.payload_bytes > sizeof(socket::Datagram) + r.size) {
+                b.poisoned = true;
+                response_.result = -TU_EIO;
+                return;
+            }
+            b.offer = message_.reply.token;
+            b.offered_request = message_.reply.request;
+            b.expires = clock() + 5000000000ull;
+            response_.token = b.offer;
+            response_.result = message_.reply.result;
+            response_.size = message_.reply.payload_bytes - sizeof(socket::Datagram);
+            memcpy(&response_.datagram, message_.data, sizeof(socket::Datagram));
+            memcpy(response_.data, message_.data + sizeof(socket::Datagram), response_.size);
+        }
+    }
+
+public:
+    /// The default reserves the upper ID half; an explicit seed supports wrap-boundary tests.
+    explicit Owner(uint64_t first_request = uint64_t(1) << 63) : next_request_(first_request) {}
+
+    Owner(const Owner&) = delete;
+    Owner& operator=(const Owner&) = delete;
+
+    /** Kernel commands are serialized on this owner alongside socket operations.
+     * Detach consumes an exposed read before dropping every pointer; its successful
+     * reply is the kernel's proof that server virtual addresses may be reclaimed. */
+    template <class Run> bool control(socket::Message& m, Run& run) {
+        const auto r = m.request;
+        if (r.operation != socket::Operation::attach_direct &&
+            r.operation != socket::Operation::detach_direct)
+            return false;
+        m.reply = {socket::version,
+                   r.operation,
+                   socket::Outcome::completed,
+                   r.request,
+                   r.endpoint,
+                   r.incarnation,
+                   r.cookie,
+                   0,
+                   0,
+                   0,
+                   0};
+        if (r.operation == socket::Operation::attach_direct) {
+            Attachment a{};
+            if (r.payload_bytes != sizeof(a)) {
+                m.reply.error = TU_EINVAL;
+                return true;
+            }
+            memcpy(&a, m.data, sizeof(a));
+            if (!a.identity || !a.control || !a.request || !a.response || a.reserved ||
+                (a.kind != 1 && a.kind != 2)) {
+                m.reply.error = TU_EINVAL;
+                return true;
+            }
+            for (const auto& b : bindings_)
+                if (b.used && b.mapping.identity == a.identity) {
+                    m.reply.error = TU_EBUSY;
+                    return true;
+                }
+            for (auto& b : bindings_)
+                if (!b.used) {
+                    b = {};
+                    b.used = true;
+                    b.mapping = a;
+                    b.endpoint = r.endpoint;
+                    b.cookie = r.cookie;
+                    b.incarnation = r.incarnation;
+                    return true;
+                }
+            m.reply.error = TU_ENOBUFS;
+        } else {
+            for (auto& b : bindings_)
+                if (b.used && b.mapping.identity == r.argument[0] && b.endpoint == r.endpoint &&
+                    b.cookie == r.cookie && b.incarnation == r.incarnation) {
+                    if (b.offer)
+                        (void)finish(b, true, run);
+                    b = {};
+                    return true;
+                }
+            // An attach may have failed before publication: absence proves no pointers.
+        }
+        return true;
+    }
+
+    uint64_t next_deadline() const {
+        uint64_t result = UINT64_MAX;
+        for (const auto& b : bindings_)
+            if (b.used && b.offer && b.expires < result) result = b.expires;
+        return result;
+    }
+
+    /** At most one batch per binding per turn. Malformed peers can poison only
+     * their own binding; they cannot force unbounded work or select another socket. */
+    template <class Run, class Clock, class Publish>
+    bool poll(Clock clock, Run& run, Publish publish) {
+        bool progress = false;
+        for (auto& b : bindings_) {
+            if (!b.used)
+                continue;
+            if (b.offer && clock() >= b.expires) {
+                (void)finish(b, true, run);
+                publish(message_);
+                b.poisoned = true;
+            }
+            auto* control = reinterpret_cast<const tunix_service_control_page*>(b.mapping.control);
+            if (b.poisoned || !__atomic_load_n(&control->open, __ATOMIC_ACQUIRE))
+                continue;
+            auto* request = reinterpret_cast<const Request*>(b.mapping.request);
+            const auto sequence = __atomic_load_n(&request->sequence, __ATOMIC_ACQUIRE);
+            if (sequence == b.sequence)
+                continue;
+            memcpy(&snapshot_, request, sizeof(snapshot_));
+            if (!sequence || sequence != b.sequence + 1 || snapshot_.sequence != sequence ||
+                __atomic_load_n(&request->sequence, __ATOMIC_ACQUIRE) != sequence) {
+                b.poisoned = true;
+                continue;
+            }
+            message_ = {};
+            execute(b, clock, run);
+            // Only the final owner state is needed for this ordered batch.
+            // Coalesce readiness publication rather than trapping per chunk.
+            publish(message_);
+            b.sequence = sequence;
+            auto* response = reinterpret_cast<Response*>(b.mapping.response);
+            memcpy(reinterpret_cast<uint8_t*>(response) + sizeof(uint32_t),
+                   reinterpret_cast<const uint8_t*>(&response_) + sizeof(uint32_t),
+                   sizeof(response_) - sizeof(uint32_t));
+            __atomic_store_n(&response->sequence, sequence, __ATOMIC_RELEASE);
+            progress = true;
+        }
+        return progress;
+    }
+};
+}

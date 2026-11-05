@@ -7,7 +7,7 @@
 
 namespace kernel::terminal::direct {
 namespace {
-long attach(uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses)[3]) {
+long attach(vfs::File&, uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses)[3]) {
     tunix_terminal_message message{};
     message.operation = TU_TERMINAL_ATTACH;
     message.token = identity;
@@ -17,7 +17,7 @@ long attach(uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses
     return service::call(message, incarnation);
 }
 
-bool detach(uint64_t identity, uint64_t incarnation) {
+bool detach(vfs::File&, uint64_t identity, uint64_t incarnation) {
     tunix_terminal_message message{};
     message.operation = TU_TERMINAL_DETACH;
     message.token = identity;

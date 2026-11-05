@@ -26,9 +26,10 @@ void check(bool okay, const char* why) {
 
 void probe(int scope, uint64_t* tokens = nullptr, unsigned index = 0) {
 #if TUNIX_NIC_MULTI_TEST
-    // More than the global object budget would accumulate if any failed export
-    // leaked its six backing objects. No caller-visible mapping is published.
-    for (unsigned attempt = 0; attempt < 12; ++attempt) {
+    // Each failed export prepares two writer-separated backing objects. More
+    // than the signed role's 512-object UID budget would accumulate even if
+    // rollback leaked only one object per attempt. Nothing is published.
+    for (unsigned attempt = 0; attempt < 513; ++attempt) {
         auto* output = static_cast<tunix_nic_queue*>(
             mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         check(output != MAP_FAILED, "queue rollback result page");
@@ -184,8 +185,24 @@ extern "C" int main(int argc, char** argv, char** env) {
     check(count != 0, "at least one admitted NIC");
     for (unsigned i = 0; i < count; ++i)
         check(!pthread_join(workers[i], nullptr), "NIC owner join");
+#if TUNIX_NIC_MULTI_TEST
+    {
+        // Reserve the full advertised lane budget without attaching a device
+        // worker. The next enrollment must fail before publishing any aliases.
+        network::nic::Mappings lanes[64];
+        for (unsigned i = 0; i < 64; ++i)
+            check(!lanes[i].create(6 + (i % count), 1 + (i & 1)), "NIC lane capacity");
+        network::nic::Mappings excess;
+        check(excess.create(6, 1) == -1 && errno == ENOSPC && !excess.value.identity,
+              "NIC lane capacity refusal");
+        for (auto& lane : lanes) lane.release();
+        check(!excess.create(6, 1), "NIC lane capacity recovery");
+        excess.release();
+        dprintf(2, "network-srv: 64-lane admission, refusal and recovery passed\n");
+    }
+#endif
     dprintf(2, "network-srv: %u delegated NIC probes passed; starting UDP owners\n", count);
-    udp_runtime = network::udp::allocate<network::udp::Runtime>(count);
+    udp_runtime = network::udp::allocate<network::udp::Runtime>(count, TUNIX_NETWORK_OWNERS);
     check(udp_runtime != nullptr, "UDP runtime allocation");
     udp_runtime->start();
     const char ready = 1;

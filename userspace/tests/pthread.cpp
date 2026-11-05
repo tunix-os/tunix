@@ -1,5 +1,6 @@
 #include <sys/resource.h>
 #include <pthread.h>
+#include <stdio.h>
 #if TUNIX_SELF_TESTS
 extern "C" size_t __tunix_thread_storage(int);
 
@@ -12,6 +13,8 @@ void check(bool ok, const char* message) {
         _exit(99);
     }
 }
+
+#include "thread_affinity.hpp"
 
 alignas(64) __thread uint64_t initialized = 0x123456789abcdef0ull;
 alignas(64) __thread uint8_t zeroed[137];
@@ -122,6 +125,7 @@ extern "C" void pthread_tests() {
     check(process >= 0, "test fork");
     if (!process) {
         check(pthread_self() != 0, "fork survivor registration");
+        affinity_test::run();
         // Exercise every failing step before the first worker is published.
         for (int fail = 0; fail < 8; ++fail) {
             const auto pid = fork();

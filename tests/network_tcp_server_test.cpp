@@ -47,11 +47,13 @@ socket::Message request(socket::Operation operation, uint64_t endpoint = 0, uint
 }
 }
 
-int main() {
+void scenario(bool distributed, unsigned abandon = 0) {
     Directory<> directory(1);
     socket::Tokens tokens;
     Transport transport;
     auto server = std::make_unique<Server<Transport, 4>>(1, directory, transport, tokens);
+    auto peer = std::make_unique<Server<Transport, 4>>(0, directory, transport, tokens);
+    auto* flow = distributed ? peer.get() : server.get();
     using Op = socket::Operation;
     auto create = request(Op::create);
     create.request.argument[0] = 1;
@@ -80,15 +82,38 @@ int main() {
     assert(directory.lookup(tuple, found) && found.endpoint == id && found.owner == 1);
     Segment syn_packet;
     syn_packet.header = {2000, 12345, 200, 0, 32768, 0, syn};
-    server->input(id, tuple, syn_packet, 1);
+    flow->input(id, tuple, syn_packet, 1);
     assert(transport.packets.size() == 1 && transport.packets[0].flags == (syn | ack));
+    auto close_unaccepted = [&] {
+        auto close = request(Op::release, id);
+        server->request(close, 2);
+        assert(!close.reply.error && !server->contains(id));
+        flow->tick(3, [](socket::Message&) {});
+        assert(!directory.lookup(tuple, found));
+        assert(flow->next_deadline() == UINT64_MAX);
+    };
+    if (abandon == 1) {
+        close_unaccepted();
+        return;
+    }
     Segment final;
     final.header = {2000, 12345, 201, 101, 32768, 0, ack};
     uint8_t bytes[]{1, 2, 3};
     final.payload = {bytes, 3};
-    server->input(id, tuple, final, 2);
-    assert(directory.lookup(tuple, found) && found.endpoint != id && found.owner == 1);
+    flow->input(id, tuple, final, 2);
+    assert(directory.lookup(tuple, found) && found.endpoint != id &&
+           found.owner == unsigned(distributed ? 0 : 1));
     const auto child = found.endpoint;
+    if (abandon == 2) {
+        close_unaccepted();
+        assert(!flow->contains(child));
+        return;
+    }
+    const auto prior = transport.packets.size();
+    flow->input(id, tuple, final, 2); // Already queued listener hint after expansion.
+    for (size_t i = prior; i < transport.packets.size(); ++i)
+        assert(!(transport.packets[i].flags & rst));
+
     unsigned notifications = 0;
     server->tick(3, [&](socket::Message& m) {
         assert(m.state_endpoint == id && (m.readiness & POLLIN));
@@ -114,33 +139,60 @@ int main() {
     commit.request.argument[1] = accept.reply.token;
     server->request(commit, 7);
     assert(!commit.reply.error && !(commit.readiness & POLLIN));
+    // Commit must survive listener withdrawal even before the remote owner has
+    // adopted the child cookie. The next request performs that adoption.
+    auto release = request(Op::release, id);
+    server->request(release, 7);
+    assert(!release.reply.error && !server->contains(id));
     auto receive = request(Op::receive, child, 88);
     receive.request.argument[0] = 3;
-    server->request(receive, 8);
+    flow->request(receive, 8);
     assert(!receive.reply.error && receive.reply.result == 3 &&
            !memcmp(receive.data + sizeof(socket::Datagram), bytes, 3));
+    auto competing = request(Op::receive, child, 88);
+    competing.request.argument[0] = 1;
+    flow->request(competing, 8);
+    assert(competing.reply.error == EAGAIN &&
+           competing.reply.outcome == socket::Outcome::rejected_no_effect);
+    auto during_read = request(Op::send, child, 88);
+    during_read.data[0] = 'x';
+    during_read.request.payload_bytes = 1;
+    flow->request(during_read, 8);
+    assert(!during_read.reply.error && during_read.reply.result == 1);
+    auto control_busy = request(Op::local_name, child, 88);
+    flow->request(control_busy, 8);
+    assert(control_busy.reply.error == EBUSY &&
+           control_busy.reply.outcome == socket::Outcome::rejected_no_effect);
     auto invalid_cookie = request(Op::send, child, 89);
-    server->request(invalid_cookie, 8);
+    flow->request(invalid_cookie, 8);
     assert(invalid_cookie.reply.error == EBADF);
     cancel = request(Op::cancel, child, 88);
     cancel.request.argument[0] = receive.reply.request;
     cancel.request.argument[1] = receive.reply.token;
-    server->request(cancel, 9);
+    flow->request(cancel, 9);
     assert(!cancel.reply.error);
     receive = request(Op::receive, child, 88);
     receive.request.argument[0] = 3;
-    server->request(receive, 10);
+    flow->request(receive, 10);
     assert(receive.reply.result == 3);
     commit = request(Op::acknowledge, child, 88);
     commit.request.argument[0] = receive.reply.request;
     commit.request.argument[1] = receive.reply.token;
-    server->request(commit, 11);
+    flow->request(commit, 11);
     assert(!commit.reply.error && !(commit.readiness & POLLIN));
-    auto release = request(Op::release, id);
-    server->request(release, 12);
-    assert(!release.reply.error && !server->contains(id));
     assert(directory.lookup(tuple, found) && found.endpoint == child); // Accepted child survives.
     server->clear();
+    peer->clear();
     assert(!directory.lookup(tuple, found));
-    puts("network TCP server: listener, transactional accept/read and owner identity passed");
+}
+
+int main() {
+    scenario(false);
+    scenario(true);
+    for (unsigned phase = 1; phase <= 2; ++phase) {
+        scenario(false, phase);
+        scenario(true, phase);
+    }
+    puts(
+        "network TCP server: local/distributed listener, transactional accept/read and owner identity passed");
 }

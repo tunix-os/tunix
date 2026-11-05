@@ -19,7 +19,9 @@ enum class Operation : uint16_t {
     set_option = 12,
     cancel = 13,
     release = 14,
-    acknowledge = 15
+    acknowledge = 15,
+    attach_direct = 16, ///< Kernel-only mapping enrollment; never accepted from shared requests.
+    detach_direct = 17
 };
 
 /** Internal broker envelope, never a caller-selected replacement for FD rights.
@@ -88,12 +90,15 @@ namespace network::socket {
  * No application pointer, PID-selected authority or shared mapping is accepted. */
 constexpr unsigned maximum_payload = 8192;
 enum class Control : unsigned {
-    bind_provider, ///< Signed network role enrolls its exact process incarnation.
-    next,          ///< Nonblocking fetch of a copied command or prepaid final release.
-    reply,         ///< Complete one exact request; does not accept caller pointers.
-    readiness,     ///< Ordered level-state publication for one provider endpoint.
-    context,       ///< Select a provider using a process-local connection capability.
-    wake           ///< Advisory notification only; never creates readiness or authority.
+    bind_provider,  ///< Signed network role enrolls its exact process incarnation.
+    next,           ///< Nonblocking fetch of a copied command or prepaid final release.
+    reply,          ///< Complete one exact request; does not accept caller pointers.
+    readiness,      ///< Ordered level-state publication for one provider endpoint.
+    context,        ///< Select a provider using a process-local connection capability.
+    wake,           ///< Advisory notification only; never creates readiness or authority.
+    unbind_provider, ///< Permanently retire this incarnation before worker backing is freed.
+    capture_event,   ///< Signed provider captures advisory broker generation before scanning.
+    wait_event       ///< Park if scope still equals captured generation; address must be zero.
 };
 
 struct Message {

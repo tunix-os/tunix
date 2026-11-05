@@ -1,0 +1,235 @@
+#include "socket_direct.hpp"
+#include "service_stream_adapter.hpp"
+#include <tunix/network_direct.hpp>
+#include <netinet/in.h>
+#include <sys/uio.h>
+#include <signal.h>
+#include <string.h>
+#include <limits.h>
+
+namespace tunix::dispatch {
+namespace {
+namespace wire = network::direct;
+
+struct Wire {
+    using Request = wire::Request;
+    using Response = wire::Response;
+    static constexpr unsigned interface = TU_INTERFACE_NETWORK;
+
+    static void count(Counter) {}
+};
+
+using Shared = StreamAdapter<Wire>;
+__thread Dispatcher<1> sockets;
+
+bool copy(void* destination, const void* source, size_t size) {
+    return !tunix_copy_checked(destination, source, size);
+}
+
+Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
+                socklen_t* external_length = nullptr, bool descriptor_io = false) {
+    auto* control = static_cast<tunix_service_control_page*>(binding);
+    if (!control || !Shared::opened(control) ||
+        !(control->rights & (sending ? TU_RIGHT_WRITE : TU_RIGHT_READ)))
+        return {};
+    if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL | MSG_PEEK | MSG_TRUNC))
+        return {};
+    if ((sending && (flags & (MSG_PEEK | MSG_TRUNC))) || (!sending && (flags & MSG_NOSIGNAL)))
+        return {};
+    const bool stream = control->protocol == 1;
+    if (control->protocol != 1 && control->protocol != 2)
+        return Result::unknown();
+    if (stream && (flags & MSG_TRUNC))
+        return {};
+
+    msghdr h{};
+    iovec vectors[TU_IOV_MAX]{};
+    if (!copy(&h, header, sizeof(h)))
+        return Result::completed(-EFAULT);
+    if (h.msg_iovlen > TU_IOV_MAX || h.msg_control || h.msg_controllen)
+        return {};
+    if (h.msg_iovlen && !copy(vectors, h.msg_iov, h.msg_iovlen * sizeof(iovec)))
+        return Result::completed(-EFAULT);
+    size_t total = 0;
+    for (size_t i = 0; i < h.msg_iovlen; ++i) {
+        if (vectors[i].iov_len > size_t(INT64_MAX) - total)
+            return {};
+        total += vectors[i].iov_len;
+    }
+    // UDP sends are indivisible; larger datagrams retain the copied broker path.
+    if (!stream && total > wire::capacity)
+        return {};
+    if (descriptor_io && !total)
+        return {};
+    socklen_t name_length = h.msg_namelen;
+    if (external_length && !copy(&name_length, external_length, sizeof(name_length)))
+        return Result::completed(-EFAULT);
+    network::socket::Address peer{};
+    if (sending && h.msg_name) {
+        sockaddr_in address{};
+        if (name_length < sizeof(address))
+            return {};
+        if (!copy(&address, h.msg_name, sizeof(address)))
+            return Result::completed(-EFAULT);
+        if (address.sin_family != AF_INET)
+            return {};
+        memcpy(peer.address, &address.sin_addr.s_addr, 4);
+        memcpy(peer.port, &address.sin_port, 2);
+    }
+    auto* request = reinterpret_cast<wire::Request*>(control->request_address);
+    auto* response = reinterpret_cast<const wire::Response*>(control->response_address);
+    if (!request || !response)
+        return Result::unknown();
+    uint32_t expected = 0;
+    if (!__atomic_compare_exchange_n(&request->busy, &expected, 1u, false, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED))
+        return {};
+    const auto unlock = [&] { __atomic_store_n(&request->busy, 0u, __ATOMIC_RELEASE); };
+    auto sequence = __atomic_load_n(&request->sequence, __ATOMIC_ACQUIRE);
+    if (sequence > UINT32_MAX - 2) {
+        unlock();
+        return {};
+    }
+    const size_t count = total < wire::capacity ? total : wire::capacity;
+    wire::Request prepared{};
+    prepared.operation = sending ? wire::Operation::send : wire::Operation::receive;
+    prepared.flags = flags;
+    prepared.size = count;
+    prepared.peer = peer;
+    prepared.destination = sending && h.msg_name;
+    if (sending) {
+        prepared.count = stream && count ? (count + wire::chunk_bytes - 1) / wire::chunk_bytes : 1;
+        for (unsigned i = 0, left = count; i < prepared.count; ++i) {
+            const unsigned bytes = stream && left > wire::chunk_bytes ? wire::chunk_bytes : left;
+            prepared.lengths[i] = bytes;
+            left -= bytes;
+        }
+        size_t offset = 0;
+        for (size_t i = 0; i < h.msg_iovlen && offset < count; ++i) {
+            const size_t bytes =
+                vectors[i].iov_len < count - offset ? vectors[i].iov_len : count - offset;
+            if (bytes && !copy(prepared.data + offset, vectors[i].iov_base, bytes)) {
+                unlock();
+                return Result::completed(-EFAULT);
+            }
+            offset += bytes;
+        }
+    }
+    // Do not overwrite busy or the published sequence during preparation.
+    memcpy(reinterpret_cast<uint8_t*>(request) + 8, reinterpret_cast<const uint8_t*>(&prepared) + 8,
+           sizeof(prepared) - 8);
+    if (!Shared::opened(control))
+        return Result::unknown();
+    __atomic_store_n(&request->sequence, ++sequence, __ATOMIC_RELEASE);
+    if (!Shared::await(control, response, sequence))
+        return Result::unknown();
+    wire::Response result{};
+    memcpy(&result, response, sizeof(result));
+    if (!Shared::opened(control) || result.sequence != sequence ||
+        __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) != sequence ||
+        result.result < -4095 || result.reserved)
+        return Result::unknown();
+    if (result.result < 0) {
+        if (result.token || result.size)
+            return Result::unknown();
+        unlock();
+        if (result.result == -EAGAIN)
+            return {State::rejected_without_effects, 0};
+        if (sending && stream && result.result == -EPIPE && !(flags & MSG_NOSIGNAL))
+            raise(SIGPIPE);
+        return Result::completed(result.result);
+    }
+    if (sending) {
+        if (result.token || result.size || result.result > long(count) ||
+            result.completed > prepared.count || (!stream && result.result != long(count)))
+            return Result::unknown();
+        unlock();
+        return Result::completed(result.result);
+    }
+    if (!stream && !result.token && !result.result && !result.size) {
+        unlock();
+        return Result::completed(0);
+    }
+    if (!result.token || result.size > count || result.datagram.flags & ~1u ||
+        result.datagram.peer.reserved[0] || result.datagram.peer.reserved[1] ||
+        result.datagram.original_length > 8164 || result.datagram.original_length < result.size ||
+        result.datagram.flags != unsigned(result.size < result.datagram.original_length) ||
+        result.result != long((flags & MSG_TRUNC) ? result.datagram.original_length : result.size))
+        return Result::unknown();
+    bool copied = true;
+    size_t offset = 0;
+    for (size_t i = 0; i < h.msg_iovlen && offset < result.size; ++i) {
+        const size_t bytes =
+            vectors[i].iov_len < result.size - offset ? vectors[i].iov_len : result.size - offset;
+        if (bytes && !copy(vectors[i].iov_base, result.data + offset, bytes)) {
+            copied = false;
+            break;
+        }
+        offset += bytes;
+    }
+    if (copied && h.msg_name) {
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        memcpy(&address.sin_addr.s_addr, result.datagram.peer.address, 4);
+        memcpy(&address.sin_port, result.datagram.peer.port, 2);
+        copied = copy(h.msg_name, &address,
+                      name_length < sizeof(address) ? name_length : sizeof(address));
+        h.msg_namelen = sizeof(address);
+        if (copied && external_length)
+            copied = copy(external_length, &h.msg_namelen, sizeof(h.msg_namelen));
+    }
+    h.msg_flags = result.datagram.flags & 1 ? MSG_TRUNC : 0;
+    h.msg_controllen = 0;
+    if (copied)
+        copied = copy(header, &h, sizeof(h));
+    if (!Shared::opened(control))
+        return Result::unknown();
+    prepared = {};
+    prepared.operation = copied ? wire::Operation::commit : wire::Operation::cancel;
+    prepared.token = result.token;
+    memcpy(reinterpret_cast<uint8_t*>(request) + 8, reinterpret_cast<const uint8_t*>(&prepared) + 8,
+           sizeof(prepared) - 8);
+    __atomic_store_n(&request->sequence, ++sequence, __ATOMIC_RELEASE);
+    const bool acknowledged = Shared::await(control, response, sequence);
+    const bool accepted =
+        acknowledged && response->result == 0 && !response->token && !response->size;
+    if (acknowledged)
+        unlock();
+    if (!copied)
+        return accepted ? Result::completed(-EFAULT) : Result::unknown();
+    // A lost commit cannot cause already delivered bytes to be read twice.
+    return Result::completed(result.result);
+}
+
+Result scalar(void* binding, void* data, size_t bytes, bool sending) {
+    iovec vector{data, bytes};
+    msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    return transfer(binding, &message, 0, sending);
+}
+}
+
+const Adapter socket_adapter{
+    Shared::enroll,
+    [](void* p) { return Shared::opened(static_cast<tunix_service_control_page*>(p)); },
+    [](void* p, void* data, size_t bytes) { return scalar(p, data, bytes, false); },
+    [](void* p, const void* data, size_t bytes) {
+        return scalar(p, const_cast<void*>(data), bytes, true);
+    }};
+
+void socket_reset(int fd) {
+    sockets.reset(fd);
+}
+
+Result socket_message(int fd, msghdr* message, unsigned flags, bool sending,
+                      socklen_t* address_length, bool descriptor_io) {
+    const int saved = errno;
+    auto* binding = sockets.binding(0, fd, socket_adapter);
+    const auto result =
+        binding ? transfer(binding, message, flags, sending, address_length, descriptor_io)
+                : Result{};
+    errno = saved;
+    return result;
+}
+}

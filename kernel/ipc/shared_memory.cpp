@@ -1,4 +1,5 @@
 #include <kernel/ipc.hpp>
+#include <kernel/shared_limits.hpp>
 #include <kernel/heap.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
@@ -59,7 +60,8 @@ long shared_create(size_t bytes, unsigned flags) {
     long error;
     auto* object = user::create_shared(
         bytes, credentials.user.real, error,
-        user::active_service_role(process) == service_image::Role::network ? 64 : 16);
+        user::active_service_role(process) == service_image::Role::network
+            ? user::shared_limits::network_objects : user::shared_limits::ordinary_objects);
     if (!object)
         return error;
     auto* file = shared_file(*object, credentials.user.effective, credentials.group.effective,

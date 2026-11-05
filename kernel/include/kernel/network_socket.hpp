@@ -1,14 +1,16 @@
 #pragma once
 #include <kernel/vfs.hpp>
+#include <kernel/service_bindings.hpp>
 
 namespace kernel::user {
 struct Process;
 }
 
-/** Kernel-owned socket descriptions and copied RPC admission. The provider owns
+/** Kernel-owned socket descriptions, copied RPC and process-bound mapping admission. The provider owns
  * UDP/TCP protocol state, not FD rights, caller credentials or process selection.
  * See docs/network-udp.md and docs/network-tcp.md for offer, retirement and weak-context contracts. */
 namespace kernel::network_socket {
+extern service_binding::Pool bindings;
 /** Role-gated provider operations or capability-selected context entry. Entry
  * and provider enrollment require the caller's process image gate. Other calls
  * may sleep; no descriptor/table/topology lock may be held across them. */

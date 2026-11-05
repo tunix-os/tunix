@@ -706,6 +706,17 @@ public:
         }
     }
 
+    /** Earliest protocol timer; UINT64_MAX means no timed work. Output credit
+     * returns wake the owner separately, so an idle connection needs no polling. */
+    uint64_t next_deadline() const {
+        if (state_ == State::closed) return UINT64_MAX;
+        uint64_t result = UINT64_MAX;
+        const uint64_t timers[]{retransmit_at_, persist_at_, expire_at_, keep_at_};
+        for (const auto at : timers)
+            if (at && at < result) result = at;
+        return result;
+    }
+
     void tick(uint64_t now) {
         if (now < now_ || state_ == State::closed)
             return;

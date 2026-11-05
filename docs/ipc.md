@@ -320,11 +320,13 @@ retain service names or queued IPC resources merely through internal metadata pi
 `mmap(MAP_SHARED)` maps them at independent addresses. Frames populate on demand,
 are owned by the object, and are retained independently by page tables. Fork keeps
 shared mappings shared; private mappings retain COW behavior. File close does not
-remove mappings. Limits are 16 MiB/object, 64 objects/64 MiB system-wide, and 16
+remove mappings. Limits are 16 MiB/object, 1024 objects/64 MiB system-wide, and 16
 objects/16 MiB per creator real UID, charged for reserved size before publication.
 This native fixed-size API is separate from the named POSIX adapter below.
-The compiled network role may allocate/enroll up to 64 native objects per UID
-within the same global/page limits, to cover six protected objects per NIC lane.
+The compiled network role may allocate/enroll up to 512 native objects per UID
+within the same global/page limits, for bounded NIC queue groups, data buffers,
+worker events and retained-instance headroom. Directional queue components share
+a backing only when their write authority is identical.
 This exception is kernel-selected; ordinary callers cannot request it.
 
 Descriptor MAP_READ/MAP_WRITE rights constrain a mapping's lifetime maximum;

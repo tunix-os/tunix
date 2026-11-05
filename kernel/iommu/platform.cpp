@@ -154,7 +154,9 @@ void initialize(void*) {
             !engine->block(domains[bindings])) {
             return;
         }
-        device_mmio[bindings] = memory::map_device({f.bars[0] & ~15ull}, provider->kernel_pages);
+        uint64_t physical;
+        if (!provider->register_address(f, physical)) return;
+        device_mmio[bindings] = memory::map_device({physical}, provider->kernel_pages);
         if (!device_mmio[bindings].base) {
             return;
         }

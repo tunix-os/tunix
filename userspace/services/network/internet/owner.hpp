@@ -745,6 +745,18 @@ public:
             deliver(ip, false);
     }
 
+    uint64_t next_deadline() {
+        uint64_t result = neighbors_.next_deadline();
+        if (fragments_.next_deadline() < result) result = fragments_.next_deadline();
+        for (const auto& p : pending_) if (p.active) {
+            if (p.expires < result) result = p.expires;
+            // Local packets can be produced during this same tick, after their
+            // slot was visited. Revisit immediately; remote credit arrives by CQ.
+            if (!p.hop) return 0;
+        }
+        return result;
+    }
+
     void tick(uint64_t now) {
         if (!active_ || now < now_)
             return;

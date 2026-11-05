@@ -1,4 +1,6 @@
+#include <tunix/network_socket.hpp>
 #include <tunix/cpu_features.h>
+#include <kernel/cpu_policy.hpp>
 #include <kernel/xstate.hpp>
 #include <kernel/compatibility.hpp>
 #include <kernel/stream_service.hpp>
@@ -268,6 +270,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
     if (!p)
         return nullptr;
     p->charge = static_cast<task_resource::Ticket&&>(metadata);
+    p->allowed_cpus = parent ? parent->allowed_cpus : x86::cpu_bits(smp::online_count());
     const char* observed = controlled_service ? controlled_service->executable
                            : parent           ? parent->observed_name
                                               : "init";
@@ -440,6 +443,16 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     }
     auto* t = thread::create_suspended(*p.kernel_owner, enter, task, error);
     if (!t) {
+        unregister_task(*task);
+        destroy_task_storage(task);
+        return nullptr;
+    }
+    // The suspended task is not runnable yet. Inherit placement independently
+    // of the process ceiling, so pinning a creator does not narrow its children's
+    // authority to choose another permitted CPU later.
+    const auto affinity = source ? thread::affinity(*source->thread) : p.allowed_cpus;
+    if (!thread::set_affinity(*t, affinity & p.allowed_cpus)) {
+        thread::cancel(*t);
         unregister_task(*task);
         destroy_task_storage(task);
         return nullptr;
@@ -1939,7 +1952,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (operation == TU_SERVICE_NETWORK_SOCKET) {
         // Validate before narrowing: oversized context commands must not bypass
         // the image gate used to serialize selection against task creation.
-        if (target > 5)
+        if (target > unsigned(::network::socket::Control::wait_event))
             return -TU_EINVAL;
         auto& process = *current_task()->process;
         if (target == 0 || target == 4) {

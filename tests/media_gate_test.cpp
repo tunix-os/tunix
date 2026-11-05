@@ -4,6 +4,7 @@
 #include <thread>
 #include <vector>
 #include <cstdio>
+#include <chrono>
 using kernel::block::MediaGate;
 
 int main() {
@@ -34,7 +35,18 @@ int main() {
         workers.emplace_back([&, n] {
             while (!start.load())
                 std::this_thread::yield();
-            for (unsigned i = 0; i < 20000; ++i) {
+            // MediaGate promises exclusion, not fair admission within a fixed
+            // number of failed tries. Under parallel build/test load an entire
+            // contender's original loop could run while another held the gate.
+            // Require actual participation, with a bounded deadline so a broken
+            // gate still fails instead of hanging the suite.
+            bool admitted = false;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            for (unsigned i = 0; i < 20000 || !admitted; ++i) {
+                if (!(i & 255)) {
+                    assert(std::chrono::steady_clock::now() < deadline);
+                    std::this_thread::yield();
+                }
                 if (n == 7) {
                     uint64_t owner;
                     if (!gate.acquire_write(owner))
@@ -59,6 +71,7 @@ int main() {
                     --writers;
                     assert(gate.end_mutation());
                 }
+                admitted = true;
             }
         });
     start = true;

@@ -84,7 +84,8 @@ public:
         Key key_{};
     };
 
-    explicit PacketPool(uint64_t identity) : identity_(identity) {
+    explicit PacketPool(uint64_t identity, void (*notify)(void*) = nullptr, void* context = nullptr)
+        : identity_(identity), notify_(notify), context_(context) {
         for (unsigned i = 0; i < Capacity; ++i)
             free_[i] = Capacity - i - 1;
     }
@@ -151,25 +152,35 @@ public:
     }
 
     bool withdraw(Key key) {
-        Guard guard(mutex_);
-        if (!valid(key) || !slots_[key.slot].published)
-            return false;
-        slots_[key.slot].published = false;
-        drop(key.slot);
+        bool retired;
+        {
+            Guard guard(mutex_);
+            if (!valid(key) || !slots_[key.slot].published)
+                return false;
+            slots_[key.slot].published = false;
+            retired = drop(key.slot);
+        }
+        if (retired && notify_)
+            notify_(context_);
         return true;
     }
 
     /// Allocator owner only, after producers stop allocating. Existing pins may
     /// outlive close, but the pool's backing must outlive every such pin.
     void close() {
-        Guard guard(mutex_);
-        closed_ = true;
-        for (unsigned i = 0; i < Capacity; ++i) {
-            if (slots_[i].published) {
-                slots_[i].published = false;
-                drop(i);
+        bool retired = false;
+        {
+            Guard guard(mutex_);
+            closed_ = true;
+            for (unsigned i = 0; i < Capacity; ++i) {
+                if (slots_[i].published) {
+                    slots_[i].published = false;
+                    retired |= drop(i);
+                }
             }
         }
+        if (retired && notify_)
+            notify_(context_);
     }
 
     /// Owner-only deferred recycling, including remote final releases. Bounded
@@ -219,20 +230,29 @@ private:
                slots_[key.slot].generation == key.generation && slots_[key.slot].references;
     }
 
-    void drop(unsigned index) {
-        if (!--slots_[index].references) {
-            retired_[retired_count_++] = index;
-            --live_;
-        }
+    bool drop(unsigned index) {
+        if (--slots_[index].references) return false;
+        retired_[retired_count_++] = index;
+        --live_;
+        return true;
     }
 
     void release(Key key) {
-        Guard guard(mutex_);
-        // Only genuine move-only pins call release; identity remains pinned.
-        drop(key.slot);
+        bool retired;
+        {
+            Guard guard(mutex_);
+            // Only genuine move-only pins call release; identity remains pinned.
+            retired = drop(key.slot);
+        }
+        // Optional immutable wake target outlives all pins. Never enter a wait
+        // backend while holding allocator metadata, even for a local final drop.
+        if (retired && notify_)
+            notify_(context_);
     }
 
     const uint64_t identity_;
+    void (*const notify_)(void*);
+    void* const context_;
     pthread_mutex_t mutex_ = PTHREAD_MUTEX_INITIALIZER;
     Slot slots_[Capacity]{};
     unsigned free_[Capacity]{}, retired_[Capacity]{};

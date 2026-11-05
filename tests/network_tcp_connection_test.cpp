@@ -134,7 +134,9 @@ void handshake() {
     Output ao, bo;
     Conn a(ao, 1, 2, 1000, 2000, 0xffffffff, 0);
     Conn b(bo, 2, 1, 2000, 1000, 100, 0);
+    assert(a.next_deadline() == UINT64_MAX);
     a.active_open();
+    assert(a.next_deadline() == second);
     auto p = ao.pop();
     assert(p.header.flags == syn && p.header.sequence == 0xffffffff);
     b.passive_open(p.segment());
@@ -144,6 +146,7 @@ void handshake() {
     assert(a.state() == State::established);
     b.input(ao.pop().segment(), 2000000);
     assert(b.state() == State::established && !a.retained());
+    assert(a.next_deadline() == UINT64_MAX && b.next_deadline() == UINT64_MAX);
     uint8_t bytes[]{1, 2, 3};
     assert(a.append({bytes, 3}) == 3);
     p = ao.pop();
@@ -439,6 +442,7 @@ void cache_and_lifetime() {
     auto syn_segment = incoming(200, 0, syn);
     assert(cache.insert(1, 1, tuple, syn_segment, 100, 0, output));
     assert(cache.size() == 1 && output.pop().header.flags == (syn | ack));
+    assert(cache.next_deadline() == second);
     assert(cache.insert(1, 1, tuple, syn_segment, 999, 1, output));
     assert(output.packets.empty() && cache.find(tuple)->iss == 100);
     auto other = tuple;
@@ -460,7 +464,7 @@ void cache_and_lifetime() {
     cache.erase(*e);
     assert(!cache.find(tuple) && c.state() == State::established);
     cache.release(2);
-    assert(!cache.size());
+    assert(!cache.size() && cache.next_deadline() == UINT64_MAX);
     assert(cache.insert(1, 1, tuple, syn_segment, 200, 0, output));
     output.packets.clear();
     output.blocked = true;

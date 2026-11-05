@@ -1,7 +1,10 @@
 #pragma once
 #include "server.hpp"
+#include "../owner_matrix.hpp"
 #include "../tcp/server.hpp"
+#include "../direct/owner.hpp"
 #include "../internet/transport.hpp"
+#include "../../completion_notification.hpp"
 #include <tunix/service.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -23,11 +26,12 @@ template <class T> void dispose(T* value) {
     }
 }
 
-/** Two socket owners and up to two independently delegated NICs. Socket identity
- * chooses an owner, not an interface. Each producer has an exclusive lane to
- * each destination; packet pins cross lanes, never mutable endpoint pointers.
- * The initial profile uses bounded one-millisecond idle polling. It is not a
- * throughput benchmark and does not assert hardware-assisted service waiting. */
+/** Startup-fixed socket owners with up to two independently delegated NICs.
+ * Socket identity chooses a logical owner, never a CPU or interface. Each
+ * producer has a private lane to each destination; packet pins cross lanes,
+ * never mutable endpoint pointers. A one-owner/two-NIC configuration adds an
+ * I/O-only worker for the second interface. Private completion events join
+ * cross-owner work, returned credits, NIC readiness and protocol deadlines. */
 class Runtime {
     using Pool = runtime::PacketPool<128, 8192>;
 
@@ -56,9 +60,11 @@ class Runtime {
     struct Worker {
         Runtime& runtime;
         unsigned index;
+        tunix::service::CompletionNotification event;
         Pool pool;
         Server<Pool, Worker> server;
         tcp::Server<Worker> streams;
+        direct::Owner direct;
         pthread_t thread{};
         bool ready{}, failed{};
         nic::Client client;
@@ -66,8 +72,17 @@ class Runtime {
         internet::Transport* transport{};
 
         Worker(Runtime& r, unsigned i)
-            : runtime(r), index(i), pool(i + 1), server(i, r.bindings_, *this, r.tokens_),
+            : runtime(r), index(i),
+              pool(
+                  i + 1, [](void* p) { static_cast<Worker*>(p)->notify(); }, this),
+              server(i, r.bindings_, *this, r.tokens_),
               streams(i, r.tcp_directory_, *this, r.tokens_) {}
+
+        void notify() {
+            bool saturated;
+            if (event.publish(saturated))
+                fatal();
+        }
 
         [[noreturn]] void fatal() {
             dprintf(2, "network-srv: socket owner protocol failure errno=%d\n", errno);
@@ -124,7 +139,7 @@ class Runtime {
             if (!pin)
                 return EAGAIN;
             Output output{source, destination, static_cast<Pool::Pin&&>(pin)};
-            return runtime.output_[index][route].push(output) ? 0 : EAGAIN;
+            return runtime.push(runtime.output_[index][route], output, route) ? 0 : EAGAIN;
         }
 
         uint32_t random() {
@@ -146,7 +161,7 @@ class Runtime {
             if (!pin)
                 return false;
             Output output{source, destination, static_cast<Pool::Pin&&>(pin), 6};
-            return runtime.output_[index][route].push(output);
+            return runtime.push(runtime.output_[index][route], output, route);
         }
 
         uint64_t reset_epoch{};
@@ -186,14 +201,22 @@ class Runtime {
             if (!pin)
                 return;
             TcpInput delivery{binding.endpoint, tuple, static_cast<Pool::Pin&&>(pin)};
-            (void)w.runtime.tcp_input_[w.index][binding.owner].push(delivery);
+            const unsigned owner =
+                binding.listener
+                    ? w.runtime.tcp_directory_.flow_owner(tuple, w.runtime.layout_.count())
+                    : binding.owner;
+            (void)w.runtime.push(w.runtime.tcp_input_[w.index][owner], delivery, owner);
         }
 
         static bool input(void* context, const internet::IPv4& ip) {
             auto& w = *static_cast<Worker*>(context);
+            unsigned destination = 0;
             const auto result = udp::route(ip, 1, w.pool, w.runtime.bindings_, [&](unsigned to) {
-                return to < 2 ? &w.runtime.input_[w.index][to] : nullptr;
+                destination = to;
+                return to < w.runtime.layout_.count() ? &w.runtime.input_[w.index][to] : nullptr;
             });
+            if (result == Input::delivered)
+                w.runtime.workers_[destination]->notify();
             return result != Input::no_port;
         }
 
@@ -205,7 +228,48 @@ class Runtime {
                 fatal();
         }
 
+        void socket_request(socket::Message& m) {
+            const bool listener = streams.is_listener(m.request.endpoint);
+            if ((m.request.operation == socket::Operation::create && m.request.argument[0] == 1) ||
+                streams.contains(m.request.endpoint))
+                streams.request(m, nic::Client::now());
+            else
+                server.request(m);
+            // Accept commit and close change tickets on remote flow owners.
+            // Publish only after the ledger mutation, never before scanning it.
+            if (listener)
+                runtime.notify_all();
+        }
+
         void run() {
+            // Placement is an optimization, not part of endpoint identity. The
+            // startup mask is stable while these workers are created. Later
+            // supervisor placement may migrate a worker without moving sockets.
+            unsigned ordinal = index % unsigned(CPU_COUNT(&runtime.allowed_));
+            unsigned selected = 0;
+            for (; selected < CPU_SETSIZE; ++selected) {
+                if (!CPU_ISSET(selected, &runtime.allowed_))
+                    continue;
+                if (!ordinal)
+                    break;
+                --ordinal;
+            }
+            cpu_set_t mask{};
+            CPU_SET(selected, &mask);
+            if (pthread_setaffinity_np(pthread_self(), sizeof(mask), &mask))
+                fatal();
+            unsigned low, high, cpu;
+            for (unsigned attempt = 0;; ++attempt) {
+                asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(cpu) : : "memory");
+                if (cpu == selected)
+                    break;
+                if (attempt == 1000)
+                    fatal();
+                sched_yield();
+            }
+            dprintf(2,
+                    "network-srv: worker=%u cpu=%u socket-owners=%u NICs=%u placement verified\n",
+                    index, cpu, runtime.layout_.count(), runtime.count_);
             if (index < runtime.count_) {
                 if (!client.open(6 + index))
                     fatal();
@@ -229,24 +293,28 @@ class Runtime {
                 internet->tcp_input(this, tcp_input);
             }
             __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
-            Output pending[2];
+            Output pending[16];
+            uint64_t waits = 0, timed = 0;
             for (;;) {
+                if (event.prepare_scan())
+                    fatal();
                 bool work = false;
                 socket::Message* command = nullptr;
                 for (unsigned budget = 0; budget < 16 && runtime.commands_[index].pop(command);
                      ++budget) {
-                    if ((command->request.operation == socket::Operation::create &&
-                         command->request.argument[0] == 1) ||
-                        streams.contains(command->request.endpoint))
-                        streams.request(*command, nic::Client::now());
-                    else
-                        server.request(*command);
+                    auto run = [&](socket::Message& m) {
+                        socket_request(m);
+                        publish(m);
+                    };
+                    if (!direct.control(*command, run))
+                        socket_request(*command);
                     if (control(socket::Control::reply, command) < 0)
                         fatal();
                     dispose(command);
+                    runtime.notify_dispatcher();
                     work = true;
                 }
-                for (unsigned from = 0; from < 2; ++from) {
+                for (unsigned from = 0; from < runtime.worker_count_; ++from) {
                     Delivery<Pool> input;
                     for (unsigned budget = 0; budget < 16 && runtime.input_[from][index].pop(input);
                          ++budget) {
@@ -267,6 +335,9 @@ class Runtime {
                         if (tcp::decode(ip, segment) == internet::Decode::okay)
                             streams.input(stream.endpoint, stream.tuple, segment,
                                           nic::Client::now());
+                        const unsigned origin = runtime.layout_.owner(stream.endpoint);
+                        if (origin != index && origin < runtime.layout_.count())
+                            runtime.workers_[origin]->notify();
                         stream.packet.reset();
                         work = true;
                     }
@@ -288,9 +359,12 @@ class Runtime {
                     if (!internet)
                         continue;
                     auto& out = pending[from];
-                    if (!out.packet)
-                        runtime.output_[from][index].pop(out);
+                    if (!out.packet && runtime.output_[from][index].pop(out))
+                        runtime.workers_[from]->notify();
                     if (out.packet) {
+                        // A descheduled owner may have an old timer snapshot.
+                        // Age prior work before assigning a new packet deadline.
+                        internet->tick(nic::Client::now());
                         const bool local = out.destination == runtime.address_[index] ||
                                            out.destination >> 24 == 127;
                         const auto result = internet->send(
@@ -314,7 +388,8 @@ class Runtime {
                                                        tuple.local_port,
                                                        internet->mtu(tuple.peer),
                                                        6};
-                                    (void)runtime.errors_[index][binding.owner].push(notification);
+                                    (void)runtime.push(runtime.errors_[index][binding.owner],
+                                                       notification, binding.owner);
                                 }
                             }
                             out.packet.reset();
@@ -323,7 +398,7 @@ class Runtime {
                     }
                 }
                 if (internet) {
-                    if (!transport->pump(*internet, nic::Client::now()))
+                    if (!transport->pump(*internet, nic::Client::now(), &work))
                         fatal();
                     internet::Owner::Error error;
                     while (internet->take_error(error)) {
@@ -345,7 +420,8 @@ class Runtime {
                                     tuple.local_port,
                                     error.mtu,
                                     6};
-                                (void)runtime.errors_[index][binding.owner].push(notification);
+                                (void)runtime.push(runtime.errors_[index][binding.owner],
+                                                   notification, binding.owner);
                             }
                             continue;
                         }
@@ -361,13 +437,26 @@ class Runtime {
                                      : error.type == 3 && error.code == 4 ? EMSGSIZE
                                                                           : ENETUNREACH),
                             error.destination, internet::read16(error.transport + 2)};
-                        (void)runtime.errors_[index][binding.owner].push(notification);
+                        (void)runtime.push(runtime.errors_[index][binding.owner], notification,
+                                           binding.owner);
                     }
                     // Hints are advisory; drain them without blocking timer work.
-                    char hint;
-                    while (recv(client.fd, &hint, 1, MSG_DONTWAIT) == 1)
-                        if (hint)
+                    for (unsigned budget = 0; budget < 32; ++budget) {
+                        char hint[2];
+                        const auto got = recv(client.fd, hint, sizeof(hint), MSG_DONTWAIT);
+                        if (got < 0 && errno == EAGAIN)
+                            break;
+                        if (got != 1 || hint[0])
                             fatal();
+                        work = true; // Rescan CQs after draining the readiness edge.
+                    }
+                }
+                auto run = [&](socket::Message& m) { socket_request(m); };
+                if (direct.poll([] { return nic::Client::now(); }, run,
+                                [&](socket::Message& m) { publish(m); })) {
+                    work = true;
+                    if (control(socket::Control::wake) < 0)
+                        fatal();
                 }
                 pool.collect();
                 server.refresh([&](socket::Message& m) { publish(m); });
@@ -376,10 +465,36 @@ class Runtime {
                     runtime.commands_[index].drained())
                     break;
                 if (!work) {
-                    const timespec delay{0, 1000000};
-                    nanosleep(&delay, nullptr);
+                    uint64_t deadline = streams.next_deadline();
+                    if (direct.next_deadline() < deadline)
+                        deadline = direct.next_deadline();
+                    if (internet && internet->next_deadline() < deadline)
+                        deadline = internet->next_deadline();
+                    if (!deadline)
+                        continue; // Local packet created behind this turn's scan.
+                    const auto now = nic::Client::now();
+                    // Expired output retries can be backpressured. Credit returns
+                    // wake immediately; this bounded retry avoids a timer busy loop.
+                    if (deadline <= now)
+                        deadline = now + 1000000;
+                    pollfd descriptor{internet ? client.fd : -1, POLLIN, 0};
+                    bool ready;
+                    ++waits;
+                    timed += deadline != UINT64_MAX;
+                    if (event.wait(&descriptor, 1, deadline, ready) < 0 && errno != EINTR)
+                        fatal();
+                    if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))
+                        fatal();
                 }
             }
+            dprintf(2, "network-srv: idle owner=%u waits=%llu timed=%llu\n", index,
+                    (unsigned long long)waits, (unsigned long long)timed);
+            const auto counts = streams.counts();
+            dprintf(
+                2,
+                "network-srv: TCP owner=%u expanded=%llu remote-listener=%llu stale-hints=%llu\n",
+                index, (unsigned long long)counts.expanded,
+                (unsigned long long)counts.remote_listener, (unsigned long long)counts.stale_hints);
             if (internet) {
                 internet->shutdown();
                 if (!transport->retire() || !client.close_clean())
@@ -395,20 +510,43 @@ class Runtime {
     Bindings<> bindings_;
     tcp::Directory<> tcp_directory_;
     Tokens tokens_;
-    unsigned count_;
+    const socket::OwnerLayout layout_;
+    const unsigned count_, worker_count_;
+    cpu_set_t allowed_{};
     uint32_t address_[2]{0x0a000b01, 0x0a000c01};
-    runtime::OwnerQueue<socket::Message*, 32> commands_[2];
-    runtime::OwnerQueue<Delivery<Pool>, 32> input_[2][2];
-    runtime::OwnerQueue<TcpInput, 32> tcp_input_[2][2];
-    runtime::OwnerQueue<Output, 32> output_[2][2];
-    runtime::OwnerQueue<Error, 32> errors_[2][2];
-    Worker* workers_[2]{};
+    runtime::OwnerQueue<socket::Message*, 32> commands_[16];
+    runtime::OwnerMatrix<Delivery<Pool>, 32> input_;
+    runtime::OwnerMatrix<TcpInput, 32> tcp_input_;
+    runtime::OwnerMatrix<Output, 32> output_;
+    runtime::OwnerMatrix<Error, 32> errors_;
+    Worker* workers_[16]{};
     pthread_t dispatcher_{};
+    tunix::service::CompletionNotification dispatcher_event_;
+
+    void notify_all() {
+        for (unsigned i = 0; i < worker_count_; ++i)
+            workers_[i]->notify();
+    }
+
+    void notify_dispatcher() {
+        bool saturated;
+        if (dispatcher_event_.publish(saturated))
+            workers_[0]->fatal();
+    }
+
+    template <class Queue, class Item> bool push(Queue& lane, Item& item, unsigned owner) {
+        if (!lane.push(item))
+            return false;
+        workers_[owner]->notify();
+        return true;
+    }
+
     bool stop_{}, dispatcher_stop_{};
 
-    static long control(socket::Control operation, socket::Message* m = nullptr) {
+    static long control(socket::Control operation, socket::Message* m = nullptr,
+                        uint64_t scope = 0) {
         const long result = tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET,
-                                           unsigned(operation), (uintptr_t)m, 0, 0, 0);
+                                           unsigned(operation), (uintptr_t)m, scope, 0, 0);
         if (result < 0) {
             errno = -result;
             return -1;
@@ -419,6 +557,14 @@ class Runtime {
     static void* dispatch(void* pointer) {
         auto& r = *static_cast<Runtime*>(pointer);
         while (!__atomic_load_n(&r.dispatcher_stop_, __ATOMIC_ACQUIRE)) {
+            const auto observed = control(socket::Control::capture_event);
+            if (observed < 0)
+                r.workers_[0]->fatal();
+            // Capture first, then request every direct-binding scan. A kick
+            // predating capture is covered by this scan; a later kick changes
+            // the predicate and prevents parking. Waking only after wait would
+            // strand a request whose kick arrived before our first capture.
+            r.notify_all();
             auto* message = allocate<socket::Message>();
             if (!message)
                 r.workers_[0]->fatal();
@@ -426,40 +572,65 @@ class Runtime {
                 dispose(message);
                 if (errno != EAGAIN)
                     r.workers_[0]->fatal();
-                const timespec delay{0, 1000000};
-                nanosleep(&delay, nullptr);
+                if (!__atomic_load_n(&r.dispatcher_stop_, __ATOMIC_ACQUIRE) &&
+                    control(socket::Control::wait_event, nullptr, uint64_t(observed)) < 0 &&
+                    errno != EINTR)
+                    r.workers_[0]->fatal();
                 continue;
             }
             // Kernel caps outstanding calls at 32 plus 128 prepaid releases.
             // Wait for this exact owner's lane, never replay or drop a command.
-            auto& lane = r.commands_[(message->request.endpoint ? message->request.endpoint
-                                                                : message->request.cookie) %
-                                     2];
-            while (!lane.push(message)) {
-                const timespec delay{0, 1000000};
-                nanosleep(&delay, nullptr);
+            const unsigned owner =
+                message->request.endpoint
+                    ? r.layout_.owner(message->request.endpoint)
+                    : unsigned(message->request.cookie & (r.layout_.count() - 1));
+            if (owner >= r.layout_.count())
+                r.workers_[0]->fatal();
+            auto& lane = r.commands_[owner];
+            for (;;) {
+                if (r.dispatcher_event_.prepare_scan())
+                    r.workers_[0]->fatal();
+                if (lane.push(message))
+                    break;
+                bool ready;
+                if (r.dispatcher_event_.wait(nullptr, 0, UINT64_MAX, ready) < 0 && errno != EINTR)
+                    r.workers_[0]->fatal();
             }
+            r.workers_[owner]->notify();
         }
         return nullptr;
     }
 
 public:
-    explicit Runtime(unsigned count)
-        : bindings_(arc4random()), tcp_directory_(arc4random()), count_(count) {}
+    explicit Runtime(unsigned count, unsigned owners = 2)
+        : bindings_(arc4random()), tcp_directory_((uint64_t(arc4random()) << 32) | arc4random()),
+          tokens_(1, owners), layout_(owners), count_(count),
+          worker_count_(count > owners ? count : owners) {}
 
     void start() {
-        for (unsigned i = 0; i < 2; ++i) {
+        if (!layout_.count() || !count_ || count_ > 2 ||
+            pthread_getaffinity_np(pthread_self(), sizeof(allowed_), &allowed_) ||
+            !CPU_COUNT(&allowed_) || !input_.initialize(worker_count_) ||
+            !tcp_input_.initialize(worker_count_) || !output_.initialize(worker_count_) ||
+            !errors_.initialize(worker_count_) || dispatcher_event_.initialize(true))
+            _exit(1);
+        for (unsigned i = 0; i < worker_count_; ++i) {
             workers_[i] = allocate<Worker>(*this, i);
-            if (!workers_[i] || pthread_create(
-                                    &workers_[i]->thread, nullptr,
-                                    [](void* p) -> void* {
-                                        static_cast<Worker*>(p)->run();
-                                        return nullptr;
-                                    },
-                                    workers_[i]))
+            if (!workers_[i] || workers_[i]->event.initialize(true))
                 _exit(1);
         }
-        for (unsigned i = 0; i < 2; ++i)
+        // All notification targets exist before any producer can publish.
+        for (unsigned i = 0; i < worker_count_; ++i) {
+            if (pthread_create(
+                    &workers_[i]->thread, nullptr,
+                    [](void* p) -> void* {
+                        static_cast<Worker*>(p)->run();
+                        return nullptr;
+                    },
+                    workers_[i]))
+                _exit(1);
+        }
+        for (unsigned i = 0; i < worker_count_; ++i)
             while (!__atomic_load_n(&workers_[i]->ready, __ATOMIC_ACQUIRE)) {
                 const timespec delay{0, 1000000};
                 nanosleep(&delay, nullptr);
@@ -472,15 +643,23 @@ public:
     void stop() {
         if (__atomic_exchange_n(&dispatcher_stop_, true, __ATOMIC_ACQ_REL))
             return;
+        if (control(socket::Control::wake) < 0)
+            _exit(1);
+        notify_dispatcher();
         pthread_join(dispatcher_, nullptr);
         for (auto& lane : commands_)
             lane.close();
         __atomic_store_n(&stop_, true, __ATOMIC_RELEASE);
-        for (auto* w : workers_)
-            pthread_join(w->thread, nullptr);
+        notify_all();
+        for (unsigned i = 0; i < worker_count_; ++i)
+            pthread_join(workers_[i]->thread, nullptr);
+        // Close every kernel-owned admission word before destroying the mapping
+        // ledger. Joined workers cannot retain a live pointer into new backing.
+        if (control(socket::Control::unbind_provider) < 0)
+            _exit(1);
         // Join all producers before destroying sockets, queues, then pools.
-        for (unsigned from = 0; from < 2; ++from)
-            for (unsigned to = 0; to < 2; ++to) {
+        for (unsigned from = 0; from < worker_count_; ++from)
+            for (unsigned to = 0; to < worker_count_; ++to) {
                 Delivery<Pool> in;
                 while (input_[from][to].pop(in)) {
                 }
@@ -491,11 +670,14 @@ public:
                 while (output_[from][to].pop(out)) {
                 }
             }
-        for (auto* w : workers_) {
+        tcp_directory_.close_listeners();
+        for (unsigned i = 0; i < worker_count_; ++i) {
+            auto* w = workers_[i];
             w->server.clear();
             w->streams.clear();
         }
-        for (auto*& w : workers_) {
+        for (unsigned i = 0; i < worker_count_; ++i) {
+            auto*& w = workers_[i];
             w->pool.close();
             w->pool.collect();
             if (w->pool.live())

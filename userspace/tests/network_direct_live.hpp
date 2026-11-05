@@ -1,0 +1,254 @@
+#pragma once
+#include <tunix/network_direct.hpp>
+#include <sched.h>
+
+static tunix_service_control_page* network_enroll(int fd) {
+    tunix_service_binding request{1, sizeof(request), TU_INTERFACE_NETWORK, 0, fd, 0, 0, 0, 0, 0};
+    check(!tunix_service_binding_control(TU_BINDING_ENROLL, &request), "network direct enroll");
+    return reinterpret_cast<tunix_service_control_page*>(request.control);
+}
+
+static void network_wait(tunix_service_control_page* c, uint32_t sequence) {
+    tunix_service_binding request{
+        1, sizeof(request), TU_INTERFACE_NETWORK, 0, -1, 0, c->identity, 0, sequence, 0};
+    check(!tunix_service_binding_control(TU_BINDING_WAIT, &request), "network direct completion");
+}
+
+static int network_signal_fd;
+static volatile sig_atomic_t network_signal_result;
+
+static void network_signal(int) {
+    network_signal_result = send(network_signal_fd, "signal", 6, MSG_DONTWAIT);
+}
+
+static void network_direct_live(int scope, pid_t provider) {
+    check(!tunix_network_context(scope), "direct fixture network context");
+    const auto child = fork();
+    check(child >= 0, "direct fixture fork");
+    if (!child) {
+        const int a = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        const int b = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        check(a >= 0 && b >= 0, "direct UDP sockets");
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        check(!bind(b, reinterpret_cast<sockaddr*>(&address), sizeof(address)), "direct bind");
+        socklen_t length = sizeof(address);
+        check(!getsockname(b, reinterpret_cast<sockaddr*>(&address), &length) &&
+                  !connect(a, reinterpret_cast<sockaddr*>(&address), sizeof(address)),
+              "direct connect");
+        auto* ac = network_enroll(a);
+        auto* bc = network_enroll(b);
+        check(ac->protocol == 2 && bc->protocol == 2, "kernel socket kind metadata");
+        auto* ar = reinterpret_cast<network::direct::Request*>(ac->request_address);
+        auto* br = reinterpret_cast<network::direct::Request*>(bc->request_address);
+        auto* ap = reinterpret_cast<const network::direct::Response*>(ac->response_address);
+        auto* bp = reinterpret_cast<const network::direct::Response*>(bc->response_address);
+        char bytes[16]{};
+        pollfd readable{b, POLLIN, 0};
+        check(send(a, "shared", 6, 0) == 6 && ap->sequence && poll(&readable, 1, 5000) == 1,
+              "shared send advances actual response page");
+        check(recv(b, bytes, sizeof(bytes), 0) == 6 && bp->sequence >= 2 &&
+                  !memcmp(bytes, "shared", 6),
+              "shared receive and commit");
+        const auto sequence = ap->sequence;
+        check(tunix_syscall6(TU_WRITE, a, uintptr_t("copied"), 6, 0, 0, 0) == 6 &&
+                  ap->sequence == sequence && poll(&readable, 1, 5000) == 1 &&
+                  recv(b, bytes, 16, 0) == 6 && !memcmp(bytes, "copied", 6),
+              "copied/direct equivalence");
+        char large[4000], returned[4000];
+        memset(large, 0x6b, sizeof(large));
+        const auto before_large = ap->sequence;
+        const auto before_receive = bp->sequence;
+        check(send(a, large, sizeof(large), 0) == sizeof(large) && ap->sequence == before_large &&
+                  poll(&readable, 1, 5000) == 1 &&
+                  recv(b, returned, sizeof(returned), 0) == sizeof(returned) &&
+                  bp->sequence == before_receive && !memcmp(large, returned, sizeof(large)),
+              "large UDP uses copied path without extra truncation");
+        check(send(a, "zero", 4, 0) == 4 && poll(&readable, 1, 5000) == 1 &&
+                  readv(b, nullptr, 0) == 0 && recv(b, bytes, 16, 0) == 4,
+              "zero-length descriptor read leaves datagram queued");
+        // Fault after payload copy but before metadata publication must cancel.
+        auto* page = static_cast<msghdr*>(
+            mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        check(page != MAP_FAILED, "direct metadata page");
+        iovec vector{bytes, sizeof(bytes)};
+        *page = {};
+        page->msg_iov = &vector;
+        page->msg_iovlen = 1;
+        check(!mprotect(page, 4096, PROT_READ) && send(a, "fault", 5, 0) == 5 &&
+                  poll(&readable, 1, 5000) == 1,
+              "direct metadata fixture");
+        check(recvmsg(b, page, 0) == -1 && errno == EFAULT && recv(b, bytes, 16, 0) == 5 &&
+                  !memcmp(bytes, "fault", 5),
+              "metadata fault cancellation preserves datagram");
+        check(!munmap(page, 4096), "direct metadata cleanup");
+        // A signal cannot wait for the userspace arbitration word it interrupted.
+        network_signal_fd = a;
+        network_signal_result = 0;
+        struct sigaction action{}, old{};
+        action.sa_handler = network_signal;
+        sigemptyset(&action.sa_mask);
+        check(!sigaction(SIGUSR1, &action, &old), "direct signal handler");
+        ar->busy = 1;
+        check(!raise(SIGUSR1) && network_signal_result == 6 && ap->sequence == sequence + 2,
+              "signal reentry takes no userspace lock");
+        ar->busy = 0;
+        check(!sigaction(SIGUSR1, &old, nullptr) && poll(&readable, 1, 5000) == 1 &&
+                  recv(b, bytes, 16, 0) == 6 && !memcmp(bytes, "signal", 6),
+              "signal payload once");
+        // A published request with a parked provider times out as unknown. Resume
+        // the same provider and prove the transport did not replay that datagram.
+        check(!kill(provider, SIGSTOP), "pause direct provider");
+        check(send(a, "uncertain", 9, MSG_DONTWAIT) == -1 && errno == EIO,
+              "published timeout reports unknown without fallback");
+        check(!kill(provider, SIGCONT), "resume direct provider");
+        network_wait(ac, ar->sequence);
+        check(ap->result == 9 && ap->completed == 1 && ac->open,
+              "unknown request completes once on its original publication");
+        // UDP acceptance is not a delivery guarantee: a long stop may age a
+        // previously queued packet. If delivered, it must never be duplicated.
+        const auto uncertain_poll = poll(&readable, 1, 500);
+        check(uncertain_poll >= 0, "uncertain datagram poll");
+        if (uncertain_poll)
+            check(recv(b, bytes, 16, 0) == 9 && !memcmp(bytes, "uncertain", 9),
+                  "uncertain datagram payload");
+        check(recv(b, bytes, 16, 0) == -1 && errno == EAGAIN,
+              "uncertain published datagram is not replayed");
+        // Explicit retirement, not clearing the poisoned credit, permits reenrollment.
+        tunix_service_binding release{
+            1, sizeof(release), TU_INTERFACE_NETWORK, 0, -1, 0, ac->identity, 0, 0, 0};
+        check(!tunix_service_binding_control(TU_BINDING_RELEASE, &release) && !ac->open,
+              "retire uncertain direct credit");
+        ac = network_enroll(a);
+        ar = reinterpret_cast<network::direct::Request*>(ac->request_address);
+        ap = reinterpret_cast<const network::direct::Response*>(ac->response_address);
+        // Raw fork inherits closed mappings, even without libc cache repair.
+        const auto forked = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
+        check(forked >= 0, "direct raw fork");
+        if (!forked) {
+            check(!ac->open && send(a, "fork", 4, 0) == 4, "raw fork fresh enrollment");
+            _exit(0);
+        }
+        int status = 0;
+        check(waitpid(forked, &status, 0) == forked && WIFEXITED(status) && !WEXITSTATUS(status) &&
+                  ac->open && poll(&readable, 1, 5000) == 1 && recv(b, bytes, 16, 0) == 4,
+              "fork isolation and payload");
+        // Attenuation is enforced in the provider even for handcrafted requests.
+        const int limited = dup(b);
+        check(limited >= 0 && !tunix_fd_rights_limit(limited, TU_RIGHT_READ | TU_RIGHT_POLL),
+              "direct rights attenuation");
+        auto* lc = network_enroll(limited);
+        auto* lr = reinterpret_cast<network::direct::Request*>(lc->request_address);
+        lr->operation = network::direct::Operation::send;
+        lr->count = 1;
+        __atomic_store_n(&lr->sequence, 1u, __ATOMIC_RELEASE);
+        network_wait(lc, 1);
+        check(reinterpret_cast<const network::direct::Response*>(lc->response_address)->result ==
+                  -EPERM,
+              "shared protocol cannot bypass descriptor rights");
+        close(limited);
+        check(!lc->open, "close retires attenuated mapping");
+
+        // The VM/FD sharing policy applies before a clone child executes.
+        struct Shared {
+            int fd;
+            tunix_service_control_page* control;
+        } shared{a, ac};
+
+        auto* stack = static_cast<char*>(
+            mmap(nullptr, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        check(stack != MAP_FAILED, "direct clone stack");
+        const unsigned share_flags[]{TU_CLONE_VM, TU_CLONE_FILES};
+        for (auto flag : share_flags) {
+            shared.control = network_enroll(a);
+            const auto pid = clone(
+                [](void* p) -> int {
+                    auto& s = *static_cast<Shared*>(p);
+                    tunix_service_binding m{1, sizeof(m), TU_INTERFACE_NETWORK, 0, s.fd, 0, 0, 0,
+                                            0, 0};
+                    return !s.control->open &&
+                                   tunix_service_binding_control(TU_BINDING_ENROLL, &m) == -1 &&
+                                   errno == ENOTSUP && send(s.fd, "clone", 5, 0) == 5
+                               ? 0
+                               : 1;
+                },
+                stack + 65536, flag | SIGCHLD, &shared, nullptr, nullptr, nullptr);
+            check(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+                      !WEXITSTATUS(status),
+                  "shared VM/files use mediated path");
+            check(poll(&readable, 1, 5000) == 1 && recv(b, bytes, 16, 0) == 5, "clone payload");
+        }
+        munmap(stack, 65536);
+        bc = network_enroll(b);
+        br = reinterpret_cast<network::direct::Request*>(bc->request_address);
+        check(send(a, "leased", 6, 0) == 6 && poll(&readable, 1, 5000) == 1, "read lease fixture");
+        auto next = br->sequence + 1;
+        network::direct::Request prepared{};
+        prepared.operation = network::direct::Operation::receive;
+        prepared.size = 16;
+        memcpy(reinterpret_cast<char*>(br) + 8, reinterpret_cast<char*>(&prepared) + 8,
+               sizeof(prepared) - 8);
+        __atomic_store_n(&br->sequence, next, __ATOMIC_RELEASE);
+        network_wait(bc, next);
+        check(tunix_syscall6(TU_READ, b, uintptr_t(bytes), sizeof(bytes), 0, 0, 0) == -EAGAIN,
+              "competing copied reader observes EAGAIN rather than internal EBUSY");
+
+        struct Query {
+            int fd, result = -1;
+            bool started = false, done = false;
+        } query{b};
+
+        pthread_t query_thread;
+        check(!pthread_create(
+                  &query_thread, nullptr,
+                  [](void* p) -> void* {
+                      auto& q = *static_cast<Query*>(p);
+                      sockaddr_in address{};
+                      socklen_t size = sizeof(address);
+                      __atomic_store_n(&q.started, true, __ATOMIC_RELEASE);
+                      q.result = getsockname(q.fd, reinterpret_cast<sockaddr*>(&address), &size);
+                      __atomic_store_n(&q.done, true, __ATOMIC_RELEASE);
+                      return nullptr;
+                  },
+                  &query),
+              "start control during direct lease");
+        while (!__atomic_load_n(&query.started, __ATOMIC_ACQUIRE))
+            sched_yield();
+        const timespec settle{0, 20000000};
+        nanosleep(&settle, nullptr);
+        check(!__atomic_load_n(&query.done, __ATOMIC_ACQUIRE),
+              "copied control waits for direct lease");
+        prepared = {};
+        prepared.operation = network::direct::Operation::commit;
+        prepared.token =
+            reinterpret_cast<const network::direct::Response*>(bc->response_address)->token;
+        memcpy(reinterpret_cast<char*>(br) + 8, reinterpret_cast<char*>(&prepared) + 8,
+               sizeof(prepared) - 8);
+        __atomic_store_n(&br->sequence, ++next, __ATOMIC_RELEASE);
+        network_wait(bc, next);
+        check(!pthread_join(query_thread, nullptr) && !query.result && bc->open,
+              "direct commit wakes copied control without revocation");
+        check(send(a, "leased", 6, 0) == 6 && poll(&readable, 1, 5000) == 1,
+              "second read lease fixture");
+        prepared = {};
+        prepared.operation = network::direct::Operation::receive;
+        prepared.size = 16;
+        memcpy(reinterpret_cast<char*>(br) + 8, reinterpret_cast<char*>(&prepared) + 8,
+               sizeof(prepared) - 8);
+        __atomic_store_n(&br->sequence, ++next, __ATOMIC_RELEASE);
+        network_wait(bc, next);
+        const int alias = dup(b);
+        check(alias >= 0 && !close(b) && !bc->open, "close retires an exposed offer");
+        check(recv(alias, bytes, 16, 0) == -1 && errno == EAGAIN,
+              "abandoned exposed read is not replayed");
+        close(alias);
+        close(a);
+        puts(
+            "network direct: shared/copy, metadata faults, signals, fork/clone, rights and retirement passed");
+        _exit(0);
+    }
+    int status = 0;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "direct fixture child status");
+}

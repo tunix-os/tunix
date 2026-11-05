@@ -14,7 +14,8 @@
 struct tunix_service_control_page {
     uint32_t open, waiter; ///< Admission flag and mediated-wait notification state.
     uint64_t identity, request_address, response_address; ///< Kernel-published identity and mapping addresses.
-    uint32_t descriptor, rights, flags, reserved;
+    uint32_t descriptor, rights, flags,
+        protocol; ///< Immutable backend metadata; zero unless specified.
 };
 
 /** Native enrollment/wait API. Interface IDs select protocols, never authority.
@@ -24,7 +25,7 @@ struct tunix_service_control_page {
  * and flags must be zero. Only the kernel publishes addresses in ENROLL output. */
 enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE };
 
-enum { TU_INTERFACE_TERMINAL = 1, TU_INTERFACE_STREAM = 2 };
+enum { TU_INTERFACE_TERMINAL = 1, TU_INTERFACE_STREAM = 2, TU_INTERFACE_NETWORK = 3 };
 
 /** Version-1 operation record; initialize all reserved and unused fields to zero. */
 struct tunix_service_binding {

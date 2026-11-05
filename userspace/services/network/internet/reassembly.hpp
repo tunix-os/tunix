@@ -70,6 +70,13 @@ public:
             }
     }
 
+    uint64_t next_deadline() const {
+        uint64_t result = UINT64_MAX;
+        for (const auto& e : entries_)
+            if (e.active && e.deadline < result) result = e.deadline;
+        return result;
+    }
+
     void clear() {
         for (auto& e : entries_)
             e.active = false;

@@ -30,11 +30,11 @@ const Backend backend{0,
                           user::retain_space(*fixture->server);
                           return fixture->server;
                       },
-                      [](uint64_t, uint64_t, const uintptr_t (&)[3]) -> long {
+                      [](vfs::File&, uint64_t, uint64_t, const uintptr_t (&)[3]) -> long {
                           ++fixture->attached;
                           return fixture->attach ? 0 : -TU_EIO;
                       },
-                      [](uint64_t, uint64_t) {
+                      [](vfs::File&, uint64_t, uint64_t) {
                           ++fixture->detached;
                           return fixture->confirm;
                       },

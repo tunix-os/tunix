@@ -72,7 +72,13 @@ static void tcp_live(unsigned interfaces) {
               !getsockopt(accepted, SOL_SOCKET, SO_KEEPALIVE, &option, &size) && option == 1,
           "TCP accepted options");
     char bytes[32]{};
+    auto* direct_control = network_enroll(client);
+    auto* direct_response =
+        reinterpret_cast<const network::direct::Response*>(direct_control->response_address);
+    const auto direct_sequence = direct_response->sequence;
     check(send(client, "hello", 5, MSG_NOSIGNAL) == 5, "TCP stream write");
+    check(direct_control->protocol == 1 && direct_response->sequence > direct_sequence,
+          "TCP libc uses shared socket binding");
     pollfd data{accepted, POLLIN, 0};
     check(poll(&data, 1, 5000) == 1 && (data.revents & POLLIN), "TCP data readiness");
     check(recv(accepted, bad, 5, 0) == -1 && errno == EFAULT,
@@ -89,6 +95,9 @@ static void tcp_live(unsigned interfaces) {
     bool full = false;
     for (unsigned attempt = 0; attempt < 40; ++attempt) {
         const auto n = send(client, pressure, sizeof(pressure), MSG_NOSIGNAL);
+        if (!attempt)
+            check(n == network::direct::capacity && direct_response->completed == 4,
+                  "TCP four-chunk batch completes without per-chunk kernel calls");
         if (n < 0) {
             check(errno == EAGAIN, "TCP bounded send backpressure");
             full = true;
