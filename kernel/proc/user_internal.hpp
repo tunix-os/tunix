@@ -169,6 +169,7 @@ struct Process {
     tunix_siginfo info[65]{};
     Actions* actions = nullptr;
     Files* files = nullptr;
+    uint64_t network_context = 0; // Exact provider incarnation; image_lock changes, no process pin.
     FsContext* filesystem = nullptr; // One owning reference; shared by all threads.
     SpinLock authority_lock;
     security::Credentials credentials;

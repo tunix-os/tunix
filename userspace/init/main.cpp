@@ -45,6 +45,7 @@ extern "C" int tunix_libc_network_test();
 extern "C" int tunix_network_runtime_test();
 extern "C" int tunix_network_nic_queue_test();
 extern "C" int tunix_network_internet_test();
+extern "C" int tunix_network_udp_test();
 extern "C" void libc_random_spawn_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
@@ -1374,7 +1375,14 @@ static void ext2_tests() {
 }
 #endif
 
+#if TUNIX_NIC_MULTI_TEST
+extern "C" int network_udp_exec_test(const char*, const char*);
+#endif
 extern "C" int main(int argc, char** argv, char**) {
+#if TUNIX_NIC_MULTI_TEST
+    if (argc == 4 && !strcmp(argv[1], "--udp-context-exec"))
+        return network_udp_exec_test(argv[2], argv[3]);
+#endif
     check(argc == 1 && argv && getpid() == 1 && getppid() == 0 && gettid() == 1,
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
@@ -1659,6 +1667,7 @@ extern "C" int main(int argc, char** argv, char**) {
         check(!tunix_network_runtime_test(), "network runtime foundations");
         check(!tunix_network_nic_queue_test(), "network NIC queue foundations");
         check(!tunix_network_internet_test(), "network Internet primitives");
+        check(!tunix_network_udp_test(), "network UDP foundations");
         libc_random_spawn_tests();
         libc_allocation_tests();
         libc_stdio_tests();

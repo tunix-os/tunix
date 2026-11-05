@@ -1,10 +1,10 @@
-# Socket broker v1 contract draft
+# Socket broker v1 contract
 
-N0 contract for subsequent implementation. Records in socket_contract.hpp use
-little-endian fixed-width fields except Address's explicit network-order byte arrays.
-No IPC endpoint or new syscall is exposed yet. The kernel broker translates native
-FD operations; applications keep POSIX-facing libc functions. The same logical
-operations back direct bindings, without bypassing per-endpoint authority.
+The shared records in `include/tunix/network_socket.hpp` use little-endian
+fixed-width fields except Address's network-order byte arrays. N4 implements the
+copied UDP path, kernel descriptions and POSIX-facing libc functions; see
+`docs/network-udp.md`. TCP operations remain N5, and direct shared bindings N6.
+The operation table records both implemented UDP and reserved TCP semantics.
 
 ## Identity, framing and admission
 
@@ -16,8 +16,9 @@ without granting authority. The broker derives endpoint and incarnation from a
 pinned open-file description and verifies rights before publication. Endpoint=0 is
 allowed only for CREATE. Fresh endpoint IDs are never reused in an incarnation.
 
-Copied messages have exact envelope+payload length; data is bounded by negotiated
-session credits, initially at most 64 KiB per request. Shared adapters carry the
+Copied N4 messages use a fixed Message envelope, with an explicit payload length
+inside its 8192-byte data area. The UDP payload limit is 8164 bytes. Credits bound
+concurrent requests and retained descriptions; unused data bytes are not input. Shared adapters carry the
 same logical payload via admitted buffer leases; offsets/lengths never come from
 an unchecked virtual address. Unknown bits/options fail explicitly. Exact numeric
 POSIX option/message constants are translated by the broker into the v1 fields;
@@ -53,7 +54,7 @@ Replies echo the request envelope endpoint (zero for CREATE, listener for ACCEPT
 new endpoint IDs are returned in result and remain within the same incarnation.
 UDP Datagram metadata carries the original datagram size and a truncation bit;
 other bits are zero. Payload byte limits include this prefix.
-Offer tokens never repeat in a session. Broker publication and ACK are not an atomic
+Offer tokens never repeat across owners in a service incarnation. Broker publication and ACK are not an atomic
 cross-process operation: retain an idempotent ACK ledger until confirmed retirement.
 A child FD already published remains authoritative even if its ACK response is lost;
 never republish another FD. Read data successfully copied to the caller is returned
@@ -70,7 +71,9 @@ bytes, 3=send buffer bytes (unsigned 64-bit effective limit), 4=keepalive,
 8=send timeout (unsigned 64-bit nanoseconds, zero means disabled). All values are
 little-endian; validate exact size and range. Unsupported protocol/option pairs
 fail ENOPROTOOPT. SO_ERROR's read-and-clear requires an offered value with ACK;
-a failed copyout cannot silently clear it. Buffer setters cannot discard accepted
+a failed copyout cannot silently clear it. N4 handles timeout options in the kernel
+using an absolute per-call readiness deadline; it does not send IDs 7/8 to the UDP
+owner. Keepalive/TCP_NODELAY are unavailable on UDP. Buffer setters cannot discard accepted
 bytes to satisfy a lower limit; reject infeasible reductions.
 
 Readiness is level state published through the kernel FD backend. Connecting TCP
@@ -81,11 +84,15 @@ must not send signals to a caller-supplied PID. Blocking waits can be interrupte
 return partial progress where applicable, cancel only uncommitted work, and never
 claim EINTR means a transmitted operation did not occur.
 
-## N0 limits
+## Implemented profile and deferred operations
 
 These are internal logical records, not Linux ABI compatibility. TCP urgent data,
 raw sockets, multicast APIs and arbitrary ancillary data are not in v1. sendmsg/
 recvmsg initially support ordinary iovecs and address metadata only; descriptor
 transfer remains an AF_UNIX operation. The eventual direct shared binding needs a
 separate negotiated buffer-layout specification before N6, preserving these commit
-points. N4/N5 must test every row against the actual broker and protocol owners.
+points. N4 qualifies UDP operations against the actual broker and owners; N5 must
+qualify the TCP rows. N4 CANCEL requires a nonzero exact offer token and does not
+cancel accepted transmissions. Errors may complete with internal effects such as
+auto-binding or clearing pending error state; they are not generic no-effect
+fallback permission. SEND EAGAIN guarantees no datagram was accepted.

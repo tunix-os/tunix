@@ -11,10 +11,17 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <poll.h>
 #include <pthread.h>
 #include <tunix/network_service.h>
+#include <tunix/network_context.h>
+#include <tunix/service.h>
+#include <tunix/capability.h>
+#include <netinet/in.h>
+#include <sys/uio.h>
+#include <sys/time.h>
 
 #if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
 namespace {
@@ -26,6 +33,8 @@ void check(bool okay, const char* why) {
         _exit(1);
     }
 }
+
+#include "network_udp_live.hpp"
 
 struct Client {
     int fd;
@@ -183,6 +192,18 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
                    service.pid, polled, ready.revents, long(got), child, status);
         }
         check(polled == 1 && got == 1 && byte == 1, "network delegated startup ready");
+        const int old_socket = udp_live(service.scope, count);
+        {
+            const network::ControlRequest stop{1, 4, 6, 0};
+            const int fd = tunix_service_connect(service.scope, "network", SOCK_NONBLOCK);
+            check(fd >= 0 && send(fd, &stop, sizeof(stop), MSG_NOSIGNAL) == sizeof(stop),
+                  "UDP fixture retirement request");
+            pollfd completed{fd, POLLIN, 0};
+            char done;
+            check(poll(&completed, 1, 15000) == 1 && recv(fd, &done, 1, 0) == 1 && done == 1,
+                  "UDP fixture retirement completion");
+            close(fd);
+        }
         if (count == 2) {
             const auto begin_control = [&](int descriptor, unsigned operation) {
                 const network::ControlRequest request{1, operation, descriptor, 0};
@@ -223,6 +244,13 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         check(waitpid(service.pid, &status, 0) == service.pid && WIFEXITED(status) &&
                   !WEXITSTATUS(status),
               "network probe service retirement");
+        pollfd old{old_socket, POLLIN | POLLOUT, 0};
+        check(poll(&old, 1, 0) == 1 && (old.revents & POLLERR) &&
+                  send(old_socket, "x", 1, 0) == -1 && errno == EIO,
+              "UDP provider loss fails old descriptions");
+        check(socket(AF_INET, SOCK_DGRAM, 0) == -1 && errno == ENETUNREACH,
+              "UDP dead context cannot reconnect");
+        close(old_socket);
         close(service.ready);
         close(service.scope);
     }
@@ -351,5 +379,16 @@ extern "C" void nic_tests() {
     check(empty, "NIC grants and all 32-KiB arenas reclaimed");
 #endif
     puts("nic-test: raw TX/RX ring wrap, identity, graceful/forced restart passed");
+}
+#endif
+
+#if TUNIX_NIC_MULTI_TEST
+extern "C" int network_udp_exec_test(const char* closed, const char* inherited) {
+    const int a = atoi(closed), b = atoi(inherited);
+    if (fcntl(a, F_GETFD) != -1 || errno != EBADF || fcntl(b, F_GETFD) < 0) return 92;
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return 93;
+    close(fd);
+    return 0;
 }
 #endif

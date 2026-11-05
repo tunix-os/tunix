@@ -87,6 +87,11 @@ enum {
     SOCK_NONBLOCK = TU_O_NONBLOCK,
     SOCK_CLOEXEC = TU_O_CLOEXEC,
     SOL_SOCKET = TU_SOL_SOCKET,
+    SO_REUSEADDR = 2,
+    SO_RCVTIMEO = 20,
+    SO_SNDTIMEO = 21,
+    SO_SNDBUF = 7,
+    SO_RCVBUF = 8,
     SO_TYPE = TU_SO_TYPE,
     SO_ERROR = TU_SO_ERROR,
     SO_PEERCRED = TU_SO_PEERCRED,
@@ -101,6 +106,14 @@ enum {
 #define PF_UNIX AF_UNIX
 #define PF_LOCAL AF_LOCAL
 
+int socket(int, int, int);
+int bind(int, const struct sockaddr*, socklen_t);
+int connect(int, const struct sockaddr*, socklen_t);
+int getsockname(int, struct sockaddr*, socklen_t*);
+int getpeername(int, struct sockaddr*, socklen_t*);
+int setsockopt(int, int, int, const void*, socklen_t);
+ssize_t sendto(int, const void*, size_t, int, const struct sockaddr*, socklen_t);
+ssize_t recvfrom(int, void*, size_t, int, struct sockaddr*, socklen_t*);
 int socketpair(int, int, int, int[2]);
 ssize_t send(int, const void*, size_t, int);
 ssize_t recv(int, void*, size_t, int);

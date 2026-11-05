@@ -1,0 +1,39 @@
+#pragma once
+#include <kernel/vfs.hpp>
+
+namespace kernel::user {
+struct Process;
+}
+
+/** Kernel-owned socket descriptions and copied RPC admission. The provider owns
+ * UDP protocol state, not FD rights, caller credentials or process selection.
+ * See docs/network-udp.md for offer, retirement and weak-context contracts. */
+namespace kernel::network_socket {
+/** Role-gated provider operations or capability-selected context entry. Entry
+ * and provider enrollment require the caller's process image gate. Other calls
+ * may sleep; no descriptor/table/topology lock may be held across them. */
+long control(unsigned command, uintptr_t message, uint64_t scope);
+
+/** Revoke on image/role loss before process backing can be reclaimed. Marks all
+ * matching descriptions failed and wakes waiters; never retargets a new role. */
+void retire(user::Process&);
+
+/// Allocate a bounded UDP endpoint; publish its FD before committing CREATE.
+long create(int domain, int type, int protocol);
+
+/// Classification only; dispatch entry points independently pin/check FD rights.
+bool matches(const vfs::File&);
+bool descriptor(int);
+
+/// Checked sockaddr conversion; no userspace address crosses the service wire.
+long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t length);
+
+/// SO_ERROR clearing follows successful copyout. Timeouts remain kernel policy.
+long option(int descriptor, int level, int option, uintptr_t value, uintptr_t length, bool set);
+long shutdown(int descriptor, int how);
+
+/// Datagram gather/scatter reserves one receive until all payload/metadata copies finish.
+long message(int descriptor, uintptr_t header, unsigned flags, bool send);
+long buffer(int descriptor, uintptr_t address, size_t bytes, unsigned flags, bool send,
+            uintptr_t peer = 0, uintptr_t peer_length = 0);
+}

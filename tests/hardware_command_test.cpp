@@ -103,9 +103,13 @@ extern "C" int tunix_hardware_query(struct tunix_hardware_query* q) {
 }
 
 int main(int argc, char** argv) {
+    // Temporary directory names may contain "cpu", "blk" or "usb". Select the
+    // executable basename, not an accidental substring of its parent path.
+    const char* name = strrchr(argv[0], '/');
+    name = name ? name + 1 : argv[0];
     return hardware_main(argc, argv,
-                         strstr(argv[0], "cpu")   ? TU_HARDWARE_CPU
-                         : strstr(argv[0], "blk") ? TU_HARDWARE_BLOCK
-                         : strstr(argv[0], "usb") ? TU_HARDWARE_USB
-                                                  : TU_HARDWARE_PCI);
+                         !strcmp(name, "lscpu")   ? TU_HARDWARE_CPU
+                         : !strcmp(name, "lsblk") ? TU_HARDWARE_BLOCK
+                         : !strcmp(name, "lsusb") ? TU_HARDWARE_USB
+                                                   : TU_HARDWARE_PCI);
 }

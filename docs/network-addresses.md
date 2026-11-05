@@ -3,8 +3,9 @@
 Libc supplies `<netinet/in.h>`, `<arpa/inet.h>` and `<netdb.h>` with IPv4/IPv6
 address types, byte-order conversions, `inet_pton`/`inet_ntop`, legacy
 `inet_aton`/`inet_addr`/`inet_ntoa`, and numeric `getaddrinfo`/`getnameinfo`.
-These are source interfaces; their presence does not provide Internet sockets
-or establish Linux/BSD binary ABI compatibility.
+These source interfaces do not establish Linux/BSD binary ABI compatibility.
+The separate [UDP socket layer](network-udp.md) supplies IPv4 datagram I/O through
+an explicitly selected provider; TCP, IPv6 packet I/O and DNS remain separate work.
 
 ## Conversion contracts
 

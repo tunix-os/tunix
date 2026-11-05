@@ -1,4 +1,5 @@
 #include "control.hpp"
+#include "udp/runtime.hpp"
 #include "nic_client.hpp"
 #include "qualification.hpp"
 #include "internet/qualification.hpp"
@@ -15,6 +16,7 @@
 #include <time.h>
 
 namespace {
+network::udp::Runtime* udp_runtime{};
 void check(bool okay, const char* why) {
     if (!okay) {
         dprintf(2, "network-srv: FAILED %s errno=%d\n", why, errno);
@@ -77,7 +79,9 @@ void* control_worker(void* argument) {
               recv(worker.fd, &request, sizeof(request), 0) == sizeof(request) &&
               request.version == 1 && !request.reserved && request.descriptor >= 0,
           "supervisor request");
-    if (request.operation == 1) {
+    if (request.operation == 4) {
+        udp_runtime->stop();
+    } else if (request.operation == 1) {
         probe(request.descriptor);
         if (request.descriptor != 6 && request.descriptor != 7)
             close(request.descriptor);
@@ -180,7 +184,10 @@ extern "C" int main(int argc, char** argv, char** env) {
     check(count != 0, "at least one admitted NIC");
     for (unsigned i = 0; i < count; ++i)
         check(!pthread_join(workers[i], nullptr), "NIC owner join");
-    dprintf(2, "network-srv: %u delegated NIC probes passed; packet stack not started\n", count);
+    dprintf(2, "network-srv: %u delegated NIC probes passed; starting UDP owners\n", count);
+    udp_runtime = network::udp::allocate<network::udp::Runtime>(count);
+    check(udp_runtime != nullptr, "UDP runtime allocation");
+    udp_runtime->start();
     const char ready = 1;
     check(write(5, &ready, 1) == 1, "ready publication");
     close(5);
@@ -203,6 +210,7 @@ extern "C" int main(int argc, char** argv, char** env) {
             for (auto& worker : controls)
                 if (worker.fd >= 0)
                     pthread_join(worker.thread, nullptr);
+            network::udp::dispose(udp_runtime);
             return 0;
         }
         if (events[2].revents) {

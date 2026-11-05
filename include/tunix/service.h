@@ -33,7 +33,8 @@ enum tunix_service_operation {
     TU_SERVICE_STREAM = 10,
     TU_SERVICE_START_NETWORK = 11,
     TU_SERVICE_NIC_QUEUE = 12,
-    TU_SERVICE_DELEGATE_NIC = 13
+    TU_SERVICE_DELEGATE_NIC = 13,
+    TU_SERVICE_NETWORK_SOCKET = 14
 };
 
 /** Output only. Descriptor numbers are tentative until successful return. The

@@ -105,7 +105,8 @@ that loop is a deterministic test driver, not the future service idle policy.
 These are correctness tests, not NIC throughput, flow scalability or hardware
 performance evidence. The NIC tests below qualify hostile shared-ring behavior;
 N3 Internet validation is documented in [Internet layer](network-internet.md);
-TCP/UDP and socket semantics remain separate N4/N5 gates.
+The N4 [UDP socket layer](network-udp.md) uses these primitives for cross-owner
+delivery; TCP remains the separate N5 gate.
 
 ## NIC transport primitives (N2)
 

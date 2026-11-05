@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 program=Path(sys.argv[1]).resolve()
-with tempfile.TemporaryDirectory() as directory:
+with tempfile.TemporaryDirectory(prefix="tunix-cpu-blk-usb-") as directory:
     for name in ('lscpu','lspci','lsblk','lsusb'):
         link=Path(directory)/name
         link.symlink_to(program)

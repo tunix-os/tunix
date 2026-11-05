@@ -1,4 +1,5 @@
 #include <kernel/random.hpp>
+#include <kernel/network_socket.hpp>
 #include <kernel/scheduler_stats.hpp>
 #include <kernel/compatibility.hpp>
 #include <kernel/log.hpp>
@@ -156,19 +157,38 @@ long dispatch(x86::InterruptFrame& frame) {
         return ipc::service_connect(int(a), b, unsigned(c));
     case TU_SERVICE_ACCEPT:
         return ipc::service_accept(int(a), unsigned(b));
+    case TU_SOCKET:
+        return network_socket::create(int(a), int(b), int(c));
+    case TU_BIND:
+    case TU_CONNECT:
+        return network_socket::address(int(a), frame.rax == TU_BIND ? 2 : 3, b, c);
+    case TU_GETSOCKNAME:
+    case TU_GETPEERNAME:
+        return network_socket::address(int(a), frame.rax == TU_GETSOCKNAME ? 9 : 10, b, c);
+    case TU_SETSOCKOPT:
+        return network_socket::option(int(a), int(b), int(c), d, e, true);
     case TU_SENDMSG:
     case TU_RECVMSG:
+        if (network_socket::descriptor(int(a)))
+            return network_socket::message(int(a), b, unsigned(c), frame.rax == TU_SENDMSG);
         return ipc::socket_message_header(int(a), b, unsigned(c), frame.rax == TU_SENDMSG);
     case TU_SENDTO:
     case TU_RECVFROM:
+        if (network_socket::descriptor(int(a)))
+            return network_socket::buffer(int(a), b, c, unsigned(d), frame.rax == TU_SENDTO, e,
+                                          frame.r9);
         if (e || frame.r9)
             return -TU_ENOTSUP;
         return ipc::socket_message(int(a), b, c, unsigned(d), frame.rax == TU_SENDTO);
     case TU_SOCKETPAIR:
         return ipc::socket_pair(int(a), int(b), int(c), d);
     case TU_SHUTDOWN:
+        if (network_socket::descriptor(int(a)))
+            return network_socket::shutdown(int(a), int(b));
         return ipc::socket_shutdown(int(a), int(b));
     case TU_GETSOCKOPT:
+        if (network_socket::descriptor(int(a)))
+            return network_socket::option(int(a), int(b), int(c), d, e, false);
         return ipc::socket_option(int(a), int(b), int(c), d, e);
     case TU_CHANNEL_PAIR:
         return ipc::create_pair(a, unsigned(b), ipc::TransportKind::channel);

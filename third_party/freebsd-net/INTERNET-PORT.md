@@ -32,3 +32,13 @@ The fixed profile bounds, lifecycle contract and test commands are documented in
 `docs/network-internet.md`. The host peer uses independently encoded RFC packets,
 not production checksum/parser helpers. N3 is functional qualification only;
 physical NICs, RSS scaling, socket APIs and throughput remain later stages.
+
+## N4 UDP input foundation
+
+`userspace/services/network/udp/wire.hpp` adapts the fixed header, destination-port,
+length-trimming and optional IPv4-checksum path of `udp_usrreq.c::udp_input` at the
+same pinned revision, retaining its notices. Native pseudoheader construction
+avoids temporary mutation of mbuf/IP headers. No checksum offload, UDP-Lite or
+multicast branches are imported. `bindings.hpp`, `delivery.hpp` and `endpoint.hpp`
+are native ownership/storage implementations. Socket-broker integration is still
+in progress; primitive tests are not evidence of application UDP connectivity.

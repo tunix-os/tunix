@@ -140,6 +140,8 @@ private:
     uint16_t id_{};
     DatagramIds fragment_ids_{};
     bool active_ = true;
+    void* udp_context_{};
+    bool (*udp_input_)(void*, const IPv4&){};
     uint8_t assembly_[max_packet]{};
 
     bool on_link(uint32_t address) const {
@@ -448,6 +450,15 @@ private:
             ++stats.malformed;
             return;
         }
+        if (ip.protocol == 17 && udp_input_) {
+            if (!udp_input_(udp_context_, ip)) {
+                if (local && ip.payload.size >= 8)
+                    publish_error(ip, 3, 3, 0);
+                else
+                    error(ip, 3, 3);
+            }
+            return;
+        }
         if (ip.protocol != 1) {
             error(ip, 3, 2);
             return;
@@ -520,6 +531,13 @@ public:
         if (!interface.attachment.valid() || !mac.unicast() || interface.mtu < 68 ||
             interface.mtu > 1500)
             active_ = false;
+    }
+
+    /** Owner-thread hook. false means a validated datagram had no bound port;
+     * malformed/congested packets are consumed without generating ICMP. */
+    void udp_input(void* context, bool (*input)(void*, const IPv4&)) {
+        udp_context_ = context;
+        udp_input_ = input;
     }
 
     Owner(const Owner&) = delete;

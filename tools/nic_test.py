@@ -15,6 +15,7 @@ from iommu_test import qmp_commands
 import pci_group_fixture
 import uefi
 from internet_peer import Peer
+from udp_peer import UdpPeer
 
 
 def run(args):
@@ -24,6 +25,7 @@ def run(args):
     serial.unlink(missing_ok=True)
     frames = []
     internet = [Peer(0), Peer(1)]
+    udp = [UdpPeer(0), UdpPeer(1)]
     info_sent = False
     with tempfile.TemporaryDirectory(prefix='tunix-nic-') as work:
         # A connected stream uses QEMU's four-byte network-order length framing.
@@ -94,8 +96,11 @@ def run(args):
                             frame = bytes(pending[4:4 + size]); del pending[:4 + size]
                             mac = bytes.fromhex('525400123456' if port == 0 else '525400123457')
                             if args.multi and frame[12:14] in (b'\x08\x00', b'\x08\x06'):
-                                for response in internet[port].handle(frame):
+                                is_udp = udp[port].handles(frame)
+                                for response in (udp[port] if is_udp else internet[port]).handle(frame):
                                     host.sendall(struct.pack('!I', len(response)) + response)
+                                    if is_udp:
+                                        frames.append({'port': port, 'udp': True, 'tx': frame.hex(), 'rx': response.hex()})
                                 continue
                             if args.multi and frame[12:14] == b'\x88\xb7':
                                 if size != 128 or frame[6:12] != mac or frame[:6] != bytes.fromhex('020000000002') or frame[14:] != bytes([0x55]) * 114:
@@ -167,13 +172,14 @@ def run(args):
                                         'runtime retained profile=hardware']
                         if args.multi:
                             required += ['service-image: Ed25519/SHA-512 verified network-srv; identity only',
-                                         'network-srv: 2 delegated NIC probes passed; packet stack not started',
-                                         'network-srv: 1 delegated NIC probes passed; packet stack not started',
+                                         'network-srv: 2 delegated NIC probes passed; starting UDP owners',
+                                         'network-srv: 1 delegated NIC probes passed; starting UDP owners',
                                          'nic-test: process-bound delegation, UID forgery and launch rollback passed',
                                          'network-srv: foreign NIC queue enrollment refused',
                                          'network-srv: peer loss retained backing without fabricated completion',
                                          'nic-test: stale scope refused and fresh live-process delegation passed',
-                                         'drops=8 peak-TX=4']
+                                         'drops=8 peak-TX=4',
+                                         'nic-test: UDP lifecycle, timeouts, rights, quota and exec passed']
                         if any(marker not in text for marker in required) or text.count('pci: provider acquired epoch=') != (len(hosts) if args.normal else 2):
                             raise RuntimeError('missing live ownership/remapping evidence')
                         if args.multi and starvation_counts != [12, 8]:
@@ -181,6 +187,10 @@ def run(args):
                         if args.multi and shared_counts != [96, 64]:
                             raise RuntimeError(f'expected shared traffic on both NICs, got {shared_counts}')
                         if args.multi:
+                            if [peer.datagrams for peer in udp] != [6, 3]:
+                                raise RuntimeError('missing independent UDP traffic on both NICs')
+                            if text.count('nic-test: UDP lifecycle, timeouts, rights, quota and exec passed') != 2:
+                                raise RuntimeError('missing UDP lifecycle qualification')
                             for peer, count in zip(internet, (3, 2)):
                                 peer.verify(count)
                             if text.count('network-srv: Internet ARP/echo/errors/PMTU/fragments passed') != 5:

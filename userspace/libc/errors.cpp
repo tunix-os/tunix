@@ -141,6 +141,21 @@ extern "C" char* strerror(int error) {
     case EAFNOSUPPORT:
         message = "Address family not supported";
         break;
+    case ENOBUFS:
+        message = "No buffer space available";
+        break;
+    case EADDRNOTAVAIL:
+        message = "Address not available";
+        break;
+    case ENETUNREACH:
+        message = "Network is unreachable";
+        break;
+    case ENOTCONN:
+        message = "Socket is not connected";
+        break;
+    case EDESTADDRREQ:
+        message = "Destination address required";
+        break;
     case EADDRINUSE:
         message = "Address already in use";
         break;

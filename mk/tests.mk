@@ -43,6 +43,7 @@ test-userspace test-user-irqs:
 	  --require 'network-runtime: two owners, leases, credits, timers and recovery passed' \
 	  --require 'network-nic: registration, credits, cancellation and retirement passed' \
 	  --require 'network internet primitives: passed' \
+	  --require 'network UDP: wire, bind shards and receive offers passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -1974,7 +1975,7 @@ test-network-source-audit:
 test: test-network-contracts
 test-network-contracts: test-network-source-audit
 	$(PYTHON) tests/network_source_audit_test.py
-	$(HOST_CXX) -std=c++20 -ffreestanding -Wall -Wextra -Werror -I. -fsyntax-only tests/network_contract_layout.cpp
+	$(HOST_CXX) -std=c++20 -ffreestanding -Wall -Wextra -Werror -I. -Iinclude -fsyntax-only tests/network_contract_layout.cpp
 	$(CXX) -std=c++20 -ffreestanding -Wall -Wextra -Werror -nostdinc -isystem "$(shell $(CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -I. -fsyntax-only tests/network_contract_layout.cpp
 
 .PHONY: test-network-runtime
@@ -2043,3 +2044,28 @@ test-network-internet-live-uefi: test-nic-multi-uefi
 test: test-internet-peer
 test-internet-peer:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/internet_peer_test.py
+
+.PHONY: test-network-udp test-network-udp-tsan
+test: test-network-udp
+test-network-udp: $(BUILD_DIR)/tests/network_udp_test
+	$<
+$(BUILD_DIR)/tests/network_udp_test: tests/network_udp_test.cpp $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/packet_pool.hpp userspace/services/network/internet/wire.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+test-network-udp-tsan:
+	@mkdir -p "$(BUILD_DIR)/tests"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_udp_test.cpp -o "$(BUILD_DIR)/tests/network_udp_tsan"
+	"$(BUILD_DIR)/tests/network_udp_tsan"
+
+.PHONY: test-network-udp-server
+test: test-network-udp-server
+test-network-udp-server: $(BUILD_DIR)/tests/network_udp_server_test
+	$<
+$(BUILD_DIR)/tests/network_udp_server_test: tests/network_udp_server_test.cpp $(wildcard userspace/services/network/udp/*.hpp) include/tunix/network_socket.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-udp-peer
+test: test-network-udp-peer
+test-network-udp-peer:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/udp_peer_test.py

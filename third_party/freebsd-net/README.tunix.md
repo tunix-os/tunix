@@ -31,4 +31,4 @@ N0 design closure is recorded in PORTING.md, DEPENDENCIES.md, OWNERSHIP.md and
 UPSTREAM-REVIEW.md. `make test-network-contracts` also validates the internal wire
 record drafts. No-op lock/epoch/timer adapters are forbidden. N1 runtime and N2
 NIC transport are implemented; N3 qualification covers the Internet layer.
-Socket and TCP/UDP integration remain N4/N5.
+The N4 UDP/socket integration is documented in `docs/network-udp.md`; TCP remains N5.

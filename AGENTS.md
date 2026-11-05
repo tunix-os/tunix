@@ -326,6 +326,27 @@ Service mappings also back USB input; preserve inert fork inheritance and the
 128-region retained quota. Run host dispatch tests, live userspace/keyboard tests,
 USB shell, ext2 root and required/AUTO/masked service execution after changes.
 
+## Internet sockets
+
+Read `docs/network-udp.md` and `docs/network-internet.md` before changing the
+network socket broker or packet owners. The process-wide default network context
+is a weak exact provider incarnation selected through a connection capability.
+Fork/exec inherit it; controlled service launch starts empty. Context changes
+require one actual kernel task under the image gate, and capability mode forbids
+new selection. Existing descriptions never retarget a replacement provider.
+Kernel FD rights and credential stamps remain authoritative; UID alone is not
+provider authority. Per-description RPC leases must not span readiness waits.
+Keep CREATE, receive and SO_ERROR offers transactional across failed copyout;
+order independent readiness and replies with the same owner sequence. Final FD
+release queues prepaid retirement and retains its quota until ACK or role loss.
+Socket and NIC state are owner-confined; cross-owner lanes have one producer and
+one consumer, and only immutable packet pins/value identities cross them.
+Run `test-network-udp`, `test-network-udp-server`, `test-network-udp-peer`,
+`test-network-udp-tsan`, native userspace and sequential `test-nic-multi[-uefi]`
+with both IOMMU vendors and `NIC_TEST_MULTI_UNIT=1`. Process/libc context changes
+also require required/AUTO/masked service execution. Static fixture addressing
+and functional KVM evidence do not qualify normal deployment or performance.
+
 ## Repository map
 
 | Path | Responsibility |

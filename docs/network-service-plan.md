@@ -1,6 +1,6 @@
 # Native FreeBSD-derived network service implementation plan
 
-Status: N0–N3 are implemented; N4 starts the socket broker and UDP integration.
+Status: N0–N4 are implemented and qualified within their documented bounded profiles.
 The implementation follows the approved many-owner FreeBSD-derived direction,
 replacing the initial lwIP proposal. Stages 0–5 of libc work remain independent.
 
@@ -372,8 +372,30 @@ host virtual-clock tests cover loss, overlap, expiry, floods and exhaustion.
 Required-MWAITX/AUTO/masked service execution and UEFI required-MWAITX also
 passed; Doxygen reports zero warnings. This is functional KVM coverage on the
 9950X, not physical NIC or scaling evidence.
-Normal boot Internet configuration, socket consumers, UDP/TCP and performance
-optimization remain N8, N4/N5 and N7, respectively.
+Normal boot Internet configuration, TCP and performance optimization remain N8,
+N5 and N7, respectively.
+
+N4 implements process-bound network contexts inherited across fork/exec, native
+socket FDs, copied kernel/provider brokerage, bounded UDP queues and POSIX-oriented
+libc calls. The user approved single-task context changes and exact provider
+identity; old sockets never retarget after restart. Two socket owners share a
+port-sharded registry and use separate SPSC lanes to either NIC owner. Receive,
+SO_ERROR and CREATE publication use explicit offers with ACK/cancel. Contracts,
+limits and test targets are consolidated in [UDP sockets](network-udp.md).
+
+The live fixture covers both NICs, local delivery, partial copy failures,
+readiness, timeouts, rights transfer, fork/exec, quota recovery and failed FD
+publication. Normal boot address/service configuration remains N8; there is no
+implicit global provider. The bounded copied broker and one-millisecond service
+idle loop are functional foundations, not N7 scalability measurements.
+
+N4 qualification passed the full host suite, UDP ASan/UBSan and ThreadSanitizer,
+native userspace, required-MWAITX/AUTO/masked service execution, UEFI
+required-MWAITX and the stream-service regression. All eight BIOS/UEFI ×
+AMD-Vi/VT-d × one/two-engine runs passed, each with nine independently checked
+UDP datagrams including bidirectional fragmentation and empty payloads, alongside
+the N2/N3 gates. Doxygen reports zero warnings. Evidence is functional KVM
+coverage on the 9950X; physical networking and throughput are not claimed.
 
 Each milestone ends with tests, concise contract documentation and a reviewable
 commit. Integration work is intentionally larger than the earlier Stage 6 plan.

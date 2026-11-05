@@ -1,4 +1,5 @@
 #include <tunix/nic_queue.h>
+#include <tunix/network_context.h>
 #include <tunix/event.h>
 #include <tunix/network_service.h>
 #include <tunix/service_io.h>
@@ -591,6 +592,54 @@ int poll(struct pollfd* descriptors, nfds_t count, int timeout) {
 int select(int count, fd_set* reads, fd_set* writes, fd_set* exceptions, struct timeval* time) {
     return call(TU_SELECT, count, pointer(reads), pointer(writes), pointer(exceptions),
                 pointer(time));
+}
+
+extern "C" long __tunix_thread_network_enter(int);
+
+int tunix_network_context(int scope) {
+    const auto result = __tunix_thread_network_enter(scope);
+    if (result < 0) {
+        errno = int(-result);
+        return -1;
+    }
+    return int(result);
+}
+
+int socket(int domain, int type, int protocol) {
+    const auto result = call(TU_SOCKET, domain, type, protocol);
+    if (result >= 0)
+        __tunix_service_reset(int(result));
+    return result;
+}
+
+int bind(int fd, const struct sockaddr* address, socklen_t size) {
+    return call(TU_BIND, fd, pointer(address), size);
+}
+
+int connect(int fd, const struct sockaddr* address, socklen_t size) {
+    return call(TU_CONNECT, fd, pointer(address), size);
+}
+
+int getsockname(int fd, struct sockaddr* address, socklen_t* size) {
+    return call(TU_GETSOCKNAME, fd, pointer(address), pointer(size));
+}
+
+int getpeername(int fd, struct sockaddr* address, socklen_t* size) {
+    return call(TU_GETPEERNAME, fd, pointer(address), pointer(size));
+}
+
+int setsockopt(int fd, int level, int option, const void* value, socklen_t size) {
+    return call(TU_SETSOCKOPT, fd, level, option, pointer(value), size);
+}
+
+ssize_t sendto(int fd, const void* bytes, size_t count, int flags, const struct sockaddr* address,
+               socklen_t size) {
+    return call(TU_SENDTO, fd, pointer(bytes), count, flags, pointer(address), size);
+}
+
+ssize_t recvfrom(int fd, void* bytes, size_t count, int flags, struct sockaddr* address,
+                 socklen_t* size) {
+    return call(TU_RECVFROM, fd, pointer(bytes), count, flags, pointer(address), pointer(size));
 }
 
 int socketpair(int domain, int type, int protocol, int descriptors[2]) {

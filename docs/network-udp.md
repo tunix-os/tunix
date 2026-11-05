@@ -1,0 +1,144 @@
+# UDP sockets and network contexts
+
+The N4 path provides kernel-owned Internet socket descriptions backed by the
+signed `network-srv`. The service owns UDP state and packet processing; the kernel
+owns descriptor rights, process selection, credential stamps, blocking and checked
+copies. This is a bounded native/POSIX-oriented subset, not Linux binary compatibility.
+
+## Application API and authority
+
+`tunix_network_context(scope)` selects an exact network provider through its
+connection capability. All threads in a process share that selection. Entry
+requires one actual kernel task, serializes with task creation and retires libc's
+hidden reaper; it never stops application siblings. Fork and exec inherit the
+weak provider incarnation. Controlled service launches start without a context.
+Capability mode permits use of an existing selection but denies selecting another.
+Only ordinary applications and init may select; a shared UID alone grants nothing.
+
+Existing sockets retain their provider when the process selects another. Provider
+exit, exec or role loss fails its descriptions and wakes waiters. Neither an old
+socket nor a stale context reconnects to a replacement service. Context membership
+holds no process pin. Live socket ownership and service role lifetime remain
+separate from credential-based port checks.
+
+The public libc path supports `socket(AF_INET, SOCK_DGRAM, 0/IPPROTO_UDP)`, bind,
+connect/disconnect, endpoint names, send/receive and message/vector forms,
+read/write, shutdown, poll/select, dup, fork/exec and ordinary UNIX FD transfer.
+Socket control, read, write, poll and transfer rights are checked independently;
+SCM_RIGHTS preserves attenuation. CLOEXEC and nonblocking flags use ordinary
+open-file-description rules. Unsupported families, protocols and ancillary data
+are rejected explicitly; TCP is N5 work.
+
+Reviewed SOL_SOCKET options are SO_TYPE, SO_ERROR, SO_REUSEADDR, SO_RCVBUF,
+SO_SNDBUF, SO_RCVTIMEO and SO_SNDTIMEO. Timeouts are copied/validated in the kernel
+and become one absolute deadline per blocking I/O call. Zero means no deadline;
+nonblocking/MSG_DONTWAIT overrides waiting. A committed provider command is not
+cancelled by an application signal: only unpublished readiness waits are
+interruptible. Internal RPC has a separate five-second failure bound.
+
+## Broker and offers
+
+`include/tunix/network_socket.hpp` defines the copied internal envelope. Provider
+commands require the signed network role. Requests stamp the exact incarnation,
+nonrecycled endpoint cookie, request ID and effective UID. Applications cannot
+supply those stamps, direct service pointers or numeric provider FDs.
+
+There are four provider slots, 128 retained descriptions, 32 descriptions per
+real UID and 32 concurrent copied RPC slots. An exhausted RPC pool returns ENOBUFS
+before publication. Final close queues a prepaid release without waiting under
+FD locks; its slot remains charged until exact provider acknowledgement or role
+loss. Retained references keep their original endpoint charged. No timeout proves
+that a foreign pointer or DMA buffer is safe to reuse.
+
+A per-description operation lease serializes RPCs without holding descriptor,
+file-position or topology locks. Blocking reads/writes drop that lease before
+waiting. Replies and independent readiness updates carry an owner-monotonic
+sequence, preventing an older EAGAIN reply from overwriting newer readiness.
+Readiness is a level hint; callers must still handle races and EAGAIN.
+
+CREATE is offered, FD publication is attempted, then ACK commits or cancellation
+rolls back the unpublished endpoint. A receive offer reserves one queued datagram
+until payload, source address and message-header copyout all succeed. Failed or
+partial copies cancel without consuming it. Peek ACK preserves the datagram;
+MSG_TRUNC can return its full original length. Empty datagrams consume records.
+SO_ERROR uses the same acknowledgement discipline, with an error generation so
+ACK of an earlier snapshot cannot clear a later error. Service-wide offer tokens never wrap or repeat across owners. The owner retains the last
+terminal decision for idempotence; an opposite/stale decision cannot consume a
+new reservation. Provider loss after submission has an unknown outcome and is
+never automatically replayed.
+
+## Protocol and owner model
+
+`wire.hpp` adapts checked input from the pinned FreeBSD `udp_usrreq.c`, retaining
+its notice. IPv4 UDP checksum zero is accepted; nonzero checksums include the
+pseudoheader. Output always generates a checksum, encoding computed zero as
+0xffff. Length must cover the eight-byte header and fit the received IPv4 payload;
+trailing IP padding is trimmed. Destination port zero, truncated input, unreassembled
+fragments and bad checksums fail before delivery. IPv4 reassembly precedes UDP.
+
+The port-sharded bind table places wildcard/concrete conflicts under the same
+short metadata lock. No payload copy, allocation, IPC or callback holds that lock.
+An owner serializes each endpoint's bind/connect/close. Ephemeral selection probes
+49152–65535 from a CSPRNG seed. Binding below port 1024 requires the kernel-stamped
+effective UID to be zero. Unknown local addresses fail rather than publishing a
+fictional interface.
+
+Duplicate bindings require reuse on both participants, selected before bind.
+Unicast lookup prefers a connected peer, then a concrete local address, then the
+newest endpoint ID; it delivers once, without fanout. The destination owner
+rechecks identity and current peer after cross-owner delivery. ICMP errors are
+correlated by the Internet owner's recent-output ledger and checked against the
+current peer before publishing socket error state. A validated unmatched local
+UDP port produces ECONNREFUSED; malformed/congested packets do not solicit errors.
+
+Two socket workers own disjoint endpoint state; either can send through either
+admitted NIC. Each producer has a separate SPSC lane to each destination owner.
+Private N1 packet pins cross those lanes; mutable endpoint pointers do not. Each
+NIC's Internet owner and transport remain single-threaded. Close/reconnect races
+therefore invalidate value hints rather than leaving dangling socket pointers.
+
+The initial profile limits UDP payloads to 8164 bytes, each receive queue to 16
+records and configurable bytes (default 64 KiB, maximum 1 MiB), and each owner
+pool to 128 packets of 8192 bytes. Output acceptance means a complete datagram
+was retained, not that it reached the wire. Queue/pool pressure removes writable
+readiness and is retried without transmitting a partial datagram. IP fragmentation
+and protected NIC completion retain their existing ownership rules.
+
+Read shutdown releases queued input after any outstanding offer resolves and
+remains readable for EOF. Write shutdown removes writability. Shutdown joins all
+producers, drains cross-owner pins, clears socket queues and verifies empty pools
+before freeing their backing. The initial idle loop uses bounded one-millisecond
+polling; this is functional integration, not a hardware-wait or throughput claim.
+
+## Configuration and limits
+
+Normal boot has no implicit default network provider, DHCP or DNS client. The
+controlled multi-NIC fixture explicitly selects the provider and configures
+10.0.11.1/24 and 10.0.12.1/24, plus local 127/8 delivery, with no default route.
+Normal deployment/configuration remains N8. Multicast/broadcast, UDP-Lite,
+checksum offload, ancillary IP controls and receive error queues are not provided.
+Pool/record bounds are profile limits rather than Internet ABI constants.
+
+An uncertain transport or retirement failure stops this initial network provider,
+so all descriptions in its context fail rather than pretending unaffected socket
+outcomes are known. NIC grants/backing still follow the independent N2 protection
+and retention rules. Dynamic interface recovery while the socket runtime remains
+active is not implemented; deployment/reconfiguration belongs to N8.
+
+## Validation
+
+- `test-network-udp`: ASan/UBSan wire, binding, owner delivery and queue tests.
+- `test-network-udp-tsan`: production foundation concurrency under ThreadSanitizer.
+- `test-network-udp-server`: ASan/UBSan offer history, error generations,
+  privileged ports, stale identities and capacity/readiness transitions.
+- `test-userspace`: native foundation tests and existing process/namespace/IPC regressions.
+- `test-nic-multi[-uefi]`: public libc and kernel broker with two owner workers,
+  one/two delegated NICs, independent wire checksums, bidirectional fragmentation,
+  empty wire datagrams, loopback, fork/exec,
+  CLOEXEC, rights transfer, timeouts, copy failures, quota recovery, FD-publication
+  rollback and provider loss. `NIC_TEST_MULTI_UNIT=1` adds two IOMMU engines;
+  run both Intel and AMD emulated IOMMU profiles sequentially.
+
+The NIC peer is an isolated socket backend. It does not attach the guest to a host
+network. Serial, launch, remapping and packet evidence remain under BUILD_DIR.
+These tests do not qualify physical networking or establish performance numbers.

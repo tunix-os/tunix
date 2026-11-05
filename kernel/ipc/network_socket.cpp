@@ -1,0 +1,964 @@
+#include <kernel/network_socket.hpp>
+#include <kernel/ipc.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/ram_copy.hpp>
+#include <tunix/network_socket.hpp>
+#include "../proc/user_internal.hpp"
+#include <new>
+
+namespace kernel::network_socket {
+namespace {
+namespace wire = ::network::socket;
+constexpr unsigned providers_count = 4, endpoints_count = 128, slots_count = 32;
+SpinLock lock;
+thread::WaitQueue events;
+uint64_t next_endpoint = 1, next_request = 1;
+
+struct Provider {
+    user::Process* process = nullptr;
+    uint64_t incarnation = 0;
+    bool active = false;
+} providers[providers_count];
+
+struct Endpoint {
+    thread::Mutex operation;
+    ipc::PollSource poll;
+    uint64_t provider = 0, number = 0, remote = 0, ready_sequence = 0, release_request = 0;
+    uint32_t uid = 0, ready = 0;
+    uint64_t receive_timeout = 0, send_timeout = 0;
+    bool used = false, alive = false, closing = false, releasing = false;
+} endpoints[endpoints_count];
+
+struct Slot {
+    bool used = false, fetched = false, done = false;
+    wire::Message message;
+} slots[slots_count];
+
+struct Buffer {
+    wire::Message* message;
+
+    Buffer()
+        : message(static_cast<wire::Message*>(memory::allocate_zeroed(1, sizeof(wire::Message)))) {}
+
+    ~Buffer() {
+        memory::deallocate(message);
+    }
+};
+
+Provider* provider(uint64_t identity) {
+    for (auto& p : providers)
+        if (p.active && p.incarnation == identity)
+            return &p;
+    return nullptr;
+}
+
+void notify() {
+    events.wake_all();
+    for (auto& e : endpoints)
+        e.poll.notify();
+}
+
+void disconnect(uint64_t identity) {
+    if (auto* p = provider(identity)) {
+        p->active = false;
+        p->process = nullptr;
+    }
+    for (auto& slot : slots)
+        if (slot.used && slot.message.request.incarnation == identity) {
+            slot.message.reply.error = TU_EIO;
+            slot.message.reply.outcome = wire::Outcome::unknown;
+            slot.done = true;
+        }
+    for (auto& e : endpoints)
+        if (e.used && e.provider == identity && !e.alive)
+            e.used = false;
+}
+
+bool completed(void* p) {
+    LockedIrq guard(lock);
+    return static_cast<Slot*>(p)->done;
+}
+
+long call(Endpoint& endpoint, wire::Message& message) {
+    Slot* slot = nullptr;
+    {
+        LockedIrq guard(lock);
+        if (!provider(endpoint.provider))
+            return -TU_EIO;
+        for (auto& candidate : slots)
+            if (!candidate.used) {
+                slot = &candidate;
+                break;
+            }
+        if (!slot)
+            return -TU_ENOBUFS; // Broker capacity exhausted before publication.
+        if (!next_request)
+            return -TU_EOVERFLOW;
+        message.request.abi_version = wire::version;
+        message.request.request = next_request++;
+        message.request.endpoint =
+            message.request.operation == wire::Operation::create ? 0 : endpoint.remote;
+        message.request.incarnation = endpoint.provider;
+        message.request.cookie = endpoint.number;
+        message.reply = {};
+        slot->message = message;
+        slot->used = true;
+        slot->done = slot->fetched = false;
+    }
+    events.wake_all();
+    const auto waited = events.wait(completed, slot, clock::now() + 5000000000ull);
+    long result;
+    {
+        LockedIrq guard(lock);
+        if (waited != thread::WaitResult::ready || !slot->done)
+            disconnect(endpoint.provider);
+        message = slot->message;
+        result = message.reply.outcome == wire::Outcome::unknown ? -TU_EIO
+                 : message.reply.error                           ? -long(message.reply.error)
+                                                                 : 0;
+        slot->used = false;
+    }
+    notify();
+    return result;
+}
+
+long finish(Endpoint& endpoint, wire::Message& message, bool success) {
+    const auto original = message.reply;
+    message.request = {};
+    message.request.operation = success ? wire::Operation::acknowledge : wire::Operation::cancel;
+    message.request.argument[0] = original.request;
+    message.request.argument[1] = original.token;
+    auto result = call(endpoint, message);
+    if (!result && (message.reply.outcome != wire::Outcome::completed ||
+                    message.reply.payload_bytes || message.reply.token || message.reply.result))
+        result = -TU_EIO;
+    if (result) {
+        LockedIrq guard(lock);
+        disconnect(endpoint.provider);
+    }
+    notify();
+    return result;
+}
+
+unsigned ready(vfs::File& file) {
+    auto& e = *static_cast<Endpoint*>(file.context);
+    LockedIrq guard(lock);
+    return !provider(e.provider) || e.closing ? TU_POLLERR | TU_POLLHUP : e.ready;
+}
+
+long wait(Endpoint& e, vfs::File& file, bool writing, unsigned flags, uint64_t deadline) {
+    if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK) ||
+        (flags & TU_MSG_DONTWAIT))
+        return -TU_EAGAIN;
+
+    struct State {
+        Endpoint* endpoint;
+        unsigned bit;
+    } state{&e, writing ? TU_POLLOUT : TU_POLLIN};
+
+    const auto predicate = [](void* p) {
+        auto& s = *static_cast<State*>(p);
+        LockedIrq guard(lock);
+        return !provider(s.endpoint->provider) || s.endpoint->closing ||
+               (s.endpoint->ready & (s.bit | TU_POLLERR | TU_POLLHUP));
+    };
+    user::InterruptWait registration(events);
+    const auto result = events.wait(predicate, &state, deadline, true);
+    return result == thread::WaitResult::interrupted ? -TU_EINTR
+           : result == thread::WaitResult::ready     ? 0
+                                                     : -TU_EAGAIN;
+}
+
+void close_last(vfs::File& file) {
+    auto& e = *static_cast<Endpoint*>(file.context);
+    {
+        LockedIrq guard(lock);
+        e.closing = true;
+    }
+    notify();
+}
+
+void release(vfs::File& file) {
+    auto& e = *static_cast<Endpoint*>(file.context);
+    {
+        LockedIrq guard(lock);
+        e.alive = false;
+        e.closing = true;
+        if (!e.remote || !provider(e.provider))
+            e.used = false;
+    }
+    notify();
+}
+
+long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned flags, bool send,
+              const wire::Address* destination = nullptr, wire::Address* source = nullptr,
+              bool (*metadata)(void*, const wire::Address&, unsigned) = nullptr,
+              void* metadata_context = nullptr) {
+    if (flags & ~unsigned(TU_MSG_DONTWAIT | TU_MSG_NOSIGNAL | TU_MSG_PEEK | TU_MSG_TRUNC))
+        return -TU_ENOTSUP;
+    if (send && (flags & (TU_MSG_PEEK | TU_MSG_TRUNC)))
+        return -TU_ENOTSUP;
+    if (send && capacity > 8164)
+        return -TU_EMSGSIZE;
+    auto& e = *static_cast<Endpoint*>(file.context);
+    e.operation.lock();
+    const auto timeout = send ? e.send_timeout : e.receive_timeout;
+    e.operation.unlock();
+    const auto now = clock::now();
+    const auto deadline = timeout && timeout < UINT64_MAX - now ? now + timeout : UINT64_MAX;
+    for (;;) {
+        e.operation.lock();
+        bool closing;
+        {
+            LockedIrq guard(lock);
+            closing = e.closing;
+        }
+        if (closing) {
+            e.operation.unlock();
+            return -TU_EIO;
+        }
+        Buffer storage;
+        if (!storage.message) {
+            e.operation.unlock();
+            return -TU_ENOMEM;
+        }
+        auto& m = *storage.message;
+        m.uid = user::credentials(*user::current_task()->process).user.effective;
+        m.request.operation = send ? wire::Operation::send : wire::Operation::receive;
+        if (send) {
+            m.request.argument[0] = 1 | ((flags & TU_MSG_NOSIGNAL) ? 2 : 0);
+            m.request.argument[1] = destination ? 1 : 0;
+            const size_t prefix = destination ? sizeof(*destination) : 0;
+            if (destination)
+                x86::copy_ram(m.data, destination, prefix);
+            if (capacity && !bytes.in(bytes.context, 0, m.data + prefix, capacity)) {
+                e.operation.unlock();
+                return -TU_EFAULT;
+            }
+            m.request.payload_bytes = prefix + capacity;
+        } else {
+            m.request.argument[0] = capacity < 8164 ? capacity : 8164;
+            m.request.argument[1] =
+                1 | ((flags & TU_MSG_PEEK) ? 2 : 0) | ((flags & TU_MSG_TRUNC) ? 4 : 0);
+        }
+        auto result = call(e, m);
+        if (result == -TU_EAGAIN) {
+            e.operation.unlock();
+            result = wait(e, file, send, flags, deadline);
+            if (result)
+                return result;
+            continue;
+        }
+        if (result) {
+            e.operation.unlock();
+            return result;
+        }
+        if (send) {
+            result = m.reply.result == capacity && m.reply.outcome == wire::Outcome::completed &&
+                             !m.reply.payload_bytes && !m.reply.token
+                         ? long(capacity)
+                         : -TU_EIO;
+            e.operation.unlock();
+            return result;
+        }
+        if (m.reply.outcome == wire::Outcome::completed && !m.reply.result &&
+            !m.reply.payload_bytes) {
+            e.operation.unlock();
+            return 0;
+        }
+        wire::Datagram datagram{};
+        bool valid = m.reply.outcome == wire::Outcome::offered && m.reply.token &&
+                     m.reply.payload_bytes >= sizeof(datagram);
+        if (valid)
+            x86::copy_ram(&datagram, m.data, sizeof(datagram));
+        const size_t count = valid ? m.reply.payload_bytes - sizeof(datagram) : 0;
+        valid = valid && count <= capacity && datagram.original_length <= 8164 &&
+                count <= datagram.original_length && !datagram.peer.reserved[0] &&
+                !datagram.peer.reserved[1] && datagram.flags <= 1 &&
+                datagram.flags == unsigned(count < datagram.original_length) &&
+                m.reply.result == ((flags & TU_MSG_TRUNC) ? datagram.original_length : count);
+        if (!valid) {
+            {
+                LockedIrq guard(lock);
+                disconnect(e.provider);
+            }
+            notify();
+            e.operation.unlock();
+            return -TU_EIO;
+        }
+        const auto delivered = long(m.reply.result);
+        const bool copied =
+            (!count || bytes.out(bytes.context, 0, m.data + sizeof(datagram), count)) &&
+            (!metadata ||
+             metadata(metadata_context, datagram.peer, datagram.flags ? TU_MSG_TRUNC : 0));
+        if (source && copied)
+            *source = datagram.peer;
+        const auto ack = finish(e, m, copied);
+        e.operation.unlock();
+        return copied ? delivered : (ack ? -TU_EIO : -TU_EFAULT);
+    }
+}
+
+long read(vfs::File& f, vfs::Transfer& t, size_t n) {
+    return transfer(f, t, n, 0, false);
+}
+
+long write(vfs::File& f, vfs::Transfer& t, size_t n) {
+    return transfer(f, t, n, 0, true);
+}
+
+const vfs::Operations operations{
+    .read = read,
+    .write = write,
+    .ioctl = nullptr,
+    .release = release,
+    .ready = ready,
+    .source = [](vfs::File& f) { return &static_cast<Endpoint*>(f.context)->poll; },
+    .stat =
+        [](vfs::File&, tunix_stat& s) {
+            s = {};
+            s.st_mode = 0140000 | 0600;
+            s.st_nlink = 1;
+        },
+    .write_empty = true,
+    .transferable = true,
+    .close_last = close_last};
+
+struct Sockaddr {
+    uint16_t family;
+    uint8_t port[2], address[4], zero[8];
+};
+
+long decode_address(uintptr_t address, size_t length, wire::Address& value,
+                    bool disconnect = false) {
+    auto& p = *user::current_task()->process;
+    Sockaddr in{};
+    if (length < sizeof(in.family))
+        return -TU_EINVAL;
+    if (!user::copy_from(*p.space, &in.family, address, sizeof(in.family)))
+        return -TU_EFAULT;
+    if (disconnect && in.family == 0) {
+        value = {};
+        return 0;
+    }
+    if (length < sizeof(in))
+        return -TU_EINVAL;
+    if (!user::copy_from(*p.space, &in, address, sizeof(in)))
+        return -TU_EFAULT;
+    if (in.family != 2)
+        return -TU_EAFNOSUPPORT;
+    x86::copy_ram(value.address, in.address, 4);
+    x86::copy_ram(value.port, in.port, 2);
+    return 0;
+}
+
+bool copy_address(uintptr_t address, uintptr_t length, const wire::Address& value) {
+    auto& p = *user::current_task()->process;
+    uint32_t supplied;
+    if (!user::copy_from(*p.space, &supplied, length, 4))
+        return false;
+    Sockaddr out{};
+    out.family = 2;
+    x86::copy_ram(out.address, value.address, 4);
+    x86::copy_ram(out.port, value.port, 2);
+    const uint32_t actual = sizeof(out);
+    const size_t copied = supplied < actual ? supplied : actual;
+    return (!copied || user::copy_to(*p.space, address, &out, copied)) &&
+           user::copy_to(*p.space, length, &actual, 4);
+}
+
+struct Pinned {
+    vfs::File* file = nullptr;
+    long error;
+
+    Pinned(int fd, uint64_t rights)
+        : error(vfs::get(*user::current_task()->process->files, fd, rights, file)) {
+        if (!error && !matches(*file))
+            error = -TU_ENOTSOCK;
+    }
+
+    ~Pinned() {
+        vfs::put(file);
+    }
+};
+}
+
+bool matches(const vfs::File& file) {
+    return file.operations == &operations;
+}
+
+bool descriptor(int fd) {
+    Pinned p(fd, 0);
+    return !p.error;
+}
+
+void retire(user::Process& process) {
+    {
+        LockedIrq guard(lock);
+        for (auto& p : providers)
+            if (p.process == &process)
+                disconnect(p.incarnation);
+    }
+    notify();
+}
+
+long control(unsigned command, uintptr_t address, uint64_t scope) {
+    auto& process = *user::current_task()->process;
+    if (command == unsigned(wire::Control::context)) {
+        if (address || scope >= vfs::max_descriptors)
+            return -TU_EINVAL;
+        if (user::capability_mode(process))
+            return -TU_EPERM;
+        if (__atomic_load_n(&process.task_count, __ATOMIC_ACQUIRE) != 1)
+            return -TU_EBUSY;
+        const auto role = user::active_service_role(process);
+        if (role != service_image::Role::none && role != service_image::Role::init)
+            return -TU_EPERM;
+        user::Process* target = nullptr;
+        auto result =
+            ipc::service_provider(int(scope), uint32_t(service_image::Role::network), target);
+        if (result)
+            return result;
+        {
+            LockedIrq guard(lock);
+            if (!provider(target->incarnation))
+                result = -TU_ECONNREFUSED;
+            else
+                __atomic_store_n(&process.network_context, target->incarnation, __ATOMIC_RELEASE);
+        }
+        user::put(*target);
+        return result;
+    }
+    if (scope || user::active_service_role(process) != service_image::Role::network)
+        return -TU_EPERM;
+    if (command == unsigned(wire::Control::bind_provider)) {
+        if (address)
+            return -TU_EINVAL;
+        LockedIrq guard(lock);
+        for (auto& p : providers)
+            if (p.incarnation == process.incarnation)
+                return -TU_EBUSY;
+        for (auto& p : providers)
+            if (!p.active) {
+                p = {&process, process.incarnation, true};
+                return 0;
+            }
+        return -TU_ENOSPC;
+    }
+    if (command == unsigned(wire::Control::wake)) {
+        notify();
+        return 0;
+    }
+    if (command > unsigned(wire::Control::readiness))
+        return -TU_EINVAL;
+    Buffer storage;
+    if (!storage.message)
+        return -TU_ENOMEM;
+    auto& m = *storage.message;
+    if (command != unsigned(wire::Control::next) &&
+        !user::copy_from(*process.space, &m, address, sizeof(m)))
+        return -TU_EFAULT;
+    if (command == unsigned(wire::Control::next)) {
+        Slot* found = nullptr;
+        bool have_message = false;
+        {
+            LockedIrq guard(lock);
+            if (!provider(process.incarnation))
+                return -TU_EIO;
+            for (auto& slot : slots)
+                if (slot.used && !slot.fetched && !slot.done &&
+                    slot.message.request.incarnation == process.incarnation) {
+                    found = &slot;
+                    break;
+                }
+            if (found) {
+                m = found->message;
+                found->fetched = true;
+                have_message = true;
+            } else {
+                // Prepaid final-release commands never block a descriptor close.
+                for (auto& e : endpoints)
+                    if (e.used && !e.alive && !e.releasing && e.provider == process.incarnation) {
+                        m.request.abi_version = wire::version;
+                        m.request.operation = wire::Operation::release;
+                        m.request.incarnation = e.provider;
+                        m.request.endpoint = e.remote;
+                        m.request.cookie = e.number;
+                        if (!next_request)
+                            return -TU_EOVERFLOW;
+                        m.request.request = next_request++;
+                        e.releasing = true;
+                        e.release_request = m.request.request;
+                        have_message = true;
+                        break;
+                    }
+            }
+        }
+        if (!have_message)
+            return -TU_EAGAIN;
+        if (!user::copy_to(*process.space, address, &m, sizeof(m))) {
+            retire(process);
+            return -TU_EFAULT;
+        }
+        return 0;
+    }
+    long result = 0;
+    {
+        LockedIrq guard(lock);
+        if (!provider(process.incarnation))
+            return -TU_EIO;
+        if (m.reserved || m.readiness & ~uint64_t(TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP))
+            return -TU_EINVAL;
+        if (command == unsigned(wire::Control::readiness)) {
+            bool found = false;
+            for (auto& e : endpoints)
+                if (e.used && e.provider == process.incarnation && e.remote == m.state_endpoint) {
+                    if (m.state_sequence > e.ready_sequence) {
+                        e.ready = m.readiness;
+                        e.ready_sequence = m.state_sequence;
+                    }
+                    found = true;
+                    break;
+                }
+            if (!found)
+                result = -TU_ENOENT;
+        } else {
+            Slot* found = nullptr;
+            for (auto& slot : slots)
+                if (slot.used && slot.fetched && !slot.done &&
+                    slot.message.request.request == m.reply.request &&
+                    slot.message.request.incarnation == process.incarnation) {
+                    found = &slot;
+                    break;
+                }
+            if (!found) {
+                bool released = false;
+                if (m.reply.operation == wire::Operation::release && !m.reply.error &&
+                    m.reply.abi_version == wire::version &&
+                    m.reply.incarnation == process.incarnation &&
+                    m.reply.outcome == wire::Outcome::completed && !m.reply.token &&
+                    !m.reply.result && !m.reply.payload_bytes)
+                    for (auto& e : endpoints)
+                        if (e.used && e.releasing && !e.alive &&
+                            e.provider == process.incarnation && e.remote == m.reply.endpoint &&
+                            e.number == m.reply.cookie && e.release_request == m.reply.request) {
+                            e.used = false;
+                            released = true;
+                            break;
+                        }
+                if (!released)
+                    result = -TU_EINVAL;
+            } else {
+                const auto& r = found->message.request;
+                if (m.reply.abi_version != wire::version || m.reply.operation != r.operation ||
+                    m.reply.request != r.request || m.reply.endpoint != r.endpoint ||
+                    m.reply.incarnation != r.incarnation || m.reply.cookie != r.cookie ||
+                    m.reply.error > 4095 || m.reply.payload_bytes > wire::maximum_payload ||
+                    unsigned(m.reply.outcome) < 1 || unsigned(m.reply.outcome) > 4) {
+                    disconnect(process.incarnation);
+                    result = -TU_EIO;
+                } else {
+                    found->message.reply = m.reply;
+                    x86::copy_ram(found->message.data, m.data, m.reply.payload_bytes);
+                    found->done = true;
+                    for (auto& e : endpoints)
+                        if (e.used && e.provider == process.incarnation && e.number == r.cookie) {
+                            if (m.state_sequence > e.ready_sequence) {
+                                e.ready = m.readiness;
+                                e.ready_sequence = m.state_sequence;
+                            }
+                            break;
+                        }
+                }
+            }
+        }
+    }
+    notify();
+    return result;
+}
+
+long create(int domain, int type, int protocol) {
+    if (domain != 2)
+        return -TU_EAFNOSUPPORT;
+    if ((unsigned(type) & ~unsigned(TU_O_NONBLOCK | TU_O_CLOEXEC)) != 2 ||
+        (protocol && protocol != 17))
+        return -TU_EPROTONOSUPPORT;
+    auto& p = *user::current_task()->process;
+    const auto context = __atomic_load_n(&p.network_context, __ATOMIC_ACQUIRE);
+    const auto uid = user::credentials(p).user.real;
+    Endpoint* e = nullptr;
+    {
+        LockedIrq guard(lock);
+        if (!context || !provider(context))
+            return -TU_ENETUNREACH;
+        unsigned charged = 0;
+        for (auto& item : endpoints)
+            if (item.used && item.uid == uid)
+                ++charged;
+        if (charged >= 32)
+            return -TU_ENOBUFS;
+        if (!next_endpoint)
+            return -TU_EOVERFLOW;
+        for (auto& item : endpoints)
+            if (!item.used) {
+                e = &item;
+                break;
+            }
+        if (!e)
+            return -TU_ENOBUFS;
+        e->used = e->alive = true;
+        e->closing = e->releasing = false;
+        e->provider = context;
+        e->number = next_endpoint++;
+        e->remote = 0;
+        e->uid = uid;
+        e->ready = 0;
+        e->receive_timeout = e->send_timeout = 0;
+        e->ready_sequence = e->release_request = 0;
+    }
+    Buffer storage;
+    auto* memory_file = memory::allocate(sizeof(vfs::File));
+    if (!storage.message || !memory_file) {
+        memory::deallocate(memory_file);
+        LockedIrq guard(lock);
+        e->used = false;
+        return -TU_ENOMEM;
+    }
+    auto* file = new (memory_file) vfs::File;
+    file->operations = &operations;
+    file->context = e;
+    file->flags = TU_O_RDWR | (type & TU_O_NONBLOCK);
+    auto& m = *storage.message;
+    m.uid = user::credentials(p).user.effective;
+    m.request.operation = wire::Operation::create;
+    m.request.argument[0] = 2;
+    // A sibling may discover/transfer the installed FD before socket() returns.
+    // Keep its operations behind the CREATE acknowledgement publication fence.
+    e->operation.lock();
+    auto result = call(*e, m);
+    if (!result && (m.reply.outcome != wire::Outcome::offered || !m.reply.token || !m.reply.result))
+        result = -TU_EIO;
+    if (!result) {
+        {
+            LockedIrq guard(lock);
+            for (auto& old : endpoints)
+                if (&old != e && old.used && old.provider == context &&
+                    old.remote == m.reply.result)
+                    result = -TU_EIO;
+            if (!result)
+                e->remote = m.reply.result;
+        }
+        if (!result)
+            result = vfs::install_reference(*p.files, *file, type & TU_O_CLOEXEC);
+        const auto ack = finish(*e, m, result >= 0);
+        if (result < 0) {
+            if (ack)
+                result = -TU_EIO;
+            else {
+                LockedIrq guard(lock);
+                e->remote = 0;
+            }
+        }
+    }
+    if (result == -TU_EIO) {
+        LockedIrq guard(lock);
+        disconnect(e->provider);
+    }
+    e->operation.unlock();
+    vfs::put(file);
+    return result;
+}
+
+long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t length) {
+    Pinned pin(descriptor, TU_RIGHT_SOCKET_CONTROL);
+    if (pin.error)
+        return pin.error;
+    auto& e = *static_cast<Endpoint*>(pin.file->context);
+    Buffer storage;
+    if (!storage.message)
+        return -TU_ENOMEM;
+    auto& m = *storage.message;
+    m.uid = user::credentials(*user::current_task()->process).user.effective;
+    m.request.operation = wire::Operation(operation);
+    if (operation == unsigned(wire::Operation::bind) ||
+        operation == unsigned(wire::Operation::connect)) {
+        wire::Address value{};
+        auto error = decode_address(address, length, value, operation == 3);
+        if (error)
+            return error;
+        x86::copy_ram(m.data, &value, sizeof(value));
+        m.request.payload_bytes = sizeof(value);
+    }
+    e.operation.lock();
+    auto result = call(e, m);
+    if (!result && (operation == 9 || operation == 10)) {
+        wire::Address value{};
+        if (m.reply.payload_bytes != sizeof(value))
+            result = -TU_EIO;
+        else {
+            x86::copy_ram(&value, m.data, sizeof(value));
+            if (!copy_address(address, length, value))
+                result = -TU_EFAULT;
+        }
+    }
+    e.operation.unlock();
+    return result;
+}
+
+long shutdown(int descriptor, int how) {
+    if (how < 0 || how > 2)
+        return -TU_EINVAL;
+    Pinned pin(descriptor, TU_RIGHT_SOCKET_CONTROL);
+    if (pin.error)
+        return pin.error;
+    auto& e = *static_cast<Endpoint*>(pin.file->context);
+    Buffer storage;
+    if (!storage.message)
+        return -TU_ENOMEM;
+    auto& m = *storage.message;
+    m.request.operation = wire::Operation::shutdown;
+    m.request.argument[0] = how;
+    e.operation.lock();
+    const auto result = call(e, m);
+    e.operation.unlock();
+    return result;
+}
+
+long option(int descriptor, int level, int option, uintptr_t value, uintptr_t length, bool set) {
+    Pinned pin(descriptor, TU_RIGHT_SOCKET_CONTROL);
+    if (pin.error)
+        return pin.error;
+    if (level != TU_SOL_SOCKET)
+        return -TU_ENOPROTOOPT;
+    if (!set && option == TU_SO_TYPE) {
+        uint32_t bytes;
+        int type = 2;
+        auto& p = *user::current_task()->process;
+        if (!user::copy_from(*p.space, &bytes, length, 4))
+            return -TU_EFAULT;
+        if (bytes > 4)
+            bytes = 4;
+        const uint32_t actual = 4;
+        return (!bytes || user::copy_to(*p.space, value, &type, bytes)) &&
+                       user::copy_to(*p.space, length, &actual, 4)
+                   ? 0
+                   : -TU_EFAULT;
+    }
+    if (option == 20 || option == 21) {
+        auto& p = *user::current_task()->process;
+        auto& e = *static_cast<Endpoint*>(pin.file->context);
+        tunix_timeval time{};
+        if (set) {
+            if (length != sizeof(time))
+                return -TU_EINVAL;
+            if (!user::copy_from(*p.space, &time, value, sizeof(time)))
+                return -TU_EFAULT;
+            if (time.tv_sec < 0 || time.tv_usec < 0 || time.tv_usec >= 1000000 ||
+                uint64_t(time.tv_sec) > (UINT64_MAX - 999999000) / 1000000000)
+                return -TU_EINVAL;
+        }
+        e.operation.lock();
+        auto& interval = option == 20 ? e.receive_timeout : e.send_timeout;
+        if (set)
+            interval = uint64_t(time.tv_sec) * 1000000000 + uint64_t(time.tv_usec) * 1000;
+        else {
+            time.tv_sec = interval / 1000000000;
+            time.tv_usec = interval % 1000000000 / 1000;
+        }
+        e.operation.unlock();
+        if (set)
+            return 0;
+        uint32_t supplied;
+        const uint32_t actual = sizeof(time);
+        if (!user::copy_from(*p.space, &supplied, length, 4))
+            return -TU_EFAULT;
+        const auto count = supplied < actual ? supplied : actual;
+        return (!count || user::copy_to(*p.space, value, &time, count)) &&
+                       user::copy_to(*p.space, length, &actual, 4)
+                   ? 0
+                   : -TU_EFAULT;
+    }
+    unsigned mapped = option == TU_SO_ERROR ? 1
+                      : option == 8         ? 2
+                      : option == 7         ? 3
+                      : option == 2         ? 6
+                                            : 0;
+    if (!mapped || (set && mapped == 1))
+        return -TU_ENOPROTOOPT;
+    auto& e = *static_cast<Endpoint*>(pin.file->context);
+    Buffer storage;
+    if (!storage.message)
+        return -TU_ENOMEM;
+    auto& m = *storage.message;
+    m.request.operation = set ? wire::Operation::set_option : wire::Operation::get_option;
+    m.request.argument[0] = mapped;
+    auto& p = *user::current_task()->process;
+    if (set) {
+        int supplied;
+        if (length != 4)
+            return -TU_EINVAL;
+        if (!user::copy_from(*p.space, &supplied, value, 4))
+            return -TU_EFAULT;
+        if (supplied < 0)
+            return -TU_EINVAL;
+        const uint64_t v = unsigned(supplied);
+        m.request.payload_bytes = mapped == 6 ? 4 : 8;
+        x86::copy_ram(m.data, &v, m.request.payload_bytes);
+    }
+    e.operation.lock();
+    auto result = call(e, m);
+    if (!result && !set) {
+        uint32_t bytes = 0;
+        uint64_t data = 0;
+        if (m.reply.payload_bytes != (mapped == 1 || mapped == 6 ? 4u : 8u))
+            result = -TU_EIO;
+        else {
+            x86::copy_ram(&data, m.data, m.reply.payload_bytes);
+            const int out = int(data);
+            const uint32_t actual = 4;
+            bool copied = user::copy_from(*p.space, &bytes, length, 4);
+            if (bytes > 4)
+                bytes = 4;
+            copied = copied && (!bytes || user::copy_to(*p.space, value, &out, bytes)) &&
+                     user::copy_to(*p.space, length, &actual, 4);
+            if (m.reply.outcome == wire::Outcome::offered) {
+                const auto ack = finish(e, m, copied);
+                if (!copied)
+                    result = ack ? -TU_EIO : -TU_EFAULT;
+            } else if (!copied)
+                result = -TU_EFAULT;
+        }
+    }
+    e.operation.unlock();
+    return result;
+}
+
+long buffer(int fd, uintptr_t address, size_t bytes, unsigned flags, bool sending, uintptr_t peer,
+            uintptr_t peer_length) {
+    Pinned pin(fd, sending ? TU_RIGHT_WRITE : TU_RIGHT_READ);
+    if (pin.error)
+        return pin.error;
+    auto& process = *user::current_task()->process;
+
+    struct UserBuffer {
+        user::Space* space;
+        uintptr_t address, peer, length;
+    } context{process.space, address, peer, peer_length};
+
+    vfs::Transfer transfer{&context,
+                           [](void* p, size_t off, const void* data, size_t count) {
+                               auto& b = *static_cast<UserBuffer*>(p);
+                               return off <= UINTPTR_MAX - b.address &&
+                                      user::copy_to(*b.space, b.address + off, data, count);
+                           },
+                           [](void* p, size_t off, void* data, size_t count) {
+                               auto& b = *static_cast<UserBuffer*>(p);
+                               return off <= UINTPTR_MAX - b.address &&
+                                      user::copy_from(*b.space, data, b.address + off, count);
+                           }};
+    wire::Address destination{};
+    if (sending && peer) {
+        auto error = decode_address(peer, peer_length, destination);
+        if (error)
+            return error;
+    }
+    const auto meta = [](void* p, const wire::Address& a, unsigned) {
+        auto& b = *static_cast<UserBuffer*>(p);
+        return !b.peer || copy_address(b.peer, b.length, a);
+    };
+    return ::kernel::network_socket::transfer(*pin.file, transfer, bytes, flags, sending,
+                                              sending && peer ? &destination : nullptr, nullptr,
+                                              meta, &context);
+}
+
+long message(int fd, uintptr_t address, unsigned flags, bool sending) {
+    Pinned pin(fd, sending ? TU_RIGHT_WRITE : TU_RIGHT_READ);
+    if (pin.error)
+        return pin.error;
+    auto& p = *user::current_task()->process;
+
+    struct Vectors {
+        user::Space* space;
+        uintptr_t address;
+        tunix_msghdr header;
+        tunix_iovec vectors[16];
+    } v{p.space, address, {}, {}};
+
+    if (!user::copy_from(*p.space, &v.header, address, sizeof(v.header)))
+        return -TU_EFAULT;
+    if (v.header.padding || v.header.reserved || v.header.iovlen > 16)
+        return -TU_EINVAL;
+    if (v.header.controllen)
+        return -TU_ENOTSUP;
+    if (v.header.iovlen &&
+        !user::copy_from(*p.space, v.vectors, v.header.iov, v.header.iovlen * sizeof(tunix_iovec)))
+        return -TU_EFAULT;
+    size_t total = 0;
+    for (unsigned i = 0; i < v.header.iovlen; ++i) {
+        if (v.vectors[i].length > INT64_MAX - total)
+            return -TU_EINVAL;
+        total += v.vectors[i].length;
+    }
+    const auto copy = [](Vectors& v, size_t offset, void* bytes, size_t length, bool out) {
+        auto* data = static_cast<uint8_t*>(bytes);
+        for (unsigned i = 0; i < v.header.iovlen && length; ++i) {
+            auto& item = v.vectors[i];
+            if (offset >= item.length) {
+                offset -= item.length;
+                continue;
+            }
+            const auto count = length < item.length - offset ? length : item.length - offset;
+            if (offset > UINTPTR_MAX - item.base)
+                return false;
+            if (out ? !user::copy_to(*v.space, item.base + offset, data, count)
+                    : !user::copy_from(*v.space, data, item.base + offset, count))
+                return false;
+            data += count;
+            length -= count;
+            offset = 0;
+        }
+        return !length;
+    };
+
+    struct Adapter {
+        Vectors* vectors;
+        decltype(copy)* function;
+    } adapter{&v, &copy};
+
+    vfs::Transfer t{&adapter,
+                    [](void* p, size_t o, const void* data, size_t n) {
+                        auto& a = *static_cast<Adapter*>(p);
+                        return (*a.function)(*a.vectors, o, const_cast<void*>(data), n, true);
+                    },
+                    [](void* p, size_t o, void* data, size_t n) {
+                        auto& a = *static_cast<Adapter*>(p);
+                        return (*a.function)(*a.vectors, o, data, n, false);
+                    }};
+    wire::Address destination{};
+    if (sending && v.header.name) {
+        auto error = decode_address(v.header.name, v.header.namelen, destination);
+        if (error)
+            return error;
+    }
+    const auto meta = [](void* p, const wire::Address& a, unsigned flags) {
+        auto& v = *static_cast<Vectors*>(p);
+        if (v.header.name) {
+            Sockaddr out{};
+            out.family = 2;
+            x86::copy_ram(out.address, a.address, 4);
+            x86::copy_ram(out.port, a.port, 2);
+            const auto count = v.header.namelen < sizeof(out) ? v.header.namelen : sizeof(out);
+            if (count && !user::copy_to(*v.space, v.header.name, &out, count))
+                return false;
+            v.header.namelen = sizeof(out);
+        }
+        v.header.flags = flags;
+        v.header.controllen = 0;
+        return user::copy_to(*v.space, v.address, &v.header, sizeof(v.header));
+    };
+    return transfer(*pin.file, t, total, flags, sending,
+                    sending && v.header.name ? &destination : nullptr, nullptr,
+                    sending ? nullptr : meta, &v);
+}
+}

@@ -3,6 +3,7 @@
 #include "wait_internal.hpp"
 #include <tunix/sync.h>
 #include <tunix/mount_namespace.h>
+#include <tunix/service.h>
 extern "C" void __tunix_once_abandon();
 
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
@@ -929,8 +930,8 @@ extern "C" void tunix_thread_runtime_stats(tunix_runtime_stats* out) {
 
 
 // The helper is a real kernel task, so it must retire before a process-wide
-// namespace switch. Application threads are never stopped/recreated here.
-extern "C" long __tunix_thread_namespace_enter(int descriptor) {
+// filesystem or network context switch. Application threads are never stopped/recreated here.
+static long context_enter(int descriptor, bool network) {
     sigset_t blocked, previous;
     sigfillset(&blocked);
     raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&blocked), uintptr_t(&previous), sizeof(sigset_t));
@@ -964,7 +965,8 @@ extern "C" long __tunix_thread_namespace_enter(int descriptor) {
     long result;
     unsigned retries = retired_helper ? 64 : 0;
     do {
-        result = raw(TU_NAMESPACE, TU_NS_ENTER, descriptor);
+        result = network ? raw(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 4, 0, descriptor)
+                         : raw(TU_NAMESPACE, TU_NS_ENTER, descriptor);
         if (result != -TU_EBUSY || !retries--)
             break;
         raw(TU_YIELD);
@@ -973,3 +975,6 @@ extern "C" long __tunix_thread_namespace_enter(int descriptor) {
     raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&previous), 0, sizeof(sigset_t));
     return result;
 }
+
+extern "C" long __tunix_thread_namespace_enter(int fd) { return context_enter(fd, false); }
+extern "C" long __tunix_thread_network_enter(int fd) { return context_enter(fd, true); }

@@ -2,6 +2,7 @@
 #include <kernel/xstate.hpp>
 #include <kernel/compatibility.hpp>
 #include <kernel/stream_service.hpp>
+#include <kernel/network_socket.hpp>
 #include <tunix/stream_service.h>
 #include <kernel/servicefs.hpp>
 #include <tunix/loader_handoff.hpp>
@@ -120,6 +121,7 @@ void revoke_service(Process& p) {
     }
     compatibility::retire(p);
     stream_service::retire(p);
+    network_socket::retire(p);
     terminal::service::retire(p);
     usb::service::retire(p);
 }
@@ -1391,6 +1393,8 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         parent.image_lock.unlock();
         return creation_error == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
     }
+    if (!same_process)
+        child->network_context = parent.network_context;
     if (flags & TU_CLONE_NEWNS) {
         auto* context = create_fs_context();
         const auto error =
@@ -1931,6 +1935,18 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         auto& process = *current_task()->process;
         ImageGuard image(process);
         return image ? ipc::nic_queue_control(unsigned(target), output) : -TU_EAGAIN;
+    }
+    if (operation == TU_SERVICE_NETWORK_SOCKET) {
+        // Validate before narrowing: oversized context commands must not bypass
+        // the image gate used to serialize selection against task creation.
+        if (target > 5)
+            return -TU_EINVAL;
+        auto& process = *current_task()->process;
+        if (target == 0 || target == 4) {
+            ImageGuard image(process);
+            return image ? network_socket::control(unsigned(target), output, scope) : -TU_EAGAIN;
+        }
+        return network_socket::control(unsigned(target), output, scope);
     }
     if (operation == TU_SERVICE_STREAM) {
         if (target > TU_STREAM_WAKE) return -TU_EINVAL;

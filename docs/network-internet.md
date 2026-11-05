@@ -4,8 +4,8 @@ N3 implements the private Internet owner under
 `userspace/services/network/internet/`: Ethernet/ARP/IPv4, ICMP echo/errors,
 fragmentation/reassembly, static multihomed routing and loopback. The opt-in
 multi-NIC qualification runs these protocols through protected driver queues.
-Normal boot configuration and application Internet sockets remain N8 and N4/N5,
-respectively; header availability does not imply working socket calls.
+The N4 [UDP socket layer](network-udp.md) connects application descriptors to
+these owners. Normal boot configuration remains N8 and TCP remains N5.
 
 ## Ownership and routing
 
