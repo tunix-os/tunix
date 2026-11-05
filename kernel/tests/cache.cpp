@@ -3,6 +3,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/memory.hpp>
 
 #if TUNIX_SELF_TESTS
 namespace kernel::cache {
@@ -10,7 +11,7 @@ namespace {
 struct Backing {
     unsigned reads = 0, writes = 0, flushes = 0;
     long read_error = 0, write_error = 0, flush_error = 0;
-    bool hold_flush = false, hold_owner = false, refuse_release = false;
+    bool hold_flush = false, hold_owner = false, refuse_release = false, hold_read = false;
     long owner_error = 0;
     uint64_t generation = 0;
     uint8_t value = 7;
@@ -22,6 +23,10 @@ long read_page(void* p, uint64_t page, void* out) {
     __atomic_add_fetch(&backing.reads, 1u, __ATOMIC_RELAXED);
     if (backing.read_error)
         return backing.read_error;
+    if (backing.hold_read) {
+        backing.entered.signal();
+        backing.resume.wait();
+    }
     auto* data = static_cast<uint8_t*>(out);
     for (size_t i = 0; i < page_size; ++i)
         data[i] = uint8_t(backing.value + page + i);
@@ -76,6 +81,7 @@ constinit Object failed{Kind::data, true,        &failed_backing, read_page,
 
 void self_test() {
     require(!statistics().resident);
+    const auto initial = counters();
     Backing backing;
     Object object{Kind::data, true, &backing, read_page, write_page, flush_pages, nullptr};
     Lease page;
@@ -83,6 +89,8 @@ void self_test() {
     require(!reclaim() && statistics().pinned == 1);
     page.reset();
     require(!acquire(object, 0, page) && backing.reads == 1);
+    require(counters().hits == initial.hits + 1 && counters().misses == initial.misses + 1 &&
+            counters().fills == initial.fills + 1);
     page.writable()[0] = 9;
     page.reset();
     require(!flush(object) && backing.value == 9 && backing.writes == 1 && backing.flushes == 1);
@@ -217,6 +225,68 @@ void self_test() {
     }
     console::write(
         "vfs: exclusive cache admission, raced acquisition, stale epochs and retained ownership passed\n");
+
+    // Dynamic frames return to the physical allocator, including failed fills.
+    // Increasing the budget does not itself allocate data pages.
+    reclaim(maximum_capacity);
+    const auto frames_before = memory::pages.free_pages();
+    require(!configure(256) && !statistics().frames);
+    for (unsigned i = 0; i < 200; ++i) {
+        require(!acquire(object, i, page));
+        page.writable()[0] = 55;
+        page.reset();
+    }
+    require(statistics().resident == 200 && statistics().frames == 200 &&
+            statistics().dirty == 200);
+    const auto write_start = backing.writes, fence_start = backing.flushes;
+    require(!flush(object) && backing.writes == write_start + 200 &&
+            backing.flushes == fence_start + 2 && !statistics().dirty);
+    require(configure(capacity) == -TU_EBUSY);
+    require(reclaim(maximum_capacity) == 200 && !statistics().frames);
+    require(memory::pages.free_pages() == frames_before && !configure(capacity));
+    fail_next_frame_allocation();
+    require(acquire(object, 0, page) == -TU_ENOMEM && !page);
+    reclaim(maximum_capacity);
+    require(object.references == 1 && memory::pages.free_pages() == frames_before);
+    uint8_t crossed[19];
+    require(!cache::read(object, page_size - 7, crossed, sizeof(crossed)));
+    for (unsigned i = 0; i < sizeof(crossed); ++i) {
+        const auto offset = page_size - 7 + i;
+        require(crossed[i] == uint8_t(backing.value + offset / page_size + offset % page_size));
+    }
+    require(cache::read(object, UINT64_MAX - 1, crossed, 3) == -TU_EINVAL);
+    reclaim(maximum_capacity);
+
+    const auto reads_start = backing.reads;
+    backing.hold_read = true;
+
+    struct Fill {
+        Object* object;
+        long error = -1;
+        uint8_t value = 0;
+    } fills[2]{{&object}, {&object}};
+
+    const auto fill = [](void* context) {
+        auto& job = *static_cast<Fill*>(context);
+        Lease lease;
+        job.error = acquire(*job.object, 9, lease);
+        if (!job.error)
+            job.value = lease.data()[0];
+    };
+    auto* first = thread::create(fill, &fills[0], {0});
+    require(first && backing.entered.wait() == thread::WaitResult::ready);
+    auto* second = thread::create(fill, &fills[1], {smp::online_count() > 1 ? 1u : 0u});
+    require(second);
+    backing.resume.signal();
+    require(thread::join(*first) == thread::WaitResult::ready && thread::reap(*first));
+    require(thread::join(*second) == thread::WaitResult::ready && thread::reap(*second));
+    backing.hold_read = false;
+    require(!fills[0].error && !fills[1].error && fills[0].value == fills[1].value &&
+            backing.reads == reads_start + 1);
+    reclaim(maximum_capacity);
+    require(object.references == 1 && !statistics().frames);
+    console::write(
+        "vfs: dynamic cache frames, budgets, OOM, buffered reads and concurrent fill passed\n");
 
     // Fence failure retains dirty bytes and refuses both eviction and replay.
     require(!acquire(failed, 0, page));

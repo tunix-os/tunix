@@ -77,3 +77,22 @@ References: [Tunix cache foundations](vfs-foundations.md),
 [executable snapshots](disk-exec.md),
 [FreeBSD VM architecture](https://docs.freebsd.org/en/books/arch-handbook/vm/),
 [Linux iomap](https://www.kernel.org/doc/html/latest/filesystems/iomap/operations.html).
+
+## V0--V2 review checkpoint
+
+Implemented: fsbench fresh/overwrite/concurrent-file workloads and exact offline
+readback; kernel cache and ext2 mutation counters; shared backing/page/coherence
+contracts; dynamic payload frames, configurable bounded admission, prepaid
+metadata descriptors, second-chance replacement, clean frame reclaim and generic
+buffered reads used by both partition view types. Writes remain synchronous.
+Kernel ownership tests include concurrent fill, OOM, budget refusal, frame return,
+cross-page reads and writeback larger than the original pool.
+
+The physical cache remains canonical through this checkpoint. V5 owns migration
+to inode-based data caching; V6 owns file-backed mmap. Descriptor index sharding,
+large folios, general cold-cache controls and latency distributions remain later
+measured extensions. The bounded short global index lock is retained for now;
+batching its flush scans removed the first expanded-cache performance regression.
+
+Evidence and qualification limits are recorded in docs/storage-benchmark.md and
+docs/vm-cache.md. The plan commit is f0c587d. Pause for the requested review after V2; do not begin V3 without the user's direction.

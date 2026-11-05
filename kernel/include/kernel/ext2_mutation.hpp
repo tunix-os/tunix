@@ -33,6 +33,15 @@ struct MutationWorkspace {
 // An unclean marker is durable before any edits; clean close follows final sync.
 class Mutator {
 public:
+    struct Diagnostics {
+        uint64_t allocation_groups = 0, allocation_bits = 0, committed_pages = 0, fences = 0;
+    };
+
+    /// Serialized by the same filesystem I/O guard as mutations; no reset.
+    Diagnostics diagnostics() const {
+        return diagnostics_;
+    }
+
     long open(Writer, Workspace&, MutationWorkspace&);
     long sync();
     long close();
@@ -57,6 +66,7 @@ public:
 
 private:
     class Edit;
+    Diagnostics diagnostics_{};
     Volume volume_;
     Writer writer_{};
     MutationWorkspace* work_ = nullptr;

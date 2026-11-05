@@ -1388,7 +1388,7 @@ test-busybox-default test-busybox-default-uefi: busybox-default-images
 
 .PHONY: busybox-root-images test-busybox-root test-busybox-root-uefi
 busybox-root-images: check-qemu
-	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/busybox-root" BUSYBOX=1 BASH=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0
+	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/busybox-root" ROOT_TRANSPORT="$(ROOT_TRANSPORT)" BUSYBOX=1 BASH=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0
 
 test-busybox-root test-busybox-root-uefi: busybox-root-images
 	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic \
@@ -2298,3 +2298,21 @@ test-httpget-live test-httpget-live-uefi: busybox-root-images
 	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget $(if $(filter 1,$(HTTPGET_PROFILE)),--httpget-profile) $(if $(HTTPGET_NIC),--httpget-nic $(HTTPGET_NIC)) \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-root/httpget-results"
+
+.PHONY: test-fsbench
+test: test-fsbench
+test-fsbench: $(BUILD_DIR)/tests/fsbench
+	$(PYTHON) tests/fsbench_test.py "$<"
+$(BUILD_DIR)/tests/fsbench: userspace/tools/fsbench.cpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -DFSBENCH_STANDALONE -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: benchmark-storage
+benchmark-storage: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),ahci)
+benchmark-storage: busybox-root-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
+
+.PHONY: test-storage-metrics
+test: test-storage-metrics
+test-storage-metrics:
+	$(PYTHON) tests/storage_metrics_test.py

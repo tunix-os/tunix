@@ -49,10 +49,10 @@ def server():
         instance.server_close()
         thread.join()
 
-def exercise(qmp, serial, port, profile=False):
+def exercise(qmp, serial, port, profile=False, storage=False):
     def command(line, expected=None):
         start = len(serial.read_bytes())
-        mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon'}
+        mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7'}
         for char in line:
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + mapping.get(char, char) + ' 10'})])
             time.sleep(.025)
@@ -65,9 +65,17 @@ def exercise(qmp, serial, port, profile=False):
                     raise RuntimeError('HTTP guest command failed: ' + text)
                 if '[panic]' in text or 'FAILED' in text:
                     raise RuntimeError('HTTP guest failure: ' + text)
-                return
+                return text
             time.sleep(.025)
         raise RuntimeError('HTTP guest command timeout: ' + line)
+    if storage:
+        command('fsbench /home/bench 8', 'fsbench: verified')
+        command('fsbench /home/bench2 8', 'fsbench: verified')
+        command('fsbench /home/overwrite 2 overwrite', 'fsbench: verified')
+        result = command('fsbench /home/parallel1 2 & fsbench /home/parallel2 2 & wait', 'fsbench: verified')
+        assert result.count('fsbench: verified') == 2, result
+        command('sync')
+        return
     # Init must apply the generated NAT policy; do not repair it in the test.
     command('ip addr show', '10.0.2.15/24 dev en525400123456')
     command('ip link show', 'en525400123456: UP')

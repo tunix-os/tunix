@@ -103,8 +103,8 @@ Each bounded mutation stages changes privately before publication. ext2 stages
 at most 64 filesystem blocks; FAT stages at most 64 4-KiB pages. Allocation and
 reclamation split larger work into bounded edits. Each published edit flushes
 through the shared cache and SATA FLUSH CACHE EXT. A boot-started background
-worker considers one backing object per 10 ms iteration, with a bounded 128-page
-flush and epoch revalidation outside the cache index lock. Reserved cache/request
+worker considers one backing object per 10 ms iteration, with bounded 128-page
+flush batches and epoch revalidation outside the cache index lock. Reserved cache/request
 resources remain available for writeback. Dirty versions survive concurrent flush.
 
 `fsync`/`fdatasync` flush the backing medium, including metadata; directory fsync is

@@ -124,14 +124,17 @@ long Mutator::patch(uint64_t offset, const void* input, size_t count) {
 long Mutator::commit() {
     for (unsigned i = 0; i < work_->used; ++i) {
         const auto& page = work_->pages[i];
-        if (page.dirty)
+        if (page.dirty) {
+            ++diagnostics_.committed_pages;
             if (auto error =
                     writer_.write(writer_.context, uint64_t(page.block) * volume_.block_bytes_,
                                   page.data, volume_.block_bytes_))
                 return fail(error);
+        }
     }
     // Every bounded edit reaches the media before the next allocation batch.
     // This also prevents large truncate/orphan reclamation from filling the cache.
+    ++diagnostics_.fences;
     if (auto error = writer_.sync(writer_.context))
         return fail(error);
     return 0;
@@ -215,6 +218,7 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
     if (u32(super + 12) <= (reserved ? 0 : u32(super + 8)))
         return -TU_ENOSPC;
     for (unsigned n = 0; n < volume_.group_count_; ++n) {
+        ++diagnostics_.allocation_groups;
         const auto group = (preferred + n) % volume_.group_count_;
         const auto start = volume_.first_ + uint64_t(group) * volume_.per_group_;
         const auto limit = start + volume_.per_group_ < volume_.blocks_ ? volume_.per_group_
@@ -225,6 +229,7 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
                  volume_.block_bytes_))
             return -TU_EIO;
         for (uint32_t bit = 0; bit < limit; ++bit) {
+            ++diagnostics_.allocation_bits;
             if (bits[bit / 8] & (1u << (bit % 8)))
                 continue;
             const auto block = uint32_t(start + bit);
@@ -546,6 +551,7 @@ unsigned file_type(uint16_t mode) {
 long Mutator::allocate_inode(const Inode& parent, Inode& node) {
     const auto preferred = (parent.number - 1) / volume_.inodes_per_group_;
     for (unsigned n = 0; n < volume_.group_count_; ++n) {
+        ++diagnostics_.allocation_groups;
         const auto group = (preferred + n) % volume_.group_count_;
         const auto start = group * volume_.inodes_per_group_;
         const auto limit = start + volume_.inodes_per_group_ < volume_.inodes_

@@ -2177,3 +2177,15 @@ loss on both IOMMUs. Run test-network-internet and test-userspace for protocol
 changes, then test-network-internet-live[-uefi] sequentially with both IOMMU vendors
 and NIC_TEST_MULTI_UNIT=1 for split engines. Retain independent Internet peer
 transcripts. Reference adaptation/provenance is in third_party/freebsd-net/INTERNET-PORT.md.
+
+
+## VM/cache performance work
+
+Read `docs/vm-cache.md` and `docs/storage-benchmark.md` before changing cache
+ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the
+approved staged plan (outside Doxygen); pause for review after V2. V2 dynamically
+allocates payload frames behind bounded descriptors and retains the canonical
+physical cache identity for ext2/FAT32. Do not introduce an incoherent inode cache
+or treat file-backed mmap/async writeback as implemented. `benchmark-storage`
+uses disposable images and 9950X affinity; run it sequentially without builds or
+stress, select `STORAGE_BENCH_TRANSPORT=nvme` for NVMe, and preserve raw results.

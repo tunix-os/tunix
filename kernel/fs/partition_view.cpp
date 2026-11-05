@@ -87,23 +87,7 @@ long ReadOnlyView::read(uint64_t offset, void* output, size_t bytes) const {
     uint64_t absolute;
     if (!backing_ || (!output && bytes) || !translate(extent_, offset, bytes, absolute))
         return -TU_EINVAL;
-    auto* target = static_cast<uint8_t*>(output);
-    // Hold only one page lease at a time. A failed multi-page read can have
-    // copied a prefix; parsers must publish only after the entire read succeeds.
-    while (bytes) {
-        cache::Lease page;
-        const auto error = cache::acquire(*backing_, absolute / cache::page_size, page);
-        if (error)
-            return error;
-        const auto within = size_t(absolute % cache::page_size);
-        const auto amount = bytes < cache::page_size - within ? bytes : cache::page_size - within;
-        for (size_t i = 0; i < amount; ++i)
-            target[i] = page.data()[within + i];
-        target += amount;
-        absolute += amount;
-        bytes -= amount;
-    }
-    return 0;
+    return cache::read(*backing_, absolute, output, bytes);
 }
 
 Reader ReadOnlyView::reader() const {
@@ -187,20 +171,7 @@ long WritableView::read(uint64_t offset, void* output, size_t bytes) const {
     uint64_t absolute;
     if (!backing_ || (!output && bytes) || !translate(extent_, offset, bytes, absolute))
         return -TU_EINVAL;
-    auto* target = static_cast<uint8_t*>(output);
-    while (bytes) {
-        cache::Lease page;
-        if (auto error = cache::acquire(*backing_, absolute / cache::page_size, page, owner_))
-            return error;
-        const size_t within = absolute % cache::page_size;
-        const auto amount = bytes < cache::page_size - within ? bytes : cache::page_size - within;
-        for (size_t i = 0; i < amount; ++i)
-            target[i] = page.data()[within + i];
-        target += amount;
-        absolute += amount;
-        bytes -= amount;
-    }
-    return 0;
+    return cache::read(*backing_, absolute, output, bytes, owner_);
 }
 
 long WritableView::write(uint64_t offset, const void* input, size_t bytes) {

@@ -5,7 +5,10 @@
 
 namespace kernel::cache {
 constexpr size_t page_size = 4096;
-constexpr unsigned capacity = 128, metadata_reserve = 8;
+// Boot/self-test budget; descriptors have a separate bounded upper limit.
+constexpr unsigned capacity = 128, metadata_reserve = 8, maximum_capacity = 2048;
+/// Change admission budget in thread context; shrinking requires prior reclaim.
+long configure(unsigned pages);
 enum class Kind { data, metadata };
 
 // A backend object is an immutable identity, not a raw inode pointer. Its
@@ -68,6 +71,10 @@ private:
 // writeback or allocation occurs under the index lock. Object pins must already
 // be held by callers, and an output lease must be empty.
 long acquire(Object&, uint64_t page, Lease&, uint64_t owner = 0);
+/** Exact buffered kernel read; a failure may have copied a prefix. Caller pins
+ * the backing and supplies stable contents/extent through its media epoch. No
+ * userspace pointer is accepted here. Drops each lease before the next page. */
+long read(Object&, uint64_t offset, void*, size_t bytes, uint64_t owner = 0);
 long flush(Object&, uint64_t owner = 0);
 // Exclusive writable epoch: invalidate clean aliases, reject dirty/pinned/failed
 // state, and retain the backend owner until clean final release. No implicit flush.
@@ -80,15 +87,30 @@ void poison(Object&, long error);
 // Caller owns a reference and must balance each success before releasing it.
 long freeze(Object&);
 void thaw(Object&);
+/// Visit at most maximum reclaimable entries, also freeing orphan frames from
+/// epoch transitions. Returns dropped indexed-object references, not frame count.
 size_t reclaim(size_t maximum = capacity);
+
+/** Monotonic diagnostic counters. Values are independent relaxed snapshots;
+ * use quiescent before/after samples for exact deltas. They grant no authority. */
+struct Counters {
+    uint64_t hits, misses, fills, fill_errors, writes, fences, reclaimed, pressure;
+};
+
+Counters counters();
 
 struct Statistics {
     unsigned resident, pinned, dirty, failed;
+    unsigned budget, frames; ///< Admission limit and dynamically allocated physical pages.
 };
 
 Statistics statistics();
 // One bounded backing flush per step; worker starts after deterministic boot tests.
 bool writeback_step();
 bool start_writeback();
+#if TUNIX_SELF_TESTS
+/// Boot-test-only failpoint; never enabled once userspace has started.
+void fail_next_frame_allocation();
+#endif
 void self_test();
 }

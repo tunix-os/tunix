@@ -188,7 +188,7 @@ def update_tools(path, programs):
             shutil.copyfileobj(disk, out)
         commands = []
         binaries = {name: 'process.elf' for name in
-                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'ifquery', 'ip', 'ifup', 'ifdown', 'httpget')}
+                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'ifquery', 'ip', 'ifup', 'ifdown', 'httpget', 'fsbench')}
         binaries.update(reboot='power.elf', shutdown='power.elf')
         for name, source in binaries.items():
             staged = temp / name

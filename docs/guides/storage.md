@@ -4,6 +4,8 @@ VFS ownership, namespace authority, disk formats and persistent executable
 backing.
 
 - @subpage md_docs_2vfs "VFS, device nodes, and keyboard input"
+- @subpage md_docs_2vm-cache "Shared VM/cache contracts"
+- @subpage md_docs_2storage-benchmark "Storage-only measurements"
 - @subpage md_docs_2vfs-foundations "VFS ownership and cache foundations"
 - @subpage md_docs_2mount-namespaces "Process mount namespaces"
 - @subpage md_docs_2storage "Kernel block I/O, AHCI and NVMe"

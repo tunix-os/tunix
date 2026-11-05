@@ -103,14 +103,19 @@ eviction. Backend reads fill a complete 4096-byte page, including holes/tails.
 File-data and filesystem-metadata objects use the same cache mechanism.
 Embedded immutable files continue reading their permanent bytes directly.
 
-The initial pool contains 128 pages (512 KiB), indexed by a 64-bucket hash table.
+The boot/test budget is 128 pages, indexed by a 64-bucket hash table. Page
+descriptors have a bounded 2048-entry ceiling; payload frames are allocated on
+first fill outside the index lock. Before the background worker starts, the
+admission budget grows to at most one-sixteenth of then-free frames, capped at
+2048 pages (8 MiB). The eight metadata-reserved descriptors use prepaid storage.
 A short IRQ-safe index lock protects identity and pins. Per-page sleeping mutexes
 serialize contents; I/O and backend destruction occur outside the index lock.
-Miss replacement scans a bounded clock-hand order. A background worker flushes
+Miss replacement uses a bounded second-chance clock scan. A background worker flushes
 one backing object per iteration with epoch revalidation. Clean unpinned pages
-can be reclaimed explicitly; dirty, pinned or failed objects cannot be discarded.
+can be reclaimed explicitly, returning dynamically allocated physical frames; dirty, pinned or failed objects cannot be discarded.
 
-Ordinary file data may occupy at most 120 entries. Eight slots remain available
+Ordinary data objects cannot use eight reserved descriptors; the remaining
+admission limit follows the configured budget. Eight slots remain available
 for metadata. Exhaustion returns EAGAIN instead of initiating hidden writeback
 under a lock. AHCI additionally reserves two request slots and two boot-allocated
 4-KiB staging buffers per port for `block::Service::writeback`. Ordinary traffic
@@ -176,3 +181,13 @@ test profiles additionally verify shared metadata identity and real cache
 read/write/flush with all 32 ordinary slots occupied and ordinary staging
 allocation denied. Both IOMMU vendors and BIOS/UEFI use disposable disks. Preserve required MWAITX, AUTO and masked
 service checks when changing process/descriptor ownership.
+
+The generic `cache::read` helper serves both read-only and exclusive writable
+partition views; slices still translate to the same physical backing identity.
+V2 does not introduce duplicate per-inode disk data or file-backed user mmap.
+`configure` changes the admission budget without allocating pages and refuses
+shrinks across retained entries/frames. The background worker additionally
+reclaims up to 64 clean entries per turn below 1024 free physical pages; it never
+recurses into cache reclaim from the physical allocator. Writeback uses bounded
+128-descriptor batches so the larger budget does not enlarge kernel stacks.
+See [VM/cache contracts](vm-cache.md) and [measurements](storage-benchmark.md).

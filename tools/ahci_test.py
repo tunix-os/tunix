@@ -410,13 +410,26 @@ def run(args):
                         if input_done:
                             if args.shell and args.shell_kind == "busybox":
                                 exercise_network_shell(qmp, serial, args.network_recovery)
-                                if args.httpget:
+                                if args.httpget or args.fsbench:
                                     import httpget_fixture
                                     if affinity:
                                         from qemu_affinity import pin_helpers, verify_affinity
                                         pin_helpers(process, affinity)
                                         affinity["measurement_start"] = verify_affinity(process, affinity)
-                                    httpget_fixture.exercise(qmp, serial, args.http_port, args.httpget_profile)
+                                    cache_before = None
+                                    if args.fsbench:
+                                        import storage_metrics
+                                        counter_address = storage_metrics.address(args.disk.parent.parent / 'kernel' / 'tunix.elf')
+                                        cache_before = storage_metrics.snapshot(qmp, qtest, counter_address)
+                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench)
+                                    if cache_before is not None:
+                                        cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
+                                        if any(cache_after[key] < cache_before[key] for key in cache_before):
+                                            raise RuntimeError('cache counter regression')
+                                        (args.output / (label + '.cache.json')).write_text(json.dumps({
+                                            'before': cache_before, 'after': cache_after,
+                                            'delta': {key: cache_after[key] - cache_before[key] for key in cache_before}
+                                        }, indent=2))
                                     if affinity:
                                         affinity["measurement_end"] = verify_affinity(process, affinity)
                                         (args.output / (label + ".affinity.json")).write_text(json.dumps(affinity, indent=2))
@@ -476,6 +489,12 @@ def run(args):
                             if args.shell:
                                 result = subprocess.run(['debugfs','-R','cat /var/shellroot',str(raw)],capture_output=True,check=True)
                                 assert result.stdout == b'shellroot\n', repr(result.stdout)
+                                if args.fsbench:
+                                    for name in ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2'):
+                                        saved = subprocess.run(['debugfs', '-R', 'cat /home/' + name, str(raw)], capture_output=True, check=True).stdout
+                                        assert len(saved) == (8 if name in ('bench', 'bench2') else 2) * 1024 * 1024
+                                        assert all(value == (((offset ^ (offset >> 8) ^ (offset >> 20)) & 255) ^ (0x5a if name == 'overwrite' else 0)) for offset, value in enumerate(saved))
+                                    print('PASS: fsbench exact persisted bytes')
                                 if args.httpget:
                                     import httpget_fixture
                                     for file, expected in [('fetched.iso', httpget_fixture.PAYLOAD), ('chunked', httpget_fixture.CHUNKED)]:
@@ -547,9 +566,10 @@ if __name__ == '__main__':
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
     parser.add_argument('--network-recovery', action='store_true')
+    parser.add_argument('--fsbench', action='store_true')
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
-    parser.add_argument('--httpget-profile', action='store_true', help='9950X pinned diagnostic comparison')
+    parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
     parser.add_argument('--busybox-input', action='store_true')
