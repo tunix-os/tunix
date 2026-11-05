@@ -1,0 +1,79 @@
+# VM, page cache and storage performance plan
+
+Approved scope: build a shared kernel VM/page-cache and writeback foundation,
+then adapt ext2 and FAT32. Implement V0, V1 and V2 first and pause for review.
+This is an implementation note, intentionally outside the Doxygen sidebar.
+
+## Architecture and contracts
+
+Ordinary reads/writes and future file-backed faults share one authoritative
+resident copy keyed by stable backing identity and file-page offset. Rename,
+hard links and namespace detach must not change that identity. Cache residency
+grants no descriptor, mapping, mount or service authority.
+
+Evolve the existing cache, dirty-version tracking, media epochs and asynchronous
+block interfaces. Do not create a second independently writable copy of file
+bytes above the physical-media cache. Regular-file pages ultimately belong to
+file objects; metadata retains device/block identities. Transition requires
+explicit quiescence/invalidation and coordination with allocation and block reuse.
+
+Use 4-KiB physical pages initially, bounded configurable budgets, metadata/request
+reserves, sharded indexing and a replacement policy resistant to sequential scans.
+Anonymous/shared-memory objects may share lifetime/accounting abstractions but
+are not disk-cache pages. No anonymous eviction without swap. Device streams,
+MMIO and protected service mappings retain their special contracts. Immutable
+embedded files may retain their permanent backing.
+
+Backend callbacks and teardown run outside VM topology, cache index and namespace
+locks. Fault integration uses prepare/unlock/I-O/revalidate/install. File-backed
+MAP_SHARED dirties the file object; MAP_PRIVATE writes COW into anonymous pages.
+Truncate and reclaim require reverse-mapping coordination and TLB retirement.
+Preserve executable snapshot stability and authenticated service identity until
+separately qualified demand-paged execution replaces snapshots.
+
+Writeback has bounded dirty budgets, throttling, per-backing fairness and reserved
+resources. Completion must not clear a newer dirty version. Device completion
+and durable completion are distinct. Metadata eligibility follows filesystem
+persistence dependencies; batching is not a journal or power-loss atomicity.
+Uncertain writes retain backing and sticky errors, with no automatic replay.
+
+Ultimately ordinary buffered writes may return before media durability; fsync,
+fdatasync, synchronous-open modes and shutdown provide explicit durability.
+Retain synchronous mode for diagnostics. Initially keep immediate allocation;
+delayed allocation, journaling, swap and general device recovery are separate.
+
+## Stages and acceptance
+
+| Stage | Deliverable and acceptance |
+| --- | --- |
+| V0 | Reproducible storage-only benchmarks and VM/cache/I-O counters. Separate cache hits, backend reads, allocation scans, requests, flushes and waits; measure through final fsync, cold/warm reads, concurrent files and files larger than cache. Preserve commands, configuration and raw results. |
+| V1 | Shared backing identity, page-state, lifetime, invalidation and coherence contracts. Test aliases, stale epochs, concurrent fill, failed preparation and teardown. Define the migration boundary so physical/file cache aliases cannot become incoherent. |
+| V2 | Dynamically backed cache pages, bounded configurable capacity, clean-page reclaim and generic buffered reads with a production filesystem client. Validate pressure, fault injection, short/EOF/hole reads, concurrent fill, mutation exclusion and exact persisted bytes. No file-backed user mmap yet. Pause for review. |
+| V3 | Bounded multi-page requests, adjacent-I-O merging, asynchronous completion and adaptive readahead. Respect DMA lifetimes, transfer limits, flush ordering and reserved progress capacity. |
+| V4 | Bounded dirty writeback, throttling, synchronization/error reporting and filesystem dependency gates. Preserve newer dirty versions and retain uncertain backing. |
+| V5 | ext2/FAT32 integration, sequential allocation hints, bitmap scans, contiguous runs and bounded metadata batching. Preserve ACLs, metadata protection and executable leases. |
+| V6 | File-backed mmap, reverse mappings, truncate/shootdown and mapped-page reclaim. Qualify shared coherence and private COW. |
+| V7 | Finer per-inode/allocation-group concurrency, demand-paged executable integration and measured tuning. |
+
+Run host production-code tests plus sequential KVM functional profiles. VM/wait
+changes require required MWAITX on the 9950X (WAITPKG on N100), AUTO and masked
+fallback coverage. Pin performance vCPUs/helpers, run no concurrent builds/stress,
+and distinguish functional tests from hardware performance evidence. Compare
+AHCI and NVMe, identical host caching, data larger than the cache, final fsync,
+disk-full and injected failures. Verify byte contents, clean reboot and e2fsck;
+interrupted-write tests retain ext2's explicit non-journaled recovery limits.
+
+## Starting state
+
+The existing cache has 128 embedded 4-KiB entries and eight metadata-reserved
+slots, a global index lock, per-entry contents locks, versioned dirty tracking,
+exclusive writable-media epochs and a background writeback worker. Writable
+ext2/FAT32 share a physical device cache. Executable pages fault from immutable
+full-file snapshots. V0-V2 must preserve those contracts during migration rather
+than silently claim that full file-backed VM or asynchronous writes exist.
+
+References: [Tunix cache foundations](vfs-foundations.md),
+[writable filesystems](writable-filesystems.md), [block I/O](storage.md),
+[executable snapshots](disk-exec.md),
+[FreeBSD VM architecture](https://docs.freebsd.org/en/books/arch-handbook/vm/),
+[Linux iomap](https://www.kernel.org/doc/html/latest/filesystems/iomap/operations.html).
