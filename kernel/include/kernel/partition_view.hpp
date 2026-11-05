@@ -46,6 +46,8 @@ public:
     uint64_t describe_filesystem(unsigned type, uint64_t mount_device);
     long read(uint64_t, void*, size_t) const;
     long write(uint64_t, const void*, size_t);
+    long begin_edit(unsigned pages);
+    void end_edit();
     long flush();
     long close();
     Reader reader() const;

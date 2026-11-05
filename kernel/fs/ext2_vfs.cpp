@@ -891,7 +891,8 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
 
     auto* discovery = allocate<Discovery>();
     long error = discovery ? s->writer.open_disk(device) : -TU_ENOMEM;
-    if (!error && s->writer.discover(discovery->workspace, discovery->catalog) != partition::Error::none)
+    if (!error &&
+        s->writer.discover(discovery->workspace, discovery->catalog) != partition::Error::none)
         error = -TU_EINVAL;
     if (!error) {
         const partition::Entry* selected = nullptr;
@@ -913,7 +914,11 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
                  return static_cast<partition::WritableView*>(p)->write(offset, data, bytes);
              },
              [](void* p) { return static_cast<partition::WritableView*>(p)->flush(); },
-             [](void* p, long error) { static_cast<partition::WritableView*>(p)->poison(error); }},
+             [](void* p, long error) { static_cast<partition::WritableView*>(p)->poison(error); },
+             [](void* p, unsigned pages) {
+                 return static_cast<partition::WritableView*>(p)->begin_edit(pages);
+             },
+             [](void* p) { static_cast<partition::WritableView*>(p)->end_edit(); }},
             s->workspace, *s->mutation_workspace);
     if (!error)
         s->writable = true;

@@ -1,0 +1,40 @@
+#include <kernel/cache_readahead.hpp>
+#include <assert.h>
+#include <stdio.h>
+using kernel::cache::Readahead;
+
+int main() {
+    constexpr uint64_t page = Readahead::page_bytes;
+    Readahead stream;
+    assert(!stream.observe(0, page, 100 * page, 16).pages);
+    auto next = stream.observe(page, 2 * page, 100 * page, 16);
+    assert(next.first == 2 && next.pages == 2);
+    stream.issued(next);
+    // Metadata probes neither issue work nor reset the active sequential stream.
+    assert(!stream.observe(17, 31, 100 * page, 16).pages);
+    next = stream.observe(2 * page, 3 * page, 100 * page, 16);
+    assert(next.first == 4 && next.pages == 4);
+    stream.issued(next);
+    uint64_t horizon = 8;
+    unsigned jobs = 2;
+    for (uint64_t i = 3; i < 80; ++i) {
+        next = stream.observe(i * page, (i + 1) * page, 100 * page, 16);
+        if (!next.pages)
+            continue;
+        assert(next.first >= horizon && next.pages <= 16 && next.first + next.pages <= 100);
+        horizon = next.first + next.pages;
+        stream.issued(next);
+        ++jobs;
+    }
+    assert(jobs < 12); // Extend bounded windows, not one overlapping job per read.
+    assert(!stream.observe(90 * page, 91 * page, 94 * page + 17, 4).pages);
+    next = stream.observe(91 * page, 92 * page, 94 * page + 17, 4);
+    assert(next.first == 92 && next.pages == 2);
+    stream.issued(next);
+    assert(!stream.observe(92 * page, 93 * page, 94 * page + 17, 4).pages);
+    assert(!stream.observe(UINT64_MAX - 4095, UINT64_MAX, UINT64_MAX, 16).pages);
+    assert(!stream.observe(0, page, page - 1, 16).pages);
+    assert(!stream.observe(0, page, 16 * page, 0).pages);
+    puts(
+        "PASS: readahead growth, nonoverlapping horizon, metadata probes, reset and extent bounds");
+}

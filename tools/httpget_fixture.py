@@ -74,7 +74,8 @@ def exercise(qmp, serial, port, profile=False, storage=False):
         command('fsbench /home/overwrite 2 overwrite', 'fsbench: verified')
         result = command('fsbench /home/parallel1 2 & fsbench /home/parallel2 2 & wait', 'fsbench: verified')
         assert result.count('fsbench: verified') == 2, result
-        command('sync')
+        # Each fsbench already fsyncs before reporting verified; BusyBox sync
+        # is not in the reviewed applet set.
         return
     # Init must apply the generated NAT policy; do not repair it in the test.
     command('ip addr show', '10.0.2.15/24 dev en525400123456')

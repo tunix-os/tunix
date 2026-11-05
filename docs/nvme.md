@@ -44,7 +44,7 @@ worker; they never copy data, allocate or wait.
 | I/O queue pairs | Up to 4, negotiated against CPU, controller and vector limits |
 | Transfer | Up to 64 KiB, reduced by Identify MDTS |
 | Namespace request ledger | 32 ordinary slots plus 2 prepaid writeback slots |
-| Reserved transfer | 4 KiB |
+| Reserved transfer | Up to 64 KiB, reduced by Identify MDTS |
 | Hardware command deadline | 5 seconds |
 | Protected DMA window | First 2 MiB per controller; page zero remains unmapped |
 

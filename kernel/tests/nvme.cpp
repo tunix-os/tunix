@@ -143,10 +143,15 @@ void test() {
                                   nullptr, io) == block::Error::busy);
             deny_staging(true);
             require(block::submit(disk,
-                                  {block::Operation::read, 0, 4096 / disk.geometry.sector_bytes,
-                                   4096, block::Service::writeback},
+                                  {block::Operation::read, 0, 65536 / disk.geometry.sector_bytes,
+                                   65536, block::Service::writeback},
                                   nullptr, io) == block::Error::none);
             require(block::wait(io, buffer, 65536) == block::Error::none && block::release(io));
+            require(block::submit(disk,
+                                  {block::Operation::write, 0, 65536 / disk.geometry.sector_bytes,
+                                   65536, block::Service::writeback},
+                                  buffer, io) == block::Error::none);
+            require(block::wait(io) == block::Error::none && block::release(io));
             require(block::submit(disk,
                                   {block::Operation::flush, 0, 0, 0, block::Service::writeback},
                                   nullptr, io) == block::Error::none);

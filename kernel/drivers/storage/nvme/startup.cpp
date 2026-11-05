@@ -177,7 +177,7 @@ bool initialize(Controller& c) {
             return false;
         ns.ledger = new (backing) block::Queue(ns.identity.geometry, block::Queue::capacity);
         for (auto& buffer : ns.reserve) {
-            buffer = memory::allocate_pages(1);
+            buffer = memory::allocate_pages(block::Queue::reserve_bytes / 4096);
             if (!buffer.base)
                 return false;
         }

@@ -15,8 +15,10 @@ void ReadOnlyView::reset() {
     backing_ = nullptr;
     extent_ = {};
     sector_bytes_ = 0;
-    if (old)
+    if (old) {
+        cache::drain_readahead(*old);
         cache::thaw(*old);
+    }
     cache::release(old);
 }
 
@@ -87,7 +89,7 @@ long ReadOnlyView::read(uint64_t offset, void* output, size_t bytes) const {
     uint64_t absolute;
     if (!backing_ || (!output && bytes) || !translate(extent_, offset, bytes, absolute))
         return -TU_EINVAL;
-    return cache::read(*backing_, absolute, output, bytes);
+    return cache::read(*backing_, absolute, output, bytes, 0, extent_.offset + extent_.bytes);
 }
 
 Reader ReadOnlyView::reader() const {
@@ -171,7 +173,7 @@ long WritableView::read(uint64_t offset, void* output, size_t bytes) const {
     uint64_t absolute;
     if (!backing_ || (!output && bytes) || !translate(extent_, offset, bytes, absolute))
         return -TU_EINVAL;
-    return cache::read(*backing_, absolute, output, bytes, owner_);
+    return cache::read(*backing_, absolute, output, bytes, owner_, extent_.offset + extent_.bytes);
 }
 
 long WritableView::write(uint64_t offset, const void* input, size_t bytes) {
@@ -203,6 +205,19 @@ long WritableView::write(uint64_t offset, const void* input, size_t bytes) {
     return 0;
 }
 
+long WritableView::begin_edit(unsigned pages) {
+    if (pages > cache::maximum_capacity)
+        return -TU_E2BIG;
+    // A filesystem block may straddle two physical cache pages.
+    return backing_ ? cache::begin_publication(
+                          *backing_, pages * (extent_.offset % cache::page_size ? 2 : 1), owner_)
+                    : -TU_EINVAL;
+}
+
+void WritableView::end_edit() {
+    cache::end_publication(*backing_);
+}
+
 long WritableView::flush() {
     return backing_ ? cache::flush(*backing_, owner_) : -TU_EINVAL;
 }
@@ -210,6 +225,7 @@ long WritableView::flush() {
 long WritableView::close() {
     if (!backing_)
         return 0;
+    cache::drain_readahead(*backing_);
     if (auto error = flush()) {
         block::observation::failed(observation_);
         return error;

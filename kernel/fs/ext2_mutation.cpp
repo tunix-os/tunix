@@ -122,6 +122,26 @@ long Mutator::patch(uint64_t offset, const void* input, size_t count) {
 }
 
 long Mutator::commit() {
+    if (writer_.begin_edit)
+        if (auto error = writer_.begin_edit(writer_.context, work_->used))
+            return fail(error); // This mutator cannot roll back its prepared in-memory state.
+
+    struct Publication {
+        partition::Writer& writer;
+        bool held;
+
+        void finish() {
+            if (held) {
+                writer.end_edit(writer.context);
+                held = false;
+            }
+        }
+
+        ~Publication() {
+            finish();
+        }
+    } publication{writer_, writer_.begin_edit != nullptr};
+
     for (unsigned i = 0; i < work_->used; ++i) {
         const auto& page = work_->pages[i];
         if (page.dirty) {
@@ -134,6 +154,7 @@ long Mutator::commit() {
     }
     // Every bounded edit reaches the media before the next allocation batch.
     // This also prevents large truncate/orphan reclamation from filling the cache.
+    publication.finish();
     ++diagnostics_.fences;
     if (auto error = writer_.sync(writer_.context))
         return fail(error);
@@ -143,7 +164,8 @@ long Mutator::commit() {
 long Mutator::open(Writer writer, Workspace& geometry, MutationWorkspace& scratch) {
     if (mounted_ || work_)
         return -TU_EBUSY;
-    if (!writer.write || !writer.sync || !writer.poison)
+    if (!writer.write || !writer.sync || !writer.poison ||
+        bool(writer.begin_edit) != bool(writer.end_edit))
         return -TU_EINVAL;
     if (auto error = volume_.open(writer.reader, geometry))
         return error;

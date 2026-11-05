@@ -220,6 +220,26 @@ long Mutator::info() {
 long Mutator::commit() {
     if (auto e = info())
         return e;
+    if (writer_.begin_edit)
+        if (auto error = writer_.begin_edit(writer_.context, work_->used))
+            return fail(error); // This mutator cannot roll back its prepared in-memory state.
+
+    struct Publication {
+        partition::Writer& writer;
+        bool held;
+
+        void finish() {
+            if (held) {
+                writer.end_edit(writer.context);
+                held = false;
+            }
+        }
+
+        ~Publication() {
+            finish();
+        }
+    } publication{writer_, writer_.begin_edit != nullptr};
+
     for (unsigned i = 0; i < work_->used; ++i) {
         const auto& page = work_->pages[i];
         const auto offset = uint64_t(page.number) * 4096;
@@ -228,6 +248,7 @@ long Mutator::commit() {
         if (auto e = writer_.write(writer_.context, offset, page.data, bytes))
             return fail(e);
     }
+    publication.finish();
     if (auto e = writer_.sync(writer_.context))
         return fail(e);
     return 0;
@@ -340,6 +361,8 @@ long Mutator::slot(const Entry& directory, uint32_t index, uint64_t& offset) con
 }
 
 long Mutator::open(partition::Writer writer, MutationWorkspace& work) {
+    if (bool(writer.begin_edit) != bool(writer.end_edit))
+        return -TU_EINVAL;
     if (work_ || !writer.write || !writer.sync || !writer.poison)
         return -TU_EINVAL;
     if (auto e = volume_.open(writer.reader))

@@ -75,3 +75,45 @@ regressions; pinned AHCI/NVMe filesystem benchmarks. The observer's host test
 checks layout refusal, read-only commands and unconditional VM resume. Logs use
 `build/vm-v2-*` and `build/storage-v2-*` prefixes. These are emulator functional
 and diagnostic results, not new bare-metal qualification.
+
+## V3/V4 qualification
+
+The final two-vCPU, pinned 9950X samples are in `build/storage-v34-ahci-final/`
+and `build/storage-v34-nvme-final/`, including serial, command/image hashes,
+affinity and counter snapshots. Tests ran sequentially without concurrent builds
+or stress. Timings still include pattern generation/verification and final fsync.
+
+| 8-MiB fresh-file sample | AHCI | NVMe |
+| --- | --- | --- |
+| Write plus fsync | 469.7--473.9 ms | 333.6--334.8 ms |
+| Read/verify passes | 20.2--41.6 ms | 20.5--33.4 ms |
+| Whole-workload fills / backend read attempts | 15142 / 7658 | 15129 / 9242 |
+| Whole-workload dirty page writes / backend write attempts | 34788 / 23505 | 34788 / 23505 |
+
+Both transports passed changed-pattern overwrite, concurrent files, exact offline
+byte checks and e2fsck. Whole-workload fence attempts were 6160, with zero cache
+fill errors or admission-pressure events. Those counters cover the full fixture,
+not just one timed file. They show real request merging; they do not establish
+bare-metal throughput, Linux/FreeBSD parity, or scaling beyond two guest CPUs.
+
+The first readahead worker polled and usually arrived after demand reads. An
+explicit queue wakeup helped, but overlapping windows still produced redundant
+work. Extending a tracked horizon instead of repeatedly enqueueing overlapping
+windows reduced AHCI read attempts from 15042 to 7658 in these samples. Pure
+policy tests cover nonoverlap, growth, metadata probes, reset and extent bounds.
+The intermediate evidence remains under `build/storage-v34-ahci/` and
+`build/storage-v34-ahci-wakeup/`; neither is the final implementation.
+
+AHCI fault profiles qualify timeout, I/O/fence failure, IOMMU containment and
+reserved 64-KiB merged writeback with ordinary slots full and ordinary staging
+denied. NVMe UEFI/VT-d qualifies 64-KiB reserved reads and writes under the same
+ordinary-credit pressure, plus injected flush failure. Boot tests cover range
+limits, retained newer dirty versions, speculative failure/cancellation,
+publication exclusion, reservation pressure and bounded background batches.
+The required-MWAITX, AUTO and masked-PAUSE service profiles include their marker.
+Ext2 indexed UEFI and FAT32 write fixtures retain independent filesystem checks.
+
+The remaining per-edit fences, read-before-full-page-write cost and inode-aware
+readahead/metadata batching belong to later filesystem integration. V3/V4 do not
+make ordinary ext2/FAT32 writes asynchronously durable or provide a full
+multi-request NVMe cache pipeline.

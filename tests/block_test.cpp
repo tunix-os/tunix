@@ -22,6 +22,15 @@ int main() {
     disk.sector_bytes = 4096;
     assert(validate(disk, {Operation::read, 0, 1, 4096}) == Error::none);
 
+    Geometry large{4096, 512, 128, true, true};
+    assert(validate(large, {Operation::write, 0, 128, 65536, Service::writeback}) == Error::none);
+    large.max_sectors = 256;
+    assert(validate(large, {Operation::write, 0, 129, 66048, Service::writeback}) ==
+           Error::invalid);
+    large.max_sectors = 8;
+    assert(validate(large, {Operation::write, 0, 128, 65536, Service::writeback}) ==
+           Error::invalid);
+
     Lifecycle request;
     uint64_t previous = 0;
     for (unsigned i = 0; i < 1000; ++i) {
@@ -100,7 +109,7 @@ int main() {
     assert(reserved.finish(active, Error::none) && reserved.release(active));
     assert(reserved.start(active, next) && next.operation == Operation::flush);
     assert(reserved.finish(active, Error::none) && reserved.release(active));
-    assert(validate(disk, {Operation::read, 0, 2, 8192, Service::writeback}) == Error::invalid);
+    assert(validate(disk, {Operation::read, 0, 17, 69632, Service::writeback}) == Error::invalid);
     Queue concurrent({1000, 512, 32, true, true}, 3);
     Ticket first, second, third, barrier, after;
     assert(concurrent.submit({Operation::write, 0, 1, 512}, first));

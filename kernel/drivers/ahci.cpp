@@ -433,7 +433,7 @@ bool start() {
                     return startup_failed(__LINE__);
             }
             for (auto& staging : port.reserve) {
-                staging = memory::allocate_pages(1);
+                staging = memory::allocate_pages(block::Queue::reserve_bytes / 4096);
                 if (!staging.base)
                     return startup_failed(__LINE__);
             }
@@ -530,12 +530,17 @@ bool start() {
             return __atomic_load_n(&static_cast<Port*>(context)->progress, __ATOMIC_ACQUIRE);
         },
         [](void* context, uint64_t sequence, uint64_t deadline) {
-            struct Activity { Port* port; uint64_t sequence; } watch{
-                static_cast<Port*>(context), sequence};
-            return watch.port->changed.wait([](void* p) {
-                const auto& w = *static_cast<Activity*>(p);
-                return __atomic_load_n(&w.port->progress, __ATOMIC_ACQUIRE) != w.sequence;
-            }, &watch, deadline) == thread::WaitResult::ready;
+            struct Activity {
+                Port* port;
+                uint64_t sequence;
+            } watch{static_cast<Port*>(context), sequence};
+            return watch.port->changed.wait(
+                       [](void* p) {
+                           const auto& w = *static_cast<Activity*>(p);
+                           return __atomic_load_n(&w.port->progress, __ATOMIC_ACQUIRE) !=
+                                  w.sequence;
+                       },
+                       &watch, deadline) == thread::WaitResult::ready;
         }};
     for (size_t i = 0; i < c.disk_count; ++i) {
         c.disks[i]->disk_id = i;

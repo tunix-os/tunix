@@ -10,6 +10,7 @@ namespace kernel::cache {
 namespace {
 struct Backing {
     unsigned reads = 0, writes = 0, flushes = 0;
+    unsigned read_runs = 0, write_runs = 0, largest_run = 0;
     long read_error = 0, write_error = 0, flush_error = 0;
     bool hold_flush = false, hold_owner = false, refuse_release = false, hold_read = false;
     long owner_error = 0;
@@ -39,6 +40,28 @@ long write_page(void* p, uint64_t, const void* data) {
     if (backing.write_error)
         return backing.write_error;
     backing.value = *static_cast<const uint8_t*>(data);
+    return 0;
+}
+
+long read_run(void* p, uint64_t first, void* const* pages, unsigned count) {
+    auto& b = *static_cast<Backing*>(p);
+    ++b.read_runs;
+    if (count > b.largest_run)
+        b.largest_run = count;
+    for (unsigned i = 0; i < count; ++i)
+        if (auto error = read_page(p, first + i, pages[i]))
+            return error;
+    return 0;
+}
+
+long write_run(void* p, uint64_t first, const void* const* pages, unsigned count) {
+    auto& b = *static_cast<Backing*>(p);
+    ++b.write_runs;
+    if (count > b.largest_run)
+        b.largest_run = count;
+    for (unsigned i = 0; i < count; ++i)
+        if (auto error = write_page(p, first + i, pages[i]))
+            return error;
     return 0;
 }
 
@@ -100,6 +123,8 @@ void self_test() {
     require(!acquire(object, 0, page));
     page.writable()[0] = 11;
     page.reset();
+    object.max_io_pages = 4;
+    object.write_pages = write_run;
     backing.hold_flush = true;
 
     struct Job {
@@ -287,6 +312,93 @@ void self_test() {
     require(object.references == 1 && !statistics().frames);
     console::write(
         "vfs: dynamic cache frames, budgets, OOM, buffered reads and concurrent fill passed\n");
+
+    // Production range adapters merge missing runs around existing cached pages.
+    // Four-page transfer limits must hold for both foreground and queued I/O.
+    object.max_io_pages = 4;
+    object.read_pages = read_run;
+    object.write_pages = write_run;
+    static uint8_t range[9 * page_size];
+    backing.largest_run = backing.read_runs = backing.write_runs = 0;
+    require(!acquire(object, 2, page));
+    page.reset();
+    require(!cache::read(object, 0, range, sizeof(range)));
+    require(backing.read_runs == 3 && backing.largest_run <= 4);
+    for (size_t i = 0; i < sizeof(range); ++i)
+        require(range[i] == uint8_t(backing.value + i / page_size + i % page_size));
+    reclaim(maximum_capacity);
+
+    require(!freeze(object));
+    require(prefetch(object, 20, 4) && !prefetch(object, 24, 4));
+    require(readahead_step());
+    const auto prefetched = backing.reads;
+    require(!acquire(object, 23, page) && backing.reads == prefetched);
+    page.reset();
+    require(prefetch(object, 24, 4));
+    drain_readahead(object);
+    require(!readahead_step() && backing.reads == prefetched);
+    backing.read_error = -TU_EIO;
+    require(prefetch(object, 40, 2) && readahead_step());
+    backing.read_error = 0;
+    require(!acquire(object, 40, page)); // Failed speculative fill is retryable.
+    page.reset();
+    thaw(object);
+    reclaim(maximum_capacity);
+    require(object.references == 1);
+
+    // An unpublished prepared edit must be invisible to the background flusher.
+    require(!begin_publication(object, 9));
+    require(freeze(object) == -TU_EBUSY);
+    for (unsigned i = 0; i < 9; ++i) {
+        require(!acquire(object, i, page));
+        page.writable()[0] = uint8_t(i);
+        page.reset();
+    }
+    const auto before_runs = backing.write_runs;
+    auto* blocked = thread::create([](void*) { (void)writeback_step(); }, nullptr);
+    require(blocked && thread::join(*blocked) == thread::WaitResult::ready &&
+            thread::reap(*blocked));
+    require(backing.write_runs == before_runs && statistics().dirty == 9);
+    end_publication(object);
+    require(writeback_step() && !statistics().dirty && backing.write_runs == before_runs + 3);
+    reclaim(maximum_capacity);
+
+    // Dirty admission throttles before granting another publication, not while
+    // holding page leases. Oversized prepared edits refuse without changing data.
+    require(begin_publication(object, capacity) == -TU_E2BIG);
+    require(!begin_publication(object, capacity / 2));
+    for (unsigned i = 0; i < capacity / 2; ++i) {
+        require(!acquire(object, i, page));
+        page.writable()[0] = 3;
+        page.reset();
+    }
+    end_publication(object);
+    const auto before_throttle = backing.flushes;
+    require(!begin_publication(object, 1));
+    require(!statistics().dirty && backing.flushes > before_throttle);
+    end_publication(object);
+    reclaim(maximum_capacity);
+    require(object.references == 1 && !statistics().frames);
+    Backing other_backing;
+    Object other{Kind::data, true, &other_backing, read_page, write_page, flush_pages, nullptr};
+    require(!begin_publication(object, capacity / 2));
+    require(begin_publication(other, capacity / 2) == -TU_EAGAIN);
+    end_publication(object);
+    require(!begin_publication(other, capacity / 2));
+    end_publication(other);
+
+    require(!configure(256));
+    for (unsigned i = 0; i < 150; ++i) {
+        require(!acquire(object, i, page));
+        page.writable()[0] = 4;
+        page.reset();
+    }
+    require(writeback_step() && statistics().dirty == 150 - capacity);
+    require(!flush(object) && !statistics().dirty);
+    reclaim(maximum_capacity);
+    require(!configure(capacity) && object.references == 1);
+    console::write(
+        "vfs: range I/O, readahead retirement, publication and dirty throttling passed\n");
 
     // Fence failure retains dirty bytes and refuses both eviction and replay.
     require(!acquire(failed, 0, page));

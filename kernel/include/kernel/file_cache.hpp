@@ -2,9 +2,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <kernel/wait.hpp>
+#include <kernel/cache_readahead.hpp>
 
 namespace kernel::cache {
-constexpr size_t page_size = 4096;
+constexpr size_t page_size = Readahead::page_bytes;
+constexpr unsigned io_pages =
+    Readahead::maximum; ///< Maximum adjacent pages in one backend request.
 // Boot/self-test budget; descriptors have a separate bounded upper limit.
 constexpr unsigned capacity = 128, metadata_reserve = 8, maximum_capacity = 2048;
 /// Change admission budget in thread context; shrinking requires prior reclaim.
@@ -36,7 +39,17 @@ struct Object {
     long (*begin_write)(void*, uint64_t& epoch) = nullptr;
     bool (*end_write)(void*) = nullptr;
     uint64_t exclusive = 0; // Admission token; ordinary aliases cannot acquire/flush.
-    unsigned frozen = 0;    // Atomic snapshots; writers hold writeback + index lock.
+    // Optional synchronous completion adapters to asynchronous device requests.
+    // Each callback owns all supplied buffers until it returns; no partial success.
+    // EAGAIN guarantees no submission. max_io_pages must be in [1, io_pages].
+    unsigned max_io_pages = 1;
+    long (*read_pages)(void*, uint64_t, void* const*, unsigned) = nullptr;
+    long (*write_pages)(void*, uint64_t, const void* const*, unsigned) = nullptr;
+    unsigned dirty_pages = 0;    ///< Indexed dirty pages, protected by the cache index.
+    unsigned reserved_dirty = 0; ///< Protected by the cache index and publication gate.
+    thread::Mutex publication{}; ///< Excludes writeback during a prepared edit's publication.
+    Readahead readahead{};       ///< Predictor protected by the cache index.
+    unsigned frozen = 0;         // Atomic snapshots; writers hold writeback + index lock.
 };
 
 void retain(Object&);
@@ -74,8 +87,23 @@ long acquire(Object&, uint64_t page, Lease&, uint64_t owner = 0);
 /** Exact buffered kernel read; a failure may have copied a prefix. Caller pins
  * the backing and supplies stable contents/extent through its media epoch. No
  * userspace pointer is accepted here. Drops each lease before the next page. */
-long read(Object&, uint64_t offset, void*, size_t bytes, uint64_t owner = 0);
+long read(Object&, uint64_t offset, void*, size_t bytes, uint64_t owner = 0,
+          uint64_t extent_end = 0);
 long flush(Object&, uint64_t owner = 0);
+/** Reserve publication of a bounded prepared edit. Call with no page leases;
+ * may perform writeback to reduce dirty pressure before returning. Success holds
+ * the publication gate until end_publication(). Never call flush while holding
+ * this gate. The page bound includes unaligned physical-page coverage. */
+long begin_publication(Object&, unsigned pages, uint64_t owner = 0);
+void end_publication(Object&);
+/// Execute one queued speculative read. No request means false; errors are discarded.
+bool readahead_step();
+/** Queue a best-effort bounded read; caller validates the backing extent and
+ * owns a frozen/exclusive media view. Returns false on pressure/duplicate work.
+ * Retirement must drain_readahead before relinquishing that view. */
+bool prefetch(Object&, uint64_t first_page, unsigned pages, uint64_t owner = 0);
+/// Cancel queued speculation and wait for its active I/O before media retirement.
+void drain_readahead(Object&);
 // Exclusive writable epoch: invalidate clean aliases, reject dirty/pinned/failed
 // state, and retain the backend owner until clean final release. No implicit flush.
 long claim(Object&, uint64_t& owner);
@@ -95,6 +123,8 @@ size_t reclaim(size_t maximum = capacity);
  * use quiescent before/after samples for exact deltas. They grant no authority. */
 struct Counters {
     uint64_t hits, misses, fills, fill_errors, writes, fences, reclaimed, pressure;
+    uint64_t read_requests, write_requests, readahead_queued, readahead_completed;
+    uint64_t writeback_batches, throttles;
 };
 
 Counters counters();

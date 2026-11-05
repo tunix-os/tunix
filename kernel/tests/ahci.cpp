@@ -138,8 +138,8 @@ void test() {
     // each completion until explicit copyout and release. No per-request waiter.
     for (unsigned disk = 0; disk < disks(); ++disk) {
         const auto& device = *block::device(disk);
-        require(device.metadata.transport == block::Transport::ahci &&
-                device.metadata.pci_valid && device.metadata.model[0]);
+        require(device.metadata.transport == block::Transport::ahci && device.metadata.pci_valid &&
+                device.metadata.model[0]);
         block::Submission entries[3]{};
         block::Io pending[3]{};
         for (auto& entry : entries)
@@ -174,7 +174,8 @@ void test() {
                 continue;
             }
             bool changed;
-            require(block::wait_activity(device, epoch, deadline, changed) == block::Error::none && changed);
+            require(block::wait_activity(device, epoch, deadline, changed) == block::Error::none &&
+                    changed);
         }
         for (auto io : pending) {
             require(block::wait(io, buffer, 512) == block::Error::none && block::release(io));
@@ -241,11 +242,15 @@ void test() {
                           refused) == block::Error::no_memory);
 #endif
     cache::Lease page;
-    require(!cache::acquire(*cached, 16, page));
-    require(page.data()[0] == 0xa5);
-    require(page.writable()); // Rewrite identical bytes through real block writeback.
-    page.reset();
-    require(!cache::flush(*cached) && cache::reclaim() == 1);
+    for (unsigned i = 16; i < 32; ++i) {
+        require(!cache::acquire(*cached, i, page));
+        require(page.data()[0] == 0xa5);
+        require(page.writable()); // Rewrite the unchanged 64-KiB adjacent run.
+        page.reset();
+    }
+    const auto writes = cache::counters().write_requests;
+    require(!cache::flush(*cached) && cache::reclaim() == 16 &&
+            cache::counters().write_requests == writes + 1);
 #if TUNIX_AHCI_TEST
     deny_staging(0, false);
 #endif

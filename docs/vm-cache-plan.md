@@ -1,7 +1,7 @@
 # VM, page cache and storage performance plan
 
 Approved scope: build a shared kernel VM/page-cache and writeback foundation,
-then adapt ext2 and FAT32. Implement V0, V1 and V2 first and pause for review.
+then adapt ext2 and FAT32. V0--V2 were reviewed; V3 and V4 are now approved together.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
 ## Architecture and contracts
@@ -48,7 +48,7 @@ delayed allocation, journaling, swap and general device recovery are separate.
 | --- | --- |
 | V0 | Reproducible storage-only benchmarks and VM/cache/I-O counters. Separate cache hits, backend reads, allocation scans, requests, flushes and waits; measure through final fsync, cold/warm reads, concurrent files and files larger than cache. Preserve commands, configuration and raw results. |
 | V1 | Shared backing identity, page-state, lifetime, invalidation and coherence contracts. Test aliases, stale epochs, concurrent fill, failed preparation and teardown. Define the migration boundary so physical/file cache aliases cannot become incoherent. |
-| V2 | Dynamically backed cache pages, bounded configurable capacity, clean-page reclaim and generic buffered reads with a production filesystem client. Validate pressure, fault injection, short/EOF/hole reads, concurrent fill, mutation exclusion and exact persisted bytes. No file-backed user mmap yet. Pause for review. |
+| V2 | Dynamically backed cache pages, bounded configurable capacity, clean-page reclaim and generic buffered reads with a production filesystem client. Validate pressure, fault injection, short/EOF/hole reads, concurrent fill, mutation exclusion and exact persisted bytes. No file-backed user mmap yet. |
 | V3 | Bounded multi-page requests, adjacent-I-O merging, asynchronous completion and adaptive readahead. Respect DMA lifetimes, transfer limits, flush ordering and reserved progress capacity. |
 | V4 | Bounded dirty writeback, throttling, synchronization/error reporting and filesystem dependency gates. Preserve newer dirty versions and retain uncertain backing. |
 | V5 | ext2/FAT32 integration, sequential allocation hints, bitmap scans, contiguous runs and bounded metadata batching. Preserve ACLs, metadata protection and executable leases. |
@@ -65,12 +65,12 @@ interrupted-write tests retain ext2's explicit non-journaled recovery limits.
 
 ## Starting state
 
-The existing cache has 128 embedded 4-KiB entries and eight metadata-reserved
+Before V0, the cache had 128 embedded 4-KiB entries and eight metadata-reserved
 slots, a global index lock, per-entry contents locks, versioned dirty tracking,
 exclusive writable-media epochs and a background writeback worker. Writable
 ext2/FAT32 share a physical device cache. Executable pages fault from immutable
-full-file snapshots. V0-V2 must preserve those contracts during migration rather
-than silently claim that full file-backed VM or asynchronous writes exist.
+full-file snapshots. V0--V4 preserve those identities during migration; file-backed user VM and
+deferred filesystem transaction commits remain separate stages.
 
 References: [Tunix cache foundations](vfs-foundations.md),
 [writable filesystems](writable-filesystems.md), [block I/O](storage.md),
@@ -95,4 +95,18 @@ measured extensions. The bounded short global index lock is retained for now;
 batching its flush scans removed the first expanded-cache performance regression.
 
 Evidence and qualification limits are recorded in docs/storage-benchmark.md and
-docs/vm-cache.md. The plan commit is f0c587d. Pause for the requested review after V2; do not begin V3 without the user's direction.
+docs/vm-cache.md. The plan commit is f0c587d; the V0--V2 implementation checkpoint is bbca3fa.
+
+## V3--V4 implementation checkpoint
+
+Implemented together: optional bounded range callbacks; adjacent missing-read
+and dirty-write merging; device-ledger asynchronous completion with prepaid
+64-KiB progress staging; event-driven, extent-clipped adaptive readahead with
+nonoverlapping horizons and explicit retirement; bounded background batches;
+per-backing/global dirty reservations and producer throttling; filesystem
+publication gates; version-safe fences and sticky error retention. Ext2/FAT32
+use the gates while retaining synchronous per-edit commits.
+
+Contracts and limits are in docs/vm-cache.md; measurements and validation evidence
+are in docs/storage-benchmark.md. V5 still owns cross-edit filesystem batching,
+allocation improvements and coherent inode-data migration. V6/V7 remain pending.

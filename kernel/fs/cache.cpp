@@ -29,7 +29,7 @@ constinit Entry entries[maximum_capacity]{};
 // cannot use these descriptors, even before the dynamic pool has grown.
 alignas(4096) uint8_t emergency[metadata_reserve][page_size]{};
 unsigned page_budget = capacity;
-unsigned data_resident;
+unsigned data_resident, reserved_dirty, dirty_pages;
 SpinLock index_lock;
 unsigned hand;
 Counters activity{};
@@ -109,7 +109,7 @@ void release(Object* object) {
     }
 }
 
-long acquire(Object& object, uint64_t page, Lease& output, uint64_t owner) {
+static long prepare(Object& object, uint64_t page, Entry*& output, uint64_t owner) {
     if (output || !object.read || page > UINT64_MAX / page_size)
         return -TU_EINVAL;
     if (const auto error = failure(object))
@@ -202,8 +202,25 @@ long acquire(Object& object, uint64_t page, Lease& output, uint64_t owner) {
             selected->bytes = bytes;
         }
     }
+    if (error) {
+        selected->contents.unlock();
+        unpin(*selected);
+        return error < 0 ? error : -TU_EIO;
+    }
+    output = selected;
+    return 0;
+}
+
+long acquire(Object& object, uint64_t page, Lease& output, uint64_t owner) {
+    if (output)
+        return -TU_EINVAL;
+    Entry* selected = nullptr;
+    if (auto error = prepare(object, page, selected, owner))
+        return error;
+    long error = failure(object);
     if (!error && !selected->initialized) {
         bump(activity.fills);
+        bump(activity.read_requests);
         error = object.read(object.context, page, selected->bytes);
         if (error)
             bump(activity.fill_errors);
@@ -218,6 +235,45 @@ long acquire(Object& object, uint64_t page, Lease& output, uint64_t owner) {
     }
     output.entry_ = selected;
     return 0;
+}
+
+// Internal multi-page users acquire contents in increasing backing-page order.
+// Public leases remain single-page: callers must not nest acquire or range I/O.
+static long fill_range(Object& object, uint64_t first, unsigned count, uint64_t owner) {
+    Entry* batch[io_pages]{};
+    void* buffers[io_pages]{};
+    unsigned prepared = 0;
+    long error = 0;
+    for (; prepared < count; ++prepared) {
+        error = prepare(object, first + prepared, batch[prepared], owner);
+        if (error)
+            break;
+    }
+    for (unsigned i = 0; i < prepared && !error;) {
+        if (batch[i]->initialized) {
+            ++i;
+            continue;
+        }
+        unsigned n = 0;
+        while (i + n < prepared && !batch[i + n]->initialized) {
+            buffers[n] = batch[i + n]->bytes;
+            bump(activity.fills);
+            ++n;
+        }
+        bump(activity.read_requests);
+        error = object.read_pages(object.context, first + i, buffers, n);
+        for (unsigned j = 0; j < n; ++j) {
+            batch[i + j]->initialized = !error;
+            if (error)
+                bump(activity.fill_errors);
+        }
+        i += n;
+    }
+    for (unsigned i = prepared; i; --i) {
+        batch[i - 1]->contents.unlock();
+        unpin(*batch[i - 1]);
+    }
+    return error;
 }
 
 Lease::Lease(Lease&& other) : entry_(other.entry_) {
@@ -253,7 +309,14 @@ uint8_t* Lease::writable() {
         return nullptr;
     }
     ++entry.version;
-    __atomic_store_n(&entry.dirty, true, __ATOMIC_RELEASE);
+    {
+        LockedIrq guard(index_lock);
+        if (!dirty(entry)) {
+            ++dirty_pages;
+            ++entry.object->dirty_pages;
+            __atomic_store_n(&entry.dirty, true, __ATOMIC_RELEASE);
+        }
+    }
     return entry.bytes;
 }
 
@@ -266,7 +329,18 @@ void Lease::reset() {
     unpin(entry);
 }
 
-long flush(Object& object, uint64_t owner) {
+static long flush_impl(Object& object, uint64_t owner, bool background) {
+    if (background ? !object.publication.try_lock() : !object.publication.lock())
+        return background ? -TU_EAGAIN : -TU_EINTR;
+
+    struct PublishUnlock {
+        Object& object;
+
+        ~PublishUnlock() {
+            object.publication.unlock();
+        }
+    } publication{object};
+
     if (!object.writeback.lock())
         return -TU_EINTR;
 
@@ -307,30 +381,56 @@ long flush(Object& object, uint64_t owner) {
                 written[count++] = &entry;
             }
         }
-        for (unsigned i = 0; i < count && !error; ++i) {
-            auto& entry = *written[i];
-            if (!entry.contents.lock()) {
-                error = -TU_EINTR;
-                break;
+        // Sort the pinned snapshot, then merge only physically adjacent pages.
+        // This is also the global contents-lock order for internal range I/O.
+        for (unsigned i = 1; i < count; ++i) {
+            auto* entry = written[i];
+            unsigned j = i;
+            while (j && written[j - 1]->page > entry->page) {
+                written[j] = written[j - 1];
+                --j;
             }
-            versions[i] = entry.version;
-            error = failure(object);
+            written[j] = entry;
+        }
+        for (unsigned i = 0; i < count && !error;) {
+            unsigned n = 1;
+            const unsigned limit = object.max_io_pages < io_pages ? object.max_io_pages : io_pages;
+            if (object.write_pages)
+                while (n < limit && i + n < count && written[i + n]->page == written[i]->page + n)
+                    ++n;
+            const void* buffers[io_pages]{};
+            unsigned locked = 0;
+            for (; locked < n; ++locked) {
+                auto& entry = *written[i + locked];
+                if (!entry.contents.lock()) {
+                    error = -TU_EINTR;
+                    break;
+                }
+                versions[i + locked] = entry.version;
+                buffers[locked] = entry.bytes;
+            }
+            if (!error)
+                error = failure(object);
             if (!error) {
-                bump(activity.writes);
-                error = object.write ? object.write(object.context, entry.page, entry.bytes)
-                                     : -TU_EROFS;
+                for (unsigned j = 0; j < n; ++j)
+                    bump(activity.writes); // Page attempts, not hardware command count.
+                bump(activity.write_requests);
+                error = object.write_pages
+                            ? object.write_pages(object.context, written[i]->page, buffers, n)
+                        : object.write ? object.write(object.context, written[i]->page, buffers[0])
+                                       : -TU_EROFS;
             }
-            entry.contents.unlock();
-            if (error) {
-                if (error != -TU_EAGAIN)
-                    fail(object, error);
-                break;
-            }
+            while (locked)
+                written[i + --locked]->contents.unlock();
+            if (error && error != -TU_EAGAIN)
+                fail(object, error);
+            i += n;
         }
         // Keep pages pinned AND dirty until the durability fence acknowledges the
         // batch. Concurrent modifications advance version and survive this flush.
         if (!error && count) {
             fenced = true;
+            bump(activity.writeback_batches);
             bump(activity.fences);
             error = object.flush ? object.flush(object.context) : object.writable ? -TU_ENOTSUP : 0;
             if (error && error != -TU_EAGAIN)
@@ -342,14 +442,20 @@ long flush(Object& object, uint64_t owner) {
                 if (!entry.contents.lock()) {
                     error = -TU_EINTR;
                 } else {
-                    if (entry.version == versions[i])
-                        __atomic_store_n(&entry.dirty, false, __ATOMIC_RELEASE);
+                    if (entry.version == versions[i]) {
+                        LockedIrq guard(index_lock);
+                        if (dirty(entry)) {
+                            --dirty_pages;
+                            --object.dirty_pages;
+                            __atomic_store_n(&entry.dirty, false, __ATOMIC_RELEASE);
+                        }
+                    }
                     entry.contents.unlock();
                 }
             }
             unpin(entry);
         }
-        if (error)
+        if (error || background)
             break;
     }
     if (!error && !fenced) {
@@ -359,6 +465,63 @@ long flush(Object& object, uint64_t owner) {
             fail(object, error);
     }
     return error < 0 ? error : error ? -TU_EIO : 0;
+}
+
+long flush(Object& object, uint64_t owner) {
+    return flush_impl(object, owner, false);
+}
+
+long begin_publication(Object& object, unsigned pages, uint64_t owner) {
+    // No VM/index/contents lock or lock needed by the backend may be held here.
+    // Reserve headroom before publication; never recurse into writeback from a
+    // page fault or while exposing an incompletely prepared filesystem edit.
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        if (!object.publication.lock())
+            return -TU_EINTR;
+        unsigned global = 0, local = 0, budget;
+        long error = 0;
+        {
+            LockedIrq guard(index_lock);
+            budget = page_budget;
+            if (failure(object))
+                error = failure(object);
+            else if (object.exclusive != owner)
+                error = -TU_EBUSY;
+            else if (!object.writable || object.frozen)
+                error = -TU_EROFS;
+            global = reserved_dirty + dirty_pages;
+            local = object.dirty_pages;
+            if (!error && pages <= budget / 2 && local + pages <= budget / 2 &&
+                global + pages <= budget * 3 / 4) {
+                object.reserved_dirty = pages;
+                reserved_dirty += pages;
+                return 0;
+            }
+        }
+        object.publication.unlock();
+        if (error)
+            return error;
+        if (pages > budget / 2)
+            return -TU_E2BIG;
+        if (attempt)
+            return -TU_EAGAIN;
+        bump(activity.throttles);
+        if (auto result = flush(object, owner))
+            return result;
+        // A bounded attempt at another backing's progress; never spin until
+        // an unrelated poisoned or pinned object happens to become available.
+        (void)writeback_step();
+    }
+    return -TU_EAGAIN;
+}
+
+void end_publication(Object& object) {
+    {
+        LockedIrq guard(index_lock);
+        reserved_dirty -= object.reserved_dirty;
+        object.reserved_dirty = 0;
+    }
+    object.publication.unlock();
 }
 
 long freeze(Object& object) {
@@ -400,6 +563,8 @@ long freeze(Object& object) {
     {
         LockedIrq guard(index_lock);
         // First check the entire identity; never partially invalidate on failure.
+        if (object.reserved_dirty)
+            error = -TU_EBUSY;
         for (const auto& entry : entries)
             if (entry.object == &object && (entry.pins || dirty(entry))) {
                 error = -TU_EBUSY;
@@ -409,6 +574,7 @@ long freeze(Object& object) {
             error = failed; // A retiring page owner may have failed since admission began.
         if (!error) {
             __atomic_store_n(&object.frozen, 1u, __ATOMIC_RELEASE);
+            object.readahead = {};
             for (auto& entry : entries) {
                 if (entry.object != &object)
                     continue;
@@ -451,11 +617,14 @@ long retire_clean(Object& object, uint64_t publish, bool releasing) {
         LockedIrq guard(index_lock);
         if (const auto error = failure(object))
             return error;
+        if (object.reserved_dirty)
+            return -TU_EBUSY;
         for (const auto& entry : entries)
             if (entry.object == &object && (entry.pins || dirty(entry)))
                 return -TU_EBUSY;
         if (!releasing)
             __atomic_store_n(&object.exclusive, publish, __ATOMIC_RELEASE);
+        object.readahead = {};
         for (auto& entry : entries) {
             if (entry.object != &object)
                 continue;
@@ -491,6 +660,8 @@ long claim(Object& object, uint64_t& owner) {
         LockedIrq guard(index_lock);
         if (const auto error = failure(object))
             return error;
+        if (object.reserved_dirty)
+            return -TU_EBUSY;
         for (const auto& entry : entries)
             if (entry.object == &object && (entry.pins || dirty(entry)))
                 return -TU_EBUSY;
@@ -555,6 +726,8 @@ long configure(unsigned pages) {
     if (pages < capacity || pages > maximum_capacity)
         return -TU_EINVAL;
     LockedIrq guard(index_lock);
+    if (pages < page_budget && reserved_dirty)
+        return -TU_EBUSY;
     for (unsigned i = pages; i < maximum_capacity; ++i)
         if (entries[i].object || entries[i].pins || entries[i].frame)
             return -TU_EBUSY;
@@ -563,11 +736,154 @@ long configure(unsigned pages) {
     return 0;
 }
 
-long read(Object& object, uint64_t offset, void* output, size_t bytes, uint64_t owner) {
+namespace {
+struct ReadJob {
+    Object* object = nullptr;
+    uint64_t first = 0, owner = 0;
+    unsigned count = 0;
+};
+
+ReadJob read_jobs[16]{};
+unsigned read_cursor;
+bool read_worker_started;
+thread::Mutex read_gate;
+thread::WaitQueue read_events;
+unsigned read_pending;
+
+void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner) {
+    if (start == end || start % page_size || end % page_size)
+        return; // Small inode/directory probes must not reset a file-data stream.
+    const bool queued = [&]() {
+        LockedIrq guard(index_lock);
+        const auto plan = object.readahead.observe(start, end, limit, object.max_io_pages);
+        if (!read_worker_started || !plan.pages)
+            return false;
+        for (const auto& job : read_jobs)
+            if (job.object == &object)
+                return false; // One queued window per backing; never build an unbounded tail.
+        for (auto& job : read_jobs) {
+            if (job.object)
+                continue;
+            retain(object);
+            job = {&object, plan.first, owner, plan.pages};
+            object.readahead.issued(plan);
+            bump(activity.readahead_queued);
+            __atomic_add_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
+            return true;
+        }
+        return false;
+    }();
+    if (queued)
+        read_events.wake_one();
+}
+}
+
+bool prefetch(Object& object, uint64_t first, unsigned count, uint64_t owner) {
+    if (!object.read_pages || !count || count > io_pages || count > object.max_io_pages ||
+        first > UINT64_MAX / page_size - count)
+        return false;
+    const bool queued = [&]() {
+        LockedIrq guard(index_lock);
+        if (failure(object) || object.exclusive != owner || (!owner && !object.frozen))
+            return false;
+        for (const auto& job : read_jobs)
+            if (job.object == &object)
+                return false;
+        for (auto& job : read_jobs)
+            if (!job.object) {
+                retain(object);
+                job = {&object, first, owner, count};
+                bump(activity.readahead_queued);
+                __atomic_add_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
+                return true;
+            }
+        return false;
+    }();
+    if (queued)
+        read_events.wake_one();
+    return queued;
+}
+
+void drain_readahead(Object& object) {
+    // Cancel under the queue lock, then synchronize with the active reader.
+    // Callers exclude new reads on their view during retirement.
+    if (!read_gate.lock())
+        debug::panic("cache", "cannot drain read-ahead");
+    unsigned pins = 0;
+    {
+        LockedIrq guard(index_lock);
+        for (auto& job : read_jobs)
+            if (job.object == &object) {
+                job = {};
+                __atomic_sub_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
+                ++pins;
+            }
+    }
+    while (pins--)
+        release(&object);
+    read_gate.unlock();
+}
+
+bool readahead_step() {
+    if (!read_gate.lock())
+        return false;
+
+    struct Unlock {
+        ~Unlock() {
+            read_gate.unlock();
+        }
+    } unlock;
+
+    ReadJob job;
+    {
+        LockedIrq guard(index_lock);
+        for (unsigned i = 0; i < 16; ++i) {
+            auto& candidate = read_jobs[read_cursor++ % 16];
+            if (!candidate.object)
+                continue;
+            job = candidate;
+            candidate = {};
+            __atomic_sub_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
+            break;
+        }
+    }
+    if (!job.object)
+        return false;
+    // prepare rechecks the media epoch and pins pages before any backend access.
+    // Stale work, allocation pressure and speculative I/O errors are expendable.
+    if (job.object->writeback.try_lock()) {
+        if (job.owner || __atomic_load_n(&job.object->frozen, __ATOMIC_ACQUIRE))
+            if (!fill_range(*job.object, job.first, job.count, job.owner))
+                bump(activity.readahead_completed);
+        job.object->writeback.unlock();
+    }
+    release(job.object);
+    return true;
+}
+
+long read(Object& object, uint64_t offset, void* output, size_t bytes, uint64_t owner,
+          uint64_t extent_end) {
     if ((!output && bytes) || bytes > UINT64_MAX - offset)
         return -TU_EINVAL;
+    const auto start = offset;
+    const auto end = offset + bytes;
     auto* target = static_cast<uint8_t*>(output);
+    uint64_t filled_end = 0;
     while (bytes) {
+        const auto first = offset / page_size;
+        if (object.read_pages && object.max_io_pages > 1 && first >= filled_end) {
+            const auto remaining = (end - 1) / page_size - first + 1;
+            const unsigned limit = object.max_io_pages < io_pages ? object.max_io_pages : io_pages;
+            const auto n = unsigned(remaining < limit ? remaining : limit);
+            if (n > 1) {
+                // Read-ahead/ordinary credits are expendable. Demand falls back
+                // to a single-page reserved request on admission pressure.
+                const auto error = fill_range(object, first, n, owner);
+                if (error && error != -TU_EAGAIN && error != -TU_ENOMEM)
+                    return error;
+            }
+            filled_end = first + n;
+        }
         Lease page;
         if (auto error = acquire(object, offset / page_size, page, owner))
             return error;
@@ -579,6 +895,8 @@ long read(Object& object, uint64_t offset, void* output, size_t bytes, uint64_t 
         offset += amount;
         bytes -= amount;
     }
+    if (extent_end && end <= extent_end && object.read_pages)
+        schedule_read(object, start, end, extent_end, owner);
     return 0;
 }
 
@@ -623,7 +941,13 @@ Counters counters() {
             __atomic_load_n(&activity.writes, __ATOMIC_RELAXED),
             __atomic_load_n(&activity.fences, __ATOMIC_RELAXED),
             __atomic_load_n(&activity.reclaimed, __ATOMIC_RELAXED),
-            __atomic_load_n(&activity.pressure, __ATOMIC_RELAXED)};
+            __atomic_load_n(&activity.pressure, __ATOMIC_RELAXED),
+            __atomic_load_n(&activity.read_requests, __ATOMIC_RELAXED),
+            __atomic_load_n(&activity.write_requests, __ATOMIC_RELAXED),
+            __atomic_load_n(&activity.readahead_queued, __ATOMIC_RELAXED),
+            __atomic_load_n(&activity.readahead_completed, __ATOMIC_RELAXED),
+            __atomic_load_n(&activity.writeback_batches, __ATOMIC_RELAXED),
+            __atomic_load_n(&activity.throttles, __ATOMIC_RELAXED)};
 }
 
 Statistics statistics() {
@@ -664,7 +988,7 @@ bool writeback_step() {
         return false;
     // Epoch revalidation and backend serialization occur inside flush. A stale
     // selection cannot cross a freeze/claim transition or authorize raw access.
-    (void)flush(*selected, owner);
+    (void)flush_impl(*selected, owner, true);
     release(selected);
     return true;
 }
@@ -692,6 +1016,21 @@ bool start_writeback() {
     if (!worker)
         return false;
     thread::release(*worker);
+    auto* reader = thread::create(
+        [](void*) {
+            for (;;) {
+                if (!readahead_step())
+                    (void)read_events.wait(
+                        [](void*) { return __atomic_load_n(&read_pending, __ATOMIC_ACQUIRE) != 0; },
+                        nullptr);
+            }
+        },
+        nullptr);
+    if (reader) {
+        thread::release(*reader);
+        LockedIrq guard(index_lock);
+        read_worker_started = true;
+    }
     started = true;
     return true;
 }

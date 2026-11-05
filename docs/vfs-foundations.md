@@ -118,7 +118,7 @@ Ordinary data objects cannot use eight reserved descriptors; the remaining
 admission limit follows the configured budget. Eight slots remain available
 for metadata. Exhaustion returns EAGAIN instead of initiating hidden writeback
 under a lock. AHCI additionally reserves two request slots and two boot-allocated
-4-KiB staging buffers per port for `block::Service::writeback`. Ordinary traffic
+64-KiB staging buffers per port for `block::Service::writeback`. Ordinary traffic
 has 32 separate slots and cannot consume those resources. Cache reads, writes
 and flushes use this reserve; reserved transfers cannot exceed one page. Both
 classes retain one FIFO and one active command, so flush cannot overtake writes.
@@ -191,3 +191,8 @@ reclaims up to 64 clean entries per turn below 1024 free physical pages; it neve
 recurses into cache reclaim from the physical allocator. Writeback uses bounded
 128-descriptor batches so the larger budget does not enlarge kernel stacks.
 See [VM/cache contracts](vm-cache.md) and [measurements](storage-benchmark.md).
+
+V3/V4 add adjacent-page requests, bounded speculative reads, dirty admission and
+filesystem publication gates; see [range I/O and writeback](vm-cache.md). The
+physical-media cache remains canonical. Ext2/FAT32 retain synchronous per-edit
+fences until their later transaction-batching stage.

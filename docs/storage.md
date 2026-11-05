@@ -69,9 +69,9 @@ cannot establish a cross-queue barrier. NVMe uses that shared ledger across its 
 asynchronous-I/O ABI is implied.
 
 Each port has 32 ordinary generation-tagged slots with a 64-KiB transfer limit,
-plus two dedicated writeback slots with a 4-KiB limit. Both classes share one
+plus two dedicated writeback slots with a 64-KiB limit. Both classes share one
 FIFO; flush cannot overtake preceding work. Ordinary submission allocates staging;
-writeback submission uses two boot-allocated page buffers, permanently bound to
+writeback submission uses two boot-allocated 64-KiB buffers, permanently bound to
 the reserved slot IDs. These buffers are CPU staging, separate from the DMA arena.
 Submission snapshots writes into owned staging;
 reads copy into the caller's buffer only after successful completion. A caller
@@ -246,7 +246,7 @@ late completion, untouched disk extents, keyboard progress and NIC admission.
 The normal profile also fills all 32 ordinary slots with retained completed
 requests, denies ordinary staging allocation and requires real shared-cache
 read/write/flush to complete through the reserved slots. Host queue tests verify
-that reserved requests retain FIFO order and reject transfers over 4 KiB.
+that reserved requests retain FIFO order and reject transfers over 64 KiB (or the smaller device limit).
 Unit overflow closes NIC admission too; group refusal stops before DMA activation.
 The successful profile checks command traces for actual ATA flushes, then kills
 QEMU without graceful shutdown and verifies data. No host block device, loop

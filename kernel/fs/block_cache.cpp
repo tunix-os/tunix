@@ -1,6 +1,7 @@
 #include <kernel/block_cache.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/virtual_memory.hpp>
 #include <new>
 
 namespace kernel::cache {
@@ -12,6 +13,8 @@ struct Backing {
     Object object;
     const block::Device* device;
     block::WriteOwner owner{};
+    thread::Mutex readers{}, writers{};
+    memory::PageAllocation read_buffer{}, write_buffer{};
 };
 
 long io(Backing& backing, uint64_t page, void* data, block::Operation operation) {
@@ -31,6 +34,57 @@ long io(Backing& backing, uint64_t page, void* data, block::Operation operation)
     const bool released = block::release(request);
     return error == block::Error::none && released ? 0 : -TU_EIO;
 }
+
+long range_io(Backing& backing, uint64_t page, void* const* output, const void* const* input,
+              unsigned count) {
+    const bool write = input != nullptr;
+    auto& mutex = write ? backing.writers : backing.readers;
+    if (!mutex.lock())
+        return -TU_EINTR;
+
+    struct Unlock {
+        thread::Mutex& m;
+
+        ~Unlock() {
+            m.unlock();
+        }
+    } unlock{mutex};
+
+    const auto& device = *backing.device;
+    const auto sectors = uint32_t(page_size / device.geometry.sector_bytes);
+    if (!count || count > backing.object.max_io_pages ||
+        page >= device.geometry.sectors / sectors ||
+        count > device.geometry.sectors / sectors - page)
+        return -TU_EIO;
+    auto* buffer = static_cast<uint8_t*>((write ? backing.write_buffer : backing.read_buffer).base);
+    if (write)
+        for (unsigned p = 0; p < count; ++p)
+            for (size_t i = 0; i < page_size; ++i)
+                buffer[p * page_size + i] = static_cast<const uint8_t*>(input[p])[i];
+    block::Io request;
+    // Speculative/multi-page reads use ordinary credits; demand single-page
+    // fills and writes retain the prepaid progress slots when those are full.
+    auto error = block::submit(
+        device,
+        {write ? block::Operation::write : block::Operation::read, page * sectors, count * sectors,
+         count * page_size, write ? block::Service::writeback : block::Service::ordinary},
+        write ? buffer : nullptr, request, backing.owner.epoch() ? &backing.owner : nullptr);
+    if (error != block::Error::none)
+        return error == block::Error::busy || error == block::Error::no_memory ? -TU_EAGAIN
+                                                                               : -TU_EIO;
+    // Submit snapshots writes. The ticket/staging remain owned until asynchronous
+    // completion and retirement; uncertain DMA is retained by the driver ledger.
+    error = block::wait(request, write ? nullptr : buffer, count * page_size);
+    const bool released = block::release(request);
+    if (error != block::Error::none || !released)
+        return -TU_EIO;
+    if (!write)
+        for (unsigned p = 0; p < count; ++p)
+            for (size_t i = 0; i < page_size; ++i)
+                static_cast<uint8_t*>(output[p])[i] = buffer[p * page_size + i];
+    return 0;
+}
+
 }
 
 Object* block_object(const block::Device& device) {
@@ -80,6 +134,8 @@ Object* block_object(const block::Device& device) {
                  },
                  [](Object* object) {
                      auto* backing = reinterpret_cast<Backing*>(object);
+                     memory::free_pages(backing->read_buffer);
+                     memory::free_pages(backing->write_buffer);
                      backing->~Backing();
                      memory::deallocate(backing);
                  }},
@@ -101,6 +157,21 @@ Object* block_object(const block::Device& device) {
     };
     backing->object.end_write = [](void* p) {
         return block::release_write(static_cast<Backing*>(p)->owner);
+    };
+    const auto maximum = device.geometry.max_sectors / sectors;
+    backing->object.max_io_pages = maximum < io_pages ? maximum : io_pages;
+    backing->read_buffer = memory::allocate_pages(backing->object.max_io_pages);
+    backing->write_buffer = memory::allocate_pages(backing->object.max_io_pages);
+    if (!backing->read_buffer.base || !backing->write_buffer.base) {
+        release(&backing->object);
+        return nullptr;
+    }
+    backing->object.read_pages = [](void* p, uint64_t first, void* const* out, unsigned count) {
+        return range_io(*static_cast<Backing*>(p), first, out, nullptr, count);
+    };
+    backing->object.write_pages = [](void* p, uint64_t first, const void* const* in,
+                                     unsigned count) {
+        return range_io(*static_cast<Backing*>(p), first, nullptr, in, count);
     };
     objects[index] = &backing->object; // Boot-long device identity; aliases share one cache.
     retain(backing->object);

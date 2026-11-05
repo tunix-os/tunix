@@ -2183,9 +2183,12 @@ transcripts. Reference adaptation/provenance is in third_party/freebsd-net/INTER
 
 Read `docs/vm-cache.md` and `docs/storage-benchmark.md` before changing cache
 ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the
-approved staged plan (outside Doxygen); pause for review after V2. V2 dynamically
-allocates payload frames behind bounded descriptors and retains the canonical
-physical cache identity for ext2/FAT32. Do not introduce an incoherent inode cache
-or treat file-backed mmap/async writeback as implemented. `benchmark-storage`
+approved staged plan (outside Doxygen). V3/V4 add 16-page range I/O, bounded
+readahead and background writeback, dirty reservation/throttling and paired
+filesystem publication gates. Retain canonical physical identity for ext2/FAT32;
+per-edit commits remain synchronous until V5. Internal range contents locks use
+increasing page order; public leases must not nest. Drain speculative work before
+media-view retirement, and never synchronize while holding a publication gate.
+Do not introduce an incoherent inode cache or claim file-backed mmap support. `benchmark-storage`
 uses disposable images and 9950X affinity; run it sequentially without builds or
 stress, select `STORAGE_BENCH_TRANSPORT=nvme` for NVMe, and preserve raw results.

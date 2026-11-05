@@ -1,7 +1,8 @@
 # Shared cache and VM backing contracts
 
-This document records the V1 foundation. File-backed user mappings and deferred
-filesystem writes remain later stages of the private `docs/vm-cache-plan.md` implementation note.
+This document records the shared cache, range-I/O and writeback contracts.
+File-backed user mappings and deferred filesystem transaction commits remain
+later stages of the private `docs/vm-cache-plan.md` implementation note.
 
 ## Identity and authority
 
@@ -13,7 +14,7 @@ files and capabilities determine access independently; a cache hit grants none.
 
 The current disk adapter publishes exactly one Object per registered device.
 Partition slices translate offsets into that common identity. Writable ext2 and
-FAT32 continue using this canonical physical cache through V2. Creating a second
+FAT32 continue using this canonical physical cache through V4. Creating a second
 inode-indexed writable cache above it is forbidden. V5 migration must quiesce old
 aliases, transfer ownership and invalidate overlapping physical data pages before
 publishing file objects. Metadata keeps physical identities. Read-only file
@@ -86,3 +87,80 @@ frame return, budget refusal, allocation OOM, multi-batch fences and the existin
 stale-epoch/dirty-version/failure-retention cases. File-backed user mmap, reverse
 mappings, inode-based data migration and deferred dirty writes are not implemented
 by this stage.
+
+## Range I/O and speculative reads
+
+An Object may advertise up to 16 adjacent pages per request, further limited by
+its device geometry. Missing pages in a buffered multi-page read are filled in
+contiguous runs; already initialized pages split those runs. Writeback sorts its
+pinned snapshot by backing page and merges adjacent pages within the same bound.
+There is no merging across devices, media epochs or durability fences.
+
+Internal range operations lock contents in increasing backing-page order; public
+leases still must not nest. Each callback completes before its supplied buffers
+are released. The block adapter submits to the asynchronous device ledger, then
+waits for completion/retirement. Its prepaid read/write gather areas are each at
+most 64 KiB. AHCI and NVMe now prepay two 64-KiB writeback staging slots per device
+or namespace. Ordinary queue saturation and ordinary staging allocation failure
+cannot consume those slots. Range reads use ordinary credits and fall back to
+single-page reserved demand reads on admission pressure. A cache flush currently
+has one range request in flight, not a full NVMe queue-depth pipeline.
+
+Sequential physical-page reads grow a speculative window from 1 to 16 pages;
+nonsequential full-page accesses reset it. Small metadata probes leave the stream
+intact. Accepted windows extend a tracked horizon once consumption reaches its
+latter half, avoiding overlapping speculative jobs. The selected partition's
+end clips every window.
+This is a media-level predictor, not inode-aware logical readahead. One event-woken reader
+worker consumes a 16-job queue, with at most one queued window per Object. Reads
+pin their Object; page admission revalidates the exclusive epoch. The reader
+holds media-transition serialization through completion. Speculation never marks
+pages dirty, and failed speculative fills remain retryable by demand reads.
+Retiring a view cancels queued jobs and waits for active speculation before
+releasing its frozen/exclusive media lease. Read-ahead is best-effort; it cannot
+consume the reserved writeback credits or turn allocation pressure into a
+mandatory multi-page read failure.
+
+## Dirty admission and publication
+
+`begin_publication` reserves a conservative page bound before a prepared edit
+publishes bytes. It may synchronously drain its own dirty backlog and make one
+bounded attempt at another backing's progress. Admission limits one backing to
+half the cache budget and global dirty pages plus outstanding reservations to
+three quarters. Oversized edits return E2BIG; persistent pressure returns EAGAIN.
+Both are before publication. These are dirty-budget reservations, not prepaid
+cache frames or entry pins; subsequent allocation can still fail. Failed/uncertain
+backing remains charged and cannot
+be silently dropped to satisfy another writer. Dirty counts and reservations are
+maintained under the index lock; admission does not scan every cache descriptor.
+
+A successful admission holds the Object's publication mutex. The caller must
+stay within its reserved bound and pair it with `end_publication`, including on
+failure. Callers hold no page lease, VM/index lock, or lock required by the block
+backend while admitting or synchronizing. The paired gate excludes both explicit
+and background writeback until the complete prepared edit is visible. Drop it
+before calling `flush`. Background selection skips busy publication gates and
+flushes at most 128 pages plus a fence per step; explicit synchronization visits
+all dirty batches. Selection rotates through backing candidates. This is bounded
+background progress, not an unbounded per-device drain or a journal.
+
+Ext2 and FAT32 bracket staged publication through the optional paired
+`partition::Writer` callbacks. They still synchronize every bounded edit. Their
+existing mutators cannot roll back all prepared in-memory state, so an admission
+failure still fails the mount closed; it is not automatically retried as a user
+write. Ordinary buffered filesystem writes returning before durability, logical
+file-page identity, and cross-edit metadata batching belong to V5. The new gate
+establishes the eligibility boundary for that change without weakening today's
+ordering. The ext2 clean-state marker remains a separate final synchronous write.
+
+Each writeback snapshot retains pins and dirty versions through the device fence.
+Only matching versions become clean; concurrent newer writes survive. Sticky
+backing errors propagate through explicit sync/close and retain uncertain pages
+and media ownership. EAGAIN alone means no request publication and may be retried.
+No change grants crash atomicity to these non-journaled filesystems.
+
+The diagnostic counters distinguish page-fill/write attempts from backend range
+request attempts, queued/completed readahead windows, fenced writeback batches
+and dirty-throttle attempts. A request attempt can fail before device submission;
+a completed speculative window can include existing cached pages. These are
+kernel diagnostics, not a userspace observation ABI.

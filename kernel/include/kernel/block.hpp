@@ -23,11 +23,11 @@ enum class Error : uint8_t {
 
 /** Device-published bounds used before any request reaches DMA preparation. */
 struct Geometry {
-    uint64_t sectors; ///< Addressable logical sectors, not bytes.
+    uint64_t sectors;      ///< Addressable logical sectors, not bytes.
     uint32_t sector_bytes; ///< Supported logical block size: 512 or 4096 bytes.
-    uint32_t max_sectors; ///< Maximum sectors in one admitted request.
-    bool writable; ///< Whether mutation is admitted for this device.
-    bool flush; ///< Whether the transport implements an explicit flush.
+    uint32_t max_sectors;  ///< Maximum sectors in one admitted request.
+    bool writable;         ///< Whether mutation is admitted for this device.
+    bool flush;            ///< Whether the transport implements an explicit flush.
 };
 
 /**
@@ -141,7 +141,7 @@ class Queue {
 public:
     static constexpr unsigned ordinary_capacity = 32, reserve = 2;
     static constexpr unsigned capacity = ordinary_capacity + reserve;
-    static constexpr size_t reserve_bytes = 4096;
+    static constexpr size_t reserve_bytes = 64 * 1024;
 
     /// Invalid depths refuse admission rather than silently selecting a policy.
     explicit constexpr Queue(Geometry geometry, unsigned depth = 1)

@@ -23,6 +23,10 @@ struct Writer {
     long (*write)(void*, uint64_t, const void*, size_t);
     long (*sync)(void*);
     void (*poison)(void*, long);
+    // Optional paired publication gate. Preparation/staging precedes begin;
+    // end enables writeback, then sync provides durability. No nested edits.
+    long (*begin_edit)(void*, unsigned pages) = nullptr;
+    void (*end_edit)(void*) = nullptr;
 };
 
 struct Entry {

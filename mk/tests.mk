@@ -93,6 +93,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: shared memory/futex/seals passed' \
 	  --require 'userspace: scoped services/recovery passed' \
 	  --require 'userspace: bounded service execution passed' \
+	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
 	  --require 'userspace: service client unknown/restart passed' \
 	  --require 'userspace: service client reply validation passed' \
@@ -596,7 +597,8 @@ test-service-launch-uefi: check-qemu
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
-	  --require 'userspace: bounded service execution passed'
+	  --require 'userspace: bounded service execution passed' \
+	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed'
 SERVICE_TEST_CPUS ?= 2
 # OVMF + GRUB need headroom for the embedded test executables before kernel entry.
 SERVICE_TEST_MEMORY ?= 512M
@@ -609,6 +611,7 @@ test-service-execution: check-qemu
 	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
 	  --expect-any 'service-execution: FAILED' \
 	  --expect 'keytest: ready>' --require 'userspace: bounded service execution passed' \
+	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
@@ -2316,3 +2319,11 @@ benchmark-storage: busybox-root-images
 test: test-storage-metrics
 test-storage-metrics:
 	$(PYTHON) tests/storage_metrics_test.py
+
+.PHONY: test-cache-readahead
+test: test-cache-readahead
+test-cache-readahead: $(BUILD_DIR)/tests/cache_readahead_test
+	$<
+$(BUILD_DIR)/tests/cache_readahead_test: tests/cache_readahead_test.cpp kernel/include/kernel/cache_readahead.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"

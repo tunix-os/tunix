@@ -9,7 +9,9 @@ import socket
 import subprocess
 from iommu_test import qmp_commands
 
-FIELDS = ('hits', 'misses', 'fills', 'fill_errors', 'writes', 'fences', 'reclaimed', 'pressure')
+FIELDS = ('hits', 'misses', 'fills', 'fill_errors', 'writes', 'fences', 'reclaimed', 'pressure',
+          'read_requests', 'write_requests', 'readahead_queued', 'readahead_completed',
+          'writeback_batches', 'throttles')
 
 
 def address(kernel):
