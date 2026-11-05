@@ -67,7 +67,7 @@ bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
                                    f.device_id == 0x2930 || f.device_id == 0x2922);
         if (!chipset && (f.header & 0x7f) != 1 && !(f.vendor == 0x1234 && f.device_id == 0x1111) &&
             !(f.vendor == 0x1022 && f.device_id == 0x1419) &&
-            !nvme_fixture(f) && !usb_fixture(f) && !((laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) {
+            !nvme_fixture(f) && !usb_fixture(f) && !((laboratory && q35_target(f)) || device::nic::reviewed(f))) {
             return false;
         }
     }
@@ -232,12 +232,12 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
             return false;
         }
     } else if (!chipset && !bridge && !display && !unit &&
-               !((work.laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) {
+               !((work.laboratory && q35_target(f)) || device::nic::reviewed(f))) {
         console::printf("iommu: unsupported handoff device=%x:%x\n", uint64_t(f.vendor),
                         uint64_t(f.device_id));
         return false;
     }
-    if (device::matches(device::nic::policy, f) &&
+    if (device::nic::reviewed(f) &&
         !pci::fixture_acquisition(pci::platform_catalog().epoch, i + 1)) {
         return false;
     }
@@ -249,7 +249,7 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
     const uint64_t requester =
         (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
     if ((bridge || (TUNIX_AHCI_BOOT && sata && f.parent != UINT16_MAX) ||
-         ((work.laboratory && q35_target(f)) || device::matches(device::nic::policy, f))) &&
+         ((work.laboratory && q35_target(f)) || device::nic::reviewed(f))) &&
         !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
                                    {requester, requester + 1}, i + 2)) {
         return false;

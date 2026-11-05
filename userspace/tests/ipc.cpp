@@ -221,7 +221,7 @@ extern "C" void ipc_tests() {
     FD_SET(pair[0], &reads);
     check(select(pair[0] + 1, &reads, nullptr, nullptr, &immediate) == -1 && errno == EBADF,
           "select invalid fd");
-    check(select(257, nullptr, nullptr, nullptr, &immediate) == -1 && errno == EINVAL,
+    check(select(TU_OPEN_MAX + 1, nullptr, nullptr, nullptr, &immediate) == -1 && errno == EINVAL,
           "select descriptor bound");
     brief.tv_usec = 1000000;
     check(select(0, nullptr, nullptr, nullptr, &brief) == -1 && errno == EINVAL,
@@ -363,13 +363,13 @@ extern "C" void ipc_tests() {
           "datagram peer loss does not raise SIGPIPE");
     close(pair[1]);
 
-    int occupied[256];
+    int occupied[TU_OPEN_MAX];
     unsigned occupied_count = 0;
     for (;;) {
         const int fd = open("/dev/null", O_RDONLY);
         if (fd < 0)
             break;
-        check(occupied_count < 256, "descriptor ceiling");
+        check(occupied_count < TU_OPEN_MAX, "descriptor ceiling");
         occupied[occupied_count++] = fd;
     }
     check(errno == EMFILE && occupied_count, "fill descriptor table");

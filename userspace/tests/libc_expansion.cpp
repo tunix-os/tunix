@@ -98,7 +98,7 @@ extern "C" void libc_expansion_tests() {
           "glob directory mark");
     globfree(&matches);
     errno = EBUSY;
-    check(sysconf(_SC_PAGESIZE) == 4096 && sysconf(_SC_OPEN_MAX) == 256 && errno == EBUSY,
+    check(sysconf(_SC_PAGESIZE) == 4096 && sysconf(_SC_OPEN_MAX) == TU_OPEN_MAX && errno == EBUSY,
           "sysconf limits");
     check(pathconf("/bin", _PC_NAME_MAX) == 255 && pathconf("/bin", _PC_LINK_MAX) == -1 &&
               errno == EBUSY,

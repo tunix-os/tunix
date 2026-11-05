@@ -25,7 +25,12 @@ struct tunix_service_control_page {
  * and flags must be zero. Only the kernel publishes addresses in ENROLL output. */
 enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE };
 
-enum { TU_INTERFACE_TERMINAL = 1, TU_INTERFACE_STREAM = 2, TU_INTERFACE_NETWORK = 3 };
+enum {
+    TU_INTERFACE_TERMINAL = 1,
+    TU_INTERFACE_STREAM = 2,
+    TU_INTERFACE_NETWORK_V1 = 3, ///< Retired per-socket layout; enrollment returns ENOTSUP.
+    TU_INTERFACE_NETWORK = 4     ///< Grouped owner lanes with explicit member identities.
+};
 
 /** Version-1 operation record; initialize all reserved and unused fields to zero. */
 struct tunix_service_binding {

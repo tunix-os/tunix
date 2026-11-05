@@ -7,24 +7,28 @@
 namespace kernel::ipc {
 namespace {
 constexpr unsigned capacity = 16384, maximum_message = 4096, maximum_records = 64;
-constexpr unsigned maximum_objects = 64, objects_per_uid = 16;
+// Transport backing is allocated per object. These are quota counters, not a
+// fixed array of packet buffers. Keep ordinary callers at 16; two retained
+// network incarnations need 2 * 2 NICs * 16 queue connections plus headroom.
+constexpr unsigned maximum_objects = 192, maximum_uids = 64;
+constexpr unsigned objects_per_uid = 16, network_objects_per_uid = 96;
 SpinLock quota_lock;
 
 struct Charge {
     uint32_t uid = 0;
     unsigned count = 0;
-} charges[maximum_objects];
+} charges[maximum_uids];
 
 unsigned objects;
 
-bool charge(uint32_t uid) {
+bool charge(uint32_t uid, unsigned limit) {
     LockedIrq guard(quota_lock);
     if (objects == maximum_objects)
         return false;
     Charge* free = nullptr;
     for (auto& entry : charges) {
         if (entry.count && entry.uid == uid) {
-            if (entry.count == objects_per_uid)
+            if (entry.count >= limit)
                 return false;
             ++entry.count;
             ++objects;
@@ -548,7 +552,8 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
         return -TU_EINVAL;
     auto& process = *user::current_task()->process;
     const auto authority = user::credentials(process);
-    if (!charge(authority.user.real))
+    if (!charge(authority.user.real, user::active_service_role(process) == service_image::Role::network
+                                       ? network_objects_per_uid : objects_per_uid))
         return -TU_ENFILE;
     auto* storage = memory::allocate(sizeof(Transport), alignof(Transport));
     if (!storage) {

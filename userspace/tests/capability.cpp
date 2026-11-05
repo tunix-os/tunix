@@ -1,4 +1,6 @@
 #include <pthread.h>
+#include <sys/select.h>
+#include <poll.h>
 #include <tunix/capability.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -22,7 +24,7 @@ uint32_t growth_start;
 
 struct Growth {
     int source;
-    int descriptors[32];
+    int descriptors[160];
 };
 
 void* grow(void* pointer) {
@@ -66,16 +68,42 @@ extern "C" void capability_tests() {
         }
         for (auto thread : threads)
             check(!pthread_join(thread, nullptr), "growth join");
-        bool seen[256]{};
+        bool seen[TU_OPEN_MAX]{};
         for (auto& worker_result : growth)
             for (auto descriptor : worker_result.descriptors) {
-                check(descriptor >= 64 && descriptor < 256 && !seen[descriptor] &&
+                check(descriptor >= 64 && descriptor < TU_OPEN_MAX && !seen[descriptor] &&
                           fcntl(descriptor, F_GETFD) == FD_CLOEXEC,
                       "unique descriptors and flags");
                 seen[descriptor] = true;
                 check(!close(descriptor), "growth cleanup");
             }
         close(source);
+    }
+    // Highest slot crosses every segment and works with both readiness APIs.
+    // An old 256-bit fd_set at a guard boundary must still be accepted when
+    // nfds only covers that older layout; the syscall copies ceil(nfds/64).
+    {
+        const int source = open("/dev/zero", O_RDONLY);
+        const int high = fcntl(source, F_DUPFD_CLOEXEC, TU_OPEN_MAX - 1);
+        check(high == TU_OPEN_MAX - 1, "highest descriptor");
+        pollfd item{high, POLLIN, 0};
+        check(poll(&item, 1, 0) == 1 && (item.revents & POLLIN), "high poll");
+        fd_set bits;
+        FD_ZERO(&bits);
+        FD_SET(high, &bits);
+        timeval timeout{};
+        check(select(high + 1, &bits, nullptr, nullptr, &timeout) == 1 &&
+                  FD_ISSET(high, &bits), "high select");
+        auto* region = static_cast<char*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE,
+                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        check(region != MAP_FAILED && !mprotect(region + 4096, 4096, PROT_NONE),
+              "old select guard");
+        auto* old = reinterpret_cast<uint64_t*>(region + 4096 - 32);
+        memset(old, 0, 32);
+        old[source / 64] |= uint64_t(1) << (source % 64);
+        check(tunix_syscall6(TU_SELECT, 256, uintptr_t(old), 0, 0,
+                            uintptr_t(&timeout), 0) == 1, "old select layout");
+        check(!munmap(region, 8192) && !close(high) && !close(source), "high cleanup");
     }
     uint64_t rights = 0;
     check(tunix_fd_rights_get(-1, &rights) == -1 && errno == EBADF, "invalid descriptor");

@@ -72,7 +72,7 @@ void round(int manager, unsigned number) {
         c.pid = fork();
         check(c.pid >= 0, "queue driver fork");
         if (!c.pid) {
-            for (int fd = 3; fd < 256; ++fd) {
+            for (int fd = 3; fd < TU_OPEN_MAX; ++fd) {
                 if (fd != c.ticket && fd != c.go[0] && fd != c.done[1]) {
                     close(fd);
                 }

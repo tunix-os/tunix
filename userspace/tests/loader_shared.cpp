@@ -47,7 +47,7 @@ struct AdapterWire {
     static void count(tunix::dispatch::Counter) {}
 };
 using Stream = tunix::dispatch::StreamAdapter<AdapterWire>;
-tunix_service_control_page* controls[256];
+tunix_service_control_page* controls[TU_OPEN_MAX];
 uint32_t adapter_gate;
 int selected_fd = -1;
 unsigned adapter_calls, retire_busy, hold, entered, malformed, signal_once;
@@ -61,7 +61,7 @@ struct AdapterGuard {
 };
 
 tunix_adapter_result operation(int fd, void* output, const void* input, size_t bytes, bool writing) {
-    if (fd != selected_fd || fd < 0 || fd >= 256)
+    if (fd != selected_fd || fd < 0 || fd >= TU_OPEN_MAX)
         return {};
     AdapterGuard guard;
     if (!guard.held)

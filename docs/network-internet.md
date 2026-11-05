@@ -34,8 +34,10 @@ never ARPs or accesses a NIC. Physical ingress accepts only its own local addres
 Wire decoders use byte loads, preserve the result on failure and trim Ethernet
 padding using the IPv4 total length. IPv4 numbers use network-significance order,
 independently of CPU byte order. The segmented checksum carries an odd byte
-across segments and folds bounded chunks. No checksum offload or SIMD performance
-claim is made; measured acceleration belongs to N7.
+across segments and folds bounded chunks. The AVX2 path sums bounded blocks of
+at least 256 bytes without reading past the extent; small tails and builds without
+AVX2 use the scalar reference. There is no hardware checksum offload. See
+[network measurements](network-benchmark.md) for the local and whole-service results.
 
 ARP validates Ethernet/IPv4 formats, operation and sender MAC against the frame.
 Learning requires a solicited reply or a request addressed to this interface;
@@ -47,12 +49,12 @@ Unresolved entries are never evicted to admit a flood.
 
 `send()` accepting a datagram means it has copied and retained it, not that it
 reached the wire. No-route, oversize/DF, closed and capacity failures are explicit.
-Fragmentable datagrams use each 16-bit IP ID at most once per owner epoch. After
-65,536 allocations, reuse requires all local output and driver TX leases to drain,
+Fragmentable datagrams use disjoint owner partitions of the 16-bit IP ID space
+(65,536 IDs with one owner, 4,096 with sixteen). After exhausting its partition,
+reuse requires all local output and driver TX leases to drain,
 then a two-minute hold-down. Time since allocation alone cannot permit reuse.
 Atomic DF datagrams do not consume that budget. This conservative per-interface
-profile can backpressure non-DF traffic; per-destination ID spaces are later N7
-work. Reassigning an address across owner/service lifetimes needs configuration
+profile can backpressure non-DF traffic; per-destination ID spaces are not implemented. Reassigning an address across owner/service lifetimes needs configuration
 hold-down or a retained allocator; the isolated restart fixture drains its peer,
 and normal address configuration remains N8.
 Pending packets expire after four seconds. Entire fragment trains reserve frame
@@ -110,7 +112,7 @@ Bounds are internal profile choices, not public ABI constants. Exhaustion drops
 or refuses work without allocation, eviction of live reassembly or unbounded
 retry. Counters distinguish malformed/filter/capacity failures. These fixed
 private pools prioritize explicit accounting; sizing and packet-copy optimization
-remain measured N7 work. Loopback and physical operations share bounded admission.
+are reported in the network measurements. Loopback and physical operations share bounded admission.
 
 ## Provenance and validation
 

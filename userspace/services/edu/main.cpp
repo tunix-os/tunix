@@ -24,7 +24,7 @@ int bootstrap(char** env) {
         check(!tunix_fd_rights_get(fd, &rights) && rights == (TU_RIGHT_WRITE | TU_RIGHT_STAT),
               "fresh attenuated diagnostics");
     }
-    for (int fd = 3; fd < 256; ++fd) {
+    for (int fd = 3; fd < TU_OPEN_MAX; ++fd) {
         check(fcntl(fd, F_GETFD) == -1 && errno == EBADF, "no inherited descriptors");
     }
     struct sigaction action{};
@@ -138,7 +138,7 @@ extern "C" int main(int argc, char** argv, char** env) {
               ready = atoi(argv[4]);
     // The launcher passes exactly these handles; discard every unrelated inherited
     // descriptor before claiming physical authority (including the manager handle).
-    for (int fd = 3; fd < 256; ++fd) {
+    for (int fd = 3; fd < TU_OPEN_MAX; ++fd) {
         if (fd != ticket && fd != scope && fd != stop && fd != ready) {
             close(fd);
         }

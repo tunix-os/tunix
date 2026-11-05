@@ -1,6 +1,7 @@
 #pragma once
 #include "syncache.hpp"
 #include "listener.hpp"
+#include "../../segmented_storage.hpp"
 #include <pthread.h>
 #include <errno.h>
 
@@ -19,16 +20,23 @@ struct Binding {
  * Established traffic never takes a listener's port lock. Writers take the port
  * lock before a tuple lock; readers drop the tuple lock before listener lookup.
  * Accepted children retain independent tuple publications after listener close.
- * Both indexes are prepaid and bounded; full tuple shards refuse admission
+ * Both indexes grow in bounded stable segments prepared outside locks; full shards refuse admission
  * without changing the existing bind. The receiving owner still rechecks IDs.
  */
-template <unsigned Shards = 16, unsigned PerShard = 64> class Directory {
+template <unsigned Shards = 16, unsigned PerShard = 64, unsigned Maximum = 1024> class Directory {
     static_assert(Shards && PerShard);
 
+    struct Record : Binding {
+        Listener::Ref pin;
+        Record& operator=(const Binding& value) {
+            static_cast<Binding&>(*this) = value;
+            return *this;
+        }
+    };
+    using Storage = service::SegmentedStorage<Record, PerShard, Maximum>;
     struct Shard {
         pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-        Binding entries[PerShard]{};
-        Listener::Ref listeners[PerShard];
+        Storage entries;
     } shards_[Shards], connections_[Shards];
 
     uint32_t ephemeral_;
@@ -45,6 +53,27 @@ template <unsigned Shards = 16, unsigned PerShard = 64> class Directory {
             pthread_mutex_unlock(&lock);
         }
     };
+
+    // Admission only. A competing writer may consume the new slot before the
+    // caller reacquires its locks; the normal ENOBUFS path then rolls back with
+    // no publication. Never allocate while holding port or tuple metadata locks.
+    static void prepare_slot(Shard& shard) {
+        auto has_free = [&] {
+            for (const auto& entry : shard.entries) if (!entry.endpoint) return true;
+            return false;
+        };
+        {
+            Guard guard(shard.lock);
+            if (has_free() || shard.entries.full()) return;
+        }
+        auto* prepared = Storage::prepare();
+        if (!prepared) return; // Existing capacity remains usable on OOM.
+        {
+            Guard guard(shard.lock);
+            if (!has_free() && shard.entries.publish(prepared)) prepared = nullptr;
+        }
+        Storage::discard(prepared);
+    }
 
     static bool overlap(const Tuple& a, const Tuple& b) {
         return a.local_port == b.local_port && (!a.local || !b.local || a.local == b.local);
@@ -93,7 +122,7 @@ template <unsigned Shards = 16, unsigned PerShard = 64> class Directory {
         Guard guard(shard.lock);
         for (auto& old : shard.entries)
             if (old.endpoint == value.endpoint && old.tuple == value.tuple) {
-                old = {};
+                old = Binding{};
                 return;
             }
     }
@@ -111,6 +140,7 @@ template <unsigned Shards = 16, unsigned PerShard = 64> class Directory {
 
     int reserve(const Binding& value) {
         auto& shard = shards_[value.tuple.local_port % Shards];
+        prepare_slot(shard);
         Guard guard(shard.lock);
         Binding* free = nullptr;
         for (auto& old : shard.entries) {
@@ -170,6 +200,7 @@ public:
     int update(const Binding& value, const Listener::Ref& listener = {}) {
         if (value.listener && value.tuple.peer_port)
             return EINVAL;
+        if (value.tuple.peer_port) prepare_slot(connections_[connection_shard(value.tuple)]);
         auto& shard = shards_[value.tuple.local_port % Shards];
         Guard guard(shard.lock);
         Binding* own = nullptr;
@@ -197,7 +228,7 @@ public:
                 return error;
         }
         if (listener)
-            shard.listeners[own - shard.entries] = listener;
+            static_cast<Record*>(own)->pin = listener;
         *own = value;
         return 0;
     }
@@ -208,6 +239,8 @@ public:
         if (!value.endpoint || !value.tuple.peer_port || value.listener)
             return EINVAL;
         auto& shard = shards_[value.tuple.local_port % Shards];
+        prepare_slot(shard);
+        prepare_slot(connections_[connection_shard(value.tuple)]);
         Guard guard(shard.lock);
         Binding* free = nullptr;
         bool admitted = false;
@@ -239,10 +272,10 @@ public:
     Listener::Ref listener(uint64_t endpoint, const Tuple& tuple) {
         auto& shard = shards_[tuple.local_port % Shards];
         Guard guard(shard.lock);
-        for (unsigned i = 0; i < PerShard; ++i)
+        for (unsigned i = 0; i < shard.entries.size(); ++i)
             if (shard.entries[i].endpoint == endpoint && shard.entries[i].listener &&
                 overlap(shard.entries[i].tuple, tuple))
-                return shard.listeners[i];
+                return shard.entries[i].pin;
         return {};
     }
 
@@ -253,9 +286,9 @@ public:
     void close_listeners() {
         for (auto& shard : shards_) {
             Guard guard(shard.lock);
-            for (auto& listener : shard.listeners)
-                if (listener)
-                    listener->close();
+            for (auto& record : shard.entries)
+                if (record.pin)
+                    record.pin->close();
         }
     }
 
@@ -264,16 +297,16 @@ public:
         {
             auto& shard = shards_[value.tuple.local_port % Shards];
             Guard guard(shard.lock);
-            for (unsigned i = 0; i < PerShard; ++i) {
+            for (unsigned i = 0; i < shard.entries.size(); ++i) {
                 auto& old = shard.entries[i];
                 if (old.endpoint != value.endpoint)
                     continue;
                 if (old.tuple.peer_port)
                     withdraw_connection(old);
-                retired = static_cast<Listener::Ref&&>(shard.listeners[i]);
+                retired = static_cast<Listener::Ref&&>(old.pin);
                 if (retired)
                     retired->close();
-                old = {};
+                old = Binding{};
                 break;
             }
         }

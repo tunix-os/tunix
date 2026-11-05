@@ -1074,9 +1074,9 @@ void shared_setup_rejection() {
 }
 
 unsigned available_descriptors() {
-    int held[256];
+    int held[TU_OPEN_MAX];
     unsigned count = 0;
-    while (count < 256) {
+    while (count < TU_OPEN_MAX) {
         const int fd = fcntl(1, F_DUPFD_CLOEXEC, 3);
         if (fd < 0) {
             check(errno == EMFILE, "descriptor quota boundary");
@@ -1084,7 +1084,7 @@ unsigned available_descriptors() {
         }
         held[count++] = fd;
     }
-    check(count < 256, "bounded native descriptor table");
+    check(count < TU_OPEN_MAX, "bounded native descriptor table");
     for (unsigned i = 0; i < count; ++i) {
         close(held[i]);
     }
@@ -1117,7 +1117,7 @@ void service_startup_limits() {
             const int listener = tunix_service_listen(
                 scope, "startup", SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 4);
             check(listener >= 0, "startup listener");
-            int held[256];
+            int held[TU_OPEN_MAX];
             unsigned count = 0;
             int held_objects[16];
             unsigned object_count = 0;
@@ -1127,7 +1127,7 @@ void service_startup_limits() {
             } else if (admitted == 2) {
                 // Pipe creation needs two slots; shared setup needs one.
                 // Neither failure may publish a worker or retain a descriptor.
-                while (count < 256) {
+                while (count < TU_OPEN_MAX) {
                     const int fd = fcntl(1, F_DUPFD_CLOEXEC, 3);
                     if (fd < 0) {
                         check(errno == EMFILE, "startup descriptor exhaustion");
@@ -1135,7 +1135,7 @@ void service_startup_limits() {
                     }
                     held[count++] = fd;
                 }
-                check(count && count < 256, "bounded startup descriptor fill");
+                check(count && count < TU_OPEN_MAX, "bounded startup descriptor fill");
                 if (!shared)
                     close(held[--count]);
             } else {

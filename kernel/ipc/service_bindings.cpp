@@ -19,7 +19,7 @@ struct Guard {
 }
 
 uint32_t* Pool::sequence(const Binding& b) {
-    return reinterpret_cast<uint32_t*>(memory::direct_base + b.physical + 8192);
+    return b.completion;
 }
 
 void Pool::drop(Binding& b) {
@@ -32,20 +32,22 @@ void Pool::drop(Binding& b) {
     // replace its aliases with prepared inert backing as well: a delayed/stuck
     // worker must never mistake a new binding at the same VA for its old one.
     const bool detached = !b.attached || backend_.detach(*b.file, b.identity, b.incarnation);
-    for (unsigned i = 0; i < 3; ++i) {
-        if (b.server_address[i]) {
-            const bool retired =
-                detached ? user::revoke_service_mapping(*b.server, b.server_address[i], &b)
-                         : user::close_service_mapping(*b.server, b.server_address[i], &b);
-            if (!retired)
-                debug::panic("service-binding", "lost service mapping");
-        }
-        if (b.client_address[i]) {
-            const bool retired =
-                b.exposed ? user::close_service_mapping(*b.client, b.client_address[i], &b)
-                          : user::revoke_service_mapping(*b.client, b.client_address[i], &b);
-            if (!retired)
-                debug::panic("service-binding", "lost prepared client mapping");
+    if (!b.group) {
+        for (unsigned i = 0; i < 3; ++i) {
+            if (b.server_address[i]) {
+                const bool retired =
+                    detached ? user::revoke_service_mapping(*b.server, b.server_address[i], &b)
+                             : user::close_service_mapping(*b.server, b.server_address[i], &b);
+                if (!retired)
+                    debug::panic("service-binding", "lost service mapping");
+            }
+            if (b.client_address[i]) {
+                const bool retired =
+                    b.exposed ? user::close_service_mapping(*b.client, b.client_address[i], &b)
+                              : user::revoke_service_mapping(*b.client, b.client_address[i], &b);
+                if (!retired)
+                    debug::panic("service-binding", "lost prepared client mapping");
+            }
         }
     }
     Binding old;
@@ -54,6 +56,8 @@ void Pool::drop(Binding& b) {
         old = b;
         b = {};
     }
+    if (old.group)
+        drop_group(old, detached);
     completions_.wake_all();
     if (old.charged)
         __atomic_sub_fetch(&old.files->service_bindings, 1u, __ATOMIC_RELEASE);
@@ -63,7 +67,7 @@ void Pool::drop(Binding& b) {
         user::release_space(*old.client);
     if (old.server)
         user::release_space(*old.server);
-    if (old.physical)
+    if (old.physical && !old.group)
         memory::pages.release(old.physical, 3);
 }
 
@@ -220,6 +224,22 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
             b = &candidate;
             break;
         }
+    if (!b && backend_.group_lane && bindings_.size() < 2048) {
+        auto* segment = decltype(bindings_)::prepare();
+        if (!segment)
+            return -TU_ENOMEM;
+        // Backend authority excludes competing growers. Publish the fully
+        // constructed segment under the index lock before readers can see it.
+        {
+            LockedIrq index(index_lock_);
+            const auto first = bindings_.size();
+            if (bindings_.publish(segment)) {
+                b = &bindings_[first];
+                segment = nullptr;
+            }
+        }
+        decltype(bindings_)::discard(segment);
+    }
     if (!b || !next_identity_)
         return -TU_EAGAIN;
     b->identity = next_identity_++;
@@ -232,34 +252,45 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
     b->process = &process;
     b->descriptor = int(descriptor);
     b->server = backend_.pin_owner(*file, b->incarnation);
-#if TUNIX_SELF_TESTS
-    b->physical = test_no_backing_ ? 0 : memory::pages.allocate(3);
-#else
-    b->physical = memory::pages.allocate(3);
-#endif
     long result = -TU_ENOMEM;
-    if (b->server && b->physical) {
-        auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + b->physical);
-        for (unsigned i = 0; i < 3 * 4096; ++i)
-            bytes[i] = 0;
-        bool okay = true;
-        for (unsigned i = 0; i < 3 && okay; ++i) {
-            b->client_address[i] =
-                user::reserve_service_mapping(*b->client, b->physical + i * 4096, 4096, b);
-            b->server_address[i] =
-                user::reserve_service_mapping(*b->server, b->physical + i * 4096, 4096, b);
-            okay =
-                b->client_address[i] && b->server_address[i] &&
-                user::prepare_service_mapping_close(*b->client, b->client_address[i], b) &&
-                user::prepare_service_mapping_close(*b->server, b->server_address[i], b) &&
-                user::activate_service_mapping(*b->client, b->client_address[i], b,
-                                               user::read |
-                                                   (i == 1 ? unsigned(user::write) : 0u)) &&
-                user::activate_service_mapping(*b->server, b->server_address[i], b,
-                                               user::read | (i == 2 ? unsigned(user::write) : 0u));
+    bool okay = false;
+    if (b->server && backend_.group_lane) {
+        unsigned lane = 0;
+        const auto lanes = backend_.group_lane(*file, lane);
+        okay = lanes && lanes <= 16 && lane < lanes && prepare_group(*b, lanes, lane);
+    } else if (b->server) {
+#if TUNIX_SELF_TESTS
+        b->physical = test_no_backing_ ? 0 : memory::pages.allocate(3);
+#else
+        b->physical = memory::pages.allocate(3);
+#endif
+        if (b->physical) {
+            auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + b->physical);
+            for (unsigned i = 0; i < 3 * 4096; ++i)
+                bytes[i] = 0;
+            okay = true;
+            b->completion = reinterpret_cast<uint32_t*>(bytes + 8192);
+            for (unsigned i = 0; i < 3 && okay; ++i) {
+                b->client_address[i] =
+                    user::reserve_service_mapping(*b->client, b->physical + i * 4096, 4096, b);
+                b->server_address[i] =
+                    user::reserve_service_mapping(*b->server, b->physical + i * 4096, 4096, b);
+                okay = b->client_address[i] && b->server_address[i] &&
+                       user::prepare_service_mapping_close(*b->client, b->client_address[i], b) &&
+                       user::prepare_service_mapping_close(*b->server, b->server_address[i], b) &&
+                       user::activate_service_mapping(*b->client, b->client_address[i], b,
+                                                      user::read |
+                                                          (i == 1 ? unsigned(user::write) : 0u)) &&
+                       user::activate_service_mapping(*b->server, b->server_address[i], b,
+                                                      user::read |
+                                                          (i == 2 ? unsigned(user::write) : 0u));
+            }
         }
+    }
+    {
         if (okay) {
-            auto* control = reinterpret_cast<tunix_service_control_page*>(bytes);
+            auto* control =
+                reinterpret_cast<tunix_service_control_page*>(memory::direct_base + b->physical);
             control->identity = b->identity;
             control->request_address = b->client_address[1];
             control->response_address = b->client_address[2];
@@ -276,6 +307,8 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
             result = backend_.attach(*file, b->identity, b->incarnation, b->server_address);
             if (!result && !__atomic_load_n(&process.dying, __ATOMIC_ACQUIRE)) {
                 b->exposed = true; // Partial failed copyout may expose the address.
+                if (b->group)
+                    b->group->exposed = true;
                 result = export_to(process, output, backend_.interface, descriptor, b->identity,
                                    b->client_address[0]);
                 if (!result && backend_.activate(b->incarnation, &control->open)) {

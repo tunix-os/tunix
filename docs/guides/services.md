@@ -18,3 +18,4 @@ detailed contracts.
 - @subpage md_docs_2service-events "Shared events and descriptor waiting"
 - @subpage md_docs_2service-dependencies "Bounded asynchronous service dependencies"
 - @subpage md_docs_2service-benchmark "Whole-service baseline"
+- @subpage md_docs_2network-benchmark "Network scaling measurements"

@@ -231,25 +231,26 @@ static int udp_live(int scope, unsigned interfaces) {
     // deliberately stops NIC owners and proceeds to driver-loss qualification.
     const timespec delay{0, 20000000};
     nanosleep(&delay, nullptr);
-    int quota[32];
+    constexpr unsigned quota_limit = TUNIX_NETWORK_OWNERS < 8 ? TUNIX_NETWORK_OWNERS * 64 : 512;
+    int quota[quota_limit];
     unsigned made = 0;
-    for (; made < 32; ++made) {
+    for (; made < quota_limit; ++made) {
         quota[made] = socket(AF_INET, SOCK_DGRAM, 0);
         if (quota[made] < 0)
             break;
     }
-    check(made == 32 && socket(AF_INET, SOCK_DGRAM, 0) == -1 && errno == ENOBUFS,
-          "UDP per-UID endpoint quota");
+    check(made == quota_limit && socket(AF_INET, SOCK_DGRAM, 0) == -1 && errno == ENOBUFS,
+          "UDP bounded owner/UID endpoint admission");
     for (unsigned i = 0; i < made; ++i)
         close(quota[i]);
     nanosleep(&delay, nullptr);
     // Exhaust publication slots, then verify CREATE cancellation returns its
     // provisional service endpoint instead of charging a permanently hidden FD.
-    int filled[256];
+    int filled[TU_OPEN_MAX];
     unsigned filled_count = 0;
     const int anchor = open("/dev/zero", O_RDONLY);
     check(anchor >= 0, "UDP descriptor rollback anchor");
-    while (filled_count < 256) {
+    while (filled_count < TU_OPEN_MAX) {
         const int fd = dup(anchor);
         if (fd < 0)
             break;

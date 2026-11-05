@@ -138,7 +138,7 @@ struct File {
 };
 
 constexpr unsigned initial_descriptors = 32;
-constexpr unsigned max_descriptors = 256;
+constexpr unsigned max_descriptors = TU_OPEN_MAX;
 
 struct Descriptor {
     File* file = nullptr;
@@ -154,7 +154,15 @@ struct Files {
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
     SpinLock lock;               ///< Lookup/publication only; never held across backend calls.
     Descriptor initial[initial_descriptors]{};
-    Descriptor* entries = initial;
+    // Slot addresses stay stable through growth. The table lock protects both
+    // the directory and slot contents; no slot reference escapes that lock.
+    struct Segments {
+        Descriptor* pages[max_descriptors / initial_descriptors]{};
+
+        Descriptor& operator[](unsigned index) {
+            return pages[index / initial_descriptors][index % initial_descriptors];
+        }
+    } entries{{initial}};
     unsigned capacity = initial_descriptors; ///< Grows under lock, never shrinks.
 };
 

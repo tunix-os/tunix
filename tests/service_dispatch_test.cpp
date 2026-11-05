@@ -54,7 +54,7 @@ const Adapter* const adapters[]{&a, &b};
 int main() {
     Dispatcher<2> cache;
     current = &cache;
-    for (int fd : {-1, 256})
+    for (int fd : {-1, TU_OPEN_MAX})
         assert(cache.invoke(adapters, fd, nullptr, nullptr, 8, false).fallback());
     assert(cache.invoke(adapters, 4, nullptr, nullptr, 0, false).fallback());
     assert(cache.invoke(adapters, 4, nullptr, nullptr, SIZE_MAX, false).fallback());

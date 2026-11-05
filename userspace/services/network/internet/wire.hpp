@@ -2,6 +2,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if TUNIX_NETWORK_CHECKSUM_AVX2 && defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 namespace network::internet {
 /** Borrowed immutable packet bytes, valid only while the owner retains its packet
@@ -57,6 +60,28 @@ public:
             --count;
             odd_ = false;
         }
+#if TUNIX_NETWORK_CHECKSUM_AVX2 && defined(__AVX2__)
+        // Sum even/odd bytes separately with AVX2 SAD, then restore network
+        // significance. Every load stays inside the caller's readable extent.
+        // Bound each block so the final scalar accumulation cannot overflow.
+        while (count >= 256) {
+            const auto block = (count < 32768 ? count : 32768) & ~size_t(31);
+            const auto mask = _mm256_set1_epi16(255), zero = _mm256_setzero_si256();
+            auto even = zero, odd = zero;
+            for (size_t i = 0; i < block; i += 32) {
+                const auto words = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+                even = _mm256_add_epi64(even, _mm256_sad_epu8(_mm256_and_si256(words, mask), zero));
+                odd = _mm256_add_epi64(odd, _mm256_sad_epu8(_mm256_srli_epi16(words, 8), zero));
+            }
+            uint64_t high[4], low[4];
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(high), even);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(low), odd);
+            for (unsigned i = 0; i < 4; ++i) sum_ += uint32_t((high[i] << 8) + low[i]);
+            fold();
+            p += block;
+            count -= block;
+        }
+#endif
         while (count >= 2) {
             const auto words = count / 2 < 16384 ? count / 2 : 16384;
             for (size_t i = 0; i < words; ++i)

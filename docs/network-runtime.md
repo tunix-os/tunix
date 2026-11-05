@@ -176,9 +176,12 @@ from the creator's allowed mask and check actual RDTSCP execution before readine
 This round-robin placement is startup policy, not ownership or a performance claim.
 `test-nic-multi NETWORK_OWNERS=16 NIC_TEST_CPUS=16 IOMMU_TEST_VENDOR=amd` runs
 functional multithread coverage; the runner rejects missing, duplicate or invalid
-placement records for the initial and restarted service. Host pinning, workload
-balance and multiqueue measurements remain separate N7 work.
-[Distributed SYN/accept ownership](network-tcp.md) is implemented. A single e1000e RX/TX group is still an interface throughput bottleneck.
+placement records for the initial and restarted service. Protected modern virtio
+adds up to sixteen pairs per NIC; `test-nic-mq` exercises those pairs, with
+software steering to logical socket owners. See [network measurements](network-benchmark.md)
+for host placement, workload balance and the two-vCPU limits.
+[Distributed SYN/accept ownership](network-tcp.md) is implemented. The e1000e
+backend retains its single RX/TX group.
 
 `test-network-owner-ids` covers all layouts and concurrent ownership transfer on
 every active lane under ASan/UBSan. `test-network-placement-runner` rejects

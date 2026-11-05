@@ -3,8 +3,9 @@
 #include <tunix/service_io.h>
 
 namespace network::direct {
-/** Three-page, process-bound data protocol. The kernel owns Control and mapping
- * addresses; client owns Request, provider owns Response. Sequence publication
+/** Process-bound data protocol with three mapped regions per peer. Controls
+ * belong to individual sockets; request/response pages are shared by members of
+ * the same owner lane. The kernel owns Control and mapping addresses; client owns Request, provider owns Response. Sequence publication
  * follows payload writes. Peer bytes are untrusted and must be snapshotted.
  * A batch is ordered, stops at the first short/error result, and never replays.
  * @see [Direct socket contract](network-direct.md)
@@ -21,6 +22,7 @@ struct Request {
     Operation operation{};
     uint32_t flags{}, count{}, size{}; ///< Reviewed MSG_* bits, chunk count and total payload/capacity.
     uint64_t token{}; ///< Exact offered read token; zero for data requests.
+    uint64_t identity{}; ///< Kernel-admitted membership in this process/provider owner lane.
     socket::Address peer{}; ///< Optional destination value, never a pointer.
     uint32_t destination{}, reserved{}; ///< Destination-present boolean; reserved must be zero.
     uint32_t lengths[chunks]{};
@@ -31,7 +33,7 @@ struct Request {
 struct Response {
     uint32_t sequence{}, size{}; ///< Sequence stays first for kernel parking; size is copied bytes.
     int64_t result{}; ///< Accepted count or native negative errno; UDP MSG_TRUNC may exceed size.
-    uint64_t token{};
+    uint64_t token{}, identity{}; ///< Echo the admitted membership, never a caller pointer.
     socket::Datagram datagram{};
     uint32_t completed{}, reserved{}; ///< Successful send chunks; reserved must be zero.
     uint8_t data[capacity]{};

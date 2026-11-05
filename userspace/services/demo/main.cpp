@@ -380,9 +380,8 @@ bool run(bool copied, bool shared) {
 
 extern "C" int main(int argc, char** argv, char**) {
     // This native demo needs only standard output/error from its caller. The
-    // current native table has 256 slots (kernel::vfs::max_descriptors); update
-    // this bound with that contract until a descriptor enumeration API exists.
-    for (int descriptor = 3; descriptor < 256; ++descriptor) {
+    // shared ABI bound covers all inherited slots until enumeration is available.
+    for (int descriptor = 3; descriptor < TU_OPEN_MAX; ++descriptor) {
         close(descriptor);
     }
     bool copied = true, shared = true;

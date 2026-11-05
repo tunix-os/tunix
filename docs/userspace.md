@@ -261,6 +261,11 @@ discards pending signals. Default-ignore signals remain pending while blocked.
 SIGKILL/SIGSTOP cannot be caught, ignored or blocked; SIGCONT resumes even when
 blocked. SIGCHLD default behavior preserves wait status, while explicit SIG_IGN
 and SA_NOCLDWAIT discard it. Stop and continue events have separate wait reporting.
+A stop is reportable only after every live task reaches the userspace return gate.
+That gate rechecks process stop/exit under the task lock before clearing a task's
+interrupt request, so a concurrent group transition cannot lose the wake needed
+to leave an interruptible syscall. The multi-owner network fixture repeatedly
+stops/resumes the complete provider before testing unknown direct-I/O outcomes.
 
 Libc supplies sigaction, sigprocmask, pthread_sigmask, sigpending, sigsuspend,
 pause, signal, raise, kill, tgkill and signal-set helpers. SA_SIGINFO, SA_RESTART,

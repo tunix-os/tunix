@@ -85,7 +85,7 @@ bool sanitize(volatile uint32_t* r, uint64_t) {
     return false;
 }
 
-bool start_io(volatile uint32_t* r) {
+bool start_io(volatile uint32_t* r, uint64_t) {
     r[rctl] = r[rctl] | (2);
     r[tctl] = r[tctl] | (2);
     (void)r[status];

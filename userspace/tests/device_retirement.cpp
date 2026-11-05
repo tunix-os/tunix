@@ -50,7 +50,7 @@ void collect(pid_t pid, int signal = 0) {
 }
 
 void discard(int a, int b = -1, int c = -1) {
-    for (int fd = 3; fd < 256; ++fd) {
+    for (int fd = 3; fd < TU_OPEN_MAX; ++fd) {
         if (fd != a && fd != b && fd != c) {
             close(fd);
         }

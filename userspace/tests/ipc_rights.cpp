@@ -131,9 +131,9 @@ extern "C" void ipc_rights_tests() {
     close(descriptors[0]);
 
     check(send_rights(pair[0], &source, 1) == 4, "FD exhaustion setup");
-    int occupied[256];
+    int occupied[TU_OPEN_MAX];
     unsigned count = 0;
-    while (count < 256) {
+    while (count < TU_OPEN_MAX) {
         const int fd = dup(source);
         if (fd < 0)
             break;

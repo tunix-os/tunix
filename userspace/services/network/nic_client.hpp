@@ -23,6 +23,7 @@ public:
     Client& operator=(const Client&) = delete;
     int fd = -1;
     uint64_t mac{};
+    unsigned groups = 1;
     Mappings lanes[2];
 
     static uint64_t now() {
@@ -109,7 +110,7 @@ public:
         }
     }
 
-    bool open(int scope, uint64_t* tokens = nullptr, unsigned index = 0) {
+    bool open(int scope, uint64_t* tokens = nullptr, unsigned index = 0, unsigned group = 0) {
         tunix_service_endpoint provider{};
         if (tunix_service_query(scope, &provider)) {
             dprintf(2, "network-srv: query scope=%d errno=%d\n", scope, errno);
@@ -120,22 +121,27 @@ public:
             dprintf(2, "network-srv: connect scope=%d errno=%d\n", scope, errno);
             return false;
         }
-        uint8_t wire[raw_nic::header_size + 8]{};
-        raw_nic::Header query{raw_nic::info, provider.instance, 1, 0, 0};
+        uint8_t wire[raw_nic::header_size + 16]{};
+        raw_nic::Header query{raw_nic::queue_open, provider.instance, 1, 4, 0};
         raw_nic::encode(wire, query);
-        if (send(fd, wire, raw_nic::header_size, MSG_NOSIGNAL) != raw_nic::header_size ||
+        raw_nic::put(wire + raw_nic::header_size, group, 4);
+        if (send(fd, wire, raw_nic::header_size + 4, MSG_NOSIGNAL) != raw_nic::header_size + 4 ||
             !wait(POLLIN, now() + 5000000000)) {
             dprintf(2, "network-srv: raw query send/wait errno=%d\n", errno);
             return false;
         }
         const auto bytes = recv(fd, wire, sizeof(wire), 0);
         if (bytes <= 0 || !raw_nic::decode(wire, size_t(bytes), query) || query.error ||
-            query.operation != (raw_nic::info | raw_nic::reply) ||
+            query.operation != (raw_nic::queue_open | raw_nic::reply) ||
             query.instance != provider.instance || query.sequence != 1) {
             dprintf(2, "network-srv: raw query receive bytes=%ld errno=%d\n", long(bytes), errno);
             return false;
         }
         mac = raw_nic::get(wire + raw_nic::header_size, 6);
+        groups = raw_nic::get(wire + raw_nic::header_size + 8, 2);
+        if (!groups || groups > 16 || group >= groups ||
+            raw_nic::get(wire + raw_nic::header_size + 10, 2) != group ||
+            raw_nic::get(wire + raw_nic::header_size + 12, 4)) return false;
         for (unsigned i = 0; i < 2; ++i) {
             if (lanes[i].create(scope, i + 1)) {
                 dprintf(2, "network-srv: create queue %u errno=%d\n", i, errno);
@@ -172,7 +178,12 @@ public:
 
     bool kick() {
         const char hint = 0;
-        const auto result = send(fd, &hint, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+        ssize_t result;
+        do {
+            result = send(fd, &hint, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+        } while (result < 0 && errno == EINTR);
+        // Retrying an interrupted advisory byte cannot replay a data request:
+        // SQ identities and completion ledgers remain authoritative.
         // A full channel already carries a wakeup; the server scans before sleeping.
         return result == 1 || (result < 0 && errno == EAGAIN);
     }

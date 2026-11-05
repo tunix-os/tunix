@@ -9,12 +9,21 @@ namespace network::internet {
  * independent. Per-destination ID spaces are a later measured optimization.
  */
 class DatagramIds {
-    uint32_t issued_{};
+    uint32_t issued_{}, partition_{}, partitions_ = 1, capacity_ = 65536;
     uint64_t drained_at_{};
     bool drained_{};
 
 public:
     static constexpr uint64_t lifetime = 120000000000ull;
+
+    /** Startup-only disjoint ID space for owners of the same interface. This
+     * retains the quiet-time wrap rule without a shared per-packet allocator. */
+    bool partition(unsigned index, unsigned count) {
+        if (issued_ || drained_ || !count || count > 16 || index >= count) return false;
+        partition_ = index; partitions_ = count;
+        capacity_ = (65535 - index) / count + 1;
+        return true;
+    }
 
     /** Caller proves there are no retained local frames/pending datagrams or
      * outstanding driver TX leases. Repeated idle observations do not reset time. */
@@ -26,12 +35,12 @@ public:
     }
 
     bool acquire(uint64_t now, uint16_t& result) {
-        if (issued_ == 65536) {
+        if (issued_ == capacity_) {
             if (!drained_ || now < drained_at_ || now - drained_at_ < lifetime)
                 return false;
             issued_ = 0;
         }
-        result = uint16_t(issued_++);
+        result = uint16_t(partition_ + issued_++ * partitions_);
         drained_ = false;
         return true;
     }

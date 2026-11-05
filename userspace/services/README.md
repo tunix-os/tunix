@@ -300,7 +300,7 @@ make -j2 test-service-demo USER_TEST_CPU=host,migratable=off,waitpkg=off
 and reaps the demo before starting its usual interactive child. The executable
 always exists in the embedded namespace, so it can also be launched manually
 from the shell (under /recovery on a disk root). It closes inherited
-nonstandard FDs using the current native 256-descriptor bound before creating its
+nonstandard FDs using the shared TU_OPEN_MAX descriptor bound before creating its
 scope. Server setup closes unneeded pipe/scope/stdin handles, attenuates diagnostic
 FDs to existing WRITE/STAT rights, drops device rights and enters capability mode.
 Clients close inherited supervisor stop/report handles, so they cannot prevent

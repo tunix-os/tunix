@@ -1,6 +1,7 @@
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_policy.hpp>
+#include <kernel/virtio_pci.hpp>
 #include <kernel/pci_acquisition.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/device_ownership.hpp>
@@ -69,8 +70,21 @@ bool quiesce_edu(void*, ConfigWriter io, const Function& f) {
 }
 
 bool describe_nic(void*, const Function& f, Bar* bars, size_t& count) {
-    if (!(TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) || !device::matches(device::nic::policy, f)) {
+    if (!(TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) || !device::nic::reviewed(f)) {
         return false;
+    }
+    if (device::matches(device::nic::virtio_policy, f)) {
+        // Modern-only QEMU layout: MSI-X BAR1 and 64-bit prefetchable BAR4/5.
+        // Size probing below must agree with these complete acquired extents.
+        if (f.bars[0] || f.bars[2] || f.bars[3] || !f.bars[1] ||
+            (f.bars[1] & 15) || (f.bars[4] & 15) != 12)
+            return false;
+        const auto base = (uint64_t(f.bars[5]) << 32) | (f.bars[4] & ~15ull);
+        if (!base || base > UINT64_MAX - 16384) return false;
+        bars[0] = {{f.bars[1], uint64_t(f.bars[1]) + 4096}, 1, false, false, false};
+        bars[1] = {{base, base + 16384}, 4, false, true, true};
+        count = 2;
+        return true;
     }
     // Complete e1000e model extents, not a physical-firmware handoff claim.
     constexpr uint64_t sizes[]{128 * 1024, 128 * 1024, 32, 16 * 1024};
@@ -92,11 +106,25 @@ bool describe_nic(void*, const Function& f, Bar* bars, size_t& count) {
 bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
     const auto* provider = device::reviewed_provider(f);
     uint32_t command, msi_control, msix_control;
-    if (!provider || !read(io, f, 4, 2, command) || !(command & 2) || !f.capabilities[msi] ||
-        !f.capabilities[msix] || !read(io, f, f.capabilities[msi] + 2, 2, msi_control) ||
-        (msi_control & 1) || !read(io, f, f.capabilities[msix] + 2, 2, msix_control) ||
+    if (!provider || !read(io, f, 4, 2, command) || !(command & 2) || (!provider->message_msix && !f.capabilities[msi]) ||
+        !f.capabilities[msix] || (f.capabilities[msi] &&
+        (!read(io, f, f.capabilities[msi] + 2, 2, msi_control) || (msi_control & 1))) || !read(io, f, f.capabilities[msix] + 2, 2, msix_control) ||
         (msix_control & 0x8000)) {
         return false;
+    }
+    if (provider->message_msix) {
+        // Validate capability offsets before even issuing the reset write.
+        uint8_t snapshot[256];
+        for (unsigned i = 0; i < sizeof(snapshot); i += 4) {
+            uint32_t word;
+            if (!read(io, f, i, 4, word)) return false;
+            for (unsigned j = 0; j < 4; ++j) snapshot[i + j] = uint8_t(word >> (8 * j));
+        }
+        device::virtio::Bar bars[6]{};
+        bars[1] = {4096, true}; bars[4] = {16384, true};
+        device::virtio::Layout layout;
+        if (!device::virtio::parse(snapshot, bars, layout) ||
+            !device::virtio::reviewed_net_layout(layout)) return false;
     }
     uint64_t physical;
     if (!provider->register_address(f, physical)) return false;
@@ -113,7 +141,7 @@ bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
 
 bool acquire_fixture(ConfigWriter io, const Function& f, size_t index, Acquisition& acquisition) {
     if (f.vendor == 0x1234 ||
-        ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && device::matches(device::nic::policy, f))) {
+        ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && device::nic::reviewed(f))) {
         const AcquisitionProvider provider =
             f.vendor == 0x1234 ? AcquisitionProvider{nullptr, describe_edu, quiesce_edu}
                                : AcquisitionProvider{nullptr, describe_nic, quiesce_nic};
@@ -185,10 +213,10 @@ bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory, cons
         const auto& f = inventory.functions[i];
         // Only explicitly reviewed emulator handoff providers may quiesce/probe.
         // All other devices remain firmware/kernel-owned and read-only.
-        if ((!laboratory && !device::matches(device::nic::policy, f)) ||
+        if ((!laboratory && !device::nic::reviewed(f)) ||
             !((f.vendor == 0x1234 && f.device_id == 0x11e8) ||
               (f.vendor == 0x1b36 && f.device_id == 5) ||
-              ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && device::matches(device::nic::policy, f)))) {
+              ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && device::nic::reviewed(f)))) {
             continue;
         }
         if (probe_count == 8) {

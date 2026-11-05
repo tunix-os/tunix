@@ -1,6 +1,7 @@
 extern "C" void device_tests();
 extern "C" void process_accounting_tests();
 extern "C" void nic_tests();
+extern "C" void network_benchmarks();
 extern "C" void service_launch_tests();
 #include <tunix.h>
 #include <poll.h>
@@ -1044,7 +1045,7 @@ void vfs_tests() {
     }
     changing_cwd.join();
     check(chdir("/") == 0, "cwd restored after concurrent writers");
-    int descriptors[253];
+    int descriptors[TU_OPEN_MAX - 3];
     for (auto& descriptor : descriptors) {
         descriptor = open("/dev/null", O_RDONLY);
         check(descriptor >= 3, "fill descriptors");
@@ -1731,7 +1732,9 @@ extern "C" int main(int argc, char** argv, char**) {
         print("tunix: userspace process and IRQ tests passed\n");
 #endif
 #if TUNIX_PERF_TESTS
-#if TUNIX_SERVICE_BENCHMARK
+#if TUNIX_NETWORK_BENCHMARK
+        network_benchmarks();
+#elif TUNIX_SERVICE_BENCHMARK
         service_benchmarks();
 #elif TUNIX_IPC_BENCHMARK
         ipc_benchmarks();
@@ -1800,7 +1803,7 @@ extern "C" int main(int argc, char** argv, char**) {
             const auto logger = fork();
             if (!logger) {
                 // Do not keep unrelated provider/supervision handles alive.
-                for (int fd = 3; fd < 256; ++fd)
+                for (int fd = 3; fd < TU_OPEN_MAX; ++fd)
                     close(fd);
                 char name[] = "dmesg", option[] = "--record";
                 char* arguments[]{name, option, log_path, nullptr};

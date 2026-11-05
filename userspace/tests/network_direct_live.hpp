@@ -1,6 +1,7 @@
 #pragma once
 #include <tunix/network_direct.hpp>
 #include <sched.h>
+#include <time.h>
 
 static tunix_service_control_page* network_enroll(int fd) {
     tunix_service_binding request{1, sizeof(request), TU_INTERFACE_NETWORK, 0, fd, 0, 0, 0, 0, 0};
@@ -11,7 +12,88 @@ static tunix_service_control_page* network_enroll(int fd) {
 static void network_wait(tunix_service_control_page* c, uint32_t sequence) {
     tunix_service_binding request{
         1, sizeof(request), TU_INTERFACE_NETWORK, 0, -1, 0, c->identity, 0, sequence, 0};
-    check(!tunix_service_binding_control(TU_BINDING_WAIT, &request), "network direct completion");
+    const auto waited = tunix_service_binding_control(TU_BINDING_WAIT, &request);
+    if (waited) {
+        const auto* response =
+            reinterpret_cast<const network::direct::Response*>(c->response_address);
+        dprintf(
+            2,
+            "network direct: wait failed member=%llu open=%u expected=%u response=%u member-reply=%llu\n",
+            (unsigned long long)c->identity, c->open, sequence, response->sequence,
+            (unsigned long long)response->identity);
+    }
+    check(!waited, "network direct completion");
+}
+
+static void network_group_fixture() {
+    constexpr unsigned count = 40;
+    int sockets[count];
+    tunix_service_control_page* controls[count];
+    const int receiver = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(address);
+    check(receiver >= 0 && !bind(receiver, reinterpret_cast<sockaddr*>(&address), length) &&
+              !getsockname(receiver, reinterpret_cast<sockaddr*>(&address), &length),
+          "group receiver");
+    // Old libc must fall back before mapping or publishing the retired layout.
+    tunix_service_binding legacy{1, sizeof(legacy), TU_INTERFACE_NETWORK_V1, 0,
+                                 receiver, 0, 0, 0, 0, 0};
+    errno = 0;
+    check(tunix_service_binding_control(TU_BINDING_ENROLL, &legacy) == -1 &&
+              errno == ENOTSUP && !legacy.identity && !legacy.control,
+          "legacy network wire refused before publication");
+    unsigned lanes = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        sockets[i] = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        check(sockets[i] >= 0 &&
+                  !connect(sockets[i], reinterpret_cast<sockaddr*>(&address), length),
+              "group socket");
+        controls[i] = network_enroll(sockets[i]);
+        bool shared = false;
+        for (unsigned j = 0; j < i; ++j) {
+            check(controls[i] != controls[j] && controls[i]->identity != controls[j]->identity,
+                  "distinct group membership controls");
+            if (controls[i]->request_address == controls[j]->request_address) {
+                check(controls[i]->response_address == controls[j]->response_address,
+                      "matching owner lane");
+                shared = true;
+            }
+        }
+        lanes += !shared;
+    }
+    check(lanes == TUNIX_NETWORK_OWNERS, "one direct lane per logical owner");
+    for (unsigned i = 0; i < count; ++i) {
+        const char payload[2]{char(i), 'g'};
+        char received[2]{};
+        auto* response =
+            reinterpret_cast<const network::direct::Response*>(controls[i]->response_address);
+        const auto before = response->sequence;
+        pollfd ready{receiver, POLLIN, 0};
+        check(send(sockets[i], payload, 2, 0) == 2 && response->sequence > before &&
+                  response->identity == controls[i]->identity && poll(&ready, 1, 5000) == 1 &&
+                  recv(receiver, received, sizeof(received), 0) == 2 &&
+                  !memcmp(received, payload, 2),
+              "multiplexed direct payload identity");
+    }
+    // More than the old retained-region ceiling: individual retirement burns a
+    // control record, not three mappings, while sibling memberships stay live.
+    auto* stale = controls[0];
+    for (unsigned i = 0; i < 48; ++i) {
+        auto* old = controls[0];
+        tunix_service_binding release{
+            1, sizeof(release), TU_INTERFACE_NETWORK, 0, -1, 0, old->identity, 0, 0, 0};
+        check(!tunix_service_binding_control(TU_BINDING_RELEASE, &release) && !old->open &&
+                  controls[1]->open,
+              "individual group revocation");
+        controls[0] = network_enroll(sockets[0]);
+        check(controls[0] != old && !old->open && !stale->open, "closed membership never reused");
+    }
+    for (unsigned i = 0; i < count; ++i)
+        check(!close(sockets[i]) && !controls[i]->open, "group member close");
+    close(receiver);
+    puts("network direct: grouped owner lanes, 40 members and independent revocation passed");
 }
 
 static int network_signal_fd;
@@ -23,9 +105,13 @@ static void network_signal(int) {
 
 static void network_direct_live(int scope, pid_t provider) {
     check(!tunix_network_context(scope), "direct fixture network context");
+    int stopped[2];
+    check(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, stopped), "direct stop handshake");
     const auto child = fork();
     check(child >= 0, "direct fixture fork");
     if (!child) {
+        close(stopped[0]);
+        network_group_fixture();
         const int a = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
         const int b = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
         check(a >= 0 && b >= 0, "direct UDP sockets");
@@ -90,8 +176,9 @@ static void network_direct_live(int scope, pid_t provider) {
         action.sa_handler = network_signal;
         sigemptyset(&action.sa_mask);
         check(!sigaction(SIGUSR1, &action, &old), "direct signal handler");
+        const auto before_signal = ap->sequence;
         ar->busy = 1;
-        check(!raise(SIGUSR1) && network_signal_result == 6 && ap->sequence == sequence + 2,
+        check(!raise(SIGUSR1) && network_signal_result == 6 && ap->sequence == before_signal,
               "signal reentry takes no userspace lock");
         ar->busy = 0;
         check(!sigaction(SIGUSR1, &old, nullptr) && poll(&readable, 1, 5000) == 1 &&
@@ -99,9 +186,19 @@ static void network_direct_live(int scope, pid_t provider) {
               "signal payload once");
         // A published request with a parked provider times out as unknown. Resume
         // the same provider and prove the transport did not replay that datagram.
-        check(!kill(provider, SIGSTOP), "pause direct provider");
+        // kill() requests a process stop; another CPU may still be finishing
+        // userspace work. Only the parent can collect WUNTRACED, which Tunix
+        // publishes once every task has actually parked. Do not race send()
+        // against an asynchronous stop request.
+        char stopped_ack = 1;
+        check(write(stopped[1], &stopped_ack, 1) == 1 && read(stopped[1], &stopped_ack, 1) == 1 &&
+                  stopped_ack == 1,
+              "provider fully stopped before publication");
+        close(stopped[1]);
+        dprintf(2, "network direct: stopped-provider request begin\n");
         check(send(a, "uncertain", 9, MSG_DONTWAIT) == -1 && errno == EIO,
               "published timeout reports unknown without fallback");
+        dprintf(2, "network direct: stopped-provider unknown result confirmed\n");
         check(!kill(provider, SIGCONT), "resume direct provider");
         network_wait(ac, ar->sequence);
         check(ap->result == 9 && ap->completed == 1 && ac->open,
@@ -140,10 +237,15 @@ static void network_direct_live(int scope, pid_t provider) {
               "direct rights attenuation");
         auto* lc = network_enroll(limited);
         auto* lr = reinterpret_cast<network::direct::Request*>(lc->request_address);
-        lr->operation = network::direct::Operation::send;
-        lr->count = 1;
-        __atomic_store_n(&lr->sequence, 1u, __ATOMIC_RELEASE);
-        network_wait(lc, 1);
+        network::direct::Request denied{};
+        denied.identity = lc->identity;
+        denied.operation = network::direct::Operation::send;
+        denied.count = 1;
+        memcpy(reinterpret_cast<char*>(lr) + 8, reinterpret_cast<const char*>(&denied) + 8,
+               sizeof(denied) - 8);
+        const auto lease_sequence = lr->sequence + 1;
+        __atomic_store_n(&lr->sequence, lease_sequence, __ATOMIC_RELEASE);
+        network_wait(lc, lease_sequence);
         check(reinterpret_cast<const network::direct::Response*>(lc->response_address)->result ==
                   -EPERM,
               "shared protocol cannot bypass descriptor rights");
@@ -185,6 +287,7 @@ static void network_direct_live(int scope, pid_t provider) {
         check(send(a, "leased", 6, 0) == 6 && poll(&readable, 1, 5000) == 1, "read lease fixture");
         auto next = br->sequence + 1;
         network::direct::Request prepared{};
+        prepared.identity = bc->identity;
         prepared.operation = network::direct::Operation::receive;
         prepared.size = 16;
         memcpy(reinterpret_cast<char*>(br) + 8, reinterpret_cast<char*>(&prepared) + 8,
@@ -220,23 +323,27 @@ static void network_direct_live(int scope, pid_t provider) {
         check(!__atomic_load_n(&query.done, __ATOMIC_ACQUIRE),
               "copied control waits for direct lease");
         prepared = {};
+        prepared.identity = bc->identity;
         prepared.operation = network::direct::Operation::commit;
         prepared.token =
             reinterpret_cast<const network::direct::Response*>(bc->response_address)->token;
         memcpy(reinterpret_cast<char*>(br) + 8, reinterpret_cast<char*>(&prepared) + 8,
                sizeof(prepared) - 8);
-        __atomic_store_n(&br->sequence, ++next, __ATOMIC_RELEASE);
+        next = br->sequence + 1;
+        __atomic_store_n(&br->sequence, next, __ATOMIC_RELEASE);
         network_wait(bc, next);
         check(!pthread_join(query_thread, nullptr) && !query.result && bc->open,
               "direct commit wakes copied control without revocation");
         check(send(a, "leased", 6, 0) == 6 && poll(&readable, 1, 5000) == 1,
               "second read lease fixture");
         prepared = {};
+        prepared.identity = bc->identity;
         prepared.operation = network::direct::Operation::receive;
         prepared.size = 16;
         memcpy(reinterpret_cast<char*>(br) + 8, reinterpret_cast<char*>(&prepared) + 8,
                sizeof(prepared) - 8);
-        __atomic_store_n(&br->sequence, ++next, __ATOMIC_RELEASE);
+        next = br->sequence + 1;
+        __atomic_store_n(&br->sequence, next, __ATOMIC_RELEASE);
         network_wait(bc, next);
         const int alias = dup(b);
         check(alias >= 0 && !close(b) && !bc->open, "close retires an exposed offer");
@@ -248,7 +355,47 @@ static void network_direct_live(int scope, pid_t provider) {
             "network direct: shared/copy, metadata faults, signals, fork/clone, rights and retirement passed");
         _exit(0);
     }
+    close(stopped[1]);
+    char stopped_request = 0;
+    pollfd stop_ready{stopped[0], POLLIN, 0};
+    check(poll(&stop_ready, 1, 30000) == 1 && read(stopped[0], &stopped_request, 1) == 1 &&
+              stopped_request == 1,
+          "request provider stop");
     int status = 0;
+    const auto stopped_provider = [&] {
+        check(!kill(provider, SIGSTOP), "request complete provider stop");
+        timespec start{};
+        check(!clock_gettime(CLOCK_MONOTONIC, &start), "stop deadline clock");
+        for (;;) {
+            const auto result = waitpid(provider, &status, WUNTRACED | WNOHANG);
+            if (result == provider) {
+                check(WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP,
+                      "all provider tasks parked");
+                return;
+            }
+            check(result == 0 || (result < 0 && errno == EINTR), "stop wait status");
+            timespec current{};
+            check(!clock_gettime(CLOCK_MONOTONIC, &current) &&
+                      (current.tv_sec - start.tv_sec) * 1000000000ll +
+                          current.tv_nsec - start.tv_nsec < 5000000000ll,
+                  "bounded whole-provider stop");
+            const timespec settle{0, 1000000};
+            nanosleep(&settle, nullptr);
+        }
+    };
+    // Exercise stop publication against many owners returning from kernel waits.
+    // A stale signal-delivery check must not erase the process-stop wake flag.
+    for (unsigned round = 0; round < 32; ++round) {
+        stopped_provider();
+        check(!kill(provider, SIGCONT), "resume all provider tasks");
+        const timespec settle{0, 1000000};
+        nanosleep(&settle, nullptr);
+    }
+    puts("network direct: repeated whole-provider stop/resume passed");
+    stopped_provider();
+    check(write(stopped[0], &stopped_request, 1) == 1,
+          "acknowledged provider task quiescence");
+    close(stopped[0]);
     check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
           "direct fixture child status");
 }

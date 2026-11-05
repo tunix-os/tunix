@@ -41,17 +41,22 @@ int main() {
         const auto slot = i % 16;
         auto* buffer = bytes + Pair::rx_data + slot * 2048;
         memset(buffer, 0, 12);
-        buffer[10] = 1;
+        buffer[10] = uint8_t(i); // Unused without MRG_RXBUF, including QEMU zero.
         memcpy(buffer + 12, frame, sizeof(frame));
         if (i == 7)
             buffer[0] = 1; // Unnegotiated checksum offload.
-        rx.used[i % 16] = {slot, Pair::max_frame + 12};
+        const unsigned received = i == 8 ? 42 : i == 9 ? 14 : Pair::max_frame;
+        rx.used[i % 16] = {slot, received + 12};
         rx.used_index = i + 1;
         assert(!pair.arm_interrupts());
         const auto result = pair.receive(output, sizeof(output), length);
         assert(result == (i == 7 ? Pair::Receive::malformed : Pair::Receive::frame));
-        if (i != 7)
-            assert(length == sizeof(frame) && !memcmp(output, frame, sizeof(frame)));
+        if (i != 7) {
+            assert(length == (received < 60 ? 60 : received));
+            assert(!memcmp(output, frame, received));
+            for (unsigned n = received; n < length; ++n)
+                assert(!output[n]); // Padding must not contain old DMA payload.
+        }
         assert(rx.available_index == 17 + i);
         pair.flush();
     }

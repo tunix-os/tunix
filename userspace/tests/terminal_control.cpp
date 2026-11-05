@@ -184,8 +184,8 @@ void test_session() {
     const int fd = open("/dev/tty0", O_RDWR | O_NOCTTY);
     check(fd >= 0 && tcgetsid(fd) == -1 && errno == ENOTTY, "O_NOCTTY");
     check(ioctl(fd, TIOCSCTTY, 1) == -1 && errno == EINVAL, "steal argument refused");
-    int occupied[256], count = 0;
-    while (count < 256) {
+    int occupied[TU_OPEN_MAX], count = 0;
+    while (count < TU_OPEN_MAX) {
         int item = open("/dev/null", O_RDONLY);
         if (item < 0)
             break;

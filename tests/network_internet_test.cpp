@@ -2,6 +2,8 @@
 #include "userspace/services/network/internet/routes.hpp"
 #include <assert.h>
 #include <stdio.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include "network_internet_owner_test.hpp"
 
 using namespace network::internet;
@@ -39,6 +41,32 @@ static void checksums() {
             sum.add({bytes + i, 1});
         assert(sum.value() == expected);
     }
+}
+
+// Put the last readable byte against PROT_NONE. Misaligned starts and odd
+// segmentation exercise the exact same extent contract as private packet views.
+static void checksum_bounds() {
+    const auto page = size_t(sysconf(_SC_PAGESIZE));
+    auto* memory = static_cast<uint8_t*>(mmap(nullptr, page * 2,
+        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    assert(memory != MAP_FAILED);
+    assert(!mprotect(memory + page, page, PROT_NONE));
+    for (size_t i = 0; i < page; ++i) memory[i] = uint8_t(i * 73 + 9);
+    for (size_t size = 0; size <= page; ++size) {
+        const auto* begin = memory + page - size;
+        uint64_t oracle = 0;
+        for (size_t i = 0; i < size; ++i)
+            oracle += uint64_t(begin[i]) << ((i & 1) ? 0 : 8);
+        while (oracle >> 16) oracle = (oracle & 65535) + (oracle >> 16);
+        assert(checksum({begin, size}) == uint16_t(~oracle));
+        if (size) {
+            Checksum split;
+            split.add({begin, 1});
+            split.add({begin + 1, size - 1});
+            assert(split.value() == uint16_t(~oracle));
+        }
+    }
+    assert(!munmap(memory, page * 2));
 }
 
 static void wire() {
@@ -196,6 +224,7 @@ static void routes() {
 
 extern "C" int tunix_network_internet_test() {
     checksums();
+    checksum_bounds();
     wire();
     routes();
     owners();

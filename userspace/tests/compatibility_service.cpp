@@ -51,7 +51,7 @@ extern "C" void compatibility_service_tests() {
     check(child >= 0, "opt-in child");
     if (!child) {
         const int scope = provider.scope();
-        for (int fd = 3; fd < 256; ++fd)
+        for (int fd = 3; fd < TU_OPEN_MAX; ++fd)
             if (fd != scope && fd != to_child[0] && fd != to_parent[1])
                 close(fd);
         check(tunix_compat_control(TU_COMPAT_ENROLL, nullptr) == -1 && errno == EPERM,

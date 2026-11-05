@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <tunix/sync.h>
 #include <stdio.h>
+#include <new>
 #if TUNIX_SELF_TESTS
 namespace {
 void check(bool ok, const char* reason) {
@@ -19,6 +20,61 @@ uint64_t deadline() {
     clock_gettime(CLOCK_MONOTONIC, &now);
     return uint64_t(now.tv_sec) * 1000000000 + now.tv_nsec + 2000000000;
 }
+// Many independent consumers share a producer and a private completion event.
+// Repeated park/enroll races exercise the same fanout pattern as network owners.
+void fanout(tunix::service::EventState* state) {
+    using namespace tunix::service;
+    constexpr unsigned count = 16, rounds = 512;
+    static_assert((count + 1) * sizeof(EventState) <= 4096);
+    struct Context {
+        EventState* state;
+        unsigned target[count]{}, done[count]{};
+    } context{state};
+    struct Worker { Context* context; unsigned index; } workers[count];
+    pthread_t threads[count];
+    for (unsigned i = 0; i <= count; ++i) new (&state[i]) EventState{};
+    for (unsigned i = 0; i < count; ++i) {
+        workers[i] = {&context, i};
+        check(!pthread_create(&threads[i], nullptr, [](void* pointer) -> void* {
+            auto& worker = *static_cast<Worker*>(pointer);
+            auto& c = *worker.context;
+            SharedEvent work{c.state[worker.index]}, completion{c.state[count]};
+            pollfd ignored[2]{{-1, POLLIN, 0}, {-1, POLLIN, 0}};
+            for (unsigned round = 1; round <= rounds; ++round) {
+                for (;;) {
+                    const auto observed = work.observe();
+                    if (__atomic_load_n(&c.target[worker.index], __ATOMIC_ACQUIRE) == round) break;
+                    bool changed;
+                    check(work.wait(observed, ignored, 2, deadline(), changed) >= 0 && changed,
+                          "fanout command wake");
+                }
+                __atomic_store_n(&c.done[worker.index], round, __ATOMIC_RELEASE);
+                check(!completion.publish(), "fanout completion publish");
+            }
+            return nullptr;
+        }, &workers[i]), "fanout consumer");
+    }
+    SharedEvent completion{state[count]};
+    for (unsigned round = 1; round <= rounds; ++round) {
+        for (unsigned i = 0; i < count; ++i) {
+            __atomic_store_n(&context.target[i], round, __ATOMIC_RELEASE);
+            check(!SharedEvent{state[i]}.publish(), "fanout command publish");
+        }
+        for (;;) {
+            const auto observed = completion.observe();
+            bool done = true;
+            for (unsigned i = 0; i < count; ++i)
+                done &= __atomic_load_n(&context.done[i], __ATOMIC_ACQUIRE) == round;
+            if (done) break;
+            bool changed;
+            check(completion.wait(observed, nullptr, 0, deadline(), changed) >= 0 && changed,
+                  "fanout completion wake");
+        }
+    }
+    for (auto thread : threads) check(!pthread_join(thread, nullptr), "fanout join");
+    puts("userspace: combined event fanout 16 owners passed");
+}
+
 void handler(int) {}
 void* interrupt(void* pointer) {
     const timespec delay{0, 10000000};
@@ -53,6 +109,14 @@ extern "C" void event_wait_tests(int mode) {
     uint64_t private_word = 0;
     raw.event_address = uintptr_t(&private_word);
     check(tunix_wait_events(&raw) == -1 && errno == EINVAL, "private backing refused");
+    // Deterministic delayed-producer ordering: publication preceded capture,
+    // but its notification arrives after a NEW arm, before kernel enrollment.
+    // It must leave that arm intact for a later publication. Producer-side
+    // exchange-to-zero formerly stranded all future work in exactly this gap.
+    __atomic_store_n(&state->armed, 1u, __ATOMIC_SEQ_CST);
+    check(!event.notify() && __atomic_load_n(&state->armed, __ATOMIC_ACQUIRE) == 1,
+          "delayed notification preserves new consumer arm");
+    __atomic_store_n(&state->armed, 0u, __ATOMIC_SEQ_CST);
     // The upper half participates in the predicate, even though hardware
     // monitor helpers use the low word only as a bounded polling hint.
     __atomic_store_n(&state->sequence, uint64_t(1) << 32, __ATOMIC_RELEASE);
@@ -138,6 +202,7 @@ extern "C" void event_wait_tests(int mode) {
     check(event.wait(event.observe(), &fd, 1, deadline(), changed) == 1 &&
               (fd.revents & POLLHUP), "idle control closure");
     close(control[0]);
+    fanout(state);
     munmap(state, 4096);
     close(object);
     tunix_sync_get_stats(&stats, 0);

@@ -1153,7 +1153,7 @@ runner includes AUTO, lifecycle/TLS and xstate metadata; keep raw samples under 
 
 Read `docs/ipc.md` for the accepted six-stage plan and current scope, and
 `docs/vfs.md#descriptor-authority` before changing descriptor operations. Tables
-start with 32 inline entries and grow to 256; flags and rights are per entry.
+start with 32 inline entries and grow in 32-slot segments to TU_OPEN_MAX=1024; flags and rights are per entry.
 Allocation and final release stay outside the table spinlock. Check required
 rights and acquire the file pin in one transaction; never retain slot pointers
 across unlocking. Dup/fork preserve rights, CLONE_FILES shares the table, and
@@ -2097,8 +2097,21 @@ multi-NIC VM CPU count; verified guest placement is not host affinity or scaling
 evidence. OwnerMatrix lanes allocate for the active count before publication;
 join all producers/consumers and drain pins before reclaiming storage. Established
 TCP lookup uses separate tuple shards; writers lock port then tuple, and a missed
-lookup rechecks the tuple in that order before listener fallback. Follow
-`docs/network-scaling-work.md` for incomplete N7 work and current qualification.
+lookup rechecks the tuple in that order before listener fallback. N7 is complete
+within the bounded virtual profiles; read `docs/network-benchmark.md` for final
+measurements, bottlenecks and qualification. N8 normal configuration remains.
+Network bindings use one process/provider group with per-owner lanes and append-only
+membership controls. Never reuse a closed member control or reset an unknown lane
+credit. Grouped direct wire uses interface ID 4; retired ID 3 returns ENOTSUP
+before publication so older libc can fall back. Never reuse a wire ID for an
+incompatible layout. Kernel FD storage is segmented to TU_OPEN_MAX=1024; broker record backing
+also grows in bounded segments. Run test-segmented-slots, test-network-direct,
+test-userspace and test-nic-mq[-uefi] after these lifetime/capacity changes.
+NIC_QUEUE_PAIRS selects reviewed modern virtio capacity (1/2/4/8/16); the test's
+NIC_TEST_QUEUES selects actual TAP pairs. NIC_MQ_MODEL=mixed exercises e1000e plus
+virtio asymmetry. A temporary unprivileged network namespace supplies TAP FDs;
+no host routes/interfaces change. Each pair has a pinned driver worker; one
+remapped MSI-X route currently wakes all workers. No RSS offload claim.
 Distributed SYN owners retain children through transactional remote accept. Close
 must adopt committed cookies before retiring unaccepted tickets. Worker events
 cover cross-owner publications, packet credit returns and timer/FD readiness;
@@ -2106,6 +2119,17 @@ provider capture precedes direct-binding scan requests and parking. Run multi-NI
 coverage with 1 and 16 owners after changing this capture ordering.
 NIC lanes use two backing objects grouped by writer, with six component mappings.
 Never consolidate opposite-writer pages into the same growable shared object.
+Only the SharedEvent consumer clears armed; a delayed producer must not consume
+another wait's arm. Kernel combined waits recheck the retained durable predicate
+at the final park boundary. Signal delivery rechecks group stop/exit under the
+task lock before clearing interrupt_requested. The native event tests include
+sixteen-consumer fanout; NIC tests require repeated complete provider stops.
+`make benchmark-network NETWORK_OWNERS=2` runs the qualified two-vCPU harness.
+Keep 1/2/4/8/16 owner comparisons sequential, with verified same/split LLC and SMT
+placement and no builds during sampling. Default direct spin budget is one brief
+wait; large checksum blocks use AVX2 where compiled. NIC_BATCH=1 is an explicit
+comparison option, not the default. Local checksum timing has its own
+`benchmark-network-checksum` target and is not service-throughput evidence.
 
 Read docs/network-runtime.md and docs/network-service-plan.md before extending the
 network service. N1 owner queues/lanes, immutable packet pins and indexed timers

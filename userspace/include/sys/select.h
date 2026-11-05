@@ -2,7 +2,7 @@
 #include <tunix.h>
 #include <sys/time.h>
 
-#define FD_SETSIZE 256
+#define FD_SETSIZE TU_OPEN_MAX
 
 typedef struct {
     uint64_t __bits[FD_SETSIZE / 64];

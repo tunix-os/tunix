@@ -12,7 +12,7 @@ and [terminal transport](terminal-direct.md) for foreground/read-lease policy.
 ## Selection and acceptance
 
 `userspace/libc/service_dispatch.hpp` keeps a bounded per-thread cache, with one
-row per compiled adapter and 256 descriptor slots. A kernel-written control page
+row per compiled adapter and `TU_OPEN_MAX` descriptor slots. A kernel-written control page
 is the sole source of mapping addresses and live binding identity. Peer responses
 carry bounded bytes and tokens, never trusted application pointers. A numeric
 interface ID chooses a protocol; it grants no authority.
@@ -65,7 +65,9 @@ binding for that process. Image exclusion or the published dying flag prevents
 new admission during this check. Terminal foreground transitions remain specific
 to terminal policy.
 
-Each pool permits 32 live bindings. A binding uses three live 4-KiB pages, plus
+Terminal and stream pools permit 32 live bindings each. Network uses the
+[grouped socket policy](network-direct.md#lifetime-and-authority). An ungrouped
+binding uses three live 4-KiB pages, plus
 prepared inert backing for both peers. Withdrawal closes the control word, asks
 the service to detach, invalidates aliases, then releases the live physical pages.
 Confirmed detach permits server VA reuse. Without confirmation, server VAs also

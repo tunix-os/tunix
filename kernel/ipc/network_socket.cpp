@@ -1,7 +1,9 @@
 #include <kernel/network_socket.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/clock.hpp>
+#include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/segmented_slots.hpp>
 #include <kernel/ram_copy.hpp>
 #include <tunix/network_socket.hpp>
 #include <tunix/network_direct.hpp>
@@ -11,7 +13,8 @@
 namespace kernel::network_socket {
 namespace {
 namespace wire = ::network::socket;
-constexpr unsigned providers_count = 4, endpoints_count = 128, slots_count = 32;
+constexpr unsigned providers_count = 4, endpoints_count = 2048, slots_count = 256;
+constexpr unsigned endpoints_per_uid = 512;
 SpinLock lock;
 thread::WaitQueue events;
 uint64_t next_endpoint = 1, next_request = 1;
@@ -23,8 +26,9 @@ uint64_t event_sequence = 1;
 void signal_provider() {
     auto value = __atomic_load_n(&event_sequence, __ATOMIC_RELAXED);
     while (value != INT64_MAX &&
-           !__atomic_compare_exchange_n(&event_sequence, &value, value + 1, false,
-                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+           !__atomic_compare_exchange_n(&event_sequence, &value, value + 1, false, __ATOMIC_RELEASE,
+                                        __ATOMIC_RELAXED)) {
+    }
     events.wake_all();
 }
 
@@ -32,6 +36,9 @@ struct Provider {
     user::Process* process = nullptr;
     uint64_t incarnation = 0;
     bool active = false;
+    unsigned owners = 2;
+    unsigned rpc_cursor = 0, release_cursor = 0;
+    bool prefer_release = false; // Bounded alternation against continuous RPC admission.
 } providers[providers_count];
 
 struct Endpoint {
@@ -41,12 +48,38 @@ struct Endpoint {
     uint32_t uid = 0, ready = 0, type = 2;
     uint64_t receive_timeout = 0, send_timeout = 0;
     bool used = false, alive = false, closing = false, releasing = false;
-} endpoints[endpoints_count];
+};
+
+SegmentedSlots<Endpoint, 32, endpoints_count> endpoints;
 
 struct Slot {
     bool used = false, fetched = false, done = false;
     wire::Message message;
-} slots[slots_count];
+};
+
+SegmentedSlots<Slot, 4, slots_count> slots;
+
+/** One unpublished segment, discarded if a concurrent release/grower wins. */
+template <class Storage> struct Growth {
+    using Record = decltype(Storage::prepare());
+    Record segment = nullptr;
+
+    ~Growth() {
+        Storage::discard(segment);
+    }
+
+    bool prepare() {
+        segment = Storage::prepare();
+        return segment != nullptr;
+    }
+
+    bool publish(Storage& storage) {
+        if (!storage.publish(segment))
+            return false;
+        segment = nullptr;
+        return true;
+    }
+};
 
 struct Buffer {
     wire::Message* message;
@@ -98,37 +131,56 @@ bool completed(void* p) {
 
 long call_once(Endpoint& endpoint, wire::Message& message) {
     Slot* slot = nullptr;
-    {
-        LockedIrq guard(lock);
-        if (!provider(endpoint.provider))
-            return -TU_EIO;
-        for (auto& candidate : slots)
-            if (!candidate.used) {
-                slot = &candidate;
+    Growth<decltype(slots)> growth;
+    for (;;) {
+        {
+            LockedIrq guard(lock);
+            if (!provider(endpoint.provider))
+                return -TU_EIO;
+            for (auto& candidate : slots)
+                if (!candidate.used) {
+                    slot = &candidate;
+                    break;
+                }
+            if (!slot && growth.segment) {
+                const auto index = slots.size();
+                if (growth.publish(slots))
+                    slot = &slots[index];
+            }
+            if (slot) {
+                if (!next_request || next_request >= (uint64_t(1) << 63))
+                    return -TU_EOVERFLOW;
+                message.request.abi_version = wire::version;
+                message.request.request = next_request++;
+                message.request.endpoint =
+                    message.request.operation == wire::Operation::create ? 0 : endpoint.remote;
+                message.request.incarnation = endpoint.provider;
+                message.request.cookie = endpoint.number;
+                message.reply = {};
+                slot->message = message;
+                slot->used = true;
+                slot->done = slot->fetched = false;
                 break;
             }
-        if (!slot)
-            return -TU_ENOBUFS; // Broker capacity exhausted before publication.
-        if (!next_request || next_request >= (uint64_t(1) << 63))
-            return -TU_EOVERFLOW;
-        message.request.abi_version = wire::version;
-        message.request.request = next_request++;
-        message.request.endpoint =
-            message.request.operation == wire::Operation::create ? 0 : endpoint.remote;
-        message.request.incarnation = endpoint.provider;
-        message.request.cookie = endpoint.number;
-        message.reply = {};
-        slot->message = message;
-        slot->used = true;
-        slot->done = slot->fetched = false;
+            if (slots.size() == slots_count)
+                return -TU_ENOBUFS; // No request was published.
+        }
+        if (!growth.prepare())
+            return -TU_ENOMEM;
     }
     signal_provider();
     const auto waited = events.wait(completed, slot, clock::now() + 5000000000ull);
     long result;
     {
         LockedIrq guard(lock);
-        if (waited != thread::WaitResult::ready || !slot->done)
+        if (waited != thread::WaitResult::ready || !slot->done) {
+#if TUNIX_PERF_TESTS
+            KLOG(warning, "network", "RPC timeout op=%u request=%u endpoint=%u cookie=%u fetched=%u done=%u",
+                 uint64_t(message.request.operation), message.request.request,
+                 message.request.endpoint, message.request.cookie, uint64_t(slot->fetched), uint64_t(slot->done));
+#endif
             disconnect(endpoint.provider);
+        }
         message = slot->message;
         result = message.reply.outcome == wire::Outcome::unknown ? -TU_EIO
                  : message.reply.error                           ? -long(message.reply.error)
@@ -441,37 +493,47 @@ bool copy_address(uintptr_t address, uintptr_t length, const wire::Address& valu
 }
 
 long allocate_endpoint(uint64_t context, uint32_t uid, unsigned kind, Endpoint*& e) {
-    {
-        LockedIrq guard(lock);
-        if (!context || !provider(context))
-            return -TU_ENETUNREACH;
-        unsigned charged = 0;
-        for (auto& item : endpoints)
-            if (item.used && item.uid == uid)
-                ++charged;
-        if (charged >= 32)
-            return -TU_ENOBUFS;
-        if (!next_endpoint)
-            return -TU_EOVERFLOW;
-        for (auto& item : endpoints)
-            if (!item.used) {
-                e = &item;
-                break;
+    Growth<decltype(endpoints)> growth;
+    for (;;) {
+        {
+            LockedIrq guard(lock);
+            if (!context || !provider(context))
+                return -TU_ENETUNREACH;
+            unsigned charged = 0;
+            for (auto& item : endpoints) {
+                if (item.used && item.uid == uid)
+                    ++charged;
+                if (!item.used && !e)
+                    e = &item;
             }
-        if (!e)
-            return -TU_ENOBUFS;
-        e->used = e->alive = true;
-        e->closing = e->releasing = false;
-        e->provider = context;
-        e->number = next_endpoint++;
-        e->remote = 0;
-        e->uid = uid;
-        e->type = kind;
-        e->ready = 0;
-        e->receive_timeout = e->send_timeout = 0;
-        e->ready_sequence = e->release_request = 0;
+            if (charged >= endpoints_per_uid)
+                return -TU_ENOBUFS;
+            if (!next_endpoint)
+                return -TU_EOVERFLOW;
+            if (!e && growth.segment) {
+                const auto index = endpoints.size();
+                if (growth.publish(endpoints))
+                    e = &endpoints[index];
+            }
+            if (e) {
+                e->used = e->alive = true;
+                e->closing = e->releasing = false;
+                e->provider = context;
+                e->number = next_endpoint++;
+                e->remote = 0;
+                e->uid = uid;
+                e->type = kind;
+                e->ready = 0;
+                e->receive_timeout = e->send_timeout = 0;
+                e->ready_sequence = e->release_request = 0;
+                return 0;
+            }
+            if (endpoints.size() == endpoints_count)
+                return -TU_ENOBUFS;
+        }
+        if (!growth.prepare())
+            return -TU_ENOMEM;
     }
-    return 0;
 }
 
 // Only lifecycle RPC uses this prepaid envelope, under the backend authority
@@ -549,7 +611,16 @@ const service_binding::Backend binding_backend{
         return true;
     },
     [] { signal_provider(); },
-    [](const vfs::File& file) { return static_cast<Endpoint*>(file.context)->type; }};
+    [](const vfs::File& file) { return static_cast<Endpoint*>(file.context)->type; },
+    [](const vfs::File& file, unsigned& lane) -> unsigned {
+        const auto& e = *static_cast<Endpoint*>(file.context);
+        LockedIrq guard(lock);
+        auto* p = provider(e.provider);
+        if (!p || !e.remote)
+            return 0;
+        lane = unsigned(e.remote & (p->owners - 1));
+        return p->owners;
+    }};
 
 struct Pinned {
     vfs::File* file = nullptr;
@@ -624,7 +695,11 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         if (address || (command == unsigned(wire::Control::capture_event) && scope) ||
             scope >= INT64_MAX)
             return -TU_EINVAL;
-        struct State { uint64_t incarnation, expected; } state{process.incarnation, scope};
+
+        struct State {
+            uint64_t incarnation, expected;
+        } state{process.incarnation, scope};
+
         const auto changed = [](void* pointer) {
             const auto& state = *static_cast<State*>(pointer);
             LockedIrq guard(lock);
@@ -642,10 +717,11 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         const auto sequence = __atomic_load_n(&event_sequence, __ATOMIC_ACQUIRE);
         return sequence == INT64_MAX ? -TU_EOVERFLOW : long(sequence);
     }
-    if (scope)
+    if (scope && command != unsigned(wire::Control::bind_provider))
         return -TU_EINVAL;
     if (command == unsigned(wire::Control::bind_provider)) {
-        if (address)
+        const unsigned owners = scope ? unsigned(scope) : 2;
+        if (address || scope > 16 || !owners || (owners & (owners - 1)))
             return -TU_EINVAL;
         LockedIrq guard(lock);
         for (auto& p : providers)
@@ -653,7 +729,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                 return -TU_EBUSY;
         for (auto& p : providers)
             if (!p.process) {
-                p = {&process, process.incarnation, true};
+                p = {&process, process.incarnation, true, owners};
                 return 0;
             }
         return -TU_ENOSPC;
@@ -689,20 +765,26 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             LockedIrq guard(lock);
             if (!provider(process.incarnation))
                 return -TU_EIO;
-            for (auto& slot : slots)
+            auto* current = provider(process.incarnation);
+            for (unsigned n = 0; n < slots.size(); ++n) {
+                const auto index = (current->rpc_cursor + n) % slots.size();
+                auto& slot = slots[index];
                 if (slot.used && !slot.fetched && !slot.done &&
                     slot.message.request.incarnation == process.incarnation) {
                     found = &slot;
                     break;
                 }
-            if (found) {
-                m = found->message;
-                found->fetched = true;
-                have_message = true;
-            } else {
-                // Prepaid final-release commands never block a descriptor close.
-                for (auto& e : endpoints)
+            }
+            // Final descriptor releases have prepaid storage. Continuous RPCs
+            // must not starve them and exhaust otherwise reusable socket slots.
+            // Alternate when both classes are ready; neither class waits for
+            // the other to become empty.
+            if (!found || current->prefer_release) {
+                for (unsigned n = 0; n < endpoints.size(); ++n) {
+                    const auto index = (current->release_cursor + n) % endpoints.size();
+                    auto& e = endpoints[index];
                     if (e.used && !e.alive && !e.releasing && e.provider == process.incarnation) {
+                        current->release_cursor = (index + 1) % endpoints.size();
                         m.request.abi_version = wire::version;
                         m.request.operation = wire::Operation::release;
                         m.request.incarnation = e.provider;
@@ -714,8 +796,18 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                         e.releasing = true;
                         e.release_request = m.request.request;
                         have_message = true;
+                        current->prefer_release = false;
                         break;
                     }
+                }
+            }
+            if (!have_message && found) {
+                m = found->message;
+                found->fetched = true;
+                for (unsigned n = 0; n < slots.size(); ++n)
+                    if (&slots[n] == found) { current->rpc_cursor = (n + 1) % slots.size(); break; }
+                have_message = true;
+                current->prefer_release = true;
             }
         }
         if (!have_message)

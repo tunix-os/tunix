@@ -20,7 +20,7 @@ struct SavedErrno {
 };
 
 bool valid_fd(int fd) {
-    return fd >= 0 && fd < 256;
+    return fd >= 0 && fd < TU_OPEN_MAX;
 }
 
 int add(posix_spawn_file_actions_t* actions, int kind, int fd, int target, const char* path,
@@ -59,7 +59,7 @@ bool mentioned(const posix_spawn_file_actions_t* actions, int fd) {
 }
 
 int private_fd(int fd, const posix_spawn_file_actions_t* actions) {
-    for (int minimum = 3; minimum < 256;) {
+    for (int minimum = 3; minimum < TU_OPEN_MAX;) {
         const int next = fcntl(fd, F_DUPFD_CLOEXEC, minimum);
         if (next < 0)
             return -1;

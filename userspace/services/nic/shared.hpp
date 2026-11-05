@@ -1,5 +1,5 @@
 #pragma once
-#include "e1000_queue.hpp"
+#include "hardware_queue.hpp"
 #include "protocol.hpp"
 #include "../network/nic_mappings.hpp"
 #include "../network/nic_ring.hpp"
@@ -286,8 +286,8 @@ public:
         return true;
     }
 
-    bool tick(E1000Queue& hardware) {
-        E1000Queue::Result result;
+    bool tick(HardwareQueue& hardware) {
+        HardwareQueue::Result result;
         while (hardware.reap(result)) {
             auto* lane = lanes_[0];
             if (!lane || !lane->ring.complete(result.request, result.error ? EIO : 0,
@@ -305,6 +305,7 @@ public:
             ++tx;
             notify_ = true;
         }
+        if (hardware.failed()) return false;
         for (auto* lane : lanes_) {
             if (!lane)
                 continue;
@@ -341,8 +342,8 @@ public:
                         notify_ = true;
                     }
             } else if (lane == lanes_[0]) {
-                for (unsigned budget = 0; budget < E1000Queue::tx_capacity; ++budget) {
-                    if (hardware.pending() == E1000Queue::tx_capacity)
+                for (unsigned budget = 0; budget < hardware.capacity(); ++budget) {
+                    if (hardware.pending() == hardware.capacity())
                         break;
                     Lane::Pending* next = nullptr;
                     for (auto& p : lane->pending)
@@ -367,9 +368,9 @@ public:
             uint8_t frame[max_frame];
             unsigned length = 0;
             const auto received = hardware.receive(frame, length);
-            if (received == E1000Queue::Receive::empty)
+            if (received == HardwareQueue::Receive::empty)
                 break;
-            if (received != E1000Queue::Receive::frame)
+            if (received != HardwareQueue::Receive::frame)
                 return false;
             auto* lane = lanes_[1];
             Lane::Pending* next = nullptr;
@@ -391,6 +392,7 @@ public:
             ++rx;
             notify_ = true;
         }
+        hardware.flush(); // Publish this bounded turn's TX and RX repost batches.
         if (deferred_) {
             auto* lane = deferred_;
             bool done = false;

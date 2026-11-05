@@ -50,7 +50,7 @@ void sibling_reuse(int manager, const tunix_device_catalog& candidate) {
     const auto child = fork();
     check(child >= 0, "sibling driver fork");
     if (!child) {
-        for (int fd = 3; fd < 256; ++fd) {
+        for (int fd = 3; fd < TU_OPEN_MAX; ++fd) {
             if (fd != ticket) {
                 close(fd);
             }

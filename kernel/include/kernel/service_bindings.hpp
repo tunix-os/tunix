@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/vfs.hpp>
+#include <kernel/segmented_slots.hpp>
 #include <kernel/user_memory.hpp>
 #include <tunix/service_io.h>
 
@@ -30,6 +31,9 @@ struct Backend {
     void (*kick)(); ///< Prompt inspection; notification is not request completion.
     uint32_t (*metadata)(const vfs::File&) =
         nullptr; ///< Immutable backend-specific control metadata.
+    /// Optional multiplexing policy, derived from this file's admitted provider.
+    /// Returns the startup lane count and selects this immutable socket's owner.
+    unsigned (*group_lane)(const vfs::File&, unsigned& lane) = nullptr;
 };
 
 using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
@@ -44,9 +48,23 @@ using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, un
  */
 class Pool {
     static constexpr unsigned capacity = 32;
+    static constexpr unsigned group_members = 512, group_count = 32;
+    static constexpr unsigned control_stride = 64,
+                              control_pages = group_members * control_stride / 4096;
+
+    struct Group {
+        user::Process* process = nullptr;
+        user::Space *client = nullptr, *server = nullptr; // Members retain these pins.
+        uint64_t incarnation = 0, physical = 0;
+        unsigned lanes = 0, members = 0, issued = 0;
+        uintptr_t client_address[3]{}, server_address[3]{};
+        bool exposed = false, uncertain = false;
+    } groups_[group_count]{};
 
     struct Binding {
         uint64_t identity = 0, incarnation = 0, physical = 0;
+        Group* group = nullptr;
+        uint32_t* completion = nullptr;
         user::Process* process = nullptr;
         user::Space *client = nullptr, *server = nullptr;
         vfs::Files* files = nullptr;
@@ -55,7 +73,9 @@ class Pool {
         uintptr_t client_address[3]{}, server_address[3]{};
         tunix_service_control_page* control = nullptr;
         bool attached = false, exposed = false, charged = false;
-    } bindings_[capacity]{};
+    };
+
+    SegmentedSlots<Binding, capacity, 2048> bindings_;
 
     const Backend& backend_;
     SpinLock index_lock_;
@@ -76,6 +96,9 @@ class Pool {
     static bool complete(void*);
     static uint32_t* sequence(const Binding&);
     void drop(Binding&);
+    bool prepare_group(Binding&, unsigned lanes, unsigned lane);
+    void drop_group(Binding&, bool detached);
+    void destroy_group(Group&);
 
 public:
     constexpr explicit Pool(const Backend& backend) : backend_(backend) {}

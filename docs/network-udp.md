@@ -46,8 +46,12 @@ commands require the signed network role. Requests stamp the exact incarnation,
 nonrecycled endpoint cookie, request ID and effective UID. Applications cannot
 supply those stamps, direct service pointers or numeric provider FDs.
 
-There are four provider slots, 128 retained descriptions, 32 descriptions per
-real UID and 32 concurrent copied RPC slots. An exhausted RPC pool returns ENOBUFS
+There are four provider slots, 2048 retained descriptions, 512 descriptions per
+real UID and 256 concurrent copied RPC slots. Descriptions grow in 32-record
+segments, RPC storage in four-record segments, outside the broker lock. Published
+addresses stay stable; the bounded high-water backing remains until shutdown.
+Each UDP owner still admits at most 64 protocol endpoints, so smaller owner
+configurations can reach that independent limit first. An exhausted RPC pool returns ENOBUFS
 before publication. Final close queues a prepaid release without waiting under
 FD locks; its slot remains charged until exact provider acknowledgement or role
 loss. Retained references keep their original endpoint charged. No timeout proves
@@ -145,3 +149,8 @@ active is not implemented; deployment/reconfiguration belongs to N8.
 The NIC peer is an isolated socket backend. It does not attach the guest to a host
 network. Serial, launch, remapping and packet evidence remain under BUILD_DIR.
 These tests do not qualify physical networking or establish performance numbers.
+
+Broker admission alternates copied RPCs with prepaid final releases when both are
+ready, with separate round-robin cursors. Sustained application calls therefore
+cannot indefinitely strand released endpoint/owner capacity. Release storage is
+reserved with the endpoint; retirement does not allocate a replacement command.

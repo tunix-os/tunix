@@ -95,7 +95,7 @@ void supervision() {
     const auto client = fork();
     check(client >= 0, "ordinary inherited-scope client");
     if (!client) {
-        for (int fd = 3; fd < 256; ++fd) {
+        for (int fd = 3; fd < TU_OPEN_MAX; ++fd) {
             if (fd != scope && fd != go[0] && fd != report[1]) {
                 close(fd);
             }

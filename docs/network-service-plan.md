@@ -1,9 +1,9 @@
 # Native FreeBSD-derived network service implementation plan
 
-Status: N0–N6 are implemented and qualified within their documented bounded profiles.
-N7 scaling/performance work is in progress; N8 deployment remains.
-Active N7 checkpoints and the approved affinity policy are in
-`docs/network-scaling-work.md`.
+Status: N0–N7 are implemented and qualified within their documented bounded profiles.
+N8 deployment remains. N7 contracts and measurements live in `docs/network-runtime.md`,
+`docs/network-direct.md`, `docs/nic.md` and `docs/network-benchmark.md`; the approved
+affinity and future taskset policy are in `docs/thread-affinity.md`.
 The implementation follows the approved many-owner FreeBSD-derived direction,
 replacing the initial lwIP proposal. Stages 0–5 of libc work remain independent.
 
@@ -120,14 +120,11 @@ TCP in the kernel or allocate one kernel transport per TCP packet. The kernel
 validates identity, rights, bounds and lifetime; the service owns TCP semantics.
 Broker pools, direct-binding quotas and readiness publication must be audited
 against realistic connection counts, rather than inheriting echo-fixture limits.
-Current concrete limits include 256 FDs per process, 32 live direct bindings per
-pool and 128 retained mapping regions per address space. Many concurrent accepted
-sockets need a capacity substage: bounded segmented descriptor/broker storage and
-quota accounting, with close/dup/fork/poll regression coverage. Do not simply grow
-fixed arrays or remove limits. Propose per-client queue groups multiplexing socket
-IDs, with individual kernel-admitted rights and revocation, so direct I/O need not
-consume three mappings for every socket. This extends common binding machinery;
-membership in a queue group must not authorize an arbitrary socket ID.
+N7 adds bounded segmented descriptor/broker storage and process/provider queue
+groups; current limits and retirement contracts live in [direct sockets](network-direct.md)
+and [UDP sockets](network-udp.md). Keep close/dup/fork/poll regression coverage
+and the 128 retained-region bound. Group membership must never authorize an
+arbitrary socket ID; individually admitted rights remain authoritative.
 
 ## Execution and concurrency
 
@@ -284,11 +281,12 @@ and classification always available. Hardware hash/checksum metadata is usable
 only from a reviewed driver with its exact semantics validated. RSS and hardware
 queues should align with owner shards; software handoff covers mismatches.
 
-Existing e1000e validates the single-queue fallback. Add a separate multiqueue
-virtual NIC qualification stage, proposed as `virtio-net-drv`, to demonstrate
-end-to-end scaling rather than only synthetic stack scaling. This needs its own
-reviewed IOMMU/device provider and isolation/retirement tests; no host NIC bypass
-or DPDK dependency. Physical N100 NIC support remains separately qualified.
+Existing e1000e validates the single-queue fallback. The same signed `nic-drv`
+now selects the reviewed modern virtio backend from its kernel grant, with
+protected multiqueue DMA/MSI-X setup and isolation/retirement tests. The pinned
+whole-service harness measures this path with real multiqueue TAPs; it introduces
+no host NIC bypass or DPDK dependency. Physical NIC support remains separately
+qualified.
 
 Use libc IFUNC primitives for copies. Add checksum/hash/batch optimizations only
 with scalar reference tests, guard-page coverage and measured wins. BMI/AVX2 and
@@ -414,7 +412,8 @@ wrap; real Linux and checksum-pinned FreeBSD 15.0-RELEASE peers exchange validat
 streams across both interfaces and service replacement. Required-MWAITX/AUTO/masked
 service execution, UEFI service launch and stream-service regressions also pass.
 Fixed buffers, bounded cache/backlog, copied brokerage and the idle polling loop
-are explicit limits, not scalable throughput evidence. N7/N8 remain separate; N6 supplies the direct adapter below.
+are explicit limits, not scalable throughput evidence. Scaling measurements are
+documented separately; N6 supplies the direct adapter below.
 
 N6 adds the built-in socket adapter, common process-bound network mapping pool,
 owner-side private snapshots and four-chunk TCP write batches. Receive offers
@@ -458,8 +457,10 @@ Measure connections/sec, packets/sec, goodput, p50/p99 latency, scheduled CPU ti
 cross-owner handoffs, queue occupancy/drops, timer lateness and retained memory.
 Single queue and single TCP-flow results cannot establish many-flow scalability.
 Run pinned performance VMs sequentially, without builds; record host load and
-placement. Stage N7 must identify and address serialized admission/lookup paths
-as well as packet throughput. Do not promise a line rate before measurements.
+placement. N7 addresses serialized admission/lookup with distributed SYN ownership,
+sharded established lookup, bounded segment growth and fair broker selection.
+Remaining measured notification costs are documented in network-benchmark.md.
+Do not extrapolate line rate or many-core scaling beyond those measurements.
 
 ## Source references
 

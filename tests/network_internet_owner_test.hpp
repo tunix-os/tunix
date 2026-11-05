@@ -17,7 +17,7 @@ Owner::Routes route_table(Attachment identity = {1, 1, 1}, uint32_t address = ou
     return r;
 }
 
-void learn_peer(Owner& owner, uint32_t address = peer, uint32_t local = ours) {
+void learn_peer(Owner& owner, uint32_t address = peer, uint32_t local = ours, bool passive = false) {
     uint8_t bytes[60]{};
     memcpy(bytes, our_mac.bytes, 6);
     memcpy(bytes + 6, peer_mac.bytes, 6);
@@ -31,9 +31,9 @@ void learn_peer(Owner& owner, uint32_t address = peer, uint32_t local = ours) {
     memcpy(a + 8, peer_mac.bytes, 6);
     write32(a + 14, address);
     write32(a + 24, local);
-    owner.receive({bytes, sizeof(bytes)});
-    assert(owner.output());
-    owner.output_done();
+    owner.receive({bytes, sizeof(bytes)}, passive);
+    assert(bool(owner.output()) == !passive);
+    if (!passive) owner.output_done();
 }
 
 size_t incoming(uint8_t* bytes, Bytes payload, uint8_t protocol = 1, uint16_t flags = 0,
@@ -282,6 +282,40 @@ void bounded_states() {
     identifiers.quiescent(70000); // Repeated idle observations retain the first fence.
     assert(!identifiers.acquire(DatagramIds::lifetime, id));
     assert(identifiers.acquire(DatagramIds::lifetime + 65536, id) && id == 0);
+
+    // Partition every 16-bit identifier exactly once, including non-power-of-
+    // two device queue counts. No owner may reuse early or change its partition
+    // once it has issued IDs. Exhaustion remains backpressure until quiet time.
+    const unsigned partition_counts[]{1, 3, 4, 16};
+    for (unsigned count : partition_counts) {
+        static bool seen[65536];
+        for (auto& value : seen) value = false;
+        for (unsigned owner = 0; owner < count; ++owner) {
+            DatagramIds shard;
+            assert(shard.partition(owner, count));
+            unsigned used = 0;
+            while (shard.acquire(1, id)) {
+                assert(!seen[id] && id % count == owner);
+                seen[id] = true; ++used;
+            }
+            assert(used && !shard.partition(0, 1));
+            shard.quiescent(10);
+            assert(!shard.acquire(DatagramIds::lifetime + 9, id));
+            assert(shard.acquire(DatagramIds::lifetime + 10, id) && id == owner);
+        }
+        for (bool value : seen) assert(value);
+    }
+    DatagramIds invalid_partition;
+    assert(!invalid_partition.partition(0, 0) && !invalid_partition.partition(16, 16) &&
+           !invalid_partition.partition(0, 17));
+    static Owner passive({{1, 3, 3}, ours, 24, 1500}, our_mac, route_table({1, 3, 3}));
+    learn_peer(passive, peer, ours, true);
+    assert(!passive.stats.arp_replies);
+    const uint8_t payload[8]{};
+    assert(passive.send(peer, 17, {payload, sizeof(payload)}) == Owner::Send::accepted);
+    passive.tick(1);
+    assert(passive.output() && read16(passive.output()->bytes + 12) == 0x0800);
+    passive.shutdown();
 
     static Owner flood({{1, 2, 2}, ours, 24, 1500}, our_mac, route_table({1, 2, 2}));
     uint8_t echo[16]{8};

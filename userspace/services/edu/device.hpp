@@ -113,7 +113,7 @@ struct Device {
         // Exhaust the table through ordinary descriptors. A failed preparation
         // must release its arena, VAs, route and descriptor reservation so the
         // same grant can succeed with exactly one free slot afterward.
-        int copies[256]; // Matches the kernel's current descriptor-table bound.
+        int copies[TU_OPEN_MAX]; // Matches the kernel's current descriptor-table bound.
         unsigned count = 0;
         for (;;) {
             const int fd = dup(operating);
@@ -121,7 +121,7 @@ struct Device {
                 check(errno == EMFILE, "descriptor exhaustion");
                 break;
             }
-            check(count < 256, "descriptor-table test bound");
+            check(count < TU_OPEN_MAX, "descriptor-table test bound");
             copies[count++] = fd;
         }
         check(count > 0, "descriptor pressure created");

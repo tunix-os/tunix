@@ -71,7 +71,7 @@ struct Grant {
     Pending publication;
     unsigned device;
     bool revoked = false, consumed = false, prepared = false, routed = false;
-    bool retired = false;
+    bool retired = false, io_started = false;
     user::Process* owner = nullptr;         // Owning pin, detached after CPU retirement.
     user::Process* service_owner = nullptr; // Separate pin through final grant reclamation.
     service_instance::Charge service_charge;
@@ -379,6 +379,10 @@ bool retire_cpu_writes(Device& d) {
 
 bool sanitize(Device& d, Grant& g) {
     return d.provider->sanitize(regs(d), g.physical);
+}
+
+unsigned driver_bytes(const Device& d) {
+    return unsigned(d.provider->policy->limits.dma_bytes - d.provider->private_dma_pages * 4096);
 }
 
 unsigned arena_pages(const Device& d) {
@@ -1069,7 +1073,7 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     const auto& region = d.provider->policy->regions[0];
     g.mmio = user::reserve_device(*g.space, d.physical + region.offset, region.bytes,
                                   memory::Cache::uncached, &g);
-    g.arena = user::reserve_device(*g.space, g.physical, arena_pages(d) * 4096,
+    g.arena = user::reserve_device(*g.space, g.physical, driver_bytes(d),
                                    memory::Cache::write_back, &g, true);
     // Reserve stable handler/vector storage before any device-visible setup.
     if (g.mmio && g.arena && irq::create_message(d.message, interrupt, &d)) {
@@ -1081,7 +1085,8 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     if (g.mmio && g.arena && g.routed && pub.add(Kind::interrupt, &g)) {
         request.mapping[0] = g.mmio;
         request.mapping[1] = g.arena;
-        request.bytes = arena_pages(d) * 4096;
+        request.bytes = driver_bytes(d);
+        request.policy = d.provider->policy->id;
         request.argument = d.provider->policy->limits.iova.begin;
         result = pub.copy(request, transfer);
         if (!result) {
@@ -1458,6 +1463,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                     return -TU_ENOTSUP;
                 }
                 request.bytes = 1514;
+                request.sequence = d.provider->queue_count ? d.provider->queue_count(regs(d)) : 1;
                 return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0
                                                                                     : -TU_EFAULT;
             }
@@ -1468,7 +1474,16 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 if (!admission(g) || g.lifecycle.phase() != Phase::active) {
                     return -TU_EPERM;
                 }
-                return d.provider->start_io(regs(d)) ? 0 : -TU_ENOTSUP;
+                if (g.io_started) return 0;
+                if (!d.provider->start_io(regs(d), g.physical)) {
+                    // A control command may have reached the device. Contain and
+                    // reset the grant; another START cannot turn uncertainty into
+                    // success or reuse its backing.
+                    revoke(g);
+                    return -TU_EIO;
+                }
+                g.io_started = true;
+                return 0;
             }
             if (h.kind == Kind::interrupt && request.operation == TUNIX_DEVICE_ARM) {
                 auto& d = devices[g.device];
@@ -1538,7 +1553,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             d.provider->policy->region_count != 1 ||
             d.provider->policy->regions[0].bar != d.provider->register_bar ||
             !d.provider->policy->regions[0].writable ||
-            d.provider->policy->limits.dma_bytes % 4096 || arena_pages(d) > 8 ||
+            d.provider->policy->limits.dma_bytes % 4096 || arena_pages(d) > 289 ||
+            d.provider->private_dma_pages >= arena_pages(d) ||
             !pci::ecam_address(*ecam, f.address, 0, 4, address) || domains[i].attached) {
             return false;
         }
@@ -1567,7 +1583,7 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             const auto* volatile_config = reinterpret_cast<volatile uint8_t*>(config);
             for (unsigned n = 0; n < sizeof(snapshot); ++n) snapshot[n] = volatile_config[n];
             virtio::Layout layout;
-            if (!virtio::parse(snapshot, bars, layout) ||
+            if (!virtio::parse(snapshot, bars, layout) || !virtio::reviewed_net_layout(layout) ||
                 layout.msix_capability != f.capabilities[pci::msix]) return false;
             // Keep the first provider's MSI-X table in the reviewed BAR1 page.
             // Wider layouts require an explicit acquisition/provider extension.
@@ -1578,7 +1594,11 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
                 return false;
             const auto& region = d.provider->policy->regions[0];
             if (layout.notify.bar != region.bar || layout.notify.offset != region.offset ||
-                layout.notify.bytes != region.bytes) return false;
+                layout.notify.bytes != region.bytes || layout.notify_multiplier != 4 ||
+                layout.common.bar != 4 || layout.common.offset != 0 ||
+                layout.isr.bar != 4 || layout.isr.offset != 0x1000 ||
+                layout.device.bar != 4 || layout.device.offset != 0x2000)
+                return false;
             d.message_table = memory::map_device({f.bars[1]}, 1);
             if (!d.message_table.base || !d.message_registers.initialize_msix(
                 reinterpret_cast<volatile uint16_t*>(config + layout.msix_capability + 2),
@@ -1647,7 +1667,8 @@ bool bootstrap(user::Process& p) {
     return fd == 3;
 }
 
-long service_grant(user::Process& p, uint64_t policy, service_instance::DeviceIdentity exact) {
+long service_grant(user::Process& p, const service_policy::Profile& profile,
+                   service_instance::DeviceIdentity exact) {
     if (!exact.empty() && !exact.valid())
         return -TU_EINVAL;
     const auto epoch = pci::platform_catalog().epoch;
@@ -1656,9 +1677,18 @@ long service_grant(user::Process& p, uint64_t policy, service_instance::DeviceId
     if (!initialized) {
         return -TU_ENODEV; // Physical handoff remains a separate qualification gate.
     }
+    // A compiled profile may cover several hardware backends. Selection still
+    // charges the actual policy and exact catalog identity; restart never moves
+    // to another free device. The caller supplies a trusted controlled-launch
+    // profile, not a userspace device-family selector.
+    const auto eligible = [&](const Device& d) {
+        for (size_t i = 0; i < profile.device_count; ++i)
+            if (profile.devices[i].policy == d.provider->policy) return true;
+        return false;
+    };
     bool available = false;
     for (const auto& d : devices) {
-        available |= d.provider->policy->id == policy && (exact.empty() || d.record == exact.record);
+        available |= eligible(d) && (exact.empty() || d.record == exact.record);
     }
     if (!available) {
         return -TU_ENODEV;
@@ -1672,11 +1702,11 @@ long service_grant(user::Process& p, uint64_t policy, service_instance::DeviceId
         LockedIrq guard(catalog_lock);
         if (!dying(p) && retained < retained_limit && generation != UINT64_MAX) {
             for (unsigned i = 0; i < devices.count; ++i) {
-                if (devices[i].provider->policy->id == policy && !devices[i].grant &&
+                if (eligible(devices[i]) && !devices[i].grant &&
                     (exact.empty() || devices[i].record == exact.record) &&
                     !__atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE)) {
                     g = new (storage) Grant(++generation, i);
-                    if (!user::service_device_charge(p, policy, {epoch, devices[i].record},
+                    if (!user::service_device_charge(p, devices[i].provider->policy->id, {epoch, devices[i].record},
                                                      devices[i].provider->policy->limits,
                                                      g->service_charge)) {
                         g->~Grant();

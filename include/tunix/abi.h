@@ -1,4 +1,7 @@
 #pragma once
+
+// Native descriptor ceiling; storage grows in bounded segments on demand.
+#define TU_OPEN_MAX 1024
 #include <stdint.h>
 #include <stddef.h>
 

@@ -1,7 +1,7 @@
 # Shared events and descriptor waiting
 
 `<tunix/event.h>` provides the native `tunix_wait_events` operation. It waits for
-one shared 64-bit event word together with up to 256 ordinary poll descriptors
+one shared 64-bit event word together with up to TU_OPEN_MAX (1024) ordinary poll descriptors
 and an absolute monotonic deadline. This is a combined wait primitive, not a new
 service registry, message transport, scheduling priority or revocation mechanism.
 
@@ -56,8 +56,8 @@ is no work, `wait(expected, fds, count, deadline, event_ready)` briefly waits us
 the existing qualified event helper, arms kernel notification, and enters the
 combined wait. The kernel rechecks the full sequence after subscription. Producers
 publish payload first, advance the sequence, then wake if the consumer was armed.
-Sequentially consistent arm/publication exchanges close the park transition race.
-A producer that claimed notification must finish it; process loss must also be
+Sequentially consistent arm/sequence operations close the park transition race.
+A producer that observed an armed consumer must finish its notification; process loss must also be
 observable through control lifetime. Thread cancellation inside publication is
 outside this helper's contract. The consumer disarms after the wait returns.
 
@@ -100,3 +100,15 @@ A private worker event does not authorize a multi-provider writable aggregate
 or change the client wire protocol. Dependent request ownership is documented in
 [bounded asynchronous dependencies](service-dependencies.md). Broader cross-trust
 queue integration remains a [future extension](service-notifications-plan.md).
+
+### Armed-state ownership
+
+For the private `SharedEvent`, only its single consumer arms and disarms the
+wake flag. A producer release-publishes its generation, reads the flag and issues
+an advisory futex wake when armed. It must not clear the flag: an older producer
+can be delayed between generation publication and notification, then consume a
+new consumer arm before the new kernel subscription exists. Later publications
+would then omit their wake. Duplicate wake syscalls are safe; the kernel retains
+subscription readiness. The combined kernel wait also rechecks the pinned full
+counter at its final park boundary. The native event tests cover the delayed
+notification ordering and sixteen concurrent consumers with a completion aggregate.

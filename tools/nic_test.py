@@ -56,6 +56,24 @@ def verify_idle(text, owners):
     return result
 
 
+def verify_nic_groups(text, cpus, expected):
+    instances = {}
+    for backend, size, groups, identity in re.findall(
+            r'nic: backend=(e1000e|virtio-net) DMA-bytes=(\d+) queue-pairs=(\d+) instance=(\d+)', text):
+        size, groups, identity = map(int, (size, groups, identity))
+        if identity in instances or groups != (expected if backend == 'virtio-net' else 1):
+            raise RuntimeError('incorrect or duplicate NIC group negotiation')
+        instances[identity] = {'backend': backend, 'groups': groups, 'DMA_bytes': size, 'workers': {}}
+    for identity, group, cpu in re.findall(r'nic: instance=(\d+) queue=(\d+) cpu=(\d+) placement verified', text):
+        identity, group, cpu = map(int, (identity, group, cpu))
+        if identity not in instances or group >= instances[identity]['groups'] or cpu >= cpus or group in instances[identity]['workers']:
+            raise RuntimeError('invalid NIC worker placement')
+        instances[identity]['workers'][group] = cpu
+    if not instances or any(len(row['workers']) != row['groups'] for row in instances.values()):
+        raise RuntimeError('incomplete NIC worker placement')
+    return instances
+
+
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + ('-multi' if args.multi else '') + ('-engines' if args.multi_unit else '')
@@ -76,7 +94,12 @@ def run(args):
     info_sent = False
     with tempfile.TemporaryDirectory(prefix='tunix-nic-') as work:
         # A connected stream uses QEMU's four-byte network-order length framing.
-        pairs = [socket.socketpair() for _ in range(2 if args.multi else 1)]
+        if args.queues:
+            from nic_tap import create
+            pairs = [create(port, args.queues if args.nic_model == 'virtio' or port else 1)
+                     for port in range(2 if args.multi else 1)]
+        else:
+            pairs = [socket.socketpair() for _ in range(2 if args.multi else 1)]
         hosts = [pair[0] for pair in pairs]
         host, guest = pairs[0]
         qmp, qtest = Path(work) / 'qmp', Path(work) / 'qtest'
@@ -102,6 +125,16 @@ def run(args):
             command += ['-device', 'pcie-root-port,id=rp3,bus=pcie.0,addr=4,chassis=3',
                         '-device', 'e1000e,id=nic1,bus=rp3,addr=0,romfile=,mac=52:54:00:12:34:57,netdev=wire1',
                         '-netdev', f'socket,id=wire1,fd={pairs[1][1].fileno()}']
+        if args.queues:
+            for index, part in enumerate(command):
+                if part.startswith('socket,id=wire'):
+                    port = 1 if part.startswith('socket,id=wire1,') else 0
+                    fds = ':'.join(str(fd) for fd in pairs[port][1].fds)
+                    command[index] = f'tap,id=wire{port if port else ""},fds={fds},vhost=off'
+        if args.nic_model != 'e1000e':
+            for index, part in enumerate(command):
+                if part.startswith('e1000e,id=') and (args.nic_model == 'virtio' or 'id=nic1,' in part):
+                    command[index] = part.replace('e1000e,', f'virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq={"on" if args.queues else "off"},vectors=2,', 1)
         if args.normal:
             for device in ('pcie-root-port,id=rp1,bus=pcie.0,addr=2,chassis=1',
                            'pcie-pci-bridge,id=bridge1,bus=rp1',
@@ -111,7 +144,7 @@ def run(args):
             command += ['-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1']
         (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2) + '\n')
         with (args.output / (label + '.stderr')).open('w') as error:
-            process = subprocess.Popen(command, pass_fds=tuple(pair[1].fileno() for pair in pairs), stderr=error, stdout=error)
+            process = subprocess.Popen(command, pass_fds=tuple(fd for pair in pairs for fd in (pair[1].fds if args.queues else [pair[1].fileno()])), stderr=error, stdout=error)
             for _, peer in pairs:
                 peer.close()
             try:
@@ -141,6 +174,14 @@ def run(args):
                             if len(pending) < size + 4:
                                 break
                             frame = bytes(pending[4:4 + size]); del pending[:4 + size]
+                            # OVMF has a built-in virtio network driver and can
+                            # emit firmware discovery frames even with a blank
+                            # option ROM. They precede protected Tunix ownership.
+                            # Keep strict packet validation after driver startup.
+                            if args.uefi and args.nic_model != 'e1000e' and (
+                                    not serial.exists() or b'normal runtime ready units=' not in serial.read_bytes()):
+                                frames.append({'port': port, 'firmware': True, 'tx': frame.hex()})
+                                continue
                             mac = bytes.fromhex('525400123456' if port == 0 else '525400123457')
                             if args.multi and frame[12:14] in (b'\x08\x00', b'\x08\x06'):
                                 is_udp = udp[port].handles(frame)
@@ -150,6 +191,15 @@ def run(args):
                                     host.sendall(struct.pack('!I', len(response)) + response)
                                     if is_udp:
                                         frames.append({'port': port, 'udp': True, 'tx': frame.hex(), 'rx': response.hex()})
+                                continue
+                            if args.multi and frame[12:14] == b'\x88\xb8':
+                                group = frame[14]
+                                if size != 128 or frame[6:12] != mac or group >= (args.queues or 1) or any(
+                                        frame[j] != (j + group) % 256 for j in range(15, size)):
+                                    raise RuntimeError('invalid per-group qualification packet')
+                                response = frame[6:12] + frame[:6] + frame[12:]
+                                host.sendall(struct.pack('!I', size) + response)
+                                frames.append({'port': port, 'group': group, 'tx': frame.hex(), 'rx': response.hex()})
                                 continue
                             if args.multi and frame[12:14] == b'\x88\xb7':
                                 if size != 128 or frame[6:12] != mac or frame[:6] != bytes.fromhex('020000000002') or frame[14:] != bytes([0x55]) * 114:
@@ -240,6 +290,16 @@ def run(args):
                                          'nic-test: stale scope refused and fresh live-process delegation passed',
                                          'drops=8 peak-TX=4',
                                          'nic-test: UDP lifecycle, timeouts, rights, quota and exec passed']
+                        groups = min(args.expected_groups, args.queues or 1)
+                        nic_groups = verify_nic_groups(text, args.cpus, groups)
+                        if groups > 1:
+                            for port in range(len(hosts)):
+                                if args.nic_model == 'mixed' and port == 0:
+                                    continue
+                                observed = {f['group'] for f in frames if f.get('port') == port and 'group' in f}
+                                if observed != set(range(groups)):
+                                    raise RuntimeError('missing actual RX/TX exchange on a negotiated group')
+                        (args.output / (label + '.nic-groups.json')).write_text(json.dumps(nic_groups, indent=2) + '\n')
                         if any(marker not in text for marker in required) or text.count('pci: provider acquired epoch=') != (len(hosts) if args.normal else 2):
                             raise RuntimeError('missing live ownership/remapping evidence')
                         if args.multi and starvation_counts != [12, 8]:
@@ -253,6 +313,10 @@ def run(args):
                                 raise RuntimeError('missing UDP lifecycle qualification')
                             for peer, count in zip(tcp, (2, 1)):
                                 peer.verify(count)
+                            if text.count('network direct: repeated whole-provider stop/resume passed') != 2:
+                                raise RuntimeError('missing complete provider stop/resume qualification')
+                            if text.count('network direct: grouped owner lanes, 40 members and independent revocation passed') != 2:
+                                raise RuntimeError('missing multiplexed direct group qualification')
                             if text.count('network direct: shared/copy, metadata faults, signals, fork/clone, rights and retirement passed') != 2:
                                 raise RuntimeError('missing direct socket qualification')
                             if text.count('network TCP: live stream, transactional accept/read, half-close and refusal passed') != 2:
@@ -289,10 +353,13 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     uefi.arguments(parser)
     parser.add_argument('--normal', action='store_true')
+    parser.add_argument('--nic-model', choices=['e1000e', 'virtio', 'mixed'], default='e1000e')
+    parser.add_argument('--queues', type=int, choices=[1, 2, 4, 8, 16], help='real multiqueue TAP; requires unshare -Urn')
     parser.add_argument('--multi', action='store_true')
     parser.add_argument('--multi-unit', action='store_true')
     parser.add_argument('--cpus', type=int, choices=[2, 4, 8, 16], default=2)
     parser.add_argument('--owners', type=int, choices=[1, 2, 4, 8, 16])
+    parser.add_argument('--expected-groups', type=int, choices=[1, 2, 4, 8, 16], default=1)
     parser.add_argument('--interactive', action='store_true')
     parser.add_argument('--tcp-peer', choices=['scripted', 'linux', 'freebsd'], default='scripted')
     parser.add_argument('--tcp-peer-directory', type=Path, default=Path('build/network-peers'))
@@ -307,4 +374,6 @@ if __name__ == '__main__':
         parser.error('--owners requires --multi')
     if args.tcp_peer != 'scripted' and not args.multi:
         parser.error('--tcp-peer requires --multi')
+    if args.queues and (args.nic_model == 'e1000e' or not args.normal or args.tcp_peer != 'scripted'):
+        parser.error('--queues requires normal virtio/mixed scripted-peer profile')
     run(args)

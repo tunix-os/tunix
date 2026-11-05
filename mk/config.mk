@@ -108,9 +108,37 @@ ifeq ($(IOMMU_USER_LAB),1)
 $(error PCI_INTX_TEST excludes IOMMU_USER_LAB)
 endif
 endif
+# Reviewed modern NIC capacity; actual negotiation may fall back to one pair.
+# Runtime worker integration opts into larger values explicitly during N7.
+NIC_QUEUE_PAIRS ?= 1
+ifeq ($(filter $(NIC_QUEUE_PAIRS),1 2 4 8 16),)
+$(error NIC_QUEUE_PAIRS must be 1, 2, 4, 8 or 16)
+endif
+CPPFLAGS += -DTUNIX_NIC_QUEUE_PAIRS=$(NIC_QUEUE_PAIRS)
 NIC_BOOT_TEST ?= 0
 NIC_MULTI_TEST ?= 0
 NETWORK_OWNERS ?= 2
+# Explicit comparison knobs; production defaults change only after measurement.
+NETWORK_DIRECT_SPINS ?= 1
+NIC_BATCH ?= 0
+NETWORK_CHECKSUM_AVX2 ?= 1
+ifeq ($(filter $(NETWORK_DIRECT_SPINS),1 4 8 32 128),)
+$(error NETWORK_DIRECT_SPINS must be 1, 4, 8, 32 or 128)
+endif
+ifeq ($(filter $(NIC_BATCH),0 1),)
+$(error NIC_BATCH must be 0 or 1)
+endif
+ifeq ($(filter $(NETWORK_CHECKSUM_AVX2),0 1),)
+$(error NETWORK_CHECKSUM_AVX2 must be 0 or 1)
+endif
+NETWORK_BENCHMARK ?= 0
+NETWORK_BENCH_WAIT ?= 3
+ifeq ($(filter $(NETWORK_BENCHMARK),0 1),)
+$(error NETWORK_BENCHMARK must be 0 or 1)
+endif
+ifeq ($(filter $(NETWORK_BENCH_WAIT),0 1 3 4),)
+$(error NETWORK_BENCH_WAIT must be AUTO=0, PARK=1, MWAITX=3 or WAITPKG=4)
+endif
 ifeq ($(filter $(NETWORK_OWNERS),1 2 4 8 16),)
 $(error NETWORK_OWNERS must be 1, 2, 4, 8 or 16)
 endif

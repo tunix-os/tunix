@@ -65,6 +65,7 @@ void Pool::self_test() {
     memory::drain_frame_caches();
     const auto baseline = memory::pages.free_pages();
     unsigned runs = 0;
+    bool grouped = false;
     auto run = [&](size_t frames, size_t metadata, Failure failure) {
         auto* storage = memory::allocate(sizeof(user::Process), alignof(user::Process));
         check(storage);
@@ -81,7 +82,13 @@ void Pool::self_test() {
         file->flags = TU_O_RDWR;
         const auto fd = vfs::install_reference(*process->files, *file, false);
         check(fd >= 0);
-        Pool pool(backend);
+        auto policy = backend;
+        if (grouped)
+            policy.group_lane = [](const vfs::File&, unsigned& lane) -> unsigned {
+                lane = 1;
+                return 2;
+            };
+        Pool pool(policy);
         pool.test_no_backing_ = failure == Failure::backing;
         state.owner = failure != Failure::owner;
         state.attach = failure != Failure::attach;
@@ -144,20 +151,23 @@ void Pool::self_test() {
         ++runs;
         return result == 0;
     };
-    for (unsigned kind = 0; kind < 2; ++kind) {
-        bool succeeded = false;
-        for (size_t budget = 0; budget < 128; ++budget)
-            if (run(kind == 0 ? budget : SIZE_MAX, kind == 1 ? budget : SIZE_MAX,
-                    Failure::none)) {
-                succeeded = true;
-                break;
-            }
-        check(succeeded);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        grouped = mode != 0;
+        for (unsigned kind = 0; kind < 2; ++kind) {
+            bool succeeded = false;
+            for (size_t budget = 0; budget < 128; ++budget)
+                if (run(kind == 0 ? budget : SIZE_MAX, kind == 1 ? budget : SIZE_MAX,
+                        Failure::none)) {
+                    succeeded = true;
+                    break;
+                }
+            check(succeeded);
+        }
+        constexpr Failure failures[]{Failure::backing, Failure::owner,    Failure::attach,
+                                     Failure::copyout, Failure::activate, Failure::detach};
+        for (const auto failure : failures)
+            run(SIZE_MAX, SIZE_MAX, failure);
     }
-    constexpr Failure failures[]{Failure::backing, Failure::owner, Failure::attach,
-                                  Failure::copyout, Failure::activate, Failure::detach};
-    for (const auto failure : failures)
-        run(SIZE_MAX, SIZE_MAX, failure);
     memory::trim_heap();
     memory::drain_frame_caches();
     check(memory::pages.free_pages() == baseline);

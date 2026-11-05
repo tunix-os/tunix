@@ -17,7 +17,11 @@ template <class Wire> struct StreamAdapter {
 
     static bool await(tunix_service_control_page* control, const typename Wire::Response* response,
                       uint32_t sequence) {
-        for (unsigned spin = 0; spin < 128 && opened(control) &&
+        constexpr unsigned attempts = [] {
+            if constexpr (requires { Wire::spin_count; }) return Wire::spin_count;
+            else return 128u;
+        }();
+        for (unsigned spin = 0; spin < attempts && opened(control) &&
                                 __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) != sequence;
              ++spin)
             tunix::sync::brief_wait(const_cast<uint32_t*>(&response->sequence),

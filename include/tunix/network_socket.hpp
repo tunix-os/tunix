@@ -90,7 +90,7 @@ namespace network::socket {
  * No application pointer, PID-selected authority or shared mapping is accepted. */
 constexpr unsigned maximum_payload = 8192;
 enum class Control : unsigned {
-    bind_provider,  ///< Signed network role enrolls its exact process incarnation.
+    bind_provider,  ///< Signed role enrolls exact incarnation; scope=1/2/4/8/16 owners (0=legacy two).
     next,           ///< Nonblocking fetch of a copied command or prepaid final release.
     reply,          ///< Complete one exact request; does not accept caller pointers.
     readiness,      ///< Ordered level-state publication for one provider endpoint.

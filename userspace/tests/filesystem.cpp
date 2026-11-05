@@ -276,14 +276,14 @@ extern "C" void filesystem_tests() {
     child = fork();
     REQUIRE(child >= 0);
     if (!child) {
-        int descriptors[256], count = 0;
-        while (count < 256) {
+        int descriptors[TU_OPEN_MAX], count = 0;
+        while (count < TU_OPEN_MAX) {
             const int next = open("/dev/null", O_RDONLY);
             if (next < 0)
                 break;
             descriptors[count++] = next;
         }
-        REQUIRE(errno == EMFILE && count < 256);
+        REQUIRE(errno == EMFILE && count < TU_OPEN_MAX);
         REQUIRE(open("/mnt/work/no-fd", O_CREAT | O_WRONLY, 0600) == -1 && errno == EMFILE);
         REQUIRE(open("/mnt/work/inherit/file", O_WRONLY | O_TRUNC) == -1 && errno == EMFILE);
         for (int i = 0; i < count; ++i)

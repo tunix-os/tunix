@@ -44,7 +44,7 @@ struct Adapter {
  */
 template <size_t Count> class Dispatcher {
     static_assert(Count && Count <= 8);
-    static constexpr unsigned descriptors = 256;
+    static constexpr unsigned descriptors = TU_OPEN_MAX;
 
     struct Cache {
         void* controls[descriptors]{};

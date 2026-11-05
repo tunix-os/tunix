@@ -7,8 +7,10 @@ namespace {
 constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input, Role::compatibility, Role::stream, Role::network};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
-constexpr DeviceRule nic_devices[]{{&device::nic::policy, device::nic::policy.limits}};
-constexpr Budget nic_budget{1, 32768, 1, 1, 0};
+constexpr DeviceRule nic_devices[]{
+    {&device::nic::policy, device::nic::policy.limits},
+    {&device::nic::virtio_policy, device::nic::virtio_policy.limits}};
+constexpr Budget nic_budget{1, device::nic::virtio_policy.limits.dma_bytes, 1, 1, 0};
 constexpr Launch launches[]{
     {Role::network, 7, 7, 0077, "/bin/network-srv", "--service-bootstrap", "--service-provider",
      "network", 0},
@@ -48,11 +50,11 @@ constexpr Profile profiles[]{
      service_image::policy_abi,
      4, // Two reviewed NICs, each with retained-instance/replacement headroom.
      nic_budget,
-     {4, 131072, 4, 4, 0},
+     {4, 4 * device::nic::virtio_policy.limits.dma_bytes, 4, 4, 0},
      nullptr,
      0,
      nic_devices,
-     1,
+     2,
      nullptr,
      0},
 };

@@ -2147,7 +2147,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return -TU_EAGAIN;
     }
     if (endpoint) {
-        auto error = hardware ? device::service_grant(*child, entry->device_policy, restart_device) : 0;
+        auto error = hardware ? device::service_grant(*child, *service_policy::lookup(role), restart_device) : 0;
         if (provider) {
             // Device launches occupy slot zero with their operating handle.
             // Software providers receive an inert stdin so the common private

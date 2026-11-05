@@ -504,6 +504,12 @@ void deliver_signals(x86::InterruptFrame& frame) {
         tunix_siginfo info{};
         {
             LockedIrq guard(p.tasks_lock);
+            // A sibling may have initiated a process stop/exit after our outer
+            // check. Those transitions publish interrupt_requested under this
+            // same lock. Never erase their wake: we could otherwise enter an
+            // indefinite syscall wait and prevent whole-process quiescence.
+            if (p.stopped || p.dying || task.terminate)
+                continue;
             __atomic_store_n(&task.thread->interrupt_requested, false, __ATOMIC_RELEASE);
             const auto pending = (task.pending | p.pending) & ~task.mask;
             if (pending) {

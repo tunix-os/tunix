@@ -7,6 +7,7 @@
 
 namespace kernel::device {
 const Provider& e1000e_provider();
+const Provider& virtio_net_provider();
 
 namespace {
 bool edu_quiescent(volatile uint32_t* words) {
@@ -59,7 +60,7 @@ bool edu_pending(volatile uint32_t* words) {
     return words[0x24 / 4] != 0;
 }
 
-bool unsupported(volatile uint32_t*) {
+bool unsupported(volatile uint32_t*, uint64_t) {
     return false;
 }
 
@@ -75,6 +76,9 @@ const Provider edu_provider{&edu::policy, 1u << 20,     1,           edu_quiesce
 const Provider* reviewed_provider(const pci::Function& function) {
     if ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && matches(nic::policy, function)) {
         return &e1000e_provider();
+    }
+    if ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && matches(nic::virtio_policy, function)) {
+        return &virtio_net_provider();
     }
     return matches(edu::policy, function) ? &edu_provider : nullptr;
 }

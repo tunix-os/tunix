@@ -125,8 +125,11 @@ public:
         }
         uint8_t snapshot[header_bytes + max_frame];
         memcpy(snapshot, arena_ + rx_data + done.slot * buffer_bytes, done.length);
-        const bool valid = done.length >= header_bytes + 14 && !snapshot[0] && !snapshot[1] &&
-                           snapshot[10] == 1 && !snapshot[11];
+        // No MRG_RXBUF: one private descriptor is the entire packet. Some
+        // QEMU versions leave num_buffers unwritten on this path despite the
+        // modern spec's required value of one. Ignore that field here; never
+        // use it to consume another completion or to enlarge the checked lease.
+        const bool valid = done.length >= header_bytes + 14 && !snapshot[0] && !snapshot[1];
         if (!post(done.slot)) {
             failed_ = true;
             return Receive::corrupt;
@@ -135,6 +138,13 @@ public:
             return Receive::malformed;
         length = done.length - header_bytes;
         memcpy(output, snapshot + header_bytes, length);
+        // Virtual backends may omit Ethernet's minimum-frame padding (notably
+        // Linux TAP ARP replies). Normalize here to the common NIC contract;
+        // never expose stale DMA bytes as padding or reject a valid short frame.
+        if (length < 60) {
+            memset(static_cast<uint8_t*>(output) + length, 0, 60 - length);
+            length = 60;
+        }
         return Receive::frame;
     }
 

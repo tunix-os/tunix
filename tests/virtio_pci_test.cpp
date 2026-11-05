@@ -40,6 +40,13 @@ int main() {
     Layout layout{};
     fixture(c);
     assert(parse(c, bars, layout) && layout.notify.offset == 0x3000);
+    assert(reviewed_net_layout(layout));
+    auto changed = layout;
+    changed.notify_multiplier = 0;
+    assert(!reviewed_net_layout(changed));
+    changed = layout;
+    changed.common.offset = 4;
+    assert(!reviewed_net_layout(changed));
     uint32_t offset;
     assert(notify_offset(layout, 1023, offset) && offset == 4092);
     assert(!notify_offset(layout, 1024, offset));

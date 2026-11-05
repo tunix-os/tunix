@@ -133,6 +133,8 @@ private:
     Mac mac_{};
     Routes routes_{};
     Neighbors<> neighbors_{};
+    void* reassembled_context_{};
+    void (*reassembled_error_)(void*, Bytes){};
     Reassembly<> fragments_{};
     Frames frames_{};
     uint64_t now_{}, refill_{};
@@ -673,7 +675,32 @@ public:
         return Send::accepted;
     }
 
-    void receive(Bytes bytes) {
+    /** Owner-thread hook for a fully validated reassembled ICMP error. Other
+     * owners of this same immutable attachment may check their private recent-
+     * output records. The hook must copy before returning; assembly is borrowed. */
+    void reassembled_errors(void* context, void (*input)(void*, Bytes)) {
+        reassembled_context_ = context; reassembled_error_ = input;
+    }
+
+    // Trusted attachment-scoped delivery, after another owner admitted L2 and
+    // completed reassembly. Recheck L3 and only admit complete ICMP errors;
+    // ordinary external ingress must still enter through receive().
+    void receive_reassembled_error(Bytes bytes) {
+        IPv4 ip;
+        if (!active_ || ipv4(bytes, ip) != Decode::okay || ip.more_fragments || ip.fragment_offset ||
+            ip.destination != interface_.address || !valid_source(ip.source) || ip.protocol != 1 ||
+            ip.payload.size < 8 || (ip.payload.data[0] != 3 && ip.payload.data[0] != 11 && ip.payload.data[0] != 12))
+            return;
+        deliver(ip, false);
+    }
+
+    bool partition_ids(unsigned index, unsigned count) {
+        return fragment_ids_.partition(index, count);
+    }
+
+    // Passive copies of ARP update owner-local caches but do not duplicate the
+    // interface's reply. All Ethernet/ARP admission checks below still apply.
+    void receive(Bytes bytes, bool passive_arp = false) {
         if (!active_)
             return;
         ++stats.received;
@@ -705,7 +732,7 @@ public:
             if (request.operation == 1) {
                 if (request.sender_ip)
                     neighbors_.learn(request.sender_ip, request.sender, now_, true);
-                if (token())
+                if (!passive_arp && token())
                     arp_frame(request.sender_ip, &request.sender);
             } else if (frame.destination == mac_ && request.target == mac_ && request.sender_ip)
                 neighbors_.learn(request.sender_ip, request.sender, now_, false);
@@ -737,8 +764,13 @@ public:
             if (result == Reassembly<>::Result::complete) {
                 ++stats.fragment_complete;
                 IPv4 reassembled;
-                if (ipv4({assembly_, size}, reassembled) == Decode::okay)
+                if (ipv4({assembly_, size}, reassembled) == Decode::okay) {
                     deliver(reassembled, false);
+                    if (reassembled_error_ && reassembled.protocol == 1 && reassembled.payload.size >= 8 &&
+                        (reassembled.payload.data[0] == 3 || reassembled.payload.data[0] == 11 ||
+                         reassembled.payload.data[0] == 12))
+                        reassembled_error_(reassembled_context_, {assembly_, size});
+                }
             } else if (result != Reassembly<>::Result::pending)
                 ++stats.dropped;
         } else

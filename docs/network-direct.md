@@ -6,11 +6,18 @@ and poll aggregation. There is no provider-supplied executable code or automatic
 library loading. [Network contexts](network-udp.md) select an exact provider;
 [common dispatch](service-dispatch.md) owns enrollment and revocation.
 
+Grouped owner lanes use direct-interface ID 4. The old per-socket layout's ID 3
+is permanently retired and enrollment returns ENOTSUP before any mapping or
+request publication. Older libc therefore retains syscall fallback; new libc also
+falls back on kernels without ID 4. Native socket syscall layouts are unchanged.
+Interface IDs identify wire contracts, not authority.
+
 ## Data path
 
 `TU_INTERFACE_NETWORK` enrolls an existing Internet socket description. The
 kernel publishes its kind, rights, flags and addresses in a read-only control
-page. The client writes a request page; the provider writes a response page.
+record. A process/provider group shares one request/response lane per logical
+socket owner. The client writes requests; the provider writes responses.
 Neither side can change the other's page or replace the control metadata.
 The shared protocol is defined in `include/tunix/network_direct.hpp`.
 
@@ -25,8 +32,10 @@ TCP may return a short count; callers must already handle partial stream I/O.
 
 Owner workers copy request bytes into private storage before validating lengths,
 counts, flags and operation. Kernel-only attachment commands bind immutable
-endpoint/cookie/incarnation identities and mapping addresses. Shared requests
-cannot choose another socket, issue control operations or supply pointers.
+endpoint/cookie/incarnation identities and mapping addresses. A shared request
+selects a kernel-admitted membership of that exact lane, never an arbitrary socket
+ID, another group, a control operation or a pointer. Completion echoes membership
+identity as well as the lane sequence.
 Kernel broker request IDs and owner-generated direct IDs occupy disjoint ranges.
 An owner handles at most one batch per binding per turn, preserving bounded NIC,
 timer and mediated-command work. Protocol state stays on the socket's owner,
@@ -64,11 +73,27 @@ mutex, so it can release that wait.
 
 ## Lifetime and authority
 
-Each provider owner has 32 bounded ledger slots; the common kernel pool admits
-32 live network bindings system-wide. Existing retained-region quotas still apply.
-Exhaustion falls back to copied I/O. There is no userspace allocation on the warm direct
-client path or during direct provider request processing. Lifecycle RPC uses a prepaid
-kernel envelope so retirement can proceed without heap allocation.
+The kernel retains at most 32 application/provider groups and 2048 live network
+memberships, with member records allocated in 32-entry segments. Each group has
+up to 512 append-only control records and 1/2/4/8/16 owner lanes, fixed by the signed
+provider's startup declaration. It consumes three VM regions per peer: 32 KiB of
+read-only control storage plus separate request and response arrays of one page
+per lane. Only the kernel publishes the record and lane addresses. Owners admit
+up to 512 direct memberships in dynamically allocated 32-entry ledger segments.
+
+Closing or attenuating one socket closes its control record and coordinates its
+individual service detach. The record never reopens or names another socket;
+other memberships retain their rights. The last membership retires all group
+mappings with the common prepaid inert-backing protocol. An uncertain detach
+also refuses new membership in that group. Exhausted control records or retained
+regions select copied I/O rather than reuse an exposed address.
+
+Warm direct I/O and retirement allocate nothing. A published unknown operation
+retains its lane's busy credit: other members of that lane fall back before
+publication. Releasing one membership does not reset this shared credit. Once
+all group memberships retire, a fresh group has fresh lanes. No request is
+replayed to recover capacity. Lifecycle RPC uses a prepaid message envelope;
+broker capacity is separately bounded.
 
 FD close/replacement, attenuation, F_SETFL, exec and process retirement use the
 common registry. Fork inherits permanently closed mappings at the same addresses;
@@ -100,7 +125,8 @@ the full host suite, native userspace, required/AUTO/masked service profiles,
 stream/terminal regressions and ext2-root coverage after binding changes.
 This remains functional qualification: worker polling, readiness publication and
 completion parking can enter the kernel. No zero-syscall, throughput or physical
-NIC performance claim follows from shared pages; N7 covers performance work.
+NIC performance claim follows from shared pages; see
+[network measurements](network-benchmark.md) for the separately qualified results.
 
 The final N6 run passed all of these gates on the Ryzen 9950X, including the eight
 platform profiles and both OS peers. Results are indexed in

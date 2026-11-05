@@ -65,6 +65,7 @@ public:
         return SharedEvent{*state_}.publish();
     }
 
+
     // Capture BEFORE looking at queues, including terminal response records.
     // A publication between that scan and wait must cause immediate reinspection.
     int prepare_scan() {

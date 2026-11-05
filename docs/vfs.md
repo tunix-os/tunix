@@ -149,8 +149,8 @@ Checked transfer adapters keep raw user pointers out of backends. A failed
 terminal copy leaves its staged input available; failed directory copying does
 not advance that entry's cookie. Character devices reject lseek with ESPIPE.
 Creation/truncation on immutable mounts fails with EROFS. Pathnames (including exec) are limited to 4095
-bytes, components to 255 bytes, and tables to 256 descriptors
-(32 inline slots, doubling on demand).
+bytes, components to 255 bytes, and tables to `TU_OPEN_MAX=1024` descriptors
+(32 inline slots, additional 32-slot segments allocated on demand).
 Tunix's fixed-width stat, dirent and termios layouts are not Linux binary ABI.
 Filesystem ABI v2 expands the fixed directory record; rebuild native applications.
 
@@ -175,10 +175,10 @@ the shared status flags even if another duplicate has lost that right.
 
 Rights are checked together with acquisition of an owning operation pin under
 the table lock. Restrictions and close do not revoke operations already admitted.
-No slot/array pointer survives unlocking. Growth allocates/initializes replacement
-storage outside that lock, rechecks capacity, transfers slot ownership under the
-lock and frees displaced storage afterward. Failed allocation leaves slots and
-references unchanged. The per-table ceiling is 256; no bitmap shift depends on
+No slot reference survives unlocking. Growth prepares missing segments outside
+the lock and publishes them after rechecking capacity. Existing slots never move;
+a racing grower discards unused preparation after unlocking. Partial allocation
+failure leaves publication and references unchanged. The ceiling is 1024; no bitmap shift depends on
 FD width. Descriptor flags now live with each entry.
 
 Without explicit capability mode, global paths remain accessible and LOOKUP

@@ -8,7 +8,7 @@ namespace raw_nic::virtio {
  * protected provider; this helper never maps memory, programs MSI-X, resets the
  * device or decides that DMA has retired. One driver worker owns each instance.
  * No indirect, packed, in-order or event-index features are negotiated here.
- * See docs/network-scaling-work.md for the provider integration still required.
+ * See docs/nic.md for protected provider setup and retirement.
  */
 template <unsigned Size> class SplitQueue {
     static_assert(Size >= 2 && Size <= 32768 && !(Size & (Size - 1)));

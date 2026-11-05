@@ -26,8 +26,16 @@ public:
             return false;
         const auto tail = __atomic_load_n(&tail_, __ATOMIC_RELAXED);
         const auto head = __atomic_load_n(&head_, __ATOMIC_ACQUIRE);
-        if (tail - head >= Capacity)
+        if (tail - head >= Capacity) {
+#if TUNIX_NETWORK_BENCHMARK
+            ++pressure_;
+#endif
             return false;
+        }
+#if TUNIX_NETWORK_BENCHMARK
+        ++publications_;
+        if (tail - head + 1 > peak_) peak_ = tail - head + 1;
+#endif
         slots_[tail & (Capacity - 1)] = static_cast<T&&>(value);
         __atomic_store_n(&tail_, tail + 1, __ATOMIC_RELEASE);
         return true;
@@ -61,7 +69,17 @@ public:
                    __atomic_load_n(&tail_, __ATOMIC_ACQUIRE);
     }
 
+#if TUNIX_NETWORK_BENCHMARK
+    // Read only after producer and consumer have joined. Pressure counts failed
+    // publications, not necessarily dropped packets (callers may retry).
+    struct Statistics { uint64_t publications, pressure, peak; };
+    Statistics statistics() const { return {publications_, pressure_, peak_}; }
+#endif
+
 private:
+#if TUNIX_NETWORK_BENCHMARK
+    uint64_t publications_{}, pressure_{}, peak_{};
+#endif
     alignas(64) uint64_t head_;
     alignas(64) uint64_t tail_;
     alignas(64) bool closed_{};

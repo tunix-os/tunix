@@ -2112,7 +2112,7 @@ test-network-tcp-freebsd: nic-multi-images prepare-network-freebsd-peer
 test: test-network-direct
 test-network-direct: $(BUILD_DIR)/tests/network_direct_test
 	$<
-$(BUILD_DIR)/tests/network_direct_test: tests/network_direct_test.cpp userspace/services/network/direct/owner.hpp include/tunix/network_direct.hpp include/tunix/network_socket.hpp include/tunix/service_io.h
+$(BUILD_DIR)/tests/network_direct_test: tests/network_direct_test.cpp userspace/services/network/direct/owner.hpp userspace/services/owner_storage.hpp include/tunix/network_direct.hpp include/tunix/network_socket.hpp include/tunix/service_io.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2186,3 +2186,62 @@ test-device-provider-bar: $(BUILD_DIR)/tests/device_provider_bar_test
 $(BUILD_DIR)/tests/device_provider_bar_test: tests/device_provider_bar_test.cpp kernel/include/kernel/device_provider.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-segmented-slots
+test: test-segmented-slots
+test-segmented-slots: $(BUILD_DIR)/tests/segmented_slots_test
+	$<
+$(BUILD_DIR)/tests/segmented_slots_test: tests/segmented_slots_test.cpp kernel/include/kernel/segmented_slots.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -Ikernel/include -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+# Real multiqueue TAP traffic in a temporary, unprivileged network namespace.
+# Builds and all host work remain on the host; no host interfaces/routes change.
+NIC_MQ_MODEL ?= mixed
+NIC_TEST_QUEUES ?= $(NETWORK_OWNERS)
+.PHONY: test-nic-mq test-nic-mq-uefi
+test-nic-mq test-nic-mq-uefi:
+	$(MAKE) nic-multi-images NIC_QUEUE_PAIRS="$(NIC_TEST_QUEUES)"
+	unshare -Urn env PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --multi --owners "$(NETWORK_OWNERS)" --cpus "$(NIC_TEST_CPUS)" --nic-model "$(NIC_MQ_MODEL)" --queues "$(NIC_TEST_QUEUES)" --expected-groups "$(NIC_TEST_QUEUES)" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(NIC_TEST_MULTI_UNIT)),--multi-unit) $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-multi/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-multi/mq-results"
+
+.PHONY: network-benchmark-images
+network-benchmark-images: check-qemu
+	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/network-benchmark" IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 NIC_LAB=0 NIC_BOOT_TEST=0 NIC_MULTI_TEST=0 NETWORK_BENCHMARK=1 NIC_QUEUE_PAIRS="$(NETWORK_OWNERS)" PERF_TESTS=1 SELF_TESTS=0 SCHED_DEBUG=0 BASH=0
+
+.PHONY: test-network-benchmark-runner
+test: test-network-benchmark-runner
+test-network-benchmark-runner:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/network_benchmark_test.py
+
+NETWORK_BENCH_VCPU_CPUS ?= 1,2
+NETWORK_BENCH_HELPER_CPUS ?= 0,8,16,24
+NETWORK_BENCH_BACKEND ?= mwaitx
+NETWORK_BENCH_VENDOR ?= amd
+NETWORK_BENCH_OUTPUT ?= $(BUILD_DIR)/network-benchmark/results
+.PHONY: benchmark-network
+benchmark-network: network-benchmark-images $(BUILD_DIR)/network-benchmark-peer
+	unshare -Urn env PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/network_benchmark.py --disk "$(BUILD_DIR)/network-benchmark/images/tunix.img" --peer "$(BUILD_DIR)/network-benchmark-peer" --owners "$(NETWORK_OWNERS)" --vcpu-cpus "$(NETWORK_BENCH_VCPU_CPUS)" --helper-cpus "$(NETWORK_BENCH_HELPER_CPUS)" --require-backend "$(NETWORK_BENCH_BACKEND)" --vendor "$(NETWORK_BENCH_VENDOR)" --output "$(NETWORK_BENCH_OUTPUT)"
+
+$(BUILD_DIR)/network-benchmark-peer: tools/network_benchmark_peer.c
+	@mkdir -p "$(@D)"
+	$(CC) -O2 -Wall -Wextra -Werror -pthread "$<" -o "$@"
+
+# Native host checksum qualification uses the admitted userspace AVX2 baseline.
+.PHONY: test-network-checksum-avx2
+test: test-network-checksum-avx2
+test-network-checksum-avx2: $(BUILD_DIR)/tests/network_internet_avx2_test
+	$<
+$(BUILD_DIR)/tests/network_internet_avx2_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp $(wildcard userspace/services/network/internet/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -DTUNIX_NETWORK_CHECKSUM_AVX2=1 -mavx2 -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+NETWORK_CHECKSUM_CPU ?= 1
+.PHONY: benchmark-network-checksum
+benchmark-network-checksum: $(BUILD_DIR)/network-checksum-reference $(BUILD_DIR)/network-checksum-avx2
+	@for repeat in 1 2 3 4 5; do \
+	  taskset -c "$(NETWORK_CHECKSUM_CPU)" "$(BUILD_DIR)/network-checksum-reference" || exit $$?; \
+	  taskset -c "$(NETWORK_CHECKSUM_CPU)" "$(BUILD_DIR)/network-checksum-avx2" || exit $$?; \
+	done
+$(BUILD_DIR)/network-checksum-reference $(BUILD_DIR)/network-checksum-avx2: tools/network_checksum_benchmark.cpp userspace/services/network/internet/wire.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -march=x86-64-v3 -I. -DTUNIX_NETWORK_CHECKSUM_AVX2=$(if $(findstring reference,$@),0,1) "$<" -o "$@"

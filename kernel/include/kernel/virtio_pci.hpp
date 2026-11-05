@@ -133,6 +133,19 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
     return true;
 }
 
+/** Exact modern QEMU register layout admitted by the initial handoff provider.
+ * Call only after parse() proved capability chains and complete BAR bounds. */
+inline bool reviewed_net_layout(const Layout& layout) {
+    return layout.common.bar == 4 && !layout.common.offset && layout.common.bytes <= 4096 &&
+        layout.isr.bar == 4 && layout.isr.offset == 0x1000 && layout.isr.bytes <= 4096 &&
+        layout.device.bar == 4 && layout.device.offset == 0x2000 && layout.device.bytes <= 4096 &&
+        layout.notify.bar == 4 && layout.notify.offset == 0x3000 && layout.notify.bytes == 4096 &&
+        layout.notify_multiplier == 4 && layout.msix_table.bar == 1 &&
+        !layout.msix_table.offset && layout.msix_table.bytes <= 4096 &&
+        layout.msix_pending.bar == 1 &&
+        uint64_t(layout.msix_pending.offset) + layout.msix_pending.bytes <= 4096;
+}
+
 inline bool notify_offset(const Layout& layout, uint16_t queue_offset, uint32_t& output) {
     const uint64_t offset = uint64_t(queue_offset) * layout.notify_multiplier;
     if (offset & 1 || offset > layout.notify.bytes || layout.notify.bytes - offset < 2)

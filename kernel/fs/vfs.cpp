@@ -347,41 +347,44 @@ const Device devices[] = {{"console", 5, 1, &tty_ops, 6},
                           {"random", 1, 8, &random::operations, base_nodes + busybox_names_count},
                           {"urandom", 1, 9, &random::operations, base_nodes + busybox_names_count + 1}};
 
-// Prepare storage outside the IRQ-masked table lock. Readers retain file pins,
-// never slot pointers, so the displaced array can be freed after publication.
+// Allocate only missing segments, outside the table lock. Racing growers may
+// publish first; their slots are never moved or overwritten. A failed preparation
+// publishes nothing and leaves all references and reserved descriptors unchanged.
 long reserve(Files& files, unsigned needed) {
     if (needed > max_descriptors)
         return -TU_EMFILE;
-    unsigned capacity = initial_descriptors;
-    while (capacity < needed)
-        capacity *= 2;
+    unsigned first;
+    const unsigned last = (needed + initial_descriptors - 1) / initial_descriptors;
     {
         LockedIrq guard(files.lock);
         if (files.capacity >= needed)
             return 0;
+        first = files.capacity / initial_descriptors;
     }
-    auto* prepared = static_cast<Descriptor*>(
-        memory::allocate(sizeof(Descriptor) * capacity, alignof(Descriptor)));
-    if (!prepared)
-        return -TU_ENOMEM;
-    for (unsigned i = 0; i < capacity; ++i)
-        new (prepared + i) Descriptor{};
-    Descriptor* retired = nullptr;
-    {
-        LockedIrq guard(files.lock);
-        if (files.capacity < needed) {
-            for (unsigned i = 0; i < files.capacity; ++i)
-                prepared[i] = files.entries[i];
-            retired = files.entries == files.initial ? nullptr : files.entries;
-            files.entries = prepared;
-            files.capacity = capacity;
-            prepared = nullptr;
+    Descriptor* prepared[max_descriptors / initial_descriptors]{};
+    bool failed = false;
+    for (unsigned i = first; i < last; ++i) {
+        prepared[i] = static_cast<Descriptor*>(memory::allocate(
+            sizeof(Descriptor) * initial_descriptors, alignof(Descriptor)));
+        if (!prepared[i]) {
+            failed = true;
+            break;
         }
+        for (unsigned j = 0; j < initial_descriptors; ++j)
+            new (prepared[i] + j) Descriptor{};
     }
-    // Moving slots transfers their references; neither array release drops them.
-    memory::deallocate(retired);
-    memory::deallocate(prepared);
-    return 0;
+    if (!failed) {
+        LockedIrq guard(files.lock);
+        for (unsigned i = files.capacity / initial_descriptors; i < last; ++i) {
+            files.entries.pages[i] = prepared[i];
+            prepared[i] = nullptr;
+        }
+        if (files.capacity < last * initial_descriptors)
+            files.capacity = last * initial_descriptors;
+    }
+    for (auto* page : prepared)
+        memory::deallocate(page);
+    return failed ? -TU_ENOMEM : 0;
 }
 
 long install(Files& files, File* file, bool cloexec) {
@@ -894,8 +897,8 @@ void release(Files* files) {
         drop_slot(files->entries[i].file);
         put(files->entries[i].file);
     }
-    if (files->entries != files->initial)
-        memory::deallocate(files->entries);
+    for (unsigned i = 1; i < files->capacity / initial_descriptors; ++i)
+        memory::deallocate(files->entries.pages[i]);
     memory::deallocate(files);
 }
 

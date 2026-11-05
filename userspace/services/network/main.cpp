@@ -1,3 +1,4 @@
+#include "../benchmark_wait.hpp"
 #include "control.hpp"
 #include "udp/runtime.hpp"
 #include "nic_client.hpp"
@@ -51,6 +52,9 @@ void probe(int scope, uint64_t* tokens = nullptr, unsigned index = 0) {
     check(internet.open(scope), "Internet queue enrollment");
     network::internet::qualify(internet);
     check(internet.close_clean(), "Internet queue retirement");
+    if (internet.groups > 1)
+        for (unsigned group = 0; group < internet.groups; ++group)
+            network::nic::qualify_group(scope, group);
 #endif
 }
 
@@ -145,6 +149,9 @@ void* control_worker(void* argument) {
 extern "C" int main(int argc, char** argv, char** env) {
     if (tunix_service_role() != TU_ROLE_NETWORK)
         return 77;
+#if TUNIX_NETWORK_BENCHMARK
+    network_benchmark::configure_wait("stack");
+#endif
     if (argc == 2 && !strcmp(argv[1], "--service-bootstrap")) {
         for (;;)
             pause();
@@ -200,6 +207,21 @@ extern "C" int main(int argc, char** argv, char** env) {
         excess.release();
         dprintf(2, "network-srv: 64-lane admission, refusal and recovery passed\n");
     }
+#endif
+#if TUNIX_NIC_MULTI_TEST
+    // The signed network UID has a bounded 96-object copied-transport allowance;
+    // ordinary callers keep 16. Allocate backing through production socketpair,
+    // reject the next object, then release and prove new admission works again.
+    int pairs[96][2];
+    for (auto& pair : pairs)
+        check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), "network transport quota admission");
+    int excess[2];
+    check(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, excess) == -1 && errno == ENFILE,
+          "network transport quota refusal");
+    for (auto& pair : pairs) { close(pair[0]); close(pair[1]); }
+    check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, excess), "network transport quota recovery");
+    close(excess[0]); close(excess[1]);
+    dprintf(2, "network-srv: 96-transport quota, refusal and recovery passed\n");
 #endif
     dprintf(2, "network-srv: %u delegated NIC probes passed; starting UDP owners\n", count);
     udp_runtime = network::udp::allocate<network::udp::Runtime>(count, TUNIX_NETWORK_OWNERS);

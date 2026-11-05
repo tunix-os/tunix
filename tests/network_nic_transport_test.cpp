@@ -53,10 +53,10 @@ int main() {
     int sockets[2];
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, sockets));
     raw_nic::Shared server(7);
-    raw_nic::E1000Queue engine;
+    raw_nic::HardwareQueue engine;
     alignas(64) uint8_t arena[32768]{};
     uint32_t registers[2048]{};
-    engine.initialize(registers, arena);
+    assert(engine.initialize(2, registers, arena, 32768));
     uint64_t sequence = 0;
     const auto command = [&](ControlOperation operation, const void* payload, unsigned bytes,
                              unsigned handles = 0) {

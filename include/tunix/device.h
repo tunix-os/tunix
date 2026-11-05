@@ -17,6 +17,10 @@
 
 /* Reviewed policies own one bounded DMA arena, one MMIO region and one IRQ.
  * EDU: 8 KiB arena/one MMIO page; 82574L: 32 KiB arena/two queue MMIO pages.
+ * Modern virtio-net: 72 KiB per compiled queue pair and one notify page.
+ * The kernel retains an additional control page outside the CPU mapping.
+ * NIC_INFO.sequence reports negotiated pairs (1..16); PREPARE.policy identifies
+ * the reviewed backend (2=82574L, 3=modern virtio-net).
  * PREPARE returns only an IRQ FD; the arena has no independent handle/lifetime.
  * Version 1's DMA/IRQ descriptor pair is no longer accepted. */
 enum {
@@ -29,7 +33,7 @@ enum {
     TUNIX_DEVICE_REVOKE,
     TUNIX_DEVICE_ARM,
     TUNIX_DEVICE_SCOPE,
-    TUNIX_DEVICE_NIC_INFO, /* argument: MAC, low byte first; bytes: maximum raw frame (no FCS). */
+    TUNIX_DEVICE_NIC_INFO, /* argument: MAC, low byte first; bytes: maximum raw frame (no FCS); sequence: queue pairs. */
     TUNIX_DEVICE_START_IO, /* After queue setup in ACTIVE; reviewed provider enables RX/TX. */
 };
 

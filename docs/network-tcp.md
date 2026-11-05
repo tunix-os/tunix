@@ -5,7 +5,7 @@ Startup-fixed owner workers retain connection state independently of NIC selecti
 kernel enforces descriptor authority; [direct socket I/O](network-direct.md) adds
 shared data dispatch alongside the copied path. Host state
 and wire tests, live platform regressions, and Linux/FreeBSD interoperability
-qualify this functional profile. Performance qualification remains separate N7 work.
+qualify this functional profile. Performance qualification is described in [network measurements](network-benchmark.md).
 
 ## Input and output
 
@@ -50,9 +50,11 @@ without the connection owner's state and ownership checks.
 
 One worker owns each connection for its entire lifetime. The port-sharded directory
 publishes only nonrecycled IDs and tuple values. A receiving owner revalidates
-those values after delivery through an SPSC lane. Accepted connections stay on
-the listener's owner; common service endpoint IDs encode that placement independently
-of kernel FD cookies and NIC selection. UDP uses the same endpoint allocator.
+those values after delivery through an SPSC lane. SYN tuple hashing distributes
+children among startup-fixed logical owners; transactional remote accept transfers
+the endpoint to the application without migrating its protocol state. Common
+service endpoint IDs encode that ownership independently of kernel FD cookies
+and NIC selection. UDP uses the same endpoint allocator.
 
 Each connection prepays 32 KiB send and receive windows plus bounded bitmaps.
 Application write acceptance retains bytes in the send buffer. Wire submission
@@ -167,7 +169,13 @@ The directory keeps port reservations/listeners separate from seeded four-tuple
 lookup shards. Established traffic takes only its tuple shard's short metadata
 lock. Bind/connect/child publication takes the port lock first, then the tuple
 lock; removal withdraws the tuple before releasing the port reservation. Both
-indexes are prepaid and bounded. A full tuple shard rejects publication without
+indexes start with 64 records per shard and grow in stable 64-record segments,
+up to 1024 per shard. Allocation occurs before either metadata lock, followed
+by locked capacity revalidation. Segments remain until service shutdown. This
+removes the old 63-child single-listener limit; each owner still has 64 socket
+slots and endpoint/process quotas remain independent. OOM, exhausted capacity
+or an admission race returns ENOBUFS without partial publication. A full tuple
+shard rejects publication without
 changing the existing bind. Connected endpoints cannot change their four-tuple
 in place.
 
@@ -181,7 +189,8 @@ claim of cryptographic collision-flood resistance.
 
 `test-network-tcp-directory` covers concurrent publication/lookup/withdrawal,
 retarget/duplicate refusal, child survival after listener close, and tuple-shard
-exhaustion rollback under ASan/UBSan.
+exhaustion rollback under ASan/UBSan, including concurrent 512-child admission
+on one listener followed by listener withdrawal and individual child retirement.
 
 ## Distributed listeners
 

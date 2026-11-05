@@ -5,7 +5,82 @@
 
 using namespace network;
 
+static void multiplexed_memberships() {
+    direct::Owner owner;
+    tunix_service_control_page controls[513]{};
+    direct::Request requests[2]{};
+    direct::Response responses[2]{};
+    unsigned calls = 0;
+    uint64_t selected = 0;
+    auto run = [&](socket::Message& m) {
+        ++calls;
+        selected = m.request.endpoint;
+        m.reply = {socket::version,
+                   m.request.operation,
+                   socket::Outcome::completed,
+                   m.request.request,
+                   m.request.endpoint,
+                   44,
+                   m.request.cookie,
+                   0,
+                   0,
+                   0,
+                   0};
+    };
+    socket::Message command;
+    command.request.operation = socket::Operation::attach_direct;
+    command.request.incarnation = 44;
+    command.request.payload_bytes = sizeof(direct::Attachment);
+    for (unsigned i = 0; i < 513; ++i) {
+        controls[i].open = 1;
+        controls[i].rights = i == 2 ? 0 : TU_RIGHT_WRITE;
+        const unsigned group = i == 511 ? 1 : 0;
+        direct::Attachment a{uintptr_t(&controls[i]),
+                             uintptr_t(&requests[group]),
+                             uintptr_t(&responses[group]),
+                             i + 1,
+                             2,
+                             0};
+        memcpy(command.data, &a, sizeof(a));
+        command.request.endpoint = i + 100;
+        command.request.cookie = i + 200;
+        assert(owner.control(command, run));
+        assert(command.reply.error == (i == 512 ? TU_ENOBUFS : 0));
+    }
+    auto poll = [&] {
+        return owner.poll([] { return uint64_t(1); }, run, [](const socket::Message&) {});
+    };
+    // A valid membership of another group is not admitted on this group's page.
+    requests[0].identity = 512;
+    requests[0].sequence = 1;
+    requests[0].operation = direct::Operation::send;
+    requests[0].count = 1;
+    assert(!poll() && !calls);
+    requests[0].identity = 1;
+    assert(poll() && calls == 1 && selected == 100 && responses[0].identity == 1);
+    assert(!poll() && calls == 1); // No re-execution when the publication is unchanged.
+    requests[0].identity = 3;
+    requests[0].sequence = 2;
+    assert(poll() && calls == 1 && responses[0].result == -TU_EPERM);
+    command.request.operation = socket::Operation::detach_direct;
+    command.request.argument[0] = 1;
+    command.request.endpoint = 100;
+    command.request.cookie = 200;
+    assert(owner.control(command, run) && !command.reply.error);
+    requests[0].identity = 1;
+    requests[0].sequence = 3;
+    assert(!poll() && calls == 1); // Retained closed member never retargets.
+    requests[0].identity = 2;
+    assert(poll() && calls == 2 && selected == 101 && responses[0].identity == 2);
+    requests[1].identity = 512;
+    requests[1].sequence = 1;
+    requests[1].operation = direct::Operation::send;
+    requests[1].count = 1;
+    assert(poll() && calls == 3 && selected == 611 && responses[1].identity == 512);
+}
+
 int main() {
+    multiplexed_memberships();
     direct::Owner owner;
     tunix_service_control_page control{};
     control.open = 1;
@@ -69,6 +144,7 @@ int main() {
     const auto publish = [&](const socket::Message&) { ++publications; };
     unsigned sequence = 0;
     auto submit = [&](uint64_t now = 1) {
+        request.identity = a.identity;
         request.sequence = ++sequence;
         assert(owner.poll([&] { return uint64_t(now); }, run, publish));
         assert(response.sequence == sequence);
@@ -151,13 +227,16 @@ int main() {
     assert(exhausted.control(attach, run) && !attach.reply.error);
     request.operation = direct::Operation::send;
     request.count = 1;
+    request.identity = a.identity;
     request.sequence = 1;
     const auto before_wrap = calls;
     assert(exhausted.poll([] { return uint64_t(1); }, run, publish) && !response.result &&
            calls == before_wrap + 1);
     assert(exhausted.control(detach, run) && !detach.reply.error);
     request.sequence = 0;
+    response = {}; // Fresh group backing, not a membership on an existing lane.
     assert(exhausted.control(attach, run) && !attach.reply.error);
+    request.identity = a.identity;
     request.sequence = 1;
     assert(exhausted.poll([] { return uint64_t(2); }, run, publish) &&
            response.result == -TU_EOVERFLOW && calls == before_wrap + 1);

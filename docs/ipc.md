@@ -162,14 +162,17 @@ native channel read/write is a no-op. Empty/full nonblocking operations return
 EAGAIN; drained peer closure yields EOF, and writes to a closed reader generate
 SIGPIPE/EPIPE. Failed read copyout leaves queued data intact.
 
-A transport consumes one of 64 system object slots and one of 16 slots charged
+A transport consumes one of 192 system object slots and one of 16 slots charged
 to its creator's real UID. Charges survive fork and credential changes and retire
 only with the last endpoint reference. Queues are allocated up front; no allocation
 occurs under queue locks. A pipe currently allocates the same two-queue object as
 a bidirectional channel. Descriptor exhaustion is EMFILE; transport quota
 exhaustion is ENFILE. Pair creation reserves two unpublished slots, copies the
 result, then publishes both; failed creation drops all references and charges.
-Concurrent fork excludes unpublished reservations and targeted dup2 returns EBUSY.
+Concurrent fork excludes unpublished reservations and targeted dup2 returns EBUSY. The active signed network
+role has a bounded 96-object allowance for two retained multi-NIC incarnations;
+UID alone does not grant it. Backing is allocated per transport, not prepaid for
+all quota slots.
 
 Readiness is a level snapshot. Each admitted poll/select pins its file descriptions
 and subscribes to their sources before scanning. Sources coalesce wake events;
@@ -180,7 +183,7 @@ operations. Every watched FD requires TU_RIGHT_POLL. Terminal readiness uses rea
 input publication, not a permanently readable fallback. Invalid nonnegative FDs
 produce POLLNVAL in poll and EBADF in select; negative poll FDs are ignored.
 
-`select` supports up to FD_SETSIZE=256 with microsecond relative timeouts. It
+`select` supports up to FD_SETSIZE=1024 with microsecond relative timeouts. It
 leaves timeval unchanged, counts ready bits across sets, and reports EOF as read
 readiness. POLLPRI is defined, but no current backend produces exceptional data.
 `pselect` and `ppoll` add nanosecond relative timeouts and optional temporary

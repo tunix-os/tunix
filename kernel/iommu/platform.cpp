@@ -130,7 +130,7 @@ void initialize(void*) {
     const pci::Function* functions[2]{};
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        if (physical_n100 || !device::matches(device::nic::policy, f)) {
+        if (physical_n100 || !device::nic::reviewed(f)) {
             continue;
         }
         Scope source;

@@ -2,6 +2,7 @@
 #include <tunix/network_direct.hpp>
 #include <tunix/abi.h>
 #include <string.h>
+#include "../../owner_storage.hpp"
 
 namespace network::direct {
 /** Owner-local mapping ledger. Only copied kernel ATTACH commands admit pointers.
@@ -13,9 +14,10 @@ class Owner {
     struct Binding {
         Attachment mapping{};
         uint64_t endpoint{}, cookie{}, incarnation{}, offer{}, offered_request{}, expires{};
-        uint32_t sequence{};
         bool used{}, poisoned{};
-    } bindings_[32];
+    };
+
+    service::OwnerStorage<Binding, 32, 512> bindings_;
 
     uint64_t next_request_ = uint64_t(1) << 63;
     socket::Message message_;
@@ -212,17 +214,26 @@ public:
                     m.reply.error = TU_EBUSY;
                     return true;
                 }
+            Binding* selected = nullptr;
             for (auto& b : bindings_)
                 if (!b.used) {
-                    b = {};
-                    b.used = true;
-                    b.mapping = a;
-                    b.endpoint = r.endpoint;
-                    b.cookie = r.cookie;
-                    b.incarnation = r.incarnation;
-                    return true;
+                    selected = &b;
+                    break;
                 }
-            m.reply.error = TU_ENOBUFS;
+            if (!selected)
+                selected = bindings_.grow();
+            if (!selected) {
+                m.reply.error = TU_ENOBUFS;
+                return true;
+            }
+            auto& b = *selected;
+            b = {};
+            b.used = true;
+            b.mapping = a;
+            b.endpoint = r.endpoint;
+            b.cookie = r.cookie;
+            b.incarnation = r.incarnation;
+            return true;
         } else {
             for (auto& b : bindings_)
                 if (b.used && b.mapping.identity == r.argument[0] && b.endpoint == r.endpoint &&
@@ -240,7 +251,8 @@ public:
     uint64_t next_deadline() const {
         uint64_t result = UINT64_MAX;
         for (const auto& b : bindings_)
-            if (b.used && b.offer && b.expires < result) result = b.expires;
+            if (b.used && b.offer && b.expires < result)
+                result = b.expires;
         return result;
     }
 
@@ -262,10 +274,18 @@ public:
                 continue;
             auto* request = reinterpret_cast<const Request*>(b.mapping.request);
             const auto sequence = __atomic_load_n(&request->sequence, __ATOMIC_ACQUIRE);
-            if (sequence == b.sequence)
+            auto* response = reinterpret_cast<Response*>(b.mapping.response);
+            const auto completed = __atomic_load_n(&response->sequence, __ATOMIC_RELAXED);
+            if (sequence == completed)
                 continue;
             memcpy(&snapshot_, request, sizeof(snapshot_));
-            if (!sequence || sequence != b.sequence + 1 || snapshot_.sequence != sequence ||
+            // A lane is shared only within an exact application/provider group.
+            // Identity selects a previously admitted membership of THIS lane;
+            // it can never select an arbitrary endpoint or another process.
+            if (snapshot_.identity != b.mapping.identity)
+                continue;
+            if (!sequence || completed == UINT32_MAX || sequence != completed + 1 ||
+                snapshot_.sequence != sequence ||
                 __atomic_load_n(&request->sequence, __ATOMIC_ACQUIRE) != sequence) {
                 b.poisoned = true;
                 continue;
@@ -275,8 +295,7 @@ public:
             // Only the final owner state is needed for this ordered batch.
             // Coalesce readiness publication rather than trapping per chunk.
             publish(message_);
-            b.sequence = sequence;
-            auto* response = reinterpret_cast<Response*>(b.mapping.response);
+            response_.identity = b.mapping.identity;
             memcpy(reinterpret_cast<uint8_t*>(response) + sizeof(uint32_t),
                    reinterpret_cast<const uint8_t*>(&response_) + sizeof(uint32_t),
                    sizeof(response_) - sizeof(uint32_t));

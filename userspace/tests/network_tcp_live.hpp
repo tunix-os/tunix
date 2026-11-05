@@ -40,9 +40,9 @@ static void tcp_live(unsigned interfaces) {
     size = sizeof(peer);
     check(accept(listener, static_cast<sockaddr*>(bad), &size) == -1 && errno == EFAULT,
           "TCP failed accept copy cancels offer");
-    int aliases[300];
+    int aliases[TU_OPEN_MAX];
     unsigned alias_count = 0;
-    while (alias_count < 300) {
+    while (alias_count < TU_OPEN_MAX) {
         const int alias = dup(listener);
         if (alias < 0) {
             check(errno == EMFILE, "TCP FD table pressure");
@@ -50,7 +50,7 @@ static void tcp_live(unsigned interfaces) {
         }
         aliases[alias_count++] = alias;
     }
-    check(alias_count && alias_count < 300, "TCP FD capacity reached");
+    check(alias_count && alias_count < TU_OPEN_MAX, "TCP FD capacity reached");
     check(accept(listener, nullptr, nullptr) == -1 && errno == EMFILE,
           "TCP accept FD publication failure cancels offer");
     for (unsigned i = 0; i < alias_count; ++i)

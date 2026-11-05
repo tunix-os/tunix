@@ -1,10 +1,11 @@
-# First userspace NIC driver
+# Userspace NIC drivers
 
-The first real-device interface is an Intel 82574L (`e1000e`) raw Ethernet service.
-It is implemented inside tunix: the ring-3 driver programs descriptor rings and
-queue doorbells, consumes completion descriptors, and waits on kernel IRQ
-notifications. There is no ARP, IP, routing, socket network stack, DHCP, DNS, or
-network policy service. The host test is only an isolated Ethernet peer.
+The signed `nic-drv` implements reviewed Intel 82574L (`e1000e`) and modern
+virtio-net queue backends. It owns private DMA descriptors, packet copies,
+doorbells and completion processing; the kernel retains device configuration,
+IOMMU/IRQ authority and whole-device retirement. ARP/IPv4/ICMP/UDP/TCP belong to
+[network-srv](network-runtime.md), not the raw driver. Multiple independent
+NIC service instances can serve one network service.
 
 ## Ownership and authority
 
@@ -17,8 +18,9 @@ accepts UID-0 diagnostic clients with a connection directory and authenticated
 network-role delegates. Each protocol checks its provider/queue identity and
 increasing request sequences. Numeric UID 7 alone never grants network authority.
 
-The profile reserves one 32-KiB DMA arena, one DMA object and one IRQ route per
-instance. Four role slots cover two reviewed NIC bindings with up to two retained
+The e1000e profile reserves a 32-KiB DMA arena. Virtio reserves 72 KiB per
+compiled queue pair plus a kernel-only control page. Each instance owns one DMA
+object and one remapped IRQ route. Four role slots cover two reviewed NIC bindings with up to two retained
 instances per device. Device partitions are keyed by role and catalog epoch/record;
 their charges survive grant release until final process reclamation. Quarantine
 keeps the resource charge and device binding unavailable. The normal interactive
@@ -279,3 +281,33 @@ with posted RX while the other carries shared traffic, verifies retained backing
 without invented completion, and attaches a replacement through fresh delegation.
 Copied-path checks additionally restart the second card while the first is free.
 These are functional KVM results, not physical NIC or throughput qualification.
+
+## Modern virtio queues
+
+The reviewed Q35 provider admits the exact modern PCI capability/BAR layout,
+VERSION_1, ACCESS_PLATFORM and MAC. MQ also requires CTRL_VQ. Configuration,
+queue addresses, the control queue and MSI-X programming stay kernel-owned;
+only notify pages and the private data arena are CPU-mapped to `nic-drv`.
+The control page remains within that driver's DMA domain: its acknowledgements
+never prove retirement. Reset plus the existing IOMMU/IRQ retirement protocol
+must finish before backing reuse; unknown completion retains the full grant.
+
+`NIC_QUEUE_PAIRS=1|2|4|8|16` bounds compiled backing. Negotiation takes the smaller
+of that bound and the device's actual maximum. A single remapped MSI-X route
+wakes the dispatcher, which publishes advisory events to persistent affined
+pair workers. Each pair has 16 RX and 16 TX entries with private 2048-byte buffers.
+No checksum/GSO/RSS offload is negotiated. RX snapshots precede descriptor repost;
+short valid frames are zero-padded to the common 60-byte Ethernet contract.
+
+The initial copied `queue_open` selects one immutable pair and returns actual
+pair count/index. Each pair accepts one delegated network client. A process-bound
+NIC delegation is still required; queue numbers are not authority. Workers join
+before transport destruction or whole-controller revoke. Failure on any uncertain
+pair retires the entire instance, not an independently assigned queue.
+
+`make test-nic-mq NETWORK_OWNERS=4` (also `test-nic-mq-uefi`) uses mixed e1000e/
+virtio devices by default; `NIC_MQ_MODEL=virtio` selects two modern devices.
+The explicit fresh `unshare -Urn` fixture supplies real multiqueue TAP descriptors
+without touching host interfaces or routes. Scripted traffic deliberately selects
+RX queues and tests every negotiated pair; it is functional evidence. The separate
+[network benchmark](network-benchmark.md) uses natural flow placement.

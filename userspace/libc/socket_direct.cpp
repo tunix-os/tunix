@@ -6,8 +6,20 @@
 #include <signal.h>
 #include <string.h>
 #include <limits.h>
+#if TUNIX_NETWORK_BENCHMARK
+#include <stdio.h>
+#endif
 
 namespace tunix::dispatch {
+#if TUNIX_NETWORK_BENCHMARK
+// Diagnostic-only thread counter, not a public libc ABI or authority check.
+static __thread uint64_t benchmark_direct;
+extern "C" uint64_t tunix_network_bench_direct(bool reset) {
+    const auto result = benchmark_direct;
+    if (reset) benchmark_direct = 0;
+    return result;
+}
+#endif
 namespace {
 namespace wire = network::direct;
 
@@ -15,12 +27,28 @@ struct Wire {
     using Request = wire::Request;
     using Response = wire::Response;
     static constexpr unsigned interface = TU_INTERFACE_NETWORK;
+    static constexpr unsigned spin_count = TUNIX_NETWORK_DIRECT_SPINS;
 
     static void count(Counter) {}
 };
 
 using Shared = StreamAdapter<Wire>;
 __thread Dispatcher<1> sockets;
+
+Result unknown(tunix_service_control_page* control, unsigned line) {
+#if TUNIX_NETWORK_BENCHMARK
+    const auto* request = reinterpret_cast<const wire::Request*>(control->request_address);
+    const auto* response = reinterpret_cast<const wire::Response*>(control->response_address);
+    dprintf(2, "network-bench-direct-unknown line=%u member=%llu open=%u request=%u response=%u reply_member=%llu result=%lld errno=%d\n",
+            line, (unsigned long long)control->identity, control->open,
+            request ? request->sequence : 0, response ? response->sequence : 0,
+            (unsigned long long)(response ? response->identity : 0),
+            (long long)(response ? response->result : 0), errno);
+#else
+    (void)control; (void)line;
+#endif
+    return Result::unknown();
+}
 
 bool copy(void* destination, const void* source, size_t size) {
     return !tunix_copy_checked(destination, source, size);
@@ -38,7 +66,7 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         return {};
     const bool stream = control->protocol == 1;
     if (control->protocol != 1 && control->protocol != 2)
-        return Result::unknown();
+        return unknown(control, __builtin_LINE());
     if (stream && (flags & MSG_TRUNC))
         return {};
 
@@ -79,7 +107,7 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     auto* request = reinterpret_cast<wire::Request*>(control->request_address);
     auto* response = reinterpret_cast<const wire::Response*>(control->response_address);
     if (!request || !response)
-        return Result::unknown();
+        return unknown(control, __builtin_LINE());
     uint32_t expected = 0;
     if (!__atomic_compare_exchange_n(&request->busy, &expected, 1u, false, __ATOMIC_ACQUIRE,
                                      __ATOMIC_RELAXED))
@@ -92,6 +120,7 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     }
     const size_t count = total < wire::capacity ? total : wire::capacity;
     wire::Request prepared{};
+    prepared.identity = control->identity;
     prepared.operation = sending ? wire::Operation::send : wire::Operation::receive;
     prepared.flags = flags;
     prepared.size = count;
@@ -119,19 +148,19 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     memcpy(reinterpret_cast<uint8_t*>(request) + 8, reinterpret_cast<const uint8_t*>(&prepared) + 8,
            sizeof(prepared) - 8);
     if (!Shared::opened(control))
-        return Result::unknown();
+        return unknown(control, __builtin_LINE());
     __atomic_store_n(&request->sequence, ++sequence, __ATOMIC_RELEASE);
     if (!Shared::await(control, response, sequence))
-        return Result::unknown();
+        return unknown(control, __builtin_LINE());
     wire::Response result{};
     memcpy(&result, response, sizeof(result));
     if (!Shared::opened(control) || result.sequence != sequence ||
         __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) != sequence ||
-        result.result < -4095 || result.reserved)
-        return Result::unknown();
+        result.result < -4095 || result.reserved || result.identity != control->identity)
+        return unknown(control, __builtin_LINE());
     if (result.result < 0) {
         if (result.token || result.size)
-            return Result::unknown();
+            return unknown(control, __builtin_LINE());
         unlock();
         if (result.result == -EAGAIN)
             return {State::rejected_without_effects, 0};
@@ -142,7 +171,7 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     if (sending) {
         if (result.token || result.size || result.result > long(count) ||
             result.completed > prepared.count || (!stream && result.result != long(count)))
-            return Result::unknown();
+            return unknown(control, __builtin_LINE());
         unlock();
         return Result::completed(result.result);
     }
@@ -155,7 +184,7 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         result.datagram.original_length > 8164 || result.datagram.original_length < result.size ||
         result.datagram.flags != unsigned(result.size < result.datagram.original_length) ||
         result.result != long((flags & MSG_TRUNC) ? result.datagram.original_length : result.size))
-        return Result::unknown();
+        return unknown(control, __builtin_LINE());
     bool copied = true;
     size_t offset = 0;
     for (size_t i = 0; i < h.msg_iovlen && offset < result.size; ++i) {
@@ -183,8 +212,9 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     if (copied)
         copied = copy(header, &h, sizeof(h));
     if (!Shared::opened(control))
-        return Result::unknown();
+        return unknown(control, __builtin_LINE());
     prepared = {};
+    prepared.identity = control->identity;
     prepared.operation = copied ? wire::Operation::commit : wire::Operation::cancel;
     prepared.token = result.token;
     memcpy(reinterpret_cast<uint8_t*>(request) + 8, reinterpret_cast<const uint8_t*>(&prepared) + 8,
@@ -192,11 +222,11 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     __atomic_store_n(&request->sequence, ++sequence, __ATOMIC_RELEASE);
     const bool acknowledged = Shared::await(control, response, sequence);
     const bool accepted =
-        acknowledged && response->result == 0 && !response->token && !response->size;
+        acknowledged && response->identity == control->identity && response->result == 0 && !response->token && !response->size;
     if (acknowledged)
         unlock();
     if (!copied)
-        return accepted ? Result::completed(-EFAULT) : Result::unknown();
+        return accepted ? Result::completed(-EFAULT) : unknown(control, __builtin_LINE());
     // A lost commit cannot cause already delivered bytes to be read twice.
     return Result::completed(result.result);
 }
@@ -229,6 +259,9 @@ Result socket_message(int fd, msghdr* message, unsigned flags, bool sending,
     const auto result =
         binding ? transfer(binding, message, flags, sending, address_length, descriptor_io)
                 : Result{};
+#if TUNIX_NETWORK_BENCHMARK
+    if (result.state == State::completed && result.value >= 0) ++benchmark_direct;
+#endif
     errno = saved;
     return result;
 }

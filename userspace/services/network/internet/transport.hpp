@@ -21,6 +21,8 @@ class Transport {
     } leases_[2][16]{};
 
     bool stopping_{};
+    void* input_context_{};
+    void (*input_)(void*, Bytes){};
 
     bool submit(unsigned lane, unsigned slot, unsigned length) {
         auto& map = client_.lanes[lane];
@@ -56,7 +58,8 @@ class Transport {
                 if (lane && !c.error && owner) {
                     uint8_t private_frame[1514];
                     memcpy(private_frame, data_[lane] + (c.buffer - 1) * 2048, c.length);
-                    owner->receive({private_frame, c.length});
+                    if (input_) input_(input_context_, {private_frame, c.length});
+                    else owner->receive({private_frame, c.length});
                 }
                 lease.live = false;
                 __atomic_store_n(&map.cursor(5)->sequence, ++consumed_[lane], __ATOMIC_RELEASE);
@@ -70,6 +73,12 @@ public:
 
     Transport(const Transport&) = delete;
     Transport& operator=(const Transport&) = delete;
+
+    /** Immutable owner-thread ingress hook. Called only with a private snapshot;
+     * it may copy/pin into bounded cross-owner lanes but cannot retain the view. */
+    void receiver(void* context, void (*input)(void*, Bytes)) {
+        input_context_ = context; input_ = input;
+    }
 
     bool start() {
         for (unsigned lane = 0; lane < 2; ++lane) {
@@ -111,8 +120,9 @@ public:
 
     bool pump(Owner& owner, uint64_t now, bool* progress = nullptr) {
         const uint64_t before = submitted_[0] + submitted_[1] + consumed_[0] + consumed_[1];
-        if (stopping_ || !collect(&owner))
-            return false;
+        if (stopping_) return false;
+        owner.tick(now); // Age caches before newly received packets refresh them.
+        if (!collect(&owner)) return false;
         if (idle_tx())
             owner.transmit_quiescent(now);
         owner.tick(now);
