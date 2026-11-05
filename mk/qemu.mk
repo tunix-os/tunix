@@ -70,14 +70,23 @@ else
 QEMU_MACHINE_FLAGS := $(QEMU_MACHINE)
 endif
 
-# One reviewed NIC on an isolated virtual hub. This has no host networking
-# backend. The launch wrapper enables and reads back the port's ACS before boot.
+# One reviewed NIC; the wrapper enables and reads back port ACS before boot.
+# Demo defaults to NAT; ordinary run targets retain the isolated backend.
+# Pass the selected value explicitly through demo's recursive make.
+QEMU_NETWORK ?= $(if $(filter demo,$(MAKECMDGOALS)),user,isolated)
+ifeq ($(QEMU_NETWORK),isolated)
+QEMU_NETDEV := hubport,id=wire,hubid=0
+else ifeq ($(QEMU_NETWORK),user)
+QEMU_NETDEV := user,id=wire,net=10.0.2.0/24,dhcpstart=10.0.2.15
+else
+$(error QEMU_NETWORK must be isolated or user)
+endif
 QEMU_NIC ?= $(if $(filter none,$(QEMU_IOMMU_PROFILE)),0,1)
 ifeq ($(QEMU_NIC),1)
 ifeq ($(QEMU_IOMMU_PROFILE),none)
 $(error QEMU_NIC=1 requires a protected IOMMU profile)
 endif
-QEMU_NIC_FLAGS := -device pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2,hotplug=off -device e1000e,id=nic0,bus=rp2,addr=0,romfile=,mac=52:54:00:12:34:56,netdev=wire -netdev hubport,id=wire,hubid=0
+QEMU_NIC_FLAGS := -device pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2,hotplug=off -device e1000e,id=nic0,bus=rp2,addr=0,romfile=,mac=52:54:00:12:34:56,netdev=wire -netdev $(QEMU_NETDEV)
 QEMU_NIC_SETUP := --nic --report "$(BUILD_DIR)/normal-nic-acs.json"
 else ifneq ($(QEMU_NIC),0)
 $(error QEMU_NIC must be 0 or 1)
@@ -97,11 +106,12 @@ QEMU_NIC_SETUP += --storage "$(ROOT_IMAGE)"
 run qemu run-headless debug run-uefi run-uefi-headless debug-uefi: root-image
 endif
 ROOT_IMAGE_ACTION ?= create
+ROOT_SIZE_MB ?= 16384
 .PHONY: root-image root-reset root-check root-repair
 root-image: root-programs
-	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
+	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QEMU_NIC))),user,isolated)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
 root-reset: root-programs
-	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
+	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QEMU_NIC))),user,isolated)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
 root-check root-repair:
 	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
 
@@ -160,7 +170,7 @@ DEMO_ROOT_IMAGE ?= $(abspath $(DEMO_BUILD_DIR)/data/root.img)
 .PHONY: demo
 demo:
 	$(MAKE) run BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
-	  ROOT_IMAGE_ACTION=reset ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 ROOT_TRANSPORT="$(ROOT_TRANSPORT)" AHCI_BOOT=$(if $(filter ahci,$(ROOT_TRANSPORT)),1,0) NVME_BOOT=$(if $(filter nvme,$(ROOT_TRANSPORT)),1,0) AHCI_TEST=0 NVME_TEST=0 NVME_READ_TEST=0 \
+	  QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_IMAGE_ACTION=reset ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 ROOT_TRANSPORT="$(ROOT_TRANSPORT)" AHCI_BOOT=$(if $(filter ahci,$(ROOT_TRANSPORT)),1,0) NVME_BOOT=$(if $(filter nvme,$(ROOT_TRANSPORT)),1,0) AHCI_TEST=0 NVME_TEST=0 NVME_READ_TEST=0 \
 	  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SERVICE_DEMO=0 \
 	  SERVICE_BENCHMARK=0 IPC_BENCHMARK=0 SCHED_BENCHMARK=0 TASK_SCALE_COUNT=0 \
 	  IOMMU_BOOT=1 ACPI_NAMESPACE=1 ACPI_RUNTIME=1 ACPI_HARDWARE=1 PCI_DISCOVERY=auto

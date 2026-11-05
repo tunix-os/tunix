@@ -101,11 +101,26 @@ with tempfile.TemporaryDirectory() as name:
     else:
         raise AssertionError('accepted missing root artifacts')
     assert image.read_bytes() == b'old demo data'
-    module.create(image, programs, 'busybox', replace=True, include_bash=True)
+    for size in (0, 127, 32769):
+        try:
+            module.create(image, programs, 'busybox', replace=True, size_mb=size)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('accepted invalid root size')
+        assert image.read_bytes() == b'old demo data'
+    module.create(image, programs, 'busybox', replace=True, include_bash=True, size_mb=256, network='user')
+    assert image.stat().st_size == module.FIRST + 256 * 1024 * 1024
+    with image.open('rb') as disk:
+        disk.seek(454)
+        assert struct.unpack('<II', disk.read(8)) == (module.FIRST // 512, 256 * 2048)
     with image.open('rb') as disk:
         disk.seek(module.FIRST)
         volume = directory / 'volume'
         volume.write_bytes(disk.read())
+    policy = module.command('debugfs', '-R', 'cat /etc/network/interfaces', str(volume)).stdout
+    assert b'auto en525400123456\n' in policy and b'    address 10.0.2.15/24\n' in policy
+    assert b'    gateway 10.0.2.2\n' in policy
     tree = directory / 'expected'
     (tree / 'bin').mkdir(parents=True)
     tree.chmod(0o755)
@@ -133,6 +148,9 @@ with tempfile.TemporaryDirectory() as name:
     module.create(image, programs, 'busybox', replace=True)
     old = image.read_bytes()
     volume.write_bytes(old[module.FIRST:])
+    policy = module.command('debugfs', '-R', 'cat /etc/network/interfaces', str(volume)).stdout
+    assert b'\nauto en525400123456\n' not in policy
+    assert b'auto lo\n' in policy
     assert module.command('debugfs', '-R', 'cat /bin/terminal-srv', str(volume)).stdout == b'new terminal'
     with patch.object(module, 'verify_contents', side_effect=RuntimeError('injected omission')):
         try:

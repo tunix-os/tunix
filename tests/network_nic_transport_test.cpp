@@ -8,6 +8,7 @@ using namespace network::nic;
 tunix_nic_queue mapping{};
 uint8_t* buffers[4]{};
 unsigned buffer_calls{};
+unsigned direction = 1;
 }
 
 extern "C" int tunix_nic_queue_control(unsigned operation, tunix_nic_queue* value) {
@@ -19,7 +20,7 @@ extern "C" int tunix_nic_queue_control(unsigned operation, tunix_nic_queue* valu
             return -1;
         }
         value->entries = 16;
-        value->direction = 1;
+        value->direction = direction;
         value->driver = 7;
         for (auto& address : value->mapping) {
             auto* data =
@@ -61,7 +62,7 @@ int main() {
     const auto command = [&](ControlOperation operation, const void* payload, unsigned bytes,
                              unsigned handles = 0) {
         uint8_t wire[sizeof(Control) + sizeof(Setup)]{};
-        const Control header{version, operation, 0, ++sequence, {7, 11, 1}, bytes, 0, {}};
+        const Control header{version, operation, 0, ++sequence, {7, 11, direction}, bytes, 0, {}};
         memcpy(wire, &header, sizeof(header));
         if (bytes)
             memcpy(wire + sizeof(header), payload, bytes);
@@ -137,6 +138,39 @@ int main() {
     assert(!server.tick(engine));
     server.retired();
     assert(!server.active());
+    // No posted RX credit must leave the hardware completion intact. Reposting
+    // later delivers the original bytes exactly once without a software drop.
+    direction = 2;
+    buffer_calls = 0;
+    sequence = 0;
+    const Setup rx_setup{16, 2, 1514, 16, 0, 0};
+    command(ControlOperation::setup, &rx_setup, sizeof(rx_setup));
+    reply(0);
+    const RegisterBuffer rx_buffer{1, 2, 0, 4096, 0};
+    command(ControlOperation::register_buffer, &rx_buffer, sizeof(rx_buffer), 1);
+    reply(0);
+    auto* rx = reinterpret_cast<raw_nic::E1000Queue::Rx*>(arena);
+    memset(arena + 0x2000, 0xa5, 128);
+    rx[0].length = 128;
+    rx[0].status = 3;
+    assert(server.tick(engine) && rx[0].status == 3 && !server.dropped && !server.rx);
+    submissions = reinterpret_cast<Submission*>(mapping.mapping[0]);
+    producer = reinterpret_cast<Cursor*>(mapping.mapping[1]);
+    completed = reinterpret_cast<Cursor*>(mapping.mapping[4]);
+    completions = reinterpret_cast<Completion*>(mapping.mapping[3]);
+    submissions[0] = {1, 10, 1, 1, 0, 1514, Operation::receive_post, 0, {}};
+    producer->sequence = 1;
+    assert(server.tick(engine) && !rx[0].status && server.rx == 1 && !server.dropped);
+    assert(completed->sequence == 1 && completions[0].length == 128);
+    for (unsigned i = 0; i < 128; ++i)
+        assert(buffers[0][i] == 0xa5);
+    // Closing consumes no more peer buffers, but still drains private RX state.
+    rx[1].length = 128;
+    rx[1].status = 3;
+    command(ControlOperation::close, nullptr, 0);
+    assert(server.tick(engine) && !rx[1].status && server.dropped == 1);
+    reply(0);
+    server.retired();
     close(sockets[0]);
     close(sockets[1]);
     puts(

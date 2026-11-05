@@ -60,7 +60,9 @@ int main(int argc, char** argv) {
                                 (12 + n + n * n) * block + 41};
     const uint8_t pattern[7] = {1, 3, 5, 7, 9, 11, 13};
     for (auto offset : offsets) {
+        const auto before_sync = disk.syncs;
         assert(writer.write(file, offset, pattern, sizeof(pattern), 1234567890) == sizeof(pattern));
+        assert(disk.syncs == before_sync + 1); // Successful write already includes its media barrier.
         uint8_t result[7];
         assert(!writer.volume().read(file, offset, result, sizeof(result)) &&
                !std::memcmp(result, pattern, sizeof(result)));

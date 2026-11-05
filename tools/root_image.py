@@ -27,8 +27,10 @@ def command(*args):
     return subprocess.run(args, check=True, capture_output=True)
 
 
-def stage_tree(programs, tree, shell="busybox", include_bash=False):
+def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated"):
     """Populate a fresh OS tree from the shared recovery inventory."""
+    if network not in ("isolated", "user"):
+        raise ValueError("unsupported root network profile")
     programs, tree = Path(programs), Path(tree)
     for name in ('bin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'mnt', 'recovery', 'proc', 'sys'):
         (tree / name).mkdir(parents=True)
@@ -50,20 +52,28 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False):
         (tree / 'bin' / name).chmod(0o755)
     (tree / 'etc/network').mkdir()
     (tree / 'etc/network').chmod(0o755)
-    (tree / 'etc/network/interfaces').write_text(
-        '# Tunix static IPv4 policy; use ip link to find stable MAC-derived names.\n'
-        'auto lo\niface lo inet loopback\n'
-        '# Example (replace the interface and subnet before enabling):\n'
-        '# auto en525400123456\n# iface en525400123456 inet static\n'
-        '#     address 192.168.1.10/24\n#     gateway 192.168.1.1\n')
+    policy = ('# Tunix static IPv4 policy; use ip link to find stable MAC-derived names.\n'
+              'auto lo\niface lo inet loopback\n')
+    if network == 'user':
+        policy += ('# QEMU user-mode NAT with the default virtual NIC.\n'
+                   'auto en525400123456\niface en525400123456 inet static\n'
+                   '    address 10.0.2.15/24\n    gateway 10.0.2.2\n')
+    else:
+        policy += ('# Example (replace the interface and subnet before enabling):\n'
+                   '# auto en525400123456\n# iface en525400123456 inet static\n'
+                   '#     address 192.168.1.10/24\n#     gateway 192.168.1.1\n')
+    (tree / 'etc/network/interfaces').write_text(policy)
     (tree / 'etc/network/interfaces').chmod(0o644)
     (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
     tree.chmod(0o755)
     return inventory
 
 
-def create(path, programs, shell="keytest", replace=False, include_bash=False):
+def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated"):
     """Caller holds the image lock; replacement publishes only after verification."""
+    if not 128 <= size_mb <= 32768:
+        raise ValueError("root size must be 128..32768 MiB")
+    size = size_mb * 1024 * 1024
     path = Path(path)
     if os.path.lexists(path):
         regular(path)
@@ -74,10 +84,10 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False):
     with tempfile.TemporaryDirectory(prefix='root-image-', dir=path.parent) as tmp:
         tmp = Path(tmp)
         tree = tmp / 'tree'
-        inventory = stage_tree(programs, tree, shell, include_bash)
+        inventory = stage_tree(programs, tree, shell, include_bash, network)
         raw = tmp / 'volume'
         with raw.open('wb') as out:
-            out.truncate(SIZE)
+            out.truncate(size)
         command('mke2fs','-q','-F','-t','ext2','-b','4096','-I','256','-m','0',
                 '-O','none,filetype,ext_attr,sparse_super,large_file','-d',str(tree),str(raw))
         paths = ['/','/lost+found'] + ['/' + str(p.relative_to(tree)) for p in tree.rglob('*')]
@@ -89,7 +99,7 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False):
         header = bytearray(FIRST)
         header[510:512] = b'\x55\xaa'
         header[450] = 0x83
-        struct.pack_into('<II',header,454,FIRST//512,SIZE//512)
+        struct.pack_into('<II',header,454,FIRST//512,size//512)
         result = tmp / 'image'
         with result.open('wb') as out, raw.open('rb') as data:
             out.write(header)
@@ -178,7 +188,7 @@ def update_tools(path, programs):
             shutil.copyfileobj(disk, out)
         commands = []
         binaries = {name: 'process.elf' for name in
-                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'ifquery', 'ip', 'ifup', 'ifdown')}
+                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'ifquery', 'ip', 'ifup', 'ifdown', 'httpget')}
         binaries.update(reboot='power.elf', shutdown='power.elf')
         for name, source in binaries.items():
             staged = temp / name
@@ -218,6 +228,8 @@ def main():
     parser.add_argument('--image',type=Path,required=True)
     parser.add_argument('--programs',type=Path)
     parser.add_argument('--include-bash', action='store_true')
+    parser.add_argument('--size-mb', type=int, default=128)
+    parser.add_argument('--network', choices=('isolated', 'user'), default='isolated')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     args=parser.parse_args()
     args.image.parent.mkdir(parents=True,exist_ok=True)
@@ -226,7 +238,7 @@ def main():
         if args.action in ('create','reset'):
             if args.programs is None: parser.error('--programs required')
             create(args.image, args.programs, args.shell, replace=args.action == 'reset',
-                   include_bash=args.include_bash)
+                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network)
         elif args.action == 'update-tools':
             if args.programs is None: parser.error('--programs required')
             update_tools(args.image, args.programs)

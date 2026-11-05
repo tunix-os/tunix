@@ -53,6 +53,13 @@ nonblocking and GPR-only. CPU mapping retirement precedes drain and backing rele
 still requires completed DMA/interrupt invalidation and safe reuse. Failed proof
 retains the grant and backing.
 
+The shared receive path consumes a completed private DMA frame only when its
+live consumer has posted an RX buffer. Temporary credit exhaustion leaves the
+frame in the bounded hardware ring; it does not cause an avoidable software
+drop. Finite hardware rings can still overflow under sustained pressure.
+Absent/closing consumers drain and discard private frames, so peer loss does
+not obstruct device retirement. TX completion processing remains independent.
+
 ## Raw protocol and initial limits
 
 The bounded copied `SOCK_SEQPACKET` protocol is defined by
@@ -220,8 +227,9 @@ uncommitted work and waits for outstanding private TX descriptors before releasi
 CPU mappings. Unknown framing/cursors or uncertain hardware completion exits the
 driver and invokes the existing kernel grant-retirement/quarantine path.
 
-RX starvation drops/counts frames while TX/control continue. Bounded batches
-prevent an RX flood from monopolizing the owner. TX copies into the private DMA
+RX credit starvation retains completed private frames while TX/control continue;
+absent/closing lanes drain and count drops. Bounded batches prevent an RX flood
+from monopolizing the owner. TX copies into the private DMA
 arena before commitment; RX copies out after validated hardware completion.
 Shared packet pages are never directly exposed to NIC DMA. Native SIMD memcpy
 selection remains available for userspace copies. Zero-copy DMA, offloads,

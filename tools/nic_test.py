@@ -288,7 +288,7 @@ def run(args):
                                          'network-srv: 64-lane admission, refusal and recovery passed',
                                          'network-srv: peer loss retained backing without fabricated completion',
                                          'nic-test: stale scope refused and fresh live-process delegation passed',
-                                         'drops=8 peak-TX=4',
+                                         'drops=0 peak-TX=4',
                                          'nic-test: UDP lifecycle, timeouts, rights, quota and exec passed']
                         groups = min(args.expected_groups, args.queues or 1)
                         nic_groups = verify_nic_groups(text, args.cpus, groups)

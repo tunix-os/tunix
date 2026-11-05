@@ -38,6 +38,9 @@ batch samples. See [process observation](docs/process-observation.md) and the
 in text or `--json` form. Block output covers registered disks and owner-published
 partition/mount metadata; USB output covers managed USB2 transports. Observation grants no device-control authority.
 
+`httpget` streams plain HTTP files to disk; see [downloads and QEMU NAT setup](docs/httpget.md)
+for fetching into `/home`, numeric address overrides and ISO-sized root images.
+
 Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/power.md),
 with writable filesystems frozen and flushed before reset or S5.
 
@@ -51,9 +54,12 @@ with AHCI. `make demo ROOT_TRANSPORT=nvme` selects a virtual NVMe ext2 root.
 
 For a normal user session, run `make demo`. It builds a production profile under
 `build/demo`, recreates `build/demo/data/root.img` on every launch, and boots BusyBox
-on that fresh ext2 root. The formatted disk is checked against the shared recovery
+on that fresh 16 GiB ext2 root (`ROOT_SIZE_MB=16384`, overridable). The formatted disk is checked against the shared recovery
 inventory, including every native program, BusyBox alias and library. ACPI/PCIe discovery, IOMMU protection, kernel AHCI,
-and signed terminal/NIC services remain enabled. Boot self-tests, scheduler debug
+and signed terminal/NIC services remain enabled. Demo defaults to QEMU NAT,
+with 10.0.2.15/24 and gateway 10.0.2.2 configured automatically in its fresh
+`/etc/network/interfaces`. `QEMU_NETWORK=isolated` selects the isolated hub.
+Boot self-tests, scheduler debug
 checks, benchmarks, and the root mutation fixture are disabled; normal info/error
 logs and runtime safety checks remain. Focus the QEMU window to type commands.
 `DEMO_BUILD_DIR`, `DEMO_ROOT_IMAGE`, and normal `QEMU_*` settings can be overridden;

@@ -289,7 +289,8 @@ def run(args):
                 if n == 0 and args.root_source:
                     path.write_bytes(args.root_source.read_bytes())
                 else:
-                    root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest')
+                    root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest',
+                                      network='user' if args.httpget else 'isolated')
             data.append(path)
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
@@ -309,7 +310,12 @@ def run(args):
                    *uefi.flags(args, work)]
         if args.nic:
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
-                        '-device', 'e1000e,id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
+                        '-device', ('virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=off,vectors=2' if args.httpget_nic == 'virtio' else 'e1000e') + ',id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
+        if args.httpget:
+            command[-1] += ',netdev=httpwire'
+            command += ['-netdev', 'user,id=httpwire,net=10.0.2.0/24']
+            if args.httpget_profile:
+                command += ['-object', f'filter-dump,id=httpcap,netdev=httpwire,file={args.output.resolve() / (label + ".pcap")}']
         if args.profile not in ('normal', 'group-denied', 'root', 'root-recovery'):
             command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={"ext2" if args.profile in ("exec", "ext2-write") else "fat32" if args.profile == "fat32-write" else args.profile}']
         for n, path in enumerate(data[:1] if args.one_disk else data):
@@ -322,12 +328,23 @@ def run(args):
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
+        if args.httpget_profile:
+            command = ['taskset', '-c', '0,8,16,24', *command]
         (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2))
         with (args.output / (label + '.stderr')).open('w') as error:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=error, stderr=error)
             try:
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
+                affinity = None
+                if args.httpget_profile:
+                    from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
+                    pins, helpers = [1, 2], [0, 8, 16, 24]
+                    validate_pins(pins, helpers, host_topology())
+                    monitor = Qmp(qmp, process)
+                    affinity = pin_vcpus(monitor, process, pins, helpers)
+                    pin_helpers(process, affinity)
+                    monitor.close()
                 qmp_commands(qmp, [('cont', {})])
                 deadline = time.monotonic() + 90
                 exercised_input = False
@@ -393,6 +410,16 @@ def run(args):
                         if input_done:
                             if args.shell and args.shell_kind == "busybox":
                                 exercise_network_shell(qmp, serial, args.network_recovery)
+                                if args.httpget:
+                                    import httpget_fixture
+                                    if affinity:
+                                        from qemu_affinity import pin_helpers, verify_affinity
+                                        pin_helpers(process, affinity)
+                                        affinity["measurement_start"] = verify_affinity(process, affinity)
+                                    httpget_fixture.exercise(qmp, serial, args.http_port, args.httpget_profile)
+                                    if affinity:
+                                        affinity["measurement_end"] = verify_affinity(process, affinity)
+                                        (args.output / (label + ".affinity.json")).write_text(json.dumps(affinity, indent=2))
                             break
                     time.sleep(.05)
                 else:
@@ -449,6 +476,12 @@ def run(args):
                             if args.shell:
                                 result = subprocess.run(['debugfs','-R','cat /var/shellroot',str(raw)],capture_output=True,check=True)
                                 assert result.stdout == b'shellroot\n', repr(result.stdout)
+                                if args.httpget:
+                                    import httpget_fixture
+                                    for file, expected in [('fetched.iso', httpget_fixture.PAYLOAD), ('chunked', httpget_fixture.CHUNKED)]:
+                                        saved = subprocess.run(['debugfs', '-R', 'cat /home/' + file, str(raw)], capture_output=True, check=True).stdout
+                                        assert saved == expected, 'HTTP persistent payload mismatch: ' + file
+                                    print('PASS: native httpget binary/chunked downloads persisted, truncated response preserved previous file')
                         continue
                     if args.profile in ('fat32', 'ext2', 'exec'):
                         assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n], 'filesystem read changed disk'
@@ -514,6 +547,9 @@ if __name__ == '__main__':
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
     parser.add_argument('--network-recovery', action='store_true')
+    parser.add_argument('--httpget', action='store_true')
+    parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
+    parser.add_argument('--httpget-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
     parser.add_argument('--busybox-input', action='store_true')
@@ -534,4 +570,11 @@ if __name__ == '__main__':
         parser.error('--shell/--one-disk require root profile')
     if args.transport == 'nvme' and args.profile not in ('fat32', 'fat32-write', 'ext2', 'ext2-write', 'exec', 'root', 'root-recovery'):
         parser.error('NVMe reuse is limited to transport-independent filesystem fixtures')
-    run(args)
+    if args.httpget:
+        if not (args.nic and args.shell and args.shell_kind == "busybox"):
+            parser.error("--httpget requires --nic --shell --shell-kind busybox")
+        import httpget_fixture
+        with httpget_fixture.server() as args.http_port:
+            run(args)
+    else:
+        run(args)

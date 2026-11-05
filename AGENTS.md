@@ -1473,6 +1473,11 @@ when IOMMU emulation is enabled. The shared tools/run_qemu.py wrapper programs
 and reads back the reviewed root port's ACS before firmware runs, retains
 BUILD_DIR/normal-nic-acs.json, and preserves the GDB stop for debug targets.
 The default NIC uses an isolated virtual hub, with no host network backend.
+QEMU_NETWORK=user selects QEMU NAT. Fresh roots for that backend and the default
+NIC contain static 10.0.2.15/24 and gateway 10.0.2.2, applied by init.
+`make demo` defaults to this backend; ordinary run defaults to isolated. Explicit
+QEMU_NETWORK=isolated or QEMU_NIC=0 retains loopback-only fresh policy. Read docs/httpget.md for the native streaming
+HTTP client, numeric address override, and test-httpget[-live[-uefi]] coverage.
 QEMU_NIC=0 disables it. `test-nic-boot` and `test-nic-production`, with UEFI
 variants and IOMMU_TEST_VENDOR=amd/intel, test normal engines with real traffic/
 replacement and the production Bash client respectively. Existing `test-nic`
@@ -1746,7 +1751,9 @@ service demos, benchmark modes and task-scale runs are disabled. Defaults use
 build/demo and build/demo/data/root.img, overridable with DEMO_BUILD_DIR and
 DEMO_ROOT_IMAGE; normal QEMU overrides still apply. Every demo launch atomically
 replaces the selected root, including overridden paths, after complete verification.
-Ordinary root-image/run still preserve existing disks. embedded_images.def is the
+ROOT_SIZE_MB selects fresh ext2 capacity (128..32768 MiB, default 16384 / 16 GiB
+for Make targets; standalone image-tool/test fixtures default to 128 MiB); it never
+resizes an existing image. Ordinary root-image/run still preserve existing disks. embedded_images.def is the
 shared recovery/disk file inventory; the image builder checks every staged file's
 bytes, permissions and symlink target in the formatted ext2 volume before publishing.
 Run test-root-image-tools and test-busybox-root after changing this contract.

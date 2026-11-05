@@ -95,7 +95,7 @@ exchanging setup records. No caller-provided shared object can replace a queue p
 | CANCEL | Cancel / none | Exact live target selected before commitment; target CQE will carry ECANCELED |
 | DRAIN | Cancel with target_request=last published data request / none | Admission sealed at that fence; all admitted work through fence has terminal results and device access ended |
 | CLOSE | empty / none | Admission sealed, queued work cancelled where possible, CPU/device access retired |
-| QUERY | empty / none | Reply carries Statistics: TX/RX completions, starvation drops, peak committed TX |
+| QUERY | empty / none | Reply carries Statistics: TX/RX completions, drops without a live RX lane, peak committed TX |
 
 Zero data fence is valid for an empty queue. Before DRAIN the producer stops SQ
 publication and cannot resume it; only CLOSE may follow. A fence below already
@@ -127,3 +127,9 @@ The initial driver profile implements 16 entries per lane, 16 registrations per
 lane, 60–1514-byte frames and four outstanding TX descriptors. The generic wire
 capacity bounds do not promise larger live hardware queues. Fixed native shared
 packet objects are at most 64 KiB; resize-capable objects are refused.
+
+Temporary exhaustion of a live lane's RX credits leaves completed frames in
+private hardware buffers. The driver resumes delivery after repost; it still
+drains/discards for absent or closing lanes. This does not prevent finite-ring
+hardware overflow. Qualification checks retained burst contents before proceeding
+to full-CQ cancellation and drain tests.

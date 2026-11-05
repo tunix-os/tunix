@@ -365,6 +365,18 @@ public:
             }
         }
         for (unsigned budget = 0; budget < 16; ++budget) {
+            auto* lane = lanes_[1];
+            Lane::Pending* next = nullptr;
+            if (lane && !lane->closing)
+                for (auto& p : lane->pending)
+                    if (p.request.request && (!next || p.request.request < next->request.request))
+                        next = &p;
+            // A live consumer may temporarily exhaust its posted RX credits.
+            // Keep completed frames in the private DMA ring until it reposts,
+            // instead of draining and discarding the remainder of a TCP burst.
+            // Absent/closing lanes still drain: peer loss cannot pin teardown.
+            if (lane && !lane->closing && !next)
+                break;
             uint8_t frame[max_frame];
             unsigned length = 0;
             const auto received = hardware.receive(frame, length);
@@ -372,12 +384,6 @@ public:
                 break;
             if (received != HardwareQueue::Receive::frame)
                 return false;
-            auto* lane = lanes_[1];
-            Lane::Pending* next = nullptr;
-            if (lane && !lane->closing)
-                for (auto& p : lane->pending)
-                    if (p.request.request && (!next || p.request.request < next->request.request))
-                        next = &p;
             if (!next) {
                 ++dropped;
                 continue;

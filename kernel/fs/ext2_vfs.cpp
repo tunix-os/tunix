@@ -267,11 +267,9 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
             break;
         publish(node, changed);
         done += size_t(error);
-        // Initial synchronous policy bounds dirty-cache use; background writeback
-        // is a separate durability stage, not an unbounded implicit retry here.
-        error = s.mutator.sync();
-        if (error)
-            break;
+        // Mutator::write commits this bounded edit and flushes its backing before
+        // returning success. A second sync here repeats the same device barrier;
+        // it neither bounds additional dirty data nor strengthens durability.
     }
     if (final && done)
         *final = int64_t(offset + done);

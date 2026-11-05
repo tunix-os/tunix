@@ -7,10 +7,16 @@ Without NICs the service provides loopback. The initial provider admits up to tw
 NICs; init currently delegates its one optional NIC. No DHCP, DNS, IPv6, forwarding,
 firewall, automatic service restart or Linux netlink compatibility is implemented.
 
+See [plain HTTP downloads](httpget.md) for the native `httpget` utility and opt-in
+QEMU NAT configuration.
+
 ## Persistent policy and commands
 
-Fresh ext2 roots contain an automatic loopback stanza and a commented static example.
-Physical links initially remain down and unconfigured. Existing roots retain their
+Fresh ext2 roots normally contain an automatic loopback stanza and a commented
+static example. `make demo` defaults to QEMU NAT and instead adds the default
+NIC at 10.0.2.15/24 with gateway 10.0.2.2; init applies this before the shell.
+An isolated backend or omitted NIC retains loopback-only policy. Physical links
+remain down until selected by configuration. Existing roots retain their
 configuration; live edits never rewrite it. Missing configuration leaves loopback
 available, while parse/application failures are reported before shell startup.
 

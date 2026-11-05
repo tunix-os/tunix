@@ -237,8 +237,9 @@ mappings and retirement; it is not required for every active-path packet.
   ordering; owner serialization supplies socket stream ordering above this layer.
 - **Backpressure:** reserve private request state and CQ capacity before consuming
   submissions. A full CQ stops new admission; it never overwrites unread entries
-  or loses buffer returns. RX starvation drops/counts incoming frames without
-  blocking TX or control progress. Reserve control/cancellation capacity so empty
+  or loses buffer returns. RX credit starvation retains completions in the bounded
+  private hardware ring without blocking TX or control progress; absent/closing
+  lanes drain and count drops. Finite hardware rings can still overflow. Reserve control/cancellation capacity so empty
   RX credits or a saturated data queue cannot prevent shutdown.
 - **Publication and notification:** publish batches with release/acquire ordering,
   cache-line-separated indices and checked occupancy arithmetic. Snapshot and

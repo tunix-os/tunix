@@ -1,0 +1,83 @@
+"""Deterministic host-local HTTP peer for the protected NIC/ext2 integration test."""
+import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
+import time
+from iommu_test import qmp_commands
+from smoke import SGR
+
+PAYLOAD = bytes(range(256)) * 32768  # 8 MiB: far beyond every TCP/shared queue.
+CHUNKED = bytes(range(256)) * 19
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, *_):
+        pass
+    def do_GET(self):
+        if self.path == '/truncated':
+            self.send_response(200)
+            self.send_header('Content-Length', '999')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.wfile.write(b'incomplete')
+        elif self.path == '/chunked':
+            self.send_response(200)
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            for at in range(0, len(CHUNKED), 93):
+                data = CHUNKED[at:at + 93]
+                self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n')
+            self.wfile.write(b'0\r\nX-Test: done\r\n\r\n')
+        else:
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(PAYLOAD)))
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.wfile.write(PAYLOAD)
+        self.close_connection = True
+
+@contextlib.contextmanager
+def server():
+    instance = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=instance.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield instance.server_port
+    finally:
+        instance.shutdown()
+        instance.server_close()
+        thread.join()
+
+def exercise(qmp, serial, port, profile=False):
+    def command(line, expected=None):
+        start = len(serial.read_bytes())
+        mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon'}
+        for char in line:
+            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + mapping.get(char, char) + ' 10'})])
+            time.sleep(.025)
+        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ret 10'})])
+        deadline = time.monotonic() + 150
+        while time.monotonic() < deadline:
+            text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+            if 'tunix$ ' in text:
+                if expected and expected not in text:
+                    raise RuntimeError('HTTP guest command failed: ' + text)
+                if '[panic]' in text or 'FAILED' in text:
+                    raise RuntimeError('HTTP guest failure: ' + text)
+                return
+            time.sleep(.025)
+        raise RuntimeError('HTTP guest command timeout: ' + line)
+    # Init must apply the generated NAT policy; do not repair it in the test.
+    command('ip addr show', '10.0.2.15/24 dev en525400123456')
+    command('ip link show', 'en525400123456: UP')
+    command('ip route show', '0.0.0.0/0 via 10.0.2.2 dev en525400123456')
+    if profile:
+        for _ in range(2):
+            command(f'httpget --stats --discard http://10.0.2.2:{port}/image.iso', 'discarded 8388608 bytes')
+            for size in (0, 65536):
+                command(f'httpget --stats --write-buffer {size} -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', 'saved 8388608 bytes')
+    command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
+    command(f'httpget -o /home/chunked http://10.0.2.2:{port}/chunked', f'saved {len(CHUNKED)} bytes')
+    command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/truncated', 'download incomplete')
+    command('sync')

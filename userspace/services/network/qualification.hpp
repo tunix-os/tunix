@@ -138,33 +138,46 @@ inline void qualify(Client& client) {
     }
     require(client.kick(), "RX starvation traffic");
     collect(0, 4, false);
-    const auto drop_deadline = Client::now() + 5000000000;
-    do {
-        require(!client.rpc(0, ControlOperation::query, nullptr, 0, -1, &current),
-                "RX starvation query");
-        require(Client::now() < drop_deadline, "RX starvation deadline");
-        const timespec delay{0, 1000000};
-        nanosleep(&delay, nullptr);
-    } while (current.dropped < before.dropped + 4);
+    // Leave the echoed burst without shared RX credits, then repost. The
+    // private hardware ring must retain it instead of creating software loss.
+    const timespec starved{0, 100000000};
+    nanosleep(&starved, nullptr);
+    require(!client.rpc(0, ControlOperation::query, nullptr, 0, -1, &current),
+            "RX starvation query");
+    require(current.dropped == before.dropped, "RX starvation retains frames");
     require(current.peak_tx == 4, "four committed hardware TX descriptors");
+    for (unsigned i = 0; i < 4; ++i)
+        submit(1, i + 1, 1514);
+    require(client.kick(), "RX starvation recovery wake");
+    collect(1, 4, false);
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto* frame = data[1] + i * 2048;
+        require(raw_nic::get(frame, 6) == client.mac &&
+                    raw_nic::get(frame + 6, 6) == 0x020000000002ull &&
+                    frame[12] == 0x88 && frame[13] == 0xb7,
+                "retained RX addresses");
+        for (unsigned j = 14; j < 128; ++j)
+            require(frame[j] == 0x55, "retained RX payload");
+    }
+    const auto cancelled_base = submitted[1];
     // Fill the RX completion ring with cancellations while keeping TX/control live.
     for (unsigned i = 0; i < 16; ++i)
         submit(1, i + 1, 1514);
     require(client.kick(), "RX post wake");
     const auto deadline = Client::now() + 5000000000;
-    while (__atomic_load_n(&client.lanes[1].cursor(2)->sequence, __ATOMIC_ACQUIRE) != 16) {
+    while (__atomic_load_n(&client.lanes[1].cursor(2)->sequence, __ATOMIC_ACQUIRE) != submitted[1]) {
         require(Client::now() < deadline, "RX admission deadline");
         const timespec delay{0, 1000000};
         nanosleep(&delay, nullptr);
     }
     for (unsigned i = 1; i <= 16; ++i) {
-        Cancel cancel{i, 0};
+        Cancel cancel{cancelled_base + i, 0};
         require(!client.rpc(1, ControlOperation::cancel, &cancel, sizeof(cancel)),
                 "RX cancellation");
         require(client.rpc(1, ControlOperation::cancel, &cancel, sizeof(cancel)) == EALREADY,
                 "duplicate cancellation is not buffer return");
     }
-    require(__atomic_load_n(&client.lanes[1].cursor(4)->sequence, __ATOMIC_ACQUIRE) == 16,
+    require(__atomic_load_n(&client.lanes[1].cursor(4)->sequence, __ATOMIC_ACQUIRE) == cancelled_base + 16,
             "full CQ retained without overwrite");
     collect(1, 16, true);
     // Four outstanding TX descriptors and preposted RX; repeat through ring wrap.
