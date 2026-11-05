@@ -88,7 +88,7 @@ public:
 class Owner {
 public:
     static constexpr size_t max_packet = 8192;
-    using Routes = RouteSnapshot<4, 32>;
+    using Routes = RouteSnapshot<16, 32>;
     enum class Send { accepted, full, no_route, too_large, closed };
 
     struct Stats {
@@ -148,16 +148,16 @@ private:
     bool (*udp_input_)(void*, const IPv4&){};
     uint8_t assembly_[max_packet]{};
 
+    bool owns(uint32_t address) const {
+        return routes_.owns(interface_.attachment, address);
+    }
+
     bool on_link(uint32_t address) const {
-        const auto mask = prefix_mask(interface_.prefix);
-        return physical_unicast(address) && (address & mask) == (interface_.address & mask) &&
-               (interface_.prefix >= 31 || ((address & ~mask) && (address & ~mask) != ~mask));
+        return routes_.reachable(interface_.attachment, address);
     }
 
     bool valid_source(uint32_t address) const {
-        const auto mask = prefix_mask(interface_.prefix);
-        return physical_unicast(address) && address != interface_.address &&
-               ((address & mask) != (interface_.address & mask) || on_link(address));
+        return routes_.valid_peer(interface_.attachment, address);
     }
 
     bool token() {
@@ -174,7 +174,11 @@ private:
         return true;
     }
 
-    void arp_frame(uint32_t target, const Mac* destination) {
+    void arp_frame(uint32_t target, const Mac* destination, uint32_t sender = 0) {
+        // Replies identify the address actually queried. Requests choose an
+        // on-link sender even when the interface primary is on another subnet.
+        const auto* selected = routes_.source(interface_.attachment, target, sender);
+        if (!selected) return;
         auto* frame = frames_.push();
         if (!frame) {
             ++stats.dropped;
@@ -196,7 +200,7 @@ private:
         p[5] = 4;
         write16(p + 6, destination ? 2 : 1);
         memcpy(p + 8, mac_.bytes, 6);
-        write32(p + 14, interface_.address);
+        write32(p + 14, selected->address);
         if (destination)
             memcpy(p + 18, destination->bytes, 6);
         write32(p + 24, target);
@@ -356,7 +360,7 @@ private:
         memcpy(message + 8 + ip.header.size, ip.payload.data, payload);
         const auto size = 8 + ip.header.size + payload;
         write16(message + 2, checksum({message, size}));
-        if (send(ip.source, 1, {message, size}, false) == Send::accepted)
+        if (send(ip.source, 1, {message, size}, false, {}, ip.destination) == Send::accepted)
             ++stats.errors_sent;
     }
 
@@ -530,14 +534,14 @@ private:
             i += length;
         }
         (void)send(ip.source, 1, {message, ip.payload.size}, false, {opts, ip.options.size},
-                   local ? ip.destination : 0);
+                   ip.destination);
     }
 
 public:
     Owner(InterfaceAddress interface, Mac mac, const Routes& routes)
         : interface_(interface), mac_(mac), routes_(routes) {
         if (!interface.attachment.valid() || !mac.unicast() || interface.mtu < 68 ||
-            interface.mtu > 1500)
+            interface.mtu > 1500 || !routes_.owns(interface.attachment, interface.address))
             active_ = false;
     }
 
@@ -611,22 +615,23 @@ public:
 
     /** Queue an owned datagram. accepted means retained, not transmitted. The
      * physical route must belong to this owner; a coordinator selects the owner.
-     * Local addresses/127/8 use the same bounded queue, without ARP or NIC access. */
+     * Local addresses/127/8 use the same bounded queue, without ARP or NIC access.
+     * bound_source selects any admitted address on this link, including for
+     * remote sends; zero uses deterministic routing source selection. */
     Send send(uint32_t destination, uint8_t protocol, Bytes payload, bool df = false,
-              Bytes opts = {}, uint32_t local_source = 0) {
+              Bytes opts = {}, uint32_t bound_source = 0) {
         if (!active_)
             return Send::closed;
         if ((payload.size && !payload.data) || opts.size > 40 || opts.size % 4 ||
             (opts.size && !opts.data) || payload.size > max_packet - 20 - opts.size)
             return Send::too_large;
-        const bool local = destination == interface_.address || (destination >> 24) == 127;
-        if (local_source &&
-            (!local || ((destination >> 24) == 127 ? (local_source >> 24) != 127
-                                                   : local_source != interface_.address)))
+        const bool loopback = (destination >> 24) == 127;
+        const bool local = owns(destination) || loopback;
+        if (bound_source && (loopback ? (bound_source >> 24) != 127 : !owns(bound_source)))
             return Send::no_route;
         SelectedRoute route;
         if (!local && (!routes_.select(interface_.attachment.domain, destination,
-                                       interface_.address, route) ||
+                                       bound_source, route) ||
                        !(route.attachment == interface_.attachment)))
             return Send::no_route;
         if (!local && df && 20 + opts.size + payload.size > path_mtu(destination))
@@ -654,8 +659,7 @@ public:
         p.bytes[8] = 64;
         p.bytes[9] = protocol;
         const uint32_t source =
-            local ? (local_source ? local_source
-                                  : ((destination >> 24) == 127 ? 0x7f000001 : interface_.address))
+            local ? (bound_source ? bound_source : (loopback ? 0x7f000001 : destination))
                   : route.source;
         write32(p.bytes + 12, source);
         write32(p.bytes + 16, destination);
@@ -688,7 +692,7 @@ public:
     void receive_reassembled_error(Bytes bytes) {
         IPv4 ip;
         if (!active_ || ipv4(bytes, ip) != Decode::okay || ip.more_fragments || ip.fragment_offset ||
-            ip.destination != interface_.address || !valid_source(ip.source) || ip.protocol != 1 ||
+            !owns(ip.destination) || !valid_source(ip.source) || ip.protocol != 1 ||
             ip.payload.size < 8 || (ip.payload.data[0] != 3 && ip.payload.data[0] != 11 && ip.payload.data[0] != 12))
             return;
         deliver(ip, false);
@@ -723,9 +727,9 @@ public:
                 ++stats.malformed;
                 return;
             }
-            if (request.target_ip != interface_.address ||
-                request.sender_ip == interface_.address ||
-                (request.sender_ip && !on_link(request.sender_ip))) {
+            if (!owns(request.target_ip) ||
+                owns(request.sender_ip) ||
+                (request.sender_ip && (!valid_source(request.sender_ip) || !on_link(request.sender_ip)))) {
                 ++stats.filtered;
                 return;
             }
@@ -733,7 +737,7 @@ public:
                 if (request.sender_ip)
                     neighbors_.learn(request.sender_ip, request.sender, now_, true);
                 if (!passive_arp && token())
-                    arp_frame(request.sender_ip, &request.sender);
+                    arp_frame(request.sender_ip, &request.sender, request.target_ip);
             } else if (frame.destination == mac_ && request.target == mac_ && request.sender_ip)
                 neighbors_.learn(request.sender_ip, request.sender, now_, false);
             return;
@@ -749,7 +753,7 @@ public:
             ++stats.malformed;
             return;
         }
-        if (ip.destination != interface_.address || !valid_source(ip.source)) {
+        if (!owns(ip.destination) || !valid_source(ip.source)) {
             ++stats.filtered;
             return;
         }

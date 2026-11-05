@@ -222,11 +222,62 @@ static void routes() {
     assert(point.select(1, 0x0a000001, 0, selected));
 }
 
+static void secondary_routes() {
+    const Attachment link{1, 1, 1}, other{1, 2, 2};
+    RouteSnapshot<16, 8> routes;
+    assert(routes.add_interface({link, 0x0a000001, 24, 1500}));
+    assert(routes.add_interface({link, 0xc0a80101, 24, 1500}));
+    assert(routes.add_interface({link, 0xc0a80103, 24, 1500}));
+    assert(routes.add_interface({other, 0xac100001, 16, 1500}));
+    assert(!routes.add_interface({other, 0xc0a80103, 24, 1500}));
+    assert(!routes.add_interface({{1, 1, 2}, 0xc0a80104, 24, 1500}));
+    assert(!routes.add_interface({link, 0xc0a80104, 24, 1400}));
+    assert(routes.add_route({link, 0xc0a80100, 0, 0, 24}));
+    assert(routes.add_route({link, 0x0a000000, 0, 0, 24}));
+    assert(routes.add_route({link, 0, 0xc0a80102, 0, 0}));
+    assert(!routes.add_route({link, 0, 0xc0a80103, 0, 0}));
+    assert(!routes.add_route({link, 0, 0xac100002, 0, 0}));
+    routes.seal();
+    SelectedRoute selected{};
+    assert(routes.select(1, 0xc0a80109, 0, selected) && selected.source == 0xc0a80101);
+    assert(routes.select(1, 0x08080808, 0, selected) && selected.source == 0xc0a80101);
+    assert(routes.select(1, 0xc0a80109, 0x0a000001, selected) && selected.source == 0x0a000001);
+    assert(routes.select(1, 0xc0a80109, 0xc0a80103, selected) && selected.source == 0xc0a80103);
+    assert(!routes.select(1, 0xc0a80109, 0xac100001, selected));
+    assert(routes.local(1, 0xc0a80103, 0x0a000001, selected) && selected.source == 0x0a000001);
+    assert(!routes.local(1, 0xc0a80103, 0xac100001, selected));
+    assert(!routes.select(1, 0xc0a801ff, 0, selected));
+    assert(!routes.valid_peer(link, 0xc0a80103));
+    assert(!routes.valid_peer(link, 0xc0a801ff));
+    assert(routes.valid_peer(link, 0x08080808));
+    assert(routes.reachable(link, 0xc0a80102));
+    assert(!routes.reachable(other, 0xc0a80102));
+    RouteSnapshot<4, 2> overlapping;
+    assert(overlapping.add_interface({link, 0xc0a80101, 24, 1500}));
+    assert(overlapping.add_interface({link, 0xc0a80181, 25, 1500}));
+    assert(overlapping.add_route({link, 0xc0a80100, 0, 0, 24}));
+    assert(!overlapping.add_route({link, 0, 0xc0a80180, 0, 0}));
+    overlapping.seal();
+    assert(overlapping.select(1, 0xc0a80190, 0, selected) && selected.source == 0xc0a80181);
+    assert(overlapping.select(1, 0xc0a80190, 0xc0a80101, selected) && selected.source == 0xc0a80101);
+    assert(!overlapping.valid_peer(link, 0xc0a80180));
+    // Quota refusal leaves all prior addresses usable. It is not a wire bound.
+    RouteSnapshot<16, 1> full;
+    for (unsigned i = 1; i <= 8; ++i)
+        assert(full.add_interface({link, 0x0a000000 + i, 24, 1500}));
+    assert(!full.add_interface({link, 0x0a000009, 24, 1500}));
+    assert(full.add_interface({other, 0x0a000009, 24, 1500}));
+    full.seal();
+    assert(full.owns(link, 0x0a000008) && !full.owns(link, 0x0a000009));
+}
+
 extern "C" int tunix_network_internet_test() {
     checksums();
     checksum_bounds();
     wire();
     routes();
+    secondary_routes();
+    secondary_owners();
     owners();
     bounded_states();
     isolation_and_limits();

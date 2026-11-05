@@ -3,6 +3,9 @@
 #include <stdint.h>
 
 namespace network::internet {
+/** Internal deployment quota, deliberately absent from public wire layouts. */
+inline constexpr unsigned ipv4_addresses_per_interface = 8;
+
 /** Routing identities are labels, never capabilities. A replacement attachment
  * must receive a fresh generation before any snapshot can select it. */
 struct Attachment {
@@ -50,8 +53,10 @@ struct SelectedRoute {
 /** Bounded unpublished builder / immutable read snapshot. The owner builds and
  * seals a replacement before publishing it with its own lifetime protection.
  * This object supplies neither concurrency control nor attachment authority.
- * One address per attachment initially; strong-host source selection prevents
- * a physical route from borrowing another interface's source address.
+ * Multiple addresses share one attachment and MTU. Insertion order defines the
+ * primary address within a subnet; automatic source selection prefers the most
+ * specific on-link prefix. Strong-host selection never borrows another link's
+ * source. Interfaces bounds address records, not physical attachment count.
  */
 template <size_t Interfaces, size_t Routes> class RouteSnapshot {
     static_assert(Interfaces && Routes);
@@ -60,9 +65,10 @@ template <size_t Interfaces, size_t Routes> class RouteSnapshot {
     size_t interface_count_{}, route_count_{};
     bool sealed_{};
 
-    const InterfaceAddress* find(Attachment identity) const {
+    const InterfaceAddress* find(Attachment identity, uint32_t address = 0) const {
         for (size_t i = 0; i < interface_count_; ++i)
-            if (interfaces_[i].attachment == identity)
+            if (interfaces_[i].attachment == identity &&
+                (!address || interfaces_[i].address == address))
                 return &interfaces_[i];
         return nullptr;
     }
@@ -88,6 +94,70 @@ template <size_t Interfaces, size_t Routes> class RouteSnapshot {
     }
 
 public:
+    // Implementation quota; management enumeration must not embed this bound.
+    static constexpr unsigned addresses_per_interface = ipv4_addresses_per_interface;
+
+    size_t address_count() const {
+        return interface_count_;
+    }
+
+    const InterfaceAddress* address_at(size_t index) const {
+        return index < interface_count_ ? &interfaces_[index] : nullptr;
+    }
+
+    bool owns(Attachment attachment, uint32_t address) const {
+        return sealed_ && address && find(attachment, address);
+    }
+
+    /** Select an ARP sender/source on this exact link. A bound source need not
+     * share the next-hop subnet, but it must belong to the same attachment.
+     * Automatic selection prefers the longest matching subnet, then primary.
+     */
+    const InterfaceAddress* source(Attachment attachment, uint32_t next_hop,
+                                   uint32_t bound = 0) const {
+        if (!sealed_)
+            return nullptr;
+        if (bound)
+            return find(attachment, bound);
+        const InterfaceAddress* first = nullptr;
+        const InterfaceAddress* best = nullptr;
+        for (size_t i = 0; i < interface_count_; ++i) {
+            const auto& address = interfaces_[i];
+            if (!(address.attachment == attachment))
+                continue;
+            if (!first)
+                first = &address;
+            if (on_link(address, next_hop) && (!best || address.prefix > best->prefix))
+                best = &address;
+        }
+        return best ? best : first;
+    }
+
+    bool reachable(Attachment attachment, uint32_t peer) const {
+        if (!sealed_ || !physical_unicast(peer))
+            return false;
+        for (size_t i = 0; i < interface_count_; ++i)
+            if (interfaces_[i].attachment == attachment && on_link(interfaces_[i], peer))
+                return true;
+        return false;
+    }
+
+    /** Reject local spoofing and subnet/broadcast sources for every configured
+     * subnet, including secondary prefixes. Remote routed sources remain valid. */
+    bool valid_peer(Attachment attachment, uint32_t peer) const {
+        if (!sealed_ || !physical_unicast(peer) || owns(attachment, peer))
+            return false;
+        for (size_t i = 0; i < interface_count_; ++i) {
+            const auto& address = interfaces_[i];
+            if (address.attachment == attachment &&
+                (peer & prefix_mask(address.prefix)) ==
+                    (address.address & prefix_mask(address.prefix)) &&
+                !on_link(address, peer))
+                return false;
+        }
+        return true;
+    }
+
     /** Reject duplicates, invalid addresses and unsupported MTUs without mutation.
      * The IPv4 minimum reassembly size is not a minimum interface MTU. */
     bool add_interface(InterfaceAddress value) {
@@ -95,13 +165,21 @@ public:
             !physical_unicast(value.address) || value.prefix > 32 || value.mtu < 68 ||
             !on_link(value, value.address))
             return false;
+        unsigned attached = 0;
         for (size_t i = 0; i < interface_count_; ++i) {
             const auto& old = interfaces_[i];
-            if (old.attachment.domain == value.attachment.domain &&
-                (old.attachment.interface == value.attachment.interface ||
-                 old.address == value.address))
+            if (old.attachment.domain != value.attachment.domain)
+                continue;
+            if (old.address == value.address)
                 return false;
+            if (old.attachment.interface != value.attachment.interface)
+                continue;
+            if (!(old.attachment == value.attachment) || old.mtu != value.mtu)
+                return false;
+            ++attached;
         }
+        if (attached == addresses_per_interface)
+            return false;
         interfaces_[interface_count_++] = value;
         return true;
     }
@@ -109,17 +187,31 @@ public:
     /** Routes must name an existing exact generation. A zero gateway means direct
      * delivery and requires a prefix contained within the interface's subnet. */
     bool add_route(Route value) {
-        const auto* interface = find(value.attachment);
-        if (sealed_ || route_count_ == Routes || !interface || value.prefix > 32 ||
+        if (sealed_ || route_count_ == Routes || value.prefix > 32 ||
             (value.network & ~prefix_mask(value.prefix)))
             return false;
-        if (value.gateway) {
-            if (!physical_unicast(value.gateway) || value.gateway == interface->address ||
-                !on_link(*interface, value.gateway))
-                return false;
-        } else if (value.prefix < interface->prefix ||
-                   (value.network & prefix_mask(interface->prefix)) !=
-                       (interface->address & prefix_mask(interface->prefix)))
+        bool reachable = false;
+        for (size_t i = 0; i < interface_count_; ++i) {
+            const auto& address = interfaces_[i];
+            if (!(address.attachment == value.attachment))
+                continue;
+            if (value.gateway) {
+                if (value.gateway == address.address)
+                    return false;
+                // A broader secondary prefix must not turn another configured
+                // subnet's identifier/broadcast into a unicast gateway.
+                if ((value.gateway & prefix_mask(address.prefix)) ==
+                        (address.address & prefix_mask(address.prefix)) &&
+                    !on_link(address, value.gateway))
+                    return false;
+                reachable |= physical_unicast(value.gateway) && on_link(address, value.gateway);
+            } else {
+                reachable |= value.prefix >= address.prefix &&
+                             (value.network & prefix_mask(address.prefix)) ==
+                                 (address.address & prefix_mask(address.prefix));
+            }
+        }
+        if (!reachable)
             return false;
         for (size_t i = 0; i < route_count_; ++i) {
             const auto& old = routes_[i];
@@ -149,9 +241,8 @@ public:
             if (candidate.attachment.domain != domain ||
                 (!loopback && candidate.address != destination))
                 continue;
-            const uint32_t source =
-                loopback ? (bound_source ? bound_source : 0x7f000001) : candidate.address;
-            if (bound_source && (loopback ? (bound_source >> 24) != 127 : bound_source != source))
+            if (bound_source && (loopback ? (bound_source >> 24) != 127
+                                          : !find(candidate.attachment, bound_source)))
                 continue;
             if (!best || candidate.attachment.interface < best->attachment.interface)
                 best = &candidate;
@@ -159,7 +250,8 @@ public:
         if (!best)
             return false;
         output = {best->attachment,
-                  loopback ? (bound_source ? bound_source : 0x7f000001) : best->address,
+                  loopback ? (bound_source ? bound_source : 0x7f000001)
+                           : (bound_source ? bound_source : best->address),
                   destination, best->mtu};
         return true;
     }
@@ -187,17 +279,20 @@ public:
             if (candidate.attachment.domain != domain ||
                 (destination & prefix_mask(candidate.prefix)) != candidate.network)
                 continue;
-            const auto* interface = find(candidate.attachment);
-            if (!interface || (bound_source && bound_source != interface->address))
+            const auto* interface =
+                source(candidate.attachment, candidate.gateway ? candidate.gateway : destination,
+                       bound_source);
+            if (!interface)
                 continue;
-            if (!candidate.gateway && !on_link(*interface, destination))
+            if (!candidate.gateway && !reachable(candidate.attachment, destination))
                 continue;
             if (!best || precedes(candidate, *best))
                 best = &candidate;
         }
         if (!best)
             return false;
-        const auto* interface = find(best->attachment);
+        const auto* interface =
+            source(best->attachment, best->gateway ? best->gateway : destination, bound_source);
         output = {best->attachment, interface->address, best->gateway ? best->gateway : destination,
                   interface->mtu};
         return true;

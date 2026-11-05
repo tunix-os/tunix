@@ -2245,3 +2245,27 @@ benchmark-network-checksum: $(BUILD_DIR)/network-checksum-reference $(BUILD_DIR)
 $(BUILD_DIR)/network-checksum-reference $(BUILD_DIR)/network-checksum-avx2: tools/network_checksum_benchmark.cpp userspace/services/network/internet/wire.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -march=x86-64-v3 -I. -DTUNIX_NETWORK_CHECKSUM_AVX2=$(if $(findstring reference,$@),0,1) "$<" -o "$@"
+
+.PHONY: test-network-id-history
+test: test-network-id-history
+test-network-id-history: $(BUILD_DIR)/tests/network_id_history_test
+	$<
+$(BUILD_DIR)/tests/network_id_history_test: tests/network_id_history_test.cpp userspace/services/network/internet/id_history.hpp userspace/services/network/internet/identification.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-interfaces
+test: test-network-interfaces
+test-network-interfaces: $(BUILD_DIR)/tests/network_interfaces_test
+	$<
+$(BUILD_DIR)/tests/network_interfaces_test: tests/network_interfaces_test.cpp userspace/services/network/configuration/interfaces.hpp userspace/services/network/internet/routes.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-ifquery
+test: test-network-ifquery
+test-network-ifquery: $(BUILD_DIR)/tests/network_ifquery
+	$(PYTHON) tests/network_ifquery_test.py "$<"
+$(BUILD_DIR)/tests/network_ifquery: userspace/tools/network_config.cpp userspace/services/network/configuration/interfaces.hpp userspace/services/network/internet/routes.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -DNETWORK_CONFIG_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

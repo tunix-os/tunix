@@ -1,0 +1,42 @@
+#include "userspace/services/network/internet/id_history.hpp"
+#include <assert.h>
+#include <stdio.h>
+using namespace network::internet;
+
+int main() {
+    IdHistory<2> history;
+    uint16_t id = 999;
+    assert(!history.admit(1, 1));
+    assert(!history.recovery_fenced(0));
+    assert(!history.initialize(0, 3));
+    assert(history.initialize(1, 2));
+    assert(!history.initialize(0, 1));
+    auto* first = history.admit(1, 0x0a000001);
+    assert(first && !history.acquire(*first, UINT64_MAX, id) && id == 999);
+    assert(history.recovery_fenced(10));
+    assert(!history.recovery_fenced(0));
+    assert(!history.acquire(*first, 9, id));
+    assert(!history.acquire(*first, 10 + DatagramIds::lifetime - 1, id));
+    const auto ready = 10 + DatagramIds::lifetime;
+    assert(history.acquire(*first, ready, id) && id == 1);
+    // Interface removal/reconstruction does not reset source allocation history.
+    assert(history.admit(1, 0x0a000001) == first);
+    assert(history.acquire(*first, ready, id) && id == 3);
+    auto* other_domain = history.admit(2, 0x0a000001);
+    assert(other_domain && other_domain != first);
+    assert(!history.admit(1, 0x0a000002));
+    DatagramIds foreign;
+    assert(!history.acquire(foreign, ready, id));
+    for (unsigned n = 2; n < 32768; ++n)
+        assert(history.acquire(*first, ready, id) && id == 1 + 2 * n);
+    assert(!history.acquire(*first, UINT64_MAX, id));
+    first->quiescent(ready);
+    assert(!history.acquire(*first, ready + DatagramIds::lifetime - 1, id));
+    assert(history.acquire(*first, ready + DatagramIds::lifetime, id) && id == 1);
+    // A fresh provider cannot infer retirement from the absence of history.
+    IdHistory<1> restarted;
+    assert(restarted.initialize(1, 2));
+    auto* restored = restarted.admit(1, 0x0a000001);
+    assert(restored && !restarted.acquire(*restored, UINT64_MAX, id));
+    puts("network ID history: source retention, recovery fence, exhaustion and bounds passed");
+}

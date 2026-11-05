@@ -33,7 +33,10 @@ void learn_peer(Owner& owner, uint32_t address = peer, uint32_t local = ours, bo
     write32(a + 24, local);
     owner.receive({bytes, sizeof(bytes)}, passive);
     assert(bool(owner.output()) == !passive);
-    if (!passive) owner.output_done();
+    if (!passive) {
+        assert(read32(owner.output()->bytes + 28) == local);
+        owner.output_done();
+    }
 }
 
 size_t incoming(uint8_t* bytes, Bytes payload, uint8_t protocol = 1, uint16_t flags = 0,
@@ -63,6 +66,60 @@ size_t incoming(uint8_t* bytes, Bytes payload, uint8_t protocol = 1, uint16_t fl
 void icmp_sum(uint8_t* p, size_t n) {
     write16(p + 2, 0);
     write16(p + 2, checksum({p, n}));
+}
+
+void secondary_owners() {
+    const Attachment link{1, 1, 1};
+    constexpr uint32_t alias = 0xc0a80101, remote = 0xc0a80102;
+    auto routes = route_table();
+    // Construct an independently sealed replacement, never mutate a published
+    // table. The primary and secondary deliberately use different subnets.
+    Owner::Routes multi;
+    assert(multi.add_interface({link, ours, 24, 1500}));
+    assert(multi.add_interface({link, alias, 24, 1500}));
+    assert(multi.add_route({link, 0x0a000000, 0, 0, 24}));
+    assert(multi.add_route({link, 0xc0a80100, 0, 0, 24}));
+    multi.seal();
+    static Owner owner({link, ours, 24, 1500}, our_mac, multi);
+    uint8_t echo[16]{};
+    echo[0] = 8;
+    icmp_sum(echo, sizeof(echo));
+    // ARP request source must be on the secondary subnet, not the primary.
+    assert(owner.send(remote, 1, {echo, sizeof(echo)}, true) == Owner::Send::accepted);
+    owner.tick(1);
+    auto* frame = owner.output();
+    assert(frame && read16(frame->bytes + 12) == 0x0806);
+    assert(read32(frame->bytes + 28) == alias && read32(frame->bytes + 38) == remote);
+    owner.output_done();
+    learn_peer(owner, remote, alias);
+    owner.tick(2);
+    frame = owner.output();
+    IPv4 ip;
+    assert(frame && ipv4({frame->bytes + 14, frame->size - 14}, ip) == Decode::okay);
+    assert(ip.source == alias && ip.destination == remote);
+    owner.output_done();
+    // A bound primary may use this link's secondary subnet as its next hop.
+    assert(owner.send(remote, 1, {echo, sizeof(echo)}, true, {}, ours) == Owner::Send::accepted);
+    owner.tick(3);
+    frame = owner.output();
+    assert(frame && read32(frame->bytes + 26) == ours);
+    owner.output_done();
+    uint8_t bytes[128]{};
+    const auto size = incoming(bytes, {echo, sizeof(echo)}, 1, 0, 42, remote, alias);
+    owner.receive({bytes, size});
+    owner.tick(4);
+    frame = owner.output();
+    assert(frame && ipv4({frame->bytes + 14, frame->size - 14}, ip) == Decode::okay);
+    assert(ip.source == alias && ip.destination == remote && ip.payload.data[0] == 0);
+    owner.output_done();
+    // Removing the secondary in a replacement owner prevents both ingress and
+    // explicit source use; replacement publication/TX fencing belongs to N8.
+    static Owner removed({link, ours, 24, 1500}, our_mac, routes);
+    removed.receive({bytes, size});
+    assert(removed.stats.filtered == 1 && !removed.output());
+    assert(removed.send(peer, 1, {echo, sizeof(echo)}, true, {}, alias) == Owner::Send::no_route);
+    owner.shutdown();
+    removed.shutdown();
 }
 
 void owners() {

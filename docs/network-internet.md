@@ -4,8 +4,8 @@ N3 implements the private Internet owner under
 `userspace/services/network/internet/`: Ethernet/ARP/IPv4, ICMP echo/errors,
 fragmentation/reassembly, static multihomed routing and loopback. The opt-in
 multi-NIC qualification runs these protocols through protected driver queues.
-The N4 [UDP socket layer](network-udp.md) connects application descriptors to
-these owners. Normal boot configuration remains N8 and TCP remains N5.
+The [UDP socket layer](network-udp.md) connects application descriptors to
+these owners; TCP is also implemented. Normal boot configuration remains N8.
 
 ## Ownership and routing
 
@@ -18,7 +18,14 @@ are retired separately, with backing retained on uncertain completion.
 `RouteSnapshot` is an unpublished builder, sealed before sharing. A caller must
 retain its lifetime while selecting a route. It carries no attachment authority.
 Domain/interface/generation identities prevent state from crossing replacement
-interfaces. Configuration rejects duplicate addresses within a domain. Resolve
+interfaces. Configuration rejects duplicate addresses within a domain.
+An attachment admits up to eight IPv4 addresses in the current internal profile,
+with a common MTU. This quota is not an ABI limit. Automatic source selection
+prefers the longest on-link prefix for the next hop, then the first configured
+address in that prefix. Explicit bound sources must belong to the same attachment,
+but may use another configured subnet on that link to reach a next hop. ARP
+requests select an on-link sender; replies identify the exact queried address.
+ICMP echo responses preserve the addressed local alias as their source. Resolve
 local addresses with `local()` before physical `select()`; queue the result to
 the selected owner rather than invoking another worker directly.
 
@@ -26,8 +33,24 @@ Physical selection uses longest prefix, then metric, then interface identity for
 deterministic ties. Bound sources stay on their owning egress. Gateways must be
 on-link; direct prefixes must stay within the configured subnet. /31 supports
 point-to-point host addresses; /32 denotes a host prefix. Loopback uses 127/8 and
-never ARPs or accesses a NIC. Physical ingress accepts only its own local address
+never ARPs or accesses a NIC. Physical ingress accepts only its own configured local addresses
 (strong-host policy). Forwarding, dynamic routing and multicast are absent.
+
+## Persistent policy inspection
+
+`ifquery` validates and displays `/etc/network/interfaces`; it does not query or
+change live interface state. `--interfaces FILE` selects another input, `--list`
+prints names, `--auto` filters automatic interfaces, and `--json` emits structured
+output. An optional interface name filters the result after the whole file has
+passed validation. It is installed in recovery and fresh ext2 roots.
+
+The current file subset supports `auto`, `iface NAME inet loopback`, and
+`iface NAME inet static`, with repeated `address A.B.C.D/PREFIX` directives and
+an optional on-link `gateway`. An explicit `netmask` can replace the CIDR prefix;
+each address needs its own prefix. Order determines the primary address within
+a subnet. Shell hooks, DHCP, DNS, IPv6 and include directives are rejected.
+The parser limits files to 16 KiB and 16 stanzas, and returns no partial policy
+on error. Normal boot application and live management remain N8 work.
 
 ## Packet and neighbor contracts
 

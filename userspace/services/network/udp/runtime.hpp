@@ -70,6 +70,7 @@ class Runtime {
         unsigned index;
         tunix::service::CompletionNotification event;
         Pool pool;
+        internet::Owner::Routes routes; // Owner-private immutable configuration snapshot.
         Server<Pool, Worker> server;
         tcp::Server<Worker> streams;
         direct::Owner direct;
@@ -89,6 +90,7 @@ class Runtime {
             : runtime(r), index(i),
               pool(
                   i + 1, [](void* p) { static_cast<Worker*>(p)->notify(); }, this),
+              routes(r.routes_),
               server(i, r.bindings_, *this, r.tokens_),
               streams(i, r.tcp_directory_, *this, r.tokens_) {}
 
@@ -106,31 +108,28 @@ class Runtime {
         bool local(uint32_t address) const {
             if (address >> 24 == 127)
                 return true;
-            for (unsigned i = 0; i < runtime.count_; ++i)
-                if (address == runtime.address_[i])
-                    return true;
-            return false;
+            internet::SelectedRoute selected;
+            return routes.local(1, address, 0, selected);
         }
 
         bool select(uint32_t destination, uint32_t bound, uint32_t& source, unsigned& route) const {
             if (destination >> 24 == 127) {
-                if (bound && bound >> 24 != 127)
-                    return false;
+                if (bound && bound >> 24 != 127) return false;
                 source = bound ? bound : 0x7f000001;
                 route = 0;
                 return true;
             }
-            if (!internet::physical_unicast(destination) || !(destination & 255) ||
-                (destination & 255) == 255)
-                return false;
-            for (unsigned i = 0; i < runtime.count_; ++i)
-                if ((destination & 0xffffff00) == (runtime.address_[i] & 0xffffff00) &&
-                    (!bound || bound == runtime.address_[i])) {
-                    source = runtime.address_[i];
+            internet::SelectedRoute selected;
+            if (!routes.local(1, destination, bound, selected) &&
+                !routes.select(1, destination, bound, selected)) return false;
+            for (unsigned i = 0; i < runtime.count_; ++i) {
+                if (selected.attachment == runtime.attachments_[i]) {
+                    source = selected.source;
                     route = i;
                     return true;
                 }
-            return false; // No implicit default route in this static profile.
+            }
+            return false;
         }
 
         bool writable() {
@@ -364,12 +363,7 @@ class Runtime {
                 auto& link = links[device];
                 link.worker = this; link.interface = device;
                 if (!link.client.open(6 + device, nullptr, 0, index)) fatal();
-                const auto attachment = runtime.attachments_[device];
-                const internet::InterfaceAddress interface{attachment, runtime.address_[device], 24, 1500};
-                internet::Owner::Routes routes;
-                if (!routes.add_interface(interface) ||
-                    !routes.add_route({attachment, interface.address & 0xffffff00, 0, 0, 24})) fatal();
-                routes.seal();
+                const auto interface = runtime.primary_[device];
                 internet::Mac mac;
                 for (unsigned i = 0; i < 6; ++i) mac.bytes[i] = uint8_t(link.client.mac >> (8 * i));
                 link.internet = allocate<internet::Owner>(interface, mac, routes);
@@ -486,11 +480,9 @@ class Runtime {
                         // A descheduled owner may have an old timer snapshot.
                         // Age prior work before assigning a new packet deadline.
                         internet->tick(nic::Client::now());
-                        const bool local = out.destination == runtime.address_[out.interface] ||
-                                           out.destination >> 24 == 127;
                         const auto result = internet->send(
                             out.destination, out.protocol, {out.packet.data(), out.packet.size()},
-                            out.protocol == 6, {}, local ? out.source : 0);
+                            out.protocol == 6, {}, out.source);
                         if (result != internet::Owner::Send::full) {
                             if (result != internet::Owner::Send::accepted) {
                                 if (out.protocol != 6 || result != internet::Owner::Send::too_large)
@@ -652,7 +644,8 @@ class Runtime {
     unsigned groups_[2]{1, 1};
     internet::Attachment attachments_[2]{};
     const uint32_t fragment_seed_ = arc4random();
-    uint32_t address_[2]{0x0a000b01, 0x0a000c01};
+    internet::Owner::Routes routes_;
+    internet::InterfaceAddress primary_[2]{};
     runtime::OwnerQueue<socket::Message*, 32> commands_[16];
     runtime::OwnerMatrix<Delivery<Pool>, 32> input_;
     runtime::OwnerMatrix<TcpInput, 32> tcp_input_;
@@ -766,6 +759,16 @@ public:
             attachments_[i] = {1, identity.driver_instance, identity.attachment};
             if (!query.close_clean()) _exit(1);
         }
+        // Qualification profile construction is isolated from packet-path
+        // selection. Workers receive sealed private snapshots before launch;
+        // future management publication must replace them at owner boundaries.
+        for (unsigned i = 0; i < count_; ++i) {
+            primary_[i] = {attachments_[i], 0x0a000b01u + (i << 8), 24, 1500};
+            if (!routes_.add_interface(primary_[i]) ||
+                !routes_.add_route({attachments_[i], primary_[i].address & 0xffffff00, 0, 0, 24}))
+                _exit(1);
+        }
+        routes_.seal();
         for (unsigned i = 0; i < worker_count_; ++i) {
             workers_[i] = allocate<Worker>(*this, i);
             if (!workers_[i] || workers_[i]->event.initialize(true))
