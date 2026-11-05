@@ -1,5 +1,6 @@
 #include <tunix/nic_queue.h>
 #include <tunix/network_context.h>
+#include <tunix/network_management.h>
 #include <tunix/event.h>
 #include <tunix/network_service.h>
 #include <tunix/service_io.h>
@@ -620,6 +621,14 @@ int tunix_network_context(int scope) {
         return -1;
     }
     return int(result);
+}
+
+int tunix_network_management_open(unsigned rights) {
+    return call(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 9, 0, rights);
+}
+
+int tunix_network_management(int descriptor, tunix_net_message* message) {
+    return call(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 10, pointer(message), descriptor);
 }
 
 int socket(int domain, int type, int protocol) {

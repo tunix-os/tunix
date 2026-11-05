@@ -6,6 +6,7 @@ detailed contracts.
 
 - @subpage md_docs_2network-runtime "Network owner-runtime foundations"
 - @subpage md_docs_2network-internet "Internet layer"
+- @subpage md_docs_2network-configuration "Network configuration and administration"
 - @subpage md_docs_2network-udp "UDP sockets and network contexts"
 - @subpage md_docs_2network-tcp "TCP adaptation"
 - @subpage md_docs_2network-direct "Direct socket I/O"

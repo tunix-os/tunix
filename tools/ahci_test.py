@@ -106,6 +106,58 @@ def exercise_busybox(qmp, serial):
     line('exit')
 
 
+def exercise_network_shell(qmp, serial, recovery=False):
+    """Run installed ext2 tools, including the persistent loopback stanza."""
+    mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ';': 'semicolon'}
+    commands = [('ifquery --list', '\nlo\n'),
+                ('ifdown lo', None), ('ip link show', 'lo: DOWN mtu'),
+                ('ifup -a', None), ('ip addr show', '127.0.0.1/8 dev lo'),
+                ('ip route show', None), ('ip neigh show', None)]
+    for command, expected in commands:
+        start = len(serial.read_bytes())
+        for char in command:
+            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + mapping.get(char, char) + ' 10'})])
+            time.sleep(.025)
+        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ret 10'})])
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace').replace('\r', '')
+            if 'tunix$ ' in text:
+                if expected and expected not in text:
+                    raise RuntimeError('network shell command failed: ' + text)
+                if 'network:' in text or 'ip:' in text or 'not found' in text:
+                    raise RuntimeError('network shell error: ' + text)
+                break
+            time.sleep(.025)
+        else:
+            raise RuntimeError('network shell timeout: ' + command)
+
+    if recovery:
+        def remaining():
+            start = len(serial.read_bytes())
+            for char in 'ip -j link':
+                qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + mapping.get(char, char) + ' 10'})])
+                time.sleep(.025)
+            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ret 10'})])
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+                for line in text.splitlines():
+                    if line.startswith('{'):
+                        return json.loads(line)['quiet_remaining_ns']
+                time.sleep(.025)
+            raise RuntimeError('missing network recovery JSON')
+        quiet = remaining()
+        if not 0 < quiet <= 120_000_000_000:
+            raise RuntimeError('production recovery quiet gate missing')
+        # This test uses the real production lifetime, never a shortened fixture.
+        end = time.monotonic() + quiet / 1e9 + 0.2
+        while time.monotonic() < end:
+            time.sleep(min(1, end - time.monotonic()))
+        if remaining() != 0:
+            raise RuntimeError('production recovery quiet gate did not expire')
+
+
 def exercise_compatibility_shell(qmp, serial):
     """Check init's real delegated FD/environment and installed disk launcher."""
     def text():
@@ -339,6 +391,8 @@ def run(args):
                         else:
                             input_done = 'keytest: received: storage' in text
                         if input_done:
+                            if args.shell and args.shell_kind == "busybox":
+                                exercise_network_shell(qmp, serial, args.network_recovery)
                             break
                     time.sleep(.05)
                 else:
@@ -459,6 +513,7 @@ if __name__ == '__main__':
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
+    parser.add_argument('--network-recovery', action='store_true')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
     parser.add_argument('--busybox-input', action='store_true')

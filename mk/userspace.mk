@@ -329,10 +329,10 @@ $(BUILD_DIR)/userspace/power.elf: $(BUILD_DIR)/userspace/tools/power.o $(USER_CO
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/power.d
 
-$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/hardware.d $(BUILD_DIR)/userspace/tools/kernel_log.d $(BUILD_DIR)/userspace/tools/process.d $(BUILD_DIR)/userspace/tools/ps.d
--include $(BUILD_DIR)/userspace/tools/network_config.d
+-include $(BUILD_DIR)/userspace/tools/network_config.d $(BUILD_DIR)/userspace/tools/network_admin.d
 
 -include $(BUILD_DIR)/userspace/libc/loader.d
 

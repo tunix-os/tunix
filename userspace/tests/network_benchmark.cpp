@@ -3,6 +3,7 @@
 #include "../services/supervisor.hpp"
 #include <tunix/network_service.h>
 #include <tunix/network_context.h>
+#include <tunix/network_management.h>
 #include <tunix/network_direct.hpp>
 #include <tunix/process_info.h>
 #include <tunix/service.h>
@@ -231,6 +232,23 @@ extern "C" void network_benchmarks() {
     check(poll(&ready, 1, 15000) == 1 && read(network.ready, &byte, 1) == 1 && byte == 1 &&
               !tunix_network_context(network.scope), "network readiness/context");
     close(network.ready);
+    // Keep real production recovery policy. Exclude its one-time quiet interval
+    // from samples rather than weakening IPv4 ID reuse for a benchmark build.
+    const int administration = tunix_network_management_open(TUNIX_NET_INSPECT);
+    check(administration >= 0, "recovery inspection");
+    for (;;) {
+        tunix_net_message snapshot{};
+        snapshot.version = TUNIX_NET_VERSION;
+        snapshot.size = sizeof(snapshot);
+        snapshot.operation = TU_NET_SNAPSHOT;
+        check(!tunix_network_management(administration, &snapshot), "recovery snapshot");
+        if (!snapshot.quiet_remaining_ns) break;
+        const timespec delay{time_t(snapshot.quiet_remaining_ns / 1000000000),
+                             long(snapshot.quiet_remaining_ns % 1000000000)};
+        while (nanosleep(&delay, nullptr) && errno == EINTR) {}
+    }
+    close(administration);
+    puts("network-bench: production IPv4 recovery interval completed");
     // Retain the group while short-lived sample FDs come and go. Otherwise each
     // sample consumes permanently inert VM regions, measuring enrollment quota
     // exhaustion instead of steady-state dispatch. This socket carries no data.

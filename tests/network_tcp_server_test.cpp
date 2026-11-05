@@ -84,6 +84,8 @@ void scenario(bool distributed, unsigned abandon = 0) {
     syn_packet.header = {2000, 12345, 200, 0, 32768, 0, syn};
     flow->input(id, tuple, syn_packet, 1);
     assert(transport.packets.size() == 1 && transport.packets[0].flags == (syn | ack));
+    assert(flow->configuration_allowed([](uint32_t) { return true; }));
+    assert(!flow->configuration_allowed([](uint32_t) { return false; }));
     auto close_unaccepted = [&] {
         auto close = request(Op::release, id);
         server->request(close, 2);

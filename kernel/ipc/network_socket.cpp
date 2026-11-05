@@ -6,6 +6,7 @@
 #include <kernel/segmented_slots.hpp>
 #include <kernel/ram_copy.hpp>
 #include <tunix/network_socket.hpp>
+#include <tunix/network_management.h>
 #include <tunix/network_direct.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
@@ -622,6 +623,118 @@ const service_binding::Backend binding_backend{
         return p->owners;
     }};
 
+struct Management {
+    uint64_t provider;
+    unsigned rights;
+};
+
+const vfs::Operations management_operations{
+    .read = nullptr,
+    .write = nullptr,
+    .ioctl = nullptr,
+    .release = [](vfs::File& file) { memory::deallocate(file.context); },
+    .stat =
+        [](vfs::File&, tunix_stat& value) {
+            value = {};
+            value.st_mode = TU_S_IFREG | 0600;
+            value.st_nlink = 1;
+        },
+    .transferable = true};
+
+long open_management(unsigned rights) {
+    auto& process = *user::current_task()->process;
+    if (!(rights & TUNIX_NET_INSPECT) || rights & ~(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE))
+        return -TU_EINVAL;
+    if (user::capability_mode(process) ||
+        ((rights & TUNIX_NET_CONFIGURE) && user::credentials(process).user.effective != 0))
+        return -TU_EPERM;
+    const auto identity = __atomic_load_n(&process.network_context, __ATOMIC_ACQUIRE);
+    {
+        LockedIrq guard(lock);
+        if (!provider(identity))
+            return -TU_ENETUNREACH;
+    }
+    auto* context = static_cast<Management*>(memory::allocate(sizeof(Management)));
+    auto* backing = memory::allocate(sizeof(vfs::File));
+    if (!context || !backing) {
+        memory::deallocate(context);
+        memory::deallocate(backing);
+        return -TU_ENOMEM;
+    }
+    *context = {identity, rights};
+    auto* file = new (backing) vfs::File;
+    file->operations = &management_operations;
+    file->context = context;
+    file->flags = rights & TUNIX_NET_CONFIGURE ? TU_O_RDWR : TU_O_RDONLY;
+    const auto result = vfs::install_reference(*process.files, *file, true);
+    vfs::put(file);
+    return result;
+}
+
+long management_request(int descriptor, uintptr_t address) {
+    auto& process = *user::current_task()->process;
+    Buffer storage;
+    if (!storage.message)
+        return -TU_ENOMEM;
+    auto& envelope = *storage.message;
+    auto* input = reinterpret_cast<tunix_net_message*>(envelope.data);
+    static_assert(sizeof(*input) <= sizeof(envelope.data));
+    if (!user::copy_from(*process.space, input, address, sizeof(*input)))
+        return -TU_EFAULT;
+    if (input->version != TUNIX_NET_VERSION || input->size != sizeof(*input) || input->flags ||
+        input->reserved || input->count > 64 || input->operation < TU_NET_SNAPSHOT ||
+        input->operation > TU_NET_FLUSH_NEIGHBORS)
+        return -TU_EINVAL;
+    const bool mutation =
+        input->operation == TU_NET_REPLACE || input->operation == TU_NET_FLUSH_NEIGHBORS;
+    vfs::File* file = nullptr;
+    auto result =
+        vfs::get(*process.files, descriptor, TU_RIGHT_READ | (mutation ? TU_RIGHT_WRITE : 0), file);
+    if (result)
+        return result;
+    if (file->operations != &management_operations) {
+        vfs::put(file);
+        return -TU_EBADF;
+    }
+    const auto capability = *static_cast<Management*>(file->context);
+    if (mutation && !(capability.rights & TUNIX_NET_CONFIGURE))
+        result = -TU_EPERM;
+    if (!result && input->provider && input->provider != capability.provider)
+        result = -TU_EAGAIN;
+    if (!result) {
+        // The open-file pin and nonrecycled incarnation identify authority. This
+        // ephemeral endpoint carries no socket state or provider-owned pointer.
+        Endpoint endpoint;
+        endpoint.provider = capability.provider;
+        {
+            LockedIrq guard(lock);
+            if (!next_endpoint)
+                result = -TU_EOVERFLOW;
+            else
+                endpoint.number = next_endpoint++;
+        }
+        if (!result) {
+            input->provider = capability.provider;
+            envelope.request.operation = wire::Operation::management;
+            envelope.request.payload_bytes = sizeof(*input);
+            envelope.request.argument[0] = capability.rights;
+            envelope.uid = user::credentials(process).user.effective;
+            result = call_once(endpoint, envelope);
+            if (!result &&
+                (envelope.reply.outcome != wire::Outcome::completed ||
+                 envelope.reply.payload_bytes != sizeof(*input) || envelope.reply.token ||
+                 envelope.reply.result || input->provider != capability.provider ||
+                 input->version != TUNIX_NET_VERSION || input->size != sizeof(*input) ||
+                 input->count > 64))
+                result = -TU_EIO;
+            if (!result && !user::copy_to(*process.space, address, input, sizeof(*input)))
+                result = -TU_EFAULT;
+        }
+    }
+    vfs::put(file);
+    return result;
+}
+
 struct Pinned {
     vfs::File* file = nullptr;
     long error;
@@ -663,6 +776,14 @@ void retire(user::Process& process) {
 
 long control(unsigned command, uintptr_t address, uint64_t scope) {
     auto& process = *user::current_task()->process;
+    if (command == unsigned(wire::Control::management_open)) {
+        if (address || scope > UINT32_MAX) return -TU_EINVAL;
+        return open_management(unsigned(scope));
+    }
+    if (command == unsigned(wire::Control::management_request)) {
+        if (scope >= vfs::max_descriptors) return -TU_EBADF;
+        return management_request(int(scope), address);
+    }
     if (command == unsigned(wire::Control::context)) {
         if (address || scope >= vfs::max_descriptors)
             return -TU_EINVAL;

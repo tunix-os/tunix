@@ -134,6 +134,14 @@ public:
                 erase(e);
     }
 
+    /** Pending handshakes retain their concrete local address until expiry. */
+    template <class Local> bool configuration_allowed(Local local) const {
+        for (const auto& entry : entries_)
+            if (entry.used && !local(entry.tuple.local))
+                return false;
+        return true;
+    }
+
     uint64_t next_deadline() const {
         uint64_t result = UINT64_MAX;
         for (const auto& e : entries_)

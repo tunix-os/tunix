@@ -34,6 +34,11 @@ public:
         }
     }
 
+    uint64_t retry_deadline() const {
+        if (issued_ != capacity_ || !drained_ || drained_at_ > UINT64_MAX - lifetime) return UINT64_MAX;
+        return drained_at_ + lifetime;
+    }
+
     bool acquire(uint64_t now, uint16_t& result) {
         if (issued_ == capacity_) {
             if (!drained_ || now < drained_at_ || now - drained_at_ < lifetime)

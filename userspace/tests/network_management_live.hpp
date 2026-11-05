@@ -1,0 +1,127 @@
+static void network_management_live(int scope) {
+    check(!tunix_network_context(scope), "management context");
+    const int reader = tunix_network_management_open(TUNIX_NET_INSPECT);
+    const int writer = tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE);
+    check(reader >= 0 && writer >= 0, "management descriptor admission");
+    tunix_net_message snapshot{};
+    snapshot.version = TUNIX_NET_VERSION;
+    snapshot.size = sizeof(snapshot);
+    snapshot.operation = TU_NET_SNAPSHOT;
+    check(!tunix_network_management(reader, &snapshot) && snapshot.generation &&
+              snapshot.count >= 5,
+          "typed configuration snapshot");
+    const auto original = snapshot;
+    snapshot.operation = TU_NET_REPLACE;
+    check(tunix_network_management(reader, &snapshot) == -1 && errno == EPERM,
+          "inspection cannot configure");
+    auto& alias = snapshot.records[snapshot.count++];
+    alias = {};
+    alias.kind = TU_NET_ADDRESS;
+    alias.interface_id = 2;
+    for (unsigned i = 0; i < snapshot.count; ++i)
+        if (snapshot.records[i].kind == TU_NET_LINK && snapshot.records[i].interface_id == 2)
+            alias.attachment = snapshot.records[i].attachment;
+    alias.address = 0x0a000b09;
+    alias.prefix = 24;
+    check(!tunix_network_management(writer, &snapshot) &&
+              snapshot.generation == original.generation + 1,
+          "generation-checked secondary address commit");
+    auto stale = original;
+    stale.operation = TU_NET_REPLACE;
+    check(tunix_network_management(writer, &stale) == -1 && errno == EAGAIN,
+          "stale replacement refused");
+    int socket_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(35731);
+    address.sin_addr.s_addr = htonl(0x0a000b09);
+    check(socket_fd >= 0 &&
+              !bind(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)),
+          "bind secondary address");
+    auto removal = original;
+    removal.operation = TU_NET_REPLACE;
+    removal.generation = snapshot.generation;
+    check(tunix_network_management(writer, &removal) == -1 && errno == EBUSY,
+          "bound address removal requires closing socket");
+    close(socket_fd);
+    // Prepaid socket release is serviced fairly alongside administrative calls.
+    int result = -1;
+    for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+        result = tunix_network_management(writer, &removal);
+        if (!result || errno != EBUSY)
+            break;
+        const timespec delay{0, 1000000};
+        nanosleep(&delay, nullptr);
+    }
+    check(!result, "address removal after endpoint retirement");
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        snapshot = {};
+        snapshot.version = 1;
+        snapshot.size = sizeof(snapshot);
+        snapshot.operation = TU_NET_SNAPSHOT;
+        check(!tunix_network_management(reader, &snapshot) && snapshot.count == original.count,
+              "successive owner barriers have distinct epochs");
+    }
+    const int narrowed = dup(writer);
+    check(narrowed >= 0 && !tunix_fd_rights_limit(narrowed, TU_RIGHT_READ),
+          "management attenuation");
+    snapshot.operation = TU_NET_REPLACE;
+    check(tunix_network_management(narrowed, &snapshot) == -1,
+          "attenuated management cannot mutate");
+    close(narrowed);
+    const auto child = fork();
+    check(child >= 0, "management delegation fork");
+    if (!child) {
+        check(!tunix_cap_enter(), "management child confinement");
+        check(tunix_network_management_open(TUNIX_NET_INSPECT) == -1 && errno == EPERM,
+              "confined ambient management denied");
+        snapshot.operation = TU_NET_SNAPSHOT;
+        check(!tunix_network_management(reader, &snapshot),
+              "delegated inspection works in confinement");
+        _exit(0);
+    }
+    int status = 0;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "management delegation child");
+    const auto unprivileged = fork();
+    check(unprivileged >= 0, "management nonroot fork");
+    if (!unprivileged) {
+        check(!setuid(1000), "management nonroot identity");
+        check(tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE) == -1 &&
+                  errno == EPERM,
+              "nonroot ambient configuration denied");
+        _exit(0);
+    }
+    check(waitpid(unprivileged, &status, 0) == unprivileged && WIFEXITED(status) &&
+              !WEXITSTATUS(status),
+          "management nonroot admission child");
+    // Run the installed utility through exec, retaining only socket-use context;
+    // it must obtain its own administrative descriptor and generation.
+    char device[16]{};
+    for (unsigned i = 0; i < snapshot.count; ++i)
+        if (snapshot.records[i].kind == TU_NET_LINK && snapshot.records[i].interface_id == 2)
+            memcpy(device, snapshot.records[i].name, sizeof(device));
+    const char* actions[]{"add", "del"};
+    for (const char* action : actions) {
+        const auto utility = fork();
+        check(utility >= 0, "ip utility fork");
+        if (!utility) {
+            char* arguments[]{const_cast<char*>("ip"),
+                              const_cast<char*>("addr"),
+                              const_cast<char*>(action),
+                              const_cast<char*>("10.0.11.19/24"),
+                              const_cast<char*>("dev"),
+                              device,
+                              nullptr};
+            char* environment[]{nullptr};
+            execve("/bin/ip", arguments, environment);
+            _exit(127);
+        }
+        check(waitpid(utility, &status, 0) == utility && WIFEXITED(status) && !WEXITSTATUS(status),
+              "installed ip address mutation");
+    }
+    close(reader);
+    close(writer);
+    puts(
+        "network management: authority, generations, aliases, owner barriers and busy removal passed");
+}

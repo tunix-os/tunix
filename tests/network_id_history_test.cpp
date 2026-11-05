@@ -14,6 +14,7 @@ int main() {
     auto* first = history.admit(1, 0x0a000001);
     assert(first && !history.acquire(*first, UINT64_MAX, id) && id == 999);
     assert(history.recovery_fenced(10));
+    assert(history.retry_deadline(1, 0x0a000001, 10) == 10 + DatagramIds::lifetime);
     assert(!history.recovery_fenced(0));
     assert(!history.acquire(*first, 9, id));
     assert(!history.acquire(*first, 10 + DatagramIds::lifetime - 1, id));
@@ -31,6 +32,7 @@ int main() {
         assert(history.acquire(*first, ready, id) && id == 1 + 2 * n);
     assert(!history.acquire(*first, UINT64_MAX, id));
     first->quiescent(ready);
+    assert(history.retry_deadline(1, 0x0a000001, ready) == ready + DatagramIds::lifetime);
     assert(!history.acquire(*first, ready + DatagramIds::lifetime - 1, id));
     assert(history.acquire(*first, ready + DatagramIds::lifetime, id) && id == 1);
     // A fresh provider cannot infer retirement from the absence of history.
@@ -38,5 +40,10 @@ int main() {
     assert(restarted.initialize(1, 2));
     auto* restored = restarted.admit(1, 0x0a000001);
     assert(restored && !restarted.acquire(*restored, UINT64_MAX, id));
+    IdHistory<1> isolated;
+    assert(isolated.initialize(0, 1, 0));
+    auto* record = isolated.admit(1, 0x0a000001);
+    assert(record && !isolated.acquire(*record, 100, id));
+    assert(isolated.recovery_fenced(100) && isolated.acquire(*record, 100, id));
     puts("network ID history: source retention, recovery fence, exhaustion and bounds passed");
 }

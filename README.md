@@ -159,7 +159,10 @@ Normal BIOS/UEFI launches use Q35 with a split IRQ chip and `QEMU_IOMMU=auto`
 initializes the reviewed virtual platform with default-deny DMA and remapped
 interrupts. Interactive targets add one reviewed e1000e NIC and start its confined,
 signed userspace service; `nic-info` uses the inherited connection directory.
-The virtual hub has no host network backend. `QEMU_NIC=0` omits the NIC.
+Init starts `network-srv`, applies `/etc/network/interfaces`, and passes socket-use
+context to the shell. Use `ip`, `ifquery`, `ifup` and `ifdown`; see
+[network configuration](docs/network-configuration.md). The virtual hub has no
+host network backend. `QEMU_NIC=0` omits the NIC but preserves loopback sockets.
 Use `QEMU_IOMMU=amd`
 or `intel` to select a backend, `QEMU_IOMMU=none` to omit the virtual unit, or
 `IOMMU_BOOT=0` to retain discovery without activation. Physical handoff remains
@@ -426,8 +429,9 @@ and EDU grants remain explicit opt-in emulator tests. `test-pci-catalog`, `test-
 
 The first [userspace NIC driver](docs/nic.md) targets the Intel 82574L interface
 through QEMU e1000e. `make -j2 test-nic` and `test-nic-uefi` exercise raw Ethernet
-TX/RX and service replacement under VT-d. No ARP/IP or other networking layers are
-implemented; physical handoff remains gated.
+TX/RX and service replacement under VT-d. The separate `network-srv` implements
+ARP, IPv4, ICMP, UDP and TCP behind native socket descriptors. Protected physical
+NIC handoff remains gated.
 
 [Platform adapters and controller protocols](docs/platform-drivers.md) describe
 where board-specific handoff and firmware quirks belong, including the opt-in

@@ -160,7 +160,7 @@ extern "C" int main(int argc, char** argv, char** env) {
               strtoull(argv[2], nullptr, 10),
           "controlled context");
     // Snapshot the inherited layout before opening anything that can reuse FD 7.
-    const unsigned inherited = fcntl(7, F_GETFD) < 0 ? 1u : 2u;
+    const unsigned inherited = fcntl(6, F_GETFD) < 0 ? 0u : (fcntl(7, F_GETFD) < 0 ? 1u : 2u);
     const int listener = tunix_service_listen(3, "network", SOCK_SEQPACKET | SOCK_NONBLOCK, 2);
     check(listener >= 0, "supervisor control listener");
     close(3);
@@ -189,7 +189,6 @@ extern "C" int main(int argc, char** argv, char** env) {
               "NIC owner thread");
         ++count;
     }
-    check(count != 0, "at least one admitted NIC");
     for (unsigned i = 0; i < count; ++i)
         check(!pthread_join(workers[i], nullptr), "NIC owner join");
 #if TUNIX_NIC_MULTI_TEST

@@ -1,0 +1,71 @@
+#pragma once
+#include <stdint.h>
+
+/** Native network administration, separate from socket-use and NIC authority.
+ * Names and identities below are observations, never capabilities. A management
+ * descriptor retains an exact provider incarnation across transfer/fork/exec;
+ * it cannot reconnect to a replacement provider. See docs/network-configuration.md.
+ */
+#define TUNIX_NET_VERSION 1u
+#define TUNIX_NET_INSPECT 1u
+#define TUNIX_NET_CONFIGURE 2u
+#define TUNIX_NET_UP 1u
+#define TUNIX_NET_LOOPBACK 2u
+
+enum tunix_net_operation {
+    TU_NET_SNAPSHOT = 1, ///< Enumerate link/address/route records at one generation.
+    TU_NET_REPLACE = 2,  ///< Atomically replace configuration at the exact generation.
+    TU_NET_NEIGHBORS = 3,
+    TU_NET_FLUSH_NEIGHBORS = 4
+};
+
+enum tunix_net_kind { TU_NET_LINK = 1, TU_NET_ADDRESS = 2, TU_NET_ROUTE = 3, TU_NET_NEIGHBOR = 4 };
+
+/** Fixed-size extensible record. IPv4 integers use network-significance order,
+ * independent of host byte order; MAC bytes use wire order. Unused fields are
+ * zero. Link identity/generation/MAC are immutable, including in replacements.
+ * Address order defines primary selection within each subnet. Route flags are
+ * zero; connected routes are explicit records. No userspace pointers cross IPC.
+ */
+struct tunix_net_record {
+    uint64_t interface_id, attachment;
+    uint32_t kind, flags;
+    uint32_t address, gateway, metric, prefix, mtu;
+    uint8_t mac[6];
+    uint8_t reserved[6];
+    char name[16];
+    uint64_t received, transmitted;
+};
+
+/** One bounded transport envelope, not an interface/address quota. SNAPSHOT starts
+ * with cursor/generation zero. NEIGHBORS pages retain the returned generation;
+ * their cache entries are live observations, not a frozen multi-page snapshot.
+ * A zero output cursor ends enumeration. REPLACE carries a complete generation
+ * in this initial protocol; excess records are rejected without mutation.
+ * Configuration never persists implicitly. A failed copyout after REPLACE may
+ * have committed: inspect the generation; never blindly replay the request.
+ */
+struct tunix_net_message {
+    uint32_t version, size, operation, flags;
+    uint64_t provider, generation, cursor, quiet_remaining_ns;
+    uint32_t count, reserved;
+    struct tunix_net_record records[64];
+};
+
+#ifdef __cplusplus
+static_assert(sizeof(tunix_net_record) == 88);
+static_assert(sizeof(tunix_net_message) == 5688);
+extern "C" {
+#endif
+/** Open against the process's selected network context. New admission requires
+ * ambient (non-confined) authority; configure additionally requires effective
+ * UID 0. A retained descriptor can be attenuated through ordinary FD rights and
+ * explicitly delegated into confinement. The result starts CLOEXEC.
+ */
+int tunix_network_management_open(unsigned rights);
+/** Synchronous copied request. Inspection requires READ; mutation also requires
+ * WRITE and the descriptor's original configure authority. Returns 0/-1. */
+int tunix_network_management(int descriptor, struct tunix_net_message* message);
+#ifdef __cplusplus
+}
+#endif

@@ -647,6 +647,14 @@ public:
             s->tcp().path_error(sequence, value, mtu);
     }
 
+    /** Owner paused at a callback boundary: concrete local bindings pin addresses. */
+    template <class Local> bool configuration_allowed(Local local) const {
+        for (const auto& socket : sockets_)
+            if (socket.used && socket.binding.tuple.local && !local(socket.binding.tuple.local))
+                return false;
+        return cache_.configuration_allowed(local);
+    }
+
     bool is_listener(uint64_t endpoint) {
         auto* s = find(endpoint);
         return s && bool(s->listener);

@@ -35,6 +35,7 @@
 #include "neighbor.hpp"
 #include "reassembly.hpp"
 #include "identification.hpp"
+#include "id_history.hpp"
 
 namespace network::internet {
 /** Fixed-frame owner output. Consumer copies before pop; no DMA/shared pointer
@@ -141,6 +142,7 @@ private:
     unsigned tokens_ = 32;
     uint16_t id_{};
     DatagramIds fragment_ids_{};
+    IdHistory<128>* history_{}; // Borrowed from the enclosing worker, survives reconfiguration.
     bool active_ = true;
     void* udp_context_{};
     void* tcp_context_{};
@@ -545,6 +547,8 @@ public:
             active_ = false;
     }
 
+    void id_history(IdHistory<128>& history) { history_ = &history; }
+
     /** Owner-thread hook. false means a validated datagram had no bound port;
      * malformed/congested packets are consumed without generating ICMP. */
     void tcp_input(void* context, void (*input)(void*, const IPv4&)) {
@@ -567,7 +571,7 @@ public:
     /** Transport calls only after all TX CQEs return. A clock timeout or driver
      * loss is not a completion fence and must never permit ID reuse. */
     void transmit_quiescent(uint64_t now) {
-        if (active_ && !frames_.front() && !pending_count())
+        if (!history_ && active_ && !frames_.front() && !pending_count())
             fragment_ids_.quiescent(now);
     }
 
@@ -597,6 +601,25 @@ public:
         error_head_ = (error_head_ + 1) % 16;
         --error_count_;
         return true;
+    }
+
+    /** Owner boundary only, after every producer has stopped and TX leases have
+     * retired. Socket queues live above this layer and remain intact. */
+    void reconfigure(InterfaceAddress interface, const Routes& routes) {
+        shutdown();
+        interface_ = interface;
+        routes_ = routes;
+        active_ = interface.address && routes_.owns(interface.attachment, interface.address);
+    }
+
+    void flush_neighbors() { neighbors_.clear(); }
+
+    template <class Visit> void neighbors(Visit visit) const { neighbors_.visit(visit); }
+
+    // Freeze/discard unsent Internet work, without claiming device retirement.
+    void discard_output() {
+        frames_.clear();
+        for (auto& packet : pending_) packet.active = false;
     }
 
     void shutdown() {
@@ -644,11 +667,15 @@ public:
             }
         if (!free)
             return Send::full;
+        const uint32_t source = local ? (bound_source ? bound_source : (loopback ? 0x7f000001 : destination))
+                                      : route.source;
         uint16_t identification = 0;
         if (df || local)
             identification = ++id_;
-        else if (!fragment_ids_.acquire(now_, identification))
-            return Send::full;
+        else if (history_) {
+            auto* ids = history_->find(interface_.attachment.domain, source);
+            if (!ids || !history_->acquire(*ids, now_, identification)) return Send::full;
+        } else if (!fragment_ids_.acquire(now_, identification)) return Send::full;
         auto& p = *free;
         p.size = 20 + opts.size + payload.size;
         memset(p.bytes, 0, 20);
@@ -658,9 +685,6 @@ public:
         write16(p.bytes + 6, df ? 0x4000 : 0);
         p.bytes[8] = 64;
         p.bytes[9] = protocol;
-        const uint32_t source =
-            local ? (bound_source ? bound_source : (loopback ? 0x7f000001 : destination))
-                  : route.source;
         write32(p.bytes + 12, source);
         write32(p.bytes + 16, destination);
         if (opts.size)

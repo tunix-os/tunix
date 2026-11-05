@@ -1952,10 +1952,10 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (operation == TU_SERVICE_NETWORK_SOCKET) {
         // Validate before narrowing: oversized context commands must not bypass
         // the image gate used to serialize selection against task creation.
-        if (target > unsigned(::network::socket::Control::wait_event))
+        if (target > unsigned(::network::socket::Control::management_request))
             return -TU_EINVAL;
         auto& process = *current_task()->process;
-        if (target == 0 || target == 4) {
+        if (target == 0 || target == 4 || target == unsigned(::network::socket::Control::management_open)) {
             ImageGuard image(process);
             return image ? network_socket::control(unsigned(target), output, scope) : -TU_EAGAIN;
         }
@@ -2046,9 +2046,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (network_start) {
         if (!copy_from(*parent.space, &network, scope, sizeof(network))) return -TU_EFAULT;
         if (network.version != TUNIX_NETWORK_LAUNCH_VERSION || network.size != sizeof(network) ||
-            !network.count || network.count > 2 || network.flags || network.reserved ||
-            network.scopes[0] < 0 ||
-            (network.count == 1 ? network.scopes[1] != -1 : network.scopes[1] < 0))
+            network.count > 2 || network.flags || network.reserved ||
+            (network.count ? network.scopes[0] < 0 : network.scopes[0] != -1) ||
+            (network.count < 2 ? network.scopes[1] != -1 : network.scopes[1] < 0))
             return -TU_EINVAL;
     }
 

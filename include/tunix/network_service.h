@@ -2,6 +2,7 @@
  * Controlled network-service launch and delegated-peer attestation.
  * This is NIC connection setup, not an Internet socket or configuration ABI.
  * Caller must be the original authorized supervisor of each supplied NIC scope.
+ * Zero scopes launches a loopback-only provider.
  */
 #pragma once
 #include <stdint.h>
@@ -12,8 +13,8 @@
 /** Launch input copied before publication; duplicate device identities are invalid. */
 struct tunix_network_launch {
     uint32_t version, size; ///< Exact version and structure size.
-    uint32_t count, flags;  ///< One or two scopes; flags must be zero.
-    int32_t scopes[2];      ///< One or two NIC supervisor scopes; unused entries are -1.
+    uint32_t count, flags;  ///< Zero to two scopes; flags must be zero.
+    int32_t scopes[2];      ///< NIC supervisor scopes; unused entries are -1.
     uint64_t reserved;      ///< Must be zero.
 };
 

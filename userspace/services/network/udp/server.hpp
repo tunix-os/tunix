@@ -395,6 +395,17 @@ public:
             state(*s, m);
     }
 
+    /** Administrative preflight while this owner is paused. Keep existing
+     * explicitly bound endpoints valid; callers close them before deleting the
+     * address or disabling its link. Wildcard bindings do not pin an address. */
+    /** Owner paused at a callback boundary: concrete local bindings pin addresses. */
+    template <class Local> bool configuration_allowed(Local local) const {
+        for (const auto& socket : sockets_)
+            if (socket.active && socket.binding.address && !local(socket.binding.address))
+                return false;
+        return true;
+    }
+
     /** Producer-capacity changes may restore POLLOUT without a socket command. */
     template <class Publish> void refresh(Publish publish) {
         const bool writable = transport_.writable();

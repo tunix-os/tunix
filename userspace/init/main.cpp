@@ -7,6 +7,8 @@ extern "C" void service_launch_tests();
 #include <poll.h>
 #include <tunix/futex_hash.hpp>
 #include <tunix/service.h>
+#include <tunix/network_service.h>
+#include <tunix/network_context.h>
 #include <tunix/input_service.h>
 #include <tunix/power.h>
 #include <tunix/process_info.h>
@@ -1770,6 +1772,58 @@ extern "C" int main(int argc, char** argv, char**) {
         printf("init: NIC startup failed errno=%d; no automatic restart\n", errno);
     }
 #endif
+    // Socket use inherits the selected incarnation; configuration authority is
+    // opened separately by root tools. No raw NIC or supervisor handle is needed
+    // by ordinary socket applications, including on a loopback-only system.
+    tunix_service_launch network{-1, -1, -1, -1, 0, 0, 0};
+    bool network_running = false;
+#if !TUNIX_NIC_BOOT_TEST && !TUNIX_NETWORK_BENCHMARK
+    const tunix_network_launch network_input{TUNIX_NETWORK_LAUNCH_VERSION,
+                                             sizeof(network_input),
+                                             nic_running ? 1u : 0u,
+                                             0,
+                                             {nic_running ? nic.scope() : -1, -1},
+                                             0};
+    if (!tunix_service_start_network(&network_input, &network)) {
+        pollfd ready{network.ready, POLLIN, 0};
+        char marker = 0;
+        network_running = poll(&ready, 1, 10000) == 1 && read(network.ready, &marker, 1) == 1 &&
+                          marker == 1 && !tunix_network_context(network.scope);
+        close(network.ready);
+        network.ready = -1;
+        if (!network_running) {
+            kill(network.pid, SIGKILL);
+            int status;
+            (void)waitpid(network.pid, &status, 0);
+            close(network.scope);
+            close(network.stop);
+            network.scope = network.stop = -1;
+            print("init: network startup failed; no automatic restart\n");
+        } else {
+            bool configured = true;
+            const bool has_policy = !access("/etc/network/interfaces", R_OK);
+            if (has_policy) {
+                const auto configure = fork();
+                if (!configure) {
+                    char command[] = "ifup", all[] = "-a";
+                    char* arguments[]{command, all, nullptr};
+                    execve("/recovery/bin/ifup", arguments, nullptr);
+                    _exit(127);
+                }
+                int status = 0;
+                configured = configure > 0 && waitpid(configure, &status, 0) == configure &&
+                             WIFEXITED(status) && !WEXITSTATUS(status);
+            } else
+                print("init: no interfaces file; loopback only, physical links unconfigured\n");
+            print(
+                configured
+                    ? (has_policy ? "init: network context ready; static policy applied\n"
+                                  : "init: network context ready; loopback only\n")
+                    : "init: network configuration failed; inspect with ip, no automatic retry\n");
+        }
+    } else
+        printf("init: network launch failed errno=%d\n", errno);
+#endif
 #if TUNIX_STREAM_TEST
     service_stream_tests();
 #endif
@@ -1888,6 +1942,12 @@ extern "C" int main(int argc, char** argv, char**) {
             if (compatibility.collected(child, status)) {
                 compatibility_running = false;
                 print("init: compatibility service exited; views retired, no automatic restart\n");
+            }
+            if (network_running && child == network.pid) {
+                network_running = false;
+                close(network.scope); close(network.stop);
+                network.scope = network.stop = -1;
+                print("init: network service exited; existing contexts stay retired, no automatic restart\n");
             }
             if (nic.collected(child, status)) {
                 nic_running = false;

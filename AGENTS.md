@@ -2099,7 +2099,19 @@ join all producers/consumers and drain pins before reclaiming storage. Establish
 TCP lookup uses separate tuple shards; writers lock port then tuple, and a missed
 lookup rechecks the tuple in that order before listener fallback. N7 is complete
 within the bounded virtual profiles; read `docs/network-benchmark.md` for final
-measurements, bottlenecks and qualification. N8 normal configuration remains.
+measurements, bottlenecks and qualification. Read docs/network-configuration.md
+before changing N8 management, init startup or retained IPv4 ID history.
+Management descriptors retain exact provider incarnations and independent inspect/configure
+rights. Ambient configure admission requires eUID 0; retained descriptors may be
+attenuated/delegated into confinement. Configuration replacements require exact
+nonrecycled generations. Owners validate bound sockets and pending handshakes,
+then drain actual TX completions before installing private snapshots. Unknown
+retirement stops the provider; never replay uncertain mutations. Keep source/domain
+IPv4 ID histories independent of interface reconstruction and NIC queue counts.
+Production startup/restart waits 120 seconds after proven exclusive queue admission;
+only the isolated NIC_MULTI_TEST fixture uses zero startup delay. Run
+`test-network-configuration-root` for real recovery timing and installed ext2 tools,
+plus host configuration/history tests and protected multi-NIC/owner profiles.
 Network bindings use one process/provider group with per-owner lanes and append-only
 membership controls. Never reuse a closed member control or reset an unknown lane
 credit. Grouped direct wire uses interface ID 4; retired ID 3 returns ENOTSUP
@@ -2139,8 +2151,8 @@ pins, producer/owner roles and deferred allocator-owner reclamation. Run
 and required/AUTO/masked service profiles for changes to these lifetime rules.
 N2 controlled role-8 delegation and protected shared NIC queues are implemented.
 N3 adds per-interface Internet owners; read docs/network-internet.md before changing
-ARP, IPv4/ICMP, reassembly or packet routing. Normal boot Internet configuration
-remains a later milestone; UDP/TCP sockets and direct data I/O are implemented. Mapping authority and device
+ARP, IPv4/ICMP, reassembly or packet routing. Normal boot starts a loopback-capable provider, with optional delegated NICs and
+static interfaces-file policy; UDP/TCP sockets and direct data I/O are implemented. Mapping authority and device
 retirement remain external prerequisites; never reclaim on a timeout.
 Run test-network-nic-queue, test-network-nic-queue-tsan and test-userspace for these
 primitives. The e1000_queue.hpp engine is used by the existing copied NIC endpoint;

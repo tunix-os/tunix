@@ -2269,3 +2269,18 @@ test-network-ifquery: $(BUILD_DIR)/tests/network_ifquery
 $(BUILD_DIR)/tests/network_ifquery: userspace/tools/network_config.cpp userspace/services/network/configuration/interfaces.hpp userspace/services/network/internet/routes.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -DNETWORK_CONFIG_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-configuration
+test: test-network-configuration
+test-network-configuration: $(BUILD_DIR)/tests/network_configuration_test
+	$<
+$(BUILD_DIR)/tests/network_configuration_test: tests/network_configuration_test.cpp userspace/services/network/management/configuration.hpp include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+# Production-root startup, installed administration tools, and the real 120s
+# recovery interval. No shortened NIC fixture recovery policy is selected.
+.PHONY: test-network-configuration-root
+test-network-configuration-root: busybox-root-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --network-recovery \
+	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(BUILD_DIR)/busybox-root/network-results"

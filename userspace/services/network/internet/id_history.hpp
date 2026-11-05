@@ -19,7 +19,7 @@ template <size_t Capacity> class IdHistory {
     } records_[Capacity]{};
 
     unsigned owner_{}, owners_{};
-    uint64_t recovery_fence_{};
+    uint64_t recovery_fence_{}, recovery_delay_ = DatagramIds::lifetime;
     bool initialized_{}, fenced_{};
 
 public:
@@ -27,10 +27,13 @@ public:
     IdHistory(const IdHistory&) = delete;
     IdHistory& operator=(const IdHistory&) = delete;
 
-    /** Startup only. Layout cannot change after any address has been admitted. */
-    bool initialize(unsigned owner, unsigned owners) {
+    /** Startup only. Layout cannot change after admission. Production uses the
+     * full lifetime; zero delay is reserved for isolated, drained-peer fixtures.
+     * Even those fixtures must supply the TX retirement fence. */
+    bool initialize(unsigned owner, unsigned owners, uint64_t delay = DatagramIds::lifetime) {
         if (initialized_ || !owners || owners > 16 || (owners & (owners - 1)) || owner >= owners)
             return false;
+        recovery_delay_ = delay;
         owner_ = owner;
         owners_ = owners;
         initialized_ = true;
@@ -51,9 +54,43 @@ public:
 
     uint64_t quiet_remaining(uint64_t now) const {
         if (!fenced_ || now < recovery_fence_)
-            return DatagramIds::lifetime;
+            return recovery_delay_;
         const auto elapsed = now - recovery_fence_;
-        return elapsed < DatagramIds::lifetime ? DatagramIds::lifetime - elapsed : 0;
+        return elapsed < recovery_delay_ ? recovery_delay_ - elapsed : 0;
+    }
+
+    DatagramIds* find(uint64_t domain, uint32_t source) {
+        for (auto& record : records_)
+            if (record.domain == domain && record.source == source)
+                return &record.ids;
+        return nullptr;
+    }
+
+    size_t available() const {
+        size_t result = 0;
+        for (const auto& record : records_)
+            result += !record.domain;
+        return result;
+    }
+
+    /** One worker has fenced ALL attached egress, not only a single NIC. */
+    void quiescent(uint64_t now) {
+        for (auto& record : records_)
+            if (record.domain)
+                record.ids.quiescent(now);
+    }
+
+    /** Pending non-atomic output must arm this deadline, even when there are no
+     * ARP/TCP timers or new incoming packets to wake its worker. */
+    uint64_t retry_deadline(uint64_t domain, uint32_t source, uint64_t now) {
+        if (!fenced_)
+            return UINT64_MAX;
+        if (quiet_remaining(now))
+            return recovery_fence_ <= UINT64_MAX - recovery_delay_
+                       ? recovery_fence_ + recovery_delay_
+                       : UINT64_MAX;
+        auto* ids = find(domain, source);
+        return ids ? ids->retry_deadline() : UINT64_MAX;
     }
 
     /** Stable borrowed record. Removing an address does not remove this entry;
@@ -82,7 +119,7 @@ public:
      * retired; the startup fence cannot waive that later lifetime requirement.
      */
     bool acquire(DatagramIds& ids, uint64_t now, uint16_t& result) {
-        if (quiet_remaining(now))
+        if (!fenced_ || quiet_remaining(now))
             return false;
         for (auto& record : records_)
             if (record.domain && &record.ids == &ids)

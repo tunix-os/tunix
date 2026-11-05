@@ -1,0 +1,146 @@
+# Network configuration and administration
+
+Normal init starts `network-srv` after optional NIC admission, selects its process-bound
+socket context, and applies `/etc/network/interfaces` with `ifup -a` before launching
+the shell. Children inherit socket use; this does not grant configuration authority.
+Without NICs the service provides loopback. The initial provider admits up to two
+NICs; init currently delegates its one optional NIC. No DHCP, DNS, IPv6, forwarding,
+firewall, automatic service restart or Linux netlink compatibility is implemented.
+
+## Persistent policy and commands
+
+Fresh ext2 roots contain an automatic loopback stanza and a commented static example.
+Physical links initially remain down and unconfigured. Existing roots retain their
+configuration; live edits never rewrite it. Missing configuration leaves loopback
+available, while parse/application failures are reported before shell startup.
+
+Physical names are `en` followed by the twelve hexadecimal MAC digits, for example
+`en525400123456`; duplicate admitted MACs refuse startup. These names identify the
+current reviewed device inventory, not permanent hardware identity or authority.
+A replacement card with another MAC must be configured explicitly. `lo` is loopback.
+
+```text
+auto lo en525400123456
+iface lo inet loopback
+iface en525400123456 inet static
+    address 192.168.1.10/24
+    address 192.168.1.11/24
+    gateway 192.168.1.1
+```
+
+`address` accepts a CIDR prefix or a following `netmask`. Repeated addresses preserve
+primary/secondary ordering. The parser validates the entire file before applying
+anything: at most 16 KiB, 16 named stanzas and eight addresses per interface in the
+current internal profile. Shell hooks, includes and unsupported directives fail.
+These implementation quotas are not public address-array ABI sizes.
+
+- `ifquery [--interfaces FILE] [--list|--json] [--auto] [NAME]` inspects persistent policy.
+- `ifup|ifdown [--interfaces FILE] NAME|-a` applies selected or automatic stanzas in
+  one generation. Down preserves stored addresses/routes while disabling them.
+- `ip [-j|--json] link|addr|route|neigh [show]` inspects live configuration/counters.
+- `ip link set NAME up|down` changes administrative state.
+- `ip addr add|del ADDRESS/PREFIX dev NAME` maintains the address and connected route.
+- `ip route add|del PREFIX|default [via GATEWAY] dev NAME [metric N]` edits routes.
+- `ip neigh flush` clears all admitted owner caches; learned neighbors are not policy.
+
+All commands are installed in both embedded recovery and fresh ext2 roots. This is
+a native `ip` subset, not an iproute2 command-line compatibility promise. On-link
+source selection and strong-host receive rules are in [Internet layer](network-internet.md).
+
+## Native authority and transaction contract
+
+`<tunix/network_management.h>` exposes versioned copied records and
+`tunix_network_management_open` / `tunix_network_management`. An administrative FD
+retains an exact provider incarnation; names, interface IDs and attachment generations
+never grant access. Socket use, NIC DMA authority and administrative rights remain separate.
+
+Opening requires a selected live network context and non-confined execution.
+Inspect is available to ordinary users; configure additionally requires effective
+UID zero. FDs start CLOEXEC. A holder can explicitly delegate an existing FD, including
+into confinement or another credential context, and attenuate it with normal FD
+rights. READ is required for queries; mutation also requires WRITE and the original
+configure grant. These are capability checks, not repeated UID checks. Dead-provider
+handles fail and cannot reconnect to a replacement service.
+
+SNAPSHOT returns links, addresses and routes at one nonrecycled configuration generation.
+REPLACE supplies the complete proposed record set and that exact generation; stale
+requests return EAGAIN without changes. Immutable attachment/MAC/name/MTU fields,
+reserved bytes, routes, duplicates and bounds are validated before owner coordination.
+The initial envelope holds 64 records and replacement must fit one envelope; excess
+capacity fails without partial publication. This transport bound is not an address quota.
+
+Owners pause only at callback boundaries. The dispatcher checks bound UDP/TCP sockets
+and pending TCP handshakes: disabling their local address returns EBUSY. Wildcard
+listeners alone do not pin every address. Close sockets or allow handshakes to retire
+before retrying. Wildcard sockets and existing direct mappings otherwise survive
+configuration changes; route loss produces normal no-route/backpressure behavior.
+
+After successful preparation, all owners discard unsent cross-owner/Internet packets
+and consume actual NIC TX terminal completions before acknowledging quiescence. UDP
+may lose these queued packets; TCP retains its connection state and retransmits.
+Only then are private sealed route snapshots installed on every owner and the new
+generation exposed. ARP, fragment and PMTU caches reset. Packet processing never takes
+a global configuration lock. Administrative inspection briefly pauses owners too;
+this bounded control-plane cost is not a line-rate statistics API.
+
+Preparation errors leave the old generation intact. An unprovable TX fence or failed
+owner rendezvous stops the provider, retaining normal driver quarantine guarantees.
+Time alone is never a DMA fence. A timeout, interrupted request or failed result copy
+may have an unknown outcome: inspect current state rather than blindly replaying a
+mutation. Tools do not automatically retry replacements.
+
+Link RX/TX counters count validated successful driver completions, summed across queue
+owners, not replicated protocol callbacks or proof of remote delivery. Neighbor pages
+report per-owner caches (the record's `metric` identifies the owner); successive pages
+are live observations and may change as traffic runs. They are not a retained global
+snapshot. JSON includes the configuration generation and recovery quiet time.
+
+## IPv4 ID history and recovery
+
+A worker retains 128 domain/source-address ID histories for its entire incarnation.
+Removing/re-adding an address, moving it between NICs, or rebuilding protocol owners
+never resets issuance. Tombstones are not evicted; exhaustion refuses configuration.
+ID partitions use the fixed logical worker count, independent of a NIC's queue count.
+
+Cold boot and provider restart wait 120 seconds before emitting non-atomic physical
+IPv4 datagrams. The interval starts only after all exclusive NIC queue groups have
+been admitted: a reusable old group has retired its TX, or driver loss has triggered
+protected device retirement before a replacement grant. Failure to prove that state
+refuses startup. No keeper service or private state file substitutes for this proof.
+ARP, atomic DF IPv4 and local loopback bypass this ID-specific delay. Pending output
+arms an explicit recovery deadline, so expiration does not require unrelated traffic.
+Queries expose `quiet_remaining_ns`. Normal partition wrap independently requires
+whole-egress retirement plus another 120 seconds before ID reuse.
+
+Only the isolated, drained-peer `NIC_MULTI_TEST` fixture shortens startup delay to zero;
+it still requires the queue-retirement fence. Production and benchmark builds retain
+the full delay. Fixture protocol results must not be described as production recovery
+qualification. Existing sockets and shared mappings never resume across provider loss.
+
+## Validation
+
+`test-network-configuration`, `test-network-interfaces`, `test-network-ifquery`,
+`test-network-id-history` and TCP server tests cover transactional parsing, immutable
+identity, capacity, retained history, exact timer boundaries and pending handshakes.
+`test-network-internet-live[-uefi]` adds real administrative FDs, attenuation,
+confinement, nonroot refusal, stale generations, alias/busy removal, repeated owner
+barriers, installed `ip` execution and stale handles after service retirement.
+
+`test-busybox-default` exercises a zero-NIC shell and live loopback edits.
+`test-busybox-root[-uefi]` runs installed ext2 `ifquery`, `ifup`, `ifdown` and `ip`.
+`test-network-configuration-root` additionally observes the real production recovery
+interval expire; it takes about two minutes. That test proves startup/reporting and
+clock progression, not external packet delivery. Protocol wire behavior and ID boundary
+refusals have separate host/live fixtures. Run both IOMMUs and BIOS/UEFI sequentially,
+plus service wait profiles after lifetime changes. Virtual results do not qualify a
+physical NIC or promise throughput; see [measurements](network-benchmark.md).
+
+Validated on the Ryzen 9950X with KVM: full host suite; AMD-Vi/BIOS with one/two
+owners and mixed e1000e/virtio queues; VT-d/UEFI split engines with sixteen owners;
+embedded zero-NIC and AMD/Intel ext2-root shell commands; the actual 120-second
+production recovery query; required MWAITX, AUTO and masked service profiles.
+The two-owner pinned network regression accepted all 65 samples, including connection
+churn, with actual MWAITX attempts and no PAUSE fallback. Evidence is retained in
+`build/n8-*-final.log`, `build/busybox-root/network-results` and
+`build/network-benchmark/n8-results`. This single run establishes harness validity,
+not a new scaling or speedup claim.

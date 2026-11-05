@@ -88,6 +88,11 @@ public:
         return result;
     }
 
+    template <class Visit> void visit(Visit visitor) const {
+        for (const auto& entry : entries_)
+            if (entry.state != State::empty) visitor(entry);
+    }
+
     void clear() {
         for (auto& e : entries_)
             e = {};

@@ -114,15 +114,15 @@ and protected NIC completion retain their existing ownership rules.
 Read shutdown releases queued input after any outstanding offer resolves and
 remains readable for EOF. Write shutdown removes writability. Shutdown joins all
 producers, drains cross-owner pins, clears socket queues and verifies empty pools
-before freeing their backing. The initial idle loop uses bounded one-millisecond
-polling; this is functional integration, not a hardware-wait or throughput claim.
+before freeing their backing. Workers use private completion events and explicit
+protocol deadlines; see [runtime wake rules](network-runtime.md).
 
 ## Configuration and limits
 
-Normal boot has no implicit default network provider, DHCP or DNS client. The
-controlled multi-NIC fixture explicitly selects the provider and configures
+Init selects an explicit provider context for descendants and applies static
+policy; there is no DHCP or DNS client. The controlled multi-NIC fixture configures
 10.0.11.1/24 and 10.0.12.1/24, plus local 127/8 delivery, with no default route.
-Normal deployment/configuration remains N8. Multicast/broadcast, UDP-Lite,
+See [normal deployment and configuration](network-configuration.md). Multicast/broadcast, UDP-Lite,
 checksum offload, ancillary IP controls and receive error queues are not provided.
 Pool/record bounds are profile limits rather than Internet ABI constants.
 
@@ -130,7 +130,8 @@ An uncertain transport or retirement failure stops this initial network provider
 so all descriptions in its context fail rather than pretending unaffected socket
 outcomes are known. NIC grants/backing still follow the independent N2 protection
 and retention rules. Dynamic interface recovery while the socket runtime remains
-active is not implemented; deployment/reconfiguration belongs to N8.
+active is not implemented. Live address/route changes are supported independently
+of driver replacement; existing descriptions never reconnect across provider loss.
 
 ## Validation
 

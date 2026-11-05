@@ -184,6 +184,19 @@ def main():
                     keys(['p', 'w', 'd', 'ret'])
                     wait('\n/\r\n')
                     display_contains('native-' + shell_name)
+                    if args.busybox:
+                        # Exercise the real management tools against init's
+                        # zero-NIC provider, through the ordinary terminal path.
+                        keys(list('ip') + ['spc'] + list('link') + ['ret'])
+                        wait('lo: UP mtu')
+                        keys(list('ip') + ['spc'] + list('link') + ['spc'] + list('set') +
+                             ['spc'] + list('lo') + ['spc'] + list('down') + ['ret'])
+                        keys(list('ip') + ['spc'] + list('link') + ['ret'])
+                        wait('lo: DOWN mtu')
+                        keys(list('ip') + ['spc'] + list('link') + ['spc'] + list('set') +
+                             ['spc'] + list('lo') + ['spc'] + list('up') + ['ret'])
+                        keys(list('ip') + ['spc'] + list('addr') + ['ret'])
+                        wait('127.0.0.1/8 dev lo')
                     if args.less:
                         keys(list('ls') + ['spc', 'slash'] + list('bin') +
                              ['spc', 'shift-backslash', 'spc'] + list('less') + ['ret'])

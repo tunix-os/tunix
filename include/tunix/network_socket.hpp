@@ -21,7 +21,8 @@ enum class Operation : uint16_t {
     release = 14,
     acknowledge = 15,
     attach_direct = 16, ///< Kernel-only mapping enrollment; never accepted from shared requests.
-    detach_direct = 17
+    detach_direct = 17,
+    management = 18 ///< Copied administrative descriptor; never accepted by direct lanes.
 };
 
 /** Internal broker envelope, never a caller-selected replacement for FD rights.
@@ -98,7 +99,9 @@ enum class Control : unsigned {
     wake,           ///< Advisory notification only; never creates readiness or authority.
     unbind_provider, ///< Permanently retire this incarnation before worker backing is freed.
     capture_event,   ///< Signed provider captures advisory broker generation before scanning.
-    wait_event       ///< Park if scope still equals captured generation; address must be zero.
+    wait_event,      ///< Park if scope still equals captured generation; address must be zero.
+    management_open,
+    management_request
 };
 
 struct Message {

@@ -1,7 +1,8 @@
 # Native FreeBSD-derived network service implementation plan
 
-Status: N0–N7 are implemented and qualified within their documented bounded profiles.
-N8 deployment remains. N7 contracts and measurements live in `docs/network-runtime.md`,
+Status: N0–N8 are implemented within their documented bounded profiles.
+N8 administration and deployment contracts live in `docs/network-configuration.md`.
+N7 contracts and measurements live in `docs/network-runtime.md`,
 `docs/network-direct.md`, `docs/nic.md` and `docs/network-benchmark.md`; the approved
 affinity and future taskset policy are in `docs/thread-affinity.md`.
 The implementation follows the approved many-owner FreeBSD-derived direction,
@@ -373,8 +374,8 @@ host virtual-clock tests cover loss, overlap, expiry, floods and exhaustion.
 Required-MWAITX/AUTO/masked service execution and UEFI required-MWAITX also
 passed; Doxygen reports zero warnings. This is functional KVM coverage on the
 9950X, not physical NIC or scaling evidence.
-Normal boot Internet configuration and performance optimization remain N8 and
-N7, respectively; N5 supplies the TCP integration described below.
+Normal boot Internet configuration is documented in `docs/network-configuration.md`;
+N7 measurements are recorded in `docs/network-benchmark.md`. N5 supplies TCP below.
 
 N4 implements process-bound network contexts inherited across fork/exec, native
 socket FDs, copied kernel/provider brokerage, bounded UDP queues and POSIX-oriented
@@ -386,7 +387,7 @@ limits and test targets are consolidated in [UDP sockets](network-udp.md).
 
 The live fixture covers both NICs, local delivery, partial copy failures,
 readiness, timeouts, rights transfer, fork/exec, quota recovery and failed FD
-publication. Normal boot address/service configuration remains N8; there is no
+publication. Normal boot address/service configuration is implemented; there is no
 implicit global provider. The bounded copied broker and one-millisecond service
 idle loop are functional foundations, not N7 scalability measurements.
 

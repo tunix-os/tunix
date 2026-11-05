@@ -13,6 +13,10 @@ each affined to a verified guest CPU. There are equal numbers of negotiated NIC
 queue pairs. Normal TAP flow selection determines incoming queues; RSS/offloads
 and the functional test's forced queue mapping are disabled.
 
+Before warmup, the harness waits for the full production IPv4 ID recovery
+interval through the typed management API. This startup delay is excluded from
+measurements; it is not shortened by the benchmark build.
+
 Five samples compare raw mediated calls with libc's shared-eligible path, alternating
 order. Each client warms 16 exchanges, then completes 128 validated echoes with
 64-byte/depth-one or 1024-byte/depth-eight payloads. Workloads cover UDP loopback,
@@ -218,5 +222,6 @@ Regression commands/results are indexed in `build/network-n7-final-regression.lo
 platform transcripts are retained in `build/network-n7-results/final-mq16-*` and
 individual `build/network-n7-final-*.log` files. FreeBSD peer identity/transcripts
 remain in `build/nic-multi/freebsd-results`. This closes N7's bounded virtual
-qualification. N8 normal boot/configuration and physical-NIC deployment remain
+qualification. Normal boot/configuration is documented in
+[network administration](network-configuration.md); physical-NIC deployment remains
 separate work.

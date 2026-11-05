@@ -21,6 +21,7 @@ class Transport {
     } leases_[2][16]{};
 
     bool stopping_{};
+    uint64_t received_{}, transmitted_{};
     void* input_context_{};
     void (*input_)(void*, Bytes){};
 
@@ -55,6 +56,9 @@ class Transport {
                     return false;
                 if (!c.error && ((!lane && c.length != lease.length) || (lane && c.length < 14)))
                     return false;
+                if (!c.error) {
+                    if (lane) ++received_; else ++transmitted_;
+                }
                 if (lane && !c.error && owner) {
                     uint8_t private_frame[1514];
                     memcpy(private_frame, data_[lane] + (c.buffer - 1) * 2048, c.length);
@@ -111,11 +115,21 @@ public:
         return true;
     }
 
+    uint64_t received() const { return received_; }
+    uint64_t transmitted() const { return transmitted_; }
+
     bool idle_tx() const {
         for (const auto& lease : leases_[0])
             if (lease.live)
                 return false;
         return true;
+    }
+
+    /** Configuration gate has stopped all producers. Consume real CQEs and
+     * drop RX while paused; no SQ submission or invented completion is allowed. */
+    bool quiesce() {
+        if (!collect(nullptr)) return false;
+        return client_.kick();
     }
 
     bool pump(Owner& owner, uint64_t now, bool* progress = nullptr) {

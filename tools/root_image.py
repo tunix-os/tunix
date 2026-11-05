@@ -48,6 +48,15 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False):
     for name in ('getfacl', 'setfacl', 'root-demo', 'input-srv'):
         shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
         (tree / 'bin' / name).chmod(0o755)
+    (tree / 'etc/network').mkdir()
+    (tree / 'etc/network').chmod(0o755)
+    (tree / 'etc/network/interfaces').write_text(
+        '# Tunix static IPv4 policy; use ip link to find stable MAC-derived names.\n'
+        'auto lo\niface lo inet loopback\n'
+        '# Example (replace the interface and subnet before enabling):\n'
+        '# auto en525400123456\n# iface en525400123456 inet static\n'
+        '#     address 192.168.1.10/24\n#     gateway 192.168.1.1\n')
+    (tree / 'etc/network/interfaces').chmod(0o644)
     (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
     tree.chmod(0o755)
     return inventory
@@ -169,7 +178,7 @@ def update_tools(path, programs):
             shutil.copyfileobj(disk, out)
         commands = []
         binaries = {name: 'process.elf' for name in
-                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'ifquery')}
+                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'ifquery', 'ip', 'ifup', 'ifdown')}
         binaries.update(reboot='power.elf', shutdown='power.elf')
         for name, source in binaries.items():
             staged = temp / name

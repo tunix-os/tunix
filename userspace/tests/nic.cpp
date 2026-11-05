@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <tunix/network_service.h>
 #include <tunix/network_context.h>
+#include <tunix/network_management.h>
 #include <tunix/network_direct.hpp>
 #include <tunix/service.h>
 #include <tunix/capability.h>
@@ -38,6 +39,7 @@ void check(bool okay, const char* why) {
 #include "network_udp_live.hpp"
 #include "network_direct_live.hpp"
 #include "network_tcp_live.hpp"
+#include "network_management_live.hpp"
 
 struct Client {
     int fd;
@@ -195,6 +197,9 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
                    service.pid, polled, ready.revents, long(got), child, status);
         }
         check(polled == 1 && got == 1 && byte == 1, "network delegated startup ready");
+        network_management_live(service.scope);
+        const int old_management = tunix_network_management_open(TUNIX_NET_INSPECT);
+        check(old_management >= 0, "retain administrative incarnation");
         network_direct_live(service.scope, service.pid);
         const int old_socket = udp_live(service.scope, count);
         tcp_live(count);
@@ -257,6 +262,11 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
               "UDP provider loss fails old descriptions");
         check(socket(AF_INET, SOCK_DGRAM, 0) == -1 && errno == ENETUNREACH,
               "UDP dead context cannot reconnect");
+        tunix_net_message retired{};
+        retired.version = 1; retired.size = sizeof(retired); retired.operation = TU_NET_SNAPSHOT;
+        check(tunix_network_management(old_management, &retired) == -1,
+              "retired management cannot reconnect");
+        close(old_management);
         close(old_socket);
         close(service.ready);
         close(service.scope);

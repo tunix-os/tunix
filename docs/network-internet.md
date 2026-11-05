@@ -5,7 +5,8 @@ N3 implements the private Internet owner under
 fragmentation/reassembly, static multihomed routing and loopback. The opt-in
 multi-NIC qualification runs these protocols through protected driver queues.
 The [UDP socket layer](network-udp.md) connects application descriptors to
-these owners; TCP is also implemented. Normal boot configuration remains N8.
+these owners; TCP is also implemented. Normal boot and administrative contracts are documented in
+[network configuration](network-configuration.md).
 
 ## Ownership and routing
 
@@ -50,7 +51,8 @@ an optional on-link `gateway`. An explicit `netmask` can replace the CIDR prefix
 each address needs its own prefix. Order determines the primary address within
 a subnet. Shell hooks, DHCP, DNS, IPv6 and include directives are rejected.
 The parser limits files to 16 KiB and 16 stanzas, and returns no partial policy
-on error. Normal boot application and live management remain N8 work.
+on error. See [network configuration](network-configuration.md) for normal boot
+application and live management.
 
 ## Packet and neighbor contracts
 
@@ -76,10 +78,11 @@ Fragmentable datagrams use disjoint owner partitions of the 16-bit IP ID space
 (65,536 IDs with one owner, 4,096 with sixteen). After exhausting its partition,
 reuse requires all local output and driver TX leases to drain,
 then a two-minute hold-down. Time since allocation alone cannot permit reuse.
-Atomic DF datagrams do not consume that budget. This conservative per-interface
-profile can backpressure non-DF traffic; per-destination ID spaces are not implemented. Reassigning an address across owner/service lifetimes needs configuration
-hold-down or a retained allocator; the isolated restart fixture drains its peer,
-and normal address configuration remains N8.
+Atomic DF datagrams do not consume that budget. This conservative per-source
+profile can backpressure non-DF traffic; per-destination ID spaces are not implemented.
+Worker-owned history survives address changes and interface reconstruction. Cold boot
+and provider restart require a proven egress fence plus a two-minute recovery interval;
+see [configuration and recovery](network-configuration.md).
 Pending packets expire after four seconds. Entire fragment trains reserve frame
 capacity before publication; backpressure cannot duplicate an already queued
 prefix. TX buffers remain leased until validated terminal CQEs.
