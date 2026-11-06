@@ -1,5 +1,6 @@
-#include <kernel/storage_profile.hpp>
 #pragma once
+#include <kernel/scratch.hpp>
+#include <kernel/storage_profile.hpp>
 #include <kernel/nvme.hpp>
 #include <kernel/nvme_protocol.hpp>
 #include <kernel/block_device.hpp>
@@ -22,7 +23,7 @@ struct Controller;
 struct Namespace;
 
 struct Pending {
-    memory::PageAllocation staging{}; ///< CPU-only snapshot/result, owned through ticket release.
+    memory::ScratchAllocation staging{}; ///< CPU-only snapshot/result, owned through ticket release.
     block::Request request{};
     uint64_t generation = 0;
     uint64_t profile_queued = 0;

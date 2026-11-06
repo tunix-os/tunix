@@ -1,4 +1,5 @@
 #include <kernel/tuning.hpp>
+#include <kernel/scratch.hpp>
 #include <kernel/file_cache.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/debug.hpp>
@@ -42,6 +43,10 @@ Setting settings[count] = {
     {"vm.dirty_device_pages", "pages", 128, 32768, 32768, 32768},
     {"vm.dirty_pause_us", "us", 0, 10000, 100, 100},
     {"vm.storage_profile", "bank", 0, 8, 0, 0},
+    {"vm.scratch_pages", "pages", 0, 16384, 2048, 2048},
+    {"vm.scratch_hits", "borrows", 0, UINT64_MAX, 0, 0, false},
+    {"vm.scratch_misses", "borrows", 0, UINT64_MAX, 0, 0, false},
+    {"vm.scratch_backing", "pages", 0, 16384, 0, 0, false},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;
@@ -62,6 +67,8 @@ void text(char* destination, const char* source) {
 }
 
 uint64_t get(Key key) {
+    if (key >= scratch_hits && key <= scratch_backing)
+        return memory::scratch_metric(key - scratch_hits);
     if (key >= cache_refaults && key <= cache_descriptors)
         return cache::metric(key - cache_refaults);
     return __atomic_load_n(&settings[key].value, __ATOMIC_RELAXED);

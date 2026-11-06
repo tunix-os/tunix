@@ -27,13 +27,13 @@ block::Error submit(void* context, const block::Request& request, const void* so
     if ((c.physical_readonly || TUNIX_NVME_PERSIST_TEST) && !ns.writes.allows(request))
         return block::Error::read_only;
     const bool reserved = request.service == block::Service::writeback;
-    memory::PageAllocation staging;
+    memory::ScratchAllocation staging;
     if (!reserved && request.bytes) {
 #if TUNIX_NVME_TEST
         if (__atomic_load_n(&c.deny_staging, __ATOMIC_ACQUIRE))
             return block::Error::no_memory;
 #endif
-        staging = memory::allocate_pages((request.bytes + 4095) / 4096);
+        staging = memory::acquire_scratch((request.bytes + 4095) / 4096);
         if (!staging.base)
             return block::Error::no_memory;
         if (request.operation == block::Operation::write)
@@ -57,7 +57,7 @@ block::Error submit(void* context, const block::Request& request, const void* so
     }
     if (!accepted) {
         if (staging.base)
-            memory::free_pages(staging);
+            memory::release_scratch(staging);
         return failed(c) ? block::Error::uncertain : block::Error::busy;
     }
     wake_workers(c);
@@ -137,7 +137,7 @@ bool publish_devices(Controller& c) {
         wait,
         [](void* p, block::Ticket ticket) {
             auto& ns = *static_cast<Namespace*>(p);
-            memory::PageAllocation staging;
+            memory::ScratchAllocation staging;
             {
                 Lock lock(ns.mutex);
                 if (!ns.ledger->release(ticket))
@@ -146,7 +146,7 @@ bool publish_devices(Controller& c) {
                 ns.pending[ticket.slot] = {};
             }
             return ticket.slot >= block::Queue::ordinary_capacity || !staging.base ||
-                   memory::free_pages(staging);
+                   memory::release_scratch(staging);
         },
         poll,
         [](void* p) {

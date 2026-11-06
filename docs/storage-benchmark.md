@@ -954,3 +954,82 @@ affinity and command metadata. Large deterministic disk images and full traces
 were removed after independent verification and aggregation; retained
 `retired-artifacts.json` and `trace-summary.json` preserve hashes and compact results.
 No native N100 performance or new physical power-loss claim is made.
+
+## V16.1: reusable operation storage
+
+Ext2 sessions, VFS transfer buffers and ordinary AHCI/NVMe staging now borrow
+bounded, CPU-preferred scratch mappings. Returns retain idle backing; pressure and
+`trim_heap` reclaim it. Session constructors reset metadata and ownership on each
+borrow. Driver retirement gates and prepaid writeback staging are unchanged.
+See `vm-cache.md` and `runtime-tuning.md` for the API and retention controls.
+
+The first profiling-disabled NVMe comparison used the same two-vCPU/1-GiB guest,
+9950X CPUs 1/2 and helpers 0/8/16/24, AMD-Vi, writeback host cache and 4-GiB
+workload as V15.7. VMs ran sequentially without concurrent builds or stress.
+Each row is one matched run, not a statistical confidence interval or native SSD
+measurement. Offline exact bytes, fsck and recorded affinity passed.
+
+| 4-GiB operation | V15.7 control | V16.1 control | Elapsed reduction |
+| --- | ---: | ---: | ---: |
+| Create + fsync | 12.155032 s | 7.262297 s | 40.3% |
+| Overwrite + fsync | 11.677843 s | 6.855498 s | 41.3% |
+| First read-only pass | 6.083747 s | 5.222930 s | 14.1% |
+
+The remaining gap to the retained Linux/FreeBSD baselines is substantial. Range
+mapping, canonical writes under pressure and sustained asynchronous I/O remain
+later V16 stages. This change does not introduce io_uring, zero-copy I/O or a new
+block scheduler.
+
+Functional coverage: full host suite; userspace; required MWAITX, AUTO and masked
+service profiles; indexed ext2 with AHCI 1-KiB/AMD and 2-KiB/Intel blocks and
+NVMe 4-KiB/AMD blocks; writable FAT32/Intel; all ten AHCI/AMD and ten NVMe/AMD
+fault/ownership profiles. Bootstrap memory tests exercise no-shootdown warm reuse,
+stale generations, size changes, failed growth and stack fallback, remote CPU
+return and concurrent trim of active buffers. Doxygen built with zero warnings.
+
+Evidence: `build/v16-1-nvme-control-4096/`; separate instrumented and 160-MiB
+controls are recorded alongside it. Instrumented times must not replace disabled
+control timings.
+
+### V16.1 attribution
+
+The separate `build/v16-1-nvme-deep-4096/` run passed exact bytes, fsck and
+accounting validity (`invalid=0`). Compare its allocation counters with
+`build/v15-7-nvme-detail-4096/`, which has the same detailed phase layout:
+
+| Instrumented operation | V15.7 | V16.1 |
+| --- | ---: | ---: |
+| Create: managed allocations | 131,642 / 38.502 GiB | 571 / 2.23 MiB |
+| Create: shootdowns | 590,394 | 571 |
+| Overwrite: managed allocations | 131,072 / 38.500 GiB | 0 |
+| Overwrite: shootdowns | 624,126 | 0 |
+| Overwrite: scratch construction + teardown CPU | 3.841 s | 0.046 s |
+| First read-only: managed allocations | 138,942 / 8.280 GiB | 24,206 / 95.25 MiB |
+| First read-only: shootdowns | 280,085 | 48,372 |
+
+These phases follow earlier fixture operations, so they measure warmed pools,
+not a claim that initial pool growth needs no mappings. Read-side residual
+allocations are mostly one-page extents; this does not eliminate every VM mapping.
+Create/overwrite instrumented elapsed times were 9.329/10.573 s, compared with
+7.262/6.855 s in the disabled control. Instrumentation still perturbs tiny helpers.
+
+Overwrite retains 2,097,152 map walks, 9,434,040 allocation validations and
+15,853,425 physical-cache reads. Their nested inclusive CPU times overlap; the
+mapping and validation work remains a V16.2 target. Scratch reuse fixes the large
+per-operation mapping cost but does not change metadata algorithms, residency
+ownership or the shallow block pipeline.
+
+The 160-MiB disabled control passed exact-byte and fsck checks: create+fsync
+0.292572 s, overwrite+fsync 0.264045 s, first read-only 0.203191 s. All three
+V16.1 benchmark runs used boot-image SHA-256
+`d4e0117ac9b7645b66ca73032188852faa0ff2890e6bd23c5c57caf93c22fcef`.
+Submission-sampled NVMe depth remains approximately 1.00 (peak 2); this stage
+has not changed the queue pipeline. The Intel VT-d two-controller/four-vCPU
+normal profile also passed, exercising shared scratch across independent devices.
+
+The NVMe crash fixture passed: after abrupt VM termination with unsynchronized
+writes, the synchronized baseline remained intact before and after offline fsck
+repair. This retains the existing guest-crash scope, not physical power-loss claims.
+Large images/full traces were removed after validation and aggregation;
+`trace-summary.json` and `retired-artifacts.json` retain compact observations and
+hashes alongside serial, command, affinity, fsck and profiler evidence.

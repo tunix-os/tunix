@@ -34,6 +34,10 @@ enum Key : unsigned {
     dirty_device_pages,
     dirty_pause_us,
     storage_profile,
+    scratch_pages,
+    scratch_hits,
+    scratch_misses,
+    scratch_backing,
     count
 };
 

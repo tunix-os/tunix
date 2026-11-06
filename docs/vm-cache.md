@@ -542,3 +542,36 @@ publication credits. Filling a newly allocated page may flush dirty physical
 backing; doing it inside publication would recursively acquire that lock.
 The temporary frame pin survives pressure/synchronization without holding a
 contents lease. Dirty/PTE admission follows under the normal publication gate.
+
+## Reusable operation scratch
+
+`memory::acquire_scratch` / `release_scratch` provide exclusive mapped storage
+for VFS transfer buffers, ext2 mutation sessions and ordinary AHCI/NVMe staging.
+These are private temporary bytes, not another filesystem data cache. A warm
+borrow/return performs no page-table allocation or TLB retirement. The operation
+may sleep or migrate; the token identifies its original pool slot and generation.
+Ext2 reconstructs its workspace object on every borrow, resetting ownership and
+transaction bookkeeping while leaving unused byte arrays unspecified.
+
+CPU-preferred shards retain eight slots each. Matching idle backing can be reused
+from another shard; idle local entries can be replaced when request sizes change.
+New mappings are bounded by `vm.scratch_pages` (2048 pages by default), including
+active/preparing pooled entries. Excess concurrent borrowers use uncached managed
+allocations. This is a retention bound, not a reservation or total active-memory
+limit. Zero disables retention. `vm.scratch_hits`, `vm.scratch_misses` and
+`vm.scratch_backing` expose reuse and charged pages; counters are boot-long and
+independently sampled.
+
+`trim_heap`, allocation-failure recovery and the cache pressure worker reclaim
+only idle entries. A lower runtime limit takes effect as borrowers return and the
+worker trims; it never revokes an active buffer. Pool locks cover metadata only,
+never page allocation/free or waits. Reserved block-writeback staging stays prepaid
+and independent, and VFS retains its one-page stack fallback on allocation failure.
+Driver staging returns only after the existing ticket-retirement gate succeeds;
+quarantined requests keep their storage. No pool destructor silently frees uncertain
+backing. Tokens follow PageAllocation's explicit single-owner transfer convention.
+
+Reused contents are not zeroed. Callers must initialize all bytes exposed to users
+or devices, and must end object lifetimes before returning raw workspace storage.
+Bootstrap memory tests cover no-shootdown warm reuse, stale generations, size changes,
+failed growth/stack fallback, cross-CPU return and concurrent trim of held buffers.

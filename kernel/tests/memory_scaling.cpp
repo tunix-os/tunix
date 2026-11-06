@@ -1,6 +1,9 @@
 #include <kernel/virtual_memory.hpp>
 #include <kernel/frame_cache.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/scratch.hpp>
+#include <kernel/buffered_io.hpp>
+#include <kernel/tuning.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/smp.hpp>
@@ -102,18 +105,82 @@ void concurrent(void* pointer) {
             require(*static_cast<uint64_t*>(p) == owner * 16 + i);
             require(deallocate(p) && !deallocate(p));
         }
-        trim_heap(); // Race remote frees against empty-slab index retirement.
+        auto scratch = acquire_scratch(16 + cpu);
+        require(scratch.base != nullptr);
+        auto* payload = static_cast<uint64_t*>(scratch.base);
+        for (size_t j = 0; j < scratch.count * page_size / sizeof(*payload); ++j)
+            payload[j] = cpu * 16 + round;
+        trim_heap(); // Idle scratch may retire; this borrow must remain live.
+        thread::sleep_until(clock::now() + 1000000);
+        for (size_t j = 0; j < scratch.count * page_size / sizeof(*payload); ++j)
+            require(payload[j] == cpu * 16 + round);
+        require(release_scratch(scratch) && !scratch.base);
         barrier(test.heap_done[round]);
     }
 }
 }
 
 bool scaling_self_test() {
+    trim_scratch();
+    auto scratch = acquire_scratch(137);
+    require(scratch.base && scratch.slot != UINT32_MAX);
+    auto stale = scratch;
+    require(trim_scratch() == 0); // Borrowed buffers cannot be reclaimed.
+    require(release_scratch(scratch));
+    const auto warm_shootdowns = smp::shootdown_count();
+    const auto warm_hits = scratch_metric(0);
+    for (unsigned i = 0; i < 128; ++i) {
+        auto reused = acquire_scratch(137);
+        require(reused.base == stale.base && !release_scratch(stale));
+        require(release_scratch(reused));
+    }
+    require(smp::shootdown_count() == warm_shootdowns && scratch_metric(0) == warm_hits + 128);
+    require(trim_scratch() == 137 && scratch_metric(2) == 0);
+    require(!acquire_scratch(SIZE_MAX).base);
+    // Earlier small I/O sizes cannot permanently crowd a later workspace out.
+    for (unsigned i = 1; i < 20; ++i) {
+        auto small = acquire_scratch(i);
+        require(small.base && small.slot != UINT32_MAX && release_scratch(small));
+    }
+    auto bulk = acquire_scratch(137);
+    require(bulk.base && bulk.slot != UINT32_MAX && release_scratch(bulk));
+    scratch_deny_backing(true);
+    bulk = acquire_scratch(137); // A warm mapping works even when growth fails.
+    require(bulk.base && release_scratch(bulk));
+    require(!acquire_scratch(138).base && !scratch_metric(2));
+    {
+        vfs::ReadBuffer fallback(65536);
+        require(fallback.size() == 4096 && fallback.data());
+        fallback.data()[4095] = 0xa5;
+    }
+    scratch_deny_backing(false);
+    trim_scratch();
+
+    // Zero retention is a runtime control: uncached requests still work and
+    // release immediately, independent of reserved driver progress resources.
+    tunix_sysctl_request setting{};
+    setting.version = TUNIX_SYSCTL_VERSION;
+    setting.bytes = sizeof(setting);
+    setting.operation = TU_SYSCTL_WRITE;
+    const char name[] = "vm.scratch_pages";
+    for (unsigned i = 0; i < sizeof(name); ++i)
+        setting.name[i] = name[i];
+    require(tuning::control(setting) == 0);
+    auto uncached = acquire_scratch(16);
+    require(uncached.base && uncached.slot == UINT32_MAX && !scratch_metric(2));
+    require(release_scratch(uncached));
+    setting.flags = 0;
+    setting.value = setting.initial;
+    require(tuning::control(setting) == 0);
+
     // Force a pending affinity handoff inside an active bulk transaction,
     // including a heap allocation that selected its pool before migration.
     if (smp::online_count() > 1) {
         auto* task = thread::create(
             [](void*) {
+                auto scratch = acquire_scratch(137);
+                require(scratch.base != nullptr);
+                *static_cast<uint64_t*>(scratch.base) = 0x99887766;
                 const auto source = x86::current_cpu().id.value;
                 const auto target = (source + 1) % smp::online_count();
                 MemoryPin pin;
@@ -121,6 +188,8 @@ bool scaling_self_test() {
                 preempt::request();
                 auto* object = allocate(129 * page_size);
                 require(object && x86::current_cpu().id.value == target);
+                require(*static_cast<uint64_t*>(scratch.base) == 0x99887766);
+                require(release_scratch(scratch));
                 *static_cast<uint64_t*>(object) = 0x55aa;
                 require(deallocate(object));
                 const auto region = allocate_pages(257, true);
@@ -160,6 +229,7 @@ bool scaling_self_test() {
         require(p && deallocate(p));
     }
     require(smp::shootdown_count() == warm_requests);
+    KLOG(info, "mm-test", "scratch reuse/retirement/fallback passed");
     Shared test;
     thread::Thread* tasks[x86::max_cpus]{};
     for (unsigned i = 0; i < smp::online_count(); ++i) {

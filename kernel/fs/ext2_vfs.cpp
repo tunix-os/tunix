@@ -529,6 +529,7 @@ struct ConcurrentWrite {
 
 struct WriteScratch {
     State& state;
+    memory::ScratchAllocation backing;
     ConcurrentWrite* operation = nullptr;
 
     explicit WriteScratch(State& s) : state(s) {
@@ -545,7 +546,9 @@ struct WriteScratch {
                 },
                 &s) != thread::WaitResult::ready)
             return;
-        operation = allocate<ConcurrentWrite>(s);
+        backing = memory::acquire_scratch((sizeof(ConcurrentWrite) + 4095) / 4096);
+        if (backing.base)
+            operation = new (backing.base) ConcurrentWrite(s);
         if (!operation) {
             __atomic_sub_fetch(&s.sessions, 1u, __ATOMIC_RELEASE);
             s.session_wait.wake_one();
@@ -557,7 +560,7 @@ struct WriteScratch {
         if (!operation)
             return;
         operation->~ConcurrentWrite();
-        memory::deallocate(operation);
+        memory::release_scratch(backing);
         __atomic_sub_fetch(&state.sessions, 1u, __ATOMIC_RELEASE);
         state.session_wait.wake_one();
     }

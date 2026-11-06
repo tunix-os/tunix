@@ -65,4 +65,7 @@ fixtures; repeat peers when comparison conditions change.
 
 ## Progress
 
-Plan recorded; implementation begins with V16.1. Later stages remain pending.
+V16.1 is complete: reusable storage, reclamation/fallback tests, driver and
+filesystem regressions, service wait profiles, crash recovery, and separate
+160-MiB/4-GiB controls plus attribution. See `storage-benchmark.md` for results
+and limits. V16.2 through V16.6 remain pending.

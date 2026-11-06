@@ -1,31 +1,33 @@
 #pragma once
-#include <kernel/heap.hpp>
+#include <kernel/scratch.hpp>
 #include <stdint.h>
 
 namespace kernel::vfs {
-/** Bounded transient copy buffer. Ordinary reads can carry a 64-KiB backend
- * run without enlarging kernel stacks. Allocation pressure falls back to one
- * stack page; no cache/backing lifetime escapes the enclosing operation. */
+/** Operation-owned transfer buffer over reusable private kernel scratch.
+ * Reads/writes carry up to 64 KiB without enlarging kernel stacks. Allocation
+ * failure falls back to one stack page. Contents are unspecified until filled;
+ * only initialized transfer bytes may reach a backend or userspace. Returning
+ * the borrow permits reuse; pressure later reclaims its idle mapping. */
 class ReadBuffer {
 public:
     explicit ReadBuffer(size_t requested) {
         if (requested > sizeof(small_)) {
             size_ = requested < 65536 ? requested : 65536;
-            allocated_ = static_cast<uint8_t*>(memory::allocate(size_));
-            if (!allocated_)
+            allocated_ = memory::acquire_scratch((size_ + 4095) / 4096);
+            if (!allocated_.base)
                 size_ = sizeof(small_);
         }
     }
 
     ~ReadBuffer() {
-        memory::deallocate(allocated_);
+        memory::release_scratch(allocated_);
     }
 
     ReadBuffer(const ReadBuffer&) = delete;
     ReadBuffer& operator=(const ReadBuffer&) = delete;
 
     uint8_t* data() {
-        return allocated_ ? allocated_ : small_;
+        return allocated_.base ? static_cast<uint8_t*>(allocated_.base) : small_;
     }
 
     size_t size() const {
@@ -34,7 +36,7 @@ public:
 
 private:
     uint8_t small_[4096];
-    uint8_t* allocated_ = nullptr;
+    memory::ScratchAllocation allocated_;
     size_t size_ = sizeof(small_);
 };
 }

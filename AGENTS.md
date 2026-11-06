@@ -2204,6 +2204,13 @@ transcripts. Reference adaptation/provenance is in third_party/freebsd-net/INTER
 The approved next architecture work is in `docs/storage-v16-plan.md` (outside
 Doxygen). Start with reusable temporary storage, then range mapping, canonical
 buffered writes and sustained asynchronous block I/O; io_uring is not in V16.
+Reusable operation scratch is shared by ext2 workspaces, VFS transfers and ordinary
+AHCI/NVMe staging. Follow `docs/vm-cache.md`: borrowed contents are unspecified,
+active tokens survive migration/trim, and uncertain device requests retain backing.
+`vm.scratch_pages` bounds pooled retention; reserved writeback staging remains
+independent. Bootstrap memory scaling tests cover reuse, cross-CPU return and
+allocation-failure fallback. Preserve idle reclamation through `trim_heap` and the
+cache-pressure worker.
 
 Read `docs/vm-cache.md` and `docs/storage-benchmark.md` before changing cache
 ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the

@@ -1,5 +1,6 @@
 #include <kernel/storage_profile.hpp>
 #include <kernel/tuning.hpp>
+#include <kernel/scratch.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/cache_policy.hpp>
@@ -1779,6 +1780,8 @@ bool start_writeback() {
                 const auto free = memory::pages.free_pages();
                 const auto reserve = unsigned(tuning::get(tuning::cache_free_pages));
                 const bool pressure = free < reserve;
+                if (pressure || memory::scratch_metric(2) > tuning::get(tuning::scratch_pages))
+                    (void)memory::trim_scratch();
                 (void)writeback_step(pressure);
                 const auto sampled = budget();
                 const auto target =

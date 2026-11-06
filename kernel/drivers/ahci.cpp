@@ -1,3 +1,4 @@
+#include <kernel/scratch.hpp>
 #include <kernel/storage_profile.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/ahci.hpp>
@@ -44,7 +45,7 @@ constexpr device::DevicePolicy policy{
     {port_limit * dma_pages * 4096, {4096, (1ull << 21)}, port_limit, 1, 3}};
 
 struct Pending {
-    memory::PageAllocation staging{};
+    memory::ScratchAllocation staging{};
     block::Request request{};
     uint64_t generation = 0;
 };
@@ -646,8 +647,8 @@ block::Error submit(unsigned disk, const block::Request& request, const void* so
     if (request.bytes && __atomic_load_n(&port.deny_staging, __ATOMIC_ACQUIRE))
         return block::Error::no_memory;
 #endif
-    auto staging = request.bytes ? memory::allocate_pages((request.bytes + 4095) / 4096)
-                                 : memory::PageAllocation{};
+    auto staging = request.bytes ? memory::acquire_scratch((request.bytes + 4095) / 4096)
+                                 : memory::ScratchAllocation{};
     if (request.bytes && !staging.base)
         return block::Error::no_memory;
     if (request.operation == block::Operation::write)
@@ -664,7 +665,7 @@ block::Error submit(unsigned disk, const block::Request& request, const void* so
         }
     }
     if (staging.base)
-        memory::free_pages(staging);
+        memory::release_scratch(staging);
     return failed() ? block::Error::uncertain : block::Error::busy;
 }
 
@@ -721,7 +722,7 @@ bool release(Handle handle) {
     if (handle.disk >= disks())
         return false;
     auto& port = *controller->disks[handle.disk];
-    memory::PageAllocation staging;
+    memory::ScratchAllocation staging;
     {
         Lock lock(port.mutex);
         if (!port.queue->release(handle.ticket))
@@ -730,7 +731,7 @@ bool release(Handle handle) {
         port.pending[handle.ticket.slot] = {};
     }
     return handle.ticket.slot >= block::Queue::ordinary_capacity || !staging.base ||
-           memory::free_pages(staging);
+           memory::release_scratch(staging);
 }
 
 bool statistics(unsigned disk, Statistics& out) {

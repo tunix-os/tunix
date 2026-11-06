@@ -3,6 +3,7 @@
 #include <kernel/virtual_memory.hpp>
 #if !__STDC_HOSTED__
 #include <kernel/memory_lock.hpp>
+#include <kernel/scratch.hpp>
 #endif
 
 namespace kernel::memory {
@@ -364,12 +365,15 @@ bool deallocate(void* pointer) {
     return !reclaim.base || free_pages(reclaim);
 }
 
-// Detach retained empty slabs under pool locks, then free their pages
-// outside those locks so VM work never nests beneath heap locking.
+// Retire idle operation scratch, then detach retained empty slabs under their
+// pool locks. Free pages outside locks so VM work never nests beneath locking.
 size_t trim_heap() {
     if (!writable_context())
         return 0;
     size_t reclaimed = 0;
+#if !__STDC_HOSTED__
+    reclaimed += trim_scratch();
+#endif
     for (auto& pool : pools)
         for (size_t index = 0; index < 8; ++index) {
             Slab* slab;
