@@ -15,8 +15,9 @@ coherence, permissions, DMA lifetime and truthful synchronization/error reportin
 accept ordinary unjournaled crash limitations. V15.1 semantics and source/test
 audit are complete in [the synchronization contract](filesystem-sync.md). V15.2
 implements buffered ext2 publication with whole-mount synchronization. V15.3 adds
-no-read full-block replacement and committed canonical promotion; V15.4 onward
-remain pending.
+no-read full-block replacement and committed canonical promotion. V15.4/V15.5
+implement merged completion-only writes and bounded dirty pressure; selective
+synchronization and broader peer/crash qualification remain V15.6/V15.7.
 
 ## V15 stages
 
@@ -25,8 +26,8 @@ remain pending.
 | V15.1 | Ordinary buffered-I/O, explicit sync and crash semantics; source/test migration audit | Complete (contract only) |
 | V15.2 | Buffered ext2 publication; whole-mount data/metadata dependency closure before deferring allocation/reachability | Complete |
 | V15.3 | Canonical buffered writes, full-block no-read preparation, fewer copies, partial-write/mmap coherence | Complete |
-| V15.4 | Merged asynchronous canonical writeback, redirty handling and completion independent of persistence fences | Pending |
-| V15.5 | Per-device background budgets, dirty-age limits, gradual throttling and bounded reclaim writeback | Pending |
+| V15.4 | Merged asynchronous canonical writeback, redirty handling and completion independent of persistence fences | Complete |
+| V15.5 | Per-device background budgets, dirty-age limits, gradual throttling and bounded reclaim writeback | Complete |
 | V15.6 | Selective full/data-only synchronization, required metadata closure, device fencing and writeback-error observation | Pending |
 | V15.7 | Functional/failure/crash qualification and pinned Linux ext2 plus ext4-on-ext2 comparisons | Pending |
 
@@ -549,3 +550,41 @@ prefixes, shared/private mmap replacement, sparse growth, EOF and explicit sync.
 See [the benchmark report](storage-benchmark.md#v153-buffered-write-preparation)
 for validation and measurements. Canonical writeback still submits one page at a
 time; background/pressure fencing and precise synchronization remain V15.4--V15.6.
+
+### V15.4/V15.5 implementation
+
+Canonical writes map up to sixteen pages into checked physical slices, zero EOF
+padding, and gather adjacent slices into requests of at most 64 KiB. The common
+block helper submits up to four requests before waiting, using existing prepaid
+writeback credits and driver snapshots. A busy partial admission drains its
+accepted prefix and retries only the unsubmitted suffix. Every accepted ticket
+is retired on errors too; uncertain DMA retains driver backing. No-effect EAGAIN
+is forbidden after any write was accepted. Callbacks keep domain/contents leases
+until return; this does not introduce detached completion or parallel layout
+mutation. Contiguous 64-KiB batches need one request; fragmented plans can overlap.
+
+Qualified backends distinguish completion-only writeback from explicit fenced
+synchronization. Matching dirty versions can become clean after request retirement,
+including before a device persistence fence. Reclaimed pages do not erase the
+sync obligation: explicit sync always fences, even when no dirty entries remain.
+Sticky errors still prevent silent reuse. Buffered ext2 retains its whole-mount
+sync closure until V15.6; legacy backend callbacks retain fenced completion.
+
+Pressure writes use bounded completion batches instead of whole-mount fsync.
+Domain progress rotates physical and inode owners. Reclaim completes only the
+retiring page and its physical neighbors, preserving unrelated dirty pages.
+Background selection rotates devices and their member objects with age eligibility
+and a lower dirty watermark. Per-device limits count physical, child and reserved
+pages; global progress headroom remains separate. Ext2 producers above the lower
+watermark help one bounded batch and take a proportional delay outside publication/
+domain leases. Runtime controls add write depth, background percent, device page
+cap and maximum producer delay; existing age/writeback-budget controls remain.
+
+Host tests cover gather/depth bounds, snapshot ownership, partial admission,
+completion errors and retained uncertainty; pure policy tests sweep threshold
+clamping and monotonic delay. Boot tests cover bounded/range completion, reclaimed
+clean-page sync, redirtying during another page's completion and sticky fence
+errors. Live geometry, mapped-file, power, service wait and fault profiles qualify
+the integration. See [the benchmark report](storage-benchmark.md) for measured
+results, evidence and limits. AHCI NCQ, detached completion, selective sync and
+new per-open error sequences are not part of these two stages.

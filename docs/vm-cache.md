@@ -5,8 +5,9 @@ range I/O and writeback. The implementation plan is in `docs/vm-cache-plan.md`.
 The [project priorities](design.md#project-priorities) guide future changes:
 persistence fences are implementation contracts, not a maximum-durability
 objective. V15.2 buffers ordinary ext2 structural edits; V15.3 adds no-read full-block
-replacement and promotion of committed bytes into canonical pages. Later stages
-improve writeback and selective synchronization.
+replacement and canonical promotion. V15.4/V15.5 add merged device submissions,
+completion-only writeback and bounded per-device dirty scheduling. Selective
+synchronization remains later work.
 
 ## Identity and authority
 
@@ -43,8 +44,10 @@ release the caller's pin and can be retried. Concurrent misses converge on one
 indexed entry. A lease never escapes to userspace or authorizes device DMA.
 
 A writable lease marks dirty and advances its version before exposing bytes.
-Writeback pins the page and snapshots that version. The page remains dirty until
-the durability fence succeeds; a later version survives an older completion.
+Writeback pins the page and snapshots that version. Qualified device backends
+can clean a matching version after write completion and ticket retirement, before
+persistence. A newer version survives an older completion. Explicit synchronization
+still fences the device, including when no dirty pages remain.
 Non-EAGAIN write/fence failures poison the backing and retain its pages. Failed
 reads do not poison the medium. No timeout or peer death proves DMA retirement.
 
@@ -231,8 +234,14 @@ waits for completion/retirement. Its prepaid read/write gather areas are each at
 most 64 KiB. AHCI and NVMe now prepay two 64-KiB writeback staging slots per device
 or namespace. Ordinary queue saturation and ordinary staging allocation failure
 cannot consume those slots. Range reads use ordinary credits and fall back to
-single-page reserved demand reads on admission pressure. A cache flush currently
-has one range request in flight, not a full NVMe queue-depth pipeline.
+single-page reserved demand reads on admission pressure. Canonical writeback gathers adjacent physical slices and submits up to
+`vm.write_inflight` requests before waiting, draining every accepted ticket before
+returning. A contiguous 64-KiB batch needs one request; fragmented batches can
+have several in flight, subject to driver credits (currently two prepaid writeback
+slots). Admission pressure drains the accepted prefix before retrying only its
+unsubmitted suffix. The callback boundary still waits and retains domain/
+contents admission: this is bounded background I/O, not detached completion that
+permits concurrent layout changes. AHCI transport remains non-NCQ.
 
 Sequential reads grow an object-relative speculative window from 1 to 16 pages.
 Regular files predict logical inode offsets, independently of other files and
@@ -270,10 +279,11 @@ multiple hardware queues or parallel filesystem fills.
 ## Dirty admission and publication
 
 `begin_publication` reserves a conservative page bound before a prepared edit
-publishes bytes. It may synchronously drain its own dirty backlog and make one
-bounded attempt at another backing's progress. Admission limits one backing to
-half the cache budget and global dirty pages plus outstanding reservations to
-three quarters. Oversized edits return E2BIG; persistent pressure returns EAGAIN.
+publishes bytes. It may perform a bounded completion batch and make one bounded
+attempt at another backing's progress. A filesystem domain rotates its inode and
+physical owners when further progress is needed. Admission limits one backing to
+`min(vm.dirty_percent * cache_budget / 100, vm.dirty_device_pages)` and global dirty
+pages plus outstanding reservations to three quarters of the cache budget. Oversized edits return E2BIG; persistent pressure returns EAGAIN.
 Both are before publication. These are dirty-budget reservations, not prepaid
 cache frames or entry pins; subsequent allocation can still fail. Failed/uncertain
 backing remains charged and cannot
@@ -288,8 +298,9 @@ failure. Callers hold no page lease, VM/index lock, or lock required by the bloc
 backend while admitting or synchronizing. The paired gate excludes both explicit
 and background writeback until the complete prepared edit is visible. Drop it
 before calling `flush`. Background selection skips busy publication gates and
-flushes at most 128 pages plus a fence per step; explicit synchronization visits
-all dirty batches. Selection rotates through backing candidates. This is bounded
+completes at most `vm.writeback_pages` (1--128) pages per step; explicit
+synchronization visits all dirty batches and fences. Completion-only backends do
+not fence background or pressure batches. Selection rotates through backing candidates. This is bounded
 background progress, not an unbounded per-device drain or a journal.
 
 Ext2 and FAT32 bracket staged publication through the optional paired
@@ -303,14 +314,16 @@ roll back all prepared in-memory state after publication begins, so an admission
 or I/O failure at that point fails the mount closed. The ext2 clean-state marker
 remains a separate final synchronous write.
 
-Each writeback snapshot retains pins and dirty versions through the device fence.
-Only matching versions become clean; concurrent newer writes survive. Sticky
+Each writeback snapshot retains pins and dirty versions through device completion.
+Qualified backends retire tickets before cleaning matching versions; explicit
+synchronization additionally fences. Other backends retain the earlier fenced
+completion contract. Concurrent newer writes survive. Sticky
 backing errors propagate through explicit sync/close and retain uncertain pages
 and media ownership. EAGAIN alone means no request publication and may be retried.
 No change grants crash atomicity to these non-journaled filesystems.
 
 The diagnostic counters distinguish page-fill/write attempts from backend range
-request attempts, queued/completed readahead windows, fenced writeback batches
+request attempts, queued/completed readahead windows, completed writeback batches
 and dirty-throttle attempts. A request attempt can fail before device submission;
 a completed speculative window can include existing cached pages. These are
 kernel diagnostics, not a userspace observation ABI.
@@ -449,8 +462,7 @@ metadata preparation cannot publish speculative replacement bytes.
 ## Dirty scheduling and completion
 
 Dirty entries form an intrusive per-object list. First dirtying links a page;
-version-matched successful fences (or authorized dead-source retirement) unlink
-it. Dirty indexed pages retain their object, and a budget parent must outlive its
+version-matched completion (or authorized dead-source retirement) unlinks it. Dirty indexed pages retain their object, and a budget parent must outlive its
 children and outstanding selection pins. There is no allocation on these paths.
 Flush snapshots the original list tail, pins bounded batches and sorts their
 pages for contiguous I/O. Newly appended pages and newer versions stay dirty;
@@ -465,9 +477,28 @@ throughput. Dirty admission charges each device for physical and child pages plu
 separately owned publication credits. Global progress reserves remain enforced.
 
 `vm.dirty_age_ms` delays background eligibility (default 100 ms); pressure, the
-device dirty threshold and explicit synchronization bypass age. It is not a
+device background threshold and explicit synchronization bypass age. It is not a
 maximum completion latency: busy owners, I/O and bounded worker turns can delay
 completion. Changing it does not drop pages or change durability guarantees.
+
+The background watermark is `vm.dirty_background_percent` of cache capacity,
+clamped below the effective device hard limit. Ext2 concurrent producers above
+that watermark help one bounded domain batch, then take a proportional delay up
+to `vm.dirty_pause_us` outside domain/publication leases. Zero disables this early
+producer help/delay; hard admission and background progress still apply. Unrelated
+devices do not contribute to that delay. Bounded reservation retries rotate file
+and physical owners rather than drain and fence the entire filesystem.
+
+Reclaim completes only the retiring canonical page and overlapping physical
+neighbors before dropping aliases. It does not flush unrelated dirty pages in the
+inode or mount. Ownership fills likewise require completed writes, not a device
+persistence fence. Unknown completion retains driver backing and poisons the
+owner; completion-only cleaning never licenses DMA reuse on uncertainty.
+
+Explicit fsync always calls the physical-device fence even if every relevant page
+was previously completed and reclaimed. Its obligation therefore survives cache
+residency without a per-page persistence ledger. V15.6 may narrow dependency and
+error-observation scope; current buffered ext2 keeps the whole-mount closure.
 
 `cache::complete` accepts up to sixteen pinned, ordered object/page-range
 dependencies. It validates the whole description before I/O, then completes each

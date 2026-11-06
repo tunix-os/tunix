@@ -33,6 +33,9 @@ struct Object {
     long (*flush)(void*);
     void (*destroy)(Object*);
     unsigned references = 1;
+    /// Backend writes retire device access before returning. Background completion
+    /// may clean matching versions; explicit flush must fence even an empty cache.
+    bool completion_clean = false;
     uint64_t identity = 0; ///< Nonrecycled cache incarnation for nonowning refault history.
     long failure = 0;
     thread::Mutex writeback{}; // One flush transaction per backing identity.
@@ -175,6 +178,18 @@ long store(Object&, uint64_t offset, const void*, size_t bytes, uint64_t owner =
 /// It never bypasses pins, failure, freeze, publication or writeback admission.
 long invalidate(Object&, uint64_t first, uint64_t count, uint64_t owner = 0,
                 bool reset_predictor = true, bool abandon_dirty = false);
+
+/** Completion-only bounded progress. pages counts attempted snapshot pages,
+ * including redirtied pages; it is a work budget, not a persistence promise. */
+struct WritebackResult {
+    long error;
+    unsigned pages;
+};
+
+WritebackResult writeback(Object&, unsigned maximum, uint64_t owner = 0, bool held = false,
+                          uint64_t first = 0, uint64_t count = UINT64_MAX / page_size + 1);
+/// Proportional producer delay above the device's background watermark, in ns.
+uint64_t dirty_delay(Object&, unsigned reserve = 0);
 long flush(Object&, uint64_t owner = 0);
 /// Trusted extent owner already holds the external flush gate.
 long flush_held(Object&, uint64_t owner = 0);

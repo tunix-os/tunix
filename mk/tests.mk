@@ -2402,3 +2402,11 @@ benchmark-storage-linux: check-qemu
 	$(PYTHON) tools/storage_peer.py --os linux $(if $(filter 1,$(STORAGE_PEER_SERIAL)),--serial-io) --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-linux)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large) $(if $(STORAGE_PEER_KERNEL),--kernel "$(STORAGE_PEER_KERNEL)")
 benchmark-storage-freebsd: check-qemu
 	$(PYTHON) tools/storage_peer.py --os freebsd --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-freebsd)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large)
+
+.PHONY: test-block-write
+test: test-block-write
+test-block-write: $(BUILD_DIR)/tests/block_write_test
+	$<
+$(BUILD_DIR)/tests/block_write_test: tests/block_write_test.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_write_test.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"

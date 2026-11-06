@@ -157,6 +157,21 @@ Error read_scattered(const Device&, const ReadSpan*, unsigned count, void* scrat
                      void (*copy)(void*, const void*, size_t) = nullptr,
                      Service service = Service::ordinary);
 
+/** Kernel-owned immutable write slices; drivers snapshot accepted submissions.
+ * The caller retains all spans until the helper drains every accepted ticket. */
+struct WriteSpan {
+    uint64_t offset;
+    const void* data;
+    size_t bytes;
+};
+
+/** Validate the complete plan, gather adjacent slices, and keep up to depth
+ * requests in flight. Busy after partial admission drains and retries only the
+ * unsubmitted suffix. An error after any accepted write never reports busy. */
+Error write_scattered(const Device&, const WriteSpan*, unsigned count, void* scratch,
+                      size_t scratch_bytes, unsigned depth, const WriteOwner*,
+                      void (*copy)(void*, const void*, size_t));
+
 // Trusted cache/filesystem admission. These leases pin the entire medium against
 // writes/flushes; they do not acquire a DMA grant or partition ownership. Balance
 // only successful acquisitions. Mutation charges survive until request release.

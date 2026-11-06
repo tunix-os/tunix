@@ -191,7 +191,7 @@ long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigne
     // A physical dirty version must reach media before direct reads bypass that
     // residency. Domain exclusion preserves layouts through all request retirements.
     if (!error && d.writer && __atomic_load_n(&d.backing()->dirty_pages, __ATOMIC_ACQUIRE))
-        error = cache::flush(*d.backing(), d.epoch());
+        error = cache::writeback(*d.backing(), cache::maximum_capacity, d.epoch()).error;
     if (!error && spans)
         error = cache::device_read_ranges(*d.backing(), d.reads, spans,
                                           demand ? 1 : unsigned(tuning::get(tuning::read_inflight)),
@@ -252,32 +252,70 @@ long write_page(void* context, uint64_t page, const void* input) {
     return 0;
 }
 
+// Cache holds ordered contents leases and domain admission through completion.
+// Merge adjacent disk slices, not merely adjacent logical pages: holes and
+// fragmented files must never cause writes into another owner's sectors.
+long write_pages(void* context, uint64_t first, const void* const* input, unsigned count) {
+    auto& s = *static_cast<Source*>(context);
+    auto& d = *s.domain;
+    if (!count || count > cache::io_pages)
+        return -TU_EINVAL;
+    for (unsigned i = 0; i < count; ++i)
+        if (!find(s, first + i) || (first + i) * 4096 >= s.size)
+            return -TU_EIO;
+    unsigned spans = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        auto& r = *find(s, first + i);
+        const auto valid = s.size - (first + i) * 4096;
+        auto* snapshot = d.write_batch + i * 4096;
+        const auto bytes = valid < 4096 ? size_t(valid) : 4096;
+        x86::copy_ram(snapshot, input[i], bytes);
+        for (size_t n = bytes; n < 4096; ++n)
+            snapshot[n] = 0;
+        for (unsigned j = 0; j < r.layout.count; ++j) {
+            const auto& e = r.layout.extents[j];
+            if (e.disk > d.length() || e.bytes > d.length() - e.disk)
+                return -TU_EIO;
+            d.writes[spans++] = {d.base() + e.disk, snapshot + e.offset, e.bytes};
+        }
+    }
+    const auto error =
+        spans ? cache::device_write_ranges(*d.backing(), d.writes, spans,
+                                           unsigned(tuning::get(tuning::write_inflight)), d.epoch())
+              : 0;
+    if (error && error != -TU_EAGAIN)
+        d.writer->poison(error);
+    return error;
+}
+
 long remove_page(Resident& r, bool replacement = false) {
     auto& s = *r.source;
     auto& d = *s.domain;
     if (auto error = user::revoke_file(s, r.page, 1, user::FileRevoke::evict))
         return error;
-    // Synchronize owned file data before permitting physical sectors to be reused.
-    if (auto error = user::revoke_file(s, 0, UINT64_MAX, user::FileRevoke::write_protect))
-        return error;
+    // The target's eviction above completes its shootdowns. Unrelated pages
+    // remain mapped/dirty; retiring one page must not revoke the whole inode.
     if (s.cache.dirty_pages && !s.dead)
-        if (auto error = cache::flush_held(s.cache))
+        if (auto error = cache::writeback(s.cache, 1, 0, true, r.page, 1).error)
             return error;
     // Invalidate physical neighbors before removing their write masks. Old bytes
     // in those otherwise-clean buffers must never become authoritative again.
     if (d.writer) {
-        if (__atomic_load_n(&d.backing()->dirty_pages, __ATOMIC_ACQUIRE))
-            if (auto error = cache::flush(*d.backing(), d.epoch()))
-                return error;
         for (unsigned i = 0; i < r.layout.count; ++i) {
             const auto& e = r.layout.extents[i];
             const auto start = d.base() + e.disk;
+            const auto count = (start % 4096 + e.bytes + 4095) / 4096;
+            if (__atomic_load_n(&d.backing()->dirty_pages, __ATOMIC_ACQUIRE))
+                if (auto error = cache::writeback(*d.backing(), unsigned(count), d.epoch(), false,
+                                                  start / 4096, count)
+                                     .error)
+                    return error;
             auto error =
                 cache::invalidate(*d.backing(), start / 4096,
                                   (start % 4096 + e.bytes + 4095) / 4096, d.epoch(), false);
             if (error == -TU_EBUSY) {
                 // Only overlapping in-flight speculation needs draining. Future
-                // queued reads see the already-fenced disk bytes; cancelling
+                // queued reads see the already-completed device bytes; cancelling
                 // unrelated forward windows here destroys streaming readahead.
                 cache::drain_readahead(*d.backing());
                 error = cache::invalidate(*d.backing(), start / 4096,
@@ -433,11 +471,54 @@ long Domain::sync() {
     return writer ? cache::flush(*backing(), epoch()) : 0;
 }
 
+cache::WritebackResult Domain::writeback(unsigned maximum) {
+    unsigned count = 1;
+    for (auto* s = sources; s; s = s->next)
+        ++count;
+    const unsigned begin = writeback_turn++ % count;
+    auto* next = sources;
+    for (unsigned i = 1; i < begin; ++i)
+        next = next->next;
+    // One circular walk, not a repeated head-to-index scan for each clean inode.
+    for (unsigned n = 0; n < count; ++n) {
+        const auto index = (begin + n) % count;
+        auto* object = backing();
+        uint64_t owner = epoch();
+        Source* selected = nullptr;
+        if (index) {
+            selected = next;
+            next = next->next;
+            object = &selected->cache;
+            owner = 0;
+        } else {
+            next = sources;
+        }
+        if (__atomic_load_n(&object->dirty_pages, __ATOMIC_ACQUIRE)) {
+            writeback_turn = index + 1;
+            // Physical writeback masks canonical sectors. Only the selected
+            // inode's writable mappings need revocation before its snapshot.
+            if (selected)
+                if (auto error = user::revoke_file(*selected, 0, UINT64_MAX,
+                                                   user::FileRevoke::write_protect))
+                    return {error, 0};
+            return cache::writeback(*object, maximum, owner, selected != nullptr);
+        }
+    }
+    return {};
+}
+
 long Domain::reserve(unsigned count) {
-    auto error = cache::begin_publication(*backing(), count, epoch());
-    if (error == -TU_EAGAIN && !sync())
-        error = cache::begin_publication(*backing(), count, epoch());
-    return error;
+    // Bounded completion batches replace a whole-filesystem persistence drain.
+    // The caller owns the domain, so admitted writes cannot outrun this progress.
+    for (unsigned attempt = 0; attempt <= cache::maximum_capacity; ++attempt) {
+        const auto error = cache::begin_publication(*backing(), count, epoch());
+        if (error != -TU_EAGAIN)
+            return error;
+        const auto progress = writeback(unsigned(tuning::get(tuning::writeback_pages)));
+        if (progress.error || !progress.pages)
+            return progress.error ? progress.error : error;
+    }
+    return -TU_EAGAIN;
 }
 
 long Domain::trim_one(Source* except) {
@@ -561,7 +642,9 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
         if (s.try_enter_read)
             s.leave(s.context, false, token);
     };
+    cache.completion_clean = true;
     cache.write = write_page;
+    cache.write_pages = write_pages;
     cache.flush = [](void* p) -> long {
         auto& s = *static_cast<Source*>(p);
         const auto error = cache::device_flush(*s.domain->backing(), s.domain->epoch());

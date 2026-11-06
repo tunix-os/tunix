@@ -20,7 +20,11 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.cache_descriptors`, `vm.metadata_reclaimed` | Read-only | Descriptor high-water slots and reclaimed inode/dentry objects |
 | `vm.readahead_pages` | 16; 0–16 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
 | `vm.read_inflight` | 4; 1–4 requests | Maximum outstanding canonical batched reads; sampled per batch, demand fallback remains depth one |
-| `vm.writeback_pages` | 128; 1–128 pages | Background writeback batch; explicit sync retains full drain semantics |
+| `vm.write_inflight` | 4; 1–4 requests | Canonical write batch submission depth; accepted requests are drained before releasing layouts/snapshots |
+| `vm.writeback_pages` | 128; 1–128 pages | Background and producer-assisted completion budget; explicit sync retains full drain semantics |
+| `vm.dirty_background_percent` | 25; 1–74 percent | Early writeback threshold; clamped below the effective device hard limit |
+| `vm.dirty_device_pages` | 32768; 128–32768 pages | Caps each device's aggregate dirty/publication budget, additionally limited by `vm.dirty_percent` |
+| `vm.dirty_pause_us` | 100; 0–10000 us | Maximum proportional ext2 producer delay above background threshold; zero disables early producer help/delay, not hard admission |
 | `vm.dirty_percent` | 50; 25–75 percent | Per-device admission aggregates physical pages, managed inode pages and separately owned publication credits; the global progress reserve remains enforced |
 | `vm.dirty_age_ms` | 100; 0–60000 ms | Minimum age for new background selections; zero allows immediate eligibility. Explicit sync, pressure and per-device dirty limits bypass the delay |
 | `kern.sched.protect_ns` | Build default 50000; 0–1000000000 ns | Next EEVDF dispatch; does not switch scheduler family or alter a running request |

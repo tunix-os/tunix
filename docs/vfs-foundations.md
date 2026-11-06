@@ -130,13 +130,14 @@ automatic retry/recovery worker.
 A lease owns one page lock. Drop it before acquiring another page, calling flush
 or reclaim, or releasing related namespace locks. `writable()` checks write
 support and marks the page dirty before exposing a mutable pointer. Each such
-admission advances a version. A flush serializes on the backing object, writes
-dirty pages and retains their pins/dirty state until the backend durability fence
-succeeds. It clears only unchanged versions; concurrent newer writes remain dirty.
-Neither a page write nor QEMU termination alone substitutes for a device flush.
+admission advances a version. Writeback serializes on the backing object and
+retains pins until device completion/retirement. Qualified backends can then clean
+unchanged versions without a persistence fence; newer writes remain dirty. Explicit
+sync additionally fences, even after completed pages are reclaimed. Neither a page
+write nor QEMU termination alone substitutes for that device flush.
 
 Backend EAGAIN explicitly means no publication and allows a later explicit retry.
-Other write/fence errors become sticky, retain dirty data and reject further
+Other write/fence errors become sticky, retain failed backing and reject further
 access/writeback; uncertain writes are never replayed automatically. Failed reads
 publish no lease and may be retried. Filesystem fsync propagates sticky writeback
 errors; automatic device recovery and reset remain unsupported.

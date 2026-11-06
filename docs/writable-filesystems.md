@@ -140,13 +140,15 @@ create/growth/truncate/unlink/rename/ACL changes do not force an edit-level fenc
 FAT32 retains data-before-metadata persistence for new allocations and synchronous
 structural changes. Its pure overwrites can remain dirty. `FS_SYNC=1` retains the
 synchronous ext2/FAT32 diagnostic policy. Pressure, page ownership transitions
-and background writeback can still cause I/O/fences; later stages reduce those.
+and background writeback complete bounded I/O without device-cache fences on the
+qualified storage backends. Explicit synchronization and structural FAT32 edits
+still fence.
 
 `O_SYNC` and `O_DSYNC` request full durability for that open description; `F_SETFL`
 preserves those open-time flags. Both currently request full synchronization,
 including metadata. Successful close of an ordinary FD is not fsync. A boot-started
 background worker considers one backing object per 10 ms iteration, with bounded 128-page
-flush batches and epoch revalidation outside the cache index lock. Reserved cache/request
+completion batches and epoch revalidation outside the cache index lock. Reserved cache/request
 resources remain available for writeback. Dirty versions survive concurrent flush.
 
 `fsync`/`fdatasync` currently share a full-synchronization callback. Buffered ext2

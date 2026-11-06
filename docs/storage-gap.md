@@ -9,8 +9,9 @@ host `cache=writeback`, and two vCPUs pinned to 9950X CPUs 1/2. Helpers use
 
 V15.2 subsequently removed ordinary ext2 per-edit persistence, and V15.3 skips
 old-data reads for complete replacements and promotes committed cache bytes.
-Current measurements and remaining limits are in
-[the V15.3 benchmark report](storage-benchmark.md#v153-buffered-write-preparation).
+V15.4/V15.5 add merged writes and completion-only pressure/reclaim. Current
+measurements and limits are in
+[the completion/writeback report](storage-benchmark.md#v154v155-completion-and-dirty-pressure).
 The traces and timings below describe the earlier implementation.
 
 ## Measurements
@@ -107,9 +108,9 @@ crash semantics. Linux v6.18 is a source reference, not the measured kernel.
 
 Priorities supported by this investigation:
 
-1. Add generic merged canonical writeback plans, retaining layout/version and
-   DMA ownership through completion and fencing. Preserve fragmented layouts,
-   sub-page filesystem blocks, tails, partial failures and alias exclusion.
+1. Implemented in V15.4/V15.5: merged canonical write plans, retaining layout/
+   version and DMA ownership through completion, with explicit persistence fences.
+   Fragmented layouts, sub-page blocks, tails and failures retain their contracts.
 2. Completed in V15.3: no-read full-block replacement and canonical promotion,
    preserving partial writes, failed copies, mmap/COW coherence and preparation
    rollback. Physical-cache fallback remains under resource pressure.

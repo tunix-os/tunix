@@ -566,3 +566,65 @@ runs include the new failed-copy/short-prefix and full-page shared/private mmap
 checks. Both benchmark images pass independent exact-byte/e2fsck checks; the
 Doxygen build has no warnings. Logs are `build/v15-3-*.log`. No physical N100
 validation or new Linux/FreeBSD peer run is claimed for this stage.
+
+
+### V15.4/V15.5 completion and dirty pressure
+
+The default pinned 160-MiB AHCI profile gives these individual diagnostic samples:
+
+| Stage | Create + fsync | Overwrite + fsync | First read without verification |
+| --- | ---: | ---: | ---: |
+| V15.3 | 0.593 s | 0.600 s | 0.238 s |
+| V15.4/V15.5 reclaim-qualified sample | 0.520 s | 0.498 s | 0.241 s |
+
+Creation is about 1.14 times faster and overwrite about 1.20 times faster in these
+samples; the read sample is similar. These are not repeated statistical
+measurements. The setup remains two vCPUs on 9950X CPUs 1/2, helpers 0/8/16/24,
+1-GiB guest RAM, 4-KiB ext2 blocks and host cache=writeback. VMs run sequentially
+without builds/stress. Device writes can complete and release dirty ownership
+before a persistence fence; fsync remains inside the timed file operation and
+parent-directory sync stays outside it. AHCI is still serialized/non-NCQ.
+Evidence is under `build/v15-45-final-160/`; the earlier diagnostic sample is
+retained under `build/v15-45-storage-160/`. The subsequent linear domain-selection
+cleanup is included in the final 4-GiB sample below.
+
+
+The final 4-GiB profile in `build/v15-45-final-4096/` includes the linear domain
+selection and target-only reclaim cleanup:
+
+| Stage | Create + fsync | Overwrite + fsync | First read without verification |
+| --- | ---: | ---: | ---: |
+| V15.3 | 12.467 s | 11.791 s | 5.981 s |
+| V15.4/V15.5 | 12.751 s | 12.362 s | 5.979 s |
+
+This sample shows no large-file throughput gain: creation is about 2% slower and
+overwrite about 5% slower. Process kernel CPU was 9.785 s for creation and 9.366 s
+for overwrite, versus 9.497/8.729 s in V15.3. Application user CPU remains about
+0.57 s. Completion/fence separation is implemented, but it does not remove cache,
+allocation/publication, copying or transport CPU costs. Dirty-policy overhead is
+also present; these samples do not isolate its contribution. The earlier Linux/
+FreeBSD gap remains, and no new peer or physical-device result is claimed.
+
+Whole-workload ATA commands changed from V15.3's 536271 reads, 218814 writes and
+24906 flushes to 536328 reads, 205811 writes and **154 flushes**. This includes
+small files, concurrent files, both large creates and the large overwrite; it is
+not a per-phase count. The separate 4-GiB unlink took 0.188 s. Both default image
+sizes pass independent persisted-byte and e2fsck checks, with verified affinity.
+An intermediate 4-GiB capture is retained in `build/v15-45-storage-4096/`; it exposed
+unnecessary clean-neighbor writeback/revocation work removed before the final run.
+
+`build/v15-45-storage-pressure/` additionally passes with an 8-MiB profile and
+`vm.writeback_pages=8 vm.dirty_device_pages=128 vm.dirty_background_percent=1
+vm.write_inflight=1 vm.dirty_pause_us=0`. This qualifies bounded progress and live
+knob application under a small dirty budget; it is not a default-performance
+comparison. The pause setting also disables early producer help, while retaining
+hard admission and background progress.
+
+Qualification includes the full host suite, asynchronous block-write and cache
+policy tests, indexed 1/2/4-KiB ext2 on AHCI/NVMe, FAT32, clean root power control,
+required MWAITX/AUTO/masked service profiles, synchronous ext2 and the AHCI fault
+matrix. A deterministic boot test redirties an already-written page while a later
+page's completion is paused; its newer version survives without a fence. Other
+boot tests cover bounded/range progress, empty-cache fsync after reclamation and
+sticky fence errors. Focused filesystem reruns cover the final reclaim/selection
+changes. Doxygen and whitespace checks pass. Logs are `build/v15-45-*.log`.

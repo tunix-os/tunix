@@ -29,6 +29,10 @@ enum Key : unsigned {
     domain_profile,
     domain_wait_ns,
     domain_read_peak,
+    write_inflight,
+    dirty_background_percent,
+    dirty_device_pages,
+    dirty_pause_us,
     count
 };
 

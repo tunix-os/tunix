@@ -38,8 +38,10 @@ struct Domain {
     /// V15.6 may replace this conservative sync scope with per-inode dependencies.
     bool metadata_dependencies = false;
     unsigned pages = 0;
-    unsigned readers = 0; ///< Current shared domain owners, diagnostic only.
-    block::ReadSpan reads[block::read_span_limit]{}; ///< Direct fill plan, exclusive gate held.
+    unsigned writeback_turn = 0; ///< Fair bounded progress across inode and physical owners.
+    unsigned readers = 0;        ///< Current shared domain owners, diagnostic only.
+    block::ReadSpan reads[block::read_span_limit]{};   ///< Direct fill plan, exclusive gate held.
+    block::WriteSpan writes[block::read_span_limit]{}; ///< Write plan pinned by domain admission.
     Layout layouts[16]{}; ///< Bounded mapping proofs under exclusive gate.
     struct Alias;
     // Sector ownership sees eight keys per 4-KiB page. Keep its chains short
@@ -50,6 +52,8 @@ struct Domain {
     user::Space* spaces[256]{}; ///< Prepaid reverse-map snapshot, serialized by gate.
     alignas(16) uint8_t staging[4096]{};
     uint8_t admission[4096]{};
+    uint8_t
+        write_batch[cache::io_pages * 4096]{}; ///< Domain-serialized contiguous writeback staging.
     uint8_t promotion[4096]{}; ///< Committed bytes, separate from write-fault admission scratch.
     ~Domain();
     cache::Object* backing() const;
@@ -65,6 +69,7 @@ struct Domain {
     void bind(partition::WritableView&, thread::Mutex&);
     void bind(const partition::ReadOnlyView&, thread::Mutex&);
     long sync(); ///< Caller owns gate; drains inode data before physical metadata.
+    cache::WritebackResult writeback(unsigned maximum); ///< Gate held; no persistence fence.
     long reserve(unsigned pages);
     long revoke_writers();
     long trim_one(Source* except = nullptr);

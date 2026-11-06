@@ -37,6 +37,10 @@ Setting settings[count] = {
     {"vm.domain_profile", "bool", 0, 1, 0, 0},
     {"vm.domain_wait_ns", "ns", 0, UINT64_MAX, 0, 0, false},
     {"vm.domain_read_peak", "readers", 0, UINT32_MAX, 0, 0, false},
+    {"vm.write_inflight", "requests", 1, 4, 4, 4},
+    {"vm.dirty_background_percent", "percent", 1, 74, 25, 25},
+    {"vm.dirty_device_pages", "pages", 128, 32768, 32768, 32768},
+    {"vm.dirty_pause_us", "us", 0, 10000, 100, 100},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;

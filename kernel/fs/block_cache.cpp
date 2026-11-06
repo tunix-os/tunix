@@ -178,6 +178,26 @@ long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned c
                                                                                : -TU_EIO;
 }
 
+long device_write_ranges(Object& object, const block::WriteSpan* spans, unsigned count,
+                         unsigned depth, uint64_t owner) {
+    if (!owner || object.exclusive != owner || !object.writable)
+        return -TU_EACCES;
+    if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))
+        return error;
+    auto& b = *static_cast<Backing*>(object.context);
+    if (!b.writers.lock())
+        return -TU_EINTR;
+    const auto result =
+        block::write_scattered(*b.device, spans, count, b.write_buffer.base,
+                               object.max_io_pages * page_size, depth, &b.owner, x86::copy_ram);
+    b.writers.unlock();
+    if (result == block::Error::uncertain)
+        poison(object, -TU_EIO);
+    return result == block::Error::none                                        ? 0
+           : result == block::Error::busy || result == block::Error::no_memory ? -TU_EAGAIN
+                                                                               : -TU_EIO;
+}
+
 long device_flush(Object& object, uint64_t owner) {
     if (!owner || object.exclusive != owner)
         return -TU_EACCES;
@@ -238,6 +258,7 @@ Object* block_object(const block::Device& device) {
                  }},
                 &device};
     backing->object.context = backing;
+    backing->object.completion_clean = true;
     backing->object.begin_read = [](void* p) -> long {
         return block::acquire_read(*static_cast<Backing*>(p)->device) ? 0 : -TU_EAGAIN;
     };

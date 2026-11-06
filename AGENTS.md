@@ -2206,7 +2206,9 @@ ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the
 approved staged plan (outside Doxygen). Read `docs/filesystem-sync.md` for the
 completed V15.1 semantic contract and migration gates. V15.2 buffers ext2
 structural edits with whole-mount synchronization; V15.3 adds no-read full-block
-replacement and committed canonical promotion; V15.4--V15.7 are pending;
+replacement and committed canonical promotion. V15.4/V15.5 implement merged
+request submission, completion-only pressure/reclaim and per-device dirty policy;
+V15.6/V15.7 are pending;
 never defer allocation metadata before explicit synchronization can find its
 dependencies. Abrupt-stop persistence fixtures must synchronize parent directories
 once namespace edits become buffered. V3/V4 add 16-page range I/O, bounded
@@ -2228,6 +2230,16 @@ superseded physical shadows may abandon their dirty version. Do not hold a physi
 contents lease across reservation or retire shadows inside its publication gate.
 Keep full/partial replacement, failed-copy/metadata preparation, short-prefix and
 shared/private mmap tests when changing these paths.
+Canonical write plans retain domain/contents admission until all accepted tickets
+retire. A busy partial submission drains its accepted prefix and retries only the
+unsubmitted suffix; failures after any accepted write cannot report no-effect
+EAGAIN. Completion-only cleaning compares versions, and explicit fsync must fence
+even after completed pages are reclaimed. Reclaim writes only the target page and
+physical neighbors. Preserve per-device child/reservation accounting, bounded
+progress and round-robin selection; producer delays run outside publication/domain
+leases. New controls are vm.write_inflight, vm.dirty_background_percent,
+vm.dirty_device_pages and vm.dirty_pause_us. Run test-block-write, cache policy/boot
+regressions, the storage/power matrix and all three service profiles.
 In synchronous mode new allocation bytes precede reachability metadata; freed-in-edit blocks cannot be
 reused in that edit. `FS_SYNC=1` forces synchronous diagnostics; open-time
 O_SYNC/O_DSYNC are retained across F_SETFL. Preserve privilege-bit removal in live

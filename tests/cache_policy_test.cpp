@@ -1,5 +1,6 @@
 #include <kernel/cache_policy.hpp>
 #include <cassert>
+#include <initializer_list>
 #include <cstdio>
 using kernel::cache::pressure_budget;
 
@@ -15,5 +16,18 @@ int main() {
             if (free < 4096)
                 assert(value <= current);
         }
+    for (unsigned pages : {128u, 8192u, 32768u})
+        for (unsigned percent = 25; percent <= 75; ++percent)
+            for (unsigned background = 1; background < 75; ++background) {
+                const auto limits = kernel::cache::dirty_limits(pages, percent, background, 1024);
+                assert(limits.background < limits.hard && limits.hard <= 1024);
+                uint64_t previous = 0;
+                for (unsigned dirty = 0; dirty <= limits.hard + 1; ++dirty) {
+                    const auto pause = kernel::cache::dirty_pause(dirty, limits, 100000);
+                    assert(pause >= previous && pause <= 100000);
+                    assert(dirty > limits.background || !pause);
+                    previous = pause;
+                }
+            }
     puts("PASS: cache pressure reserve, growth ceiling, hysteresis and bounded shrink");
 }

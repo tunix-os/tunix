@@ -234,7 +234,7 @@ void mark_dirty(Entry& entry) { // index_lock; contents owner advances version f
     __atomic_store_n(&entry.dirty, true, __ATOMIC_RELEASE);
 }
 
-void clean(Entry& entry) { // Only after version-matched fence, or dead-owner retirement.
+void clean(Entry& entry) { // Version-matched completion/fence, or proven ownership retirement.
     auto& object = *entry.object;
     if (entry.dirty_previous)
         entry.dirty_previous->dirty_next = entry.dirty_next;
@@ -730,7 +730,9 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
 }
 
 static long flush_impl(Object& object, uint64_t owner, bool background, bool held = false,
-                       uint64_t first = 0, uint64_t pages = UINT64_MAX / page_size + 1) {
+                       uint64_t first = 0, uint64_t pages = UINT64_MAX / page_size + 1,
+                       bool persist = true, unsigned maximum = UINT32_MAX,
+                       unsigned* completed = nullptr) {
     if (!held && object.enter_flush)
         if (auto error = object.enter_flush(object.context, background))
             return error;
@@ -777,6 +779,8 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
     uint64_t versions[capacity]{};
     long error = 0;
     bool fenced = false;
+    unsigned attempted = 0;
+    const bool durability = persist || !object.completion_clean;
     Entry* cursor;
     Entry* last;
     {
@@ -787,11 +791,11 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
     // Publication/writeback exclude retirement and other cleaners. Newly dirtied
     // pages append after last; they belong to a later completion, not this fence.
     const auto batch_limit = background ? unsigned(tuning::get(tuning::writeback_pages)) : capacity;
-    while (cursor) {
+    while (cursor && attempted < maximum) {
         unsigned count = 0;
         {
             IndexGuard guard(index_lock);
-            while (cursor && count < batch_limit) {
+            while (cursor && count < batch_limit && count < maximum - attempted) {
                 auto& entry = *cursor;
                 cursor = &entry == last ? nullptr : entry.dirty_next;
                 if (entry.page < first || entry.page - first >= pages)
@@ -849,11 +853,14 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
                 fail(object, error);
             i += n;
         }
-        // Keep pages pinned AND dirty until the durability fence acknowledges the
-        // batch. Concurrent modifications advance version and survive this flush.
-        if (!error && count) {
-            fenced = true;
+        // Device callbacks retain buffers/tickets through retirement. Background
+        // completion can release dirty ownership without a persistence fence on
+        // qualified backends. Explicit sync still fences, even with no pages.
+        // Matching versions alone become clean; concurrent redirtying survives.
+        if (!error && count)
             bump(activity.writeback_batches);
+        if (!error && count && durability) {
+            fenced = true;
             bump(activity.fences);
             error = object.flush ? object.flush(object.context) : object.writable ? -TU_ENOTSUP : 0;
             if (error && error != -TU_EAGAIN)
@@ -875,16 +882,30 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
             }
             unpin(entry);
         }
+        attempted += count;
+        if (completed)
+            *completed = attempted;
         if (error || background)
             break;
     }
-    if (!error && !fenced) {
+    if (!error && !fenced && durability) {
         bump(activity.fences);
         error = object.flush ? object.flush(object.context) : object.writable ? -TU_ENOTSUP : 0;
         if (error && error != -TU_EAGAIN)
             fail(object, error);
     }
     return error < 0 ? error : error ? -TU_EIO : 0;
+}
+
+WritebackResult writeback(Object& object, unsigned maximum, uint64_t owner, bool held,
+                          uint64_t first, uint64_t count) {
+    WritebackResult result{};
+    if (!maximum || !count || first > UINT64_MAX / page_size ||
+        count - 1 > UINT64_MAX / page_size - first)
+        return {-TU_EINVAL, 0};
+    result.error =
+        flush_impl(object, owner, false, held, first, count, false, maximum, &result.pages);
+    return result;
 }
 
 long flush(Object& object, uint64_t owner) {
@@ -919,13 +940,28 @@ long complete(const Dependency* dependencies, unsigned count) {
     return 0;
 }
 
+static DirtyLimits device_limits(unsigned budget) {
+    return dirty_limits(budget, unsigned(tuning::get(tuning::dirty_percent)),
+                        unsigned(tuning::get(tuning::dirty_background_percent)),
+                        unsigned(tuning::get(tuning::dirty_device_pages)));
+}
+
+uint64_t dirty_delay(Object& object, unsigned reserve) {
+    LockedIrq guard(index_lock);
+    auto& d = device(object);
+    const auto local =
+        d.dirty_pages + d.descendant_dirty + d.reserved_dirty + d.descendant_reserved + reserve;
+    return dirty_pause(local, device_limits(page_budget),
+                       tuning::get(tuning::dirty_pause_us) * 1000);
+}
+
 long begin_shared_publication(Object& object, unsigned pages, unsigned& token, uint64_t owner) {
     if (!object.publication.lock_shared(token))
         return -TU_EINTR;
     long error = 0;
     {
         LockedIrq guard(index_lock);
-        const auto limit = page_budget * unsigned(tuning::get(tuning::dirty_percent)) / 100;
+        const auto limit = device_limits(page_budget).hard;
         auto& budget = device(object);
         if (failure(budget))
             error = failure(budget);
@@ -971,15 +1007,15 @@ long begin_publication(Object& object, unsigned pages, uint64_t owner) {
     // No VM/index/contents lock or lock needed by the backend may be held here.
     // Reserve headroom before publication; never recurse into writeback from a
     // page fault or while exposing an incompletely prepared filesystem edit.
-    const auto dirty_limit = unsigned(tuning::get(tuning::dirty_percent));
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
         if (!object.publication.lock())
             return -TU_EINTR;
-        unsigned global = 0, local = 0, budget;
+        unsigned global = 0, local = 0, budget, limit;
         long error = 0;
         {
             LockedIrq guard(index_lock);
             budget = page_budget;
+            limit = device_limits(budget).hard;
             auto& backing = device(object);
             if (failure(backing))
                 error = failure(backing);
@@ -992,8 +1028,8 @@ long begin_publication(Object& object, unsigned pages, uint64_t owner) {
             global = reserved_dirty + dirty_pages;
             local = backing.dirty_pages + backing.descendant_dirty + backing.reserved_dirty +
                     backing.descendant_reserved;
-            if (!error && pages <= (budget * dirty_limit / 100) &&
-                local + pages <= (budget * dirty_limit / 100) && global + pages <= budget * 3 / 4) {
+            if (!error && pages <= limit && local + pages <= limit &&
+                global + pages <= budget * 3 / 4) {
                 object.reserved_dirty = pages;
                 if (object.budget_parent)
                     object.budget_parent->descendant_reserved += pages;
@@ -1004,12 +1040,13 @@ long begin_publication(Object& object, unsigned pages, uint64_t owner) {
         object.publication.unlock();
         if (error)
             return error;
-        if (pages > (budget * dirty_limit / 100))
+        if (pages > limit)
             return -TU_E2BIG;
         if (attempt)
             return -TU_EAGAIN;
         bump(activity.throttles);
-        if (auto result = flush(object, owner))
+        if (auto result =
+                writeback(object, unsigned(tuning::get(tuning::writeback_pages)), owner).error)
             return result;
         // A bounded attempt at another backing's progress; never spin until
         // an unrelated poisoned or pinned object happens to become available.
@@ -1670,10 +1707,9 @@ bool writeback_step(bool pressure) {
         for (auto* d = dirty_devices; d && !selected; d = d->device_next) {
             if (d->background_busy || failure(*d))
                 continue;
-            const bool urgent =
-                pressure ||
-                d->dirty_pages + d->descendant_dirty + d->reserved_dirty + d->descendant_reserved >=
-                    page_budget * unsigned(tuning::get(tuning::dirty_percent)) / 100;
+            const bool urgent = pressure || d->dirty_pages + d->descendant_dirty +
+                                                    d->reserved_dirty + d->descendant_reserved >=
+                                                device_limits(page_budget).background;
             for (auto* object = d->members_head; object; object = object->member_next) {
                 if (failure(*object) || __atomic_load_n(&object->frozen, __ATOMIC_ACQUIRE))
                     continue;
@@ -1701,7 +1737,7 @@ bool writeback_step(bool pressure) {
     }
     if (!selected)
         return false;
-    (void)flush_impl(*selected, owner, true);
+    (void)flush_impl(*selected, owner, true, false, 0, UINT64_MAX / page_size + 1, false);
     {
         LockedIrq guard(index_lock);
         selected_device->background_busy = false;

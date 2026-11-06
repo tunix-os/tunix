@@ -32,8 +32,8 @@ approved V15 direction is buffered data/metadata writeback with persistence at
 explicit synchronization boundaries, rather than synchronous durability for
 every allocation or small edit. Unjournaled ext2 may lose unsynchronized changes
 or need fsck after a crash. V15.2 implements buffered ext2 publication with a
-whole-mount synchronization fallback; later stages narrow synchronization and
-improve writeback. FAT32 retains stronger structural fences. Maintain correct
+whole-mount synchronization fallback; V15.4/V15.5 add merged completion-only
+writeback and bounded dirty pressure. Later stages narrow synchronization. FAT32 retains stronger structural fences. Maintain correct
 fsync, synchronous-write and clean-shutdown behavior while changing these contracts.
 
 ## Current architecture

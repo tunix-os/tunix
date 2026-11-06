@@ -3,8 +3,8 @@
 This is the approved V15.1 contract for kernel filesystems, following the
 [desktop performance priorities](design.md#project-priorities). It defines the
 V15 target; V15.2 implements buffered ext2 publication with coarse synchronization;
-V15.3 adds no-read replacement and canonical promotion. V15.4--V15.7 complete
-and qualify the remaining optimizations. Current narrower
+V15.3 adds no-read replacement and canonical promotion. V15.4/V15.5 implement completion-only writeback and per-device pressure policy;
+V15.6/V15.7 complete selective synchronization and broader qualification. Current narrower
 interfaces and FAT32 persistence policy are identified below and in
 [writable filesystems](writable-filesystems.md). Ordinary ext2 allocation and namespace edits are buffered; FAT32 retains its
 existing structural fences.

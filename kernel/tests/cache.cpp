@@ -19,6 +19,7 @@ struct Backing {
     unsigned read_runs = 0, write_runs = 0, largest_run = 0;
     long read_error = 0, write_error = 0, flush_error = 0;
     bool hold_flush = false, hold_owner = false, refuse_release = false, hold_read = false;
+    bool hold_write = false;
     long owner_error = 0;
     uint64_t generation = 0;
     uint8_t value = 7;
@@ -40,9 +41,13 @@ long read_page(void* p, uint64_t page, void* out) {
     return 0;
 }
 
-long write_page(void* p, uint64_t, const void* data) {
+long write_page(void* p, uint64_t page, const void* data) {
     auto& backing = *static_cast<Backing*>(p);
     ++backing.writes;
+    if (backing.hold_write && page == 1) {
+        backing.entered.signal();
+        backing.resume.wait();
+    }
     if (backing.write_error)
         return backing.write_error;
     backing.value = *static_cast<const uint8_t*>(data);
@@ -422,6 +427,51 @@ void self_test() {
         mark(first);
         require(writeback_step(false) && !first.dirty_pages);
         age(saved_age);
+        first.completion_clean = true;
+        const auto fences = first_backing.flushes;
+        mark(first);
+        require(writeback_step() && !first.dirty_pages && first_backing.flushes == fences);
+        // Completed pages can disappear, but an explicit sync still fences the
+        // device: dirty residency is not the record of persistence obligations.
+        require(!invalidate(first, 0, UINT64_MAX / page_size));
+        require(!flush(first) && first_backing.flushes == fences + 1);
+        for (unsigned i = 0; i < 3; ++i) {
+            require(!acquire(first, i, page) && page.writable());
+            page.reset();
+        }
+        const auto partial = writeback(first, 1);
+        require(!partial.error && partial.pages == 1 && first.dirty_pages == 2 &&
+                first_backing.flushes == fences + 1);
+        const auto range = writeback(first, 1, 0, false, 2, 1);
+        require(!range.error && range.pages == 1 && first.dirty_pages == 1);
+        require(!writeback(first, 1).error && !first.dirty_pages);
+        for (unsigned i = 0; i < 2; ++i) {
+            require(!acquire(first, i, page) && page.writable());
+            page.reset();
+        }
+        first_backing.hold_write = true;
+        Job completion_job{&first};
+        auto* completing = thread::create(
+            [](void* p) {
+                auto& j = *static_cast<Job*>(p);
+                j.error = writeback(*j.object, 2).error;
+            },
+            &completion_job, {smp::online_count() > 1 ? 1u : 0u});
+        require(completing && first_backing.entered.wait() == thread::WaitResult::ready);
+        // Page zero's I/O is complete while page one still owns a ticket. A new
+        // version of zero must survive this completion-only batch, with no fence.
+        mark(first);
+        first_backing.resume.signal();
+        require(thread::join(*completing) == thread::WaitResult::ready && !completion_job.error);
+        require(thread::reap(*completing) && first.dirty_pages == 1 &&
+                first_backing.flushes == fences + 1);
+        first_backing.hold_write = false;
+        require(!flush(first) && first_backing.flushes == fences + 2);
+        // A later persistence error cannot disappear because completion cleaned
+        // the cache. The sticky failure prevents reuse even with zero dirties.
+        first_backing.flush_error = -TU_EIO;
+        require(flush(first) == -TU_EIO && first.failure == -TU_EIO);
+        first_backing.flush_error = first.failure = 0; // Test-only recovery.
         reclaim(maximum_capacity);
         require(first.references == 1 && second.references == 1 && third.references == 1 &&
                 parent.references == 1 && !parent.members_head);

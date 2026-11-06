@@ -375,6 +375,16 @@ struct ConcurrentWrite {
     long begin_publication(unsigned pages) {
         auto& domain = state.files;
         publication_pages = pages * (domain.base() % cache::page_size ? 2 : 1);
+        // Begin helping below the hard limit, outside publication/domain leases.
+        // Delay grows with local pressure; unrelated devices do not impose it.
+        if (const auto pause = cache::dirty_delay(*domain.backing(), publication_pages)) {
+            domain.lock();
+            const auto progress = domain.writeback(unsigned(tuning::get(tuning::writeback_pages)));
+            domain.unlock();
+            if (progress.error && progress.error != -TU_EAGAIN)
+                return progress.error;
+            thread::sleep_until(clock::now() + pause);
+        }
         for (;;) {
             if (!domain.gate.lock_shared(domain_token))
                 return -TU_EINTR;
@@ -390,7 +400,8 @@ struct ConcurrentWrite {
             // No publication/domain lease survives progress. Exclusive domain
             // admission waits for every publisher before flushing shared data.
             domain.lock();
-            const auto flushed = domain.sync();
+            const auto progress = domain.writeback(unsigned(tuning::get(tuning::writeback_pages)));
+            const auto flushed = progress.error;
             domain.unlock();
             if (flushed && flushed != -TU_EAGAIN)
                 return flushed;
