@@ -1,3 +1,4 @@
+#include <kernel/buffered_io.hpp>
 #include <tunix/hardware_info.h>
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/ext2.hpp>
@@ -35,6 +36,7 @@ struct State {
     Mutator mutator;
     MutationWorkspace* mutation_workspace = nullptr;
     thread::RwLock io;
+    uint8_t write_buffer[65536]{}; // Serialized by io; never a kernel-stack allocation.
     bool writable = false;
     power::Storage power_storage{this};
     bool power_ready = false;
@@ -129,9 +131,10 @@ long read(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
     const auto total = bytes < available ? bytes : available;
     size_t done = 0;
     long error = 0;
-    uint8_t buffer[4096];
+    vfs::ReadBuffer storage(total);
+    auto* buffer = storage.data();
     while (done < total) {
-        const auto amount = total - done < sizeof(buffer) ? total - done : sizeof(buffer);
+        const auto amount = total - done < storage.size() ? total - done : storage.size();
         error = state(*file.node).volume().read(disk, uint64_t(offset) + done, buffer, amount);
         if (error)
             break;
@@ -251,25 +254,31 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
         offset = node.disk.size; // Append reservation spans this entire call.
     if (offset > INT64_MAX || bytes > INT64_MAX - offset)
         return -TU_EFBIG;
-    uint8_t buffer[4096];
+    auto* buffer = s.write_buffer;
     size_t done = 0;
     long error = 0;
     while (done < bytes) {
-        const auto amount =
-            bytes - done < s.volume().block_bytes() ? bytes - done : s.volume().block_bytes();
+        auto amount = bytes - done < 16 * s.volume().block_bytes() ? bytes - done
+                                                                   : 16 * s.volume().block_bytes();
         if (!transfer.in(transfer.context, done, buffer, amount)) {
             error = -TU_EFAULT;
             break;
         }
         Inode changed = node.disk;
-        error = s.mutator.write(changed, offset + done, buffer, amount, timestamp());
+        const bool synchronous = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_SYNC;
+        for (;;) {
+            error = s.mutator.write(changed, offset + done, buffer, amount, timestamp(), false,
+                                    synchronous);
+            publish(node, changed); // Privilege removal can commit before staging refuses.
+            if (error != -TU_E2BIG || amount <= 4096)
+                break;
+            // Staging overflow is pre-publication. Retry a smaller bounded edit.
+            amount /= 2;
+            changed = node.disk;
+        }
         if (error < 0)
             break;
-        publish(node, changed);
         done += size_t(error);
-        // Mutator::write commits this bounded edit and flushes its backing before
-        // returning success. A second sync here repeats the same device barrier;
-        // it neither bounds additional dirty data nor strengthens durability.
     }
     if (final && done)
         *final = int64_t(offset + done);
@@ -299,9 +308,10 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
     const auto available = offset < disk.size ? disk.size - offset : 0;
     const auto total = bytes < available ? bytes : size_t(available);
     size_t done = 0;
-    uint8_t buffer[4096];
+    vfs::ReadBuffer storage(total);
+    auto* buffer = storage.data();
     while (done < total) {
-        const auto amount = total - done < sizeof(buffer) ? total - done : sizeof(buffer);
+        const auto amount = total - done < storage.size() ? total - done : storage.size();
         const auto error = state(*file.node).volume().read(disk, offset + done, buffer, amount);
         if (error)
             return done ? long(done) : error;
@@ -918,7 +928,7 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
              [](void* p, unsigned pages) {
                  return static_cast<partition::WritableView*>(p)->begin_edit(pages);
              },
-             [](void* p) { static_cast<partition::WritableView*>(p)->end_edit(); }},
+             [](void* p) { static_cast<partition::WritableView*>(p)->end_edit(); }, !TUNIX_FS_SYNC},
             s->workspace, *s->mutation_workspace);
     if (!error)
         s->writable = true;

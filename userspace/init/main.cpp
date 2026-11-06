@@ -1555,7 +1555,10 @@ extern "C" int main(int argc, char** argv, char**) {
               "power refuses retained unlinked file");
         check(!close(fd), "power orphan release");
         const int persistent = open("/tmp/power-persist", O_CREAT | O_WRONLY | O_TRUNC, 0600);
-        check(persistent >= 0 && write(persistent, "power persisted\n", 16) == 16 &&
+        // Grow durably, then overwrite without fsync. Shutdown must drain any
+        // remaining buffered data before committing the filesystem clean flag.
+        check(persistent >= 0 && write(persistent, "stale persisted\n", 16) == 16 &&
+                  pwrite(persistent, "power persisted\n", 16, 0) == 16 &&
                   !close(persistent), "power persistence setup");
         print("power-test: retained orphan refused; persistent data written\n");
     }

@@ -76,6 +76,7 @@ public:
     }
 
 private:
+    friend long store(Object&, uint64_t, const void*, size_t, uint64_t);
     friend long acquire(Object&, uint64_t, Lease&, uint64_t);
     void* entry_ = nullptr;
 };
@@ -89,6 +90,10 @@ long acquire(Object&, uint64_t page, Lease&, uint64_t owner = 0);
  * userspace pointer is accepted here. Drops each lease before the next page. */
 long read(Object&, uint64_t offset, void*, size_t bytes, uint64_t owner = 0,
           uint64_t extent_end = 0);
+/** Copy checked kernel bytes into the canonical cache. Full-page replacement
+ * skips the backend read; partial pages retain untouched bytes. Caller holds
+ * publication admission and the backing epoch. Errors may leave a dirty prefix. */
+long store(Object&, uint64_t offset, const void*, size_t bytes, uint64_t owner = 0);
 long flush(Object&, uint64_t owner = 0);
 /** Reserve publication of a bounded prepared edit. Call with no page leases;
  * may perform writeback to reduce dirty pressure before returning. Success holds

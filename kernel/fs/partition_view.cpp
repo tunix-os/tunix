@@ -186,23 +186,7 @@ long WritableView::write(uint64_t offset, const void* input, size_t bytes) {
         block::observation::withdraw(observation_);
         observation_ = 0;
     }
-    const auto* source = static_cast<const uint8_t*>(input);
-    while (bytes) {
-        cache::Lease page;
-        if (auto error = cache::acquire(*backing_, absolute / cache::page_size, page, owner_))
-            return error;
-        auto* data = page.writable();
-        if (!data)
-            return -TU_EROFS;
-        const size_t within = absolute % cache::page_size;
-        const auto amount = bytes < cache::page_size - within ? bytes : cache::page_size - within;
-        for (size_t i = 0; i < amount; ++i)
-            data[within + i] = source[i];
-        source += amount;
-        absolute += amount;
-        bytes -= amount;
-    }
-    return 0;
+    return cache::store(*backing_, absolute, input, bytes, owner_);
 }
 
 long WritableView::begin_edit(unsigned pages) {

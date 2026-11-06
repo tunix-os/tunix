@@ -412,6 +412,8 @@ enum {
     TU_O_TRUNC = 0x200,
     TU_O_APPEND = 0x400,
     TU_O_NONBLOCK = 0x800,
+    TU_O_DSYNC = 0x1000,
+    TU_O_SYNC = 0x101000,
     TU_O_DIRECTORY = 0x10000,
     TU_O_NOFOLLOW = 0x20000,
     TU_O_NOCTTY = 0x100,

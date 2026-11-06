@@ -321,14 +321,30 @@ long Volume::read(const Entry& file, uint64_t offset, void* out, size_t count,
     while (count) {
         if (cluster < 2 || cluster >= clusters_ + 2)
             return -TU_EIO;
-        const size_t amount = count < cluster_bytes_ - within ? count : cluster_bytes_ - within;
+        size_t amount = count < cluster_bytes_ - within ? count : cluster_bytes_ - within;
+        uint32_t last = cluster, last_index = index;
+        while (amount < count && amount < 65536) {
+            uint32_t next;
+            if (auto error = link(last, next))
+                return error;
+            if (next != last + 1)
+                break;
+            const auto room = count - amount < 65536 - amount ? count - amount : 65536 - amount;
+            if (room < cluster_bytes_ && room < count - amount)
+                break; // A capped run must not skip the remainder of its last cluster.
+            amount += room < cluster_bytes_ ? room : cluster_bytes_;
+            last = next;
+            ++last_index;
+        }
         if (auto error = bytes(address(cluster) + within, target, amount))
             return error;
         if (hint)
-            *hint = {file.identity, cluster, index};
+            *hint = {file.identity, last, last_index};
         target += amount;
         count -= amount;
         within = 0;
+        cluster = last;
+        index = last_index;
         if (count) {
             if (auto error = link(cluster, cluster))
                 return error;

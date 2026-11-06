@@ -194,5 +194,6 @@ See [VM/cache contracts](vm-cache.md) and [measurements](storage-benchmark.md).
 
 V3/V4 add adjacent-page requests, bounded speculative reads, dirty admission and
 filesystem publication gates; see [range I/O and writeback](vm-cache.md). The
-physical-media cache remains canonical. Ext2/FAT32 retain synchronous per-edit
-fences until their later transaction-batching stage.
+physical-media cache remains canonical. Ext2/FAT32 now stage larger writes and
+permit deferred pure overwrites; structural and security edits retain explicit
+ordering fences. See [filesystem durability](writable-filesystems.md).

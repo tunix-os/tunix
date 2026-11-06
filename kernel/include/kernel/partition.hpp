@@ -27,6 +27,8 @@ struct Writer {
     // end enables writeback, then sync provides durability. No nested edits.
     long (*begin_edit)(void*, unsigned pages) = nullptr;
     void (*end_edit)(void*) = nullptr;
+    bool defer_data =
+        false; ///< Permit pure overwrites to await writeback; structural metadata stays synchronous.
 };
 
 struct Entry {

@@ -83,8 +83,12 @@ readable and keep raw-write exclusion until final reclamation. This is a trusted
 kernel teardown API, not userspace busy-unmount policy. Names and file metadata
 remain immutable for the admitted media epoch.
 
-Regular reads use 4-KiB stack staging. The pure reader also supports trusted
-cluster hints; mutable callers must invalidate them after chain changes. Directory
+Regular reads use bounded 64-KiB transient buffers, with a 4-KiB stack fallback
+under allocation pressure. Contiguous clusters become bounded backend runs.
+Inode-scoped chain hints are copied/published under the metadata mutex while the
+filesystem I/O guard excludes mutation; inode publication invalidates them. The
+pure reader also supports caller-owned cluster hints, which must be invalidated
+after chain changes. Directory
 enumeration keeps a per-open disk cursor and 512-byte record buffer. Backward
 seeks or a failed-copy cookie mismatch restart traversal. Dup/fork share these
 cursors and the open-file offset. VFS reserves the offset, releases its short

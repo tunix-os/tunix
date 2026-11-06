@@ -400,6 +400,27 @@ void self_test() {
     console::write(
         "vfs: range I/O, readahead retirement, publication and dirty throttling passed\n");
 
+    static uint8_t replacement[page_size];
+    for (unsigned i = 0; i < page_size; ++i)
+        replacement[i] = uint8_t(i ^ 0x5a);
+    const auto before_store = backing.reads;
+    require(!begin_publication(object, 1));
+    require(!store(object, 50 * page_size, replacement, sizeof(replacement)));
+    end_publication(object);
+    require(backing.reads == before_store);
+    require(!acquire(object, 50, page) && page.data()[0] == 0x5a);
+    page.reset();
+    require(!begin_publication(object, 1));
+    require(!store(object, 50 * page_size + 17, replacement, 3));
+    end_publication(object);
+    require(!acquire(object, 50, page) && page.data()[16] == (16 ^ 0x5a) &&
+            page.data()[17] == 0x5a && page.data()[20] == (20 ^ 0x5a));
+    page.reset();
+    require(!flush(object));
+    reclaim(maximum_capacity);
+    console::write(
+        "vfs: full-page replacement skips reads and preserves partial-page neighbors passed\n");
+
     // Fence failure retains dirty bytes and refuses both eviction and replay.
     require(!acquire(failed, 0, page));
     page.writable()[0] = 99;

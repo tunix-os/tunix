@@ -290,7 +290,8 @@ def run(args):
                     path.write_bytes(args.root_source.read_bytes())
                 else:
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest',
-                                      network='user' if args.httpget else 'isolated')
+                                      network='user' if args.httpget else 'isolated',
+                                      size_mb=max(128, args.fsbench_large + 128))
             data.append(path)
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
@@ -421,7 +422,7 @@ def run(args):
                                         import storage_metrics
                                         counter_address = storage_metrics.address(args.disk.parent.parent / 'kernel' / 'tunix.elf')
                                         cache_before = storage_metrics.snapshot(qmp, qtest, counter_address)
-                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench)
+                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         if any(cache_after[key] < cache_before[key] for key in cache_before):
@@ -490,9 +491,9 @@ def run(args):
                                 result = subprocess.run(['debugfs','-R','cat /var/shellroot',str(raw)],capture_output=True,check=True)
                                 assert result.stdout == b'shellroot\n', repr(result.stdout)
                                 if args.fsbench:
-                                    for name in ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2'):
+                                    for name in ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2') + (('large',) if args.fsbench_large else ()):
                                         saved = subprocess.run(['debugfs', '-R', 'cat /home/' + name, str(raw)], capture_output=True, check=True).stdout
-                                        assert len(saved) == (8 if name in ('bench', 'bench2') else 2) * 1024 * 1024
+                                        assert len(saved) == (args.fsbench_large if name == 'large' else 8 if name in ('bench', 'bench2') else 2) * 1024 * 1024
                                         assert all(value == (((offset ^ (offset >> 8) ^ (offset >> 20)) & 255) ^ (0x5a if name == 'overwrite' else 0)) for offset, value in enumerate(saved))
                                     print('PASS: fsbench exact persisted bytes')
                                 if args.httpget:
@@ -567,6 +568,7 @@ if __name__ == '__main__':
     parser.add_argument('--shell', action='store_true')
     parser.add_argument('--network-recovery', action='store_true')
     parser.add_argument('--fsbench', action='store_true')
+    parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')

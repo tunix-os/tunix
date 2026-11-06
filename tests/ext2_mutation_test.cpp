@@ -12,6 +12,12 @@ struct Disk {
     int remaining = -1;
     bool poisoned = false;
     unsigned syncs = 0;
+    bool defer = false;
+    long fence_error = 0;
+    size_t largest_read = 0;
+    unsigned writes = 0;
+    uint64_t watched_offset = UINT64_MAX;
+    unsigned order = 0, first_fence = 0, data_write = 0;
 
     ext2::Writer writer() {
         return {{this, bytes.size() / 512, 512,
@@ -19,6 +25,8 @@ struct Disk {
                      auto& d = *static_cast<Disk*>(p);
                      if (off > d.bytes.size() || n > d.bytes.size() - off)
                          return false;
+                     if (n > d.largest_read)
+                         d.largest_read = n;
                      std::memcpy(out, d.bytes.data() + off, n);
                      return true;
                  }},
@@ -31,14 +39,23 @@ struct Disk {
                         --d.remaining;
                     if (off > d.bytes.size() || n > d.bytes.size() - off)
                         return -TU_EIO;
+                    ++d.writes;
+                    if (off == d.watched_offset && !d.data_write)
+                        d.data_write = ++d.order;
                     std::memcpy(d.bytes.data() + off, in, n);
                     return 0;
                 },
                 [](void* p) -> long {
-                    ++static_cast<Disk*>(p)->syncs;
-                    return 0;
+                    auto& d = *static_cast<Disk*>(p);
+                    ++d.syncs;
+                    if (d.watched_offset != UINT64_MAX && !d.fence_error && !d.first_fence)
+                        d.first_fence = ++d.order;
+                    return static_cast<Disk*>(p)->fence_error;
                 },
-                [](void* p, long) { static_cast<Disk*>(p)->poisoned = true; }};
+                [](void* p, long) { static_cast<Disk*>(p)->poisoned = true; },
+                nullptr,
+                nullptr,
+                defer};
     }
 };
 
@@ -62,7 +79,7 @@ int main(int argc, char** argv) {
     for (auto offset : offsets) {
         const auto before_sync = disk.syncs;
         assert(writer.write(file, offset, pattern, sizeof(pattern), 1234567890) == sizeof(pattern));
-        assert(disk.syncs == before_sync + 1); // Successful write already includes its media barrier.
+        assert(disk.syncs == before_sync + 2); // New blocks precede their reachability metadata.
         uint8_t result[7];
         assert(!writer.volume().read(file, offset, result, sizeof(result)) &&
                !std::memcmp(result, pattern, sizeof(result)));
@@ -187,6 +204,91 @@ int main(int argc, char** argv) {
     std::ofstream output(argv[2], std::ios::binary);
     output.write(reinterpret_cast<const char*>(disk.bytes.data()), disk.bytes.size());
     output.close();
+    // Batched allocation, deferred overwrite, explicit sync and delayed errors.
+    {
+        Disk buffered{disk.bytes};
+        buffered.defer = true;
+        auto geo = std::make_unique<ext2::Workspace>();
+        auto scratch = std::make_unique<ext2::MutationWorkspace>();
+        ext2::Mutator m;
+        assert(!m.open(buffered.writer(), *geo, *scratch));
+        ext2::Inode parent, batched;
+        assert(!m.volume().inode(2, parent));
+        assert(!m.create(parent, "batch-test", TU_S_IFREG | 0644, 0, 0, 1, batched));
+        std::vector<uint8_t> data(16 * block), result(data.size());
+        for (size_t i = 0; i < data.size(); ++i)
+            data[i] = uint8_t(i ^ (i >> 8));
+        const auto read32 = [&](size_t offset) {
+            return uint32_t(buffered.bytes[offset]) | uint32_t(buffered.bytes[offset + 1]) << 8 |
+                   uint32_t(buffered.bytes[offset + 2]) << 16 |
+                   uint32_t(buffered.bytes[offset + 3]) << 24;
+        };
+        const auto per_group = read32(1024 + 40);
+        const auto inode_size =
+            unsigned(buffered.bytes[1024 + 88]) | unsigned(buffered.bytes[1024 + 89]) << 8;
+        const auto inode_block = geo->groups[(batched.number - 1) / per_group].table +
+                                 uint64_t((batched.number - 1) % per_group) * inode_size / block;
+        buffered.watched_offset = inode_block * block;
+        auto before_sync = buffered.syncs;
+        assert(m.write(batched, 0, data.data(), data.size(), 2) == long(data.size()));
+        assert(buffered.first_fence && buffered.data_write > buffered.first_fence);
+        buffered.watched_offset = UINT64_MAX;
+        buffered.first_fence = buffered.data_write = buffered.order = 0;
+        assert(buffered.syncs ==
+               before_sync + 2); // Two fences for sixteen data blocks, not per block.
+        const auto scanned = m.diagnostics().allocation_bits;
+        assert(m.write(batched, data.size(), data.data(), data.size(), 3) == long(data.size()));
+        assert(m.diagnostics().allocation_bits - scanned < 1024);
+        buffered.largest_read = 0;
+        assert(!m.volume().read(batched, 0, result.data(), result.size()) && result == data);
+        assert(buffered.largest_read > block); // Real contiguous backend read, not just cache hits.
+        before_sync = buffered.syncs;
+        data[0] ^= 0xff;
+        assert(m.write(batched, 0, data.data(), data.size(), 4) == long(data.size()));
+        assert(buffered.syncs == before_sync && !m.sync() && buffered.syncs == before_sync + 1);
+        before_sync = buffered.syncs;
+        assert(m.write(batched, 0, data.data(), data.size(), 5, false, true) == long(data.size()));
+        assert(buffered.syncs == before_sync + 1);
+        assert(!m.metadata(batched, batched.mode | 06000, 0, 0, 1, 1, 6));
+        before_sync = buffered.syncs;
+        buffered.watched_offset = uint64_t(batched.blocks[0]) * block;
+        assert(m.write(batched, 0, data.data(), 1, 7) == 1);
+        assert(!(batched.mode & 06000) && buffered.syncs > before_sync);
+        assert(buffered.first_fence && buffered.data_write > buffered.first_fence);
+        buffered.fence_error = -TU_EIO;
+        assert(m.sync() == -TU_EIO && buffered.poisoned && m.close() == -TU_EIO);
+        assert(m.write(batched, 0, data.data(), 1, 8) == -TU_EIO);
+    }
+    // Exhaust real free space, including a failed multi-block preparation whose
+    // allocated prefix must not escape. A one-block retry consumes the remainder.
+    {
+        Disk full{disk.bytes};
+        auto geo = std::make_unique<ext2::Workspace>();
+        auto scratch = std::make_unique<ext2::MutationWorkspace>();
+        ext2::Mutator m;
+        ext2::Inode parent, node;
+        assert(!m.open(full.writer(), *geo, *scratch) && !m.volume().inode(2, parent));
+        assert(!m.create(parent, "disk-full", TU_S_IFREG | 0600, 0, 0, 1, node));
+        std::vector<uint8_t> data(16 * block, 0xa7);
+        size_t amount = data.size();
+        for (;;) {
+            const auto old = node;
+            const auto writes = full.writes;
+            const auto result = m.write(node, node.size, data.data(), amount, 2);
+            if (result == -TU_ENOSPC) {
+                assert(full.writes == writes && !full.poisoned && node.size == old.size &&
+                       node.sectors == old.sectors &&
+                       !std::memcmp(node.blocks, old.blocks, sizeof(node.blocks)));
+                if (amount == block)
+                    break;
+                amount = block;
+            } else
+                assert(result == long(amount));
+        }
+        assert(!m.close());
+        std::ofstream image(std::string(argv[2]) + ".full", std::ios::binary);
+        image.write(reinterpret_cast<const char*>(full.bytes.data()), full.bytes.size());
+    }
     // Late publication failure must not masquerade as a successful rollback.
     ext2::Mutator failed;
     assert(!failed.open(disk.writer(), *geometry, *work));

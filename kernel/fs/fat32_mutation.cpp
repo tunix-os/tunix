@@ -128,15 +128,21 @@ public:
     explicit Edit(Mutator& m) : m_(m), free_(m.free_), hint_(m.hint_) {
         m.active_ = true;
         m.work_->used = 0;
+        m.work_->fresh_count = 0;
+        m.work_->retired_count = 0;
     }
 
     ~Edit() {
         if (!published) {
             m_.free_ = free_;
             m_.hint_ = hint_;
+            m_.cursor_ = {};
+            m_.chain_.valid = false;
         }
         m_.active_ = false;
         m_.work_->used = 0;
+        m_.work_->fresh_count = 0;
+        m_.work_->retired_count = 0;
     }
 };
 
@@ -153,6 +159,8 @@ long Mutator::read(uint64_t offset, void* output, size_t bytes) const {
         return failure_;
     if (offset > volume_.bytes_ || bytes > volume_.bytes_ - offset)
         return -TU_EIO;
+    if (!active_)
+        return writer_.reader.read(writer_.reader.context, offset, output, bytes) ? 0 : -TU_EIO;
     auto* out = static_cast<uint8_t*>(output);
     while (bytes) {
         const size_t within = offset % 4096, amount = bytes < 4096 - within ? bytes : 4096 - within;
@@ -217,40 +225,75 @@ long Mutator::info() {
     return 0;
 }
 
-long Mutator::commit() {
-    if (auto e = info())
-        return e;
-    if (writer_.begin_edit)
-        if (auto error = writer_.begin_edit(writer_.context, work_->used))
-            return fail(error); // This mutator cannot roll back its prepared in-memory state.
+long Mutator::commit(bool durable) {
+    if (durable && pending_data_) {
+        if (auto error = writer_.sync(writer_.context))
+            return fail(error);
+        pending_data_ = false;
+    }
+    if (durable)
+        if (auto e = info())
+            return e;
+    const bool fresh = work_->fresh_count != 0;
+    for (unsigned pass = fresh ? 0 : 1; pass < 2; ++pass) {
+        if (writer_.begin_edit)
+            if (auto error = writer_.begin_edit(writer_.context, work_->used))
+                return fail(error); // This mutator cannot roll back its prepared in-memory state.
 
-    struct Publication {
-        partition::Writer& writer;
-        bool held;
+        struct Publication {
+            partition::Writer& writer;
+            bool held;
 
-        void finish() {
-            if (held) {
-                writer.end_edit(writer.context);
-                held = false;
+            void finish() {
+                if (held) {
+                    writer.end_edit(writer.context);
+                    held = false;
+                }
             }
-        }
 
-        ~Publication() {
-            finish();
-        }
-    } publication{writer_, writer_.begin_edit != nullptr};
+            ~Publication() {
+                finish();
+            }
+        } publication{writer_, writer_.begin_edit != nullptr};
 
-    for (unsigned i = 0; i < work_->used; ++i) {
-        const auto& page = work_->pages[i];
-        const auto offset = uint64_t(page.number) * 4096;
-        const size_t bytes =
-            volume_.bytes_ - offset < 4096 ? size_t(volume_.bytes_ - offset) : 4096;
-        if (auto e = writer_.write(writer_.context, offset, page.data, bytes))
+        if (pass == 0) {
+            // Publish exact new-cluster byte ranges, not whole staging pages: a
+            // sub-page cluster may share a physical page with the end of a FAT.
+            for (unsigned i = 0; i < work_->fresh_count; ++i) {
+                auto offset = work_->fresh[i].offset;
+                size_t left = work_->fresh[i].bytes;
+                while (left) {
+                    const auto within = offset % 4096;
+                    const auto amount = left < 4096 - within ? left : 4096 - within;
+                    const uint8_t* data = nullptr;
+                    for (unsigned j = 0; j < work_->used; ++j)
+                        if (work_->pages[j].number == offset / 4096)
+                            data = work_->pages[j].data + within;
+                    if (!data)
+                        return fail(-TU_EIO);
+                    if (auto e = writer_.write(writer_.context, offset, data, amount))
+                        return fail(e);
+                    offset += amount;
+                    left -= amount;
+                }
+            }
+        } else
+            for (unsigned i = 0; i < work_->used; ++i) {
+                const auto& page = work_->pages[i];
+                const auto offset = uint64_t(page.number) * 4096;
+                const size_t bytes =
+                    volume_.bytes_ - offset < 4096 ? size_t(volume_.bytes_ - offset) : 4096;
+                if (auto e = writer_.write(writer_.context, offset, page.data, bytes))
+                    return fail(e);
+            }
+        publication.finish();
+        if (pass == 1 && !fresh && !durable && writer_.defer_data) {
+            pending_data_ = true;
+            return 0;
+        }
+        if (auto e = writer_.sync(writer_.context))
             return fail(e);
     }
-    publication.finish();
-    if (auto e = writer_.sync(writer_.context))
-        return fail(e);
     return 0;
 }
 
@@ -276,6 +319,8 @@ long Mutator::fat(uint32_t cluster, uint32_t& value) const {
 }
 
 long Mutator::set_fat(uint32_t cluster, uint32_t value) {
+    cursor_ = {};
+    chain_.valid = false;
     uint32_t previous;
     if (auto e = fat(cluster, previous))
         return e;
@@ -296,8 +341,15 @@ long Mutator::set_fat(uint32_t cluster, uint32_t value) {
 long Mutator::allocate(uint32_t& output) {
     if (!free_)
         return -TU_ENOSPC;
+    if (work_->fresh_count == 16)
+        return -TU_E2BIG;
     for (uint32_t i = 0; i < volume_.clusters_; ++i) {
         const uint32_t cluster = 2 + (hint_ - 2 + i) % volume_.clusters_;
+        bool retiring = false;
+        for (unsigned j = 0; j < work_->retired_count; ++j)
+            retiring |= work_->retired[j] == cluster;
+        if (retiring)
+            continue;
         uint32_t value;
         if (auto e = fat(cluster, value))
             return e;
@@ -309,6 +361,7 @@ long Mutator::allocate(uint32_t& output) {
         for (unsigned offset = 0; offset < volume_.cluster_bytes_; offset += 512)
             if (auto e = patch(volume_.address(cluster) + offset, zero, sizeof(zero)))
                 return e;
+        work_->fresh[work_->fresh_count++] = {volume_.address(cluster), volume_.cluster_bytes_};
         --free_;
         hint_ = cluster + 1 < volume_.clusters_ + 2 ? cluster + 1 : 2;
         output = cluster;
@@ -318,6 +371,8 @@ long Mutator::allocate(uint32_t& output) {
 }
 
 long Mutator::free_cluster(uint32_t cluster) {
+    if (work_->retired_count == 64)
+        return -TU_E2BIG;
     if (cluster < 2 || cluster >= volume_.clusters_ + 2 || free_ == volume_.clusters_)
         return -TU_EIO;
     uint32_t value;
@@ -327,6 +382,7 @@ long Mutator::free_cluster(uint32_t cluster) {
         return -TU_EIO;
     if (auto e = set_fat(cluster, 0))
         return e;
+    work_->retired[work_->retired_count++] = cluster;
     ++free_;
     if (cluster < hint_)
         hint_ = cluster;
@@ -336,11 +392,13 @@ long Mutator::free_cluster(uint32_t cluster) {
 long Mutator::cluster_at(uint32_t first, uint32_t index, uint32_t& output) const {
     if (index >= chain_limit)
         return -TU_EFBIG;
-    uint32_t current = first;
-    for (uint32_t i = 0;; ++i) {
+    const bool resume = cursor_.first == first && cursor_.cluster >= 2 && cursor_.index <= index;
+    uint32_t current = resume ? cursor_.cluster : first;
+    for (uint32_t i = resume ? cursor_.index : 0;; ++i) {
         if (current < 2 || current >= volume_.clusters_ + 2)
             return -TU_EIO;
         if (i == index) {
+            cursor_ = {first, i, current};
             output = current;
             return 0;
         }
@@ -422,6 +480,8 @@ long Mutator::sync() {
     if (!mounted_)
         return -TU_EINVAL;
     const auto e = writer_.sync(writer_.context);
+    if (!e)
+        pending_data_ = false;
     return e && e != -TU_EAGAIN ? fail(e) : e;
 }
 
@@ -502,7 +562,10 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now) {
     if (uint64_t(size) > uint64_t(chain_limit) * volume_.cluster_bytes_)
         return -TU_EFBIG;
     uint32_t count;
-    if (auto e = volume_.validate(original, count))
+    if (chain_.valid && chain_.identity == original.identity && chain_.first == original.cluster &&
+        chain_.size == original.size)
+        count = chain_.count;
+    else if (auto e = volume_.validate(original, count))
         return e;
     const auto needed =
         uint32_t((uint64_t(size) + volume_.cluster_bytes_ - 1) / volume_.cluster_bytes_);
@@ -531,7 +594,9 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now) {
         if (count)
             if (auto e = cluster_at(node.cluster, count - 1, last))
                 return e;
-        const unsigned target = needed - count < 2 ? needed - count : 2;
+        const unsigned limit = 32768 / volume_.cluster_bytes_;
+        const unsigned batch = limit ? (limit < 16 ? limit : 16) : 1;
+        const unsigned target = needed - count < batch ? needed - count : batch;
         for (unsigned i = 0; i < target; ++i) {
             uint32_t added;
             if (auto e = allocate(added))
@@ -552,6 +617,8 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now) {
             return e;
         edit.published = true;
         original = node;
+        chain_ = {node.identity, node.cluster, node.size, count, last, true};
+        cursor_ = {node.cluster, count - 1, last};
     }
     Edit edit(*this);
     Entry node = original, retired{};
@@ -603,20 +670,28 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now) {
     return 0;
 }
 
-long Mutator::write(Entry& entry, uint64_t offset, const void* data, size_t bytes, uint64_t now) {
+long Mutator::write(Entry& entry, uint64_t offset, const void* data, size_t bytes, uint64_t now,
+                    bool synchronous) {
     if (failure_)
         return failure_;
     if (!mounted_ || active_ || entry.directory() || (!data && bytes))
         return -TU_EINVAL;
     if (entry.attributes & 1)
         return -TU_EACCES;
-    if (offset > UINT32_MAX || bytes > UINT32_MAX - offset || bytes > 4096)
+    if (offset > UINT32_MAX || bytes > UINT32_MAX - offset || bytes > 65536)
         return -TU_EFBIG;
     if (!bytes)
         return 0;
-    if (offset + bytes > entry.size)
+    auto previous = cursor_;
+    if (chain_.valid && chain_.identity == entry.identity && chain_.first == entry.cluster &&
+        chain_.size == entry.size && chain_.count)
+        previous = {entry.cluster, chain_.count - 1, chain_.last};
+    const bool growing = offset + bytes > entry.size;
+    if (growing)
         if (auto e = truncate(entry, uint32_t(offset + bytes), now))
             return e;
+    if (growing && previous.first == entry.cluster)
+        cursor_ = previous; // Extension preserves every old link; resume near the append point.
     Edit edit(*this);
     Entry node = entry;
     const auto* input = static_cast<const uint8_t*>(data);
@@ -637,7 +712,7 @@ long Mutator::write(Entry& entry, uint64_t offset, const void* data, size_t byte
     node.attributes |= 0x20;
     if (auto e = store(node, now))
         return e;
-    if (auto e = commit())
+    if (auto e = commit(growing || synchronous))
         return e;
     edit.published = true;
     entry = node;

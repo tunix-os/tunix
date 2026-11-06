@@ -276,6 +276,34 @@ static long fill_range(Object& object, uint64_t first, unsigned count, uint64_t 
     return error;
 }
 
+long store(Object& object, uint64_t offset, const void* input, size_t bytes, uint64_t owner) {
+    if ((!input && bytes) || bytes > UINT64_MAX - offset)
+        return -TU_EINVAL;
+    const auto* source = static_cast<const uint8_t*>(input);
+    while (bytes) {
+        const auto within = size_t(offset % page_size);
+        const auto amount = bytes < page_size - within ? bytes : page_size - within;
+        Lease lease;
+        if (!within && amount == page_size) {
+            Entry* entry = nullptr;
+            if (auto error = prepare(object, offset / page_size, entry, owner))
+                return error;
+            lease.entry_ = entry;
+        } else if (auto error = acquire(object, offset / page_size, lease, owner))
+            return error;
+        auto* target = lease.writable();
+        if (!target)
+            return failure(object) ? failure(object) : -TU_EROFS;
+        for (size_t i = 0; i < amount; ++i)
+            target[within + i] = source[i];
+        static_cast<Entry*>(lease.entry_)->initialized = true;
+        source += amount;
+        offset += amount;
+        bytes -= amount;
+    }
+    return 0;
+}
+
 Lease::Lease(Lease&& other) : entry_(other.entry_) {
     other.entry_ = nullptr;
 }

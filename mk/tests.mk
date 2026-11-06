@@ -93,6 +93,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: shared memory/futex/seals passed' \
 	  --require 'userspace: scoped services/recovery passed' \
 	  --require 'userspace: bounded service execution passed' \
+	  --require 'vfs: full-page replacement skips reads and preserves partial-page neighbors passed' \
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
 	  --require 'userspace: service client unknown/restart passed' \
@@ -598,6 +599,7 @@ test-service-launch-uefi: check-qemu
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
 	  --require 'userspace: bounded service execution passed' \
+	  --require 'vfs: full-page replacement skips reads and preserves partial-page neighbors passed' \
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed'
 SERVICE_TEST_CPUS ?= 2
 # OVMF + GRUB need headroom for the embedded test executables before kernel entry.
@@ -611,6 +613,7 @@ test-service-execution: check-qemu
 	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
 	  --expect-any 'service-execution: FAILED' \
 	  --expect 'keytest: ready>' --require 'userspace: bounded service execution passed' \
+	  --require 'vfs: full-page replacement skips reads and preserves partial-page neighbors passed' \
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
@@ -1276,6 +1279,7 @@ test-ext2-mutation: test-ext2 $(BUILD_DIR)/tests/ext2_mutation_test $(BUILD_DIR)
 	@set -e; for block in 1024 2048 4096 128; do \
 	  "$(BUILD_DIR)/tests/ext2_mutation_test" "$(BUILD_DIR)/tests/ext2/$$block/ext2.raw" "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
 	  e2fsck -fn "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
+	  e2fsck -fn "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw.full"; \
 	  $(PYTHON) tools/ext2_mutation_check.py "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
 	done
 $(BUILD_DIR)/tests/ext2_mutation_test: tests/ext2_mutation_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_mutation.hpp kernel/include/kernel/ext2_htree.hpp
@@ -2313,7 +2317,7 @@ $(BUILD_DIR)/tests/fsbench: userspace/tools/fsbench.cpp
 .PHONY: benchmark-storage
 benchmark-storage: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),ahci)
 benchmark-storage: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
 
 .PHONY: test-storage-metrics
 test: test-storage-metrics

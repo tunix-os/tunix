@@ -51,6 +51,9 @@ for the complete inventory and existing-root upgrade notes.
 
 [NVMe storage](docs/nvme.md) shares the kernel block/cache/filesystem interfaces
 with AHCI. `make demo ROOT_TRANSPORT=nvme` selects a virtual NVMe ext2 root.
+Filesystem writes use bounded batches; pure overwrites may await writeback or
+`fsync`. `make demo FS_SYNC=1` forces synchronous writes for diagnostics. See
+[durability and errors](docs/writable-filesystems.md).
 
 For a normal user session, run `make demo`. It builds a production profile under
 `build/demo`, recreates `build/demo/data/root.img` on every launch, and boots BusyBox

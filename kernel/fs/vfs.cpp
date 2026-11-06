@@ -1186,7 +1186,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
           unsigned mask, bool secure, MountNamespace* space) {
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
-                                 TU_O_NOFOLLOW | TU_O_IMAGE | TU_O_NOCTTY;
+                                 TU_O_NOFOLLOW | TU_O_IMAGE | TU_O_NOCTTY | TU_O_SYNC;
     if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
         return -TU_EINVAL;
     if ((flags & TU_O_IMAGE) && (flags & (TU_O_ACCMODE | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
@@ -1206,7 +1206,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         return -TU_ENOMEM;
     }
     file->operations = &directory_ops;
-    file->flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND);
+    file->flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_SYNC);
     const security::Credentials trusted{};
     const auto& authority = credentials ? *credentials : trusted;
     auto prepare = [&]() -> long {
@@ -1394,12 +1394,12 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
         if (error)
             return error;
         const auto update_flags = [&]() -> long {
-            if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND))
+            if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND | TU_O_SYNC))
                 return -TU_EINVAL;
             if (!lock(file->flags_lock))
                 return -TU_EINTR;
             __atomic_store_n(&file->flags,
-                             (__atomic_load_n(&file->flags, __ATOMIC_RELAXED) & TU_O_ACCMODE) |
+                             (__atomic_load_n(&file->flags, __ATOMIC_RELAXED) & (TU_O_ACCMODE | TU_O_SYNC)) |
                                  unsigned(value & (TU_O_NONBLOCK | TU_O_APPEND)),
                              __ATOMIC_RELEASE);
             file->flags_lock.unlock();

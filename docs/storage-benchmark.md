@@ -17,6 +17,9 @@ fixture pins vCPUs 1/2 and helpers 0/8/16/24; it is not portable to the N100's C
 numbering. Run without concurrent builds/stress or other performance VMs. Override
 `STORAGE_BENCH_OUTPUT` to preserve each result. `STORAGE_BENCH_TRANSPORT=nvme`
 selects NVMe and passes the matching root-transport selection to the image build.
+`STORAGE_BENCH_LARGE=160` adds a 160-MiB file and expands the disposable
+root image, exercising allocation beyond one ext2 block group and the cache
+budget. Compare its timings separately from the default 128-MiB image.
 Serial, launch commands, affinity verification, image hashes and offline checks
 remain under the output directory. No external network or host block device is
 used by fsbench.
@@ -117,3 +120,47 @@ The remaining per-edit fences, read-before-full-page-write cost and inode-aware
 readahead/metadata batching belong to later filesystem integration. V3/V4 do not
 make ordinary ext2/FAT32 writes asynchronously durable or provide a full
 multi-request NVMe cache pipeline.
+
+
+## V5 qualification
+
+Final samples use the same pinned two-vCPU 9950X fixture and host-cache policy
+as V3/V4, run sequentially without concurrent builds or stress. Evidence is in
+`build/storage-v5-ahci-final/` and `build/storage-v5-nvme-final/`; each retains
+serial, launch/image identity, affinity and cache-counter snapshots.
+
+| 8-MiB fresh-file sample | AHCI | NVMe |
+| --- | --- | --- |
+| Write plus fsync | 42.1--44.8 ms | 35.6--36.4 ms |
+| Read/verify passes | 15.2--20.6 ms | 15.5--17.1 ms |
+| Whole-workload fills / backend read attempts | 9551 / 1041 | 9555 / 1388 |
+| Whole-workload dirty page writes / backend write attempts | 7939 / 1466 | 7939 / 1466 |
+
+Whole-workload fence attempts fell from 6160 at V3/V4 to 724. Both transports
+passed exact persisted bytes and e2fsck, with zero fill errors or admission
+pressure. The create timings include all growth fences and final fsync; the
+improvement does not rely on returning before new allocations are durable.
+Bounded allocation batches, direct initialization, bitmap hints and larger
+contiguous reads/writes account for the changed work. These samples are not
+Linux/FreeBSD comparisons, latency distributions or physical-media qualification.
+
+Host tests cover all supported ext2 block/inode geometries, real ENOSPC with
+unpublished partial allocation, ordering of allocation and privilege removal,
+deferred-overwrite errors and retained failure state. FAT32 tests cover mirrored
+and active FATs with 512/4096-byte sectors, bounded append/unaligned reads and
+explicit/deferred fences. Independent e2fsck/fsck.fat checks remain required.
+Live coverage includes indexed ext2 on AHCI/VT-d and NVMe/AMD-Vi, FAT32 on
+AHCI/AMD-Vi, synchronous diagnostic mode, and required MWAITX/AUTO/masked-PAUSE
+service profiles with the cache-store boot tests. UEFI reboot, power-off and
+power-button tests preserve an overwrite issued without fsync and independently
+verify the clean ext2 image. Logs use `build/v5-*`.
+
+The separate 288-MiB-image AHCI fixture (`build/storage-v5-large/`) created a
+160-MiB file in 924.8 ms including fsync; read/verify took 344.7--388.1 ms.
+It crossed allocation groups and cache capacity, passed exact offline readback
+and e2fsck, and is not directly comparable to the smaller-image timing samples.
+
+The canonical physical cache remains intentional through V5. Inode ownership,
+sub-page alias retirement and file-backed mmap move together in V6; filesystem
+I/O serialization, cold-cache controls and wider concurrency tuning remain
+explicit limits, not implied by these throughput improvements.

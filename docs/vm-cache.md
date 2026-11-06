@@ -1,8 +1,8 @@
 # Shared cache and VM backing contracts
 
 This document records the shared cache, range-I/O and writeback contracts.
-File-backed user mappings and deferred filesystem transaction commits remain
-later stages of the private `docs/vm-cache-plan.md` implementation note.
+File-backed user mappings and inode-keyed resident data remain
+later work of the private `docs/vm-cache-plan.md` implementation note.
 
 ## Identity and authority
 
@@ -14,8 +14,8 @@ files and capabilities determine access independently; a cache hit grants none.
 
 The current disk adapter publishes exactly one Object per registered device.
 Partition slices translate offsets into that common identity. Writable ext2 and
-FAT32 continue using this canonical physical cache through V4. Creating a second
-inode-indexed writable cache above it is forbidden. V5 migration must quiesce old
+FAT32 continue using this canonical physical cache. Creating a second
+inode-indexed writable cache above it is forbidden. V6 migration must quiesce old
 aliases, transfer ownership and invalidate overlapping physical data pages before
 publishing file objects. Metadata keeps physical identities. Read-only file
 objects also need an explicit stable source epoch; read-only mount flags alone
@@ -85,8 +85,8 @@ so ext2/FAT32 exercise it in production without a second writable file-data copy
 Kernel tests cover same-page concurrent fill, exact cross-page reads, dynamic
 frame return, budget refusal, allocation OOM, multi-batch fences and the existing
 stale-epoch/dirty-version/failure-retention cases. File-backed user mmap, reverse
-mappings, inode-based data migration and deferred dirty writes are not implemented
-by this stage.
+mappings and inode-based data migration remain V6 work. Buffered overwrite
+writeback is described below.
 
 ## Range I/O and speculative reads
 
@@ -145,13 +145,14 @@ all dirty batches. Selection rotates through backing candidates. This is bounded
 background progress, not an unbounded per-device drain or a journal.
 
 Ext2 and FAT32 bracket staged publication through the optional paired
-`partition::Writer` callbacks. They still synchronize every bounded edit. Their
-existing mutators cannot roll back all prepared in-memory state, so an admission
-failure still fails the mount closed; it is not automatically retried as a user
-write. Ordinary buffered filesystem writes returning before durability, logical
-file-page identity, and cross-edit metadata batching belong to V5. The new gate
-establishes the eligibility boundary for that change without weakening today's
-ordering. The ext2 clean-state marker remains a separate final synchronous write.
+`partition::Writer` callbacks. Pure overwrites can defer their fence; structural
+edits first retire pending overwrite data, then fence new allocation bytes before
+publishing their reachability metadata. Bounded write batches amortize these
+barriers. Filesystem-specific ordering and the diagnostic `FS_SYNC=1` policy are
+in [writable filesystems](writable-filesystems.md). Their existing mutators cannot
+roll back all prepared in-memory state after publication begins, so an admission
+or I/O failure at that point fails the mount closed. The ext2 clean-state marker
+remains a separate final synchronous write.
 
 Each writeback snapshot retains pins and dirty versions through the device fence.
 Only matching versions become clean; concurrent newer writes survive. Sticky
@@ -164,3 +165,18 @@ request attempts, queued/completed readahead windows, fenced writeback batches
 and dirty-throttle attempts. A request attempt can fail before device submission;
 a completed speculative window can include existing cached pages. These are
 kernel diagnostics, not a userspace observation ABI.
+
+## Buffered filesystem integration
+
+A full aligned physical-page `store` initializes the canonical page directly;
+it does not read bytes that will immediately be overwritten. Partial stores
+retain neighboring bytes. New ext2 blocks are initialized in private staging
+without a backing read. There is still only one mutable resident copy.
+
+VFS reads use bounded transient 64-KiB copy buffers, falling back to stack-page
+reads if allocation fails. Ext2 maps adjacent filesystem blocks into one backend
+read, including holes; FAT coalesces adjacent clusters. These buffers are temporary
+copy staging, not an independently writable inode cache. Filesystem write staging
+is prepaid per mount and serialized by its existing I/O guard. User-copy failure
+before a batch publishes leaves that batch untouched; prior batches may survive.
+Executable snapshot leases, ACL checks and mount/namespace authority are unchanged.

@@ -115,6 +115,12 @@ extern "C" void filesystem_tests() {
     struct stat status;
     REQUIRE(!stat("/mnt/work", &status) && (status.st_mode & 0777) == 0750 &&
             status.st_mtime >= now.tv_sec);
+    int synchronous = open("/mnt/work/synchronous", O_CREAT | O_RDWR | O_SYNC, 0600);
+    REQUIRE(synchronous >= 0 && (fcntl(synchronous, F_GETFL) & O_SYNC) == O_SYNC);
+    REQUIRE(!fcntl(synchronous, F_SETFL, O_RDWR | O_APPEND));
+    REQUIRE((fcntl(synchronous, F_GETFL) & O_SYNC) == O_SYNC);
+    REQUIRE(write(synchronous, "x", 1) == 1 && pwrite(synchronous, "y", 1, 0) == 1);
+    REQUIRE(!fdatasync(synchronous) && !close(synchronous) && !unlink("/mnt/work/synchronous"));
     int fd = open("/mnt/work/file", O_CREAT | O_EXCL | O_RDWR, 0666);
     REQUIRE(fd >= 0 && !fstat(fd, &status) && (status.st_mode & 0777) == 0640);
     REQUIRE(open("/mnt/work/file", O_CREAT | O_EXCL | O_WRONLY, 0600) == -1 && errno == EEXIST);
@@ -182,7 +188,8 @@ extern "C" void filesystem_tests() {
     struct dirent** selected = nullptr;
     const auto selected_count = scandir(
         "/mnt/work", &selected,
-        [](const struct dirent* entry) -> int { return !strcmp(entry->d_name, "created"); }, alphasort);
+        [](const struct dirent* entry) -> int { return !strcmp(entry->d_name, "created"); },
+        alphasort);
     REQUIRE(selected_count == 1 && !strcmp(selected[0]->d_name, "created"));
     free(selected[0]);
     free(selected);

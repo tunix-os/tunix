@@ -9,6 +9,15 @@ struct MutationWorkspace {
         uint8_t data[4096];
     } pages[64];
 
+    struct Fresh {
+        uint64_t offset;
+        uint32_t bytes;
+    };
+
+    Fresh fresh[16]{}; ///< Exact data extents; may share a physical page with FAT metadata.
+    unsigned fresh_count = 0;
+    uint32_t retired[64]{};
+    unsigned retired_count = 0;
     unsigned used = 0;
 };
 
@@ -24,7 +33,10 @@ public:
         return volume_;
     }
 
-    long write(Entry&, uint64_t, const void*, size_t, uint64_t now);
+    /// At most 64 KiB. Growth publishes zeroed clusters durably before data;
+    /// the entry can therefore change even when later data staging fails.
+    /// Pure overwrites may defer their fence unless synchronous is requested.
+    long write(Entry&, uint64_t, const void*, size_t, uint64_t now, bool synchronous = false);
     long truncate(Entry&, uint32_t, uint64_t now);
     long create(Entry& parent, const char*, bool directory, uint64_t now, Entry&);
     long unlink(const Entry& parent, Entry&, bool directory, uint64_t now);
@@ -39,12 +51,25 @@ private:
     MutationWorkspace* work_ = nullptr;
     uint32_t free_ = 0, hint_ = 2;
     uint16_t info_ = 0, backup_info_ = 0;
+
+    struct ChainCursor {
+        uint32_t first = 0, index = 0, cluster = 0;
+    };
+
+    mutable ChainCursor cursor_{};
+
+    struct ChainProof {
+        uint64_t identity = 0;
+        uint32_t first = 0, size = 0, count = 0, last = 0;
+        bool valid = false;
+    } chain_{}; // Validated under the filesystem writer; every FAT edit invalidates it.
+
     long failure_ = 0;
-    bool mounted_ = false, active_ = false;
+    bool mounted_ = false, active_ = false, pending_data_ = false;
     long fail(long);
     long read(uint64_t, void*, size_t) const;
     long patch(uint64_t, const void*, size_t);
-    long commit();
+    long commit(bool durable = true);
     long fat(uint32_t, uint32_t&) const;
     long set_fat(uint32_t, uint32_t);
     long allocate(uint32_t&);

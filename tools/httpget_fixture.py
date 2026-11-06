@@ -49,7 +49,7 @@ def server():
         instance.server_close()
         thread.join()
 
-def exercise(qmp, serial, port, profile=False, storage=False):
+def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0):
     def command(line, expected=None):
         start = len(serial.read_bytes())
         mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7'}
@@ -74,6 +74,8 @@ def exercise(qmp, serial, port, profile=False, storage=False):
         command('fsbench /home/overwrite 2 overwrite', 'fsbench: verified')
         result = command('fsbench /home/parallel1 2 & fsbench /home/parallel2 2 & wait', 'fsbench: verified')
         assert result.count('fsbench: verified') == 2, result
+        if storage_large:
+            command(f'fsbench /home/large {storage_large}', 'fsbench: verified')
         # Each fsbench already fsyncs before reporting verified; BusyBox sync
         # is not in the reviewed applet set.
         return

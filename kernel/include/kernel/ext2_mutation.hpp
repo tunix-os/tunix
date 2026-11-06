@@ -13,6 +13,7 @@ struct MutationWorkspace {
     struct Page {
         uint32_t block;
         bool dirty;
+        bool fresh; ///< Unreachable newly allocated block: persist before metadata publication.
         uint8_t data[4096];
     } pages[capacity];
 
@@ -23,6 +24,8 @@ struct MutationWorkspace {
 
     HashEntry hash_entries[513];              ///< One full 4-KiB leaf plus its pending insertion.
     uint8_t index_old[4096], index_new[4096]; ///< Split scratch, never kernel-stack arrays.
+    uint32_t retired[64]{};
+    unsigned retired_count = 0; ///< Freed in this edit: cannot be reused before its fence.
     unsigned used = 0;
     // Attribute reconstruction stays off the small kernel stack.
     uint8_t attribute_old[4096], attribute_new[4096];
@@ -50,7 +53,11 @@ public:
         return volume_;
     }
 
-    long write(Inode&, uint64_t, const void*, size_t, uint32_t now, bool reserved = false);
+    /// At most 16 filesystem blocks per edit. Growth is durable; pure overwrites
+    /// may defer only with Writer::defer_data and without synchronous=true.
+    /// Privilege removal may update the inode even if subsequent staging fails.
+    long write(Inode&, uint64_t, const void*, size_t, uint32_t now, bool reserved = false,
+               bool synchronous = false);
     long truncate(Inode&, uint64_t, uint32_t now);
     long create(Inode& parent, const char*, uint16_t mode, uint32_t uid, uint32_t gid, uint32_t now,
                 Inode& output, const char* target = nullptr, unsigned umask = 0);
@@ -71,11 +78,13 @@ private:
     Writer writer_{};
     MutationWorkspace* work_ = nullptr;
     long failure_ = 0;
-    bool mounted_ = false, active_ = false;
+    bool mounted_ = false, active_ = false, pending_data_ = false;
+    uint32_t allocation_group_ = 0, allocation_preferred_ = UINT32_MAX;
+    uint32_t allocation_hint_[group_limit]{}; // Advisory only; bitmap always revalidated.
     long read(uint64_t, void*, size_t) const;
-    long stage(uint32_t, uint8_t*&, bool dirty = false);
+    long stage(uint32_t, uint8_t*&, bool dirty = false, bool initialize = false);
     long patch(uint64_t, const void*, size_t);
-    long commit();
+    long commit(bool durable = true);
     long fail(long);
     long counts(uint32_t group, int blocks, int inodes, int directories = 0);
     long allocate_block(uint32_t group, uint32_t&, bool reserved);

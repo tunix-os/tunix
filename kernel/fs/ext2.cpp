@@ -443,7 +443,16 @@ long Volume::read(const Inode& node, uint64_t offset, void* output, size_t count
         if (auto error = map(node, offset / block_bytes_, physical))
             return error;
         const auto within = offset % block_bytes_;
-        const size_t size = count < block_bytes_ - within ? count : block_bytes_ - within;
+        size_t size = count < block_bytes_ - within ? count : block_bytes_ - within;
+        for (unsigned run = 1; run < 16 && size < count; ++run) {
+            uint32_t next;
+            if (auto error = map(node, offset / block_bytes_ + run, next))
+                return error;
+            if (physical ? next != physical + run : next != 0)
+                break;
+            const auto amount = count - size < block_bytes_ ? count - size : block_bytes_;
+            size += amount;
+        }
         if (physical) {
             if (auto error = bytes(uint64_t(physical) * block_bytes_ + within, out, size))
                 return error;

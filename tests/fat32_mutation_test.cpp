@@ -13,6 +13,11 @@ struct Disk {
     int remaining = -1;
     bool poisoned = false;
     unsigned syncs = 0;
+    bool defer = false;
+    long fence_error = 0;
+    size_t largest_read = 0;
+    uint64_t watched_start = 0, watched_end = 0;
+    bool data_fenced = false, metadata_seen = false;
 
     partition::Writer writer() {
         const uint32_t sector = bytes[11] | uint32_t(bytes[12]) << 8;
@@ -21,6 +26,8 @@ struct Disk {
                      auto& d = *static_cast<Disk*>(p);
                      if (off > d.bytes.size() || n > d.bytes.size() - off)
                          return false;
+                     if (n > d.largest_read)
+                         d.largest_read = n;
                      std::memcpy(out, d.bytes.data() + off, n);
                      return true;
                  }},
@@ -33,14 +40,24 @@ struct Disk {
                         --d.remaining;
                     if (off > d.bytes.size() || n > d.bytes.size() - off)
                         return -TU_EIO;
+                    if (d.watched_end && off < d.watched_end && off + n > d.watched_start) {
+                        assert(d.data_fenced); // Fresh cluster bytes precede FAT reachability.
+                        d.metadata_seen = true;
+                    }
                     std::memcpy(d.bytes.data() + off, in, n);
                     return 0;
                 },
                 [](void* p) -> long {
-                    ++static_cast<Disk*>(p)->syncs;
-                    return 0;
+                    auto& d = *static_cast<Disk*>(p);
+                    if (!d.fence_error)
+                        d.data_fenced = true;
+                    ++d.syncs;
+                    return static_cast<Disk*>(p)->fence_error;
                 },
-                [](void* p, long) { static_cast<Disk*>(p)->poisoned = true; }};
+                [](void* p, long) { static_cast<Disk*>(p)->poisoned = true; },
+                nullptr,
+                nullptr,
+                defer};
     }
 };
 
@@ -105,6 +122,47 @@ int main(int argc, char** argv) {
     assert(!reopened.lookup(reopened.root(), "persist.txt", found));
     assert(!reopened.read(found, 0, bytes.data(), sizeof(data) - 1));
     assert(!std::memcmp(bytes.data(), data, sizeof(data) - 1));
+    {
+        Disk buffered{disk.bytes};
+        buffered.defer = true;
+        auto scratch = std::make_unique<fat32::MutationWorkspace>();
+        fat32::Mutator m;
+        assert(!m.open(buffered.writer(), *scratch));
+        auto parent = m.volume().root();
+        fat32::Entry batched;
+        assert(!m.create(parent, "batch-test", false, now, batched));
+        std::vector<uint8_t> data(65536), result(65536);
+        for (size_t i = 0; i < data.size(); ++i)
+            data[i] = uint8_t(i ^ (i >> 8));
+        const auto sector = buffered.bytes[11] | uint32_t(buffered.bytes[12]) << 8;
+        const auto reserved = buffered.bytes[14] | uint32_t(buffered.bytes[15]) << 8;
+        const auto fat_sectors = buffered.bytes[36] | uint32_t(buffered.bytes[37]) << 8 |
+                                 uint32_t(buffered.bytes[38]) << 16 |
+                                 uint32_t(buffered.bytes[39]) << 24;
+        buffered.watched_start = uint64_t(reserved) * sector;
+        buffered.watched_end = buffered.watched_start +
+                               uint64_t(buffered.bytes[16]) * fat_sectors * sector;
+        buffered.data_fenced = false;
+        for (unsigned i = 0; i < 4; ++i)
+            assert(m.write(batched, uint64_t(i) * data.size(), data.data(), data.size(), now) ==
+                   long(data.size()));
+        assert(buffered.metadata_seen);
+        buffered.watched_end = 0;
+        // Cross multiple coalesced runs from an unaligned offset.
+        std::vector<uint8_t> unaligned(170003);
+        assert(!m.volume().read(batched, 17, unaligned.data(), unaligned.size()));
+        for (size_t i = 0; i < unaligned.size(); ++i)
+            assert(unaligned[i] == data[(i + 17) % data.size()]);
+        const auto before_sync = buffered.syncs;
+        data[0] ^= 0xff;
+        assert(m.write(batched, 0, data.data(), data.size(), now) == long(data.size()));
+        assert(buffered.syncs == before_sync && !m.sync() && buffered.syncs == before_sync + 1);
+        assert(m.write(batched, 0, data.data(), data.size(), now, true) == long(data.size()));
+        assert(buffered.syncs == before_sync + 2);
+        assert(m.write(batched, 0, data.data(), 1, now) == 1);
+        buffered.fence_error = -TU_EIO;
+        assert(m.sync() == -TU_EIO && buffered.poisoned && m.close() == -TU_EIO);
+    }
     // A late publishing error is sticky and never writes a clean shutdown flag.
     fat32::Mutator failed;
     assert(!failed.open(disk.writer(), *work));

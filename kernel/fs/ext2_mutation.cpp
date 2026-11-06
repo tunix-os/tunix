@@ -34,12 +34,14 @@ public:
     explicit Edit(Mutator& m) : m_(m) {
         m_.active_ = true;
         m_.work_->used = 0;
+        m_.work_->retired_count = 0;
     }
 
     ~Edit() {
         m_.volume_.invalidate_indexes(); // Discard proofs of uncommitted staged bytes too.
         m_.active_ = false;
         m_.work_->used = 0;
+        m_.work_->retired_count = 0;
     }
 
 private:
@@ -55,6 +57,8 @@ long Mutator::fail(long error) {
 }
 
 long Mutator::read(uint64_t offset, void* output, size_t count) const {
+    if (!active_)
+        return writer_.reader.read(writer_.reader.context, offset, output, count) ? 0 : -TU_EIO;
     auto* out = static_cast<uint8_t*>(output);
     const auto block_bytes = volume_.block_bytes_;
     while (count) {
@@ -77,7 +81,7 @@ long Mutator::read(uint64_t offset, void* output, size_t count) const {
     return 0;
 }
 
-long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty) {
+long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initialize) {
     if (dirty)
         volume_.invalidate_indexes();
     if (!active_ || block >= volume_.blocks_)
@@ -91,11 +95,13 @@ long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty) {
     if (work_->used == MutationWorkspace::capacity)
         return -TU_E2BIG;
     auto& page = work_->pages[work_->used];
-    if (!writer_.reader.read(writer_.reader.context, uint64_t(block) * volume_.block_bytes_,
+    if (!initialize &&
+        !writer_.reader.read(writer_.reader.context, uint64_t(block) * volume_.block_bytes_,
                              page.data, volume_.block_bytes_))
         return -TU_EIO;
     page.block = block;
     page.dirty = dirty;
+    page.fresh = initialize;
     ++work_->used;
     output = page.data;
     return 0;
@@ -121,43 +127,62 @@ long Mutator::patch(uint64_t offset, const void* input, size_t count) {
     return 0;
 }
 
-long Mutator::commit() {
-    if (writer_.begin_edit)
-        if (auto error = writer_.begin_edit(writer_.context, work_->used))
-            return fail(error); // This mutator cannot roll back its prepared in-memory state.
+long Mutator::commit(bool durable) {
+    // Retire older overwrite data before publishing allocation, free-space,
+    // permission or namespace changes that could expose/reuse those bytes.
+    if (durable && pending_data_) {
+        if (auto error = writer_.sync(writer_.context))
+            return fail(error);
+        pending_data_ = false;
+        ++diagnostics_.fences;
+    }
+    bool fresh = false;
+    for (unsigned i = 0; i < work_->used; ++i)
+        fresh |= work_->pages[i].dirty && work_->pages[i].fresh;
+    // New data and indirect/xattr blocks are unreachable until the second pass
+    // publishes bitmaps and existing inode/tree links. Both passes are bounded.
+    for (unsigned pass = fresh ? 0 : 1; pass < 2; ++pass) {
+        if (writer_.begin_edit)
+            if (auto error = writer_.begin_edit(writer_.context, work_->used))
+                return fail(error); // This mutator cannot roll back its prepared in-memory state.
 
-    struct Publication {
-        partition::Writer& writer;
-        bool held;
+        struct Publication {
+            partition::Writer& writer;
+            bool held;
 
-        void finish() {
-            if (held) {
-                writer.end_edit(writer.context);
-                held = false;
+            void finish() {
+                if (held) {
+                    writer.end_edit(writer.context);
+                    held = false;
+                }
+            }
+
+            ~Publication() {
+                finish();
+            }
+        } publication{writer_, writer_.begin_edit != nullptr};
+
+        for (unsigned i = 0; i < work_->used; ++i) {
+            const auto& page = work_->pages[i];
+            if (page.dirty && page.fresh == (pass == 0)) {
+                ++diagnostics_.committed_pages;
+                if (auto error =
+                        writer_.write(writer_.context, uint64_t(page.block) * volume_.block_bytes_,
+                                      page.data, volume_.block_bytes_))
+                    return fail(error);
             }
         }
-
-        ~Publication() {
-            finish();
+        // Every bounded edit reaches the media before the next allocation batch.
+        // This also prevents large truncate/orphan reclamation from filling the cache.
+        publication.finish();
+        if (pass == 1 && !fresh && !durable && writer_.defer_data) {
+            pending_data_ = true;
+            return 0;
         }
-    } publication{writer_, writer_.begin_edit != nullptr};
-
-    for (unsigned i = 0; i < work_->used; ++i) {
-        const auto& page = work_->pages[i];
-        if (page.dirty) {
-            ++diagnostics_.committed_pages;
-            if (auto error =
-                    writer_.write(writer_.context, uint64_t(page.block) * volume_.block_bytes_,
-                                  page.data, volume_.block_bytes_))
-                return fail(error);
-        }
+        ++diagnostics_.fences;
+        if (auto error = writer_.sync(writer_.context))
+            return fail(error);
     }
-    // Every bounded edit reaches the media before the next allocation batch.
-    // This also prevents large truncate/orphan reclamation from filling the cache.
-    publication.finish();
-    ++diagnostics_.fences;
-    if (auto error = writer_.sync(writer_.context))
-        return fail(error);
     return 0;
 }
 
@@ -192,6 +217,8 @@ long Mutator::sync() {
     if (!mounted_ || active_)
         return -TU_EINVAL;
     const auto error = writer_.sync(writer_.context);
+    if (!error)
+        pending_data_ = false;
     return error && error != -TU_EAGAIN ? fail(error) : error;
 }
 
@@ -212,7 +239,7 @@ long Mutator::close() {
 }
 
 long Mutator::counts(uint32_t group, int blocks, int inodes, int directories) {
-    uint8_t super[1024], descriptor[32];
+    uint8_t super[20], descriptor[32];
     const auto where = uint64_t(volume_.first_ + 1) * volume_.block_bytes_ + uint64_t(group) * 32;
     if (read(1024, super, sizeof(super)) || read(where, descriptor, sizeof(descriptor)))
         return -TU_EIO;
@@ -239,9 +266,17 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
         return -TU_EIO;
     if (u32(super + 12) <= (reserved ? 0 : u32(super + 8)))
         return -TU_ENOSPC;
+    const auto starting = preferred == allocation_preferred_ ? allocation_group_ : preferred;
     for (unsigned n = 0; n < volume_.group_count_; ++n) {
         ++diagnostics_.allocation_groups;
-        const auto group = (preferred + n) % volume_.group_count_;
+        const auto group = (starting + n) % volume_.group_count_;
+        uint8_t free_count[2];
+        const auto descriptor =
+            uint64_t(volume_.first_ + 1) * volume_.block_bytes_ + uint64_t(group) * 32;
+        if (read(descriptor + 12, free_count, sizeof(free_count)))
+            return -TU_EIO;
+        if (!u16(free_count))
+            continue; // A full group needs no bitmap scan.
         const auto start = volume_.first_ + uint64_t(group) * volume_.per_group_;
         const auto limit = start + volume_.per_group_ < volume_.blocks_ ? volume_.per_group_
                                                                         : volume_.blocks_ - start;
@@ -250,11 +285,28 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
         if (read(uint64_t(volume_.groups_[group].block_bitmap) * volume_.block_bytes_, bits,
                  volume_.block_bytes_))
             return -TU_EIO;
-        for (uint32_t bit = 0; bit < limit; ++bit) {
-            ++diagnostics_.allocation_bits;
-            if (bits[bit / 8] & (1u << (bit % 8)))
+        const auto hint = allocation_hint_[group] < limit ? allocation_hint_[group] : 0;
+        // Scan bytes, skipping fully allocated runs; ctz lowers to the baseline
+        // bit-scan instruction and is called only with a nonzero candidate mask.
+        for (uint32_t scan = 0; scan < limit;) {
+            const auto bit_at = (hint + scan) % limit;
+            const auto span = (8 - bit_at % 8 < limit - bit_at) ? 8 - bit_at % 8 : limit - bit_at;
+            const auto remaining = limit - scan;
+            const auto width = span < remaining ? span : remaining;
+            const auto mask = unsigned((~bits[bit_at / 8] >> (bit_at % 8)) & ((1u << width) - 1));
+            diagnostics_.allocation_bits += width;
+            scan += width;
+            if (!mask)
                 continue;
+            const uint32_t bit = bit_at + unsigned(__builtin_ctz(mask));
             const auto block = uint32_t(start + bit);
+            bool retiring = false;
+            for (unsigned i = 0; i < work_->retired_count; ++i)
+                retiring |= work_->retired[i] == block;
+            if (retiring) {
+                scan -= width - (bit - bit_at + 1);
+                continue; // Existing disk references retire only with this edit's fence.
+            }
             const auto& g = volume_.groups_[group];
             if (block == volume_.resize_indirect_ || block < g.prefix_end ||
                 block == g.block_bitmap || block == g.inode_bitmap ||
@@ -267,10 +319,13 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
             if (auto error = counts(group, -1, 0))
                 return error;
             uint8_t* data;
-            if (auto error = stage(block, data, true))
+            if (auto error = stage(block, data, true, true))
                 return error;
             for (unsigned i = 0; i < volume_.block_bytes_; ++i)
                 data[i] = 0;
+            allocation_group_ = group;
+            allocation_preferred_ = preferred;
+            allocation_hint_[group] = bit + 1 < limit ? bit + 1 : 0;
             output = block;
             return 0;
         }
@@ -279,6 +334,8 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
 }
 
 long Mutator::free_block(uint32_t block) {
+    if (work_->retired_count == 64)
+        return -TU_E2BIG;
     if (auto error = volume_.allocated(block))
         return error;
     const auto group = (block - volume_.first_) / volume_.per_group_;
@@ -291,6 +348,9 @@ long Mutator::free_block(uint32_t block) {
     value &= ~(1u << (bit % 8));
     if (auto error = patch(offset, &value, 1))
         return error;
+    work_->retired[work_->retired_count++] = block;
+    allocation_preferred_ = UINT32_MAX;
+    allocation_hint_[group] = bit;
     return counts(group, 1, 0);
 }
 
@@ -378,7 +438,7 @@ long Mutator::ensure(Inode& node, uint64_t logical, uint32_t& result, bool reser
 }
 
 long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t bytes,
-                    uint32_t now, bool reserved) {
+                    uint32_t now, bool reserved, bool synchronous) {
     if (failure_)
         return failure_;
     if (!mounted_ || active_ || (!source && bytes))
@@ -387,10 +447,14 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
         return -TU_EINVAL;
     if (original.flags & ~0xc0u)
         return -TU_ENOTSUP;
-    if (bytes > volume_.block_bytes_ || offset > INT64_MAX || bytes > INT64_MAX - offset)
+    if (bytes > 16 * volume_.block_bytes_ || offset > INT64_MAX || bytes > INT64_MAX - offset)
         return -TU_EFBIG;
     if (!bytes)
         return 0;
+    if (original.mode & 06000u)
+        if (auto error = metadata(original, original.mode & ~06000u, original.uid, original.gid,
+                                  original.atime, original.mtime, now))
+            return error; // Persist privilege removal before any replacement file data.
     Edit edit(*this);
     Inode node = original;
     // An imported file's last allocated block may contain stale bytes after EOF.
@@ -429,7 +493,9 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
     node.mtime = node.ctime = now;
     if (auto error = store(node))
         return error;
-    if (auto error = commit())
+    const bool durable = synchronous || node.size != original.size ||
+                         node.sectors != original.sectors || (original.mode & 06000u);
+    if (auto error = commit(durable))
         return error;
     original = node;
     return long(bytes);

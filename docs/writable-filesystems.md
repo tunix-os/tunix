@@ -101,8 +101,22 @@ Modification timestamps are stored as UTC with FAT's two-second precision and
 
 Each bounded mutation stages changes privately before publication. ext2 stages
 at most 64 filesystem blocks; FAT stages at most 64 4-KiB pages. Allocation and
-reclamation split larger work into bounded edits. Each published edit flushes
-through the shared cache and SATA FLUSH CACHE EXT. A boot-started background
+reclamation split larger work into bounded edits. Ext2 writes stage up to sixteen
+filesystem blocks per edit; FAT32 writes accept up to 64 KiB and use geometry-bounded
+growth batches. Ext2 uses per-group allocation cursors and byte/bit-scan skipping;
+FAT keeps checked chain cursors, invalidated by chain mutation.
+
+New allocations have a data-before-metadata fence: final new-block/cluster bytes
+are durable before existing metadata makes them reachable. A block freed within
+an edit cannot be reused until that edit commits. FAT publishes exact new-cluster
+byte ranges, preserving neighboring metadata when clusters share physical pages.
+Allocation, growth, reclamation, permission and namespace changes remain
+synchronous. Ext2 durably removes setuid/setgid bits before replacing file data.
+Pure overwrites may return with dirty data and timestamps, using the bounded cache
+writeback machinery. `FS_SYNC=1` keeps all writes synchronous for diagnostics.
+`O_SYNC` and `O_DSYNC` request full durability for that open description; `F_SETFL`
+preserves those open-time flags. Both currently use the stronger whole-medium
+fence, including metadata. Successful close of an ordinary FD is not fsync. A boot-started background
 worker considers one backing object per 10 ms iteration, with bounded 128-page
 flush batches and epoch revalidation outside the cache index lock. Reserved cache/request
 resources remain available for writeback. Dirty versions survive concurrent flush.

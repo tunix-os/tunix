@@ -2185,8 +2185,15 @@ Read `docs/vm-cache.md` and `docs/storage-benchmark.md` before changing cache
 ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the
 approved staged plan (outside Doxygen). V3/V4 add 16-page range I/O, bounded
 readahead and background writeback, dirty reservation/throttling and paired
-filesystem publication gates. Retain canonical physical identity for ext2/FAT32;
-per-edit commits remain synchronous until V5. Internal range contents locks use
+filesystem publication gates. Retain canonical physical identity for ext2/FAT32
+through V5; the user approved moving inode-data ownership migration to V6, with
+file-backed mmap and sub-page alias retirement.
+V5 batches up to sixteen ext2 blocks / 64-KiB FAT writes. Pure overwrites can defer
+fences; allocation/growth, namespace and security edits remain synchronous. New
+allocation bytes precede reachability metadata; freed-in-edit blocks cannot be
+reused in that edit. `FS_SYNC=1` forces synchronous diagnostics; open-time
+O_SYNC/O_DSYNC are retained across F_SETFL. Preserve privilege-bit removal before
+replacement data, and invalidate FAT chain hints on every relevant mutation. Internal range contents locks use
 increasing page order; public leases must not nest. Drain speculative work before
 media-view retirement, and never synchronize while holding a publication gate.
 Do not introduce an incoherent inode cache or claim file-backed mmap support. `benchmark-storage`

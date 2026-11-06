@@ -1,7 +1,8 @@
 # VM, page cache and storage performance plan
 
 Approved scope: build a shared kernel VM/page-cache and writeback foundation,
-then adapt ext2 and FAT32. V0--V2 were reviewed; V3 and V4 are now approved together.
+then adapt ext2 and FAT32. V0--V5 are complete. Resident inode-data ownership
+migration is explicitly deferred to V6.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
 ## Architecture and contracts
@@ -37,7 +38,7 @@ and durable completion are distinct. Metadata eligibility follows filesystem
 persistence dependencies; batching is not a journal or power-loss atomicity.
 Uncertain writes retain backing and sticky errors, with no automatic replay.
 
-Ultimately ordinary buffered writes may return before media durability; fsync,
+Pure buffered overwrites may return before media durability; fsync,
 fdatasync, synchronous-open modes and shutdown provide explicit durability.
 Retain synchronous mode for diagnostics. Initially keep immediate allocation;
 delayed allocation, journaling, swap and general device recovery are separate.
@@ -52,7 +53,7 @@ delayed allocation, journaling, swap and general device recovery are separate.
 | V3 | Bounded multi-page requests, adjacent-I-O merging, asynchronous completion and adaptive readahead. Respect DMA lifetimes, transfer limits, flush ordering and reserved progress capacity. |
 | V4 | Bounded dirty writeback, throttling, synchronization/error reporting and filesystem dependency gates. Preserve newer dirty versions and retain uncertain backing. |
 | V5 | ext2/FAT32 integration, sequential allocation hints, bitmap scans, contiguous runs and bounded metadata batching. Preserve ACLs, metadata protection and executable leases. |
-| V6 | File-backed mmap, reverse mappings, truncate/shootdown and mapped-page reclaim. Qualify shared coherence and private COW. |
+| V6 | Coherent inode-data ownership migration, file-backed mmap, reverse mappings, truncate/shootdown and mapped-page reclaim. Qualify shared coherence and private COW. |
 | V7 | Finer per-inode/allocation-group concurrency, demand-paged executable integration and measured tuning. |
 
 Run host production-code tests plus sequential KVM functional profiles. VM/wait
@@ -69,8 +70,8 @@ Before V0, the cache had 128 embedded 4-KiB entries and eight metadata-reserved
 slots, a global index lock, per-entry contents locks, versioned dirty tracking,
 exclusive writable-media epochs and a background writeback worker. Writable
 ext2/FAT32 share a physical device cache. Executable pages fault from immutable
-full-file snapshots. V0--V4 preserve those identities during migration; file-backed user VM and
-deferred filesystem transaction commits remain separate stages.
+full-file snapshots. V0--V5 preserve those identities during migration; file-backed user VM remains
+a separate stage. Structural edits still commit synchronously.
 
 References: [Tunix cache foundations](vfs-foundations.md),
 [writable filesystems](writable-filesystems.md), [block I/O](storage.md),
@@ -88,8 +89,8 @@ buffered reads used by both partition view types. Writes remain synchronous.
 Kernel ownership tests include concurrent fill, OOM, budget refusal, frame return,
 cross-page reads and writeback larger than the original pool.
 
-The physical cache remains canonical through this checkpoint. V5 owns migration
-to inode-based data caching; V6 owns file-backed mmap. Descriptor index sharding,
+The physical cache remains canonical through this checkpoint. The approved V5 scope keeps physical identity; V6 owns coordinated
+inode-data migration and file-backed mmap. Descriptor index sharding,
 large folios, general cold-cache controls and latency distributions remain later
 measured extensions. The bounded short global index lock is retained for now;
 batching its flush scans removed the first expanded-cache performance regression.
@@ -108,5 +109,22 @@ publication gates; version-safe fences and sticky error retention. Ext2/FAT32
 use the gates while retaining synchronous per-edit commits.
 
 Contracts and limits are in docs/vm-cache.md; measurements and validation evidence
-are in docs/storage-benchmark.md. V5 still owns cross-edit filesystem batching,
-allocation improvements and coherent inode-data migration. V6/V7 remain pending.
+are in docs/storage-benchmark.md. V5 implements filesystem batching and allocation improvements; V6 owns coherent
+inode-data migration. V6/V7 remain pending.
+
+
+## V5 implementation checkpoint
+
+Implemented: larger bounded write staging, ext2 group allocation hints/bit scans,
+contiguous backend reads, FAT chain cursors, full-page replacement without a
+read-before-write, deferred pure overwrites, open-time synchronous flags and
+FS_SYNC diagnostics. Newly allocated data is fenced before reachability metadata;
+structural edits drain pending overwrites, and ext2 privilege-bit removal is
+fenced before replacement data. Disk-full rollback and delayed-error tests are
+part of the host mutation suites. Qualification and pinned AHCI/NVMe comparisons
+are recorded in [storage benchmarks](storage-benchmark.md).
+
+Approved scope adjustment: retain the canonical physical cache through V5.
+Inode-keyed resident-data migration moves to V6, together with file-backed mmap,
+sub-page ownership for 1/2-KiB ext2 blocks and FAT clusters, and coordinated
+physical-alias retirement. Do not introduce an independently writable inode cache.
