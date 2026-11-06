@@ -12,10 +12,20 @@ struct Group {
     uint32_t block_bitmap, inode_bitmap, table, prefix_end;
 };
 
+/** Advisory windows, protected by the owning allocation-group lease (or the
+ * legacy exclusive mutator). No bitmap bits, quota or persistent claims are
+ * reserved. Collisions and low-space fallback may evict a hint at any time. */
+struct AllocationWindows {
+    struct Window {
+        uint32_t inode = 0, first = 0, next = 0, end = 0;
+    } slots[8]{};
+};
+
 struct Workspace {
     Group groups[group_limit];
     uint64_t validated
         [64]{}; ///< Committed-directory proofs; structural edits invalidate only their directory.
+    AllocationWindows reservations[group_limit]; ///< Shared across operation-local sessions.
     uint8_t scratch[4096]; // Open-time only; ordinary concurrent reads use local scratch.
 };
 
@@ -27,6 +37,7 @@ struct Inode {
     uint32_t blocks[15]{};
     char inline_link[60]{};
     bool fast_link = false;
+    uint32_t allocation_group = UINT32_MAX; ///< In-memory locality hint; never encoded on disk.
     security::PosixAcl access, defaults;
 };
 

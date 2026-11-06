@@ -1,7 +1,7 @@
 # VM, page cache and storage performance plan
 
 Approved scope: build a shared kernel VM/page-cache and writeback foundation,
-then adapt ext2 and FAT32. V0--V9 are complete; remaining limits and measured results are recorded below.
+then adapt ext2 and FAT32. V0--V10 are complete; remaining limits and measured results are recorded below.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
 ## Architecture and contracts
@@ -296,3 +296,31 @@ truncate timing modes; its times are not pinned performance comparisons. The
 e2fsck once independent bulk verification passed for every retained file. Hashes
 are in build/storage-v9-reclaim/independent-readback.json. The bulk verifier is
 now regression-tested against an independent bytewise oracle and corruption.
+
+### V10 implementation and qualification
+
+Common range layout proofs and write preparation now serve ext2 and FAT32. Growth
+retires affected pages rather than the whole inode cache. Ext2 uses mount-owned,
+group-protected advisory windows, persistent inode group hints, contiguous data
+run allocation and a bounded staged-page hash. `fs.ext2.reservation_blocks` selects
+0–256 blocks, default 64. Allocation remains immediate and transactional; no new
+crash/recovery policy or asynchronous allocation has been introduced.
+
+The full host suite, mutation/concurrency/index tests, live indexed 1-KiB ext2
+and FAT32 mapping/persistence, and required MWAITX/AUTO/masked service profiles
+pass. Independent e2fsck/fsck.fat and exact readback qualify committed bytes.
+Interleaved eight-block files have seven discontinuities with windows disabled
+and none with 64/256-block windows. A sixteen-block write needs two allocation
+group scans, including its indirect block. Tests cover unaligned seventeen-block
+writes, low-space rollback and concurrent independent-session window use.
+
+The pinned AHCI/KVM 4-GiB workload completes normally, including offline byte
+verification: write+fsync 27.56--28.64 s, reads 13.44--13.88 s, unlink 0.260 s.
+The earlier V9 sample was 29.33--29.94 s, 14.70--15.15 s and 0.282 s respectively;
+this is a historical VM comparison, not a controlled Linux/FreeBSD or native-device
+claim. Artifacts, effective controls and verified affinity are in build/storage-v10.
+See ext2.md, vm-cache.md and storage-benchmark.md for contracts and evidence.
+Writable-root UEFI reboot/shutdown/power-button tests and the pinned NVMe
+8-MiB lifecycle workload also pass exact readback and e2fsck.
+V11--V14 remain separate stages; metadata durability and domain lock scope have
+not been weakened to obtain these results.

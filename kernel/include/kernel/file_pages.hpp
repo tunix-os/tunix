@@ -91,6 +91,17 @@ struct Source {
     bool dead = false; ///< Final unlinked owner only: no future byte observer or retry.
     void initialize(Domain&, vfs::Node&, void*, uint64_t, long (*)(void*, uint64_t, Layout&),
                     long (*)(void*, uint64_t, const uint8_t*, size_t));
+    /** Resolve 1--16 logical pages under exclusive Domain and backend admission.
+     * Results are borrowed proofs valid only until admission is dropped or a
+     * layout mutation begins. On error the entire output is unusable. Holes are
+     * explicit empty layouts; page-I/O backends retain the one-page callback. */
+    long map_range(uint64_t first, unsigned count, Layout* output);
+    /** Prepare coherent byte writes without allocating filesystem storage.
+     * Retire only affected layouts for growth/hole fill; retain canonical pages
+     * for overwrites. Caller copies input before admission, then calls its
+     * transactional backend and publishes size only for committed bytes. Failure
+     * leaves existing data durable and permits retry; no allocation to cancel. */
+    long prepare_write(uint64_t offset, size_t bytes);
     long acquire(uint64_t page, cache::Lease&); ///< Domain held; read/fill canonical data.
     long
     read(uint64_t offset, void*,
@@ -102,6 +113,7 @@ struct Source {
      * Retained pages outside the range must keep their existing storage mappings. */
     long retire_range(uint64_t first, uint64_t count);
     long discard(); ///< Domain held; shootdown, flush, alias retirement.
-    void destroy(bool abandon_unlinked_data = false); ///< No mappings remain; called before destroying the enclosing inode.
+    void destroy(bool abandon_unlinked_data =
+                     false); ///< No mappings remain; called before destroying the enclosing inode.
 };
 }

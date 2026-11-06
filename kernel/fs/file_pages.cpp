@@ -487,6 +487,51 @@ long Source::acquire(uint64_t page, cache::Lease& lease) {
     return error;
 }
 
+long Source::map_range(uint64_t first, unsigned count, Layout* output) {
+    if (!output || !count || count > 16 || first > UINT64_MAX / 4096 ||
+        first >= (size / 4096 + bool(size % 4096)) ||
+        count > (size / 4096 + bool(size % 4096)) - first)
+        return -TU_EINVAL;
+    for (unsigned i = 0; i < count; ++i) {
+        if (auto error = layout(context, first + i, output[i]))
+            return error;
+        if (!output[i].valid())
+            return -TU_EIO;
+    }
+    return 0;
+}
+
+long Source::prepare_write(uint64_t offset, size_t bytes) {
+    if (offset > INT64_MAX || bytes > INT64_MAX - offset)
+        return -TU_EFBIG;
+    if (!bytes)
+        return 0;
+    const auto first = offset / 4096, last = (offset + bytes - 1) / 4096;
+    bool relayout = offset > size || bytes > size - offset;
+    for (auto page = first; !relayout && page <= last; ++page) {
+        Layout result;
+        if (auto error = map_range(page, 1, &result))
+            return error;
+        unsigned covered = 0;
+        for (unsigned i = 0; i < result.count; ++i)
+            covered += result.extents[i].bytes;
+        const auto valid = size - page * 4096 < 4096 ? size - page * 4096 : 4096;
+        relayout = covered < valid;
+    }
+    if (relayout) {
+        // A sparse extension can also zero the former EOF tail. Preserve every
+        // earlier page, but withdraw that tail before publishing its new bytes.
+        const auto begin = offset > size ? size / 4096 : first;
+        return retire_range(begin, last - begin + 1);
+    }
+    for (auto page = first; page <= last; ++page) {
+        cache::Lease lease;
+        if (auto error = acquire(page, lease))
+            return error;
+    }
+    return 0;
+}
+
 namespace {
 // Resolve a bounded logical run while the domain excludes extent changes. Warm
 // only fully allocated, contiguous pages: holes and sub-page discontinuities
@@ -503,14 +548,17 @@ void warm_run(Source& source, uint64_t first, unsigned maximum) {
     domain.prepared_source = &source;
     domain.prepared_first = first;
     domain.prepared_count = 0;
+    const auto remaining = first < source.size / 4096 ? source.size / 4096 - first : 0;
+    if (maximum > remaining)
+        maximum = unsigned(remaining);
+    if (!maximum || source.map_range(first, maximum, domain.prepared_layouts))
+        return;
     unsigned pages = 0;
     for (; pages < maximum; ++pages) {
         const auto page = first + pages;
         if (page >= source.size / 4096 || find(source, page))
             break;
-        Layout layout;
-        if (source.layout(source.context, page, layout) || !layout.valid())
-            break;
+        const auto& layout = domain.prepared_layouts[pages];
         unsigned covered = 0;
         bool contiguous = true;
         for (unsigned i = 0; i < layout.count; ++i) {
@@ -527,7 +575,6 @@ void warm_run(Source& source, uint64_t first, unsigned maximum) {
         }
         if (!contiguous || covered != 4096)
             break;
-        domain.prepared_layouts[pages] = layout;
         domain.prepared_count = pages + 1;
     }
     if (pages > 1 && !(start % 4096))

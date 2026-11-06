@@ -53,6 +53,17 @@ extern "C" void tuning_tests() {
     check(tunix_sysctl(&r) == -1 && errno == ERANGE);
     r.value = reclaim_original;
     check(!tunix_sysctl(&r));
+    r = request(TU_SYSCTL_READ, "fs.ext2.reservation_blocks");
+    check(!tunix_sysctl(&r) && r.minimum == 0 && r.maximum == 256 && !strcmp(r.unit, "blocks"));
+    const auto reservation_original = r.value;
+    r = request(TU_SYSCTL_WRITE, "fs.ext2.reservation_blocks");
+    r.value = 0;
+    check(!tunix_sysctl(&r));
+    r.value = 257;
+    r.flags = 0;
+    check(tunix_sysctl(&r) == -1 && errno == ERANGE);
+    r.value = reservation_original;
+    check(!tunix_sysctl(&r));
     r = request(TU_SYSCTL_WRITE, "vm.ext2_peak_publishers");
     check(tunix_sysctl(&r) == -1 && errno == EPERM);
     auto* protected_request = static_cast<tunix_sysctl_request*>(

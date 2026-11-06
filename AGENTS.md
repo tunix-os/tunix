@@ -2267,3 +2267,18 @@ once per operation (default/max 4096); never discard the retired ledger before i
 fence. Run test-ext2-reclaim-large/fragmented, mutation/concurrency/index tests,
 live ext2/FAT32 and service wait profiles after ownership changes. Host large-file
 fixtures count fences but do not emulate their device latency.
+
+
+## V10 allocation and range preparation
+
+Read docs/ext2.md and docs/vm-cache.md before changing Source::map_range or
+prepare_write. Layout proofs expire with admission; prepare only after user copy,
+then publish committed backend results. Growth retires affected pages and the old
+EOF tail, preserving earlier residency. Ext2 reservation windows are advisory,
+mount-owned and protected by their allocation-group lease. Always revalidate the
+bitmap; collisions, rollback and inode reuse do not confer storage ownership.
+Keep near-full fallback, reserved-block accounting and fresh-data ordering.
+fs.ext2.reservation_blocks is sampled per bounded write (0 disables data hints).
+Run host mutation/concurrency/index, live ext2/FAT32, service wait profiles and
+independent fsck/readback after changes. Pinned VM measurements are not native
+hardware performance qualification.

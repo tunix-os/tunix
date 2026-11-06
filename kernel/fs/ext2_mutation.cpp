@@ -38,6 +38,8 @@ public:
         m_.volume_.invalidate_indexes();
         m_.active_ = true;
         m_.work_->used = 0;
+        for (auto& slot : m_.work_->page_index)
+            slot = 0;
         m_.work_->retired_count = m_.work_->retired_blocks = 0;
         m_.block_delta_ = m_.inode_delta_ = 0;
         m_.reserved_allocation_ = false;
@@ -181,10 +183,9 @@ long Mutator::read(uint64_t offset, void* output, size_t count) const {
         const auto within = offset % block_bytes;
         const auto amount = count < block_bytes - within ? count : block_bytes - within;
         const uint8_t* staged = nullptr;
-        if (active_)
-            for (unsigned i = 0; i < work_->used; ++i)
-                if (work_->pages[i].block == offset / block_bytes)
-                    staged = work_->pages[i].data;
+        const auto index = this->staged(uint32_t(offset / block_bytes));
+        if (index >= 0)
+            staged = work_->pages[index].data;
         if (staged) {
             for (size_t i = 0; i < amount; ++i)
                 out[i] = staged[within + i];
@@ -197,17 +198,28 @@ long Mutator::read(uint64_t offset, void* output, size_t count) const {
     return 0;
 }
 
+int Mutator::staged(uint32_t block) const {
+    unsigned slot = (block * 2654435761u) & 127;
+    while (const auto entry = work_->page_index[slot]) {
+        if (work_->pages[entry - 1].block == block)
+            return entry - 1;
+        slot = (slot + 1) & 127;
+    }
+    return -1;
+}
+
 long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initialize) {
     if (dirty)
         volume_.invalidate_indexes();
     if (!active_ || block >= volume_.blocks_)
         return -TU_EIO;
-    for (unsigned i = 0; i < work_->used; ++i)
-        if (work_->pages[i].block == block) {
-            work_->pages[i].dirty |= dirty;
-            output = work_->pages[i].data;
-            return 0;
-        }
+    const auto index = staged(block);
+    if (index >= 0) {
+        auto& page = work_->pages[index];
+        page.dirty |= dirty;
+        output = page.data;
+        return 0;
+    }
     if (work_->used == MutationWorkspace::capacity)
         return -TU_E2BIG;
     auto& page = work_->pages[work_->used];
@@ -227,7 +239,10 @@ long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initializ
     page.block = block;
     page.dirty = dirty;
     page.fresh = initialize;
-    ++work_->used;
+    unsigned slot = (block * 2654435761u) & 127;
+    while (work_->page_index[slot])
+        slot = (slot + 1) & 127;
+    work_->page_index[slot] = ++work_->used;
     output = page.data;
     return 0;
 }
@@ -344,6 +359,8 @@ long Mutator::open(Writer writer, Workspace& geometry, MutationWorkspace& scratc
         return -TU_EINVAL;
     if (auto error = volume_.open(writer.reader, geometry))
         return error;
+    for (unsigned i = 0; i < volume_.group_count_; ++i)
+        geometry.reservations[i] = {};
     writer_ = writer;
     work_ = &scratch;
     volume_.reader_ = {this, writer.reader.sectors, writer.reader.sector_bytes,
@@ -432,12 +449,21 @@ long Mutator::counts(uint32_t group, int blocks, int inodes, int directories) {
 }
 
 long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved) {
+    unsigned count = 1;
+    return allocate_run(preferred, output, count, reserved);
+}
+
+long Mutator::allocate_run(uint32_t preferred, uint32_t& output, unsigned& requested, bool reserved,
+                           uint32_t owner, unsigned window_size) {
     reserved_allocation_ |= reserved;
     uint8_t super[20];
     if (read(1024, super, sizeof(super)))
         return -TU_EIO;
-    if (u32(super + 12) <= (reserved ? 0 : u32(super + 8)))
+    const auto floor = reserved ? 0 : u32(super + 8);
+    const auto available = u32(super + 12);
+    if (available <= floor)
         return -TU_ENOSPC;
+    const auto wanted = requested < available - floor ? requested : available - floor;
     const auto starting = preferred == allocation_preferred_ ? allocation_group_ : preferred;
     for (unsigned n = 0; n < volume_.group_count_; ++n) {
         __atomic_add_fetch(&counters().allocation_groups, uint64_t(1), __ATOMIC_RELAXED);
@@ -445,71 +471,111 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
         uint8_t free_count[2];
         const auto descriptor =
             uint64_t(volume_.first_ + 1) * volume_.block_bytes_ + uint64_t(group) * 32;
-        // A full-group hint is observational: do not retain its lease while
-        // searching unrelated groups. A candidate is reread under its lease.
         if (concurrent_.group) {
-            if (!writer_.reader.read(writer_.reader.context, descriptor + 12, free_count,
-                                     sizeof(free_count)))
+            if (!writer_.reader.read(writer_.reader.context, descriptor + 12, free_count, 2))
                 return -TU_EIO;
             if (!u16(free_count))
                 continue;
         }
-        if (read(descriptor + 12, free_count, sizeof(free_count)))
-            return -TU_EIO;
+        // Acquires the group lease before reading or changing its shared hints.
+        if (auto error = read(descriptor + 12, free_count, 2))
+            return error;
         if (!u16(free_count))
-            continue; // A full group needs no bitmap scan.
+            continue;
         const auto start = volume_.first_ + uint64_t(group) * volume_.per_group_;
-        const auto limit = start + volume_.per_group_ < volume_.blocks_ ? volume_.per_group_
-                                                                        : volume_.blocks_ - start;
-        // Read scans do not consume the transaction's bounded staging slots.
+        const uint32_t limit = start + volume_.per_group_ < volume_.blocks_
+                                   ? volume_.per_group_
+                                   : volume_.blocks_ - start;
         uint8_t bits[4096];
-        if (read(uint64_t(volume_.groups_[group].block_bitmap) * volume_.block_bytes_, bits,
-                 volume_.block_bytes_))
-            return -TU_EIO;
-        const auto hint = allocation_hint_[group] < limit ? allocation_hint_[group] : 0;
-        // Scan bytes, skipping fully allocated runs; ctz lowers to the baseline
-        // bit-scan instruction and is called only with a nonzero candidate mask.
-        for (uint32_t scan = 0; scan < limit;) {
-            const auto bit_at = (hint + scan) % limit;
-            const auto span = (8 - bit_at % 8 < limit - bit_at) ? 8 - bit_at % 8 : limit - bit_at;
-            const auto remaining = limit - scan;
-            const auto width = span < remaining ? span : remaining;
-            const auto mask = unsigned((~bits[bit_at / 8] >> (bit_at % 8)) & ((1u << width) - 1));
-            __atomic_add_fetch(&counters().allocation_bits, uint64_t(width), __ATOMIC_RELAXED);
-            scan += width;
-            if (!mask)
-                continue;
-            const uint32_t bit = bit_at + unsigned(__builtin_ctz(mask));
+        const auto& g = volume_.groups_[group];
+        if (auto error =
+                read(uint64_t(g.block_bitmap) * volume_.block_bytes_, bits, volume_.block_bytes_))
+            return error;
+        auto& windows = volume_.work_->reservations[group];
+        auto* own = owner && window_size ? &windows.slots[owner % 8] : nullptr;
+        uint32_t hint = allocation_hint_[group] < limit ? allocation_hint_[group] : 0;
+        if (own && own->inode == owner && own->next < own->end && own->end <= limit)
+            hint = own->next;
+        auto protected_bit = [&](uint32_t bit) {
+            for (const auto& w : windows.slots)
+                if (w.inode && w.inode != owner && bit >= w.next && bit < w.end)
+                    return true;
+            return false;
+        };
+        auto usable = [&](uint32_t bit, bool honor_windows) {
+            if (bits[bit / 8] & (1u << (bit % 8)))
+                return false;
+            if (honor_windows && protected_bit(bit))
+                return false;
             const auto block = uint32_t(start + bit);
-            bool retiring = false;
             for (unsigned i = 0; i < work_->retired_count; ++i)
-                retiring |= block >= work_->retired[i].first &&
-                            block - work_->retired[i].first < work_->retired[i].count;
-            if (retiring) {
-                scan -= width - (bit - bit_at + 1);
-                continue; // Existing disk references retire only with this edit's fence.
+                if (block >= work_->retired[i].first &&
+                    block - work_->retired[i].first < work_->retired[i].count)
+                    return false;
+            return true;
+        };
+        // Advisory windows never cause ENOSPC: retry this group without them.
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            for (uint32_t scan = 0; scan < limit;) {
+                const auto bit_at = (hint + scan) % limit;
+                const auto span = 8 - bit_at % 8 < limit - bit_at ? 8 - bit_at % 8 : limit - bit_at;
+                const auto width = span < limit - scan ? span : limit - scan;
+                const auto mask =
+                    unsigned((~bits[bit_at / 8] >> (bit_at % 8)) & ((1u << width) - 1));
+                __atomic_add_fetch(&counters().allocation_bits, uint64_t(width), __ATOMIC_RELAXED);
+                scan += width;
+                if (!mask)
+                    continue;
+                const uint32_t bit = bit_at + unsigned(__builtin_ctz(mask));
+                if (!usable(bit, !pass && (!owner || window_size))) {
+                    scan -= width - (bit - bit_at + 1);
+                    continue;
+                }
+                unsigned count = 1;
+                while (count < wanted && count < limit - bit &&
+                       usable(bit + count, !pass && (!owner || window_size)))
+                    ++count;
+                // Validate every block before staging any bitmap/accounting change.
+                for (unsigned i = 0; i < count; ++i) {
+                    const auto block = uint32_t(start + bit + i);
+                    if (block == volume_.resize_indirect_ || block < g.prefix_end ||
+                        block == g.block_bitmap || block == g.inode_bitmap ||
+                        (block >= g.table && block - g.table < volume_.table_blocks_))
+                        return -TU_EIO;
+                    bits[(bit + i) / 8] |= 1u << ((bit + i) % 8);
+                }
+                const auto first_byte = bit / 8, last_byte = (bit + count - 1) / 8;
+                if (auto error = patch(uint64_t(g.block_bitmap) * volume_.block_bytes_ + first_byte,
+                                       bits + first_byte, last_byte - first_byte + 1))
+                    return error;
+                if (auto error = counts(group, -int(count), 0))
+                    return error;
+                for (unsigned i = 0; i < count; ++i) {
+                    uint8_t* data;
+                    if (auto error = stage(uint32_t(start + bit + i), data, true, true))
+                        return error;
+                    for (unsigned j = 0; j < volume_.block_bytes_; ++j)
+                        data[j] = 0;
+                }
+                // These are only hints: failed preparations can advance/evict them.
+                // The next attempt always validates the authoritative bitmap again.
+                if (pass)
+                    for (auto& w : windows.slots)
+                        if (w.inode && bit < w.end && w.next < bit + count)
+                            w = {};
+                if (own) {
+                    auto end = bit + count;
+                    while (end < limit && end - bit < window_size && usable(end, true))
+                        ++end;
+                    *own = {owner, bit, bit + count, end};
+                }
+                allocation_group_ = group;
+                allocation_preferred_ = preferred;
+                allocation_hint_[group] = bit + count < limit ? bit + count : 0;
+                requested = count;
+                output = uint32_t(start + bit);
+                return 0;
             }
-            const auto& g = volume_.groups_[group];
-            if (block == volume_.resize_indirect_ || block < g.prefix_end ||
-                block == g.block_bitmap || block == g.inode_bitmap ||
-                (block >= g.table && block - g.table < volume_.table_blocks_))
-                return -TU_EIO;
-            bits[bit / 8] |= 1u << (bit % 8);
-            if (auto error = patch(uint64_t(g.block_bitmap) * volume_.block_bytes_ + bit / 8,
-                                   bits + bit / 8, 1))
-                return error;
-            if (auto error = counts(group, -1, 0))
-                return error;
-            uint8_t* data;
-            if (auto error = stage(block, data, true, true))
-                return error;
-            for (unsigned i = 0; i < volume_.block_bytes_; ++i)
-                data[i] = 0;
-            allocation_group_ = group;
-            allocation_preferred_ = preferred;
-            allocation_hint_[group] = bit + 1 < limit ? bit + 1 : 0;
-            output = block;
-            return 0;
         }
     }
     return -TU_ENOSPC;
@@ -588,7 +654,8 @@ long Mutator::store(const Inode& node) {
     return patch(offset, data, volume_.inode_bytes_);
 }
 
-long Mutator::ensure(Inode& node, uint64_t logical, uint32_t& result, bool reserved) {
+long Mutator::ensure(Inode& node, uint64_t logical, uint32_t& result, bool reserved,
+                     uint32_t supplied) {
     const uint64_t n = volume_.block_bytes_ / 4;
     unsigned slot = 0, depth = 0;
     if (logical < 12)
@@ -610,8 +677,12 @@ long Mutator::ensure(Inode& node, uint64_t logical, uint32_t& result, bool reser
         if (!block) {
             if (node.sectors > UINT32_MAX - volume_.block_bytes_ / 512)
                 return -TU_EFBIG;
-            if (auto error =
-                    allocate_block((node.number - 1) / volume_.inodes_per_group_, block, reserved))
+            if (!depth && supplied)
+                block = supplied;
+            else if (auto error = allocate_block(node.allocation_group == UINT32_MAX
+                                                     ? (node.number - 1) / volume_.inodes_per_group_
+                                                     : node.allocation_group,
+                                                 block, reserved))
                 return error;
             node.sectors += volume_.block_bytes_ / 512;
             if (parent) {
@@ -641,10 +712,10 @@ long Mutator::ensure(Inode& node, uint64_t logical, uint32_t& result, bool reser
 }
 
 long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t bytes,
-                    uint32_t now, bool reserved, bool synchronous) {
+                    uint32_t now, bool reserved, bool synchronous, unsigned reservation_blocks) {
     if (auto error = failure())
         return error;
-    if (!mounted_ || active_ || (!source && bytes))
+    if (!mounted_ || active_ || (!source && bytes) || reservation_blocks > 256)
         return -TU_EINVAL;
     if ((original.mode & TU_S_IFMT) != TU_S_IFREG)
         return -TU_EINVAL;
@@ -675,11 +746,39 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
                 data[i] = 0;
         }
     }
-    uint32_t physical;
+    uint32_t physical, run_first = 0;
+    unsigned run_left = 0;
     size_t done = 0;
     while (done < bytes) {
         const auto at = offset + done;
-        if (auto error = ensure(node, at / volume_.block_bytes_, physical, reserved))
+        const auto logical = at / volume_.block_bytes_;
+        if (!run_left) {
+            uint32_t mapped;
+            if (auto error = volume_.map(node, logical, mapped))
+                return error;
+            if (!mapped) {
+                unsigned holes = 1;
+                const auto last = (offset + bytes - 1) / volume_.block_bytes_;
+                while (logical + holes <= last) {
+                    if (auto error = volume_.map(node, logical + holes, mapped))
+                        return error;
+                    if (mapped)
+                        break;
+                    ++holes;
+                }
+                const auto group = node.allocation_group == UINT32_MAX ? inode_group(node.number)
+                                                                       : node.allocation_group;
+                if (auto error = allocate_run(group, run_first, holes, reserved, node.number,
+                                              reservation_blocks))
+                    return error;
+                run_left = holes;
+                node.allocation_group = (run_first - volume_.first_) / volume_.per_group_;
+            }
+        }
+        const auto supplied = run_left ? run_first++ : 0;
+        if (run_left)
+            --run_left;
+        if (auto error = ensure(node, logical, physical, reserved, supplied))
             return error;
         const auto within = at % volume_.block_bytes_;
         const auto amount = bytes - done < volume_.block_bytes_ - within

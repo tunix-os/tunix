@@ -317,3 +317,21 @@ bypass failed/pinned/frozen state or physical-neighbor alias retirement. Cache d
 accounting is decremented only after atomic admission succeeds.
 `discard()` is the whole-source convenience operation. Runtime ext2 reclaim batch
 policy is documented in [runtime tuning](runtime-tuning.md).
+
+## Range mapping and write preparation
+
+`Source::map_range` resolves up to sixteen logical pages under exclusive Domain
+and filesystem admission. Layouts describe partition-relative allocated slices;
+empty layouts describe holes. Their lease is the caller's admission: do not retain
+proofs across unlock, mutation or backend replacement. A failed call invalidates
+the whole output. The one-page backend callback remains available for filesystems
+that cannot expose a whole physical run; demand warming consumes the common range.
+
+`Source::prepare_write` is shared by ext2 and FAT32. Overwrites retain canonical
+pages. Growth and hole filling retire only affected layouts, including a former
+EOF tail exposed by sparse extension. Earlier pages remain resident. Failed
+preparation can have retired a prefix but does not discard dirty bytes or allocate
+storage. The caller copies input before admission, performs its transactional
+backend edit, and publishes only committed size/bytes. Short writes and failed
+copies therefore cannot leave speculative allocation behind. This is synchronous
+preparation, not delayed allocation or a new persistence policy.

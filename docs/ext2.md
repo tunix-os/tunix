@@ -271,3 +271,32 @@ Read counts measure calls into the fixture's RAM backend, not device commands.
 Host timings include sanitizers and instrumentation and are not pinned kernel
 throughput benchmarks. Live indexed ext2 fixtures separately qualify cache/VFS
 integration and persisted bytes. Wider VFS lookup concurrency remains future work.
+
+## Allocation locality and bounded runs
+
+Regular writes allocate contiguous missing-block runs, bounded by their sixteen
+filesystem-block byte budget (seventeen touched blocks for an unaligned write).
+Each run stages one bitmap slice and one accounting delta. Indirect blocks remain
+separate allocations. New zeroed data persists before reachability metadata;
+pre-publication failure discards every staged allocation. Existing full-disk,
+reserved-space, ordered group leases and poisoned-publication rules still apply.
+
+Each allocation group retains eight advisory inode windows in mount-owned memory,
+shared by operation-local sessions and protected by the group lease. Windows cover
+free placement opportunities, not allocated blocks, quota or promised capacity.
+Hash collisions evict hints; low-space fallback ignores them before reporting
+ENOSPC. Bitmap checks remain authoritative after eviction, failed preparation or
+inode-number reuse. The inode's last successful allocation group guides later
+writes; neither it nor windows are serialized on disk. Window storage is bounded
+at 128 KiB per geometry workspace and cleared when a writable mount opens.
+
+`fs.ext2.reservation_blocks` controls new data windows (default 64, range 0–256).
+Zero bypasses windows for data placement without changing allocation semantics;
+metadata allocation can still avoid retained hints. Positive settings renew a
+window at the next allocation. Hints may survive truncate/unlink until reuse or
+eviction, but never prevent allocation or retain disk capacity. This is not
+preallocation or delayed allocation.
+
+A 128-slot bounded hash indexes the operation's 64 staged pages, avoiding repeated
+linear scans. The staging payload, publication limits and scratch ownership stay
+unchanged. No workspace/cache pointer survives its operation lease.

@@ -272,3 +272,38 @@ bytes/e2fsck. It is functional evidence, not a pinned latency comparison. The
 large run's redundant slow bytewise verifier was stopped after independent bulk
 readback passed; independent-readback.json records every retained file's size and
 hash. Subsequent fixtures use the oracle-tested bulk verifier.
+
+
+### V10 reservation and range preparation (2026-11-06)
+
+`build/storage-v10/` records the pinned two-vCPU AHCI/KVM 4-GiB workload with
+`fs.ext2.reservation_blocks=64` and `fs.ext2.reclaim_blocks=4096`. Affinity checks
+at both ends confirm vCPUs 1/2 and helpers 0/8/16/24 on the 9950X. The target exits
+successfully after exact offline verification of every retained file and clean
+e2fsck. Writes include allocation barriers and final fsync; reads verify bytes.
+
+| 4-GiB operation | V9 historical sample | V10 sample |
+| --- | --- | --- |
+| Write + fsync | 29.33–29.94 s | 27.56–28.64 s |
+| Read + verify | 14.70–15.15 s | 13.44–13.88 s |
+| Closed-file unlink | 0.282 s | 0.260 s |
+
+The same V10 run checks open-unlink/final-close and truncate on 8-MiB files
+(0.372/1.525 ms and 1.457 ms). These are virtual-device samples with preserved
+host-cache policy, not cold-device measurements or a statistically repeated speedup
+claim. Fresh allocation remains synchronous; V11's persistence scheduling is
+separate work.
+
+Deterministic host tests give stronger algorithm evidence: alternating eight
+single-block writes to two files gives seven physical discontinuities with hints
+disabled, zero with 64/256-block windows. A sixteen-block fresh write visits two
+allocation groups/bitmaps, including the indirect block, rather than seventeen
+one-block allocation passes. Full/fragmented images, unpublished ENOSPC rollback,
+concurrent sessions and independent e2fsck still pass. Runtime zero bypasses data
+hints; retained windows may continue to guide metadata placement until evicted.
+
+The smaller pinned NVMe workload in `build/storage-v10-nvme/` also passes exact
+persisted-byte verification and e2fsck, including removal, open-unlink/final-close
+and truncate. Writable-root UEFI reboot, shutdown and ACPI button tests pass
+separately (`build/v10-power.log`). The full host suite, required MWAITX/AUTO/PAUSE
+profiles and live indexed ext2/FAT32 mapping tests qualify functional integration.

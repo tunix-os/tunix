@@ -42,7 +42,7 @@ struct State {
     partition::WritableView writer;
     Mutator mutator;
     MutationWorkspace* mutation_workspace = nullptr;
-    thread::RwLock io; ///< Lifecycle reader for sessions, writer for structural edits.
+    thread::RwLock io;       ///< Lifecycle reader for sessions, writer for structural edits.
     thread::Mutex mutations; ///< Legacy domain reservation; acquired after lifecycle exclusion.
     file_pages::Domain files;
     thread::Mutex groups[group_limit];
@@ -318,32 +318,9 @@ long truncate_file(vfs::File& file, uint64_t size) {
     return error ? error : s.mutator.sync();
 }
 
-// All callers hold the file domain. Growth/hole allocation withdraws old
-// extents first; ordinary overwrites retain the canonical resident pages.
+// Shared range preparation preserves unaffected canonical pages for both disk formats.
 long prepare_write(CachedInode& node, uint64_t offset, size_t bytes) {
-    auto& source = node.pages;
-    auto& s = state(node.node);
-    bool relayout = offset > node.disk.size || bytes > node.disk.size - offset;
-    for (auto page = offset / 4096; !relayout && bytes && page <= (offset + bytes - 1) / 4096;
-         ++page) {
-        file_pages::Layout layout;
-        if (auto error = s.volume().layout(node.disk, page, layout))
-            return error;
-        unsigned covered = 0;
-        for (unsigned i = 0; i < layout.count; ++i)
-            covered += layout.extents[i].bytes;
-        const auto valid =
-            node.disk.size - page * 4096 < 4096 ? node.disk.size - page * 4096 : 4096;
-        relayout = covered < valid;
-    }
-    if (relayout)
-        return source.discard();
-    for (auto page = offset / 4096; bytes && page <= (offset + bytes - 1) / 4096; ++page) {
-        cache::Lease lease;
-        if (auto error = source.acquire(page, lease))
-            return error;
-    }
-    return 0;
+    return node.pages.prepare_write(offset, bytes);
 }
 
 // A session owns all staging and ordered group leases. Its transport takes the
@@ -583,8 +560,9 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
                     Inode changed = node.disk;
                     const bool synchronous =
                         __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_SYNC;
-                    error = operation.mutator.write(changed, offset + done, buffer, amount,
-                                                    timestamp(), false, synchronous);
+                    error = operation.mutator.write(
+                        changed, offset + done, buffer, amount, timestamp(), false, synchronous,
+                        unsigned(tuning::get(tuning::ext2_reservation_blocks)));
                     s.files.lock();
                     publish(node, changed); // Privilege removal may precede a preparation retry.
                     s.files.unlock();
@@ -725,7 +703,8 @@ void cache_inode(State& s, CachedInode& object) {
                     return error;
                 auto changed = n.disk;
                 const auto result =
-                    s.mutator.write(changed, offset, data, bytes, timestamp(), false, false);
+                    s.mutator.write(changed, offset, data, bytes, timestamp(), false, false,
+                                    unsigned(tuning::get(tuning::ext2_reservation_blocks)));
                 publish(n, changed);
                 return result < 0 ? result : size_t(result) == bytes ? 0 : -TU_EIO;
             });

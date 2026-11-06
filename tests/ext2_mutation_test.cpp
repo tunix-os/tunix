@@ -73,6 +73,51 @@ int main(int argc, char** argv) {
     assert(!writer.volume().inode(2, root));
     assert(!writer.volume().lookup(root, "empty", file));
     const uint64_t block = writer.volume().block_bytes(), n = block / 4;
+    // Alternating small writes must preserve each file's placement window across
+    // separate calls. Disabling hints demonstrates the same bytes with fragmented
+    // placement; neither policy allocates blocks beyond the requested write.
+    for (unsigned window : {0u, 64u, 256u}) {
+        ext2::Inode a, b;
+        assert(!writer.create(root, "window-a", TU_S_IFREG | 0600, 0, 0, 0, a));
+        assert(!writer.create(root, "window-b", TU_S_IFREG | 0600, 0, 0, 0, b));
+        std::vector<uint8_t> content(block, 0x79), readback(block);
+        for (unsigned i = 0; i < 8; ++i) {
+            assert(writer.write(a, a.size, content.data(), block, 1, false, false, window) ==
+                   long(block));
+            assert(writer.write(b, b.size, content.data(), block, 1, false, false, window) ==
+                   long(block));
+        }
+        unsigned gaps = 0;
+        for (unsigned i = 1; i < 8; ++i)
+            gaps += a.blocks[i] != a.blocks[i - 1] + 1;
+        assert(window ? gaps == 0 : gaps > 0);
+        assert(a.sectors == 8 * block / 512 && b.sectors == a.sectors);
+        for (unsigned i = 0; i < 8; ++i) {
+            assert(!writer.volume().read(a, i * block, readback.data(), block) &&
+                   readback == content);
+            assert(!writer.volume().read(b, i * block, readback.data(), block) &&
+                   readback == content);
+        }
+        assert(writer.write(a, 0, content.data(), block, 1, false, false, 257) == -TU_EINVAL);
+        printf("allocation window=%u interleaved file discontinuities=%u\n", window, gaps);
+        assert(!writer.unlink(root, "window-a", a, false, 2) && !writer.drop(a, 2));
+        assert(!writer.unlink(root, "window-b", b, false, 2) && !writer.drop(b, 2));
+    }
+    // An unaligned maximum write spans seventeen blocks and an indirect-tree
+    // transition. The unused prefix/suffix must remain zero, with no leaked run.
+    {
+        ext2::Inode unaligned;
+        assert(!writer.create(root, "unaligned-run", TU_S_IFREG | 0600, 0, 0, 0, unaligned));
+        std::vector<uint8_t> bytes(16 * block, 0x91), result(bytes.size());
+        assert(writer.write(unaligned, 1, bytes.data(), bytes.size(), 1) == long(bytes.size()));
+        assert(!writer.volume().read(unaligned, 1, result.data(), result.size()) &&
+               bytes == result);
+        uint8_t zero = 1;
+        assert(!writer.volume().read(unaligned, 0, &zero, 1) && !zero);
+        assert(unaligned.sectors == 18 * block / 512); // 17 data + one indirect.
+        assert(!writer.unlink(root, "unaligned-run", unaligned, false, 2));
+        assert(!writer.drop(unaligned, 2));
+    }
     // Same workload at one-block and batched retirement: compare actual media
     // fences, not a wall-clock threshold. Both paths must reclaim every sector.
     unsigned reclamation_fences[3]{};
@@ -252,8 +297,12 @@ int main(int argc, char** argv) {
                                  uint64_t((batched.number - 1) % per_group) * inode_size / block;
         buffered.watched_offset = inode_block * block;
         auto before_sync = buffered.syncs;
+        const auto before_groups = m.diagnostics().allocation_groups;
         assert(m.write(batched, 0, data.data(), data.size(), 2) == long(data.size()));
         assert(buffered.first_fence && buffered.data_write > buffered.first_fence);
+        const auto groups = m.diagnostics().allocation_groups - before_groups;
+        assert(groups <= 3); // One data run plus its indirect block, not 17 bitmap passes.
+        printf("16-block write allocation group scans=%llu\n", (unsigned long long)groups);
         buffered.watched_offset = UINT64_MAX;
         buffered.first_fence = buffered.data_write = buffered.order = 0;
         assert(buffered.syncs ==

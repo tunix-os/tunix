@@ -501,14 +501,16 @@ void self_test() {
     unsigned range_fills[3]{};
     file_pages::Source holes;
     domain->lock();
-    holes.initialize(*domain, node, range_fills, 3 * 4096,
-                     [](void* context, uint64_t index, file_pages::Layout& layout) -> long {
-                         if (index >= 3)
-                             return -TU_EIO;
-                         ++static_cast<unsigned*>(context)[index];
-                         layout = {};
-                         return 0;
-                     }, nullptr);
+    holes.initialize(
+        *domain, node, range_fills, 3 * 4096,
+        [](void* context, uint64_t index, file_pages::Layout& layout) -> long {
+            if (index >= 3)
+                return -TU_EIO;
+            ++static_cast<unsigned*>(context)[index];
+            layout = {};
+            return 0;
+        },
+        nullptr);
     for (unsigned i = 0; i < 3; ++i) {
         require(!holes.acquire(i, page));
         page.reset();
@@ -522,6 +524,22 @@ void self_test() {
         page.reset();
     }
     require(range_fills[0] == 1 && range_fills[1] == 2 && range_fills[2] == 1);
+    file_pages::Layout layouts[3];
+    require(!holes.map_range(0, 3, layouts));
+    require(!layouts[0].count && !layouts[1].count && !layouts[2].count);
+    require(holes.map_range(UINT64_MAX, 1, layouts) == -TU_EINVAL);
+    require(holes.map_range(0, 17, layouts) == -TU_EINVAL);
+    require(holes.map_range(2, 2, layouts) == -TU_EINVAL);
+    require(holes.prepare_write(INT64_MAX, 1) == -TU_EFBIG);
+    require(!holes.prepare_write(0, 0) && domain->pages == 3);
+    require(!holes.acquire(1, page));
+    require(holes.prepare_write(4096, 1) == -TU_EBUSY && domain->pages == 3);
+    page.reset();
+    require(!holes.prepare_write(4096, 1) && domain->pages == 2);
+    require(!holes.acquire(1, page));
+    page.reset();
+    // A write beyond EOF must leave all wholly earlier pages cached.
+    require(!holes.prepare_write(4 * 4096, 1) && domain->pages == 3);
     // Final unlinked retirement may forget dirty file bytes, but normal range
     // retirement cannot. The lease must be released before forgetting the page.
     holes.cache.writable = true;

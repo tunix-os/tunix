@@ -200,32 +200,9 @@ long truncate_file(vfs::File& file, uint64_t size) {
     return error ? error : s.mutator.sync();
 }
 
-// All callers hold the file domain. Growth/hole allocation withdraws old
-// extents first; ordinary overwrites retain the canonical resident pages.
+// Shared range preparation preserves unaffected canonical pages for both disk formats.
 long prepare_write(CachedInode& node, uint64_t offset, size_t bytes) {
-    auto& source = node.pages;
-    auto& s = state(node.node);
-    bool relayout = offset > node.disk.size || bytes > node.disk.size - offset;
-    for (auto page = offset / 4096; !relayout && bytes && page <= (offset + bytes - 1) / 4096;
-         ++page) {
-        file_pages::Layout layout;
-        if (auto error = s.volume().layout(node.disk, page, layout))
-            return error;
-        unsigned covered = 0;
-        for (unsigned i = 0; i < layout.count; ++i)
-            covered += layout.extents[i].bytes;
-        const auto valid =
-            node.disk.size - page * 4096 < 4096 ? node.disk.size - page * 4096 : 4096;
-        relayout = covered < valid;
-    }
-    if (relayout)
-        return source.discard();
-    for (auto page = offset / 4096; bytes && page <= (offset + bytes - 1) / 4096; ++page) {
-        cache::Lease lease;
-        if (auto error = source.acquire(page, lease))
-            return error;
-    }
-    return 0;
+    return node.pages.prepare_write(offset, bytes);
 }
 
 long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset,

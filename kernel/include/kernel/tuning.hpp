@@ -13,6 +13,7 @@ enum Key : unsigned {
     scheduler_protection,
     ext2_peak_publishers,
     ext2_reclaim_blocks,
+    ext2_reservation_blocks,
     count
 };
 

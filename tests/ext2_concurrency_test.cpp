@@ -221,6 +221,41 @@ int main(int argc, char** argv) {
     assert(second->mutator.diagnostics().fences == parent.diagnostics().fences);
     first.reset();
     second.reset();
+    // Different session objects repeatedly allocate in the same group. The
+    // shared windows must remain protected by group admission, not session-local
+    // state, and inode publication must preserve both packed records.
+    ext2::Inode c, d;
+    assert(!parent.volume().inode(2, root));
+    assert(!parent.create(root, "windows-c", TU_S_IFREG | 0600, 0, 0, 1234567890, c));
+    assert(!parent.create(root, "windows-d", TU_S_IFREG | 0600, 0, 0, 1234567890, d));
+    // Choose the untouched last group: earlier rollback/truncate cases have
+    // deliberately left tiny holes, which cannot promise contiguous placement.
+    c.allocation_group = d.allocation_group = parent.groups() - 1;
+    disk.snapshot_counts();
+    auto append = [&](ext2::Inode& node, uint8_t value) {
+        uint8_t bytes[1024];
+        memset(bytes, value, sizeof(bytes));
+        for (unsigned i = 0; i < 8; ++i) {
+            auto operation = std::make_unique<Operation>(disk, parent);
+            assert(operation->write(node, node.size, bytes, sizeof(bytes)) == sizeof(bytes));
+        }
+    };
+    std::thread third([&] { append(c, 0xc3); });
+    std::thread fourth([&] { append(d, 0xd4); });
+    third.join();
+    fourth.join();
+    for (unsigned i = 0; i < 8; ++i) {
+        assert(!parent.volume().read(c, i * 1024, data, 1024));
+        for (unsigned j = 0; j < 1024; ++j)
+            assert(data[j] == 0xc3);
+        assert(!parent.volume().read(d, i * 1024, data, 1024));
+        for (unsigned j = 0; j < 1024; ++j)
+            assert(data[j] == 0xd4);
+        if (i) {
+            assert(c.blocks[i] == c.blocks[i - 1] + 1);
+            assert(d.blocks[i] == d.blocks[i - 1] + 1);
+        }
+    }
     assert(!parent.close());
     std::ofstream output(argv[2], std::ios::binary);
     output.write(reinterpret_cast<const char*>(disk.data.data()), disk.data.size());

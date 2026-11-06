@@ -28,11 +28,16 @@ struct MutationWorkspace {
     HashEntry hash_entries[513];              ///< One full 4-KiB leaf plus its pending insertion.
     uint8_t index_old[4096], index_new[4096]; ///< Split scratch, never kernel-stack arrays.
     uint64_t validated[64]{}; ///< Transaction-local proofs; never published to the mount.
-    struct RetiredRun { uint32_t first = 0, count = 0; };
+
+    struct RetiredRun {
+        uint32_t first = 0, count = 0;
+    };
+
     RetiredRun retired[64]{};
     unsigned retired_blocks = 0; ///< Total blocks, independent of compact run count.
-    unsigned retired_count = 0; ///< Freed in this edit: cannot be reused before its fence.
+    unsigned retired_count = 0;  ///< Freed in this edit: cannot be reused before its fence.
     unsigned used = 0;
+    uint8_t page_index[128]{}; ///< Open-addressed block -> staged slot+1; reset per edit.
     // Attribute reconstruction stays off the small kernel stack.
     uint8_t attribute_old[4096], attribute_new[4096];
 };
@@ -98,11 +103,14 @@ public:
         return volume_;
     }
 
-    /// At most 16 filesystem blocks per edit. Growth is durable; pure overwrites
-    /// may defer only with Writer::defer_data and without synchronous=true.
-    /// Privilege removal may update the inode even if subsequent staging fails.
+    /** Byte budget of 16 filesystem blocks (up to 17 touched when unaligned).
+     * Growth is durable; pure overwrites may defer only with Writer::defer_data
+     * and without synchronous=true. reservation_blocks selects advisory placement
+     * windows, 0 disables data hints and 256 is the maximum. It grants no capacity.
+     * Failed staging publishes no data/allocation; privilege removal may already
+     * have updated the inode in its separate security transaction. */
     long write(Inode&, uint64_t, const void*, size_t, uint32_t now, bool reserved = false,
-               bool synchronous = false);
+               bool synchronous = false, unsigned reservation_blocks = 64);
     long truncate(Inode&, uint64_t, uint32_t now, unsigned reclaim_blocks = 4096);
     long create(Inode& parent, const char*, uint16_t mode, uint32_t uid, uint32_t gid, uint32_t now,
                 Inode& output, const char* target = nullptr, unsigned umask = 0);
@@ -146,6 +154,9 @@ private:
     long fail(long);
     long counts(uint32_t group, int blocks, int inodes, int directories = 0);
     long allocate_block(uint32_t group, uint32_t&, bool reserved);
+    long allocate_run(uint32_t group, uint32_t& first, unsigned& count, bool reserved,
+                      uint32_t owner = 0, unsigned window = 0);
+    int staged(uint32_t block) const; ///< Bounded scratch lookup, no transport access.
     long free_block(uint32_t);
     long store(const Inode&);
     long allocate_inode(const Inode& parent, Inode&);
@@ -159,7 +170,7 @@ private:
     long directory_empty(const Inode&) const;
     long release_attribute(uint32_t);
     long store_acls(Inode&);
-    long ensure(Inode&, uint64_t logical, uint32_t&, bool reserved);
+    long ensure(Inode&, uint64_t logical, uint32_t&, bool reserved, uint32_t supplied = 0);
     long trim(Inode&, uint32_t&, unsigned depth, uint64_t base, uint64_t keep, bool& changed,
               unsigned budget, uint64_t& cursor);
 };
