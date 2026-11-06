@@ -177,7 +177,13 @@ void publish(CachedInode& node, const Entry& disk) {
 long sync_file(vfs::File& file) {
     auto& s = state(*file.node);
     Exclusive guard(s);
-    return s.mutator.sync();
+    auto& node = cached(*file.node);
+    if (node.disk.directory())
+        return s.mutator.sync();
+    // Unlink already persisted the directory deletion. Do not follow a reused
+    // short-entry slot when synchronizing a retained unlinked description.
+    return node.pages.sync(node.disk.linked ? node.disk.identity - 2 : 0,
+                           node.disk.linked ? 32 : 0);
 }
 
 long truncate_file(vfs::File& file, uint64_t size) {

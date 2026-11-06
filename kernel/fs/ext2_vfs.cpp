@@ -290,7 +290,16 @@ void close_regular(vfs::File& file) {
 long sync_file(vfs::File& file) {
     auto& s = state(*file.node);
     Exclusive guard(s);
-    return s.mutator.sync();
+    auto& node = cached(*file.node);
+    if ((node.disk.mode & TU_S_IFMT) != TU_S_IFREG)
+        return s.mutator.sync();
+    uint64_t offset;
+    size_t bytes;
+    if (auto error = s.volume().inode_storage(node.disk.number, offset, bytes))
+        return error;
+    // Allocation, inode size, namespace and security edits are already durable.
+    // Only this file's data and packed timestamp record can remain deferred.
+    return node.pages.sync(offset, bytes);
 }
 
 long truncate_file(vfs::File& file, uint64_t size) {

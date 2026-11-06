@@ -17,6 +17,11 @@ unqualified.
 The observations below are inputs to generic mechanisms and bounded quirks,
 not permission to replace firmware discovery with N100 addresses or device IDs.
 
+## Connection
+
+The N100 Linux host is at `192.168.1.115` (user update, 2026-11-06).
+This is the host address, not the Linkr appliance endpoint. Recheck after DHCP changes.
+
 ## Collection and evidence
 
 Collected Linux `dmesg`, PCI topology/configuration/resources, IOMMU groups,

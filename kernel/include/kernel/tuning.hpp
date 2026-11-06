@@ -14,6 +14,7 @@ enum Key : unsigned {
     ext2_peak_publishers,
     ext2_reclaim_blocks,
     ext2_reservation_blocks,
+    dirty_age_ms,
     count
 };
 

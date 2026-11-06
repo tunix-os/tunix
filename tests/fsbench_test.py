@@ -2,11 +2,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 import sys
+import re
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as directory:
     output = Path(directory) / 'sample'
     result = subprocess.run([binary, str(output), '1'], capture_output=True, check=True)
     assert b'fsbench: verified' in result.stdout
+    samples = re.findall(rb'cpu_ns=(\d+)', result.stdout)
+    assert len(samples) == 3 and all(int(sample) > 0 for sample in samples)
     data = output.read_bytes()
     assert len(data) == 1 << 20
     assert all(value == ((offset ^ (offset >> 8) ^ (offset >> 20)) & 255)

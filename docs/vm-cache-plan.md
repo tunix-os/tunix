@@ -1,7 +1,7 @@
 # VM, page cache and storage performance plan
 
 Approved scope: build a shared kernel VM/page-cache and writeback foundation,
-then adapt ext2 and FAT32. V0--V10 are complete; remaining limits and measured results are recorded below.
+then adapt ext2 and FAT32. V0--V11 are complete; remaining limits and measured results are recorded below.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
 ## Architecture and contracts
@@ -322,5 +322,39 @@ claim. Artifacts, effective controls and verified affinity are in build/storage-
 See ext2.md, vm-cache.md and storage-benchmark.md for contracts and evidence.
 Writable-root UEFI reboot/shutdown/power-button tests and the pinned NVMe
 8-MiB lifecycle workload also pass exact readback and e2fsck.
-V11--V14 remain separate stages; metadata durability and domain lock scope have
+V12--V14 remain separate stages; metadata durability and domain lock scope have
 not been weakened to obtain these results.
+
+
+### V11 implementation and persistence review
+
+Implemented allocation-free per-object dirty indexes, two-level device/object
+background rotation, per-device aggregate dirty/credit admission and bounded
+ordered range completion. New pages/versions survive older completions. The
+runtime control vm.dirty_age_ms defaults to 100 ms (0–60000); pressure/explicit
+sync bypass it. The worker remains single-threaded and existing domain locks
+remain in place; parallel-device execution and narrower locking are not implied.
+
+Ext2 and FAT32 regular-file fsync complete canonical data before their inode or
+short-entry metadata range. Packed neighbors may flush incidentally. Full sync,
+structural edits and clean power transitions still drain the filesystem, and
+scoped completion never clears its global deferred generation.
+
+Persistence review: no additional metadata is deferred. Existing synchronous
+allocation/growth/namespace/security/free-space ordering stays intact. In-place
+data and timestamps retain the already-approved buffering policy. New deferred
+reachability would require a separate recovery/dependency review; neither the
+common scheduler nor this stage introduces journaling or asynchronous orphan work.
+
+The host suite, required MWAITX/AUTO/masked profiles and live indexed ext2 checks
+pass. Cache tests cover scoped dirty retention, ordered refusal, redirty/new-page
+races, shared-device credits, device fairness, age/pressure and reference recovery.
+Live FAT32 and writable-root reboot/shutdown/button checks also pass. Pinned AHCI
+4-GiB and NVMe 8-MiB workloads complete with exact persisted bytes, independent
+e2fsck, verified affinity and cache counters. AHCI write+fsync is 28.17–28.52 s,
+read/verify 13.30–13.51 s and unlink 0.264 s. This is effectively unchanged from
+V10's sequential growth sample; the stage does not claim a major throughput gain.
+Backend write requests remain 663217 over the same AHCI workload, consistent with
+preserving allocation barriers. fsbench now records process CPU time as well as
+wall time; asynchronous workers are not charged to that process. See
+storage-benchmark.md for evidence and limits. Documentation builds without warnings.

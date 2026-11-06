@@ -433,6 +433,16 @@ long Volume::map(const Inode& node, uint64_t logical, uint32_t& physical) const 
     return block ? allocated(block) : 0;
 }
 
+long Volume::inode_storage(uint32_t number, uint64_t& offset, size_t& bytes) const {
+    if (!groups_ || !number || number > inodes_)
+        return -TU_EINVAL;
+    const auto group = (number - 1) / inodes_per_group_;
+    const auto local = (number - 1) % inodes_per_group_;
+    offset = uint64_t(groups_[group].table) * block_bytes_ + uint64_t(local) * inode_bytes_;
+    bytes = inode_bytes_;
+    return 0;
+}
+
 long Volume::layout(const Inode& node, uint64_t page, file_pages::Layout& result) const {
     result = {};
     if (page > UINT64_MAX / 4096 || page * 4096 >= node.size)
@@ -443,7 +453,8 @@ long Volume::layout(const Inode& node, uint64_t page, file_pages::Layout& result
         if (auto error = map(node, (page * 4096 + offset) / block_bytes_, physical))
             return error;
         if (physical)
-            result.extents[result.count++] = {uint64_t(physical) * block_bytes_, offset, block_bytes_};
+            result.extents[result.count++] = {uint64_t(physical) * block_bytes_, offset,
+                                              block_bytes_};
     }
     return 0;
 }

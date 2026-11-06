@@ -9,9 +9,11 @@
 #include <tunix/abi.h>
 
 namespace kernel::cache {
-namespace {
 struct Entry {
     Entry* next = nullptr;
+    Entry* dirty_previous = nullptr;
+    Entry* dirty_next = nullptr;
+    uint64_t dirty_since = 0;
     Object* object = nullptr;
     uint64_t page = 0;
     unsigned pins = 0;
@@ -23,6 +25,7 @@ struct Entry {
     uint8_t* bytes = nullptr;
 };
 
+namespace {
 // Bounded initial pool. Clean unpinned entries are reusable; eight slots are
 // withheld from file data so a full dirty data set cannot starve metadata.
 constinit Entry entries[maximum_capacity]{};
@@ -68,6 +71,106 @@ void remove(Entry& entry) { // index_lock held
 
 bool dirty(const Entry& entry) {
     return __atomic_load_n(&entry.dirty, __ATOMIC_ACQUIRE);
+}
+
+Object* dirty_devices = nullptr;
+Object* dirty_devices_tail = nullptr;
+
+Object& device(Object& object) {
+    return object.budget_parent ? *object.budget_parent : object;
+}
+
+void append_device(Object& d) { // index_lock; caller removed any previous link.
+    d.device_previous = dirty_devices_tail;
+    d.device_next = nullptr;
+    if (dirty_devices_tail)
+        dirty_devices_tail->device_next = &d;
+    else
+        dirty_devices = &d;
+    dirty_devices_tail = &d;
+}
+
+void remove_device(Object& d) {
+    if (d.device_previous)
+        d.device_previous->device_next = d.device_next;
+    else
+        dirty_devices = d.device_next;
+    if (d.device_next)
+        d.device_next->device_previous = d.device_previous;
+    else
+        dirty_devices_tail = d.device_previous;
+    d.device_previous = d.device_next = nullptr;
+}
+
+void append_member(Object& object) {
+    auto& d = device(object);
+    object.member_previous = d.members_tail;
+    object.member_next = nullptr;
+    if (d.members_tail)
+        d.members_tail->member_next = &object;
+    else
+        d.members_head = &object;
+    d.members_tail = &object;
+}
+
+void remove_member(Object& object) {
+    auto& d = device(object);
+    if (object.member_previous)
+        object.member_previous->member_next = object.member_next;
+    else
+        d.members_head = object.member_next;
+    if (object.member_next)
+        object.member_next->member_previous = object.member_previous;
+    else
+        d.members_tail = object.member_previous;
+    object.member_previous = object.member_next = nullptr;
+}
+
+void mark_dirty(Entry& entry) { // index_lock; contents owner advances version first.
+    auto& object = *entry.object;
+    if (!object.dirty_pages) {
+        auto& d = device(object);
+        if (!d.members_head)
+            append_device(d);
+        append_member(object);
+    }
+    entry.dirty_since = clock::now();
+    entry.dirty_previous = object.dirty_tail;
+    entry.dirty_next = nullptr;
+    if (object.dirty_tail)
+        object.dirty_tail->dirty_next = &entry;
+    else
+        object.dirty_head = &entry;
+    object.dirty_tail = &entry;
+    ++dirty_pages;
+    ++object.dirty_pages;
+    if (object.budget_parent)
+        ++object.budget_parent->descendant_dirty;
+    __atomic_store_n(&entry.dirty, true, __ATOMIC_RELEASE);
+}
+
+void clean(Entry& entry) { // Only after version-matched fence, or dead-owner retirement.
+    auto& object = *entry.object;
+    if (entry.dirty_previous)
+        entry.dirty_previous->dirty_next = entry.dirty_next;
+    else
+        object.dirty_head = entry.dirty_next;
+    if (entry.dirty_next)
+        entry.dirty_next->dirty_previous = entry.dirty_previous;
+    else
+        object.dirty_tail = entry.dirty_previous;
+    entry.dirty_previous = entry.dirty_next = nullptr;
+    --dirty_pages;
+    --object.dirty_pages;
+    if (object.budget_parent)
+        --object.budget_parent->descendant_dirty;
+    if (!object.dirty_pages) {
+        auto& d = device(object);
+        remove_member(object);
+        if (!d.members_head)
+            remove_device(d);
+    }
+    __atomic_store_n(&entry.dirty, false, __ATOMIC_RELEASE);
 }
 
 long failure(const Object& object) {
@@ -341,13 +444,8 @@ uint8_t* Lease::writable() {
     ++entry.version;
     {
         LockedIrq guard(index_lock);
-        if (!dirty(entry)) {
-            ++dirty_pages;
-            ++entry.object->dirty_pages;
-            if (entry.object->budget_parent)
-                ++entry.object->budget_parent->descendant_dirty;
-            __atomic_store_n(&entry.dirty, true, __ATOMIC_RELEASE);
-        }
+        if (!dirty(entry))
+            mark_dirty(entry);
     }
     return entry.bytes;
 }
@@ -423,23 +521,23 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
 
         if (!object.writeback.try_lock())
             return -TU_EBUSY;
+
         struct WritebackUnlock {
             thread::Mutex& mutex;
-            ~WritebackUnlock() { mutex.unlock(); }
+
+            ~WritebackUnlock() {
+                mutex.unlock();
+            }
         } writeback{object.writeback};
+
         LockedIrq guard(index_lock);
         if (object.exclusive != owner || object.frozen || object.reserved_dirty)
             return -TU_EBUSY;
         if (const auto error = failure(object))
             return error;
         auto retire = [&](Entry& entry) {
-            if (dirty(entry)) {
-                --dirty_pages;
-                --object.dirty_pages;
-                if (object.budget_parent)
-                    --object.budget_parent->descendant_dirty;
-                __atomic_store_n(&entry.dirty, false, __ATOMIC_RELEASE);
-            }
+            if (dirty(entry))
+                clean(entry);
             remove(entry);
             entry.object = nullptr;
             entry.initialized = false;
@@ -479,7 +577,8 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
     return 0;
 }
 
-static long flush_impl(Object& object, uint64_t owner, bool background, bool held = false) {
+static long flush_impl(Object& object, uint64_t owner, bool background, bool held = false,
+                       uint64_t first = 0, uint64_t pages = UINT64_MAX / page_size + 1) {
     if (!held && object.enter_flush)
         if (auto error = object.enter_flush(object.context, background))
             return error;
@@ -505,8 +604,8 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
         }
     } publication{object};
 
-    if (!object.writeback.lock())
-        return -TU_EINTR;
+    if (background ? !object.writeback.try_lock() : !object.writeback.lock())
+        return background ? -TU_EAGAIN : -TU_EINTR;
 
     struct Unlock {
         thread::Mutex& mutex;
@@ -526,17 +625,24 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
     uint64_t versions[capacity]{};
     long error = 0;
     bool fenced = false;
-    unsigned cursor = 0;
+    Entry* cursor;
+    Entry* last;
+    {
+        LockedIrq guard(index_lock);
+        cursor = object.dirty_head;
+        last = object.dirty_tail;
+    }
+    // Publication/writeback exclude retirement and other cleaners. Newly dirtied
+    // pages append after last; they belong to a later completion, not this fence.
     const auto batch_limit = background ? unsigned(tuning::get(tuning::writeback_pages)) : capacity;
-    while (cursor < maximum_capacity) {
+    while (cursor) {
         unsigned count = 0;
         {
-            // Snapshot/pin a bounded batch under one index acquisition. Do not
-            // acquire this lock once per clean descriptor on every 4-KiB edit.
             LockedIrq guard(index_lock);
-            while (cursor < maximum_capacity && count < batch_limit) {
-                auto& entry = entries[cursor++];
-                if (entry.object != &object || !dirty(entry))
+            while (cursor && count < batch_limit) {
+                auto& entry = *cursor;
+                cursor = &entry == last ? nullptr : entry.dirty_next;
+                if (entry.page < first || entry.page - first >= pages)
                     continue;
                 if (entry.pins == UINT32_MAX) {
                     error = -TU_EAGAIN;
@@ -609,13 +715,8 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
                 } else {
                     if (entry.version == versions[i]) {
                         LockedIrq guard(index_lock);
-                        if (dirty(entry)) {
-                            --dirty_pages;
-                            --object.dirty_pages;
-                            if (object.budget_parent)
-                                --object.budget_parent->descendant_dirty;
-                            __atomic_store_n(&entry.dirty, false, __ATOMIC_RELEASE);
-                        }
+                        if (dirty(entry))
+                            clean(entry);
                     }
                     entry.contents.unlock();
                 }
@@ -642,6 +743,30 @@ long flush_held(Object& object, uint64_t owner) {
     return flush_impl(object, owner, false, true);
 }
 
+long flush_range(Object& object, uint64_t first, uint64_t count, uint64_t owner, bool held) {
+    if (!count || first > UINT64_MAX / page_size || count - 1 > UINT64_MAX / page_size - first)
+        return -TU_EINVAL;
+    return flush_impl(object, owner, false, held, first, count);
+}
+
+long complete(const Dependency* dependencies, unsigned count) {
+    if (!dependencies || !count || count > 16)
+        return -TU_EINVAL;
+    // Validate all descriptions before performing the first externally visible I/O.
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& d = dependencies[i];
+        if (!d.object || !d.count || d.first > UINT64_MAX / page_size ||
+            d.count - 1 > UINT64_MAX / page_size - d.first)
+            return -TU_EINVAL;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& d = dependencies[i];
+        if (auto error = flush_range(*d.object, d.first, d.count, d.owner, d.held))
+            return error;
+    }
+    return 0;
+}
+
 long begin_shared_publication(Object& object, unsigned pages, unsigned& token, uint64_t owner) {
     if (!object.publication.lock_shared(token))
         return -TU_EINTR;
@@ -649,7 +774,10 @@ long begin_shared_publication(Object& object, unsigned pages, unsigned& token, u
     {
         LockedIrq guard(index_lock);
         const auto limit = page_budget * unsigned(tuning::get(tuning::dirty_percent)) / 100;
-        if (failure(object))
+        auto& budget = device(object);
+        if (failure(budget))
+            error = failure(budget);
+        else if (failure(object))
             error = failure(object);
         else if (object.exclusive != owner)
             error = -TU_EBUSY;
@@ -657,12 +785,15 @@ long begin_shared_publication(Object& object, unsigned pages, unsigned& token, u
             error = -TU_EROFS;
         else if (pages > limit)
             error = -TU_E2BIG;
-        else if (object.dirty_pages + object.descendant_dirty + object.reserved_dirty + pages >
+        else if (budget.dirty_pages + budget.descendant_dirty + budget.reserved_dirty +
+                         budget.descendant_reserved + pages >
                      limit ||
                  dirty_pages + reserved_dirty + pages > page_budget * 3 / 4)
             error = -TU_EAGAIN;
         else {
             object.reserved_dirty += pages;
+            if (object.budget_parent)
+                object.budget_parent->descendant_reserved += pages;
             reserved_dirty += pages;
         }
     }
@@ -677,6 +808,8 @@ void end_shared_publication(Object& object, unsigned pages, unsigned token) {
         if (object.reserved_dirty < pages || reserved_dirty < pages)
             debug::panic("cache", "publication credit underflow");
         object.reserved_dirty -= pages;
+        if (object.budget_parent)
+            object.budget_parent->descendant_reserved -= pages;
         reserved_dirty -= pages;
     }
     object.publication.unlock_shared(token);
@@ -695,17 +828,23 @@ long begin_publication(Object& object, unsigned pages, uint64_t owner) {
         {
             LockedIrq guard(index_lock);
             budget = page_budget;
-            if (failure(object))
+            auto& backing = device(object);
+            if (failure(backing))
+                error = failure(backing);
+            else if (failure(object))
                 error = failure(object);
             else if (object.exclusive != owner)
                 error = -TU_EBUSY;
             else if (!object.writable || object.frozen)
                 error = -TU_EROFS;
             global = reserved_dirty + dirty_pages;
-            local = object.dirty_pages + object.descendant_dirty;
+            local = backing.dirty_pages + backing.descendant_dirty + backing.reserved_dirty +
+                    backing.descendant_reserved;
             if (!error && pages <= (budget * dirty_limit / 100) &&
                 local + pages <= (budget * dirty_limit / 100) && global + pages <= budget * 3 / 4) {
                 object.reserved_dirty = pages;
+                if (object.budget_parent)
+                    object.budget_parent->descendant_reserved += pages;
                 reserved_dirty += pages;
                 return 0;
             }
@@ -731,6 +870,8 @@ void end_publication(Object& object) {
     {
         LockedIrq guard(index_lock);
         reserved_dirty -= object.reserved_dirty;
+        if (object.budget_parent)
+            object.budget_parent->descendant_reserved -= object.reserved_dirty;
         object.reserved_dirty = 0;
     }
     object.publication.unlock();
@@ -1212,30 +1353,55 @@ Statistics statistics() {
     return result;
 }
 
-bool writeback_step() {
-    static unsigned cursor;
+bool writeback_step(bool pressure) {
     Object* selected = nullptr;
+    Object* selected_device = nullptr;
     uint64_t owner = 0;
+    const auto now = clock::now();
+    const auto age = tuning::get(tuning::dirty_age_ms) * 1000000;
     {
         LockedIrq guard(index_lock);
-        for (unsigned i = 0; i < page_budget; ++i) {
-            auto& entry = entries[cursor++ % page_budget];
-            if (!entry.object || !dirty(entry) || failure(*entry.object))
+        for (auto* d = dirty_devices; d && !selected; d = d->device_next) {
+            if (d->background_busy || failure(*d))
                 continue;
-            owner = __atomic_load_n(&entry.object->exclusive, __ATOMIC_ACQUIRE);
-            if (owner == UINT64_MAX || __atomic_load_n(&entry.object->frozen, __ATOMIC_ACQUIRE))
-                continue;
-            selected = entry.object;
-            retain(*selected);
-            break;
+            const bool urgent =
+                pressure ||
+                d->dirty_pages + d->descendant_dirty + d->reserved_dirty + d->descendant_reserved >=
+                    page_budget * unsigned(tuning::get(tuning::dirty_percent)) / 100;
+            for (auto* object = d->members_head; object; object = object->member_next) {
+                if (failure(*object) || __atomic_load_n(&object->frozen, __ATOMIC_ACQUIRE))
+                    continue;
+                if (!urgent && now - object->dirty_head->dirty_since < age)
+                    continue;
+                owner = __atomic_load_n(&object->exclusive, __ATOMIC_ACQUIRE);
+                if (owner == UINT64_MAX)
+                    continue;
+                selected = object;
+                selected_device = d;
+                retain(*selected);
+                retain(*d);
+                d->background_busy = true;
+                break;
+            }
+        }
+        if (selected) {
+            // Rotate both levels before I/O: a busy or repeatedly redirtied file
+            // cannot force the next device to wait behind its entire dirty set.
+            remove_member(*selected);
+            append_member(*selected);
+            remove_device(*selected_device);
+            append_device(*selected_device);
         }
     }
     if (!selected)
         return false;
-    // Epoch revalidation and backend serialization occur inside flush. A stale
-    // selection cannot cross a freeze/claim transition or authorize raw access.
     (void)flush_impl(*selected, owner, true);
+    {
+        LockedIrq guard(index_lock);
+        selected_device->background_busy = false;
+    }
     release(selected);
+    release(selected_device);
     return true;
 }
 
@@ -1252,7 +1418,7 @@ bool start_writeback() {
     auto* worker = thread::create(
         [](void*) {
             for (;;) {
-                (void)writeback_step();
+                (void)writeback_step(false);
                 if (memory::pages.free_pages() < 1024)
                     (void)reclaim(64);
                 thread::sleep_until(clock::now() + 10000000);

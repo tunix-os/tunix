@@ -233,3 +233,24 @@ These are functional emulator results. The single-data-disk shell target
 checks real PS/2 input, Bash creation/redirection and independently read persisted
 bytes. Root-image host tests check preservation, exclusive locks and rejection of
 symlinks/devices/malformed partition bounds. No host block device is opened.
+
+
+## Scoped regular-file fsync
+
+Ext2 and FAT32 regular-file fsync complete that inode's canonical data before its
+packed inode record or short directory entry. Unrelated dirty file data stays
+pending; neighboring metadata in the same physical page may be persisted too.
+This is the completion order for the call; background writeback may already have
+persisted timestamps under the existing overwrite policy. It does not introduce
+atomic overwrite recovery. The operation does not clear the filesystem-wide
+deferred mutation generation.
+Directory fsync, structural publication and clean power-off retain full drains.
+
+Persistence review for V11: no additional metadata becomes deferred. Allocation,
+file growth, reachability, freeing, permissions and namespace changes retain their
+existing barriers. Only already-supported in-place data/timestamp overwrites may
+remain buffered. Their storage mappings and size are durable before this scoped
+path is used. Consequently it needs no new orphan recovery, journal or on-disk
+format. If later work defers allocation/reachability metadata, these dependencies
+must be extended before retaining scoped fsync; a generic writeback scheduler is
+not proof of filesystem crash safety.

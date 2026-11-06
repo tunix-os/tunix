@@ -660,6 +660,30 @@ long Source::discard() {
     return retire_range(0, UINT64_MAX);
 }
 
+uint64_t Domain::length() const {
+    return writer ? writer->extent_.bytes : reader ? reader->extent_.bytes : 0;
+}
+
+long Source::sync(uint64_t offset, size_t bytes) {
+    if (!domain->writer)
+        return 0;
+    if (offset > domain->length() || bytes > domain->length() - offset)
+        return -TU_EINVAL;
+    if (auto error = user::revoke_file(*this, 0, UINT64_MAX, user::FileRevoke::write_protect))
+        return error;
+    cache::Dependency dependencies[2] = {{&cache, 0, UINT64_MAX / 4096 + 1, 0, true},
+                                         {domain->backing(), 0, 0, domain->epoch(), false}};
+    if (bytes) {
+        const auto absolute = domain->base() + offset;
+        dependencies[1].first = absolute / 4096;
+        dependencies[1].count = (absolute % 4096 + bytes + 4095) / 4096;
+    }
+    const auto error = cache::complete(dependencies, bytes ? 2 : 1);
+    if (error && error != -TU_EAGAIN)
+        domain->writer->poison(error);
+    return error;
+}
+
 void Source::destroy(bool abandon_unlinked_data) {
     if (!domain)
         return;

@@ -53,6 +53,9 @@ either system at the start of a session; inspect CPU features, topology and
 KVM access before selecting test backends or affinity. Neither host replaces
 the other, and neither host's feature coverage substitutes for the other's.
 
+The N100 Linux host address is `192.168.1.115` (2026-11-06); this is separate
+from the Linkr appliance endpoint. Recheck after DHCP changes.
+
 The Intel N100 (Gracemont) has four cores, one LLC and no SMT,
 with native PCID, INVPCID, WAITPKG and CET; MWAITX and AVX-512 are absent.
 Use vCPUs 1/2 and helpers 0/3 on the N100.
@@ -2282,3 +2285,22 @@ fs.ext2.reservation_blocks is sampled per bounded write (0 disables data hints).
 Run host mutation/concurrency/index, live ext2/FAT32, service wait profiles and
 independent fsck/readback after changes. Pinned VM measurements are not native
 hardware performance qualification.
+
+
+## V11 dirty writeback and scoped completion
+
+Read docs/vm-cache.md and docs/writable-filesystems.md before changing dirty queues
+or fsync. Dirty list membership and two-level device/object scheduling are protected
+by the cache index lock; I/O and reference release occur outside it. Parent backing
+outlives child objects and selection pins. Keep own and descendant publication
+credits separate. Flush captures a list tail; new pages and newer versions remain
+dirty after an older fence. vm.dirty_age_ms delays background eligibility only;
+pressure and explicit sync bypass it.
+
+cache::complete validates up to sixteen ordered dependencies before I/O and stops
+at the first failure. Regular ext2/FAT32 fsync completes canonical data before its
+packed metadata range; it never clears the filesystem deferred generation. Do not
+defer new allocation/reachability metadata without a recovery review. Directory
+sync, structural edits and shutdown still drain the filesystem. Run the scoped
+completion/device fairness marker via service profiles, live ext2/FAT32, root
+power tests and independent persisted-byte/fsck checks after changes.

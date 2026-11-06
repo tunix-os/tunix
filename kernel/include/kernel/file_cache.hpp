@@ -13,6 +13,7 @@ constexpr unsigned capacity = 128, metadata_reserve = 8, maximum_capacity = 2048
 /// Change admission budget in thread context; shrinking requires prior reclaim.
 long configure(unsigned pages);
 enum class Kind { data, metadata };
+struct Entry; // Private cache descriptor; intrusive dirty links require no allocation.
 
 // A backend object is an immutable identity, not a raw inode pointer. Its
 // context owns whatever mount/backing references I/O needs. The cache pins the
@@ -45,11 +46,12 @@ struct Object {
     unsigned max_io_pages = 1;
     long (*read_pages)(void*, uint64_t, void* const*, unsigned) = nullptr;
     long (*write_pages)(void*, uint64_t, const void* const*, unsigned) = nullptr;
-    unsigned dirty_pages = 0;      ///< Indexed dirty pages, protected by the cache index.
-    unsigned descendant_dirty = 0; ///< Managed inode pages charged to this filesystem.
-    unsigned reserved_dirty = 0;   ///< Protected by the cache index and publication gate.
-    thread::RwLock publication{};  ///< Excludes writeback during a prepared edit's publication.
-    Readahead readahead{};         ///< Predictor protected by the cache index.
+    unsigned dirty_pages = 0;         ///< Indexed dirty pages, protected by the cache index.
+    unsigned descendant_dirty = 0;    ///< Managed inode pages charged to this filesystem.
+    unsigned descendant_reserved = 0; ///< Child publication credits, separate from our own.
+    unsigned reserved_dirty = 0;      ///< Protected by the cache index and publication gate.
+    thread::RwLock publication{};     ///< Excludes writeback during a prepared edit's publication.
+    Readahead readahead{};            ///< Predictor protected by the cache index.
     bool (*reclaim_page)(void*, uint64_t) = nullptr; ///< Called outside cache locks.
     bool managed = false; ///< Extent owner retires aliases/mappings before explicit invalidation.
     Object* budget_parent = nullptr; ///< Aggregate filesystem dirty admission, not page identity.
@@ -58,6 +60,17 @@ struct Object {
     void* mask_context = nullptr;
     unsigned (*owned_sectors)(void*, uint64_t page) = nullptr; ///< Physical adapter only.
     unsigned frozen = 0; // Atomic snapshots; writers hold writeback + index lock.
+    // Private index-lock state. Dirty pages own indexed references; a budget parent
+    // must outlive every child, including outstanding writeback selection pins.
+    Entry* dirty_head = nullptr;
+    Entry* dirty_tail = nullptr;
+    Object* member_previous = nullptr;
+    Object* member_next = nullptr;
+    Object* members_head = nullptr;
+    Object* members_tail = nullptr;
+    Object* device_previous = nullptr;
+    Object* device_next = nullptr;
+    bool background_busy = false;
 };
 
 void retain(Object&);
@@ -147,6 +160,21 @@ long invalidate(Object&, uint64_t first, uint64_t count, uint64_t owner = 0,
 long flush(Object&, uint64_t owner = 0);
 /// Trusted extent owner already holds the external flush gate.
 long flush_held(Object&, uint64_t owner = 0);
+
+/** Ordered, synchronous dependency completion. The caller pins all objects and
+ * excludes changes to its dependency graph. Each half-open page range completes
+ * writes and a successful fence before the next starts. Failure leaves later
+ * dependencies untouched and dirty/failing backing retained; nothing is replayed.
+ * held means the trusted owner already holds that object's external flush gate.
+ * Packed physical pages may incidentally persist neighboring metadata records. */
+struct Dependency {
+    Object* object;
+    uint64_t first, count, owner = 0;
+    bool held = false;
+};
+
+long complete(const Dependency*, unsigned count);
+long flush_range(Object&, uint64_t first, uint64_t count, uint64_t owner = 0, bool held = false);
 /** Reserve publication of a bounded prepared edit. Call with no page leases;
  * may perform writeback to reduce dirty pressure before returning. Success holds
  * the publication gate until end_publication(). Never call flush while holding
@@ -199,7 +227,7 @@ struct Statistics {
 
 Statistics statistics();
 // One bounded backing flush per step; worker starts after deterministic boot tests.
-bool writeback_step();
+bool writeback_step(bool pressure = true); ///< Pressure bypasses dirty-age delay.
 bool start_writeback();
 #if TUNIX_SELF_TESTS
 /// Boot-test-only failpoint; never enabled once userspace has started.

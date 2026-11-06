@@ -64,6 +64,17 @@ extern "C" void tuning_tests() {
     check(tunix_sysctl(&r) == -1 && errno == ERANGE);
     r.value = reservation_original;
     check(!tunix_sysctl(&r));
+    r = request(TU_SYSCTL_READ, "vm.dirty_age_ms");
+    check(!tunix_sysctl(&r) && r.minimum == 0 && r.maximum == 60000 && !strcmp(r.unit, "ms"));
+    const auto age_original = r.value;
+    r = request(TU_SYSCTL_WRITE, "vm.dirty_age_ms");
+    r.value = 0;
+    check(!tunix_sysctl(&r));
+    r.flags = 0;
+    r.value = 60001;
+    check(tunix_sysctl(&r) == -1 && errno == ERANGE);
+    r.value = age_original;
+    check(!tunix_sysctl(&r));
     r = request(TU_SYSCTL_WRITE, "vm.ext2_peak_publishers");
     check(tunix_sysctl(&r) == -1 && errno == EPERM);
     auto* protected_request = static_cast<tunix_sysctl_request*>(

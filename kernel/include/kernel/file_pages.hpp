@@ -47,6 +47,7 @@ struct Domain {
     ~Domain();
     cache::Object* backing() const;
     uint64_t base() const;
+    uint64_t length() const; ///< Validated partition extent, in bytes.
     uint64_t epoch() const;
     long raw_read(uint64_t, void*, size_t);
     long raw_write(uint64_t, const void*, size_t);
@@ -113,6 +114,12 @@ struct Source {
      * Retained pages outside the range must keep their existing storage mappings. */
     long retire_range(uint64_t first, uint64_t count);
     long discard(); ///< Domain held; shootdown, flush, alias retirement.
+    /** Domain and filesystem mutation admission held. Complete this inode's
+     * canonical data before its partition-relative metadata byte range. A zero
+     * metadata length is valid for an already-unlinked FAT entry. The backend
+     * must guarantee all allocation/reachability dependencies are already durable.
+     * This does not clear any filesystem-wide deferred mutation generation. */
+    long sync(uint64_t metadata_offset, size_t metadata_bytes);
     void destroy(bool abandon_unlinked_data =
                      false); ///< No mappings remain; called before destroying the enclosing inode.
 };

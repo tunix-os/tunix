@@ -10,9 +10,12 @@
 #include <string.h>
 
 namespace {
-uint64_t now() {
+uint64_t now(clockid_t clock = CLOCK_MONOTONIC) {
     timespec value{};
-    clock_gettime(CLOCK_MONOTONIC, &value);
+    if (clock_gettime(clock, &value)) {
+        perror("fsbench: clock");
+        exit(1);
+    }
     return uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
 }
 
@@ -63,6 +66,7 @@ int fsbench_main(int argc, char** argv) {
             okay = false;
             break;
         }
+        const auto cpu_start = now(CLOCK_PROCESS_CPUTIME_ID);
         const auto start = now();
         for (uint64_t offset = 0; offset < bytes && okay; offset += chunk) {
             for (size_t i = 0; i < chunk; ++i)
@@ -73,23 +77,29 @@ int fsbench_main(int argc, char** argv) {
         if (okay)
             okay = fsync(fd) == 0;
         const auto durable = now();
+        const auto cpu_durable = now(CLOCK_PROCESS_CPUTIME_ID) - cpu_start;
         if (okay)
-            printf("fsbench bytes=%llu write_ns=%llu fsync_ns=%llu durable_ns=%llu\n",
+            printf("fsbench bytes=%llu write_ns=%llu fsync_ns=%llu durable_ns=%llu cpu_ns=%llu\n",
                    (unsigned long long)bytes, (unsigned long long)(written - start),
-                   (unsigned long long)(durable - written), (unsigned long long)(durable - start));
+                   (unsigned long long)(durable - written), (unsigned long long)(durable - start),
+                   (unsigned long long)cpu_durable);
         // Consecutive reads are labelled passes, not 'cold/warm': cache residency
         // depends on capacity and competing activity, and this tool cannot evict it.
         for (unsigned pass = 1; pass <= 2 && okay; ++pass) {
             okay = lseek(fd, 0, SEEK_SET) == 0;
+            const auto cpu_before = now(CLOCK_PROCESS_CPUTIME_ID);
             const auto before = now();
             for (uint64_t offset = 0; offset < bytes && okay; offset += chunk) {
                 okay = transfer(fd, buffer, chunk, false);
                 for (size_t i = 0; i < chunk && okay; ++i)
                     okay = buffer[i] == (pattern(offset + i) ^ (phase ? 0x5a : 0));
             }
+            const auto elapsed = now() - before;
+            const auto cpu = now(CLOCK_PROCESS_CPUTIME_ID) - cpu_before;
             if (okay)
-                printf("fsbench pass=%u bytes=%llu read_verify_ns=%llu\n", pass,
-                       (unsigned long long)bytes, (unsigned long long)(now() - before));
+                printf("fsbench pass=%u bytes=%llu read_verify_ns=%llu cpu_ns=%llu\n", pass,
+                       (unsigned long long)bytes, (unsigned long long)elapsed,
+                       (unsigned long long)cpu);
         }
     }
     if (okay && argc == 4 && !strcmp(argv[3], "orphan")) {

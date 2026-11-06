@@ -307,3 +307,39 @@ persisted-byte verification and e2fsck, including removal, open-unlink/final-clo
 and truncate. Writable-root UEFI reboot, shutdown and ACPI button tests pass
 separately (`build/v10-power.log`). The full host suite, required MWAITX/AUTO/PAUSE
 profiles and live indexed ext2/FAT32 mapping tests qualify functional integration.
+
+
+### V11 dirty indexing and scoped completion (2026-11-06)
+
+`build/storage-v11/` and `build/storage-v11-nvme/` retain sequential pinned
+AHCI/NVMe runs, effective settings, verified affinity, exact persisted-byte checks
+and clean e2fsck. The new default is `vm.dirty_age_ms=100`; allocation/growth
+barriers remain synchronous. Per-file fsync no longer drains unrelated data.
+
+| AHCI 4-GiB operation | V11 wall time | Process CPU time |
+| --- | --- | --- |
+| Write + fsync | 28.17–28.52 s | 14.36–14.98 s |
+| Read + verify | 13.30–13.51 s | 7.49–7.65 s |
+| Closed-file unlink | 0.264 s | Not sampled |
+
+This is effectively unchanged from V10's sequential growth timings. The whole
+AHCI workload records 663217 cache backend write requests in both stages;
+fences are 263671 versus 263668, with zero fill errors, pressure or throttles.
+These are cache request/fence counters, not necessarily hardware command counts.
+NVMe fresh 8-MiB write+fsync samples are 42.60–45.58 ms. No Linux/FreeBSD parity,
+native-device improvement or statistically significant speedup is established.
+
+`fsbench` adds `cpu_ns` to write+fsync and read/verify lines. It uses the process
+CPU clock: kernel time charged to that process is included, but separate cache,
+driver and service workers are not. Wall measurements still include completion
+through fsync and byte verification. CPU time is not total system work.
+
+Deterministic production cache tests establish the intended structural gains:
+range completion leaves unrelated pages dirty, failed dependencies do not start
+later writes, newer versions/new pages survive older fences, per-device credits
+aggregate sibling files, and device turns alternate before returning to another
+file on the first device. Pressure bypasses dirty age. These tests run in required
+MWAITX, AUTO and masked service profiles. Full host, live indexed ext2/FAT32 and
+writable-root UEFI power tests pass separately. V12–V14 retain readahead, dynamic
+budgets and narrower-lock work; new metadata deferral requires another recovery
+review.

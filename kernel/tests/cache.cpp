@@ -1,4 +1,5 @@
 #include <kernel/file_cache.hpp>
+#include <kernel/tuning.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/heap.hpp>
@@ -148,12 +149,16 @@ void self_test() {
     require(!acquire(object, 0, page));
     page.writable()[0] = 13;
     page.reset();
+    // A page first dirtied after the captured tail belongs to the next flush.
+    require(!acquire(object, 1, page));
+    page.writable()[0] = 13;
+    page.reset();
     backing.resume.signal();
     require(thread::join(*worker) == thread::WaitResult::ready && !job.error);
-    require(thread::reap(*worker) && statistics().dirty == 1);
+    require(thread::reap(*worker) && statistics().dirty == 2);
     backing.hold_flush = false;
     require(!flush(object) && backing.value == 13 && !statistics().dirty);
-    require(reclaim() == 1 && object.references == 1);
+    require(reclaim() == 2 && object.references == 1);
 
     backing.read_error = -TU_EIO;
     require(acquire(object, 1, page) == -TU_EIO && !page);
@@ -316,6 +321,96 @@ void self_test() {
     require(object.references == 1 && !statistics().frames);
     console::write(
         "vfs: dynamic cache frames, budgets, OOM, buffered reads and concurrent fill passed\n");
+
+    // Scoped completion must leave unrelated dirty pages indexed. Dependency
+    // order is observable even when the first fence refuses without submission.
+    {
+        Backing data_backing, meta_backing;
+        Object data{Kind::data, true, &data_backing, read_page, write_page, flush_pages, nullptr};
+        Object meta{Kind::metadata, true,        &meta_backing, read_page,
+                    write_page,     flush_pages, nullptr};
+        for (unsigned i = 0; i < 2; ++i) {
+            require(!acquire(data, i, page) && page.writable());
+            page.reset();
+            require(!acquire(meta, i, page) && page.writable());
+            page.reset();
+        }
+        Dependency dependencies[]{{&data, 0, 1}, {&meta, 0, 1}};
+        data_backing.flush_error = -TU_EAGAIN;
+        require(complete(dependencies, 2) == -TU_EAGAIN && !meta_backing.writes &&
+                data.dirty_pages == 2 && meta.dirty_pages == 2);
+        data_backing.flush_error = 0;
+        require(!complete(dependencies, 2) && data.dirty_pages == 1 && meta.dirty_pages == 1);
+        require(data.dirty_head && meta.dirty_head);
+        dependencies[1].count = 0;
+        const auto writes = data_backing.writes;
+        require(complete(dependencies, 2) == -TU_EINVAL && data_backing.writes == writes);
+        require(!flush(data) && !flush(meta));
+        reclaim(maximum_capacity);
+        require(!data.dirty_head && !meta.dirty_head && data.references == 1 &&
+                meta.references == 1);
+    }
+    // Dirty admission and background fairness belong to a device, not to each
+    // inode independently. A second device progresses between sibling files.
+    {
+        Backing first_backing, second_backing, third_backing, parent_backing;
+        Object parent{Kind::metadata, true,        &parent_backing, read_page,
+                      write_page,     flush_pages, nullptr};
+        Object first{Kind::data, true, &first_backing, read_page, write_page, flush_pages, nullptr};
+        Object second{Kind::data, true,        &second_backing, read_page,
+                      write_page, flush_pages, nullptr};
+        Object third{Kind::data, true, &third_backing, read_page, write_page, flush_pages, nullptr};
+        first.budget_parent = second.budget_parent = &parent;
+        unsigned a, b;
+        require(!begin_shared_publication(first, 40, a));
+        require(parent.descendant_reserved == 40);
+        require(!begin_publication(parent, 10));
+        require(parent.reserved_dirty == 10 && parent.descendant_reserved == 40);
+        end_publication(parent);
+        require(!parent.reserved_dirty && parent.descendant_reserved == 40);
+        require(begin_shared_publication(second, 40, b) == -TU_EAGAIN);
+        require(!begin_shared_publication(third, 40, b));
+        end_shared_publication(third, 40, b);
+        end_shared_publication(first, 40, a);
+        require(!parent.descendant_reserved);
+        auto mark = [&](Object& o) {
+            require(!acquire(o, 0, page) && page.writable());
+            page.reset();
+        };
+        mark(first);
+        mark(second);
+        mark(third);
+        require(parent.descendant_dirty == 2);
+        require(writeback_step() && first_backing.writes == 1 && !second_backing.writes &&
+                !third_backing.writes);
+        require(writeback_step() && third_backing.writes == 1 && !second_backing.writes);
+        require(writeback_step() && second_backing.writes == 1 && !parent.descendant_dirty);
+        auto age = [](uint64_t value) {
+            tunix_sysctl_request request{};
+            request.version = TUNIX_SYSCTL_VERSION;
+            request.bytes = sizeof(request);
+            request.operation = TU_SYSCTL_WRITE;
+            request.value = value;
+            const char name[] = "vm.dirty_age_ms";
+            for (unsigned i = 0; i < sizeof(name); ++i)
+                request.name[i] = name[i];
+            require(!tuning::control(request));
+        };
+        const auto saved_age = tuning::get(tuning::dirty_age_ms);
+        age(60000);
+        mark(first);
+        require(!writeback_step(false) && first.dirty_pages == 1);
+        require(writeback_step() && !first.dirty_pages); // Pressure ignores age.
+        age(0);
+        mark(first);
+        require(writeback_step(false) && !first.dirty_pages);
+        age(saved_age);
+        reclaim(maximum_capacity);
+        require(first.references == 1 && second.references == 1 && third.references == 1 &&
+                parent.references == 1 && !parent.members_head);
+    }
+    console::write(
+        "vfs: scoped dependency completion, device fairness and dirty-age admission passed\n");
 
     // Production range adapters merge missing runs around existing cached pages.
     // Four-page transfer limits must hold for both foreground and queued I/O.

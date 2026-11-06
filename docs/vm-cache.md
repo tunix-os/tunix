@@ -335,3 +335,41 @@ storage. The caller copies input before admission, performs its transactional
 backend edit, and publishes only committed size/bytes. Short writes and failed
 copies therefore cannot leave speculative allocation behind. This is synchronous
 preparation, not delayed allocation or a new persistence policy.
+
+
+## Dirty scheduling and completion
+
+Dirty entries form an intrusive per-object list. First dirtying links a page;
+version-matched successful fences (or authorized dead-source retirement) unlink
+it. Dirty indexed pages retain their object, and a budget parent must outlive its
+children and outstanding selection pins. There is no allocation on these paths.
+Flush snapshots the original list tail, pins bounded batches and sorts their
+pages for contiguous I/O. Newly appended pages and newer versions stay dirty;
+a fence never acknowledges a write it did not cover.
+
+Two intrusive queues select devices, then their dirty objects. A background step
+rotates both levels, attempts one bounded batch and releases its object/device
+pins after completion. Busy/failed/frozen owners do not authorize replay or epoch
+changes. One device cannot consume every turn merely by having many dirty inodes.
+The worker remains single-threaded; this scheduling does not claim parallel-device
+throughput. Dirty admission charges each device for physical and child pages plus
+separately owned publication credits. Global progress reserves remain enforced.
+
+`vm.dirty_age_ms` delays background eligibility (default 100 ms); pressure, the
+device dirty threshold and explicit synchronization bypass age. It is not a
+maximum completion latency: busy owners, I/O and bounded worker turns can delay
+completion. Changing it does not drop pages or change durability guarantees.
+
+`cache::complete` accepts up to sixteen pinned, ordered object/page-range
+dependencies. It validates the whole description before I/O, then completes each
+range and fence before starting the next. Failure leaves later dependencies
+untouched; uncertain failures poison backing. A caller holding the external gate
+marks that dependency held. Graph stability and object lifetime are caller-owned;
+this is a synchronous ordered list, not an asynchronous journal or arbitrary DAG.
+
+Regular-file fsync in ext2/FAT32 revokes that source's writable mappings, completes
+its canonical data, then its physical inode record/short directory entry. Packed
+physical pages may incidentally persist neighboring records. Unlinked FAT files
+have no remaining directory dependency. Directory fsync, structural edits,
+filesystem sync and clean shutdown retain the whole-filesystem drain. The existing
+filesystem/domain exclusion remains; this change narrows I/O, not lock scope.

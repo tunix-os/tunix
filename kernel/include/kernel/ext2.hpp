@@ -54,6 +54,8 @@ class Volume {
 public:
     long open(partition::Reader, Workspace&);
     long inode(uint32_t, Inode&) const;
+    /// Validated inode-record dependency, partition-relative; no media access.
+    long inode_storage(uint32_t number, uint64_t& offset, size_t& bytes) const;
     long layout(const Inode&, uint64_t page, file_pages::Layout&) const;
     long read(const Inode&, uint64_t offset, void*, size_t) const;
     long next(const Inode& directory, uint64_t& cursor, Entry&) const;

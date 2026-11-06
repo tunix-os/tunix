@@ -11,7 +11,8 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.file_cache_pages` | 1024; 32–1984 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
 | `vm.readahead_pages` | 16; 0–16 pages | New physical-cache speculative windows; zero disables new automatic windows |
 | `vm.writeback_pages` | 128; 1–128 pages | Background writeback batch; explicit sync retains full drain semantics |
-| `vm.dirty_percent` | 50; 25–75 percent | Per-backing publication admission; the global progress reserve remains enforced |
+| `vm.dirty_percent` | 50; 25–75 percent | Per-device admission aggregates physical pages, managed inode pages and separately owned publication credits; the global progress reserve remains enforced |
+| `vm.dirty_age_ms` | 100; 0–60000 ms | Minimum age for new background selections; zero allows immediate eligibility. Explicit sync, pressure and per-device dirty limits bypass the delay |
 | `kern.sched.protect_ns` | Build default 50000; 0–1000000000 ns | Next EEVDF dispatch; does not switch scheduler family or alter a running request |
 | `vm.ext2_peak_publishers` | Read-only, initially 0 | Boot-long maximum of simultaneous ext2 publication leases |
 | `fs.ext2.reclaim_blocks` | 4096; 1–4096 blocks | Sampled once at VFS truncate/final orphan reclamation; target retired blocks per edit, with scratch limits and up to three empty ancestors retired during unwind |
