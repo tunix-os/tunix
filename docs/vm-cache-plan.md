@@ -1,7 +1,7 @@
 # VM, page cache and storage performance plan
 
 Approved scope: build a shared kernel VM/page-cache and writeback foundation,
-then adapt ext2 and FAT32. V0--V8 are complete; remaining limits and measured results are recorded below.
+then adapt ext2 and FAT32. V0--V9 are complete; remaining limits and measured results are recorded below.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
 ## Architecture and contracts
@@ -254,3 +254,45 @@ retain applicable licenses/notices before importing code. GPLv2-only imports
 remain GPLv2-only; a combined distribution can use GPLv2, not automatically later
 versions. Review FreeBSD licenses per file. Adapt bounded ext2 algorithms; implement
 VM techniques against Tunix ownership rather than importing entire VM subsystems.
+
+### V9 implementation and qualification
+
+Common Source::retire_range retires page-index intervals under filesystem/domain
+admission while preserving unaffected pages. Ext2 and FAT32 truncate use it;
+synthetic tests cover holes, retained neighbors, overflow and pinned refusal.
+Final unlinked inode destruction can abandon dirty canonical bytes only after all
+observers/mappings are gone. Failed/pinned/frozen/in-flight state still refuses
+retirement. Ordinary truncate keeps conservative dirty-data flushing because a
+failed metadata edit can leave the old file observable; it does not sacrifice
+those bytes for speed.
+
+Ext2 truncate/drop use compact retired runs, consolidated staged bitmap/count
+updates and a descending logical cursor across durable batches. Scratch headroom
+reserves space for tree unwind and inode publication. A transport scheduling
+checkpoint follows every committed batch. fs.ext2.reclaim_blocks (1--4096,
+default 4096) is sampled once per VFS operation; fragmentation/scratch can shorten
+a batch, and newly empty ancestors can add up to three retirements on unwind.
+No asynchronous orphan queue, new disk format or weaker flush contract is added.
+
+The 256-block deterministic test compares target 1/48/4096; target 48 reduces
+257 fences to 7, and 4096 reduces them further. Explicit large tests create and
+unlink a fully allocated 4-GiB file on disposable 6-GiB ext2 images. Sequential
+allocation requires 258 fences; interleaving 4-KiB neighbor allocations requires
+1113. Neighbor bytes and independent e2fsck pass. Their RAM-backed host fence
+callbacks count barriers without performing device flushes; host elapsed results
+are not hardware/QEMU deletion timings. Live indexed ext2/FAT32 persistence tests
+and required/AUTO/masked service profiles qualify integration separately.
+
+Commands: test-ext2-reclaim-large, test-ext2-reclaim-fragmented,
+test-ext2-mutation, test-ext2-concurrency, test-ext2-index, test-ext2-write-uefi,
+test-fat32-write-uefi and test-service-execution. Artifacts remain under BUILD_DIR.
+The pinned two-vCPU AHCI guest measured 4-GiB unlink at 0.282 s;
+creation/fsync took 29.94 s. See storage-benchmark.md for the separate
+virtual-device evidence. Native-device latency qualification remains separate.
+
+The separate lifecycle functional runner qualifies open-unlink/final-close and
+truncate timing modes; its times are not pinned performance comparisons. The
+4-GiB guest's old per-byte Python verifier was stopped after guest exit and clean
+e2fsck once independent bulk verification passed for every retained file. Hashes
+are in build/storage-v9-reclaim/independent-readback.json. The bulk verifier is
+now regression-tested against an independent bytewise oracle and corruption.

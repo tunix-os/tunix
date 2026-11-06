@@ -216,7 +216,7 @@ long remove_page(Resident& r) {
     // Synchronize owned file data before permitting physical sectors to be reused.
     if (auto error = user::revoke_file(s, 0, UINT64_MAX, user::FileRevoke::write_protect))
         return error;
-    if (s.cache.dirty_pages)
+    if (s.cache.dirty_pages && !s.dead)
         if (auto error = cache::flush_held(s.cache))
             return error;
     // Invalidate physical neighbors before removing their write masks. Old bytes
@@ -243,7 +243,7 @@ long remove_page(Resident& r) {
                 return error;
         }
     }
-    if (auto error = cache::invalidate(s.cache, r.page, 1))
+    if (auto error = cache::invalidate(s.cache, r.page, 1, 0, true, s.dead))
         return error;
     detach(r);
     auto** link = &s.index[r.page % 64];
@@ -592,20 +592,35 @@ long Source::writable(uint64_t page, cache::FramePin& pin) {
     return error ? error : ok ? 0 : -TU_EIO;
 }
 
-long Source::discard() {
+long Source::retire_range(uint64_t first, uint64_t count) {
+    if (count > UINT64_MAX - first)
+        return -TU_EINVAL;
+    if (!count)
+        return 0;
     if (domain->prepared_source == this)
         domain->prepared_count = 0;
-    while (pages)
-        if (auto error = remove_page(*pages))
-            return error;
+    for (auto* page = pages; page;) {
+        auto* next = page->next;
+        if (page->page >= first && page->page - first < count)
+            if (auto error = remove_page(*page))
+                return error;
+        page = next;
+    }
     return 0;
 }
 
-void Source::destroy() {
+long Source::discard() {
+    return retire_range(0, UINT64_MAX);
+}
+
+void Source::destroy(bool abandon_unlinked_data) {
     if (!domain)
         return;
     domain->lock();
     closed = true;
+    if (mapping_count)
+        debug::panic("file-cache", "live mappings at final retirement");
+    dead = abandon_unlinked_data;
     if (mapping_count || discard() || cache::invalidate(cache, 0, UINT64_MAX / 4096 + 1))
         debug::panic("file-cache", "uncertain inode retirement");
     auto** link = &domain->sources;

@@ -88,12 +88,20 @@ struct Source {
     void (*leave)(void*, bool writer, unsigned token) = nullptr;
     bool retiring = false;
     bool closed = false;
+    bool dead = false; ///< Final unlinked owner only: no future byte observer or retry.
     void initialize(Domain&, vfs::Node&, void*, uint64_t, long (*)(void*, uint64_t, Layout&),
                     long (*)(void*, uint64_t, const uint8_t*, size_t));
-    long acquire(uint64_t page, cache::Lease&);     ///< Domain held; read/fill canonical data.
-    long read(uint64_t offset, void*, size_t);      ///< Enter with Domain held; admitted sources release it around pinned copies.
+    long acquire(uint64_t page, cache::Lease&); ///< Domain held; read/fill canonical data.
+    long
+    read(uint64_t offset, void*,
+         size_t); ///< Enter with Domain held; admitted sources release it around pinned copies.
     long writable(uint64_t page, cache::FramePin&); ///< Mutation reservation and domain held.
+    /** Retire a page-index range under exclusive Domain and filesystem mutation
+     * admission. Revokes translations, drains writes/I/O and removes aliases before
+     * storage reuse; failure leaves remaining backing owned. May retire a prefix.
+     * Retained pages outside the range must keep their existing storage mappings. */
+    long retire_range(uint64_t first, uint64_t count);
     long discard(); ///< Domain held; shootdown, flush, alias retirement.
-    void destroy(); ///< No mappings remain; called before destroying the enclosing inode.
+    void destroy(bool abandon_unlinked_data = false); ///< No mappings remain; called before destroying the enclosing inode.
 };
 }

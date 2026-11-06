@@ -29,6 +29,7 @@ struct Writer {
     void (*end_edit)(void*) = nullptr;
     bool defer_data =
         false; ///< Permit pure overwrites to await writeback; structural metadata stays synchronous.
+    void (*checkpoint)(void*) = nullptr; ///< Optional scheduling point after a durable reclaim batch.
 };
 
 struct Entry {

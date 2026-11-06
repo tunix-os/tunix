@@ -2252,3 +2252,18 @@ before relaxing directory exclusion or changing inode retirement/reuse. Run
 `test-ext2-index`, `test-ext2-mutation`, `test-ext2-concurrency` and indexed live
 ext2 tests after changes. Host parallel-reader timings do not qualify parallel VFS
 syscall throughput; the VFS cache-domain gate still serializes directory walks.
+
+## V9 range and orphan retirement
+
+Read docs/vm-cache.md and docs/runtime-tuning.md before changing reclamation.
+Source::retire_range preserves pages outside the changed interval; callers retain
+exclusive mutation/domain admission and unchanged mappings for survivors. Only
+final unlinked ext2 inode destruction may abandon dirty canonical bytes. Managed
+cache dirty abandonment never bypasses pins, failures, freezes or writeback gates;
+ordinary truncate still preserves dirty bytes on failed metadata preparation.
+Ext2 reclamation uses compact runs, a descending cursor, bounded scratch and a
+scheduling checkpoint after each durable edit. fs.ext2.reclaim_blocks is sampled
+once per operation (default/max 4096); never discard the retired ledger before its
+fence. Run test-ext2-reclaim-large/fragmented, mutation/concurrency/index tests,
+live ext2/FAT32 and service wait profiles after ownership changes. Host large-file
+fixtures count fences but do not emulate their device latency.

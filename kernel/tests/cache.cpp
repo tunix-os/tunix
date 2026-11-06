@@ -490,10 +490,49 @@ void self_test() {
     source.initialize(
         *domain, node, nullptr, 4096,
         [](void*, uint64_t, file_pages::Layout&) -> long { return -TU_EIO; }, nullptr);
+    require(source.retire_range(UINT64_MAX, 1) == -TU_EINVAL);
+    require(!source.retire_range(0, 0));
     require(source.acquire(0, page) == -TU_EIO && source.cache.references == 2);
     domain->unlock();
     source.destroy();
     require(source.cache.references == 1 && !domain->sources && !domain->resident);
+    // A format-independent hole backend proves that retiring a middle range
+    // leaves neighboring canonical pages resident and refills only the victim.
+    unsigned range_fills[3]{};
+    file_pages::Source holes;
+    domain->lock();
+    holes.initialize(*domain, node, range_fills, 3 * 4096,
+                     [](void* context, uint64_t index, file_pages::Layout& layout) -> long {
+                         if (index >= 3)
+                             return -TU_EIO;
+                         ++static_cast<unsigned*>(context)[index];
+                         layout = {};
+                         return 0;
+                     }, nullptr);
+    for (unsigned i = 0; i < 3; ++i) {
+        require(!holes.acquire(i, page));
+        page.reset();
+    }
+    require(!holes.acquire(1, page));
+    require(holes.retire_range(1, 1) == -TU_EBUSY && domain->pages == 3);
+    page.reset();
+    require(domain->pages == 3 && !holes.retire_range(1, 1) && domain->pages == 2);
+    for (unsigned i = 0; i < 3; ++i) {
+        require(!holes.acquire(i, page));
+        page.reset();
+    }
+    require(range_fills[0] == 1 && range_fills[1] == 2 && range_fills[2] == 1);
+    // Final unlinked retirement may forget dirty file bytes, but normal range
+    // retirement cannot. The lease must be released before forgetting the page.
+    holes.cache.writable = true;
+    require(!holes.acquire(1, page));
+    require(page.writable() != nullptr);
+    require(holes.cache.dirty_pages == 1);
+    require(invalidate(holes.cache, 1, 1, 0, true, true) == -TU_EBUSY);
+    page.reset();
+    domain->unlock();
+    holes.destroy(true);
+    require(!holes.cache.dirty_pages);
     domain->~Domain();
     memory::deallocate(storage);
     reclaim(maximum_capacity);

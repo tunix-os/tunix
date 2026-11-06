@@ -28,7 +28,9 @@ struct MutationWorkspace {
     HashEntry hash_entries[513];              ///< One full 4-KiB leaf plus its pending insertion.
     uint8_t index_old[4096], index_new[4096]; ///< Split scratch, never kernel-stack arrays.
     uint64_t validated[64]{}; ///< Transaction-local proofs; never published to the mount.
-    uint32_t retired[64]{};
+    struct RetiredRun { uint32_t first = 0, count = 0; };
+    RetiredRun retired[64]{};
+    unsigned retired_blocks = 0; ///< Total blocks, independent of compact run count.
     unsigned retired_count = 0; ///< Freed in this edit: cannot be reused before its fence.
     unsigned used = 0;
     // Attribute reconstruction stays off the small kernel stack.
@@ -101,7 +103,7 @@ public:
     /// Privilege removal may update the inode even if subsequent staging fails.
     long write(Inode&, uint64_t, const void*, size_t, uint32_t now, bool reserved = false,
                bool synchronous = false);
-    long truncate(Inode&, uint64_t, uint32_t now);
+    long truncate(Inode&, uint64_t, uint32_t now, unsigned reclaim_blocks = 4096);
     long create(Inode& parent, const char*, uint16_t mode, uint32_t uid, uint32_t gid, uint32_t now,
                 Inode& output, const char* target = nullptr, unsigned umask = 0);
     long link(Inode& parent, const char*, Inode& target, uint32_t now);
@@ -109,7 +111,7 @@ public:
     long rename(Inode& from, const char*, Inode& to, const char*, Inode& source, Inode& replaced,
                 uint32_t now);
     // Final inode owner only, after unlink and all live paths/FDs/images retire.
-    long drop(Inode&, uint32_t now);
+    long drop(Inode&, uint32_t now, unsigned reclaim_blocks = 4096);
     long acl(Inode&, bool defaults, const security::PosixAcl&, uint32_t now);
     long metadata(Inode&, uint16_t mode, uint32_t uid, uint32_t gid, uint32_t atime, uint32_t mtime,
                   uint32_t now);
@@ -158,6 +160,7 @@ private:
     long release_attribute(uint32_t);
     long store_acls(Inode&);
     long ensure(Inode&, uint64_t logical, uint32_t&, bool reserved);
-    long trim(Inode&, uint32_t&, unsigned depth, uint64_t base, uint64_t keep, bool& changed);
+    long trim(Inode&, uint32_t&, unsigned depth, uint64_t base, uint64_t keep, bool& changed,
+              unsigned budget, uint64_t& cursor);
 };
 }

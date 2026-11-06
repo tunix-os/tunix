@@ -16,6 +16,24 @@ with tempfile.TemporaryDirectory() as directory:
     overwrite = Path(directory) / 'overwrite'
     subprocess.run([binary, str(overwrite), '1', 'overwrite'], capture_output=True, check=True)
     assert overwrite.read_bytes() == bytes(value ^ 0x5a for value in data)
+    for mode, marker in [('remove', b'unlink_ns='), ('orphan', b'final_close_ns='),
+                         ('truncate', b'truncate_ns=')]:
+        victim = Path(directory) / mode
+        run = subprocess.run([binary, str(victim), '1', mode], capture_output=True, check=True)
+        assert marker in run.stdout
+        assert victim.exists() == (mode == 'truncate')
+        if mode == 'truncate':
+            assert victim.stat().st_size == 0
     for size in ('0', '-1', '4097', '1x'):
         assert subprocess.run([binary, str(output), size], capture_output=True).returncode == 2
 print('PASS: fsbench exact bytes, exclusive output and bounded arguments')
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from httpget_fixture import verify_storage_pattern
+oracle = bytes((i ^ (i >> 8) ^ (i >> 20)) & 255 for i in range(2 * 1024 * 1024 + 17))
+assert verify_storage_pattern(oracle)
+assert verify_storage_pattern(bytes(v ^ 0x5a for v in oracle), True)
+corrupt = bytearray(oracle)
+corrupt[1048576] ^= 1
+assert not verify_storage_pattern(corrupt)
+print('PASS: reclaim timing modes and bulk verifier match independent bytewise oracle')

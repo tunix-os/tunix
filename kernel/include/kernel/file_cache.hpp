@@ -139,8 +139,11 @@ long store(Object&, uint64_t offset, const void*, size_t bytes, uint64_t owner =
  * Final object references are released outside all cache locks.
  */
 /// Ownership retirement may preserve the predictor when disk layout is unchanged.
+/// abandon_dirty is reserved for a managed object's irreversibly dead byte range:
+/// the trusted owner excludes every future observer and storage reuse until return.
+/// It never bypasses pins, failure, freeze, publication or writeback admission.
 long invalidate(Object&, uint64_t first, uint64_t count, uint64_t owner = 0,
-                bool reset_predictor = true);
+                bool reset_predictor = true, bool abandon_dirty = false);
 long flush(Object&, uint64_t owner = 0);
 /// Trusted extent owner already holds the external flush gate.
 long flush_held(Object&, uint64_t owner = 0);

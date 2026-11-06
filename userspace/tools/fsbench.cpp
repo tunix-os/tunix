@@ -35,8 +35,9 @@ bool transfer(int fd, uint8_t* buffer, size_t bytes, bool writing) {
 }
 
 int fsbench_main(int argc, char** argv) {
-    if (argc != 3 && !(argc == 4 && !strcmp(argv[3], "overwrite"))) {
-        fputs("usage: fsbench NEW_FILE MiB (1..4096) [overwrite]\n", stderr);
+    if (argc != 3 && !(argc == 4 && (!strcmp(argv[3], "overwrite") || !strcmp(argv[3], "remove") ||
+                                     !strcmp(argv[3], "orphan") || !strcmp(argv[3], "truncate")))) {
+        fputs("usage: fsbench NEW_FILE MiB (1..4096) [overwrite|remove|orphan|truncate]\n", stderr);
         return 2;
     }
     char* end;
@@ -56,7 +57,8 @@ int fsbench_main(int argc, char** argv) {
         return 1;
     }
     bool okay = true;
-    for (unsigned phase = 0; phase < (argc == 4 ? 2u : 1u) && okay; ++phase) {
+    for (unsigned phase = 0; phase < (argc == 4 && !strcmp(argv[3], "overwrite") ? 2u : 1u) && okay;
+         ++phase) {
         if (lseek(fd, 0, SEEK_SET) != 0) {
             okay = false;
             break;
@@ -90,12 +92,37 @@ int fsbench_main(int argc, char** argv) {
                        (unsigned long long)bytes, (unsigned long long)(now() - before));
         }
     }
+    if (okay && argc == 4 && !strcmp(argv[3], "orphan")) {
+        const auto start = now();
+        okay = unlink(argv[1]) == 0;
+        printf("fsbench bytes=%llu open_unlink_ns=%llu\n", (unsigned long long)bytes,
+               (unsigned long long)(now() - start));
+    }
+    if (okay && argc == 4 && !strcmp(argv[3], "truncate")) {
+        const auto start = now();
+        okay = ftruncate(fd, 0) == 0;
+        printf("fsbench bytes=%llu truncate_ns=%llu\n", (unsigned long long)bytes,
+               (unsigned long long)(now() - start));
+    }
+    const auto closing = now();
     if (close(fd))
         okay = false;
+    if (okay && argc == 4 && !strcmp(argv[3], "orphan"))
+        printf("fsbench bytes=%llu final_close_ns=%llu\n", (unsigned long long)bytes,
+               (unsigned long long)(now() - closing));
     free(buffer);
     if (!okay) {
-        fputs("fsbench: I/O or content verification failed; file retained\n", stderr);
+        fputs("fsbench: I/O or content verification failed\n", stderr);
         return 1;
+    }
+    if (argc == 4 && !strcmp(argv[3], "remove")) {
+        const auto start = now();
+        if (unlink(argv[1])) {
+            perror("fsbench: unlink");
+            return 1;
+        }
+        printf("fsbench bytes=%llu unlink_ns=%llu\n", (unsigned long long)bytes,
+               (unsigned long long)(now() - start));
     }
     puts("fsbench: verified");
     return 0;

@@ -14,6 +14,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.dirty_percent` | 50; 25–75 percent | Per-backing publication admission; the global progress reserve remains enforced |
 | `kern.sched.protect_ns` | Build default 50000; 0–1000000000 ns | Next EEVDF dispatch; does not switch scheduler family or alter a running request |
 | `vm.ext2_peak_publishers` | Read-only, initially 0 | Boot-long maximum of simultaneous ext2 publication leases |
+| `fs.ext2.reclaim_blocks` | 4096; 1–4096 blocks | Sampled once at VFS truncate/final orphan reclamation; target retired blocks per edit, with scratch limits and up to three empty ancestors retired during unwind |
 | `net.worker_batch` | 16; 1–64 items | Network owner checkpoint barrier, then next worker iteration |
 
 Residency is a policy ceiling, not a memory reservation. Pinned pages, dirty-state

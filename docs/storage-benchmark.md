@@ -1,6 +1,6 @@
 # Storage-only measurements
 
-`fsbench NEW_FILE MiB [overwrite]` creates a fresh file exclusively (1 through 4096 MiB),
+`fsbench NEW_FILE MiB [overwrite|remove|orphan|truncate]` creates a fresh file exclusively (1 through 4096 MiB),
 writes a deterministic offset-dependent pattern in 64-KiB calls, fsyncs, and
 reads/verifies every byte twice. It retains the file even on failure for diagnosis.
 Existing files are never opened for modification. The optional `overwrite`
@@ -240,3 +240,35 @@ parallel scaling across allocation groups; the separate forced-overlap host test
 and live shared-credit test qualify the mechanism. Wider independent-group
 workloads and profiling the write regression remain performance follow-up work.
 These are virtual-device measurements, not native hardware qualification.
+
+
+### V9 reclamation measurements
+
+`fsbench NEW_FILE MiB remove` writes/fsyncs and verifies a newly created file,
+closes it, then reports `unlink_ns` separately. The storage runner uses this mode
+for an 8-MiB file, or STORAGE_BENCH_LARGE when specified, before its retained-file
+persistence check. The file must not preexist; this mode never removes arbitrary
+existing input. Kernel controls are captured before measurement.
+
+`test-ext2-reclaim-large` and `test-ext2-reclaim-fragmented` exercise the production
+mutator on disposable 6-GiB images with a fully allocated 4-GiB victim. At a 4096
+block target they require 258 and 1113 counted barriers respectively; all surviving
+neighbor bytes and e2fsck pass. Their mmap-backed host callback does not issue a
+hardware flush for each barrier. Host elapsed times (about 126--133 ms in the
+initial samples) therefore measure algorithm work plus host effects, not device
+latency or real durability. Do not compare them directly with guest unlink times.
+
+
+Pinned two-vCPU 9950X AHCI run `build/storage-v9-reclaim` measured a 4-GiB
+file's write+fsync at 29.94 s, verification reads at 14.84/14.70 s, and closed-file
+unlink (including reclamation) at 0.282 s with fs.ext2.reclaim_blocks=4096. This is
+a virtual-device sample, not a native SSD guarantee or a matched old-kernel speedup.
+The runner retains settings, command/affinity evidence and independent readback/fsck.
+
+`orphan` times unlink while retaining an open descriptor, then final close;
+`truncate` times shrinking a verified file to zero. The separate
+build/storage-v9-lifecycle-functional run passed these modes and exact persisted
+bytes/e2fsck. It is functional evidence, not a pinned latency comparison. The
+large run's redundant slow bytewise verifier was stopped after independent bulk
+readback passed; independent-readback.json records every retained file's size and
+hash. Subsequent fixtures use the oracle-tested bulk verifier.

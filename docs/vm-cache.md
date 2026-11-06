@@ -301,3 +301,19 @@ window, avoiding duplicate block-tree walks during fill. Layout withdrawal and
 source retirement invalidate that window. Fully owned physical cache pages carry
 no unique metadata and can drop their clean read shadow; in-flight speculative
 copies remain harmless and are invalidated at ownership retirement.
+
+### Range retirement
+
+`Source::retire_range(first, count)` takes page indices under exclusive file-domain
+and filesystem mutation admission. It revokes affected translations and retires
+cache aliases before storage may be reused, preserving resident pages outside the
+range. The caller must ensure those retained pages keep their storage mappings.
+Ext2 and FAT32 truncate retire from the smaller old/new EOF's page onward, including
+the partial boundary page. Failure may retire a prefix; it never authorizes reuse
+of remaining backing. Truncate preserves dirty bytes through the conservative flush path. Final unlinked
+ext2 inode destruction additionally marks the source irreversibly dead, allowing
+canonical dirty data to be forgotten after all observers disappear. This does not
+bypass failed/pinned/frozen state or physical-neighbor alias retirement. Cache dirty
+accounting is decremented only after atomic admission succeeds.
+`discard()` is the whole-source convenience operation. Runtime ext2 reclaim batch
+policy is documented in [runtime tuning](runtime-tuning.md).

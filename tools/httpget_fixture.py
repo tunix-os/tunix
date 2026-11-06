@@ -79,6 +79,9 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
         command('fsbench /home/overwrite 2 overwrite', 'fsbench: verified')
         result = command('fsbench /home/parallel1 2 & fsbench /home/parallel2 2 & wait', 'fsbench: verified')
         assert result.count('fsbench: verified') == 2, result
+        command(f'fsbench /home/reclaim {storage_large or 8} remove', 'unlink_ns=')
+        command('fsbench /home/orphan 8 orphan', 'final_close_ns=')
+        command('fsbench /home/truncated 8 truncate', 'truncate_ns=')
         if storage_large:
             command(f'fsbench /home/large {storage_large}', 'fsbench: verified')
         command('sysctl vm.ext2_peak_publishers', 'vm.ext2_peak_publishers =')
@@ -98,3 +101,15 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
     command(f'httpget -o /home/chunked http://10.0.2.2:{port}/chunked', f'saved {len(CHUNKED)} bytes')
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/truncated', 'download incomplete')
     command('sync')
+
+
+def verify_storage_pattern(data, alternate=False):
+    """Check every byte using the pattern's 64-KiB repetition within each MiB."""
+    base = bytes((i ^ (i >> 8)) & 255 for i in range(65536)) * 16
+    view = memoryview(data)
+    for start in range(0, len(view), len(base)):
+        key = ((start >> 20) & 255) ^ (0x5a if alternate else 0)
+        expected = base.translate(bytes(i ^ key for i in range(256)))
+        if view[start:start + len(base)] != expected[:min(len(base), len(view) - start)]:
+            return False
+    return True

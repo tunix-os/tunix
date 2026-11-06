@@ -303,10 +303,14 @@ long truncate_file(vfs::File& file, uint64_t size) {
         if (node.images)
             return -TU_ETXTBSY;
     }
-    if (auto error = node.pages.discard())
+    // Preserve cache pages wholly before the changed EOF. The boundary page
+    // must retire too: shrinking zeroes its tail and growth can change its map.
+    const auto first = (size < node.disk.size ? size : node.disk.size) / 4096;
+    if (auto error = node.pages.retire_range(first, UINT64_MAX - first))
         return error;
     Inode changed = node.disk;
-    const auto error = s.mutator.truncate(changed, size, timestamp());
+    const auto error = s.mutator.truncate(changed, size, timestamp(),
+                                          unsigned(tuning::get(tuning::ext2_reclaim_blocks)));
     // A large shrink may finish several valid edits before an I/O error.
     publish(node, changed);
     if (auto revoke = user::revoke_file(node.pages, changed.size, 0, user::FileRevoke::truncate))
@@ -683,10 +687,11 @@ void initialize_inode(State& s, CachedInode& object, const Inode& disk) {
     object.node.destroy = [](vfs::Node* p) {
         auto* object = reinterpret_cast<CachedInode*>(p);
         auto& s = state(*p);
-        object->pages.destroy();
+        object->pages.destroy(s.writable && !object->disk.links);
         if (s.writable && !object->disk.links) {
             Exclusive io(s);
-            auto error = s.mutator.drop(object->disk, timestamp());
+            auto error = s.mutator.drop(object->disk, timestamp(),
+                                        unsigned(tuning::get(tuning::ext2_reclaim_blocks)));
             if (!error)
                 error = s.mutator.sync();
             if (error)
@@ -1300,7 +1305,8 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
              [](void* p, unsigned pages) {
                  return static_cast<partition::WritableView*>(p)->begin_edit(pages);
              },
-             [](void* p) { static_cast<partition::WritableView*>(p)->end_edit(); }, !TUNIX_FS_SYNC},
+             [](void* p) { static_cast<partition::WritableView*>(p)->end_edit(); }, !TUNIX_FS_SYNC,
+             [](void*) { thread::reschedule_if_needed(); }},
             s->workspace, *s->mutation_workspace);
     if (!error)
         s->writable = true;

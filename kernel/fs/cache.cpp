@@ -403,7 +403,9 @@ bool Lease::pin_frame(FramePin& pin) {
 }
 
 long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
-                bool reset_predictor) {
+                bool reset_predictor, bool abandon_dirty) {
+    if (abandon_dirty && !object.managed)
+        return -TU_EINVAL;
     if (!count || first > UINT64_MAX / page_size || count - 1 > UINT64_MAX / page_size - first)
         return -TU_EINVAL;
     unsigned retired = 0;
@@ -426,11 +428,18 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
             ~WritebackUnlock() { mutex.unlock(); }
         } writeback{object.writeback};
         LockedIrq guard(index_lock);
-        if (object.exclusive != owner || object.frozen)
+        if (object.exclusive != owner || object.frozen || object.reserved_dirty)
             return -TU_EBUSY;
         if (const auto error = failure(object))
             return error;
         auto retire = [&](Entry& entry) {
+            if (dirty(entry)) {
+                --dirty_pages;
+                --object.dirty_pages;
+                if (object.budget_parent)
+                    --object.budget_parent->descendant_dirty;
+                __atomic_store_n(&entry.dirty, false, __ATOMIC_RELEASE);
+            }
             remove(entry);
             entry.object = nullptr;
             entry.initialized = false;
@@ -443,7 +452,7 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
             for (unsigned i = 0; i < count; ++i)
                 for (auto* e = buckets[bucket(&object, first + i)]; e; e = e->next)
                     if (e->object == &object && e->page == first + i) {
-                        if (e->pins || dirty(*e))
+                        if (e->pins || (!abandon_dirty && dirty(*e)))
                             return -TU_EBUSY;
                         selected[i] = e;
                         break;
@@ -456,7 +465,7 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
                 return entry.object == &object && entry.page >= first && entry.page - first < count;
             };
             for (const auto& entry : entries)
-                if (selected(entry) && (entry.pins || dirty(entry)))
+                if (selected(entry) && (entry.pins || (!abandon_dirty && dirty(entry))))
                     return -TU_EBUSY;
             for (auto& entry : entries)
                 if (selected(entry))

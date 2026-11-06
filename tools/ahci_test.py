@@ -292,7 +292,7 @@ def run(args):
                 else:
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest',
                                       network='user' if args.httpget else 'isolated',
-                                      size_mb=max(128, args.fsbench_large + 128))
+                                      size_mb=max(128, args.fsbench_large + max(128, args.fsbench_large // 4)))
             data.append(path)
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
@@ -495,7 +495,7 @@ def run(args):
                                     for name in ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2') + (('large',) if args.fsbench_large else ()):
                                         saved = subprocess.run(['debugfs', '-R', 'cat /home/' + name, str(raw)], capture_output=True, check=True).stdout
                                         assert len(saved) == (args.fsbench_large if name == 'large' else 8 if name in ('bench', 'bench2') else 2) * 1024 * 1024
-                                        assert all(value == (((offset ^ (offset >> 8) ^ (offset >> 20)) & 255) ^ (0x5a if name == 'overwrite' else 0)) for offset, value in enumerate(saved))
+                                        assert httpget_fixture.verify_storage_pattern(saved, name == 'overwrite')
                                     print('PASS: fsbench exact persisted bytes')
                                 if args.httpget:
                                     import httpget_fixture

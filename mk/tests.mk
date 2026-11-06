@@ -2348,3 +2348,20 @@ test-ext2-concurrency: test-ext2 $(BUILD_DIR)/tests/ext2_concurrency_test
 $(BUILD_DIR)/tests/ext2_concurrency_test: tests/ext2_concurrency_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2_concurrency.hpp kernel/include/kernel/ext2_mutation.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_concurrency_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp -o "$@"
+
+.PHONY: test-ext2-reclaim-large
+$(BUILD_DIR)/tests/ext2_reclaim_benchmark: tests/ext2_reclaim_benchmark.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2_mutation.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude $(filter %.cpp,$^) -o "$@"
+test-ext2-reclaim-large: $(BUILD_DIR)/tests/ext2_reclaim_benchmark
+	truncate -s 6G "$(BUILD_DIR)/tests/ext2-reclaim.raw"
+	mke2fs -q -F -t ext2 -b 4096 -O none,filetype,ext_attr,sparse_super,large_file "$(BUILD_DIR)/tests/ext2-reclaim.raw"
+	timeout 600 "$<" "$(BUILD_DIR)/tests/ext2-reclaim.raw"
+	e2fsck -fn "$(BUILD_DIR)/tests/ext2-reclaim.raw"
+
+.PHONY: test-ext2-reclaim-fragmented
+test-ext2-reclaim-fragmented: $(BUILD_DIR)/tests/ext2_reclaim_benchmark
+	truncate -s 6G "$(BUILD_DIR)/tests/ext2-reclaim-fragmented.raw"
+	mke2fs -q -F -t ext2 -b 4096 -O none,filetype,ext_attr,sparse_super,large_file "$(BUILD_DIR)/tests/ext2-reclaim-fragmented.raw"
+	timeout 600 "$<" "$(BUILD_DIR)/tests/ext2-reclaim-fragmented.raw" fragmented
+	e2fsck -fn "$(BUILD_DIR)/tests/ext2-reclaim-fragmented.raw"

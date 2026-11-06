@@ -38,7 +38,7 @@ public:
         m_.volume_.invalidate_indexes();
         m_.active_ = true;
         m_.work_->used = 0;
-        m_.work_->retired_count = 0;
+        m_.work_->retired_count = m_.work_->retired_blocks = 0;
         m_.block_delta_ = m_.inode_delta_ = 0;
         m_.reserved_allocation_ = false;
     }
@@ -47,7 +47,7 @@ public:
         m_.volume_.staged_indexes_ = nullptr; // Discard private proofs with the edit.
         m_.active_ = false;
         m_.work_->used = 0;
-        m_.work_->retired_count = 0;
+        m_.work_->retired_count = m_.work_->retired_blocks = 0;
     }
 
 private:
@@ -483,7 +483,8 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
             const auto block = uint32_t(start + bit);
             bool retiring = false;
             for (unsigned i = 0; i < work_->retired_count; ++i)
-                retiring |= work_->retired[i] == block;
+                retiring |= block >= work_->retired[i].first &&
+                            block - work_->retired[i].first < work_->retired[i].count;
             if (retiring) {
                 scan -= width - (bit - bit_at + 1);
                 continue; // Existing disk references retire only with this edit's fence.
@@ -529,7 +530,26 @@ long Mutator::free_block(uint32_t block) {
     value &= ~(1u << (bit % 8));
     if (auto error = patch(offset, &value, 1))
         return error;
-    work_->retired[work_->retired_count++] = block;
+    // Reclamation walks backwards. Coalesce adjacent frees without reserving
+    // one ledger entry per data block; fragmented runs stay independently owned.
+    bool merged = false;
+    for (unsigned i = 0; i < work_->retired_count; ++i) {
+        auto& run = work_->retired[i];
+        if (uint64_t(block) + 1 == run.first) {
+            run.first = block;
+            ++run.count;
+            merged = true;
+            break;
+        }
+        if (uint64_t(run.first) + run.count == block) {
+            ++run.count;
+            merged = true;
+            break;
+        }
+    }
+    if (!merged)
+        work_->retired[work_->retired_count++] = {block, 1};
+    ++work_->retired_blocks;
     allocation_preferred_ = UINT32_MAX;
     allocation_hint_[group] = bit;
     return counts(group, 1, 0);
@@ -685,8 +705,13 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
 }
 
 long Mutator::trim(Inode& node, uint32_t& block, unsigned depth, uint64_t base, uint64_t keep,
-                   bool& changed) {
-    if (!block)
+                   bool& changed, unsigned budget, uint64_t& cursor) {
+    if (!block || base >= cursor)
+        return 0;
+    // Leave room for a complete descent, bitmap/count edits, inode publication
+    // and up to three newly empty ancestors. Never abandon a half-staged free.
+    if (changed && (work_->retired_blocks >= budget || work_->retired_count >= 60 ||
+                    work_->used > MutationWorkspace::capacity - 8))
         return 0;
     if (auto error = volume_.allocated(block))
         return error;
@@ -700,6 +725,7 @@ long Mutator::trim(Inode& node, uint32_t& block, unsigned depth, uint64_t base, 
         block = 0;
         node.sectors -= volume_.block_bytes_ / 512;
         changed = true;
+        cursor = base;
         return 0;
     }
     uint8_t* data;
@@ -710,11 +736,15 @@ long Mutator::trim(Inode& node, uint32_t& block, unsigned depth, uint64_t base, 
     for (unsigned i = 1; i < depth; ++i)
         stride *= n;
     bool any = false;
-    for (unsigned i = unsigned(n); i--;) {
+    // Entries above cursor were already detached by earlier committed edits.
+    // Resume at the surviving boundary instead of rescanning their zero slots.
+    const auto remaining = cursor - base;
+    const auto start = remaining / stride + bool(remaining % stride);
+    for (unsigned i = unsigned(start < n ? start : n); i--;) {
         auto child = u32(data + i * 4);
-        if (child && base + uint64_t(i + 1) * stride > keep && !changed) {
-            if (auto error =
-                    trim(node, child, depth - 1, base + uint64_t(i) * stride, keep, changed))
+        if (child && base + uint64_t(i + 1) * stride > keep) {
+            if (auto error = trim(node, child, depth - 1, base + uint64_t(i) * stride, keep,
+                                  changed, budget, cursor))
                 return error;
             if (child != u32(data + i * 4)) {
                 uint8_t raw[4];
@@ -737,7 +767,9 @@ long Mutator::trim(Inode& node, uint32_t& block, unsigned depth, uint64_t base, 
     return 0;
 }
 
-long Mutator::truncate(Inode& original, uint64_t size, uint32_t now) {
+long Mutator::truncate(Inode& original, uint64_t size, uint32_t now, unsigned reclaim_blocks) {
+    if (!reclaim_blocks || reclaim_blocks > 4096)
+        return -TU_EINVAL;
     if (auto error = failure())
         return error;
     if (!mounted_ || active_ || (original.mode & TU_S_IFMT) != TU_S_IFREG)
@@ -747,6 +779,7 @@ long Mutator::truncate(Inode& original, uint64_t size, uint32_t now) {
     const uint64_t n = volume_.block_bytes_ / 4;
     if (size > (12 + n + n * n + n * n * n) * volume_.block_bytes_ || size > INT64_MAX)
         return -TU_EFBIG;
+    uint64_t cursor = UINT64_MAX;
     bool again;
     do {
         Edit edit(*this);
@@ -775,8 +808,9 @@ long Mutator::truncate(Inode& original, uint64_t size, uint32_t now) {
         bases[12] = 12;
         bases[13] = 12 + n;
         bases[14] = 12 + n + n * n;
-        for (unsigned i = 15; i-- && !again;)
-            if (auto error = trim(node, node.blocks[i], i < 12 ? 0 : i - 11, bases[i], keep, again))
+        for (unsigned i = 15; i--;)
+            if (auto error = trim(node, node.blocks[i], i < 12 ? 0 : i - 11, bases[i], keep, again,
+                                  reclaim_blocks, cursor))
                 return error;
         node.size = size;
         node.mode &= ~06000u;
@@ -786,6 +820,8 @@ long Mutator::truncate(Inode& original, uint64_t size, uint32_t now) {
         if (auto error = commit())
             return error;
         original = node;
+        if (writer_.checkpoint)
+            writer_.checkpoint(writer_.context);
     } while (again);
     return 0;
 }
@@ -1286,11 +1322,14 @@ long Mutator::release_attribute(uint32_t block) {
     return patch(uint64_t(block) * volume_.block_bytes_ + 4, raw, 4);
 }
 
-long Mutator::drop(Inode& original, uint32_t now) {
+long Mutator::drop(Inode& original, uint32_t now, unsigned reclaim_blocks) {
+    if (!reclaim_blocks || reclaim_blocks > 4096)
+        return -TU_EINVAL;
     if (auto error = failure())
         return error;
     if (!mounted_ || active_ || original.links || original.number < 11)
         return -TU_EINVAL;
+    uint64_t cursor = UINT64_MAX;
     bool again;
     const uint64_t n = volume_.block_bytes_ / 4;
     do {
@@ -1304,9 +1343,9 @@ long Mutator::drop(Inode& original, uint32_t now) {
             bases[12] = 12;
             bases[13] = 12 + n;
             bases[14] = 12 + n + n * n;
-            for (unsigned i = 15; i-- && !again;)
-                if (auto error =
-                        trim(node, node.blocks[i], i < 12 ? 0 : i - 11, bases[i], 0, again))
+            for (unsigned i = 15; i--;)
+                if (auto error = trim(node, node.blocks[i], i < 12 ? 0 : i - 11, bases[i], 0, again,
+                                      reclaim_blocks, cursor))
                     return error;
         }
         if (again) {
@@ -1343,6 +1382,8 @@ long Mutator::drop(Inode& original, uint32_t now) {
         if (auto error = commit())
             return error;
         original = node;
+        if (writer_.checkpoint)
+            writer_.checkpoint(writer_.context);
     } while (again);
     original = {};
     return 0;

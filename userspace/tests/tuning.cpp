@@ -40,6 +40,19 @@ extern "C" void tuning_tests() {
     check(tunix_sysctl(&r) == -1 && errno == ERANGE);
     r.value = original;
     check(!tunix_sysctl(&r));
+    r = request(TU_SYSCTL_READ, "fs.ext2.reclaim_blocks");
+    check(!tunix_sysctl(&r) && r.minimum == 1 && r.maximum == 4096 && !strcmp(r.unit, "blocks"));
+    const auto reclaim_original = r.value;
+    r = request(TU_SYSCTL_WRITE, "fs.ext2.reclaim_blocks");
+    r.value = 1;
+    check(!tunix_sysctl(&r) && r.value == 1);
+    r.value = 0;
+    r.flags = 0;
+    check(tunix_sysctl(&r) == -1 && errno == ERANGE);
+    r.value = 4097;
+    check(tunix_sysctl(&r) == -1 && errno == ERANGE);
+    r.value = reclaim_original;
+    check(!tunix_sysctl(&r));
     r = request(TU_SYSCTL_WRITE, "vm.ext2_peak_publishers");
     check(tunix_sysctl(&r) == -1 && errno == EPERM);
     auto* protected_request = static_cast<tunix_sysctl_request*>(

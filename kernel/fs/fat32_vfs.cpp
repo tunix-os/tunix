@@ -186,7 +186,10 @@ long truncate_file(vfs::File& file, uint64_t size) {
     auto& s = state(*file.node);
     Exclusive guard(s);
     auto& node = cached(*file.node);
-    if (auto error = node.pages.discard())
+    // Preserve cache pages wholly before the changed EOF. The boundary page
+    // must retire too: shrinking zeroes its tail and growth can change its map.
+    const auto first = (size < node.disk.size ? size : node.disk.size) / 4096;
+    if (auto error = node.pages.retire_range(first, UINT64_MAX - first))
         return error;
     Entry changed = node.disk;
     const auto error = s.mutator.truncate(changed, size, timestamp());

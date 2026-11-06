@@ -12,6 +12,7 @@ enum Key : unsigned {
     dirty_percent,
     scheduler_protection,
     ext2_peak_publishers,
+    ext2_reclaim_blocks,
     count
 };
 

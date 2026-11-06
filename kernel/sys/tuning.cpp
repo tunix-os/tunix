@@ -19,6 +19,7 @@ Setting settings[count] = {
     {"vm.dirty_percent", "percent", 25, 75, 50, 50},
     {"kern.sched.protect_ns", "ns", 0, 1000000000, TUNIX_SCHED_PROTECT_NS, TUNIX_SCHED_PROTECT_NS},
     {"vm.ext2_peak_publishers", "operations", 0, UINT32_MAX, 0, 0, false},
+    {"fs.ext2.reclaim_blocks", "blocks", 1, 4096, 4096, 4096},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;

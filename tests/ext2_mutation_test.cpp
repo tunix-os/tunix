@@ -73,6 +73,28 @@ int main(int argc, char** argv) {
     assert(!writer.volume().inode(2, root));
     assert(!writer.volume().lookup(root, "empty", file));
     const uint64_t block = writer.volume().block_bytes(), n = block / 4;
+    // Same workload at one-block and batched retirement: compare actual media
+    // fences, not a wall-clock threshold. Both paths must reclaim every sector.
+    unsigned reclamation_fences[3]{};
+    std::vector<uint8_t> payload(16 * block, 0x5a);
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        ext2::Inode reclaim;
+        const char* name = mode ? "batch-reclaim" : "single-reclaim";
+        assert(!writer.create(root, name, TU_S_IFREG | 0600, 0, 0, 0, reclaim));
+        for (unsigned chunk = 0; chunk < 16; ++chunk)
+            assert(writer.write(reclaim, reclaim.size, payload.data(), payload.size(), 1) ==
+                   long(payload.size()));
+        const auto before = disk.syncs;
+        assert(!writer.truncate(reclaim, 0, 2, mode == 2 ? 4096 : mode ? 48 : 1));
+        reclamation_fences[mode] = disk.syncs - before;
+        assert(!reclaim.size && !reclaim.sectors);
+        assert(!writer.unlink(root, name, reclaim, false, 3));
+        assert(!writer.drop(reclaim, 3));
+    }
+    assert(reclamation_fences[1] * 8 < reclamation_fences[0]);
+    assert(reclamation_fences[2] < reclamation_fences[1]);
+    printf("reclaim 256 blocks: single fences=%u batched fences=%u\n", reclamation_fences[0],
+           reclamation_fences[1]);
     const uint64_t offsets[] = {0, 12 * block + 17, (12 + n) * block + 29,
                                 (12 + n + n * n) * block + 41};
     const uint8_t pattern[7] = {1, 3, 5, 7, 9, 11, 13};
