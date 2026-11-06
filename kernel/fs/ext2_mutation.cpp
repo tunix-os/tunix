@@ -1,3 +1,6 @@
+#if !__STDC_HOSTED__
+#include <kernel/storage_profile.hpp>
+#endif
 #include <kernel/ext2_mutation.hpp>
 
 namespace kernel::ext2 {
@@ -209,6 +212,9 @@ int Mutator::staged(uint32_t block) const {
 }
 
 long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initialize, bool replace) {
+#if !__STDC_HOSTED__
+    storage_profile::Scope profile(storage_profile::Phase::ext2_stage);
+#endif
     if (dirty)
         volume_.invalidate_indexes();
     if (!active_ || block >= volume_.blocks_)
@@ -272,6 +278,9 @@ long Mutator::patch(uint64_t offset, const void* input, size_t count) {
 }
 
 long Mutator::commit(bool durable, bool synchronous) {
+#if !__STDC_HOSTED__
+    storage_profile::Scope profile(storage_profile::Phase::ext2_commit);
+#endif
     // Retire older overwrite data before publishing allocation, free-space,
     // permission or namespace changes that could expose/reuse those bytes.
     if (!writer_.defer_metadata && durable && pending()) {

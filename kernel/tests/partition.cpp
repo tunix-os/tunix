@@ -1,4 +1,7 @@
 #include <kernel/partition_view.hpp>
+#include <kernel/file_pages.hpp>
+#include <kernel/vfs_nodes.hpp>
+#include <kernel/vfs.hpp>
 #include <kernel/block_observation.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/console.hpp>
@@ -146,6 +149,60 @@ void self_test() {
         require(metadata().lease != first_lease && (metadata().flags & TU_MEDIA_CATALOG_KNOWN));
         require(!writer.select(state->catalog.entries[0]));
         require(writer.select(state->catalog.entries[0]) == -TU_EINVAL);
+        // Selective synchronization must leave unrelated dirty ranges resident.
+        // Rewrite identical bytes so the external media comparison remains valid.
+        auto* domain_storage = memory::allocate(sizeof(file_pages::Domain));
+        require(domain_storage);
+        auto* domain = new (domain_storage) file_pages::Domain;
+        thread::Mutex mutations;
+        domain->bind(writer, mutations);
+        domain->metadata_dependencies = true;
+        file_pages::Source a, b;
+        vfs::Node node_a{}, node_b{};
+        domain->lock();
+        auto map = [](void*, uint64_t, file_pages::Layout&) -> long { return -TU_EIO; };
+        a.initialize(*domain, node_a, nullptr, 0, map, nullptr);
+        b.initialize(*domain, node_b, nullptr, 0, map, nullptr);
+        require(!domain->sync()); // Establish a known namespace/dependency baseline.
+        uint8_t byte_a, byte_b;
+        require(!writer.read(0, &byte_a, 1) && !writer.read(8192, &byte_b, 1));
+        require(!writer.write(0, &byte_a, 1, &a));
+        require(!writer.write(8192, &byte_b, 1, &b));
+        require(backing->dirty_pages == 2 && a.sync_ranges.used && b.sync_ranges.used);
+        require(!a.sync(0, 0, vfs::SyncIntent::data));
+        require(backing->dirty_pages == 1 && !a.sync_ranges.used && b.sync_ranges.used);
+        require(!b.sync(0, 0, vfs::SyncIntent::full) && !backing->dirty_pages);
+        // Completion/reclaim cannot forget the need for an explicit device fence.
+        require(!writer.write(0, &byte_a, 1, &a));
+        require(!cache::writeback(*backing, cache::maximum_capacity, domain->epoch()).error);
+        require(a.sync_ranges.used && !backing->dirty_pages);
+        // No-effect fence refusal must retain the proof even with no dirty pages.
+        // Bootstrap owns the domain; no background worker has started yet.
+        const auto real_flush = backing->flush;
+        backing->flush = [](void*) -> long { return -TU_EAGAIN; };
+        require(a.sync(0, 0, vfs::SyncIntent::full) == -TU_EAGAIN);
+        require(a.sync_ranges.used && !backing->failure);
+        backing->flush = real_flush;
+        require(!a.sync(0, 0, vfs::SyncIntent::full) && !a.sync_ranges.used);
+        require(!writer.write(0, &byte_a, 1, &a));
+        require(!writer.write(8192, &byte_b, 1, &b));
+        a.sync_ranges.overflow = true;
+        require(!a.sync(0, 0, vfs::SyncIntent::full));
+        require(!backing->dirty_pages && !a.sync_ranges.overflow && !b.sync_ranges.used);
+        require(!writer.write(0, &byte_a, 1)); // Unknown structural owner forces closure.
+        require(!writer.write(8192, &byte_b, 1, &b));
+        require(domain->full_sync_required && !a.sync(0, 0, vfs::SyncIntent::data));
+        require(!domain->full_sync_required && !backing->dirty_pages);
+        require(!writer.write(0, &byte_a, 1, &a));
+        domain->unlock();
+        a.destroy(); // Retiring an inode cannot discard its still-unfenced proof.
+        domain->lock();
+        require(domain->full_sync_required && !b.sync(0, 0, vfs::SyncIntent::full));
+        require(!domain->full_sync_required && !backing->dirty_pages);
+        domain->unlock();
+        b.destroy();
+        domain->~Domain();
+        memory::deallocate(domain_storage);
         for (unsigned i = 0; i < sizeof(state->bytes); ++i)
             state->bytes[i] = uint8_t(0xa6 ^ i);
         require(writer.write(17 * 512, state->bytes, 1) == -TU_EINVAL);
@@ -168,6 +225,7 @@ void self_test() {
         require(!writer.write(1, state->bytes, sizeof(state->bytes)) && !writer.close());
         cache::release(backing);
     }
+    console::write("partition-test: selective sync, completed dependencies and fallback closure passed\n");
     state->~State();
     require(memory::deallocate(state));
     console::write(

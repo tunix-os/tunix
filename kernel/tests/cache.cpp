@@ -1,4 +1,5 @@
 #include <kernel/file_cache.hpp>
+#include <kernel/storage_profile.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/file_pages.hpp>
@@ -116,6 +117,49 @@ constinit Object failed{Kind::data, true,        &failed_backing, read_page,
 }
 
 void self_test() {
+    // Exercise nested timing across a real park on both available CPUs. Samples
+    // follow the current thread, not the CPU on which its scope was entered.
+    {
+        auto select = [](uint64_t value) {
+            tunix_sysctl_request request{};
+            request.version = TUNIX_SYSCTL_VERSION;
+            request.bytes = sizeof(request);
+            request.operation = TU_SYSCTL_WRITE;
+            request.value = value;
+            const char name[] = "vm.storage_profile";
+            for (unsigned i = 0; i < sizeof(name); ++i)
+                request.name[i] = name[i];
+            require(!tuning::control(request));
+        };
+        const auto saved = tuning::get(tuning::storage_profile);
+        select(8);
+        auto probe = [](void*) {
+            storage_profile::Scope outer(storage_profile::Phase::ext2_group);
+            storage_profile::Scope inner(storage_profile::Phase::ext2_publication);
+            thread::sleep_until(clock::now() + 1000000);
+        };
+        auto* a = thread::create(probe, nullptr, {0});
+        auto* b = thread::create(probe, nullptr, {smp::online_count() > 1 ? 1u : 0u});
+        require(a && b);
+        require(thread::join(*a) == thread::WaitResult::ready && thread::reap(*a));
+        require(thread::join(*b) == thread::WaitResult::ready && thread::reap(*b));
+        select(saved);
+        uint64_t outer_calls = 0, inner_calls = 0, inner_wall = 0;
+        for (unsigned cpu = 0; cpu < storage_profile::cpus; ++cpu) {
+            const auto& outer = storage_profile::data.rows[cpu][8]
+                [unsigned(storage_profile::Phase::ext2_group)];
+            const auto& inner = storage_profile::data.rows[cpu][8]
+                [unsigned(storage_profile::Phase::ext2_publication)];
+            outer_calls += outer.calls;
+            inner_calls += inner.calls;
+            inner_wall += inner.wall_ns;
+            require(outer.exclusive_wall_ns <= outer.wall_ns &&
+                    outer.exclusive_cpu_ns <= outer.cpu_ns);
+        }
+        require(outer_calls == 2 && inner_calls == 2 && inner_wall >= 2000000 &&
+                !storage_profile::data.invalid);
+        console::printf("storage-profile: nested CPU/wall timing across parked threads passed\n");
+    }
     require(!statistics().resident);
     const auto initial = counters();
     Backing backing;
@@ -467,10 +511,15 @@ void self_test() {
                 first_backing.flushes == fences + 1);
         first_backing.hold_write = false;
         require(!flush(first) && first_backing.flushes == fences + 2);
+        mark(first);
+        const auto before_fence_writes = first_backing.writes;
+        require(!fence(first) && first_backing.flushes == fences + 3);
+        require(first.dirty_pages == 1 && first_backing.writes == before_fence_writes);
+        require(!writeback(first, 1).error && !first.dirty_pages);
         // A later persistence error cannot disappear because completion cleaned
         // the cache. The sticky failure prevents reuse even with zero dirties.
         first_backing.flush_error = -TU_EIO;
-        require(flush(first) == -TU_EIO && first.failure == -TU_EIO);
+        require(fence(first) == -TU_EIO && first.failure == -TU_EIO);
         first_backing.flush_error = first.failure = 0; // Test-only recovery.
         reclaim(maximum_capacity);
         require(first.references == 1 && second.references == 1 && third.references == 1 &&
@@ -893,9 +942,18 @@ void self_test() {
     require(!acquire(failed, 0, page));
     page.writable()[0] = 99;
     page.reset();
+    auto first_observer = failed.errors.sample();
+    auto independent_observer = first_observer;
     failed_backing.flush_error = -TU_EIO;
     require(flush(failed) == -TU_EIO && statistics().dirty == 1);
+    require(failed.errors.observe(first_observer) == -TU_EIO);
+    require(!failed.errors.observe(first_observer));
+    require(failed.errors.observe(independent_observer) == -TU_EIO);
+    auto later_open = failed.errors.sample();
+    require(!failed.errors.observe(later_open));
     require(!reclaim() && flush(failed) == -TU_EIO && failed_backing.writes == 1);
+    require(!failed.errors.observe(first_observer)); // Sticky poison is not a new event.
+    console::write("vfs: failed-fence error sequence and independent observers passed\n");
     require(acquire(failed, 0, page) == -TU_EIO);
     require(freeze(failed) == -TU_EIO);
     console::write(

@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <kernel/wait.hpp>
+#include <kernel/writeback_state.hpp>
 #include <kernel/cache_readahead.hpp>
 
 namespace kernel::cache {
@@ -38,6 +39,7 @@ struct Object {
     bool completion_clean = false;
     uint64_t identity = 0; ///< Nonrecycled cache incarnation for nonowning refault history.
     long failure = 0;
+    WritebackErrors errors{}; ///< Published independently of page residency.
     thread::Mutex writeback{}; // One flush transaction per backing identity.
     // Optional backend media barrier, paired on the first/last frozen owner.
     // Admission runs under writeback serialization, outside the index lock.
@@ -191,6 +193,10 @@ WritebackResult writeback(Object&, unsigned maximum, uint64_t owner = 0, bool he
 /// Proportional producer delay above the device's background watermark, in ns.
 uint64_t dirty_delay(Object&, unsigned reserve = 0);
 long flush(Object&, uint64_t owner = 0);
+/** Fence completed writes without draining dirty pages. The caller supplies the
+ * complete dependency closure first and excludes new structural publication.
+ * Uses normal epoch, poison, serialization and fence accounting checks. */
+long fence(Object&, uint64_t owner = 0);
 /// Trusted extent owner already holds the external flush gate.
 long flush_held(Object&, uint64_t owner = 0);
 

@@ -104,8 +104,8 @@ Modification timestamps are stored as UTC with FAT's two-second precision and
 ## Durability, errors and clean unmount
 
 Ext2 buffers ordinary data and structural metadata by default. Explicit sync
-currently uses a filesystem-wide dependency closure; selective dependency
-tracking is future V15.6 work. FAT32 retains synchronous structural edits.
+uses bounded per-inode physical dependencies, with full-mount closure for unknown
+or overflowing dependencies. FAT32 retains synchronous structural edits.
 [The V15 contract](filesystem-sync.md) distinguishes these implementation limits
 from the target Linux-style desktop semantics.
 
@@ -144,19 +144,20 @@ and background writeback complete bounded I/O without device-cache fences on the
 qualified storage backends. Explicit synchronization and structural FAT32 edits
 still fence.
 
-`O_SYNC` and `O_DSYNC` request full durability for that open description; `F_SETFL`
-preserves those open-time flags. Both currently request full synchronization,
-including metadata. Successful close of an ordinary FD is not fsync. A boot-started
+`O_SYNC` and `O_DSYNC` request full/data-integrity synchronization for that open
+description; `F_SETFL` preserves those open-time flags. Ext2 synchronizes the
+accepted prefix once per write call, outside publication locks; packed metadata can include
+additional inode fields in data-only mode. Successful close of an ordinary FD is not fsync. A boot-started
 background worker considers one backing object per 10 ms iteration, with bounded 128-page
 completion batches and epoch revalidation outside the cache index lock. Reserved cache/request
 resources remain available for writeback. Dirty versions survive concurrent flush.
 
-`fsync`/`fdatasync` currently share a full-synchronization callback. Buffered ext2
-regular-file sync drains canonical file data and physical metadata across the
-mount before acknowledging persistence. This includes allocation/reachability
-outside the inode record, and may complete unrelated files. Directory sync and
-mapped synchronization also use full drains. FAT32 and synchronous ext2 retain
-the narrower regular-file path described below. Failures remain sticky; uncertain
+`fsync`/`fdatasync` pass distinct intent through VFS. Buffered ext2 synchronizes
+canonical data and per-inode allocation/inode dependencies, then fences once.
+Unknown structural owners, retired pending ledgers and overflow require full
+mount closure; directory sync retains that closure. Mapped sync uses the inode
+closure. FAT32 and synchronous ext2 retain the narrower regular-file path
+described below. Failures remain sticky; uncertain
 writes are never silently replayed or reported clean. Publication errors poison
 the mount and retain backing. Preparation failures publish nothing; large
 operations may have completed valid batches before a later error.
@@ -264,12 +265,13 @@ This is the completion order for the call; background writeback may already have
 persisted timestamps under the existing overwrite policy. It does not introduce
 atomic overwrite recovery. The operation does not clear the filesystem-wide
 deferred mutation generation.
-Directory fsync, structural publication and clean power-off retain full drains.
+Directory fsync and clean power-off retain full drains; default ext2 structural
+publication itself is buffered.
 
 V11's narrow path assumes allocation, size, freeing and namespace edits already
-reached storage. Buffered ext2 no longer satisfies that premise: V15.2 sets
-`Domain::metadata_dependencies`, which routes `Source::sync` through the whole
-mount. Canonical data, physical metadata and completed writes are covered without
-requiring an inode's limited metadata range to describe indirect blocks/bitmaps.
-This is a coarse dependency representation, not selective per-inode tracking.
-V15.6 must retain this fallback until its precise dependency closure is qualified.
+reached storage. Buffered ext2 instead enables `Domain::metadata_dependencies`
+and records every attributed physical publication in its inode's bounded range
+union. Required allocation/inode dependencies survive completion and reclaim
+until successful sync. Untracked namespace/attribute changes, pending source
+retirement and range overflow retain whole-mount fallback. See the
+[synchronization contract](filesystem-sync.md) for the current closure and limits.

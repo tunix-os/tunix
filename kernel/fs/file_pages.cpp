@@ -1,3 +1,4 @@
+#include <kernel/storage_profile.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/ram_copy.hpp>
@@ -156,6 +157,7 @@ void publish_resident(Resident& r, bool transferred_dirty = false) {
 // eviction occurs while the cache holds these ordered contents locks.
 long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigned count,
                      bool demand) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::file_fill, count * 4096);
     auto& s = *static_cast<Source*>(context);
     auto& d = *s.domain;
     if (!count || count > 16 || count > residency_limit() || d.pages > residency_limit() - count)
@@ -465,10 +467,29 @@ long Domain::sync() {
     if (auto error = revoke_writers())
         return error;
     for (auto* s = sources; s; s = s->next)
-        if (s->cache.dirty_pages)
-            if (auto error = cache::flush_held(s->cache))
+        if (s->cache.dirty_pages) {
+            const auto error = metadata_dependencies
+                ? cache::writeback(s->cache, cache::maximum_capacity, 0, true).error
+                : cache::flush_held(s->cache);
+            if (error)
                 return error;
-    return writer ? cache::flush(*backing(), epoch()) : 0;
+        }
+    long error = 0;
+    if (writer) {
+        if (metadata_dependencies) {
+            error = cache::writeback(*backing(), cache::maximum_capacity, epoch()).error;
+            if (!error)
+                error = cache::fence(*backing(), epoch());
+        } else {
+            error = cache::flush(*backing(), epoch());
+        }
+    }
+    if (!error) {
+        full_sync_required = false;
+        for (auto* s = sources; s; s = s->next)
+            s->sync_ranges.clear();
+    }
+    return error;
 }
 
 cache::WritebackResult Domain::writeback(unsigned maximum) {
@@ -748,6 +769,7 @@ long Source::prepare_write(uint64_t offset, size_t bytes, bool replace_full) {
 }
 
 long Source::promote_write(uint64_t offset, size_t bytes) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::file_promote, bytes);
     if (!domain->writer || offset > size || bytes > size - offset)
         return -TU_EINVAL;
     if (!bytes)
@@ -849,6 +871,7 @@ void warm_run(Source& source, uint64_t first, unsigned maximum) {
 }
 
 long Source::read_resident(uint64_t offset, void* output, size_t bytes) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::file_copy, bytes);
     if (closed || offset > size || bytes > size - offset)
         return -TU_EINVAL;
     auto* out = static_cast<uint8_t*>(output);
@@ -867,6 +890,7 @@ long Source::read_resident(uint64_t offset, void* output, size_t bytes) {
 }
 
 long Source::read(uint64_t offset, void* output, size_t bytes) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::file_copy, bytes);
     if (offset > size || bytes > size - offset)
         return -TU_EINVAL;
     auto* out = static_cast<uint8_t*>(output);
@@ -937,6 +961,7 @@ long Source::writable(uint64_t page, cache::FramePin& pin) {
 }
 
 long Source::retire_range(uint64_t first, uint64_t count) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::file_retire, 0);
     if (count > UINT64_MAX - first)
         return -TU_EINVAL;
     if (!count)
@@ -960,17 +985,46 @@ uint64_t Domain::length() const {
     return writer ? writer->extent_.bytes : reader ? reader->extent_.bytes : 0;
 }
 
-long Source::sync(uint64_t offset, size_t bytes) {
+long Source::sync(uint64_t offset, size_t bytes, vfs::SyncIntent intent) {
     if (!domain->writer)
         return 0;
     if (offset > domain->length() || bytes > domain->length() - offset)
         return -TU_EINVAL;
-    // Buffered allocation can dirty bitmaps and indirect blocks outside the
-    // packed inode range. Include the complete mount until selective dependency
-    // tracking is available. Domain::sync does not recurse through Source::sync.
-    if (domain->metadata_dependencies) {
+    // A previously poisoned medium stays failed even when this inode has no
+    // dirty pages or physical ranges left to visit (notably mapped sync).
+    if (auto error = __atomic_load_n(&domain->backing()->failure, __ATOMIC_ACQUIRE))
+        return error;
+    // Full/data-only both include packed inode records: size, block pointers,
+    // permission stripping and timestamps share storage. Extra metadata is legal.
+    (void)intent;
+    if (domain->metadata_dependencies &&
+        (domain->full_sync_required || sync_ranges.overflow)) {
         const auto error = domain->sync();
         if (error && error != -TU_EAGAIN)
+            domain->writer->poison(error);
+        return error;
+    }
+    if (domain->metadata_dependencies) {
+        if (auto error = user::revoke_file(*this, 0, UINT64_MAX, user::FileRevoke::write_protect))
+            return error;
+        auto error = cache::writeback(cache, cache::maximum_capacity, 0, true).error;
+        for (unsigned i = 0; i < sync_ranges.used && !error; ++i) {
+            const auto& r = sync_ranges.ranges[i];
+            error = cache::writeback(*domain->backing(), cache::maximum_capacity,
+                                     domain->epoch(), false, r.first, r.count).error;
+        }
+        if (!error && bytes) {
+            const auto absolute = domain->base() + offset;
+            error = cache::writeback(*domain->backing(), cache::maximum_capacity,
+                                     domain->epoch(), false, absolute / 4096,
+                                     (absolute % 4096 + bytes + 4095) / 4096).error;
+        }
+        // Always fence: completed/reclaimed pages no longer appear dirty.
+        if (!error)
+            error = cache::fence(*domain->backing(), domain->epoch());
+        if (!error)
+            sync_ranges.clear();
+        else if (error != -TU_EAGAIN)
             domain->writer->poison(error);
         return error;
     }
@@ -994,6 +1048,8 @@ void Source::destroy(bool abandon_unlinked_data) {
         return;
     domain->lock();
     closed = true;
+    if (domain->metadata_dependencies && (sync_ranges.used || sync_ranges.overflow))
+        domain->full_sync_required = true; // A future reopen cannot lose its dependency proof.
     if (mapping_count)
         debug::panic("file-cache", "live mappings at final retirement");
     dead = abandon_unlinked_data;

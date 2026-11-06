@@ -68,7 +68,14 @@ Ordinary staging is allocated per request; writeback staging is prepaid. Workers
 copy into owned DMA buffers and publish commands with an ordering fence before
 ringing the doorbell. Available submissions and completions are batched without
 waiting to accumulate a batch. Reads reach caller buffers only after validated
-successful completion. There is no borrowed-buffer or zero-copy contract.
+successful completion. Owned-RAM copies use the kernel ERMS/FSRM helper, with
+no SIMD state requirement; MMIO retains volatile register access. There is no
+borrowed-buffer or zero-copy contract.
+
+Runtime `vm.storage_profile` enables bounded CPU/wall, staging-copy, queue and
+completion diagnostics. See [the storage attribution report](storage-benchmark.md#v157-nvme-layer-attribution)
+for measurement limits and the current upstream filesystem/VM bottlenecks.
+Having multiple queue pairs does not imply a caller keeps them occupied.
 
 One namespace ledger orders all its hardware queues. Flush waits for preceding
 active requests, then prevents later publication until its own completion.

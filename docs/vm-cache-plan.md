@@ -16,8 +16,10 @@ accept ordinary unjournaled crash limitations. V15.1 semantics and source/test
 audit are complete in [the synchronization contract](filesystem-sync.md). V15.2
 implements buffered ext2 publication with whole-mount synchronization. V15.3 adds
 no-read full-block replacement and committed canonical promotion. V15.4/V15.5
-implement merged completion-only writes and bounded dirty pressure; selective
-synchronization and broader peer/crash qualification remain V15.6/V15.7.
+implement merged completion-only writes and bounded dirty pressure. V15.6 adds
+selective synchronization and error observation. V15.7 completes the scoped
+VM/peer/crash qualification and storage-layer attribution; performance follow-ups
+are prioritized in [the report](storage-benchmark.md#v157-nvme-layer-attribution).
 
 ## V15 stages
 
@@ -28,8 +30,8 @@ synchronization and broader peer/crash qualification remain V15.6/V15.7.
 | V15.3 | Canonical buffered writes, full-block no-read preparation, fewer copies, partial-write/mmap coherence | Complete |
 | V15.4 | Merged asynchronous canonical writeback, redirty handling and completion independent of persistence fences | Complete |
 | V15.5 | Per-device background budgets, dirty-age limits, gradual throttling and bounded reclaim writeback | Complete |
-| V15.6 | Selective full/data-only synchronization, required metadata closure, device fencing and writeback-error observation | Pending |
-| V15.7 | Functional/failure/crash qualification and pinned Linux ext2 plus ext4-on-ext2 comparisons | Pending |
+| V15.6 | Selective full/data-only synchronization, required metadata closure, device fencing and writeback-error observation | Complete |
+| V15.7 | Functional/failure/crash qualification and pinned Linux ext2 plus ext4-on-ext2 comparisons | Complete: profiling, matched NVMe peers and VM recovery/failure qualification |
 
 AHCI NCQ/larger transport requests follow the buffering changes. Delayed allocation
 and journaling are separate projects. Each stage must keep explicit synchronization
@@ -588,3 +590,94 @@ errors. Live geometry, mapped-file, power, service wait and fault profiles quali
 the integration. See [the benchmark report](storage-benchmark.md) for measured
 results, evidence and limits. AHCI NCQ, detached completion, selective sync and
 new per-open error sequences are not part of these two stages.
+
+### V15.6 implementation
+
+Full/data-only synchronization intent now travels from the syscall through VFS
+and filesystem callbacks. Buffered ext2 records allocation, indirect, inode and
+data publications in a 128-range coalesced physical dependency union per inode.
+The union survives write completion/reclaim; selective sync drains that inode's
+canonical data and physical dependencies before one final device fence. A
+no-effect fence refusal retains the proof for retry. Unknown namespace/attribute
+owners, overflow and retiring an inode with pending dependencies force full-domain
+closure. Full closure also uses a single final fence and resets all ledgers only
+on success. Shared physical pages may incidentally persist neighboring metadata.
+
+`O_SYNC`/`O_DSYNC` synchronize the accepted prefix once per write call after
+publication/group leases end. `MS_SYNC` uses the inode closure on buffered ext2.
+Data-only mode includes required size/allocation/security metadata; timestamps
+packed into the same inode are persisted too. FAT32 and `FS_SYNC=1` keep their
+prior structural persistence policy. Directory sync remains a conservative full
+mount drain; timestamp-only dirty tracking and finer namespace dependency graphs
+are not claimed.
+
+The physical cache publishes a residency-independent error sequence. Each open
+file description snapshots it, and sync observes subsequent errors; dup/fork
+aliases share the cursor while independent opens observe independently. Cursor
+updates never regress under concurrent calls, and saturation reports persistently.
+The current medium-wide error scope is conservative. Consuming an error cannot
+repair permanent backend poison or permit uncertain DMA backing to be reused.
+
+Validation includes randomized dependency unions and concurrent error cursors
+under ASan/UBSan, real partition I/O that leaves a peer's data dirty, completed
+but unfenced dependencies, retry/overflow/unknown-owner closure, live sparse and
+multi-chunk data-only writes, duplicated descriptors and truncate, plus the
+existing mapped-file/permission/persistence tests. Final host tests, the dedicated
+partition I/O profile, indexed 1-/2-KiB AHCI and 4-KiB NVMe ext2, FAT32, `FS_SYNC=1`,
+clean power control and required MWAITX/AUTO/masked service profiles pass. The
+AHCI failure matrix also passes. Doxygen reports no warnings.
+
+Final pinned 160-MiB and 4-GiB workloads pass independent byte checks and e2fsck,
+with start/end affinity verification. The 4-GiB create/overwrite totals are
+12.702/12.268 seconds: essentially unchanged throughput, despite whole-workload
+ATA flushes falling from 154 to 24. Evidence and comparison limits are in
+[the benchmark report](storage-benchmark.md). These V15.6 baseline runs predate
+the V15.7 comparison and instrumentation below; native performance is not claimed.
+
+The matched NVMe comparison is now complete; see the benchmark report. Its
+4-GiB create/overwrite samples are 13.746/13.153 seconds versus AHCI's
+12.702/12.268 seconds. At that baseline NVMe still used byte-copy loops; V15.7 below replaces them and
+measures queue occupancy, completion/wakeup latency, shared-lock costs and worker
+CPU before attributing the gap. Process system CPU from
+fsbench excludes separate kernel driver/writeback workers. No driver optimization
+or blk-mq-style redesign was included in these baseline runs.
+
+
+### V15.7 complete (VM qualification and attribution)
+
+NVMe staging now uses the existing GPR-only optimized RAM-copy helper. Its
+indexed ext2 persistence regression passed before adding profiling; no separate
+copy-only performance run was performed. Runtime `vm.storage_profile` enables
+bounded per-CPU diagnostic counters, nested elapsed/current-thread CPU scopes,
+NVMe submission occupancy and enqueue/completion latency distributions. Default
+zero disables collection. The fixture snapshots only while all vCPUs are stopped.
+
+The large fsbench profile separates create, overwrite and read passes into banks;
+worker CPU is measured independently of application rusage. Nested inclusive
+times must not be summed, and elapsed time across concurrent threads overlaps.
+NVMe publication-to-observed-completion includes device, interrupt and worker
+scheduling delays; it is not device latency alone. Submission depth is sampled,
+not a time-weighted occupancy measure. Instrumented runs require uninstrumented
+controls to quantify measurement overhead.
+
+Compare sequential, identically pinned two-vCPU/1-GiB guests with matching images,
+workload source and transport, preserving affinity, kernel hashes, traces, byte
+verification and fsck. Linux's separate ext2 driver and ext4-on-ext2 must be
+identified explicitly; the development host kernel only has the latter. FreeBSD
+ext2fs remains a separate peer. Qualification passed the full host suite,
+NVMe error/admission and AHCI containment matrices, indexed 1/2/4-KiB ext2,
+FAT32, NVMe-root UEFI reboot/shutdown/button, and required MWAITX/AUTO/masked
+service profiles. The unsynchronized VM-stop fixture preserved synchronized
+baseline files before and after offline fsck repair; expected unsynced inode and
+allocation-count inconsistencies were repaired. This is not physical power-loss
+qualification. Doxygen has no warnings.
+
+The disabled-profile NVMe control is 12.155/11.678 s for 4-GiB create/overwrite,
+versus Linux ext2's 1.174/1.091 s and FreeBSD's 2.728/3.033 s. Detailed counters
+identify 38.5 GiB of temporary mappings per write phase, about 600,000 shootdowns,
+millions of repeated metadata validations and a physical-cache fallback that
+keeps requests largely serial. Copies and final fsync are small contributors.
+Instrumentation overhead, exact evidence and prioritized follow-ups are in the
+report. Workspace/staging reuse, retained range mapping and a sustained canonical
+writeback/transport pipeline are follow-ups, not silently implemented here.
+Native hardware performance is separate and is not implied by these QEMU results.

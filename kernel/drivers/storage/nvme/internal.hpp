@@ -1,3 +1,4 @@
+#include <kernel/storage_profile.hpp>
 #pragma once
 #include <kernel/nvme.hpp>
 #include <kernel/nvme_protocol.hpp>
@@ -24,6 +25,8 @@ struct Pending {
     memory::PageAllocation staging{}; ///< CPU-only snapshot/result, owned through ticket release.
     block::Request request{};
     uint64_t generation = 0;
+    uint64_t profile_queued = 0;
+    unsigned profile_bank = 0;
 };
 
 /** One namespace's ordering and retained request state, shared across queues. */
@@ -45,6 +48,8 @@ struct Flight {
     block::Ticket ticket;
     block::Request request;
     uint64_t deadline = 0;
+    uint64_t profile_published = 0;
+    unsigned profile_bank = 0;
     device::Pending publication; ///< Lifecycle pin distinct from the client's software ticket.
 };
 
@@ -112,6 +117,7 @@ struct Lock {
     thread::Mutex& mutex;
 
     explicit Lock(thread::Mutex& m) : mutex(m) {
+        storage_profile::Scope profile(storage_profile::Phase::nvme_lock);
         if (!mutex.lock())
             debug::panic("nvme", "invalid mutex context");
     }

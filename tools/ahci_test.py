@@ -304,6 +304,9 @@ def run(args):
                    '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null', '-S',
                    '-nic', 'none', '-no-reboot', '-no-shutdown',
                    '-trace', f'enable=ide_bus_exec_cmd,file={(args.output / (label + ".trace")).resolve()}',
+                   *(['-trace', 'enable=pci_nvme_io_cmd', '-trace', 'enable=pci_nvme_read',
+                      '-trace', 'enable=pci_nvme_write', '-trace', f'enable=pci_nvme_enqueue_req_completion,file={(args.output / (label + ".trace")).resolve()}']
+                     if args.httpget_profile and args.transport == 'nvme' else []),
                    '-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
                    '-device', ('nvme,id=storage,bus=storageport,addr=0,serial=TUNIXFS,max_ioqpairs=4,msix_qsize=5' if args.transport == 'nvme' else 'ich9-ahci,id=storage,bus=storageport,addr=0'),
                    '-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1',
@@ -373,7 +376,8 @@ def run(args):
                                      'ahci-test: reserved writeback completed with normal slots full and staging allocation denied' in text)
                     media_ready = (args.profile != 'partitions' or
                                    'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text and
-                                   'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text)
+                                   'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text and
+                                   'partition-test: selective sync, completed dependencies and fallback closure passed' in text)
                     images_ready = (args.profile not in ('ext2', 'exec') or
                                     'image-test: lazy fork/split backing, detached media, budgets and reclamation passed' in text)
                     busybox_ready = (not args.busybox_default or
@@ -426,6 +430,15 @@ def run(args):
                                     httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
+                                        deep = storage_metrics.profile_snapshot(qmp, qtest, args.disk.parent.parent / 'kernel' / 'tunix.elf')
+                                        (args.output / (label + '.profile.json')).write_text(json.dumps(deep, indent=2))
+                                        if (args.fsbench_profile and args.fsbench_large and
+                                                any(setting.startswith('vm.storage_profile=') and int(setting.split('=')[1])
+                                                    for setting in args.sysctl)):
+                                            for bank in (2, 5):
+                                                rows = [r for r in deep['rows'] if r['bank'] == bank and r['phase'] == 'ext2_write']
+                                                assert sum(r['bytes'] for r in rows) == args.fsbench_large << 20, 'incomplete write-phase profiling'
+
                                         if any(cache_after[key] < cache_before[key] for key in cache_before):
                                             raise RuntimeError('cache counter regression')
                                         (args.output / (label + '.cache.json')).write_text(json.dumps({
@@ -435,6 +448,9 @@ def run(args):
                                     if affinity:
                                         affinity["measurement_end"] = verify_affinity(process, affinity)
                                         (args.output / (label + ".affinity.json")).write_text(json.dumps(affinity, indent=2))
+                            if args.fsbench_crash:
+                                import httpget_fixture
+                                httpget_fixture.crash_point(qmp, serial)
                             break
                     time.sleep(.05)
                 else:
@@ -485,7 +501,25 @@ def run(args):
                                 (args.output / (label + '.data.img')).write_bytes(path.read_bytes())
                             result = subprocess.run(['e2fsck','-fn',str(raw)],capture_output=True)
                             (args.output / (label + '.fsck.txt')).write_bytes(result.stdout + result.stderr)
-                            assert result.returncode == 0, 'writable filesystem consistency failure'
+                            if args.fsbench_crash:
+                                # Unsynced allocations may need fsck. Never waive damage to
+                                # previously synchronized files: check them before AND after repair.
+                                assert result.returncode in (0, 4), 'unexpected fsck inspection failure'
+                                def baseline():
+                                    for name in ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2'):
+                                        saved = subprocess.check_output(['debugfs', '-R', 'cat /home/' + name, str(raw)], stderr=subprocess.DEVNULL)
+                                        assert len(saved) == (8 if name in ('bench', 'bench2') else 2) << 20
+                                        assert httpget_fixture.verify_storage_pattern(saved, name == 'overwrite')
+                                baseline()
+                                repair = subprocess.run(['e2fsck', '-fy', str(raw)], capture_output=True)
+                                (args.output / (label + '.repair.txt')).write_bytes(repair.stdout + repair.stderr)
+                                assert repair.returncode in (0, 1), 'crash recovery failed'
+                                baseline()
+                                checked = subprocess.run(['e2fsck', '-fn', str(raw)], capture_output=True)
+                                (args.output / (label + '.repaired-fsck.txt')).write_bytes(checked.stdout + checked.stderr)
+                                assert checked.returncode == 0, 'repaired filesystem inconsistent'
+                            else:
+                                assert result.returncode == 0, 'writable filesystem consistency failure'
                             result = subprocess.run(['debugfs','-R','cat /var/persist' if args.profile == 'root' else 'cat /work/persist',str(raw)],capture_output=True,check=True)
                             assert result.stdout == (b'disk root persistence\n' * args.root_count if args.profile == 'root' else b'persistent userspace bytes\n'), repr(result.stdout)
                             if args.shell:
@@ -530,7 +564,9 @@ def run(args):
                 if args.production:
                     detail = 'production driver and keyboard startup; disks unchanged'
                 elif args.profile in ('ext2-write','root'):
-                    detail = 'userspace mutations, abrupt VM stop, persistent bytes and clean e2fsck'
+                    detail = ('unsynced VM stop, synchronized baseline intact before/after fsck repair'
+                              if args.fsbench_crash else
+                              'userspace mutations, abrupt VM stop, persistent bytes and clean e2fsck')
                 elif args.profile == 'exec':
                     detail = 'disk-only static/dynamic execution, image lifetimes and unchanged disk hashes'
                 elif args.profile == 'fat32-write':
@@ -576,6 +612,7 @@ if __name__ == '__main__':
     parser.add_argument('--sysctl', action='append', type=runtime_setting, default=[])
     parser.add_argument('--fsbench', action='store_true')
     parser.add_argument('--fsbench-profile', action='store_true')
+    parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
@@ -591,6 +628,8 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.fsbench_crash and not (args.fsbench and args.shell and args.shell_kind == 'busybox' and args.profile == 'root'):
+        parser.error('--fsbench-crash requires the root BusyBox fsbench fixture')
     if args.profile == 'exec' and not args.executables:
         parser.error('exec requires --executables')
     if args.production and args.profile != 'normal':

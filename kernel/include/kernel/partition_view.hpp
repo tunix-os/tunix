@@ -2,7 +2,7 @@
 #include <kernel/partition.hpp>
 #include <kernel/block_cache.hpp>
 
-namespace kernel::file_pages { struct Domain; }
+namespace kernel::file_pages { struct Domain; struct Source; }
 namespace kernel::partition {
 // Kernel-only read access, not a mounted filesystem or a device grant. Copies of
 // slices share the physical disk's cache identity; no partition-relative aliases.
@@ -47,7 +47,10 @@ public:
     long select(const Entry&);
     uint64_t describe_filesystem(unsigned type, uint64_t mount_device);
     long read(uint64_t, void*, size_t) const;
-    long write(uint64_t, const void*, size_t);
+    /** Publish coherent bytes. Buffered metadata backends pass a stable inode
+     * owner under its publication exclusion; nullptr requests full-domain sync.
+     * The owner's physical dependency proof outlives writeback/reclaim. */
+    long write(uint64_t, const void*, size_t, file_pages::Source* dependency_owner = nullptr);
     long begin_edit(unsigned pages);
     void end_edit();
     long flush();

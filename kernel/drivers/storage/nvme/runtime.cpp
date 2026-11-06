@@ -1,12 +1,13 @@
 #include "internal.hpp"
+#include <kernel/storage_profile.hpp>
+#include <kernel/ram_copy.hpp>
 
 namespace kernel::nvme::detail {
 namespace {
 void copy(void* dest, const void* source, size_t count) {
-    auto* d = static_cast<uint8_t*>(dest);
-    const auto* s = static_cast<const uint8_t*>(source);
-    for (size_t i = 0; i < count; ++i)
-        d[i] = s[i];
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::nvme_copy, count);
+    // Owned, nonoverlapping staging/DMA RAM only; MMIO uses accessors.
+    x86::copy_ram(dest, source, count);
 }
 
 void wake_workers(Controller& c) {
@@ -18,6 +19,7 @@ void wake_workers(Controller& c) {
 
 block::Error submit(void* context, const block::Request& request, const void* source,
                     block::Ticket& ticket) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::nvme_submit, request.bytes);
     auto& ns = *static_cast<Namespace*>(context);
     auto& c = *ns.controller;
     // Check before staging, ledger publication or any hardware command. The
@@ -47,7 +49,9 @@ block::Error submit(void* context, const block::Request& request, const void* so
                 if (request.operation == block::Operation::write)
                     copy(staging.base, source, request.bytes);
             }
-            ns.pending[ticket.slot] = {staging, request, ticket.generation};
+            const auto bank = storage_profile::bank();
+            ns.pending[ticket.slot] = {staging, request, ticket.generation,
+                                      bank ? clock::now() : 0, bank};
             accepted = true;
         }
     }
@@ -213,7 +217,11 @@ void worker(void* context) {
                 contain(c.engine);
                 break;
             }
+            storage_profile::Scope complete(storage_profile::Phase::nvme_complete);
             auto& flight = q.flights[result.cid];
+            if (flight.profile_bank)
+                storage_profile::event(storage_profile::Phase::nvme_hardware,
+                    flight.profile_bank, flight.request.bytes, clock::now() - flight.profile_published);
             while (!failed(c) && (c.engine->fault_pending() || c.engine->fault_intake_active())) {
                 if (clock::now() >= flight.deadline) {
                     contain(c.engine);
@@ -278,6 +286,12 @@ void worker(void* context) {
             }
             if (!flight.ns)
                 break;
+            storage_profile::Scope publish(storage_profile::Phase::nvme_publish, flight.request.bytes);
+            const auto& pending = flight.ns->pending[flight.ticket.slot];
+            flight.profile_bank = pending.profile_bank;
+            if (flight.profile_bank)
+                storage_profile::event(storage_profile::Phase::nvme_queue,
+                    flight.profile_bank, flight.request.bytes, clock::now() - pending.profile_queued);
             uint64_t pages[16];
             const uint64_t list = q.iova + (2 + cid * slot_pages) * 4096;
             for (unsigned page = 0; page < 16; ++page)
@@ -303,7 +317,10 @@ void worker(void* context) {
                 if (!failed(c) && c.lifetime.enroll(flight.publication, device::Work::active) &&
                     c.lifetime.publish_hardware(flight.publication) && q.ring.reserve(cid, at)) {
                     static_cast<Command*>(q.dma.base)[at] = cmd;
-                    flight.deadline = clock::now() + command_timeout;
+                    flight.profile_published = clock::now();
+                    flight.deadline = flight.profile_published + command_timeout;
+                    storage_profile::submission(flight.profile_bank, q.id - 1,
+                                                q.ring.outstanding(), flight.request.bytes);
                     published = true;
                 }
             }

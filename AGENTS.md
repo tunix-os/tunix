@@ -2208,9 +2208,16 @@ completed V15.1 semantic contract and migration gates. V15.2 buffers ext2
 structural edits with whole-mount synchronization; V15.3 adds no-read full-block
 replacement and committed canonical promotion. V15.4/V15.5 implement merged
 request submission, completion-only pressure/reclaim and per-device dirty policy;
-V15.6/V15.7 are pending;
-never defer allocation metadata before explicit synchronization can find its
-dependencies. Abrupt-stop persistence fixtures must synchronize parent directories
+V15.6 adds full/data-only intent, bounded per-inode physical dependency unions
+and per-open-description error observation. V15.7 VM failure/recovery qualification
+and matched NVMe Linux ext2/ext4-on-ext2/FreeBSD comparisons are complete; see
+`docs/storage-benchmark.md` for profiling overhead and limits. Never defer allocation metadata before explicit synchronization
+can find its dependencies. Unknown/overflowing dependency owners and retirement
+with pending ranges force full-domain closure. Completion/reclaim cannot clear
+these proofs: only a successful final device fence can. Dup/fork aliases share
+an error cursor; observation never repairs a poisoned medium. Run
+`test-writeback-state`, live ext2/FAT32/mapped-sync tests and `test-ahci` after
+changes to these contracts. Abrupt-stop persistence fixtures must synchronize parent directories
 once namespace edits become buffered. V3/V4 add 16-page range I/O, bounded
 readahead and background writeback, dirty reservation/throttling and paired
 filesystem publication gates. Retain canonical physical identity for ext2/FAT32
@@ -2283,6 +2290,20 @@ counters are observations, not admission proofs. Run test-cache-policy, full hos
 checks, live cache/service profiles, mmap-pressure ext2/FAT32 and power regressions.
 benchmark-storage-linux/freebsd run the same fsbench source in disposable guests;
 see docs/storage-benchmark.md for driver, persistence and measurement differences.
+`vm.storage_profile=0` disables the bounded per-CPU storage profiler; nonzero
+banks collect nested current-thread CPU/wall and NVMe queue/latency counters.
+`STORAGE_BENCH_SYSCTL=vm.storage_profile=1 STORAGE_BENCH_PROFILE=1` selects
+phase-separated diagnostics. Snapshots require stopped vCPUs; never sum nested
+inclusive time or overlapping worker wall time. Keep a profiling-disabled control.
+`tools/storage_profile_report.py` and `tools/storage_trace_report.py` summarize
+retained evidence. NVMe uses the optimized GPR-only RAM-copy helper. Its current
+large-file bottlenecks include per-call workspace/staging mappings, repeated
+block-map validation and mostly serial physical-cache writeback; extra queues
+alone do not remove those costs. `tools/build-storage-linux.sh` builds a disposable
+checksum-pinned kernel with separate ext2/ext4 drivers; it never installs on host.
+`make test-storage-crash ROOT_TRANSPORT=nvme` stops after unsynced writes and
+checks synchronized baseline files before/after fsck repair. Expected unsynced
+inconsistency is distinct from damage to synchronized data or physical power loss.
 
 
 ## Runtime tuning and executable sources

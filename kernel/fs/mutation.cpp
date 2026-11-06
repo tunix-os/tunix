@@ -245,10 +245,10 @@ long truncate(File& file, uint64_t size) {
     return file.operations->truncate ? file.operations->truncate(file, size) : -TU_EROFS;
 }
 
-long sync(File& file) {
+long sync(File& file, SyncIntent intent) {
     if (!file.node)
         return -TU_EINVAL;
-    return file.operations->sync         ? file.operations->sync(file)
+    return file.operations->sync         ? file.operations->sync(file, intent)
            : file.node->mount->read_only ? 0
                                          : -TU_EINVAL;
 }

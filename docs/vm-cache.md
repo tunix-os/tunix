@@ -6,8 +6,8 @@ The [project priorities](design.md#project-priorities) guide future changes:
 persistence fences are implementation contracts, not a maximum-durability
 objective. V15.2 buffers ordinary ext2 structural edits; V15.3 adds no-read full-block
 replacement and canonical promotion. V15.4/V15.5 add merged device submissions,
-completion-only writeback and bounded per-device dirty scheduling. Selective
-synchronization remains later work.
+completion-only writeback and bounded per-device dirty scheduling. V15.6 adds selective inode synchronization with conservative full-mount fallback;
+see [filesystem synchronization](filesystem-sync.md).
 
 ## Identity and authority
 
@@ -497,8 +497,9 @@ owner; completion-only cleaning never licenses DMA reuse on uncertainty.
 
 Explicit fsync always calls the physical-device fence even if every relevant page
 was previously completed and reclaimed. Its obligation therefore survives cache
-residency without a per-page persistence ledger. V15.6 may narrow dependency and
-error-observation scope; current buffered ext2 keeps the whole-mount closure.
+residency without a per-page persistence ledger. Buffered ext2 retains physical
+dependency ranges per inode until its explicit fence; open descriptions separately
+observe the medium's writeback-error sequence.
 
 `cache::complete` accepts up to sixteen pinned, ordered object/page-range
 dependencies. It validates the whole description before I/O, then completes each
@@ -522,12 +523,19 @@ file bytes retain their existing ownership. The mount-wide mutation generation
 covers deferred edits, including those whose pages background writeback already
 completed. It is cleared only through an explicit successful mutator sync.
 
-`Domain::metadata_dependencies` selects a coarse whole-mount synchronization
-closure for such filesystems. `Source::sync` drains canonical data and physical
-metadata instead of trusting the caller's inode-record range to include allocation
-maps and indirect blocks. Mapped synchronization already uses the full domain.
-FAT32 and synchronous ext2 keep their existing narrower regular-file path.
-This is deliberately broader than the future selective V15.6 closure.
+`Domain::metadata_dependencies` enables tracked structural dependencies.
+`WritableView::write` records physical ranges against the publishing `Source`;
+unknown owners mark the domain for full closure. The source's 128-range coalesced
+union survives background completion and reclaim. `Source::sync` drains canonical
+data, that union and the inode-record range, then fences once. Overflow, unknown
+edits and retiring a source with pending ranges force full closure. Only successful
+sync clears proofs. Packed physical pages may include unrelated metadata.
+
+Full/data-only intent reaches the source; both retain required size/allocation
+metadata, and packed inode fields may include timestamps. `MS_SYNC` uses this
+inode closure for buffered ext2. FAT32 and synchronous ext2 keep their prior
+regular-file path. See [synchronization semantics](filesystem-sync.md) for error
+cursor ownership and conservative directory/namespace fallbacks.
 
 A shared write fault fills and pins its canonical page before reserving physical
 publication credits. Filling a newly allocated page may flush dirty physical

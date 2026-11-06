@@ -1,0 +1,103 @@
+#pragma once
+#include <stdint.h>
+#include <kernel/tuning.hpp>
+
+namespace kernel::storage_profile {
+/** Diagnostic scopes use current-thread CPU accounting, including across waits
+ * and migration. Child scopes are subtracted from exclusive time. Never use in
+ * IRQ/NMI, or interpret overlapping wall time on different threads as additive.
+ * Scope ownership is thread-local; updates are sharded by completion CPU.
+ * Runtime bank zero disables collection. No allocation or remote sampling. */
+enum class Phase : unsigned {
+    user_copy,
+    ext2_write,
+    ext2_prepare,
+    ext2_mutate,
+    ext2_promote, ///< Reserved diagnostic slot; canonical promotion uses file_promote.
+    ext2_read,
+    file_fill,
+    file_copy,
+    file_promote,
+    cache_acquire,
+    cache_store,
+    cache_flush,
+    cache_read,
+    block_read,
+    block_write,
+    nvme_submit,
+    nvme_copy,
+    nvme_complete,
+    nvme_publish,
+    nvme_lock,
+    nvme_queue,
+    nvme_hardware,
+    ahci_copy,
+    page_alloc,
+    file_retire,
+    ext2_group,       ///< Accounting self-test outer scope, not a production group-lock timer.
+    ext2_publication, ///< Accounting self-test inner scope.
+    ext2_sync,
+    ahci_worker,
+    page_free,
+    vm_shootdown,
+    ext2_scratch,
+    ext2_scratch_free,
+    ext2_map,
+    ext2_validate,
+    ext2_stage,
+    ext2_commit,
+    count
+};
+constexpr unsigned banks = 9, cpus = 32, phases = unsigned(Phase::count);
+
+/** Completed scope/event counters. Inclusive rows overlap their descendants. */
+struct Row {
+    uint64_t calls, bytes;    ///< Completed observations and caller-specified payload bytes.
+    uint64_t wall_ns, cpu_ns; ///< Elapsed and scheduled user+kernel time; events have zero CPU.
+    uint64_t exclusive_wall_ns, exclusive_cpu_ns; ///< Nested scope time subtracted.
+    uint64_t maximum_wall_ns, maximum_cpu_ns;
+    uint64_t histogram[16]; ///< log2 microseconds; final bucket includes overflow.
+};
+
+struct QueueRow {
+    uint64_t submissions, bytes, depth_sum, depth_peak;
+    uint64_t depth_histogram[16]; ///< Occupancy sampled at submission, not time-weighted.
+};
+
+struct Data {
+    uint64_t magic = 0x545553544f523137, version = 1, cpu_count = cpus;
+    uint64_t bank_count = banks, phase_count = phases, row_bytes = sizeof(Row);
+    uint64_t invalid = 0, queue_row_bytes = sizeof(QueueRow);
+    alignas(64) Row rows[cpus][banks][phases]{};
+    QueueRow queues[cpus][banks][4]{};
+};
+
+extern Data data; ///< Read only with CPUs stopped; private debug-fixture layout.
+unsigned bank();  ///< Zero disables profiling; nonzero selects the global collection bank.
+/// Observe SQ occupancy after publication; queue indices aggregate controllers.
+void submission(unsigned bank, unsigned queue, unsigned depth, uint64_t bytes);
+/// Record asynchronous elapsed latency without inventing a CPU-time attribution.
+void event(Phase, unsigned bank, uint64_t bytes, uint64_t wall);
+
+/** Current-thread diagnostic span, safe across blocking/migration. Disabled
+ * spans only retain a zero bank. No scope may outlive its thread or be moved to
+ * another thread. See docs/storage-benchmark.md for interpretation and limits. */
+class Scope {
+    Phase phase_;
+    unsigned bank_;
+    uint64_t bytes_, wall_, cpu_, child_wall_, child_cpu_;
+    void** context_;
+    Scope* parent_;
+    void start(Phase, uint64_t);
+
+public:
+    Scope(Phase phase, uint64_t bytes = 0) : bank_(0) {
+        if (tuning::get(tuning::storage_profile))
+            start(phase, bytes);
+    }
+
+    ~Scope();
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+};
+}

@@ -14,6 +14,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.inode_cache_entries` | 512; 32–960 entries | Per-mount opportunistic inode shrink threshold on lookup/create |
 | `vm.dentry_cache_entries` | 2048; 64–4032 entries | Per-mount leaf-name shrink threshold; referenced paths are retained |
 | `vm.parallel_reads` | 1; 0–1 | Next ext2 read admission; resident file-data reads may share the domain, metadata reads stay exclusive |
+| `vm.storage_profile` | 0; 0–8 banks | Zero disables diagnostic storage scopes; nonzero selects a global collection bank. Stopped-guest fixtures read per-CPU CPU/wall, latency and queue counters; see [storage profiling](storage-benchmark.md#v157-nvme-layer-attribution). |
 | `vm.domain_profile` | 0; 0–1 | Enables timing of contended exclusive Domain::lock acquisition |
 | `vm.domain_wait_ns`, `vm.domain_read_peak` | Read-only | Cumulative timed waits; maximum simultaneous shared owners of one domain |
 | `vm.cache_refaults`, `vm.cache_evictions`, `vm.cache_shard_hits` | Read-only | Lossy refault observations, replacement retirements and resident shard hits |

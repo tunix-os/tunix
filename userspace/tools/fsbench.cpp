@@ -9,6 +9,10 @@
 #include <time.h>
 #include <string.h>
 #include <sys/resource.h>
+#ifndef FSBENCH_STANDALONE
+#include <tunix/sysctl.h>
+#include <tunix.h>
+#endif
 
 namespace {
 uint64_t now(clockid_t clock = CLOCK_MONOTONIC) {
@@ -18,6 +22,34 @@ uint64_t now(clockid_t clock = CLOCK_MONOTONIC) {
         exit(1);
     }
     return uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
+}
+
+// Native diagnostic banks are selected outside timed regions. Peer builds use
+// exactly the same I/O workload with this optional instrumentation compiled out.
+void profile_bank(unsigned bank) {
+#ifndef FSBENCH_STANDALONE
+    static int enabled = -1;
+    tunix_sysctl_request request{};
+    request.version = TUNIX_SYSCTL_VERSION;
+    request.bytes = sizeof(request);
+    strcpy(request.name, "vm.storage_profile");
+    if (enabled < 0) {
+        request.operation = TU_SYSCTL_READ;
+        enabled = !tunix_sysctl(&request) && request.value != 0;
+    }
+    if (enabled) {
+        request.flags = 0; // READ returns descriptive flags, not request flags.
+        request.generation = 0;
+        request.operation = TU_SYSCTL_WRITE;
+        request.value = bank;
+        if (tunix_sysctl(&request)) {
+            perror("fsbench: profile bank");
+            exit(1);
+        }
+    }
+#else
+    (void)bank;
+#endif
 }
 
 struct Usage {
@@ -62,9 +94,9 @@ bool transfer(int fd, uint8_t* buffer, size_t bytes, bool writing) {
 int fsbench_main(int argc, char** argv) {
     if (argc != 3 && !(argc == 4 && (!strcmp(argv[3], "overwrite") || !strcmp(argv[3], "remove") ||
                                      !strcmp(argv[3], "orphan") || !strcmp(argv[3], "truncate") ||
-                                     !strcmp(argv[3], "read") || !strcmp(argv[3], "profile")))) {
+                                     !strcmp(argv[3], "crash") || !strcmp(argv[3], "read") || !strcmp(argv[3], "profile")))) {
         fputs(
-            "usage: fsbench NEW_FILE MiB (1..4096) [overwrite|remove|orphan|truncate|read|profile]\n",
+            "usage: fsbench NEW_FILE MiB (1..4096) [overwrite|remove|orphan|truncate|read|profile|crash]\n",
             stderr);
         return 2;
     }
@@ -85,6 +117,20 @@ int fsbench_main(int argc, char** argv) {
         free(buffer);
         return 1;
     }
+    // Deliberately omit all sync/close operations. The VM fixture stops us at
+    // the marker and inspects recovery independently; never use on valuable data.
+    if (argc == 4 && !strcmp(argv[3], "crash")) {
+        for (uint64_t offset = 0; offset < bytes; offset += chunk) {
+            for (size_t i = 0; i < chunk; ++i)
+                buffer[i] = pattern(offset + i);
+            if (!transfer(fd, buffer, chunk, true))
+                return 1;
+        }
+        puts("fsbench: unsynchronized crash point");
+        fflush(stdout);
+        for (;;)
+            pause();
+    }
     const bool profiling = argc == 4 && !strcmp(argv[3], "profile");
     bool okay = true;
     for (unsigned phase = 0;
@@ -95,6 +141,7 @@ int fsbench_main(int argc, char** argv) {
             break;
         }
         if (!reading) {
+            if (profiling) profile_bank(phase ? 5 : 2);
             Usage usage;
             const auto cpu_start = now(CLOCK_PROCESS_CPUTIME_ID);
             const auto start = now();
@@ -121,6 +168,7 @@ int fsbench_main(int argc, char** argv) {
         // depends on capacity and competing activity, and this tool cannot evict it.
         for (unsigned pass = 1; pass <= (profiling ? 3u : 2u) && okay; ++pass) {
             okay = lseek(fd, 0, SEEK_SET) == 0;
+            if (profiling) profile_bank(phase ? (pass == 3 ? 7 : 6) : (pass == 3 ? 4 : 3));
             Usage usage;
             const auto cpu_before = now(CLOCK_PROCESS_CPUTIME_ID);
             const auto before = now();
@@ -143,6 +191,7 @@ int fsbench_main(int argc, char** argv) {
                 usage.report(pass <= 2 ? "read_verify" : "read_only", phase);
         }
     }
+    if (profiling) profile_bank(1);
     if (okay && argc == 4 && !strcmp(argv[3], "orphan")) {
         const auto start = now();
         okay = unlink(argv[1]) == 0;

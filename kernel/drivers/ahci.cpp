@@ -1,3 +1,4 @@
+#include <kernel/storage_profile.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/ahci.hpp>
 #include <kernel/ram_copy.hpp>
@@ -114,6 +115,7 @@ bool failed() {
 }
 
 void copy(void* out, const void* in, size_t count) {
+    storage_profile::Scope profile(storage_profile::Phase::ahci_copy, count);
     // Both spans are private, nonoverlapping kernel RAM (including DMA staging),
     // never controller MMIO or unchecked user pointers. Keep GPR-only execution.
     x86::copy_ram(out, in, count);
@@ -262,6 +264,7 @@ void worker(void* context) {
                 &wait);
             continue;
         }
+        storage_profile::Scope profile(storage_profile::Phase::ahci_worker, request.bytes);
         auto& pending = port.pending[ticket.slot];
         auto* data = static_cast<uint8_t*>(port.dma.base) + 4096;
         if (request.operation == block::Operation::write)

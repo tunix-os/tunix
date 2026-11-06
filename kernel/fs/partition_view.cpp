@@ -178,7 +178,8 @@ long WritableView::read(uint64_t offset, void* output, size_t bytes) const {
     return cache::read(*backing_, absolute, output, bytes, owner_, extent_.offset + extent_.bytes);
 }
 
-long WritableView::write(uint64_t offset, const void* input, size_t bytes) {
+long WritableView::write(uint64_t offset, const void* input, size_t bytes,
+                         file_pages::Source* dependency_owner) {
     uint64_t absolute;
     if (!backing_ || (!input && bytes) || !translate(extent_, offset, bytes, absolute))
         return -TU_EINVAL;
@@ -187,6 +188,16 @@ long WritableView::write(uint64_t offset, const void* input, size_t bytes) {
         // the first cache mutation; selected views cannot reach the table.
         block::observation::withdraw(observation_);
         observation_ = 0;
+    }
+    // Publication retains dependency proof even if pressure completes/reclaims
+    // the physical cache page before an explicit inode synchronization.
+    if (files && files->metadata_dependencies && bytes) {
+        if (dependency_owner && dependency_owner->domain == files) {
+            dependency_owner->sync_ranges.add(absolute / 4096,
+                                               (absolute % 4096 + bytes + 4095) / 4096);
+        } else {
+            __atomic_store_n(&files->full_sync_required, true, __ATOMIC_RELEASE);
+        }
     }
     return files ? files->route_write(offset, input, bytes)
                  : cache::store(*backing_, absolute, input, bytes, owner_);

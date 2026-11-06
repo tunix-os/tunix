@@ -37,8 +37,8 @@ sync
 
 
 def run(args):
-    if args.serial_io and args.os != 'linux':
-        raise ValueError('--serial-io is a Linux comparison control')
+    if args.serial_io and (args.os != 'linux' or args.transport != 'ahci'):
+        raise ValueError('--serial-io is a Linux AHCI comparison control')
     if not 0 <= args.large <= 4096:
         raise ValueError('--large must be 0..4096 MiB')
     commands = COMMANDS.replace('/mnt/reclaim 8 remove', f'/mnt/reclaim {args.large or 8} remove')
@@ -56,7 +56,7 @@ def run(args):
             f.truncate(size_mb << 20)
         subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext2', '-b', '4096', '-O',
                         'none,filetype,sparse_super,large_file', str(disk)], check=True)
-        trace_events = ['ide_bus_exec_cmd', 'execute_ncq_command_read', 'execute_ncq_command_write', 'ncq_finish']
+        trace_events = (['pci_nvme_io_cmd', 'pci_nvme_read', 'pci_nvme_write', 'pci_nvme_enqueue_req_completion'] if args.transport == 'nvme' else ['ide_bus_exec_cmd', 'execute_ncq_command_read', 'execute_ncq_command_write', 'ncq_finish'])
         events = work / 'trace-events'
         events.write_text('\n'.join(trace_events) + '\n')
         qmp, serial = work / 'qmp', output / f'{args.os}.serial'
@@ -69,10 +69,14 @@ def run(args):
                    '-qmp', f'unix:{qmp},server=on,wait=off', '-S', '-no-reboot', '-no-shutdown',
                    '-device', 'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off',
                    '-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
-                   '-device', 'ich9-ahci,id=storage,bus=storageport,addr=0',
-                   '-drive', f'file={disk},format=raw,if=none,id=data,cache=writeback',
-                   '-device', 'ide-hd,drive=data,bus=storage.0,logical_block_size=512,physical_block_size=4096']
-        metadata = {'os': args.os, 'fsbench_sha256': hashlib.sha256(SOURCE.read_bytes()).hexdigest(),
+                   '-drive', f'file={disk},format=raw,if=none,id=data,cache=writeback']
+        if args.transport == 'nvme':
+            command += ['-device', 'nvme,id=storage,bus=storageport,addr=0,serial=TUNIXPEER,max_ioqpairs=4,msix_qsize=5',
+                        '-device', 'nvme-ns,drive=data,bus=storage,nsid=1,shared=off,logical_block_size=512,physical_block_size=4096']
+        else:
+            command += ['-device', 'ich9-ahci,id=storage,bus=storageport,addr=0',
+                        '-device', 'ide-hd,drive=data,bus=storage.0,logical_block_size=512,physical_block_size=4096']
+        metadata = {'os': args.os, 'transport': args.transport, 'fsbench_sha256': hashlib.sha256(SOURCE.read_bytes()).hexdigest(),
                     'commands': commands, 'disk_mib': size_mb, 'serial_io': args.serial_io, 'trace_events': trace_events, 'memory': '1G', 'vcpu_count': 2,
                     'format': 'ext2 4096-byte blocks, filetype/sparse_super/large_file; no journal'}
         if args.os == 'linux':
@@ -86,7 +90,7 @@ def run(args):
             subprocess.run(['g++', '-static', '-std=c++20', '-O2', '-DFSBENCH_STANDALONE',
                             str(SOURCE), '-o', str(root / 'fsbench')], check=True)
             modules = []
-            for driver in ('8250', 'ahci', 'sd_mod'):
+            for driver in (() if args.builtin_kernel else ('8250', 'ahci', 'sd_mod', 'nvme')):
                 lines = subprocess.check_output(['modprobe', '--set-version', version,
                                                   '--show-depends', driver], text=True)
                 for line in lines.splitlines():
@@ -102,11 +106,12 @@ def run(args):
             script = '#!/bin/sh\nset -eu\nexport PATH=/bin\n/bin/busybox --install -s /bin\n'
             script += 'mount -t proc proc /proc\nmount -t sysfs sys /sys\nmount -t devtmpfs dev /dev\n'
             script += ''.join(f'insmod /modules/{name}\n' for name in modules)
-            script += 'exec > /dev/ttyS0 2>&1\nsleep 2\nuname -a\nmount -t ext2 /dev/sda /mnt\ncat /proc/mounts\n'
+            device = 'nvme0n1' if args.transport == 'nvme' else 'sda'
+            script += f'exec > /dev/ttyS0 2>&1\nsleep 2\nuname -a\nmount -t {args.filesystem} /dev/{device} /mnt\ncat /proc/mounts\n'
             if args.serial_io:
                 script += 'echo 64 > /sys/block/sda/queue/max_sectors_kb\necho 64 > /sys/block/sda/queue/read_ahead_kb\n'
-            script += 'echo QUEUE_DEPTH\ncat /sys/block/sda/device/queue_depth\necho MAX_SECTORS_KB\ncat /sys/block/sda/queue/max_sectors_kb\necho READ_AHEAD_KB\ncat /sys/block/sda/queue/read_ahead_kb\necho STORAGE_PEER_BEGIN\n'
-            script += commands + '\numount /mnt\necho STORAGE_PEER_PASS\npoweroff -f\n'
+            script += f'echo QUEUE_DEPTH\ncat /sys/block/{device}/device/queue_depth || true\necho MAX_SECTORS_KB\ncat /sys/block/{device}/queue/max_sectors_kb\necho READ_AHEAD_KB\ncat /sys/block/{device}/queue/read_ahead_kb\ncat /proc/diskstats\necho STORAGE_PEER_BEGIN\n'
+            script += commands + '\ncat /proc/diskstats\numount /mnt\necho STORAGE_PEER_PASS\npoweroff -f\n'
             (root / 'init').write_text(script)
             (root / 'init').chmod(0o755)
             archive = work / 'init.cpio'
@@ -117,7 +122,8 @@ def run(args):
                         'console=ttyS0 rdinit=/init panic=-1 amd_iommu=on iommu.strict=1' + (' libata.force=noncq' if args.serial_io else '')]
             metadata['kernel'] = str(kernel)
             metadata['kernel_sha256'] = digest(kernel)
-            metadata['driver'] = 'ext4 compatibility driver for ext2 (host kernel configuration)'
+            metadata['driver'] = args.filesystem if args.builtin_kernel else 'ext4 compatibility driver for ext2 (host kernel configuration)'
+            metadata['builtin_kernel'] = args.builtin_kernel
         else:
             image = (args.freebsd / NAME.removesuffix('.xz')).resolve()
             if digest(image) != IMAGE_SHA256:
@@ -126,7 +132,8 @@ def run(args):
             seed.mkdir()
             (seed / 'meta-data').write_text('instance-id: tunix-storage-v14\nlocal-hostname: storage-peer\n')
             script = '#!/bin/sh\nset -eu\nuname -a\nc++ -O2 -std=c++20 -DFSBENCH_STANDALONE /tmp/fsbench.cpp -o /fsbench\n'
-            script += 'kldload ext2fs\nmount -t ext2fs /dev/ada0 /mnt\nmount\necho STORAGE_PEER_BEGIN\n'
+            device = 'nda0' if args.transport == 'nvme' else 'ada0'
+            script += f'kldload ext2fs\nmount -t ext2fs /dev/{device} /mnt\nmount\niostat -x\necho STORAGE_PEER_BEGIN\n'
             script += commands + '\numount /mnt\necho STORAGE_PEER_PASS\nshutdown -p now\n'
             config = {'write_files': [{'path': '/tmp/fsbench.cpp', 'content': SOURCE.read_text()},
                                       {'path': '/tmp/storage.sh', 'content': script}],
@@ -191,6 +198,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--os', choices=('linux', 'freebsd'), required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
+    parser.add_argument('--filesystem', choices=('ext2', 'ext4'), default='ext2')
+    parser.add_argument('--builtin-kernel', action='store_true', help='All guest drivers built in; no host modules')
     parser.add_argument('--serial-io', action='store_true', help='Linux: no NCQ, 64-KiB request/readahead ceiling')
     parser.add_argument('--profile-large', action='store_true')
     parser.add_argument('--large', type=int, default=0, help='Additional MiB file and same-sized remove case')

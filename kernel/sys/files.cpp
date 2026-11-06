@@ -508,7 +508,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         return pin.file->node ? vfs::truncate(*pin.file, b) : ipc::shared_resize(*pin.file, b);
     case TU_FSYNC:
     case TU_FDATASYNC:
-        return vfs::sync(*pin.file);
+        return vfs::sync(*pin.file, operation == TU_FDATASYNC ? vfs::SyncIntent::data
+                                                              : vfs::SyncIntent::full);
     case TU_FCHMOD:
     case TU_FCHOWN: {
         if (!pin.file->node)

@@ -1,3 +1,4 @@
+#include <kernel/storage_profile.hpp>
 #include <kernel/block_cache.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/heap.hpp>
@@ -158,6 +159,7 @@ long device_io(Object& object, uint64_t offset, void* data, size_t bytes, bool w
 
 long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned count,
                         unsigned depth, uint64_t owner, bool demand) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::block_read, 0);
     if (__atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner ||
         (!owner && !__atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
         return -TU_EACCES;
@@ -180,6 +182,7 @@ long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned c
 
 long device_write_ranges(Object& object, const block::WriteSpan* spans, unsigned count,
                          unsigned depth, uint64_t owner) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::block_write, 0);
     if (!owner || object.exclusive != owner || !object.writable)
         return -TU_EACCES;
     if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))

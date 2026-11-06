@@ -1,3 +1,4 @@
+#include <kernel/storage_profile.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/heap.hpp>
@@ -271,8 +272,10 @@ void unpin(Entry& entry) {
 
 void fail(Object& object, long error) {
     long expected = 0;
-    __atomic_compare_exchange_n(&object.failure, &expected, error < 0 ? error : -TU_EIO, false,
-                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    const auto reported = error < 0 ? error : -TU_EIO;
+    if (__atomic_compare_exchange_n(&object.failure, &expected, reported, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        object.errors.record(reported);
 }
 }
 
@@ -448,6 +451,7 @@ static long prepare(Object& object, uint64_t page, Entry*& output, uint64_t owne
 }
 
 long acquire_resident(Object& object, uint64_t page, Lease& output, uint64_t owner) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::cache_acquire, 4096);
     if (output)
         return -TU_EINVAL;
     Entry* selected = nullptr;
@@ -463,6 +467,7 @@ long acquire_resident(Object& object, uint64_t page, Lease& output, uint64_t own
 }
 
 long acquire(Object& object, uint64_t page, Lease& output, uint64_t owner) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::cache_acquire, 4096);
     if (output)
         return -TU_EINVAL;
     Entry* selected = nullptr;
@@ -528,6 +533,7 @@ static long fill_range(Object& object, uint64_t first, unsigned count, uint64_t 
 }
 
 long store(Object& object, uint64_t offset, const void* input, size_t bytes, uint64_t owner) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::cache_store, bytes);
     if ((!input && bytes) || bytes > UINT64_MAX - offset)
         return -TU_EINVAL;
     const auto* source = static_cast<const uint8_t*>(input);
@@ -733,6 +739,7 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
                        uint64_t first = 0, uint64_t pages = UINT64_MAX / page_size + 1,
                        bool persist = true, unsigned maximum = UINT32_MAX,
                        unsigned* completed = nullptr) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::cache_flush, 0);
     if (!held && object.enter_flush)
         if (auto error = object.enter_flush(object.context, background))
             return error;
@@ -910,6 +917,10 @@ WritebackResult writeback(Object& object, unsigned maximum, uint64_t owner, bool
 
 long flush(Object& object, uint64_t owner) {
     return flush_impl(object, owner, false);
+}
+
+long fence(Object& object, uint64_t owner) {
+    return flush_impl(object, owner, false, false, 0, UINT64_MAX / page_size + 1, true, 0);
 }
 
 long flush_held(Object& object, uint64_t owner) {
@@ -1538,6 +1549,7 @@ long warm(Object& object, uint64_t first, unsigned count, uint64_t owner) {
 
 long read(Object& object, uint64_t offset, void* output, size_t bytes, uint64_t owner,
           uint64_t extent_end) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::cache_read, bytes);
     if ((!output && bytes) || bytes > UINT64_MAX - offset)
         return -TU_EINVAL;
     const auto start = offset;

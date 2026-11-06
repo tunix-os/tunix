@@ -209,7 +209,7 @@ void publish(CachedInode& node, const Entry& disk) {
     node.read_cursor = {};
 }
 
-long sync_file(vfs::File& file) {
+long sync_file_impl(vfs::File& file, vfs::SyncIntent intent) {
     auto& s = state(*file.node);
     Exclusive guard(s);
     auto& node = cached(*file.node);
@@ -218,7 +218,13 @@ long sync_file(vfs::File& file) {
     // Unlink already persisted the directory deletion. Do not follow a reused
     // short-entry slot when synchronizing a retained unlinked description.
     return node.pages.sync(node.disk.linked ? node.disk.identity - 2 : 0,
-                           node.disk.linked ? 32 : 0);
+                           node.disk.linked ? 32 : 0, intent);
+}
+
+long sync_file(vfs::File& file, vfs::SyncIntent intent) {
+    const auto result = sync_file_impl(file, intent);
+    const auto observed = state(*file.node).files.backing()->errors.observe(file.writeback_error_seen);
+    return result ? result : observed; // Observation never repairs a poisoned backend.
 }
 
 long truncate_file(vfs::File& file, uint64_t size) {
@@ -337,10 +343,15 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
 
 const vfs::Operations regular{
     .read = read, .write = nullptr, .ioctl = nullptr, .release = nullptr, .read_at = read_at};
+long open_mutable(vfs::File& file, unsigned) {
+    file.writeback_error_seen = state(*file.node).files.backing()->errors.sample();
+    return 0;
+}
 const vfs::Operations mutable_regular{.read = read,
                                       .write = write,
                                       .ioctl = nullptr,
                                       .release = nullptr,
+                                      .open = open_mutable,
                                       .truncate = truncate_file,
                                       .sync = sync_file,
                                       .read_at = read_at,
@@ -351,6 +362,7 @@ const vfs::Operations mutable_directory{.read = nullptr,
                                         .write = nullptr,
                                         .ioctl = nullptr,
                                         .release = release_directory,
+                                        .open = open_mutable,
                                         .sync = sync_file};
 
 uint32_t mode(State& s, const Entry& disk) {

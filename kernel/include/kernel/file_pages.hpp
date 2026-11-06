@@ -6,6 +6,7 @@
 
 namespace kernel::vfs {
 struct Node;
+enum class SyncIntent;
 }
 
 namespace kernel::user {
@@ -34,9 +35,10 @@ struct Domain {
     Source* sources = nullptr;
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
-    /// Filesystem-wide dependency closure for buffered structural metadata.
-    /// V15.6 may replace this conservative sync scope with per-inode dependencies.
+    /// Buffered structural metadata uses per-inode ranges plus conservative
+    /// whole-domain closure for mutations without a complete owner proof.
     bool metadata_dependencies = false;
+    bool full_sync_required = true; ///< Unknown/retired dependency owners require closure.
     unsigned pages = 0;
     unsigned writeback_turn = 0; ///< Fair bounded progress across inode and physical owners.
     unsigned readers = 0;        ///< Current shared domain owners, diagnostic only.
@@ -84,6 +86,7 @@ struct Domain {
  * @see [File-cache contracts](vm-cache.md)
  */
 struct Source {
+    cache::SyncRanges sync_ranges; ///< Physical dependencies survive completion/reclaim.
     cache::Object cache{cache::Kind::data, false, this, nullptr, nullptr, nullptr, nullptr};
     Domain* domain = nullptr;
     vfs::Node* node = nullptr;
@@ -146,9 +149,12 @@ struct Source {
      * canonical data before its partition-relative metadata byte range. A zero
      * metadata length is valid for an already-unlinked FAT entry. The backend
      * must guarantee allocation/reachability is already durable, or enable
-     * Domain::metadata_dependencies to drain the entire mount instead.
+     * Domain::metadata_dependencies and attribute every publication to its Source.
+     * Unknown owners or range overflow drain the mount; otherwise only this
+     * inode and its physical dependencies complete before one device fence.
+     * Full/data-only intent may share packed metadata storage.
      * This does not clear any filesystem-wide deferred mutation generation. */
-    long sync(uint64_t metadata_offset, size_t metadata_bytes);
+    long sync(uint64_t metadata_offset, size_t metadata_bytes, vfs::SyncIntent);
     void destroy(bool abandon_unlinked_data =
                      false); ///< No mappings remain; called before destroying the enclosing inode.
 };

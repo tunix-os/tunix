@@ -1,3 +1,6 @@
+#if !__STDC_HOSTED__
+#include <kernel/storage_profile.hpp>
+#endif
 #include <kernel/ext2.hpp>
 
 namespace kernel::ext2 {
@@ -201,6 +204,9 @@ long Volume::resize_layout() {
 }
 
 long Volume::allocated(uint32_t block) const {
+#if !__STDC_HOSTED__
+    storage_profile::Scope profile(storage_profile::Phase::ext2_validate);
+#endif
     // File data, pointer blocks and external xattrs all use this gate. A block
     // being allocated does not make structural filesystem metadata file data.
     if (block < first_ || block >= blocks_ || block == resize_indirect_)
@@ -387,6 +393,9 @@ long Volume::inode(uint32_t number, Inode& output) const {
 }
 
 long Volume::map(const Inode& node, uint64_t logical, uint32_t& physical) const {
+#if !__STDC_HOSTED__
+    storage_profile::Scope profile(storage_profile::Phase::ext2_map);
+#endif
     // Select one branch at each level. Depth is bounded by the on-disk format,
     // while ancestor IDs prevent a pointer block from aliasing its own chain.
     const uint64_t n = block_bytes_ / 4;

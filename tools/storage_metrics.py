@@ -45,3 +45,74 @@ def snapshot(qmp, qtest, physical):
         return values
     finally:
         qmp_commands(qmp, [('cont', {})])
+
+# Versioned private profiling layout. All CPUs are stopped during bulk reads.
+PROFILE_PHASES = ('user_copy ext2_write ext2_prepare ext2_mutate ext2_promote ext2_read '
+                  'file_fill file_copy file_promote cache_acquire cache_store cache_flush '
+                  'cache_read block_read block_write nvme_submit nvme_copy nvme_complete '
+                  'nvme_publish nvme_lock nvme_queue nvme_hardware ahci_copy page_alloc '
+                  'file_retire ext2_group ext2_publication ext2_sync ahci_worker '
+                  'page_free vm_shootdown ext2_scratch ext2_scratch_free ext2_map ext2_validate '
+                  'ext2_stage ext2_commit').split()
+PROFILE_FIELDS = ('calls bytes wall_ns cpu_ns exclusive_wall_ns exclusive_cpu_ns '
+                  'maximum_wall_ns maximum_cpu_ns').split()
+
+
+def profile_snapshot(qmp, qtest, kernel):
+    import struct
+    symbols = subprocess.check_output(['nm', '-S', str(kernel)], text=True)
+    matches = [line.split() for line in symbols.splitlines()
+               if line.endswith('_ZN6kernel15storage_profile4dataE')]
+    if len(matches) != 1:
+        raise RuntimeError('missing storage profiler layout')
+    symbol, size, _, _ = matches[0]
+    base, size = int(symbol, 16) - 0xffffffff80000000, int(size, 16)
+    if not 0x100000 <= base < 0x10000000 or size > 4 << 20:
+        raise RuntimeError('invalid storage profiler extent')
+    qmp_commands(qmp, [('stop', {})])
+    try:
+        data = bytearray()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(10)
+            sock.connect(str(qtest))
+            with sock.makefile('rwb') as stream:
+                for offset in range(0, size, 65536):
+                    amount = min(65536, size - offset)
+                    stream.write(f'read {base + offset:#x} {amount:#x}\n'.encode())
+                    stream.flush()
+                    answer = stream.readline().decode().split()
+                    if len(answer) != 2 or answer[0] != 'OK':
+                        raise RuntimeError('storage profiler snapshot failed')
+                    chunk = bytes.fromhex(answer[1].removeprefix('0x'))
+                    if len(chunk) != amount:
+                        raise RuntimeError('short storage profiler read')
+                    data.extend(chunk)
+        magic, version, cpus, banks, phases, row_bytes, invalid, queue_bytes = struct.unpack_from('<8Q', data)
+        if (magic, version, cpus, banks, phases, row_bytes, queue_bytes) != (0x545553544f523137, 1, 32, 9, len(PROFILE_PHASES), 192, 160):
+            raise RuntimeError('unsupported storage profiler layout')
+        if invalid:
+            raise RuntimeError(f'invalid storage profiler samples: {invalid}')
+        result = {'version': version, 'invalid': invalid, 'rows': [], 'queues': []}
+        offset = 64
+        for cpu in range(cpus):
+            for bank in range(banks):
+                for phase in PROFILE_PHASES:
+                    values = struct.unpack_from('<24Q', data, offset)
+                    offset += row_bytes
+                    if values[0]:
+                        result['rows'].append(dict(cpu=cpu, bank=bank, phase=phase,
+                            **dict(zip(PROFILE_FIELDS, values[:8])), histogram=list(values[8:])))
+        for cpu in range(cpus):
+            for bank in range(banks):
+                for queue in range(4):
+                    values = struct.unpack_from('<20Q', data, offset)
+                    offset += queue_bytes
+                    if values[0]:
+                        result['queues'].append(dict(cpu=cpu, bank=bank, queue=queue,
+                            submissions=values[0], bytes=values[1], depth_sum=values[2],
+                            depth_peak=values[3], depth_histogram=list(values[4:])))
+        if offset != size:
+            raise RuntimeError('storage profiler trailing layout mismatch')
+        return result
+    finally:
+        qmp_commands(qmp, [('cont', {})])

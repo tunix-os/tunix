@@ -120,3 +120,23 @@ def verify_storage_pattern(data, alternate=False):
         if view[start:start + len(base)] != expected[:min(len(base), len(view) - start)]:
             return False
     return True
+
+
+def crash_point(qmp, serial):
+    """Stop after unsynchronized writes; do not issue a guest sync or clean exit."""
+    start = len(serial.read_bytes())
+    mapping = {' ': 'spc', '/': 'slash'}
+    for char in 'fsbench /home/unsynced 32 crash':
+        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + mapping.get(char, char) + ' 10'})])
+        time.sleep(.025)
+    qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ret 10'})])
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+        if 'fsbench: unsynchronized crash point' in text:
+            qmp_commands(qmp, [('stop', {})])
+            return
+        if '[panic]' in text or 'I/O or content verification failed' in text:
+            raise RuntimeError('crash preparation failed: ' + text)
+        time.sleep(.005)
+    raise RuntimeError('unsynchronized crash marker missing')

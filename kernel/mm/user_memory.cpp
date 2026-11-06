@@ -1,3 +1,4 @@
+#include <kernel/storage_profile.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/thread.hpp>
@@ -1256,6 +1257,7 @@ bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned 
 }
 
 bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool output) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::user_copy, bytes);
     if (!bytes)
         return true;
     if (!valid_range(address, bytes))
@@ -2316,7 +2318,9 @@ long sync_file_range(Space& space, uintptr_t address, size_t bytes) {
         if (backing) {
             auto& domain = *backing->file_source->domain;
             domain.lock();
-            const auto error = domain.sync();
+            const auto error = domain.metadata_dependencies
+                                   ? backing->file_source->sync(0, 0, vfs::SyncIntent::full)
+                                   : domain.sync();
             domain.unlock();
             release_backing(*backing);
             if (error)

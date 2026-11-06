@@ -16,6 +16,6 @@ long attributes_at(const Path&, const char*, const Attributes&, const security::
                    bool confined, bool follow, MountNamespace* space = nullptr);
 long attributes_node(Node&, const Attributes&, const security::Credentials&);
 long truncate(File&, uint64_t);
-long sync(File&);
+long sync(File&, SyncIntent = SyncIntent::full);
 long positioned(File&, Transfer&, size_t, uint64_t, bool write);
 }

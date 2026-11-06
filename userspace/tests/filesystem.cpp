@@ -350,6 +350,32 @@ extern "C" void filesystem_tests() {
     REQUIRE((fcntl(synchronous, F_GETFL) & O_SYNC) == O_SYNC);
     REQUIRE(write(synchronous, "x", 1) == 1 && pwrite(synchronous, "y", 1, 0) == 1);
     REQUIRE(!fdatasync(synchronous) && !close(synchronous) && !unlink("/mnt/work/synchronous"));
+    // Establish the namespace first, then exercise data-only growth, sparse
+    // metadata dependencies and a shared description through dup.
+    int data_sync = open("/mnt/work/data-sync", O_CREAT | O_RDWR | O_DSYNC, 0600);
+    int peer_sync = open("/mnt/work/peer-sync", O_CREAT | O_RDWR, 0600);
+    int sync_parent = open("/mnt/work", O_RDONLY | O_DIRECTORY);
+    REQUIRE(data_sync >= 0 && peer_sync >= 0 && sync_parent >= 0 && !fsync(sync_parent));
+    REQUIRE((fcntl(data_sync, F_GETFL) & O_SYNC) == O_DSYNC);
+    REQUIRE(pwrite(peer_sync, "neighbor", 8, 8192) == 8);
+    REQUIRE(pwrite(data_sync, "tail", 4, 16384) == 4);
+    int duplicate_sync = dup(data_sync);
+    REQUIRE(duplicate_sync >= 0 && !fdatasync(duplicate_sync));
+    REQUIRE(!fstat(data_sync, &status) && status.st_size == 16388);
+    char sparse_sync[8];
+    REQUIRE(pread(duplicate_sync, sparse_sync, 8, 16380) == 8);
+    REQUIRE(!memcmp(sparse_sync, "\0\0\0\0tail", 8));
+    auto* sync_buffer = static_cast<char*>(malloc(128 * 1024));
+    REQUIRE(sync_buffer);
+    memset(sync_buffer, 0x5d, 128 * 1024);
+    REQUIRE(pwrite(data_sync, sync_buffer, 128 * 1024, 0) == 128 * 1024);
+    REQUIRE(pread(duplicate_sync, sparse_sync, 1, 128 * 1024 - 1) == 1 && sparse_sync[0] == 0x5d);
+    free(sync_buffer);
+    REQUIRE(!ftruncate(data_sync, 3) && !fdatasync(data_sync));
+    REQUIRE(!fsync(peer_sync) && !close(duplicate_sync) && !close(data_sync) && !close(peer_sync));
+    REQUIRE(!unlink("/mnt/work/data-sync") && !unlink("/mnt/work/peer-sync"));
+    REQUIRE(!fsync(sync_parent) && !close(sync_parent));
+    puts("userspace: data-only sparse growth, duplicate sync and truncate dependencies passed");
     int fd = open("/mnt/work/file", O_CREAT | O_EXCL | O_RDWR, 0666);
     REQUIRE(fd >= 0 && !fstat(fd, &status) && (status.st_mode & 0777) == 0640);
     REQUIRE(open("/mnt/work/file", O_CREAT | O_EXCL | O_WRONLY, 0600) == -1 && errno == EEXIST);

@@ -33,6 +33,7 @@ enum Key : unsigned {
     dirty_background_percent,
     dirty_device_pages,
     dirty_pause_us,
+    storage_profile,
     count
 };
 

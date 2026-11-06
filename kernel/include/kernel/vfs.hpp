@@ -12,6 +12,9 @@ namespace kernel::vfs {
 struct Node;
 struct MountNamespace;
 struct Dentry;
+/** Full inode synchronization or data-integrity metadata only. Backends may
+ * persist extra packed fields; neither mode omits allocation/size dependencies. */
+enum class SyncIntent { full, data };
 struct File;
 
 struct Attributes {
@@ -102,9 +105,8 @@ struct Operations {
     bool mandatory_cloexec = false;
     long (*open)(File&, unsigned) = nullptr;
     long (*truncate)(File&, uint64_t) = nullptr;
-    /// Full file synchronization; currently shared by fsync and fdatasync.
-    /// V15 intent/dependency migration is specified in docs/filesystem-sync.md.
-    long (*sync)(File&) = nullptr;
+    /// Data intent may persist extra packed metadata; it must include size/allocation.
+    long (*sync)(File&, SyncIntent) = nullptr;
     long (*read_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
     long (*write_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
     /// Nonfailing post-publication notification, outside namespace/table locks.
@@ -134,6 +136,7 @@ struct File {
     thread::WaitQueue position_changed;
     bool position_busy = false;
     thread::Mutex flags_lock; ///< Serializes flag changes with checked attribute snapshots.
+    uint64_t writeback_error_seen = 0; ///< Shared by dup/fork aliases of this description.
     int64_t position = 0;
     uint32_t flags = 0;
     void* context = nullptr;

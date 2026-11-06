@@ -1,3 +1,4 @@
+#include <kernel/storage_profile.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/interrupts.hpp>
 #include <kernel/x86_memory.hpp>
@@ -107,8 +108,10 @@ void lock_vm() {
 // Caller stays pinned, but holds no VM lock while waiting or reclaiming.
 void complete_batch() {
     auto& b = batch();
-    if (b.full || b.count)
+    if (b.full || b.count) {
+        kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::vm_shootdown);
         kernel::smp::shootdown(b.addresses, b.count, b.full);
+    }
     b.full = false;
     b.count = 0;
     while (b.retired_count)
@@ -1179,6 +1182,7 @@ ManagedUsage managed_usage() {
 // Try a CPU-preferred arena first. Once VA was reserved, failure is physical
 // OOM and retrying other arenas would not recover memory.
 PageAllocation allocate_pages(size_t count, bool guard) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::page_alloc, count * 4096);
     if (!allocation_context() || !count || count > allocation_pages - size_t(guard))
         return {};
     MemoryPin pin;
@@ -1246,6 +1250,7 @@ bool free_shadow_pages(PageAllocation allocation) {
 // Validate the entire owned extent before removing any mapping. Do not
 // release its VA reservation until table/frame retirement is acknowledged.
 bool free_pages(PageAllocation allocation) {
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::page_free, allocation.count * 4096);
     if (!allocation_context())
         return false;
     const auto base = reinterpret_cast<uintptr_t>(allocation.base);

@@ -1434,6 +1434,18 @@ x86::CpuId assigned_cpu(Thread& t) {
     return t.cpu;
 }
 
+bool profile_sample(uint64_t& wall, uint64_t& cpu, void**& context) {
+    x86::IrqGuard guard;
+    auto* t = current();
+    account::Times sample;
+    wall = clock::now();
+    if (!t || !t->cpu_time.read(wall, sample))
+        return false;
+    cpu = sample.user + sample.kernel;
+    context = &t->storage_profile_context;
+    return true;
+}
+
 bool usage_times(Thread& t, account::Usage& out, bool force_rpc) {
     account::Times sample;
     if (!force_rpc && t.cpu_time.read(clock::now(), sample)) {

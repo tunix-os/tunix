@@ -628,3 +628,329 @@ page's completion is paused; its newer version survives without a fence. Other
 boot tests cover bounded/range progress, empty-cache fsync after reclamation and
 sticky fence errors. Focused filesystem reruns cover the final reclaim/selection
 changes. Doxygen and whitespace checks pass. Logs are `build/v15-45-*.log`.
+
+### V15.6 selective synchronization
+
+Final individual samples retain the preceding 9950X placement (vCPUs 1/2,
+helpers 0/8/16/24), two guest CPUs, 1-GiB RAM, 4-KiB ext2, AHCI and host
+cache=writeback. Runs are sequential without concurrent builds/stress; affinity
+is verified at both measurement boundaries. Times include explicit file fsync;
+parent-directory synchronization remains outside the timed operation.
+
+| Stage / workload | Create + fsync | Overwrite + fsync | First read without verification |
+| --- | ---: | ---: | ---: |
+| V15.4/V15.5, 160 MiB | 0.520 s | 0.498 s | 0.241 s |
+| V15.6, 160 MiB | 0.534 s | 0.496 s | 0.255 s |
+| V15.4/V15.5, 4 GiB | 12.751 s | 12.362 s | 5.979 s |
+| V15.6, 4 GiB | 12.702 s | 12.268 s | 5.949 s |
+
+Throughput is essentially unchanged in these samples; they are not repeated
+statistical measurements. The clear change is synchronization scope and fence
+count. Whole-workload ATA flushes fall from 151 to **24** for the 160-MiB fixture,
+and from 154 to **24** for 4 GiB. Final 4-GiB command counts are 536237 reads and
+205729 writes. These include all fixture phases, not only one large-file write.
+`cache::fence()` preserves epoch/poison/serialization checks while fencing completed
+writes without draining unrelated dirties. The final cache snapshots count 21
+fence callbacks inside the measurement interval; boot boundaries explain why that
+is not the entire ATA trace count.
+
+The final 4-GiB create spends 9.723 seconds in process system CPU and 0.574 seconds
+in user CPU; overwrite spends 9.239/0.576 seconds. Their final fsync calls take
+5.05/5.17 ms. Unlink takes 0.189 seconds. This does not identify a dominant layer:
+filesystem/cache work, staging/copies and block scheduling all contribute to
+kernel time. AHCI still has one active non-NCQ command per port; an otherwise
+matched NVMe comparison should precede attributing the remaining gap to ext2.
+No new Linux/FreeBSD or physical-device performance result is claimed here.
+
+Both final fixtures pass independent persisted-byte verification and e2fsck.
+Evidence is in `build/v15-6-final-160/` and `build/v15-6-final-4096/`: serial,
+launch/image hashes, affinity, cache counters, command traces and fsck reports.
+Intermediate diagnostic samples in `build/v15-6-storage-{160,4096}/` predate the
+final generic fence-accounting wrapper; their cache fence counters omit those
+boundaries, so use the ATA traces for those runs. Generated duplicate disk images
+were removed after validation; concise evidence is retained.
+
+### NVMe comparison after V15.6
+
+The current NVMe driver was measured without optimization changes using the same
+160-MiB/4-GiB profiles, 4-KiB ext2, 1-GiB guest RAM, two vCPUs on host CPUs 1/2,
+helpers 0/8/16/24 and QEMU cache=writeback. The two VMs ran sequentially without
+concurrent builds/stress. Both boot logs report **two negotiated I/O queues** and
+a 64-KiB transfer limit. Start/end affinity checks passed.
+
+| Transport / workload | Create + fsync | Overwrite + fsync | First read without verification |
+| --- | ---: | ---: | ---: |
+| AHCI, 160 MiB | 0.534 s | 0.496 s | 0.255 s |
+| NVMe, 160 MiB | 0.528 s | 0.522 s | 0.296 s |
+| AHCI, 4 GiB | 12.702 s | 12.268 s | 5.949 s |
+| NVMe, 4 GiB | 13.746 s | 13.153 s | 7.520 s |
+
+NVMe does not close the gap in these individual samples. The 4-GiB create and
+overwrite are about 8% and 7% slower, and the read-only pass about 26% slower.
+These are diagnostic samples, not a statistical ranking of transports or a
+physical SSD benchmark. The retained trace option records ATA commands (only
+boot-device traffic in the NVMe runs); it does not measure NVMe command counts,
+queue occupancy or completion latency. Those need separate instrumentation.
+
+NVMe's 4-GiB create reports 10.883 seconds of process system CPU and 0.571 seconds
+of user CPU; overwrite reports 10.209/0.578 seconds. These are `RUSAGE_SELF`
+measurements: separate kernel driver/writeback workers are not included. Final
+fsync takes 6.53/6.31 ms; the separate unlink takes 0.186 seconds. Both cache-counter
+captures report 21 fence callbacks inside the workload interval, matching AHCI's
+interval count. Neither fences nor caller CPU alone locate the bottleneck.
+
+Inspection identifies a concrete copy-path difference: NVMe's
+`kernel/drivers/storage/nvme/runtime.cpp` still uses byte-at-a-time loops for
+staging/DMA/read-result copies, including copies under the shared namespace mutex.
+The built object retains byte loads/stores; AHCI uses the ERMS/FSRM-aware
+`x86::copy_ram` helper. Replacing those loops with the existing qualified helper
+is a focused follow-up before evaluating AVX or broader queue redesign. Other
+candidates remain the two reserved writeback slots, submit-then-drain batches,
+shared namespace bookkeeping and BSP-routed interrupts. No candidate's individual
+cost has been isolated by this comparison.
+
+Both runs pass independent persisted-byte verification and e2fsck. Evidence is
+under `build/v15-6-nvme-160/` and `build/v15-6-nvme-4096/`, with runner logs beside
+those directories. Serial, affinity, cache counters, launch/image hashes and
+fsck reports are retained; duplicate generated disk images were removed after
+validation. No kernel/driver changes were made for these measurements.
+
+## V15.7: NVMe layer attribution
+
+The NVMe staging helper now uses `x86::copy_ram`, the existing GPR-only ERMS/FSRM
+implementation, for owned RAM. MMIO and checked user copies retain their own
+interfaces. An indexed NVMe/ext2 persistence test passed before profiling; no
+copy-only intermediate benchmark was run.
+
+`vm.storage_profile=0` is the default. Values 1–8 select diagnostic banks shared
+by all threads. `fsbench ... profile` separates create (2), its verified/read-only
+passes (3/4), overwrite (5), and its verified/read-only passes (6/7); 1 captures
+other activity and 8 is reserved for the accounting self-test. Runtime selection
+uses the existing privileged sysctl interface. This is a private debug-fixture
+layout, not a new application observation ABI.
+
+Scopes record elapsed time and current-thread user+kernel CPU time, excluding IRQ
+and descheduled time. Nested scopes subtract children from exclusive time;
+**do not add inclusive times or overlapping workers' wall times**. Rows are
+sharded by the completion CPU. Byte counters describe caller-specified payloads
+or capacities, not DRAM traffic: a cache acquire records one 4-KiB page even if
+only one metadata byte is subsequently copied. Snapshotting stops every guest CPU and rejects
+layout drift or invalid samples. No RPC, allocation or hot-path printf is needed.
+A request carries its original bank through NVMe queue/completion events; worker
+CPU scopes use the bank active when work starts, so phase boundaries are not exact
+causal partitions of background work. Latency histograms use buckets below 2 us,
+2–4 us, 4–8 us, etc.; the last includes all values at least 32768 us.
+
+NVMe queue depth is sampled at SQ publication, not averaged over time. Queue wait
+ends at worker intake; publication-to-observed-CQ time includes doorbell batching,
+emulation, interrupts and worker scheduling. Neither is pure hardware latency.
+Queue indices aggregate controllers; this fixture has exactly one controller.
+QEMU trace overlap is different again: IO-command entry to completion enqueue.
+`tools/storage_profile_report.py` summarizes the nested counters and
+`tools/storage_trace_report.py` summarizes command sizes/overlap. Profiling adds
+work, especially to tiny metadata accesses; use a disabled control for throughput.
+
+### First attribution pass
+
+`build/v15-7-nvme-deep-4096/` passed offline bytes, fsck and affinity verification,
+with no invalid accounting samples. The instrumented 4-GiB profile measured:
+
+| Observation | Create | Overwrite |
+| --- | ---: | ---: |
+| Managed-page allocations | 131,643 / 38.502 GiB | 131,072 / 38.500 GiB |
+| Allocation/mapping CPU | 2.781 s | 2.968 s |
+| Physical-cache read calls | 7,022,637 | 15,853,425 |
+| NVMe staging-copy CPU / bytes | 0.158 s / 8.037 GiB | 0.156 s / 8.016 GiB |
+| Checked user-copy CPU | 0.187 s | 0.185 s |
+| Final fsync elapsed | 3.843 ms | 3.866 ms |
+
+`ConcurrentWrite` occupies 557,144 bytes before allocation rounding. Each 64-KiB
+write constructs and destroys that workspace plus its transfer buffer. The
+allocator maps zeroed pages for large allocations and retires them with TLB
+shootdowns on release. This is repeated 65,536 times for a 4-GiB file. The 38.5-GiB
+figure measures cumulative temporary allocation, **not peak resident memory**.
+
+Metadata is cached, but still costly: `Volume::map` walks indirect pointers and
+`Volume::allocated` reads allocation bits through the cache repeatedly. A cache
+hit does not remove the helper, admission and locking costs. Range mapping and
+retained validated metadata would amortize those operations.
+
+Canonical promotion deliberately skips replacement when its residency budget is
+full. Most of this large sequential write therefore remains in the physical
+cache. Its flush path merges adjacent pages but synchronously drains each range;
+the newer asynchronous canonical writeback path handles only a small fraction.
+Both NVMe queues exist, but submission-sampled depth stays approximately one per
+queue. More queues alone cannot repair an upstream path that seldom supplies work.
+
+### Matching peers
+
+The comparison guest uses upstream Linux 7.2.13 built with separate `EXT2_FS=y`
+and `EXT4_FS=y`, with `EXT4_USE_FOR_EXT2` disabled. The development host's kernel
+has only ext4-on-ext2. `tools/build-storage-linux.sh` reproduces the disposable
+kernel from a checksum-pinned kernel.org archive; it installs nothing on the host.
+Use `STORAGE_PEER_BUILTIN=1`, `STORAGE_PEER_KERNEL=.../arch/x86/boot/bzImage`,
+`STORAGE_PEER_FS=ext2|ext4` and `STORAGE_BENCH_TRANSPORT=nvme` with the Linux target.
+The FreeBSD target accepts the same transport variable.
+
+The final comparison runs use two vCPUs pinned to host CPUs 1/2, helpers 0/8/16/24, 1-GiB guest RAM,
+4-KiB ext2 blocks, the same deterministic 64-KiB fsbench workload, QEMU NVMe and
+host `cache=writeback`. VMs run sequentially with no concurrent builds/stress.
+Each result retains start/end affinity, commands, hashes, serial, trace summaries
+and independent byte/fsck checks. These are diagnostic samples, not confidence
+intervals or native SSD measurements; the host can cache the disk. Compilers,
+libc, OS cache budgets, startup activity and fence/FUA policy differ.
+
+| Peer | Create + fsync | Overwrite + fsync | First read-only pass |
+| --- | ---: | ---: | ---: |
+| Linux 7.2.13 ext2 | 1.174 s | 1.091 s | 0.882 s |
+| Linux 7.2.13 ext4 on ext2 | 1.160 s | 1.058 s | 0.830 s |
+| FreeBSD 15.0-RELEASE ext2fs | 2.728 s | 3.033 s | 2.993 s |
+
+Whole-workload QEMU peak outstanding requests were 2 for the first Tunix profile,
+71 for Linux ext2, 64 for ext4-on-ext2 and 27 for FreeBSD. Mean read command sizes
+were 62.7/123.8/127.1/442.2 KiB respectively; write means were
+61.4/121.6/124.5/74.6 KiB. These mix metadata and data requests, all phases and
+startup traffic. Trace completion means enqueue, not guest consumption.
+Linux reports translated strict AMD-Vi domains. FreeBSD reports no driver
+attached to the emulated IOMMU: its result is not equivalent protection coverage.
+Flush-command counts alone do not establish equal power-loss semantics.
+
+Evidence: `build/v15-7-linux-ext2-nvme-4096/`,
+`build/v15-7-linux-ext4-nvme-4096/`, `build/v15-7-freebsd-nvme-4096/`.
+Linux's reference implementation uses generic buffered writes, `block_write_begin`,
+`mpage_readahead`/`mpage_writepages`, and contiguous runs returned by
+`ext2_get_blocks`; see the pinned source's `fs/ext2/file.c` and `fs/ext2/inode.c`.
+The useful lesson is to reuse resident page/metadata state and feed batches through
+an asynchronous pipeline, rather than merely swapping the transport or copy loop.
+
+### Deeper CPU and mapping costs
+
+`build/v15-7-nvme-detail-4096/` adds scratch construction/destruction, managed-page
+release, TLB shootdown, block-map validation, staging and commit scopes. All
+samples remained valid, and independent bytes/fsck/affinity passed. These timings
+include instrumentation and are guest-accounted CPU, not host hardware cycles;
+Tunix does not separately subtract KVM exit/host scheduling time from a running
+thread's accounting.
+
+| Instrumented CPU work | Create | Overwrite |
+| --- | ---: | ---: |
+| Allocate + free managed mappings, inclusive | 4.407 s | 4.453 s |
+| TLB shootdowns, already included above | 1.622 s / 590,394 calls | 1.816 s / 624,126 calls |
+| Transaction scratch construction + teardown, inclusive | 3.837 s | 3.841 s |
+| Block-map walks | 1,052,906 | 2,097,152 |
+| Allocation-bit validations | 4,198,748 | 9,434,040 |
+| NVMe staging-copy CPU | 0.157 s | 0.157 s |
+
+Rows overlap: **do not sum scratch, mapping and shootdown times**. The two managed
+allocations per overwrite are its roughly 544-KiB transaction workspace and
+64-KiB transfer buffer, rounded with heap metadata to 154 pages per syscall.
+A fresh transaction workspace does not need new page tables on every operation;
+a bounded reusable pool can retain operation isolation while eliminating that
+mapping/zeroing/shootdown churn.
+
+The first read-only pass likewise allocated/freed about 8.28 GiB of temporary
+mappings for 4 GiB delivered: a per-read VFS transfer buffer and ordinary NVMe
+request staging account for most of it. It issued 1,048,576 block-map walks,
+3,144,680 allocation validations and 280,085 shootdowns. Read service workers
+matter: their accounted CPU is absent from fsbench's process rusage, but present
+in these scopes. The remaining pipeline is bounded to 64-KiB fills and is shallow.
+
+### Priorities supported by the evidence
+
+1. Reuse bounded ext2 transaction workspaces and VFS/NVMe staging storage. Reset
+   ownership and transaction metadata between borrowers; preserve private failed
+   preparation and uncertain-DMA retirement. Pooling is a lifecycle change, not
+   permission to share active buffers between operations.
+2. Map contiguous file runs while retaining validated indirect/bitmap state under
+   existing layout/transaction exclusion. Avoid repeating tiny cache reads for
+   each pointer and allocation bit. Invalidate retained proofs on layout/allocation
+   changes; do not simply delete validation.
+3. Make canonical buffered writes and merged asynchronous writeback the normal
+   large-file path, including under residency pressure. The current optional
+   promotion skips replacement once full, so the intended pipeline is bypassed.
+   Replace whole-resident-list retirement scans with range-oriented lookup.
+4. Then expand transport request sizes, maintain multiple requests in flight and
+   refill credits on completions. Per-CPU software submission and hardware queues
+   in the style of blk-mq are useful here, but will not remove filesystem scratch
+   churn or per-block mapping work. Readahead needs a similarly sustained pipeline.
+
+The measurements do not support prioritizing AVX memcpy or more NVMe queues in
+isolation. Driver copies cost around 0.16 seconds per write phase; final fsync is
+around 4 milliseconds. Neither explains the multi-second filesystem CPU gap.
+These follow-ups are not silently included in V15.7's profiling work.
+
+### Profiling-disabled control
+
+`build/v15-7-nvme-control-4096/` uses the same compiled benchmark kernel and QEMU
+trace events as the detailed run, with `vm.storage_profile=0`. Its snapshot has
+no collected samples. Independent bytes, fsck and both affinity checks passed.
+
+| 4-GiB operation | Tunix, profiling disabled | Detailed profiling | Linux ext2 |
+| --- | ---: | ---: | ---: |
+| Create + fsync | 12.155 s | 14.303 s | 1.174 s |
+| Overwrite + fsync | 11.678 s | 15.758 s | 1.091 s |
+| First read-only pass | 6.084 s | 7.306 s | 0.882 s |
+
+Detailed tracing/scopes therefore distort throughput substantially: approximately
+18% for creation and 35% for overwrite in these samples. Use the disabled column
+for the OS comparison. Call counts/allocated bytes identify redundant work even
+when timing tiny helpers perturbs their cost. Inclusive scratch lifetimes and
+allocation/free totals localize multi-second work; they are not a promise of an
+identical wall-time saving after pooling. Background overlap and host/KVM effects
+must be remeasured after any change.
+
+The previous unoptimized-NVMe samples were 13.746/13.153 seconds for create/overwrite.
+The optimized-helper control improves on those samples but remains about 10–11x
+slower than Linux ext2 for writes. This was not an isolated copy-only A/B run, so
+not every timing difference should be attributed to the helper. The remaining
+gap is primarily software preparation, mapping and cache/pipeline work, not final
+fsync or NVMe staging-copy time.
+
+### Qualification and reproduction
+
+V15.7 qualification passed:
+
+- Full host suite, including production ext2 mutation/concurrency, buffered stable
+  snapshots, failed fences/error cursors, cache policy and profiler layout checks.
+- Nested CPU/wall accounting across two parked kernel threads; required MWAITX,
+  AUTO and masked service-execution profiles, including final reruns.
+- NVMe normal, I/O error, timeout, DMA/command fault, failed flush, malformed CQE,
+  overflow, denied group and shared-namespace refusal; Intel two-controller/four-CPU
+  normal operation as well as the AMD profiles.
+- AHCI containment matrix; indexed 1-KiB AHCI/AMD, 2-KiB AHCI/Intel and 4-KiB
+  NVMe/AMD ext2 persistence; FAT32/Intel UEFI; NVMe-root UEFI reboot, shutdown and
+  power-button persistence. Production objects retain the GPR-only contract.
+- Abrupt VM stop after **unsynchronized** 32-MiB writes, with synchronized baseline
+  files checked byte-for-byte before and after offline fsck repair. The expected
+  unsynced inode block count, bitmap and free-count inconsistencies were repaired;
+  the resulting filesystem passed a fresh read-only fsck. This does not simulate
+  discarding the host/device volatile write cache or prove physical power-loss
+  behavior. A normal synchronized fixture still requires an error-free fsck.
+- Doxygen generation without warnings.
+
+The unsynced case is reproducible with:
+
+```sh
+make -j32 test-storage-crash ROOT_TRANSPORT=nvme IOMMU_TEST_VENDOR=amd
+```
+
+For the instrumented performance fixture and its disabled control, run separately:
+
+```sh
+make -j32 benchmark-storage IOMMU_TEST_VENDOR=amd STORAGE_BENCH_TRANSPORT=nvme \
+  STORAGE_BENCH_LARGE=4096 STORAGE_BENCH_PROFILE=1 \
+  STORAGE_BENCH_SYSCTL=vm.storage_profile=1 STORAGE_BENCH_OUTPUT=build/storage-profile
+make -j32 benchmark-storage IOMMU_TEST_VENDOR=amd STORAGE_BENCH_TRANSPORT=nvme \
+  STORAGE_BENCH_LARGE=4096 STORAGE_BENCH_PROFILE=1 \
+  STORAGE_BENCH_OUTPUT=build/storage-control
+python3 tools/storage_profile_report.py build/storage-profile/*.profile.json
+```
+
+The detailed/control runs used the same boot-image SHA-256:
+`ddfe9bf518246b3922260ba443db1dc3dc655a83e46ee5bc58d06e1a015391ba`.
+The benchmark source used by the final peers and control is hashed in peer metadata.
+Evidence is under `build/v15-7-*`, including per-profile logs, phase JSON, reports,
+affinity and command metadata. Large deterministic disk images and full traces
+were removed after independent verification and aggregation; retained
+`retired-artifacts.json` and `trace-summary.json` preserve hashes and compact results.
+No native N100 performance or new physical power-loss claim is made.

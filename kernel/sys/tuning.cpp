@@ -41,6 +41,7 @@ Setting settings[count] = {
     {"vm.dirty_background_percent", "percent", 1, 74, 25, 25},
     {"vm.dirty_device_pages", "pages", 128, 32768, 32768, 32768},
     {"vm.dirty_pause_us", "us", 0, 10000, 100, 100},
+    {"vm.storage_profile", "bank", 0, 8, 0, 0},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;

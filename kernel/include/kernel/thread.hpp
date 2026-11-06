@@ -32,6 +32,9 @@ bool set_affinity(Thread& thread, CpuMask mask);
 // Caller owns the thread lifetime. Sleepable context, no locks held. The slow
 // path pins placement only while the target is running, then samples via RPC.
 bool usage_times(Thread&, account::Usage&, bool force_rpc = false);
+/// Current-thread diagnostic sample only: no RPC, allocation, or scheduler lock.
+/// Caller must be in thread context; context points to that thread's scope stack.
+bool profile_sample(uint64_t& wall, uint64_t& cpu, void**& context);
 CpuMask affinity(const Thread& thread);
 x86::CpuId assigned_cpu(Thread& thread);
 void reschedule();           // Scheduler checkpoint, including preemptible deferred workers.

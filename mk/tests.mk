@@ -96,6 +96,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: full-page replacement skips reads and preserves partial-page neighbors passed' \
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'vfs: scoped dependency completion, device fairness and dirty-age admission passed' \
+	  --require 'storage-profile: nested CPU/wall timing across parked threads passed' \
 	  --require 'vfs: logical readahead cancellation and canonical range retry passed' \
 	  --require 'vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed' \
 	  --require 'vfs: shared-domain resident reads and concurrent ownership passed' \
@@ -622,6 +623,7 @@ test-service-execution: check-qemu
 	  --require 'vfs: full-page replacement skips reads and preserves partial-page neighbors passed' \
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'vfs: scoped dependency completion, device fairness and dirty-age admission passed' \
+	  --require 'storage-profile: nested CPU/wall timing across parked threads passed' \
 	  --require 'vfs: logical readahead cancellation and canonical range retry passed' \
 	  --require 'vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed' \
 	  --require 'vfs: shared-domain resident reads and concurrent ownership passed' \
@@ -2332,6 +2334,11 @@ benchmark-storage: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),ahci)
 benchmark-storage: busybox-root-images
 	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--fsbench-profile) $(foreach setting,$(STORAGE_BENCH_SYSCTL),--sysctl "$(setting)") $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
 
+.PHONY: test-storage-crash
+test-storage-crash: busybox-root-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(ROOT_TRANSPORT)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench --fsbench-crash \
+	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(BUILD_DIR)/storage-crash"
+
 .PHONY: test-storage-metrics
 test: test-storage-metrics
 test-storage-metrics:
@@ -2399,9 +2406,9 @@ $(BUILD_DIR)/tests/cache_policy_test: tests/cache_policy_test.cpp kernel/include
 
 .PHONY: benchmark-storage-linux benchmark-storage-freebsd
 benchmark-storage-linux: check-qemu
-	$(PYTHON) tools/storage_peer.py --os linux $(if $(filter 1,$(STORAGE_PEER_SERIAL)),--serial-io) --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-linux)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large) $(if $(STORAGE_PEER_KERNEL),--kernel "$(STORAGE_PEER_KERNEL)")
+	$(PYTHON) tools/storage_peer.py --os linux --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --filesystem "$(or $(STORAGE_PEER_FS),ext2)" $(if $(filter 1,$(STORAGE_PEER_BUILTIN)),--builtin-kernel) $(if $(filter 1,$(STORAGE_PEER_SERIAL)),--serial-io) --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-linux)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large) $(if $(STORAGE_PEER_KERNEL),--kernel "$(STORAGE_PEER_KERNEL)")
 benchmark-storage-freebsd: check-qemu
-	$(PYTHON) tools/storage_peer.py --os freebsd --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-freebsd)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large)
+	$(PYTHON) tools/storage_peer.py --os freebsd --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-freebsd)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large)
 
 .PHONY: test-block-write
 test: test-block-write
@@ -2410,3 +2417,11 @@ test-block-write: $(BUILD_DIR)/tests/block_write_test
 $(BUILD_DIR)/tests/block_write_test: tests/block_write_test.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_write_test.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
+
+.PHONY: test-writeback-state
+test: test-writeback-state
+test-writeback-state: $(BUILD_DIR)/tests/writeback_state_test
+	$<
+$(BUILD_DIR)/tests/writeback_state_test: tests/writeback_state_test.cpp kernel/include/kernel/writeback_state.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include $< -o "$@"
