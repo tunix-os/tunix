@@ -103,11 +103,11 @@ Modification timestamps are stored as UTC with FAT's two-second precision and
 
 ## Durability, errors and clean unmount
 
-The following describes current behavior, including synchronous allocation and
-whole-medium fences. Those costs are implementation limits, not a project goal.
-The approved V15 direction follows [project priorities](design.md#project-priorities):
-Linux-style buffered data and metadata, with persistence at explicit synchronization
-boundaries. V15 is not implemented yet; callers must use the current contracts below.
+Ext2 buffers ordinary data and structural metadata by default. Explicit sync
+currently uses a filesystem-wide dependency closure; selective dependency
+tracking is future V15.6 work. FAT32 retains synchronous structural edits.
+[The V15 contract](filesystem-sync.md) distinguishes these implementation limits
+from the target Linux-style desktop semantics.
 
 Each bounded mutation stages changes privately before publication. ext2 stages
 at most 64 filesystem blocks; FAT stages at most 64 4-KiB pages. Allocation and
@@ -125,27 +125,34 @@ Readers stage a bounded chunk under the I/O guard and release it before copyout.
 The open-description position reservation still spans the full operation, and
 completed prefixes retain ordinary short-I/O semantics.
 
-New allocations have a data-before-metadata fence: final new-block/cluster bytes
-are durable before existing metadata makes them reachable. A block freed within
-an edit cannot be reused until that edit commits. FAT publishes exact new-cluster
-byte ranges, preserving neighboring metadata when clusters share physical pages.
-Allocation, growth, reclamation, permission and namespace changes remain
-synchronous. Ext2 durably removes setuid/setgid bits before replacing file data.
-Pure overwrites may return with dirty data and timestamps, using the bounded cache
-writeback machinery. `FS_SYNC=1` keeps all writes synchronous for diagnostics.
+Ext2 publishes each prepared edit under one cache publication gate, including
+new data, allocation maps, indirect blocks and inode/namespace records. These
+bytes may remain dirty; the mount-wide mutation generation records pending work.
+A freed block cannot be reused within the same unpublished edit. Privilege bits
+are removed from live inode state before replacement data is exposed. Ordinary
+create/growth/truncate/unlink/rename/ACL changes do not force an edit-level fence.
+
+FAT32 retains data-before-metadata persistence for new allocations and synchronous
+structural changes. Its pure overwrites can remain dirty. `FS_SYNC=1` retains the
+synchronous ext2/FAT32 diagnostic policy. Pressure, page ownership transitions
+and background writeback can still cause I/O/fences; later stages reduce those.
+
 `O_SYNC` and `O_DSYNC` request full durability for that open description; `F_SETFL`
-preserves those open-time flags. Both currently use the stronger whole-medium
-fence, including metadata. Successful close of an ordinary FD is not fsync. A boot-started background
-worker considers one backing object per 10 ms iteration, with bounded 128-page
+preserves those open-time flags. Both currently request full synchronization,
+including metadata. Successful close of an ordinary FD is not fsync. A boot-started
+background worker considers one backing object per 10 ms iteration, with bounded 128-page
 flush batches and epoch revalidation outside the cache index lock. Reserved cache/request
 resources remain available for writeback. Dirty versions survive concurrent flush.
 
-`fsync`/`fdatasync` flush the backing medium, including metadata; directory fsync is
-supported. This conservative whole-medium fence is stronger than a selective file
-flush. Failures remain sticky; uncertain writes are never silently replayed or
-reported clean. A mount poisons and retains backing after publication errors.
-Preparation failures do not publish staged changes. Large operations may have
-completed valid batches before a later error; callers must inspect return values.
+`fsync`/`fdatasync` currently share a full-synchronization callback. Buffered ext2
+regular-file sync drains canonical file data and physical metadata across the
+mount before acknowledging persistence. This includes allocation/reachability
+outside the inode record, and may complete unrelated files. Directory sync and
+mapped synchronization also use full drains. FAT32 and synchronous ext2 retain
+the narrower regular-file path described below. Failures remain sticky; uncertain
+writes are never silently replayed or reported clean. Publication errors poison
+the mount and retain backing. Preparation failures publish nothing; large
+operations may have completed valid batches before a later error.
 
 Trusted `Filesystem::close()` performs ordinary busy-unmount admission under
 namespace exclusion. Any open/cwd/image/orphan/child-mount pin returns `EBUSY`
@@ -241,9 +248,9 @@ bytes. Root-image host tests check preservation, exclusive locks and rejection o
 symlinks/devices/malformed partition bounds. No host block device is opened.
 
 
-## Scoped regular-file fsync
+## Scoped regular-file fsync on already-durable mappings
 
-Ext2 and FAT32 regular-file fsync complete that inode's canonical data before its
+Synchronous ext2 and FAT32 regular-file fsync complete that inode's canonical data before its
 packed inode record or short directory entry. Unrelated dirty file data stays
 pending; neighboring metadata in the same physical page may be persisted too.
 This is the completion order for the call; background writeback may already have
@@ -252,11 +259,10 @@ atomic overwrite recovery. The operation does not clear the filesystem-wide
 deferred mutation generation.
 Directory fsync, structural publication and clean power-off retain full drains.
 
-Persistence review for V11: no additional metadata becomes deferred. Allocation,
-file growth, reachability, freeing, permissions and namespace changes retain their
-existing barriers. Only already-supported in-place data/timestamp overwrites may
-remain buffered. Their storage mappings and size are durable before this scoped
-path is used. Consequently it needs no new orphan recovery, journal or on-disk
-format. If later work defers allocation/reachability metadata, these dependencies
-must be extended before retaining scoped fsync; a generic writeback scheduler is
-not proof of filesystem crash safety.
+V11's narrow path assumes allocation, size, freeing and namespace edits already
+reached storage. Buffered ext2 no longer satisfies that premise: V15.2 sets
+`Domain::metadata_dependencies`, which routes `Source::sync` through the whole
+mount. Canonical data, physical metadata and completed writes are covered without
+requiring an inode's limited metadata range to describe indirect blocks/bitmaps.
+This is a coarse dependency representation, not selective per-inode tracking.
+V15.6 must retain this fallback until its precise dependency closure is qualified.

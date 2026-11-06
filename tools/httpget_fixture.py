@@ -92,8 +92,8 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
                      'vm.cache_evictions', 'vm.cache_shard_hits', 'vm.cache_descriptors',
                      'vm.metadata_reclaimed'):
             command('sysctl ' + name, name + ' =')
-        # Each fsbench already fsyncs before reporting verified; BusyBox sync
-        # is not in the reviewed applet set.
+        # Each fsbench synchronizes file contents and its parent directory before
+        # reporting verified; BusyBox sync is not in the reviewed applet set.
         return
     # Init must apply the generated NAT policy; do not repair it in the test.
     command('ip addr show', '10.0.2.15/24 dev en525400123456')

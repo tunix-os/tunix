@@ -14,7 +14,7 @@ struct MutationWorkspace {
     struct Page {
         uint32_t block;
         bool dirty;
-        bool fresh; ///< Unreachable newly allocated block: persist before metadata publication.
+        bool fresh; ///< Newly allocated block; legacy synchronous mode persists it before links.
         uint8_t data[4096];
         /// Private baseline; packed metadata publishes whole changed records.
         uint8_t original[4096];
@@ -35,7 +35,8 @@ struct MutationWorkspace {
 
     RetiredRun retired[64]{};
     unsigned retired_blocks = 0; ///< Total blocks, independent of compact run count.
-    unsigned retired_count = 0;  ///< Freed in this edit: cannot be reused before its fence.
+    /// Freed in this edit: cannot be reused before publication finishes.
+    unsigned retired_count = 0;
     unsigned used = 0;
     uint8_t page_index[128]{}; ///< Open-addressed block -> staged slot+1; reset per edit.
     // Attribute reconstruction stays off the small kernel stack.
@@ -62,7 +63,7 @@ public:
 
     long open(Writer, Workspace&, MutationWorkspace&);
 
-    /** An operation owns its scratch and group leases until its final fence.
+    /** An operation owns its scratch and group leases until its final publication.
      * group() acquires ascending group IDs or requests a restart before accessing
      * a lower unheld group. Accounting reserves global deltas before publication;
      * publish_counts() merges the latest reserved totals, never a stale snapshot.
@@ -104,7 +105,8 @@ public:
     }
 
     /** Byte budget of 16 filesystem blocks (up to 17 touched when unaligned).
-     * Growth is durable; pure overwrites may defer only with Writer::defer_data
+     * Writer::defer_metadata permits buffered growth; otherwise growth is durable.
+     * Pure overwrites may defer with Writer::defer_data
      * and without synchronous=true. reservation_blocks selects advisory placement
      * windows, 0 disables data hints and 256 is the maximum. It grants no capacity.
      * Failed staging publishes no data/allocation; privilege removal may already
@@ -150,7 +152,7 @@ private:
     long read(uint64_t, void*, size_t) const;
     long stage(uint32_t, uint8_t*&, bool dirty = false, bool initialize = false);
     long patch(uint64_t, const void*, size_t);
-    long commit(bool durable = true);
+    long commit(bool durable = true, bool synchronous = false);
     long fail(long);
     long counts(uint32_t group, int blocks, int inodes, int directories = 0);
     long allocate_block(uint32_t group, uint32_t&, bool reserved);

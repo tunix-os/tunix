@@ -155,6 +155,9 @@ int fsbench_main(int argc, char** argv) {
         printf("fsbench bytes=%llu truncate_ns=%llu\n", (unsigned long long)bytes,
                (unsigned long long)(now() - start));
     }
+    // Truncate timing measures the operation; persistence is a separate boundary.
+    if (okay && argc == 4 && !strcmp(argv[3], "truncate") && fsync(fd))
+        okay = false;
     const auto closing = now();
     if (close(fd))
         okay = false;
@@ -174,6 +177,26 @@ int fsbench_main(int argc, char** argv) {
         }
         printf("fsbench bytes=%llu unlink_ns=%llu\n", (unsigned long long)bytes,
                (unsigned long long)(now() - start));
+    }
+    if (!reading) {
+        // A file fsync does not promise that its name (or removal) is persistent.
+        // Keep this separate from the reported file-operation timings.
+        char* parent = strdup(argv[1]);
+        if (!parent)
+            return 1;
+        char* slash = strrchr(parent, '/');
+        if (slash)
+            slash[slash == parent ? 1 : 0] = 0;
+        const int directory = open(slash ? parent : ".", O_RDONLY | O_DIRECTORY);
+        free(parent);
+        if (directory < 0)
+            return 1;
+        const int result = fsync(directory);
+        const int closed = close(directory);
+        if (result || closed) {
+            perror("fsbench: parent sync");
+            return 1;
+        }
     }
     puts("fsbench: verified");
     return 0;

@@ -269,10 +269,10 @@ long Mutator::patch(uint64_t offset, const void* input, size_t count) {
     return 0;
 }
 
-long Mutator::commit(bool durable) {
+long Mutator::commit(bool durable, bool synchronous) {
     // Retire older overwrite data before publishing allocation, free-space,
     // permission or namespace changes that could expose/reuse those bytes.
-    if (durable && pending()) {
+    if (!writer_.defer_metadata && durable && pending()) {
         const auto through = dirty_epoch();
         if (auto error = writer_.sync(writer_.context))
             return fail(error);
@@ -286,9 +286,10 @@ long Mutator::commit(bool durable) {
     bool fresh = false;
     for (unsigned i = 0; i < work_->used; ++i)
         fresh |= work_->pages[i].dirty && work_->pages[i].fresh;
-    // New data and indirect/xattr blocks are unreachable until the second pass
-    // publishes bitmaps and existing inode/tree links. Both passes are bounded.
-    for (unsigned pass = fresh ? 0 : 1; pass < 2; ++pass) {
+    // Legacy synchronous publication persists fresh blocks before their links.
+    // Buffered mode publishes the entire prepared edit under one gate; explicit
+    // synchronization owns persistence of its data and metadata dependencies.
+    for (unsigned pass = fresh && !writer_.defer_metadata ? 0 : 1; pass < 2; ++pass) {
         if (writer_.begin_edit)
             if (auto error = writer_.begin_edit(writer_.context, work_->used))
                 return fail(error); // This mutator cannot roll back its prepared in-memory state.
@@ -314,7 +315,7 @@ long Mutator::commit(bool durable) {
                 return fail(error);
         for (unsigned i = 0; i < work_->used; ++i) {
             const auto& page = work_->pages[i];
-            if (page.dirty && page.fresh == (pass == 0)) {
+            if (page.dirty && (writer_.defer_metadata || page.fresh == (pass == 0))) {
                 __atomic_add_fetch(&counters().committed_pages, uint64_t(1), __ATOMIC_RELAXED);
                 const auto record = shared_record(page.block);
                 if (concurrent_.group && !page.fresh && record) {
@@ -337,10 +338,15 @@ long Mutator::commit(bool durable) {
                     return fail(error);
             }
         }
-        // Every bounded edit reaches the media before the next allocation batch.
-        // This also prevents large truncate/orphan reclamation from filling the cache.
+        // Buffered metadata and data become visible under one publication gate.
+        // Dirty pressure supplies progress; a bounded edit is not a durability
+        // boundary. The mount-wide generation survives individual cache writeback.
+        if (writer_.defer_metadata)
+            mark_pending();
         publication.finish();
-        if (pass == 1 && !fresh && !durable && writer_.defer_data) {
+        if (writer_.defer_metadata && !synchronous)
+            return failure();
+        if (!writer_.defer_metadata && pass == 1 && !fresh && !durable && writer_.defer_data) {
             mark_pending();
             return failure();
         }
@@ -728,7 +734,7 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
     if (original.mode & 06000u)
         if (auto error = metadata(original, original.mode & ~06000u, original.uid, original.gid,
                                   original.atime, original.mtime, now))
-            return error; // Persist privilege removal before any replacement file data.
+            return error; // Publish privilege removal before any replacement file data.
     Edit edit(*this);
     Inode node = original;
     // An imported file's last allocated block may contain stale bytes after EOF.
@@ -797,7 +803,7 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
         return error;
     const bool durable = synchronous || node.size != original.size ||
                          node.sectors != original.sectors || (original.mode & 06000u);
-    if (auto error = commit(durable))
+    if (auto error = commit(durable, synchronous))
         return error;
     original = node;
     return long(bytes);

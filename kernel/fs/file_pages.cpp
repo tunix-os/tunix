@@ -750,6 +750,15 @@ long Source::writable(uint64_t page, cache::FramePin& pin) {
     // It may withdraw this page's extents; no cache lease survives the callback.
     if (auto error = admit_write(context, page * 4096, domain->admission, bytes))
         return error;
+    // Hole allocation can leave physical data/metadata dirty. Fill and pin the
+    // new canonical page before taking physical publication: a fill may flush
+    // those physical bytes and must not recursively acquire its publication lock.
+    cache::FramePin resident;
+    if (auto error = acquire(page, lease))
+        return error;
+    if (!lease.pin_frame(resident))
+        return -TU_EIO;
+    lease.reset();
     if (auto error = domain->reserve(1))
         return error;
     const auto error = acquire(page, lease);
@@ -787,6 +796,15 @@ long Source::sync(uint64_t offset, size_t bytes) {
         return 0;
     if (offset > domain->length() || bytes > domain->length() - offset)
         return -TU_EINVAL;
+    // Buffered allocation can dirty bitmaps and indirect blocks outside the
+    // packed inode range. Include the complete mount until selective dependency
+    // tracking is available. Domain::sync does not recurse through Source::sync.
+    if (domain->metadata_dependencies) {
+        const auto error = domain->sync();
+        if (error && error != -TU_EAGAIN)
+            domain->writer->poison(error);
+        return error;
+    }
     if (auto error = user::revoke_file(*this, 0, UINT64_MAX, user::FileRevoke::write_protect))
         return error;
     cache::Dependency dependencies[2] = {{&cache, 0, UINT64_MAX / 4096 + 1, 0, true},

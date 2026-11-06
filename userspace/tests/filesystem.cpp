@@ -618,6 +618,12 @@ extern "C" void filesystem_tests() {
 #else
     puts("userspace: nosuid static/dynamic exec and inherited no_new_privs passed");
 #endif
+    // Persist the fixture's namespace explicitly before the host stops the VM.
+    // File synchronization above covers payloads; directory sync includes names.
+    int directory = open("/mnt/work", O_RDONLY | O_DIRECTORY);
+    REQUIRE(directory >= 0 && !fsync(directory) && !close(directory));
+    directory = open("/mnt", O_RDONLY | O_DIRECTORY);
+    REQUIRE(directory >= 0 && !fsync(directory) && !close(directory));
     umask(previous);
     puts(
         "userspace: writable ext2 namespace, metadata, sparse I/O, append and image leases passed");

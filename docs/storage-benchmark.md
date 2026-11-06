@@ -2,7 +2,9 @@
 
 `fsbench NEW_FILE MiB [overwrite|remove|orphan|truncate|read|profile]` creates a fresh file exclusively (1 through 4096 MiB),
 writes a deterministic offset-dependent pattern in 64-KiB calls, fsyncs, and
-reads/verifies every byte twice. It retains the file even on failure for diagnosis.
+reads/verifies every byte twice. It explicitly synchronizes the parent directory
+after namespace changes and the file after truncate, outside the reported
+operation timings. It retains the file even on failure for diagnosis.
 Existing files are never opened for modification. `profile` adds overwrite,
 per-operation user/kernel CPU accounting and a third read without verification
 in each phase. See [the 4-GiB investigation](storage-gap.md) for results and controls. `read` opens an existing

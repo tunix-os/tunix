@@ -102,6 +102,8 @@ struct Operations {
     bool mandatory_cloexec = false;
     long (*open)(File&, unsigned) = nullptr;
     long (*truncate)(File&, uint64_t) = nullptr;
+    /// Full file synchronization; currently shared by fsync and fdatasync.
+    /// V15 intent/dependency migration is specified in docs/filesystem-sync.md.
     long (*sync)(File&) = nullptr;
     long (*read_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
     long (*write_at)(File&, Transfer&, size_t, uint64_t) = nullptr;

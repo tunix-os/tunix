@@ -1289,6 +1289,7 @@ test-ext2-mutation: test-ext2 $(BUILD_DIR)/tests/ext2_mutation_test $(BUILD_DIR)
 	@set -e; for block in 1024 2048 4096 128; do \
 	  "$(BUILD_DIR)/tests/ext2_mutation_test" "$(BUILD_DIR)/tests/ext2/$$block/ext2.raw" "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
 	  e2fsck -fn "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
+	  e2fsck -fn "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw.buffered"; \
 	  e2fsck -fn "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw.full"; \
 	  $(PYTHON) tools/ext2_mutation_check.py "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
 	done
@@ -2355,6 +2356,8 @@ test: test-ext2-concurrency
 test-ext2-concurrency: test-ext2 $(BUILD_DIR)/tests/ext2_concurrency_test
 	timeout 120 "$(BUILD_DIR)/tests/ext2_concurrency_test" "$(BUILD_DIR)/tests/ext2/1024/ext2.raw" "$(BUILD_DIR)/tests/ext2/1024/concurrent.raw"
 	e2fsck -fn "$(BUILD_DIR)/tests/ext2/1024/concurrent.raw"
+	timeout 120 "$(BUILD_DIR)/tests/ext2_concurrency_test" "$(BUILD_DIR)/tests/ext2/1024/ext2.raw" "$(BUILD_DIR)/tests/ext2/1024/concurrent-buffered.raw" buffered
+	e2fsck -fn "$(BUILD_DIR)/tests/ext2/1024/concurrent-buffered.raw"
 $(BUILD_DIR)/tests/ext2_concurrency_test: tests/ext2_concurrency_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2_concurrency.hpp kernel/include/kernel/ext2_mutation.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_concurrency_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp -o "$@"

@@ -320,8 +320,8 @@ long sync_file(vfs::File& file) {
     size_t bytes;
     if (auto error = s.volume().inode_storage(node.disk.number, offset, bytes))
         return error;
-    // Allocation, inode size, namespace and security edits are already durable.
-    // Only this file's data and packed timestamp record can remain deferred.
+    // Buffered structural metadata uses Source::sync's mount dependency closure.
+    // Synchronous mounts retain the narrower already-durable-allocation path.
     return node.pages.sync(offset, bytes);
 }
 
@@ -347,7 +347,7 @@ long truncate_file(vfs::File& file, uint64_t size) {
     publish(node, changed);
     if (auto revoke = user::revoke_file(node.pages, changed.size, 0, user::FileRevoke::truncate))
         return revoke;
-    return error ? error : s.mutator.sync();
+    return error;
 }
 
 // Shared range preparation preserves unaffected canonical pages for both disk formats.
@@ -454,7 +454,8 @@ struct ConcurrentWrite {
              [](void* p, unsigned pages) {
                  return static_cast<ConcurrentWrite*>(p)->begin_publication(pages);
              },
-             [](void* p) { static_cast<ConcurrentWrite*>(p)->end_publication(); }, !TUNIX_FS_SYNC},
+             [](void* p) { static_cast<ConcurrentWrite*>(p)->end_publication(); }, !TUNIX_FS_SYNC,
+             nullptr, !TUNIX_FS_SYNC},
             scratch,
             {this,
              [](void* p, unsigned group) {
@@ -721,8 +722,6 @@ void initialize_inode(State& s, CachedInode& object, const Inode& disk) {
             Exclusive io(s);
             auto error = s.mutator.drop(object->disk, timestamp(),
                                         unsigned(tuning::get(tuning::ext2_reclaim_blocks)));
-            if (!error)
-                error = s.mutator.sync();
             if (error)
                 s.writer.poison(error);
             if (!s.orphans)
@@ -1056,7 +1055,7 @@ long create(vfs::Dentry& parent, const char* name, uint32_t mode, uint32_t uid, 
     }
     publish(cached(*parent.node), p);
     out = vfs::Path::adopt(&d->entry);
-    return s.mutator.sync();
+    return 0;
 }
 
 long remove(vfs::Dentry& parent, vfs::Dentry& target, bool directory) {
@@ -1069,7 +1068,7 @@ long remove(vfs::Dentry& parent, vfs::Dentry& target, bool directory) {
     publish(cached(*parent.node), p);
     publish(cached(*target.node), node);
     uncache(s, target, retired.entry, retired.node);
-    return s.mutator.sync();
+    return 0;
 }
 
 long link(vfs::Dentry& parent, const char* name, vfs::Node& target, vfs::Path& out) {
@@ -1101,7 +1100,7 @@ long link(vfs::Dentry& parent, const char* name, vfs::Node& target, vfs::Path& o
     publish(cached(*parent.node), p);
     publish(cached(target), node);
     out = vfs::Path::adopt(&d->entry);
-    return s.mutator.sync();
+    return 0;
 }
 
 long rename(vfs::Dentry& source, vfs::Dentry& destination, const char* name,
@@ -1129,7 +1128,7 @@ long rename(vfs::Dentry& source, vfs::Dentry& destination, const char* name,
     for (unsigned i = 0; (source.mutable_name[i] = name[i]); ++i) {
     }
     vfs::release(previous); // old_parent retains it until after the I/O lock.
-    return s.mutator.sync();
+    return 0;
 }
 
 long attributes(vfs::Node& target, const vfs::Attributes& value) {
@@ -1167,7 +1166,7 @@ long attributes(vfs::Node& target, const vfs::Attributes& value) {
     if (error)
         return error;
     publish(object, node);
-    return s.mutator.sync();
+    return 0;
 }
 
 long acl(vfs::Node& target, bool defaults, security::PosixAcl& value, bool set, bool clear_setgid) {
@@ -1196,7 +1195,7 @@ long acl(vfs::Node& target, bool defaults, security::PosixAcl& value, bool set, 
     if (auto error = s.mutator.acl(node, defaults, value, timestamp()))
         return error;
     publish(object, node);
-    return s.mutator.sync();
+    return 0;
 }
 
 const vfs::Mutations mutations{create, remove, link, rename, attributes};
@@ -1320,8 +1319,10 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
         error = selected ? s->writer.select(*selected) : -TU_ENOENT;
     }
     memory::deallocate(discovery);
-    if (!error)
+    if (!error) {
         s->files.bind(s->writer, s->mutations);
+        s->files.metadata_dependencies = !TUNIX_FS_SYNC;
+    }
     if (!error) {
         s->mutation_workspace = allocate<MutationWorkspace>();
         if (!s->mutation_workspace)
@@ -1339,7 +1340,7 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
                  return static_cast<partition::WritableView*>(p)->begin_edit(pages);
              },
              [](void* p) { static_cast<partition::WritableView*>(p)->end_edit(); }, !TUNIX_FS_SYNC,
-             [](void*) { thread::reschedule_if_needed(); }},
+             [](void*) { thread::reschedule_if_needed(); }, !TUNIX_FS_SYNC},
             s->workspace, *s->mutation_workspace);
     if (!error)
         s->writable = true;

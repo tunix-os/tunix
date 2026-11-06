@@ -15,7 +15,7 @@ struct Disk {
     std::vector<uint8_t> data;
     std::mutex bytes, accounting, groups[ext2::group_limit];
     std::barrier<> fence{2};
-    bool overlap = false, fail = false, poisoned = false, defer = false;
+    bool overlap = false, fail = false, poisoned = false, defer = false, metadata = false;
     std::atomic_uint syncs{0};
     std::atomic_bool entered{false};
     uint32_t free_blocks = 0, free_inodes = 0, reserved = 0;
@@ -62,7 +62,9 @@ struct Disk {
                 [](void* p, long) { static_cast<Disk*>(p)->poisoned = true; },
                 nullptr,
                 nullptr,
-                defer};
+                defer,
+                nullptr,
+                metadata};
     }
 };
 
@@ -137,9 +139,10 @@ struct Operation {
 };
 
 int main(int argc, char** argv) {
-    assert(argc == 3);
+    assert(argc == 3 || (argc == 4 && !strcmp(argv[3], "buffered")));
     std::ifstream input(argv[1], std::ios::binary);
     Disk disk;
+    disk.metadata = argc == 4;
     disk.data.assign(std::istreambuf_iterator<char>(input), {});
     auto geometry = std::make_unique<ext2::Workspace>();
     auto workspace = std::make_unique<ext2::MutationWorkspace>();
@@ -207,7 +210,8 @@ int main(int argc, char** argv) {
     // Exercise allocation deltas, freeing, and preserved neighboring descriptors.
     const auto size_a = a.size, size_b = b.size;
     assert(first->write(a, a.size, data, 1024) == 1024);
-    assert(disk.syncs.load() >= fences_before_growth + 3);
+    assert(disk.metadata ? disk.syncs.load() == fences_before_growth
+                         : disk.syncs.load() >= fences_before_growth + 3);
     assert(second->write(b, b.size, data, 1024) == 1024);
     assert(!first->truncate(a, size_a) && !second->truncate(b, size_b));
     const auto before_refusal = disk.data;

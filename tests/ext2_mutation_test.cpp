@@ -13,6 +13,8 @@ struct Disk {
     bool poisoned = false;
     unsigned syncs = 0;
     bool defer = false;
+    bool metadata = false;
+    std::vector<uint8_t> stable{};
     long fence_error = 0;
     size_t largest_read = 0;
     unsigned writes = 0;
@@ -50,12 +52,16 @@ struct Disk {
                     ++d.syncs;
                     if (d.watched_offset != UINT64_MAX && !d.fence_error && !d.first_fence)
                         d.first_fence = ++d.order;
-                    return static_cast<Disk*>(p)->fence_error;
+                    if (d.metadata && !d.fence_error)
+                        d.stable = d.bytes;
+                    return d.fence_error;
                 },
                 [](void* p, long) { static_cast<Disk*>(p)->poisoned = true; },
                 nullptr,
                 nullptr,
-                defer};
+                defer,
+                nullptr,
+                metadata};
     }
 };
 
@@ -271,6 +277,62 @@ int main(int argc, char** argv) {
     std::ofstream output(argv[2], std::ios::binary);
     output.write(reinterpret_cast<const char*>(disk.bytes.data()), disk.bytes.size());
     output.close();
+    // Buffered structural edits change live bytes, not the stable snapshot.
+    // A complete explicit sync must include allocation, links and inode size.
+    {
+        Disk buffered{disk.bytes};
+        buffered.defer = buffered.metadata = true;
+        auto geo = std::make_unique<ext2::Workspace>();
+        auto scratch = std::make_unique<ext2::MutationWorkspace>();
+        ext2::Mutator m;
+        assert(!m.open(buffered.writer(), *geo, *scratch));
+        const auto initial = buffered.stable;
+        const auto fences = buffered.syncs;
+        ext2::Inode parent, file, victim;
+        assert(!m.volume().inode(2, parent));
+        assert(!m.create(parent, "buffered", TU_S_IFREG | 06755, 0, 0, 1, file));
+        std::vector<uint8_t> payload(16 * block, 0x53), readback(payload.size());
+        assert(m.write(file, 0, payload.data(), payload.size(), 2) == long(payload.size()));
+        assert(!(file.mode & 06000));
+        assert(!m.volume().read(file, 0, readback.data(), readback.size()) && readback == payload);
+        assert(!m.rename(parent, "buffered", parent, "buffered-renamed", file, victim, 3));
+        assert(buffered.syncs == fences && buffered.stable == initial);
+        assert(!m.sync() && buffered.syncs == fences + 1 && buffered.stable == buffered.bytes);
+        // A separate volume reads the persisted namespace and allocation tree.
+        Disk persisted{buffered.stable};
+        // Volume admission rejects mounted/unclean media. Only this isolated
+        // parser copy is marked clean to inspect a synchronized live snapshot.
+        assert(persisted.bytes[1024 + 58] == 0);
+        persisted.bytes[1024 + 58] = 1;
+        auto persisted_geometry = std::make_unique<ext2::Workspace>();
+        ext2::Volume volume;
+        assert(!volume.open(persisted.writer().reader, *persisted_geometry));
+        ext2::Inode root, found;
+        assert(!volume.inode(2, root) && !volume.lookup(root, "buffered-renamed", found));
+        assert(found.size == payload.size());
+        assert(!volume.read(found, 0, readback.data(), readback.size()) && readback == payload);
+        assert(m.write(file, 0, payload.data(), block, 4, false, true) == long(block));
+        assert(buffered.syncs == fences + 2);
+        assert(!m.truncate(file, block, 1700000005));
+        assert(!m.unlink(parent, "buffered-renamed", file, false, 1700000006) && !m.drop(file, 1700000006));
+        assert(buffered.syncs == fences + 2);
+        assert(!m.close() && buffered.stable == buffered.bytes);
+        std::ofstream saved(std::string(argv[2]) + ".buffered", std::ios::binary);
+        saved.write(reinterpret_cast<const char*>(buffered.stable.data()), buffered.stable.size());
+        // Delayed synchronization failure poisons subsequent writes and close.
+        Disk failed{disk.bytes};
+        failed.defer = failed.metadata = true;
+        ext2::Mutator bad;
+        auto badgeo = std::make_unique<ext2::Workspace>();
+        auto badwork = std::make_unique<ext2::MutationWorkspace>();
+        assert(!bad.open(failed.writer(), *badgeo, *badwork));
+        assert(!bad.volume().inode(2, root));
+        assert(!bad.create(root, "deferred-failure", TU_S_IFREG | 0600, 0, 0, 1, found));
+        failed.fence_error = -TU_EIO;
+        assert(bad.sync() == -TU_EIO && failed.poisoned && bad.close() == -TU_EIO);
+        assert(bad.write(found, 0, payload.data(), block, 2) == -TU_EIO);
+        puts("PASS: buffered ext2 metadata, stable sync snapshot and delayed errors");
+    }
     // Batched allocation, deferred overwrite, explicit sync and delayed errors.
     {
         Disk buffered{disk.bytes};

@@ -26,7 +26,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `kern.sched.protect_ns` | Build default 50000; 0–1000000000 ns | Next EEVDF dispatch; does not switch scheduler family or alter a running request |
 | `vm.ext2_peak_publishers` | Read-only, initially 0 | Boot-long maximum of simultaneous ext2 publication leases |
 | `fs.ext2.reclaim_blocks` | 4096; 1–4096 blocks | Sampled once at VFS truncate/final orphan reclamation; target retired blocks per edit, with scratch limits and up to three empty ancestors retired during unwind |
-| `fs.ext2.reservation_blocks` | 64; 0–256 filesystem blocks | Sampled per bounded write/mapped admission; zero bypasses data-window hints, positive values renew advisory placement windows. Bitmap allocation and durability remain synchronous |
+| `fs.ext2.reservation_blocks` | 64; 0–256 filesystem blocks | Sampled per bounded write/mapped admission; zero bypasses data-window hints, positive values renew advisory placement windows. Allocation remains immediate; default ext2 disk persistence is buffered, with explicit synchronization |
 | `net.worker_batch` | 16; 1–64 items | Network owner checkpoint barrier, then next worker iteration |
 
 Residency is a policy ceiling, not a memory reservation. Pinned pages, dirty-state

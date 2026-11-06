@@ -2203,20 +2203,27 @@ transcripts. Reference adaptation/provenance is in third_party/freebsd-net/INTER
 
 Read `docs/vm-cache.md` and `docs/storage-benchmark.md` before changing cache
 ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the
-approved staged plan (outside Doxygen). V3/V4 add 16-page range I/O, bounded
+approved staged plan (outside Doxygen). Read `docs/filesystem-sync.md` for the
+completed V15.1 semantic contract and migration gates. V15.2 buffers ext2
+structural edits with whole-mount synchronization; V15.3--V15.7 are pending;
+never defer allocation metadata before explicit synchronization can find its
+dependencies. Abrupt-stop persistence fixtures must synchronize parent directories
+once namespace edits become buffered. V3/V4 add 16-page range I/O, bounded
 readahead and background writeback, dirty reservation/throttling and paired
 filesystem publication gates. Retain canonical physical identity for ext2/FAT32
 through V5; the user approved moving inode-data ownership migration to V6, with
 file-backed mmap and sub-page alias retirement.
 The current V5-derived implementation batches up to sixteen ext2 blocks / 64-KiB
 FAT writes. These persistence rules describe current code, not the V15 target.
-Pure overwrites can defer
-fences; allocation/growth, namespace and security edits remain synchronous. New
-allocation bytes precede reachability metadata; freed-in-edit blocks cannot be
+With V15.2, default ext2 also buffers allocation/growth, namespace and security
+metadata. `Writer::defer_metadata` requires `Domain::metadata_dependencies` so
+explicit file/mapped synchronization covers all allocation and metadata backing.
+FAT32 structural edits and FS_SYNC=1 retain the earlier synchronous policy.
+In synchronous mode new allocation bytes precede reachability metadata; freed-in-edit blocks cannot be
 reused in that edit. `FS_SYNC=1` forces synchronous diagnostics; open-time
-O_SYNC/O_DSYNC are retained across F_SETFL. Preserve privilege-bit removal before
-replacement data, and invalidate FAT chain hints on every relevant mutation. Internal range contents locks use
-increasing page order; public leases must not nest. Drain speculative work before
+O_SYNC/O_DSYNC are retained across F_SETFL. Preserve privilege-bit removal in live
+state before replacement data, and invalidate FAT chain hints on every relevant
+mutation. Internal range contents locks use increasing page order; public leases must not nest. Drain speculative work before
 media-view retirement, and never synchronize while holding a publication gate.
 Do not introduce an independently writable physical/inode alias. `benchmark-storage`
 uses disposable images and 9950X affinity; run it sequentially without builds or

@@ -3,9 +3,9 @@
 This document records canonical file-page ownership, regular-file mappings,
 range I/O and writeback. The implementation plan is in `docs/vm-cache-plan.md`.
 The [project priorities](design.md#project-priorities) guide future changes:
-current persistence fences are implementation contracts, not a maximum-durability
-objective. V15 will revise them toward Linux-style buffered I/O; the behavior
-below remains current until that work is implemented.
+persistence fences are implementation contracts, not a maximum-durability
+objective. V15.2 buffers ordinary ext2 structural edits; later stages improve
+canonical writes, writeback and selective synchronization.
 
 ## Identity and authority
 
@@ -456,3 +456,24 @@ physical pages may incidentally persist neighboring records. Unlinked FAT files
 have no remaining directory dependency. Directory fsync, structural edits,
 filesystem sync and clean shutdown retain the whole-filesystem drain. The existing
 filesystem/domain exclusion remains; this change narrows I/O, not lock scope.
+
+## Buffered structural publication (V15.2)
+
+`partition::Writer::defer_metadata` opts ext2 into single-gate publication of a
+complete staged edit. Dirty metadata remains in the physical cache; canonical
+file bytes retain their existing ownership. The mount-wide mutation generation
+covers deferred edits, including those whose pages background writeback already
+completed. It is cleared only through an explicit successful mutator sync.
+
+`Domain::metadata_dependencies` selects a coarse whole-mount synchronization
+closure for such filesystems. `Source::sync` drains canonical data and physical
+metadata instead of trusting the caller's inode-record range to include allocation
+maps and indirect blocks. Mapped synchronization already uses the full domain.
+FAT32 and synchronous ext2 keep their existing narrower regular-file path.
+This is deliberately broader than the future selective V15.6 closure.
+
+A shared write fault fills and pins its canonical page before reserving physical
+publication credits. Filling a newly allocated page may flush dirty physical
+backing; doing it inside publication would recursively acquire that lock.
+The temporary frame pin survives pressure/synchronization without holding a
+contents lease. Dirty/PTE admission follows under the normal publication gate.

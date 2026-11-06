@@ -28,8 +28,11 @@ struct Writer {
     long (*begin_edit)(void*, unsigned pages) = nullptr;
     void (*end_edit)(void*) = nullptr;
     bool defer_data =
-        false; ///< Permit pure overwrites to await writeback; structural metadata stays synchronous.
-    void (*checkpoint)(void*) = nullptr; ///< Optional scheduling point after a durable reclaim batch.
+        false; ///< Permit buffered overwrites; alone this keeps structural metadata synchronous.
+    void (*checkpoint)(void*) = nullptr; ///< Scheduling point after a published reclaim batch.
+    /// Opt-in buffered structural edits. The filesystem must synchronize all
+    /// allocation/reachability dependencies before acknowledging explicit sync.
+    bool defer_metadata = false;
 };
 
 struct Entry {

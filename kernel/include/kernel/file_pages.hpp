@@ -34,6 +34,9 @@ struct Domain {
     Source* sources = nullptr;
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
+    /// Filesystem-wide dependency closure for buffered structural metadata.
+    /// V15.6 may replace this conservative sync scope with per-inode dependencies.
+    bool metadata_dependencies = false;
     unsigned pages = 0;
     unsigned readers = 0; ///< Current shared domain owners, diagnostic only.
     block::ReadSpan reads[block::read_span_limit]{}; ///< Direct fill plan, exclusive gate held.
@@ -128,7 +131,8 @@ struct Source {
     /** Domain and filesystem mutation admission held. Complete this inode's
      * canonical data before its partition-relative metadata byte range. A zero
      * metadata length is valid for an already-unlinked FAT entry. The backend
-     * must guarantee all allocation/reachability dependencies are already durable.
+     * must guarantee allocation/reachability is already durable, or enable
+     * Domain::metadata_dependencies to drain the entire mount instead.
      * This does not clear any filesystem-wide deferred mutation generation. */
     long sync(uint64_t metadata_offset, size_t metadata_bytes);
     void destroy(bool abandon_unlinked_data =

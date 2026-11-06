@@ -12,7 +12,27 @@ in-memory publication from persistence, buffer ordinary data/metadata updates,
 merge canonical writeback and synchronize explicitly. Stronger per-edit fences
 below record V0--V14 behavior, not requirements to carry into V15. Preserve live
 coherence, permissions, DMA lifetime and truthful synchronization/error reporting;
-accept ordinary unjournaled crash limitations. V15 implementation is still pending.
+accept ordinary unjournaled crash limitations. V15.1 semantics and source/test
+audit are complete in [the synchronization contract](filesystem-sync.md). V15.2
+implements buffered ext2 publication with whole-mount synchronization; remaining
+runtime stages are pending.
+
+## V15 stages
+
+| Stage | Deliverable | Status |
+| --- | --- | --- |
+| V15.1 | Ordinary buffered-I/O, explicit sync and crash semantics; source/test migration audit | Complete (contract only) |
+| V15.2 | Buffered ext2 publication; whole-mount data/metadata dependency closure before deferring allocation/reachability | Complete |
+| V15.3 | Canonical buffered writes, full-block no-read preparation, fewer copies, partial-write/mmap coherence | Pending |
+| V15.4 | Merged asynchronous canonical writeback, redirty handling and completion independent of persistence fences | Pending |
+| V15.5 | Per-device background budgets, dirty-age limits, gradual throttling and bounded reclaim writeback | Pending |
+| V15.6 | Selective full/data-only synchronization, required metadata closure, device fencing and writeback-error observation | Pending |
+| V15.7 | Functional/failure/crash qualification and pinned Linux ext2 plus ext4-on-ext2 comparisons | Pending |
+
+AHCI NCQ/larger transport requests follow the buffering changes. Delayed allocation
+and journaling are separate projects. Each stage must keep explicit synchronization
+correct during migration; no stage may temporarily defer metadata that fsync cannot
+find. The V15.1 contract lists the required acceptance cases and current assumptions.
 
 ## Architecture and contracts
 
@@ -459,3 +479,42 @@ higher application throughput, and oversubscribed working sets can regress.
 No bare-metal, journaling/recovery redesign, parallel cold fills or unbounded
 resource admission is implied. Intermediate disk images/traces were removed;
 concise transcripts, checks, metrics and final evidence remain under build/.
+
+### V15.2 implementation
+
+Ext2 enables `Writer::defer_metadata` by default and publishes prepared data and
+metadata under one gate, without automatic fences between allocation batches.
+`FS_SYNC=1` and explicit synchronous writes retain persistence requests. Namespace,
+attribute, truncate and orphan-drop wrappers no longer add redundant syncs.
+Mount-open unclean marking and clean-close ordering remain explicit boundaries.
+
+The first dependency representation is deliberately coarse: buffered ext2 sets
+`Domain::metadata_dependencies`, so regular-file sync covers all canonical file
+data and physical metadata. Mapped sync already drains the domain. Narrow
+allocation/inode dependency tracking and full/data-only intent remain V15.6 work.
+FAT32's structural policy remains unchanged. Current ownership transitions,
+pressure and background batches still issue fences; V15.4/V15.5 address those.
+
+Host fixtures use separate live/stable images, proving buffered create/growth/
+rename/privilege stripping, explicit sync, synchronous writes and delayed failure.
+The buffered concurrency variant checks allocation groups, packed records, counts
+and shared poison. Independent e2fsck checks the final stable images. Kernel mmap
+coverage caught and fixed a fill-inside-publication lock recursion by pinning the
+canonical page before taking publication credits. Persistence fixtures now sync
+parent directories; fsbench syncs truncate and final namespace changes outside
+its operation timing. No new on-disk format or journal is introduced.
+
+V15.2 qualification passes: full host suite; buffered and synchronous mutation
+fixtures with stable snapshots and e2fsck at 1/2/4-KiB blocks and the 128-byte
+inode fixture; both concurrency modes; indexed AHCI/AMD-Vi UEFI 1-KiB ext2;
+indexed NVMe/AMD-Vi UEFI 4-KiB ext2; FAT32 UEFI regression; ext2-root reboot,
+shutdown and power-button paths; required MWAITX/AUTO/masked-PAUSE service runs;
+and FS_SYNC=1 AHCI/VT-d BIOS 4-KiB ext2. Doxygen builds without warnings.
+
+The pinned 160-MiB AHCI profile exceeds the cache budget and passes exact offline
+bytes and e2fsck after create/overwrite/reclaim and concurrent-file cases. Its
+single diagnostic sample is 0.541 s create+fsync, 2.256 s overwrite+fsync and
+0.281 s first unverified read. This is not a matched before/after performance
+claim or a 4-GiB extrapolation. Evidence is under `build/v15-2-storage`; validation
+logs use `build/v15-2-*.log`. Per-page canonical writes and ownership/pressure
+fences still limit overwrite; V15.3--V15.6 remain necessary.
