@@ -350,6 +350,35 @@ void self_test() {
     reclaim(maximum_capacity);
     require(object.references == 1);
 
+    // Independent publishers retain exact credits. Neither release may consume
+    // the other's reservation, and exclusive writeback cannot slip between them.
+    struct SharedPublication {
+        Object& object;
+        thread::Completion ready, finish;
+    } shared{object, {}, {}};
+
+    unsigned publication_token;
+    require(!begin_shared_publication(object, 3, publication_token));
+    auto* publisher = thread::create(
+        [](void* p) {
+            auto& shared = *static_cast<SharedPublication*>(p);
+            unsigned token;
+            require(!begin_shared_publication(shared.object, 5, token));
+            shared.ready.signal();
+            require(shared.finish.wait() == thread::WaitResult::ready);
+            end_shared_publication(shared.object, 5, token);
+        },
+        &shared);
+    require(publisher && shared.ready.wait() == thread::WaitResult::ready);
+    require(object.reserved_dirty == 8 && !object.publication.try_lock());
+    require(invalidate(object, 0, 1) == -TU_EBUSY);
+    end_shared_publication(object, 3, publication_token);
+    require(object.reserved_dirty == 5);
+    shared.finish.signal();
+    require(thread::join(*publisher) == thread::WaitResult::ready && thread::reap(*publisher));
+    require(!object.reserved_dirty && object.publication.try_lock());
+    object.publication.unlock();
+
     // An unpublished prepared edit must be invisible to the background flusher.
     require(!begin_publication(object, 9));
     require(freeze(object) == -TU_EBUSY);

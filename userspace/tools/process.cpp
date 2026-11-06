@@ -156,6 +156,7 @@ int network_config_main(int, char**);
 int network_admin_main(int, char**);
 int httpget_main(int, char**);
 int fsbench_main(int, char**);
+int sysctl_main(int, char**);
 int hardware_main(int, char**, unsigned);
 
 extern "C" int main(int argc, char** argv) {
@@ -163,6 +164,8 @@ extern "C" int main(int argc, char** argv) {
     name = name ? name + 1 : argv[0];
     if (!strcmp(name, "ip") || !strcmp(name, "ifup") || !strcmp(name, "ifdown"))
         return network_admin_main(argc, argv);
+    if (!strcmp(name, "sysctl"))
+        return sysctl_main(argc, argv);
     if (!strcmp(name, "fsbench"))
         return fsbench_main(argc, argv);
     if (!strcmp(name, "httpget"))

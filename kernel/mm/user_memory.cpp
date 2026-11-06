@@ -53,6 +53,7 @@ struct Backing {
     vfs::Image image{};
     const uint8_t* data = nullptr;
     size_t file_bytes = 0;
+    size_t image_offset = 0;
     size_t page_offset = 0;
     SharedObject* shared = nullptr;
     unsigned shared_allowed = 0;
@@ -935,7 +936,7 @@ bool populate_locked(Space& space, uintptr_t address, bool output, bool instruct
     if (!entry)
         return false;
     if (!(__atomic_load_n(entry, __ATOMIC_ACQUIRE) & present)) {
-        if (origin.data || origin.file_source)
+        if (origin.data || origin.image.size() || origin.file_source)
             return false; // Source fills run only through prepare/unlock/revalidate.
         const auto& backing = *region->backing;
         const auto offset = region->offset + (address & ~uintptr_t(4095)) - region->begin;
@@ -1000,7 +1001,9 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
         auto& source = *b->file_source;
         auto& domain = *source.domain;
         const bool writer = output && b->file_shared;
-        if (writer && !domain.mutations->lock()) {
+        unsigned source_token = 0;
+        if (source.enter ? source.enter(source.context, writer, source_token) != 0
+                         : writer && !domain.mutations->lock()) {
             release_backing(*b);
             return FaultResult::backing_allocation;
         }
@@ -1054,7 +1057,9 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             release_frame(physical);
         pin.reset();
         domain.unlock();
-        if (writer)
+        if (source.leave)
+            source.leave(source.context, writer, source_token);
+        else if (writer)
             domain.mutations->unlock();
         release_backing(*b);
         if (!retry)
@@ -1084,7 +1089,8 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 return FaultResult::unmapped;
             }
             auto* entry = leaf(space, address);
-            if (!region->backing->data || (entry && (*entry & present)) ||
+            if ((!region->backing->data && !region->backing->image.size()) ||
+                (entry && (*entry & present)) ||
                 (region->kind != RegionKind::ordinary && region->kind != RegionKind::user_helper)) {
                 FaultResult failure;
                 return populate_locked(space, address, output, instruction, &failure)
@@ -1101,9 +1107,18 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
             const auto begin = offset > origin->page_offset ? offset : origin->page_offset;
             const auto file_end = origin->page_offset + origin->file_bytes;
             const auto end = offset + 4096 < file_end ? offset + 4096 : file_end;
-            if (begin < end)
-                copy(reinterpret_cast<uint8_t*>(table(physical)) + begin - offset,
-                     origin->data + begin - origin->page_offset, end - begin);
+            if (begin < end) {
+                auto* destination = reinterpret_cast<uint8_t*>(table(physical)) + begin - offset;
+                if (origin->image.size()) {
+                    if (origin->image.read(origin->image_offset + begin - origin->page_offset,
+                                           destination, end - begin)) {
+                        release_frame(physical);
+                        physical = 0;
+                    }
+                } else {
+                    copy(destination, origin->data + begin - origin->page_offset, end - begin);
+                }
+            }
 #if TUNIX_SELF_TESTS
             if (fault_prepared) {
                 fault_prepared->signal();
@@ -1259,7 +1274,8 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
                     region->kind == RegionKind::service || !region->permissions ||
                     (output && !(region->permissions & write)))
                     return false;
-                if (region->backing->data || region->backing->file_source) {
+                if (region->backing->data || region->backing->image.size() ||
+                    region->backing->file_source) {
                     const auto* entry = leaf(space, at);
                     if (!entry || !(__atomic_load_n(entry, __ATOMIC_ACQUIRE) & present) ||
                         (output && region->backing->file_shared && !(*entry & writable))) {
@@ -1267,7 +1283,8 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
                         break;
                     }
                 }
-                const auto chunk = (region->backing->data || region->backing->file_source)
+                const auto chunk = (region->backing->data || region->backing->image.size() ||
+                                    region->backing->file_source)
                                        ? size_t(4096 - (at & 4095))
                                        : size_t(region->end - at);
                 offset += chunk < bytes - offset ? chunk : bytes - offset;
@@ -1787,17 +1804,18 @@ bool revoke_service_mapping(Space& space, uintptr_t address, void* owner) {
 
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
                const vfs::Image& image, size_t file_offset, size_t file_bytes, size_t page_offset) {
-    if (!image.data() || file_offset > image.size() || file_bytes > image.size() - file_offset)
+    if (!image.size() || file_offset > image.size() || file_bytes > image.size() - file_offset)
         return false;
-    const auto* data = image.data() + file_offset;
+    const auto* data = image.data() ? image.data() + file_offset : nullptr;
     if (!page_range(address, bytes) || !permissions_valid(permissions) || page_offset > bytes ||
-        file_bytes > bytes - page_offset || (!data && file_bytes))
+        file_bytes > bytes - page_offset)
         return false;
     Guard guard(space);
     if (!map_locked(space, address, bytes, permissions, true))
         return false;
     auto& backing = *space.regions.find(address)->backing;
     backing.image = image;
+    backing.image_offset = file_offset;
     backing.data = data;
     backing.file_bytes = file_bytes;
     backing.page_offset = page_offset;

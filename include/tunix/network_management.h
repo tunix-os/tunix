@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <tunix/sysctl.h>
 
 /** Native network administration, separate from socket-use and NIC authority.
  * Names and identities below are observations, never capabilities. A management
@@ -16,7 +17,8 @@ enum tunix_net_operation {
     TU_NET_SNAPSHOT = 1, ///< Enumerate link/address/route records at one generation.
     TU_NET_REPLACE = 2,  ///< Atomically replace configuration at the exact generation.
     TU_NET_NEIGHBORS = 3,
-    TU_NET_FLUSH_NEIGHBORS = 4
+    TU_NET_FLUSH_NEIGHBORS = 4,
+    TU_NET_TUNING = 5 ///< Scoped typed controls; WRITE requires configure authority.
 };
 
 enum tunix_net_kind { TU_NET_LINK = 1, TU_NET_ADDRESS = 2, TU_NET_ROUTE = 3, TU_NET_NEIGHBOR = 4 };
@@ -49,7 +51,10 @@ struct tunix_net_message {
     uint32_t version, size, operation, flags;
     uint64_t provider, generation, cursor, quiet_remaining_ns;
     uint32_t count, reserved;
-    struct tunix_net_record records[64];
+    union {
+        struct tunix_net_record records[64];
+        struct tunix_sysctl_request tuning;
+    };
 };
 
 #ifdef __cplusplus

@@ -2214,3 +2214,30 @@ also retain indexed references and must retire during Source destruction.
 and concurrent writeback/truncate/fork coverage; NVMe variants reuse these tests.
 `EXT2_BLOCK_BYTES=1024|2048|4096` selects ext2 geometry. Run the full host suite,
 required/AUTO/masked service profiles and sequential storage/power regressions.
+
+
+## Runtime tuning and executable sources
+
+Read docs/runtime-tuning.md before adding live controls. Kernel-global writes
+require unconfined effective root; service controls use existing scoped management
+descriptors and retained provider incarnation. Preserve bounds, generation checks,
+failed-copyout readback and operation-boundary application. Do not turn names into
+ambient capabilities. Storage benchmark overrides use STORAGE_BENCH_SYSCTL.
+
+Image::data() may be null for a nonempty leased ext2 executable. Use Image::read
+outside VM/backend locks; ELF/CET parsing and fault installation must fail closed
+on I/O errors. Embedded service identity still uses exact authenticated backing.
+O_IMAGE descriptors retain copied snapshots. Image-source leases survive fork,
+unlink and exec backing lifetime; never replace them with pathname reopen.
+
+
+Ext2 regular writes use bounded operation-local sessions, inode reservations and
+restartable ascending group leases. Structural edits retain exclusive lifecycle
+admission. Order: write reservation, lifecycle, inode data, groups, cache domain,
+publication/page locks. Shared publication credits are individually owned; never
+wait for a flush while retaining a shared domain/publication lease. Physical
+writeback must exclude every publisher. Superblock accounting merges reserved
+deltas; packed descriptor/inode pages publish whole changed records only. Mount
+failure and deferred dirty generations are shared by all sessions. Run
+`test-ext2-concurrency`, indexed ext2 live mapping tests, root power tests and
+required/AUTO/masked service profiles after changing these contracts.

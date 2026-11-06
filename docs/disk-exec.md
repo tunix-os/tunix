@@ -13,13 +13,16 @@ secure execution policy described in the writable-filesystem contract.
 ## Image ownership
 
 `vfs::Image` holds immutable bytes. Embedded images retain their exact permanent
-addresses, preserving compiled image identity and avoiding copies. Ext2 images
-use a reference-counted full-file snapshot with an owning source `Path` and a
-resource ticket. The path retains the inode and mount, including after namespace
+addresses, preserving compiled image identity and avoiding copies. Ext2 executable
+sources retain a reference-counted inode image lease, owning `Path` and resource
+ticket; they read canonical pages on demand. O_IMAGE descriptors retain full-file
+copied snapshots. The path retains the inode and mount, including after namespace
 detach. Read-only mounts pin a frozen cache/media epoch; writable mounts use an
 inode image lease that excludes conflicting writes and authorization changes.
-Snapshot construction publishes nothing until every byte is copied; errors
-leave the caller's output intact.
+Copied snapshot construction publishes nothing until every byte is copied. Lazy
+source admission publishes only after acquiring the immutable inode lease; errors
+leave the caller's output intact. Image::data() may be null for a nonempty source;
+loaders use bounded Image::read calls.
 
 The main ELF and interpreter require directory search plus execute permission,
 including ext2 access ACLs. They do not require read permission: execute-only
@@ -31,15 +34,18 @@ Writable ext2 supplies execution/write exclusion and coherent authorization
 through its image-begin/end callbacks.
 
 Each lazy VM backing retains its Image, shared across region splits and COW
-fork. Faults copy immutable bytes without filesystem I/O or cache locks. Failed
+fork. Faults prepare immutable bytes outside VM locks, then revalidate mapping
+identity before installation. Ext2 source reads may perform filesystem I/O;
+embedded and copied snapshots need no backend read. Failed
 loads, unmap and process retirement release these references. Last release only
 queues retirement; a boot-long ordinary kernel thread drops the source path,
 media lease, buffer and accounting outside VM locks. Pending retirement remains
 charged. No filesystem or cache teardown runs in hard IRQ/deferred callbacks.
 
-Copied images are bounded to 16 MiB each, 64 objects/64 MiB globally, and 16
+Image source sizes are bounded to 16 MiB each, 64 objects/64 MiB globally, and 16
 objects/32 MiB per effective UID. They also consume the user task backing-byte
-budget. Fork shares the existing charge. Oversize files return EFBIG, image
+budget. Lazy sources conservatively retain the same logical-byte charge without
+allocating a full-file buffer. Fork shares the existing charge. Oversize files return EFBIG, image
 quota exhaustion EAGAIN, allocation failure ENOMEM and interrupted copying EINTR.
 Empty/malformed executable images return ENOEXEC; interpreter lookup preserves
 its underlying error. Internal loader allocation failures not distinguished by

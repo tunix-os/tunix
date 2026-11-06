@@ -1,4 +1,5 @@
 #include <kernel/vfs_image.hpp>
+#include <kernel/ram_copy.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/heap.hpp>
@@ -202,6 +203,21 @@ void Image::swap(Image& other) {
     other.storage_ = storage;
 }
 
+long Image::read(uint64_t offset, void* output, size_t bytes) const {
+    if (offset > bytes_ || bytes > bytes_ - offset || (!output && bytes))
+        return -TU_EINVAL;
+    if (!bytes)
+        return 0;
+    if (data_) {
+        x86::copy_ram(output, data_ + offset, bytes);
+        return 0;
+    }
+    if (!storage_ || !storage_->image_lease)
+        return -TU_EIO;
+    const auto& node = *storage_->source->node;
+    return node.mount->filesystem->image_read(node, offset, output, bytes);
+}
+
 long snapshot(const Path& source, uint32_t uid, Image& output,
               const security::Credentials* authority, unsigned access) {
     if (!images_ready || !source || !source->node->mount->filesystem->image_read)
@@ -265,15 +281,19 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
     lease.held = false;
     s->uid = uid;
     s->bytes = size;
-    s->data = static_cast<uint8_t*>(kernel::memory::allocate(size, 16));
+    // Only an executable source with an explicit immutable lease can fault from
+    // disk later. O_IMAGE descriptors retain their existing copied snapshot ABI.
+    const bool lazy = (access & 1) && s->image_lease;
+    if (!lazy)
+        s->data = static_cast<uint8_t*>(kernel::memory::allocate(size, 16));
     Image candidate;
     candidate.storage_ = s;
     candidate.data_ = s->data;
     candidate.bytes_ = size;
     candidate.metadata_ = metadata;
-    if (!s->data)
+    if (!lazy && !s->data)
         return -TU_ENOMEM;
-    for (size_t offset = 0; offset < size;) {
+    for (size_t offset = 0; !lazy && offset < size;) {
         if (thread::interruption_pending())
             return -TU_EINTR;
         const auto amount = size - offset < 4096 ? size - offset : 4096;

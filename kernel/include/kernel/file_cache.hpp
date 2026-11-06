@@ -45,11 +45,11 @@ struct Object {
     unsigned max_io_pages = 1;
     long (*read_pages)(void*, uint64_t, void* const*, unsigned) = nullptr;
     long (*write_pages)(void*, uint64_t, const void* const*, unsigned) = nullptr;
-    unsigned dirty_pages = 0;    ///< Indexed dirty pages, protected by the cache index.
+    unsigned dirty_pages = 0;      ///< Indexed dirty pages, protected by the cache index.
     unsigned descendant_dirty = 0; ///< Managed inode pages charged to this filesystem.
-    unsigned reserved_dirty = 0; ///< Protected by the cache index and publication gate.
-    thread::Mutex publication{}; ///< Excludes writeback during a prepared edit's publication.
-    Readahead readahead{};       ///< Predictor protected by the cache index.
+    unsigned reserved_dirty = 0;   ///< Protected by the cache index and publication gate.
+    thread::RwLock publication{};  ///< Excludes writeback during a prepared edit's publication.
+    Readahead readahead{};         ///< Predictor protected by the cache index.
     bool (*reclaim_page)(void*, uint64_t) = nullptr; ///< Called outside cache locks.
     bool managed = false; ///< Extent owner retires aliases/mappings before explicit invalidation.
     Object* budget_parent = nullptr; ///< Aggregate filesystem dirty admission, not page identity.
@@ -57,7 +57,7 @@ struct Object {
     void (*leave_flush)(void*) = nullptr;
     void* mask_context = nullptr;
     unsigned (*owned_sectors)(void*, uint64_t page) = nullptr; ///< Physical adapter only.
-    unsigned frozen = 0;         // Atomic snapshots; writers hold writeback + index lock.
+    unsigned frozen = 0; // Atomic snapshots; writers hold writeback + index lock.
 };
 
 void retain(Object&);
@@ -78,7 +78,10 @@ public:
     ~FramePin();
     void reset();
     uint64_t physical() const;
-    explicit operator bool() const { return entry_ != nullptr; }
+
+    explicit operator bool() const {
+        return entry_ != nullptr;
+    }
 
 private:
     friend class Lease;
@@ -121,6 +124,9 @@ long acquire(Object&, uint64_t page, Lease&, uint64_t owner = 0);
 /** Exact buffered kernel read; a failure may have copied a prefix. Caller pins
  * the backing and supplies stable contents/extent through its media epoch. No
  * userspace pointer is accepted here. Drops each lease before the next page. */
+/** Best-effort bounded demand warming. No ownership transfer or dirty publication;
+ * callers may fall back to single-page demand acquisition on any failure. */
+long warm(Object&, uint64_t first_page, unsigned pages, uint64_t owner = 0);
 long read(Object&, uint64_t offset, void*, size_t bytes, uint64_t owner = 0,
           uint64_t extent_end = 0);
 /** Copy checked kernel bytes into the canonical cache. Full-page replacement
@@ -142,6 +148,12 @@ long flush_held(Object&, uint64_t owner = 0);
  * may perform writeback to reduce dirty pressure before returning. Success holds
  * the publication gate until end_publication(). Never call flush while holding
  * this gate. The page bound includes unaligned physical-page coverage. */
+/** Concurrent publication requires externally disjoint inode/group ownership.
+ * A failed admission has no side effects and never performs writeback. Release
+ * both backend/domain locks before making progress and retrying. Each lease owns
+ * its exact credits; flush/invalidate take exclusive publication admission. */
+long begin_shared_publication(Object&, unsigned pages, unsigned& token, uint64_t owner = 0);
+void end_shared_publication(Object&, unsigned pages, unsigned token);
 long begin_publication(Object&, unsigned pages, uint64_t owner = 0);
 void end_publication(Object&);
 /// Execute one queued speculative read. No request means false; errors are discarded.

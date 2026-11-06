@@ -1,3 +1,5 @@
+#include <kernel/tuning.hpp>
+#include <kernel/ram_copy.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/block_cache.hpp>
 #include <kernel/partition_view.hpp>
@@ -116,14 +118,20 @@ long fill(void* context, uint64_t page, void* output) {
         return -TU_ENXIO;
     if (find(s, page))
         return -TU_EIO;
-    if (d.pages == Domain::limit)
+    const auto residency_limit = tuning::get(tuning::file_pages);
+    while (d.pages >= residency_limit)
         if (auto error = d.trim_one())
             return error;
     auto* storage = memory::allocate(sizeof(Resident));
     if (!storage)
         return -TU_ENOMEM;
     auto* r = new (storage) Resident{&s, page, {}};
-    long error = s.layout(s.context, page, r->layout);
+    long error = 0;
+    if (d.prepared_source == &s && page >= d.prepared_first &&
+        page - d.prepared_first < d.prepared_count)
+        r->layout = d.prepared_layouts[page - d.prepared_first];
+    else
+        error = s.layout(s.context, page, r->layout);
     if (!error && !r->layout.valid())
         error = -TU_EIO;
     // Dirty physical bytes become durable before their ownership changes. Clean
@@ -166,6 +174,19 @@ long fill(void* context, uint64_t page, void* output) {
         d.oldest = r;
     d.resident = r;
     ++d.pages;
+    // A fully owned physical page carries no unique metadata. Drop its clean
+    // read shadow instead of charging two resident copies for canonical data.
+    // In-flight speculative reads may retain it briefly; retirement still
+    // invalidates such shadows before ownership can be relinquished.
+    if (d.writer)
+        for (unsigned i = 0; i < r->layout.count; ++i) {
+            const auto& extent = r->layout.extents[i];
+            const auto begin = d.base() + extent.disk;
+            const auto end = begin + extent.bytes;
+            for (auto page = begin / 4096; page <= (end - 1) / 4096; ++page)
+                if (d.owned_mask(page) == 255)
+                    (void)cache::invalidate(*d.backing(), page, 1, d.epoch(), false);
+        }
     return 0;
 }
 
@@ -409,6 +430,8 @@ long Domain::route_write(uint64_t offset, const void* in, size_t bytes) {
 void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
                         long (*map)(void*, uint64_t, Layout&),
                         long (*admit)(void*, uint64_t, const uint8_t*, size_t)) {
+    if (d.prepared_source == this)
+        d.prepared_count = 0;
     domain = &d;
     node = &n;
     context = c;
@@ -464,16 +487,82 @@ long Source::acquire(uint64_t page, cache::Lease& lease) {
     return error;
 }
 
+namespace {
+// Resolve a bounded logical run while the domain excludes extent changes. Warm
+// only fully allocated, contiguous pages: holes and sub-page discontinuities
+// retain the ordinary fill path. Physical buffers remain masked aliases, never
+// the writable authority of a resident logical page.
+void warm_run(Source& source, uint64_t first, unsigned maximum) {
+    auto& domain = *source.domain;
+    auto& backing = *domain.backing();
+    if (!backing.read_pages || maximum < 2)
+        return;
+    if (maximum > backing.max_io_pages)
+        maximum = backing.max_io_pages;
+    uint64_t start = 0, next = 0;
+    domain.prepared_source = &source;
+    domain.prepared_first = first;
+    domain.prepared_count = 0;
+    unsigned pages = 0;
+    for (; pages < maximum; ++pages) {
+        const auto page = first + pages;
+        if (page >= source.size / 4096 || find(source, page))
+            break;
+        Layout layout;
+        if (source.layout(source.context, page, layout) || !layout.valid())
+            break;
+        unsigned covered = 0;
+        bool contiguous = true;
+        for (unsigned i = 0; i < layout.count; ++i) {
+            const auto& extent = layout.extents[i];
+            const auto address = domain.base() + extent.disk;
+            if (!pages && !i)
+                start = next = address;
+            if (extent.offset != covered || address != next) {
+                contiguous = false;
+                break;
+            }
+            covered += extent.bytes;
+            next += extent.bytes;
+        }
+        if (!contiguous || covered != 4096)
+            break;
+        domain.prepared_layouts[pages] = layout;
+        domain.prepared_count = pages + 1;
+    }
+    if (pages > 1 && !(start % 4096))
+        (void)cache::warm(backing, start / 4096, pages, domain.epoch());
+}
+}
+
 long Source::read(uint64_t offset, void* output, size_t bytes) {
     auto* out = static_cast<uint8_t*>(output);
+    uint64_t warmed_end = 0;
     while (bytes) {
+        const auto first = offset / 4096;
+        if (first >= warmed_end) {
+            const auto requested = (offset % 4096 + bytes + 4095) / 4096;
+            const auto count = unsigned(requested < cache::io_pages ? requested : cache::io_pages);
+            warm_run(*this, first, count);
+            warmed_end = first + count;
+        }
         cache::Lease page;
         if (auto error = acquire(offset / 4096, page))
             return error;
         const auto within = unsigned(offset % 4096);
         const auto amount = bytes < 4096 - within ? bytes : 4096 - within;
-        for (size_t i = 0; i < amount; ++i)
-            out[i] = page.data()[within + i];
+        // Both spans are pinned kernel RAM. Keep ordinary kernel code GPR-only
+        // while selecting the qualified ERMS/FSRM copy implementation.
+        // Explicit per-inode admission lets ext2 copy resident bytes without
+        // retaining the filesystem-wide alias gate. Release the contents lease
+        // before reacquiring that gate: eviction may be waiting for this page.
+        if (enter)
+            domain->unlock();
+        x86::copy_ram(out, page.data() + within, amount);
+        if (enter) {
+            page.reset();
+            domain->lock();
+        }
         out += amount;
         offset += amount;
         bytes -= amount;
@@ -504,6 +593,8 @@ long Source::writable(uint64_t page, cache::FramePin& pin) {
 }
 
 long Source::discard() {
+    if (domain->prepared_source == this)
+        domain->prepared_count = 0;
     while (pages)
         if (auto error = remove_page(*pages))
             return error;

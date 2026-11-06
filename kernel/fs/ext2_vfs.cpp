@@ -5,6 +5,8 @@
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/ext2.hpp>
 #include <kernel/ext2_mutation.hpp>
+#include <kernel/ext2_concurrency.hpp>
+#include <kernel/tuning.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/clock.hpp>
@@ -18,6 +20,8 @@ struct CachedInode {
     file_pages::Source pages;
     Inode disk;
     thread::Mutex metadata;
+    thread::Mutex writes;  ///< Whole-call append reservation; read faults never acquire it.
+    thread::RwLock access; ///< Inode data/layout admission; released before user copies.
     unsigned writers = 0, images = 0;
     CachedInode* next = nullptr;
 };
@@ -38,10 +42,15 @@ struct State {
     partition::WritableView writer;
     Mutator mutator;
     MutationWorkspace* mutation_workspace = nullptr;
-    thread::RwLock io;
-    thread::Mutex mutations; // Keeps a whole append/write reserved across faultable input copies.
+    thread::RwLock io; ///< Lifecycle reader for sessions, writer for structural edits.
+    thread::Mutex mutations; ///< Legacy domain reservation; acquired after lifecycle exclusion.
     file_pages::Domain files;
-    uint8_t write_buffer[65536]{}; // Serialized by mutations; never a kernel-stack allocation.
+    thread::Mutex groups[group_limit];
+    thread::Mutex accounting;
+    uint32_t free_blocks = 0, free_inodes = 0, reserved_blocks = 0;
+    bool counts_valid = false; // Lifecycle exclusion protects invalidation.
+    unsigned sessions = 0;
+    thread::WaitQueue session_wait;
     bool writable = false;
     power::Storage power_storage{this};
     bool power_ready = false;
@@ -77,39 +86,40 @@ struct Shared {
     unsigned token;
 
     explicit Shared(State& s) : state(s), lock(s.io) {
-        state.files.lock();
         if (!lock.lock_shared(token))
             debug::panic("ext2", "invalid read context");
+        state.files.lock();
     }
 
     ~Shared() {
-        lock.unlock_shared(token);
         state.files.unlock();
+        lock.unlock_shared(token);
     }
 };
 
-// Mutations reserve their operation before taking the backend I/O guard.
-// Input copies may drop io while retaining that reservation; read faults never
-// acquire mutations, so a write buffer may itself come from this filesystem.
+// Structural edits exclude active sessions before entering the cache domain.
+// Regular writes reserve their inode separately and release lifecycle/data
+// leases around user copies, including faults back into this filesystem.
 struct Exclusive {
     State& state;
     bool reserve;
 
     explicit Exclusive(State& s, bool reservation = true) : state(s), reserve(reservation) {
+        if (!state.io.lock())
+            debug::panic("ext2", "invalid mutation context");
         if (reserve && !state.mutations.lock())
             debug::panic("ext2", "invalid mutation reservation");
         state.files.lock();
         if (state.files.revoke_writers())
             debug::panic("file-cache", "writer revocation failed");
-        if (!state.io.lock())
-            debug::panic("ext2", "invalid mutation context");
     }
 
     ~Exclusive() {
-        state.io.unlock();
+        state.counts_valid = false;
         state.files.unlock();
         if (reserve)
             state.mutations.unlock();
+        state.io.unlock();
     }
 };
 
@@ -128,9 +138,9 @@ struct Lock {
     }
 };
 
-template <class T> T* allocate() {
+template <class T, class... Args> T* allocate(Args&&... args) {
     auto* p = memory::allocate(sizeof(T), alignof(T));
-    return p ? new (p) T{} : nullptr;
+    return p ? new (p) T{static_cast<Args&&>(args)...} : nullptr;
 }
 
 const Inode& inode(const vfs::Node& node) {
@@ -170,6 +180,60 @@ void publish(CachedInode& node, const Inode& disk) {
     node.disk = disk;
     node.pages.size = disk.size;
 }
+
+long enter_data(void* context, bool writer, unsigned& token) {
+    auto& node = *static_cast<CachedInode*>(context);
+    auto& s = state(node.node);
+    if (writer && !node.writes.lock())
+        return -TU_EINTR;
+    if (writer ? !s.io.lock() : !s.io.lock_shared(token)) {
+        if (writer)
+            node.writes.unlock();
+        return -TU_EINTR;
+    }
+    unsigned inode_token = 0;
+    if (writer ? !node.access.lock() : !node.access.lock_shared(inode_token)) {
+        if (writer) {
+            s.io.unlock();
+            node.writes.unlock();
+        } else
+            s.io.unlock_shared(token);
+        return -TU_EINTR;
+    }
+    static_assert(x86::max_cpus <= 256);
+    token |= inode_token << 8; // Both reader tokens survive CPU migration.
+    return 0;
+}
+
+void leave_data(void* context, bool writer, unsigned token) {
+    auto& node = *static_cast<CachedInode*>(context);
+    auto& s = state(node.node);
+    if (writer) {
+        node.access.unlock();
+        s.counts_valid = false;
+        s.io.unlock();
+        node.writes.unlock();
+    } else {
+        node.access.unlock_shared(token >> 8);
+        s.io.unlock_shared(token & 255);
+    }
+}
+
+struct DataRead {
+    CachedInode& node;
+    unsigned token = 0;
+
+    explicit DataRead(const vfs::Node& n) : node(cached(n)) {
+        if (enter_data(&node, false, token))
+            debug::panic("ext2", "invalid inode read");
+        state(node.node).files.lock();
+    }
+
+    ~DataRead() {
+        state(node.node).files.unlock();
+        leave_data(&node, false, token);
+    }
+};
 
 long image_begin(const vfs::Node& node, const security::Credentials* authority, unsigned access,
                  vfs::ImageMetadata& output) {
@@ -231,8 +295,9 @@ long sync_file(vfs::File& file) {
 
 long truncate_file(vfs::File& file, uint64_t size) {
     auto& s = state(*file.node);
-    Exclusive guard(s);
     auto& node = cached(*file.node);
+    Lock writer(node.writes);
+    Exclusive guard(s);
     {
         Lock metadata(node.metadata);
         if (node.images)
@@ -277,11 +342,178 @@ long prepare_write(CachedInode& node, uint64_t offset, size_t bytes) {
     return 0;
 }
 
+// A session owns all staging and ordered group leases. Its transport takes the
+// cache domain only for coherent reads/publication/fences, never for preparation.
+struct ConcurrentWrite {
+    State& state;
+    MutationWorkspace scratch;
+    Mutator mutator;
+    GroupLeases leases;
+    bool ready = false;
+    unsigned domain_token = 0, publication_token = 0, publication_pages = 0;
+
+    explicit ConcurrentWrite(State& s)
+        : state(s),
+          leases(
+              {&s,
+               [](void* p, unsigned group) { return static_cast<State*>(p)->groups[group].lock(); },
+               [](void* p, unsigned group) { static_cast<State*>(p)->groups[group].unlock(); }}) {}
+
+    long begin_publication(unsigned pages) {
+        auto& domain = state.files;
+        publication_pages = pages * (domain.base() % cache::page_size ? 2 : 1);
+        for (;;) {
+            if (!domain.gate.lock_shared(domain_token))
+                return -TU_EINTR;
+            const auto error = cache::begin_shared_publication(*domain.backing(), publication_pages,
+                                                               publication_token, domain.epoch());
+            if (!error) {
+                tuning::ext2_publication(true);
+                return 0;
+            }
+            domain.gate.unlock_shared(domain_token);
+            if (error != -TU_EAGAIN)
+                return error;
+            // No publication/domain lease survives progress. Exclusive domain
+            // admission waits for every publisher before flushing shared data.
+            domain.lock();
+            const auto flushed = domain.sync();
+            domain.unlock();
+            if (flushed && flushed != -TU_EAGAIN)
+                return flushed;
+            thread::reschedule_if_needed();
+        }
+    }
+
+    void end_publication() {
+        tuning::ext2_publication(false);
+        cache::end_shared_publication(*state.files.backing(), publication_pages, publication_token);
+        state.files.gate.unlock_shared(domain_token);
+    }
+
+    long initialize_counts() { // Domain and lifecycle read lease held.
+        Lock lock(state.accounting);
+        if (state.counts_valid)
+            return 0;
+        uint8_t raw[20];
+        if (auto error = state.writer.read(1024, raw, sizeof(raw)))
+            return error;
+        auto value = [&](unsigned at) {
+            return uint32_t(raw[at]) | uint32_t(raw[at + 1]) << 8 | uint32_t(raw[at + 2]) << 16 |
+                   uint32_t(raw[at + 3]) << 24;
+        };
+        state.reserved_blocks = value(8);
+        state.free_blocks = value(12);
+        state.free_inodes = value(16);
+        state.counts_valid = true;
+        return 0;
+    }
+
+    long initialize() {
+        if (ready)
+            return 0;
+        auto& s = state;
+        auto reader = s.writer.reader();
+        reader.context = this;
+        reader.read = [](void* p, uint64_t offset, void* data, size_t bytes) {
+            auto& s = static_cast<ConcurrentWrite*>(p)->state;
+            s.files.lock();
+            const auto error = s.writer.read(offset, data, bytes);
+            s.files.unlock();
+            return !error;
+        };
+        const auto error = s.mutator.session(
+            mutator,
+            {reader, this,
+             [](void* p, uint64_t offset, const void* data, size_t bytes) {
+                 return static_cast<ConcurrentWrite*>(p)->state.writer.write(offset, data, bytes);
+             },
+             [](void* p) {
+                 auto& s = static_cast<ConcurrentWrite*>(p)->state;
+                 s.files.lock();
+                 const auto error = s.writer.flush();
+                 s.files.unlock();
+                 return error;
+             },
+             [](void* p, long error) {
+                 static_cast<ConcurrentWrite*>(p)->state.writer.poison(error);
+             },
+             [](void* p, unsigned pages) {
+                 return static_cast<ConcurrentWrite*>(p)->begin_publication(pages);
+             },
+             [](void* p) { static_cast<ConcurrentWrite*>(p)->end_publication(); }, !TUNIX_FS_SYNC},
+            scratch,
+            {this,
+             [](void* p, unsigned group) {
+                 return static_cast<ConcurrentWrite*>(p)->leases.require(group);
+             },
+             [](void* p, int blocks, int inodes, bool reserved) -> long {
+                 auto& s = static_cast<ConcurrentWrite*>(p)->state;
+                 Lock lock(s.accounting);
+                 const int64_t b = int64_t(s.free_blocks) + blocks;
+                 const int64_t i = int64_t(s.free_inodes) + inodes;
+                 if (b < 0 || i < 0 || (blocks < 0 && !reserved && b < s.reserved_blocks))
+                     return -TU_ENOSPC;
+                 if (uint64_t(b) > s.mutator.blocks() || uint64_t(i) > s.mutator.inodes())
+                     return -TU_EIO;
+                 s.free_blocks = uint32_t(b);
+                 s.free_inodes = uint32_t(i);
+                 return 0;
+             },
+             [](void* p) {
+                 auto& s = static_cast<ConcurrentWrite*>(p)->state;
+                 Lock lock(s.accounting);
+                 uint8_t counters[8];
+                 for (unsigned i = 0; i < 4; ++i) {
+                     counters[i] = s.free_blocks >> (i * 8);
+                     counters[i + 4] = s.free_inodes >> (i * 8);
+                 }
+                 return s.writer.write(1024 + 12, counters, sizeof(counters));
+             }});
+        ready = !error;
+        return error;
+    }
+};
+
+struct WriteScratch {
+    State& state;
+    ConcurrentWrite* operation = nullptr;
+
+    explicit WriteScratch(State& s) : state(s) {
+        if (s.session_wait.wait(
+                [](void* p) {
+                    auto& s = *static_cast<State*>(p);
+                    auto count = __atomic_load_n(&s.sessions, __ATOMIC_RELAXED);
+                    while (count < 8)
+                        if (__atomic_compare_exchange_n(&s.sessions, &count, count + 1, false,
+                                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+                            return true;
+                    return false;
+                },
+                &s) != thread::WaitResult::ready)
+            return;
+        operation = allocate<ConcurrentWrite>(s);
+        if (!operation) {
+            __atomic_sub_fetch(&s.sessions, 1u, __ATOMIC_RELEASE);
+            s.session_wait.wake_one();
+        }
+    }
+
+    ~WriteScratch() {
+        if (!operation)
+            return;
+        operation->~ConcurrentWrite();
+        memory::deallocate(operation);
+        __atomic_sub_fetch(&state.sessions, 1u, __ATOMIC_RELEASE);
+        state.session_wait.wake_one();
+    }
+};
+
 long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset,
                     int64_t* final) {
     auto& s = state(*file.node);
-    Lock reservation(s.mutations);
     auto& node = cached(*file.node);
+    Lock reservation(node.writes);
     {
         Lock metadata(node.metadata);
         if (node.images)
@@ -291,31 +523,78 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
         offset = node.disk.size; // Append reservation spans this entire call.
     if (offset > INT64_MAX || bytes > INT64_MAX - offset)
         return -TU_EFBIG;
-    auto* buffer = s.write_buffer;
+    WriteScratch session(s);
+    if (!session.operation)
+        return -TU_ENOMEM;
+    vfs::ReadBuffer storage(bytes);
+    auto* buffer = storage.data();
     size_t done = 0;
     long error = 0;
     while (done < bytes) {
         auto amount = bytes - done < 16 * s.volume().block_bytes() ? bytes - done
                                                                    : 16 * s.volume().block_bytes();
+        if (amount > storage.size())
+            amount = storage.size();
         if (!transfer.in(transfer.context, done, buffer, amount)) {
             error = -TU_EFAULT;
             break;
         }
-        Exclusive io(s, false); // Reservation already spans this whole call.
-        Inode changed = node.disk;
-        if ((error = prepare_write(node, offset + done, amount)))
-            break;
-        const bool synchronous = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_SYNC;
-        for (;;) {
-            error = s.mutator.write(changed, offset + done, buffer, amount, timestamp(), false,
-                                    synchronous);
-            publish(node, changed); // Privilege removal can commit before staging refuses.
-            if (error != -TU_E2BIG || amount <= 4096)
+        {
+            unsigned token;
+            if (!s.io.lock_shared(token)) {
+                error = -TU_EINTR;
                 break;
-            // Staging overflow is pre-publication. Retry a smaller bounded edit.
-            amount /= 2;
-            changed = node.disk;
+            }
+
+            struct Chunk {
+                State& state;
+                CachedInode& node;
+                ConcurrentWrite& operation;
+                unsigned token;
+
+                ~Chunk() {
+                    operation.leases.reset();
+                    node.access.unlock();
+                    state.io.unlock_shared(token);
+                }
+            } chunk{s, node, *session.operation, token};
+
+            if (!node.access.lock())
+                debug::panic("ext2", "invalid write context");
+            auto& operation = *session.operation;
+            if (!(error = operation.initialize())) {
+                for (unsigned attempt = 0; attempt <= group_limit; ++attempt) {
+                    if ((error = operation.leases.begin()))
+                        break;
+                    s.files.lock();
+                    error = operation.initialize_counts();
+                    if (!error)
+                        error = user::revoke_file(node.pages, 0, UINT64_MAX,
+                                                  user::FileRevoke::write_protect);
+                    if (!error)
+                        error = prepare_write(node, offset + done, amount);
+                    s.files.unlock();
+                    if (error)
+                        break;
+                    Inode changed = node.disk;
+                    const bool synchronous =
+                        __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_SYNC;
+                    error = operation.mutator.write(changed, offset + done, buffer, amount,
+                                                    timestamp(), false, synchronous);
+                    s.files.lock();
+                    publish(node, changed); // Privilege removal may precede a preparation retry.
+                    s.files.unlock();
+                    if (operation.leases.restart())
+                        continue;
+                    if (error == -TU_E2BIG && amount > 4096) {
+                        amount /= 2;
+                        continue;
+                    }
+                    break;
+                }
+            }
         }
+
         if (error < 0)
             break;
         done += size_t(error);
@@ -352,7 +631,7 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
         size_t amount;
         long error;
         {
-            Shared guard(state(*file.node));
+            DataRead guard(*file.node);
             const auto& disk = inode(*file.node);
             const auto available = offset + done < disk.size ? disk.size - offset - done : 0;
             amount = bytes - done < storage.size() ? bytes - done : storage.size();
@@ -445,6 +724,8 @@ void cache_inode(State& s, CachedInode& object) {
                 publish(n, changed);
                 return result < 0 ? result : size_t(result) == bytes ? 0 : -TU_EIO;
             });
+        object.pages.enter = enter_data;
+        object.pages.leave = leave_data;
         object.node.file_source = &object.pages;
     }
 
@@ -693,11 +974,11 @@ long readlink(const vfs::Node& node, char* out, size_t capacity) {
     return long(disk.size);
 }
 
-// The mount retains a frozen media epoch. This explicit callback admits image
-// snapshots only while that immutable backing and its source path remain pinned.
+// The image lease excludes writers for this inode. Faults read through its
+// canonical page owner while retaining the source path and filesystem domain.
 long image_read(const vfs::Node& node, uint64_t offset, void* out, size_t bytes) {
-    Shared guard(state(node));
-    return state(node).volume().read(inode(node), offset, out, bytes);
+    DataRead guard(node);
+    return cached(node).pages.read(offset, out, bytes);
 }
 
 long create(vfs::Dentry& parent, const char* name, uint32_t mode, uint32_t uid, uint32_t gid,
@@ -954,29 +1235,28 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
         s,
         [](void* context) -> long {
             auto& state = *static_cast<State*>(context);
-            if (!state.mutations.lock())
+            if (!state.io.lock())
                 return -TU_EINTR;
-            state.files.lock();
-            if (!state.io.lock()) {
-                state.files.unlock();
-                state.mutations.unlock();
+            if (!state.mutations.lock()) {
+                state.io.unlock();
                 return -TU_EINTR;
             }
+            state.files.lock();
             const auto error =
                 !state.power_ready || state.orphans ? -TU_EBUSY : state.mutator.sync();
             if (error) {
-                state.io.unlock();
                 state.files.unlock();
                 state.mutations.unlock();
+                state.io.unlock();
                 return error;
             }
             return 0; // Keep exclusion through the firmware transition.
         },
         [](void* context) {
             auto& s = *static_cast<State*>(context);
-            s.io.unlock();
             s.files.unlock();
             s.mutations.unlock();
+            s.io.unlock();
         },
         [](void* context) { return static_cast<State*>(context)->mutator.close(); }};
     if (!power::add(s->power_storage)) {

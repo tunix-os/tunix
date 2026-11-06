@@ -12,13 +12,16 @@ inline uint64_t little(const uint8_t* data, unsigned bytes) {
     return value;
 }
 
-inline bool shadow_stack_property(const uint8_t* file, size_t bytes, uint64_t phoff, unsigned count,
-                                  unsigned stride) {
+template <class Read>
+inline bool shadow_stack_property_read(Read read, size_t bytes, uint64_t phoff, unsigned count,
+                                       unsigned stride) {
     if (stride != 56 || !count || phoff > bytes || count > (bytes - phoff) / stride)
         return false;
     bool found = false;
     for (unsigned i = 0; i < count; ++i) {
-        const auto* ph = file + phoff + size_t(i) * stride;
+        uint8_t ph[56];
+        if (!read(phoff + size_t(i) * stride, ph, sizeof(ph)))
+            return false;
         if (little(ph, 4) != 0x6474e553) // PT_GNU_PROPERTY.
             continue;
         if (found)
@@ -26,7 +29,9 @@ inline bool shadow_stack_property(const uint8_t* file, size_t bytes, uint64_t ph
         const auto offset = little(ph + 8, 8), length = little(ph + 32, 8);
         if (offset > bytes || length > bytes - offset || length < 32 || (offset & 7))
             return false;
-        const auto* note = file + offset;
+        uint8_t note[16];
+        if (!read(offset, note, sizeof(note)))
+            return false;
         const auto descriptors = little(note + 4, 4);
         if (little(note, 4) != 4 || little(note + 8, 4) != 5 ||
             little(note + 12, 4) != 0x00554e47 || descriptors != length - 16)
@@ -35,13 +40,18 @@ inline bool shadow_stack_property(const uint8_t* file, size_t bytes, uint64_t ph
         for (size_t cursor = 16; cursor < length;) {
             if (length - cursor < 8)
                 return false;
-            const auto type = little(note + cursor, 4);
-            const auto size = little(note + cursor + 4, 4);
+            uint8_t property[8];
+            if (!read(offset + cursor, property, sizeof(property)))
+                return false;
+            const auto type = little(property, 4);
+            const auto size = little(property + 4, 4);
             if (type <= previous || size > length - cursor - 8)
                 return false;
             previous = type;
             if (type == 0xc0000002) { // GNU_PROPERTY_X86_FEATURE_1_AND.
-                if (size != 4 || !(little(note + cursor + 8, 4) & 2))
+                uint8_t features[4];
+                if (size != 4 || !read(offset + cursor + 8, features, 4) ||
+                    !(little(features, 4) & 2))
                     return false;
                 found = true;
             }
@@ -55,4 +65,20 @@ inline bool shadow_stack_property(const uint8_t* file, size_t bytes, uint64_t ph
     }
     return found;
 }
+
+// Memory-backed users (including the interpreter) share exactly the same parser.
+inline bool shadow_stack_property(const uint8_t* file, size_t bytes, uint64_t phoff, unsigned count,
+                                  unsigned stride) {
+    return shadow_stack_property_read(
+        [&](uint64_t at, void* out, size_t size) {
+            if (at > bytes || size > bytes - at)
+                return false;
+            auto* destination = static_cast<uint8_t*>(out);
+            for (size_t i = 0; i < size; ++i)
+                destination[i] = file[at + i];
+            return true;
+        },
+        bytes, phoff, count, stride);
+}
+
 }

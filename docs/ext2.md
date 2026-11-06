@@ -102,8 +102,9 @@ All changes fit the existing 64-page prepared-edit budget. Preparation failure
 publishes nothing; publication failure poisons the mount and retains backing.
 This preserves ext2's dirty/flush/clean-close contract, without claiming journaled
 crash atomicity. Block allocation and record packing do not borrow userspace
-buffers or require SIMD. Scratch for sorting/splitting lives in the mount's
-heap-owned mutation workspace.
+buffers or require SIMD. Directory sorting/splitting scratch lives in the mount's exclusive structural
+workspace; concurrent regular-file sessions each own separate staging. See
+[operation locking](vm-cache.md).
 
 `make test-ext2-index` requires e2fsprogs and checks all six hash variants against
 `debugfs`, independent `e2fsck -D` indexes, conversion/growth/rename/unlink, malformed

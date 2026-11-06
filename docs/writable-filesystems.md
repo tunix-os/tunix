@@ -16,14 +16,15 @@ back without exposing aliases. Stale owner tokens cannot read, flush or release 
 new epoch. Failed publication retains poisoned cache/media ownership.
 
 Namespace changes take the VFS topology writer. Each disk mount also has a
-sleepable reader/writer lock plus a file-ownership domain. The domain currently
-serializes same-filesystem backend operations, mapping preparation and ownership
-retirement; finer read/allocation concurrency is later tuning work. Inode metadata has a short separate lock for permission/stat
-snapshots. No descriptor-table or file-position mutex spans backend I/O or waits.
+sleepable lifecycle lock plus a file-ownership domain. Ext2 regular-file operations
+use per-inode admission and ordered allocation-group leases. Independent sessions
+own their staging and can publish concurrently under shared domain/cache leases;
+retirement and durability take exclusive admission. Inode metadata has a short
+separate lock for permission/stat snapshots. No descriptor-table or file-position mutex spans backend I/O or waits.
 Regular files use the [canonical file cache and mapping contracts](vm-cache.md);
 metadata and unowned disk slices retain physical cache identities.
-The initial implementation favors explicit ownership over parallel same-volume
-mutation; fine-grained directory/allocation locking remains an optimization.
+Directory/ACL/truncate operations retain exclusive lifecycle admission; FAT32
+retains its serialized mutation engine. See [cache locking](vm-cache.md).
 
 Writable mounts cache up to 1024 inodes and 4096 stable dentries. Entries are
 retired on unlink; open files, cwd references and images keep orphan inodes alive
@@ -110,8 +111,10 @@ growth batches. Ext2 uses per-group allocation cursors and byte/bit-scan skippin
 FAT keeps checked chain cursors, invalidated by chain mutation.
 
 Faultable user copies run outside the filesystem I/O guard. A separate mutation
-reservation retains whole-call append/write serialization and the prepaid staging
-buffer while input pages are copied; read faults must not acquire that reservation.
+reservation retains whole-call append/write ordering while input pages are copied;
+read faults never acquire it. Ext2 reserves per inode and uses at most eight
+heap-owned operation workspaces per mount, with private input buffers. FAT retains
+its mount-wide reservation and prepaid buffer.
 Readers stage a bounded chunk under the I/O guard and release it before copyout.
 The open-description position reservation still spans the full operation, and
 completed prefixes retain ordinary short-I/O semantics.

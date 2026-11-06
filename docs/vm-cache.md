@@ -79,9 +79,12 @@ readable descriptions and READ/MAP_READ rights. Shared writable admission also
 requires a writable description, WRITE/MAP_WRITE rights and a writable original
 attachment. Private COW writes require no disk-write authority. The permission ceiling survives mprotect, fork and descriptor close. Regular
 file mappings are nonexecutable in this stage: mutable shared aliases cannot
-back executable translations. Executables retain the existing immutable image
-path until demand-paged executable ownership is qualified separately. W^X
-remains enforced. Mapping ownership pins the open description, inode and
+back executable translations. Ext2 executables retain an immutable inode image lease and read canonical
+source pages on demand. ELF headers and CET properties use bounded fallible reads;
+VM faults prepare private executable frames outside topology locks and revalidate
+before installation. Embedded authenticated services retain exact boot-image
+identity. O_IMAGE descriptors and backends without image leases retain copied
+snapshots. W^X remains enforced. Mapping ownership pins the open description, inode and
 mount until a sleepable reaper drops the final backing reference.
 
 File faults capture backing/offset/generation under VM locks, prepare cache data
@@ -91,9 +94,13 @@ admission and writable-PTE publication. Writeback first write-protects shared
 aliases and waits for shootdowns. The next store must fault and mark dirty again;
 no dirty-bit sampling race can silently lose an already writable alias.
 
-Lock order is mutation reservation (writers), filesystem domain, filesystem I/O
-lease or VM topology, then page locks. Backend fill and checked user copies never
-run with VM topology or filesystem I/O locks held. Reverse-map publication uses
+Ext2 lock order is whole-call inode write reservation (writers), filesystem
+lifecycle lease, inode data lease, ascending allocation-group leases, then cache
+domain/publication and page locks. Read faults do not acquire the write reservation.
+Structural operations and mapped-write admission take the lifecycle writer;
+regular buffered writes use readers and independent operation workspaces. FAT32
+retains mutation reservation, domain, then filesystem I/O ordering. Backend fills
+run outside VM locks; checked user copies run outside backend/lifecycle leases. Reverse-map publication uses
 a short membership lock; retirement snapshots space pins before taking topology.
 Fork retries outside topology when retirement closes new-space publication.
 Splits in an already pinned space reserve membership capacity before commit.
@@ -104,18 +111,19 @@ Private prefixes survive; partial-page tails are zeroed without modifying a fork
 sibling's private frame. OOM during private tail copying can return ENOMEM after
 the backend size change, just as backend truncation can report partial progress.
 Regrowth refaults from the current inode rather than resurrecting freed data.
-Reclaim leaves private anonymous COW frames alone. Immutable exec snapshots and
-image leases retain their existing separate semantics; this is not demand-paged
-exec from mutable filesystem backing.
+Reclaim leaves private anonymous COW frames alone. Executable source leases exclude
+writers through the final backing release, including after unlink and fork.
+A failed source read cannot publish a partially initialized executable frame.
+Executable frames are private translations, not mutable shared-file aliases.
 
 `msync(MS_SYNC)` flushes the owning filesystem domain and reports errors.
 MS_ASYNC currently completes synchronously; MS_INVALIDATE is accepted with either
 mode because aliases already share canonical bytes. munmap is not an fsync.
 The initial reverse-map bound is 256 regions per inode (including fork/splits),
-and file residency is bounded to 1,024 pages per filesystem within the shared
-cache budget. Eviction selects the oldest eligible resident. Per-filesystem gate
-serialization, per-page extent I/O and coarse sync scope are deliberate initial
-limits; finer concurrency and inode-aware readahead remain tuning work.
+and file residency defaults to 1,024 pages per filesystem within the shared
+cache budget. Eviction selects the oldest eligible resident. Exclusive alias retirement and coarse sync scope remain deliberate limits.
+Contiguous logical reads use bounded demand warming; regular ext2 writes use
+concurrent inode/group sessions as described below.
 Shared file-backed futex keys are rejected; process-private futexes remain usable.
 Inode-keyed shared wait subscriptions and truncate cancellation are separate work.
 
@@ -238,3 +246,58 @@ copy staging, not an independently writable inode cache. Filesystem write stagin
 is prepaid per mount and serialized by its existing I/O guard. User-copy failure
 before a batch publishes leaves that batch untouched; prior batches may survive.
 Executable snapshot leases, ACL checks and mount/namespace authority are unchanged.
+
+
+## Runtime policy and demand batching
+
+[Runtime controls](runtime-tuning.md) expose residency, automatic readahead,
+background writeback and dirty admission. Bounds preserve cache progress reserves;
+settings are sampled at operation boundaries and are not persisted automatically.
+
+Canonical reads resolve up to sixteen complete contiguous logical pages before
+warming the corresponding physical run in one bounded request. Resident pages,
+holes, partial tails and discontinuities end a run. Failed warming falls back to
+demand acquisition. Warming does not transfer sector ownership: logical pages
+remain authoritative, and physical aliases retain writeback masks. Kernel RAM
+copies use the capability-selected GPR-only ERMS/FSRM implementation.
+
+
+## Concurrent ext2 operations
+
+At most eight heap-owned sessions per mount carry separate staging, allocation
+hints and retry histories. Same-inode writes retain whole-call append ordering;
+readers use inode read leases. Discovering an unheld lower-numbered group records
+it for a restart: discard unpublished staging, release leases and reacquire the
+expanded set in ascending order. Held groups remain pinned through the operation's
+fences. Full-group allocation hints do not retain unrelated group locks.
+
+Inode-table and group-descriptor pages contain independently owned records.
+Publication writes whole changed records only; it cannot overwrite another
+operation's neighboring record with stale staged bytes. Global free-space deltas
+are reserved under a short accounting mutex before publication, with reserved-space
+and overflow checks, then current totals are merged into the superblock. Group
+leases protect the associated bitmaps. Failed preparation publishes nothing;
+post-publication failure poisons the mount and all sessions. This is not journaling
+or rollback of partially persisted writes. Crash-time counter discrepancies remain
+subject to ext2's unclean-filesystem recovery policy.
+
+Independent commits hold shared domain and physical-cache publication leases;
+each owns its exact dirty credits. Flush, alias changes and retirement use
+exclusive admission. A publisher drops both shared leases before throttling or
+writeback. Deferred overwrite generations are shared by all sessions, and a
+flush cleans only its captured generation, preserving later publications.
+Structural namespace/ACL/truncate operations retain exclusive lifecycle admission.
+No cache-domain or inode data lease survives a user copy.
+
+`test-ext2-concurrency` forces independent group commits to rendezvous at their
+fences, checks packed records, restart ordering and shared poison, then runs e2fsck.
+Live cache tests prove overlapping publication credits and exclusive-flush exclusion.
+`vm.ext2_peak_publishers` reports the observed boot-long peak, not a promise that
+any particular workload reaches it. Small files allocating in the same group can
+still serialize. Per-directory HTree validation tuning is a separate candidate V8.
+
+Validated demand-run layouts are retained in one bounded sixteen-page domain
+window, avoiding duplicate block-tree walks during fill. Layout withdrawal and
+source retirement invalidate that window. Fully owned physical cache pages carry
+no unique metadata and can drop their clean read shadow; in-flight speculative
+copies remain harmless and are invalidated at ownership retirement.

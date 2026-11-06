@@ -1,3 +1,4 @@
+#include <kernel/tuning.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/random.hpp>
@@ -45,6 +46,22 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
+    case TU_SYSCTL: {
+        if (b || c || d || e || frame.r9)
+            return -TU_EINVAL;
+        tunix_sysctl_request request;
+        if (!copy_from(*p.space, &request, a, sizeof(request)))
+            return -TU_EFAULT;
+        {
+            LockedIrq guard(p.authority_lock);
+            if (p.capability_mode ||
+                (request.operation == TU_SYSCTL_WRITE && p.credentials.user.effective != 0))
+                return -TU_EPERM;
+        }
+        if (auto error = tuning::control(request))
+            return error;
+        return copy_to(*p.space, a, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+    }
     case TU_COMPATIBILITY:
         if (a > UINT32_MAX || c || d || e || frame.r9)
             return -TU_EINVAL;

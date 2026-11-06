@@ -21,11 +21,12 @@ namespace kernel::file_pages {
 struct Source;
 struct Resident;
 
-/** Per-filesystem coherence boundary. V7 may split this lock; backend callbacks,
- * cache alias publication and VM retirement currently share one explicit order.
- * User copies must run outside it. Mutator reservation precedes this gate. */
+/** Per-filesystem coherence boundary. Independent ext2 publications share the
+ * gate; alias changes, fills, writeback and VM retirement require exclusivity.
+ * Filesystem lifecycle/inode/group leases precede this gate. User copies never
+ * retain it. Legacy backends retain exclusive operation admission. */
 struct Domain {
-    thread::Mutex gate;
+    thread::RwLock gate;
     thread::Mutex* mutations = nullptr;
     partition::WritableView* writer = nullptr;
     const partition::ReadOnlyView* reader = nullptr;
@@ -33,7 +34,10 @@ struct Domain {
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
     unsigned pages = 0;
-    static constexpr unsigned limit = 1024;
+    Source* prepared_source = nullptr;
+    uint64_t prepared_first = 0;
+    unsigned prepared_count = 0;
+    Layout prepared_layouts[16]{}; ///< Bounded demand-run proofs under exclusive gate.
     struct Alias;
     Alias* aliases[1024]{};
     SpinLock alias_lock;
@@ -78,12 +82,16 @@ struct Source {
     SpinLock mapping_lock;
     user::Region* mappings = nullptr;
     unsigned mapping_count = 0;
+    // Optional filesystem lifecycle/inode admission, acquired before the domain.
+    // The source context remains pinned by its open-file/image owner.
+    long (*enter)(void*, bool writer, unsigned& token) = nullptr;
+    void (*leave)(void*, bool writer, unsigned token) = nullptr;
     bool retiring = false;
     bool closed = false;
     void initialize(Domain&, vfs::Node&, void*, uint64_t, long (*)(void*, uint64_t, Layout&),
                     long (*)(void*, uint64_t, const uint8_t*, size_t));
     long acquire(uint64_t page, cache::Lease&);     ///< Domain held; read/fill canonical data.
-    long read(uint64_t offset, void*, size_t);      ///< Domain held; clips only at caller's EOF.
+    long read(uint64_t offset, void*, size_t);      ///< Enter with Domain held; admitted sources release it around pinned copies.
     long writable(uint64_t page, cache::FramePin&); ///< Mutation reservation and domain held.
     long discard(); ///< Domain held; shootdown, flush, alias retirement.
     void destroy(); ///< No mappings remain; called before destroying the enclosing inode.

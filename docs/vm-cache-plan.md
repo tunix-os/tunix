@@ -1,8 +1,7 @@
 # VM, page cache and storage performance plan
 
 Approved scope: build a shared kernel VM/page-cache and writeback foundation,
-then adapt ext2 and FAT32. V0--V5 are complete. Resident inode-data ownership
-migration is explicitly deferred to V6.
+then adapt ext2 and FAT32. V0--V7 are complete; remaining limits and measured results are recorded below.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
 ## Architecture and contracts
@@ -110,7 +109,7 @@ use the gates while retaining synchronous per-edit commits.
 
 Contracts and limits are in docs/vm-cache.md; measurements and validation evidence
 are in docs/storage-benchmark.md. V5 implements filesystem batching and allocation improvements; V6 owns coherent
-inode-data migration. V6 is implemented below; V7 remains pending.
+inode-data migration. V6 and V7 are implemented below.
 
 
 ## V5 implementation checkpoint
@@ -156,11 +155,38 @@ atomic invalidation refusal, allocation/fence failures and prepared-source
 replacement. Logs use `build/v6-*`; pinned storage evidence is in
 `build/storage-v6-qualified-{ahci,nvme}/`.
 
-V7 retains finer filesystem locking, demand-paged executable ownership and
-measured tuning. V6's initial per-filesystem domain and 1,024-page residency bound
-are explicit; file-backed shared futex keys remain unsupported. Private futexes
-and existing anonymous/shared/service mappings keep their established paths.
-Sequential read/verify performance regressed relative to V5 despite retaining
-write throughput; [storage-benchmark.md](storage-benchmark.md) records measurements
-and the remaining logical readahead/range-fill work. This is not a claim of
-Linux/FreeBSD parity or new physical-hardware qualification.
+## V7 completion
+
+Implemented typed runtime controls and native `sysctl`, scoped network worker
+budget tuning, benchmark setting/readback capture, logical demand warming and
+leased ext2 demand-paged executable sources. See [runtime-tuning.md](runtime-tuning.md)
+for authority, bounds, generations and failed-copyout semantics.
+
+Regular ext2 writes use per-operation staging, inode admission and ordered,
+restartable allocation-group leases. Packed metadata publication preserves adjacent
+records; short accounting reservations merge current global free counts. Shared
+cache publication credits allow independent groups to commit concurrently, while
+flush and retirement retain exclusive admission. Shared dirty generations prevent
+an older flush from cleaning a newer deferred overwrite. Post-publication errors
+poison all sessions; no partial-publication rollback or journal is implied.
+Structural namespace/ACL/truncate operations and mapped-write admission retain
+exclusive lifecycle exclusion. FAT32 retains its serialized mutation path.
+
+Qualification includes host overlap/error/accounting tests with independent e2fsck,
+indexed 1/2/4-KiB ext2 mapping/mutation tests, AHCI/NVMe, FAT32, privileged disk
+execution, persistent-root power transitions, scoped network management and
+required MWAITX/AUTO/masked service profiles. Pinned runtime-controlled storage
+measurements and their limitations are in [storage-benchmark.md](storage-benchmark.md).
+The live peak-publication counter reports actual overlap; same-group workloads
+may still serialize. Host forced overlap proves independent group progress, not
+production workload scaling.
+
+Runtime controls do not provide a Linux numeric sysctl ABI, mutable global procfs,
+implicit persistence or permission to enable unsupported CPU instructions.
+File-backed shared futex keys remain unsupported. These results do not establish
+Linux/FreeBSD performance parity or new physical-hardware qualification.
+
+Potential V8 (not yet an implementation commitment): optimize existing HTree
+validation with per-directory generations, benchmark large directories and
+parallel lookups, and evaluate conversion of imported multi-block linear
+directories. HTree correctness under V7 concurrency remains V7's responsibility.

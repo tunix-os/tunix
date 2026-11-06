@@ -423,7 +423,7 @@ def run(args):
                                         import storage_metrics
                                         counter_address = storage_metrics.address(args.disk.parent.parent / 'kernel' / 'tunix.elf')
                                         cache_before = storage_metrics.snapshot(qmp, qtest, counter_address)
-                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large)
+                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         if any(cache_after[key] < cache_before[key] for key in cache_before):
@@ -568,6 +568,12 @@ if __name__ == '__main__':
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
     parser.add_argument('--network-recovery', action='store_true')
+    def runtime_setting(value):
+        import re
+        if not re.fullmatch(r'(?:vm|kern[.]sched|net)[.][a-z_]+=[0-9]+', value):
+            raise argparse.ArgumentTypeError('expected native setting=unsigned-decimal')
+        return value
+    parser.add_argument('--sysctl', action='append', type=runtime_setting, default=[])
     parser.add_argument('--fsbench', action='store_true')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--httpget', action='store_true')

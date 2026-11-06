@@ -3,6 +3,38 @@ static void network_management_live(int scope) {
     const int reader = tunix_network_management_open(TUNIX_NET_INSPECT);
     const int writer = tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE);
     check(reader >= 0 && writer >= 0, "management descriptor admission");
+    // Tuning uses the same retained provider and attenuated management rights.
+    tunix_net_message tune{};
+    auto prepare_tune = [&](unsigned operation, uint64_t value = 0) {
+        const auto generation = tune.generation;
+        tune = {};
+        tune.version = TUNIX_NET_VERSION;
+        tune.size = sizeof(tune);
+        tune.operation = TU_NET_TUNING;
+        tune.generation = generation;
+        tune.tuning.version = TUNIX_SYSCTL_VERSION;
+        tune.tuning.bytes = sizeof(tune.tuning);
+        tune.tuning.operation = operation;
+        tune.tuning.value = value;
+        strcpy(tune.tuning.name, "net.worker_batch");
+    };
+    prepare_tune(TU_SYSCTL_READ);
+    check(!tunix_network_management(reader, &tune) && tune.tuning.maximum == 64,
+          "service tuning metadata");
+    const auto initial_batch = tune.tuning.value;
+    prepare_tune(TU_SYSCTL_WRITE, 8);
+    check(tunix_network_management(reader, &tune) == -1 && errno == EPERM,
+          "inspection cannot tune service");
+    check(!tunix_network_management(writer, &tune) && tune.tuning.value == 8,
+          "service owner budget publication");
+    prepare_tune(TU_SYSCTL_WRITE, 65);
+    check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE, "service tuning range");
+    prepare_tune(TU_SYSCTL_WRITE, initial_batch);
+    tune.tuning.generation = tune.generation - 1;
+    check(tunix_network_management(writer, &tune) == -1 && errno == EAGAIN,
+          "stale service tuning generation");
+    tune.tuning.generation = 0;
+    check(!tunix_network_management(writer, &tune), "restore service owner budget");
     tunix_net_message snapshot{};
     snapshot.version = TUNIX_NET_VERSION;
     snapshot.size = sizeof(snapshot);

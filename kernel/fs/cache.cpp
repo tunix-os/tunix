@@ -1,3 +1,4 @@
+#include <kernel/tuning.hpp>
 #include <kernel/file_cache.hpp>
 #include <kernel/spinlock.hpp>
 #include <kernel/thread.hpp>
@@ -411,7 +412,7 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
             return -TU_EBUSY;
 
         struct Unlock {
-            thread::Mutex& mutex;
+            thread::RwLock& mutex;
 
             ~Unlock() {
                 mutex.unlock();
@@ -420,7 +421,10 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
 
         if (!object.writeback.try_lock())
             return -TU_EBUSY;
-        Unlock writeback{object.writeback};
+        struct WritebackUnlock {
+            thread::Mutex& mutex;
+            ~WritebackUnlock() { mutex.unlock(); }
+        } writeback{object.writeback};
         LockedIrq guard(index_lock);
         if (object.exclusive != owner || object.frozen)
             return -TU_EBUSY;
@@ -514,13 +518,14 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
     long error = 0;
     bool fenced = false;
     unsigned cursor = 0;
+    const auto batch_limit = background ? unsigned(tuning::get(tuning::writeback_pages)) : capacity;
     while (cursor < maximum_capacity) {
         unsigned count = 0;
         {
             // Snapshot/pin a bounded batch under one index acquisition. Do not
             // acquire this lock once per clean descriptor on every 4-KiB edit.
             LockedIrq guard(index_lock);
-            while (cursor < maximum_capacity && count < capacity) {
+            while (cursor < maximum_capacity && count < batch_limit) {
                 auto& entry = entries[cursor++];
                 if (entry.object != &object || !dirty(entry))
                     continue;
@@ -628,10 +633,51 @@ long flush_held(Object& object, uint64_t owner) {
     return flush_impl(object, owner, false, true);
 }
 
+long begin_shared_publication(Object& object, unsigned pages, unsigned& token, uint64_t owner) {
+    if (!object.publication.lock_shared(token))
+        return -TU_EINTR;
+    long error = 0;
+    {
+        LockedIrq guard(index_lock);
+        const auto limit = page_budget * unsigned(tuning::get(tuning::dirty_percent)) / 100;
+        if (failure(object))
+            error = failure(object);
+        else if (object.exclusive != owner)
+            error = -TU_EBUSY;
+        else if (!object.writable || object.frozen)
+            error = -TU_EROFS;
+        else if (pages > limit)
+            error = -TU_E2BIG;
+        else if (object.dirty_pages + object.descendant_dirty + object.reserved_dirty + pages >
+                     limit ||
+                 dirty_pages + reserved_dirty + pages > page_budget * 3 / 4)
+            error = -TU_EAGAIN;
+        else {
+            object.reserved_dirty += pages;
+            reserved_dirty += pages;
+        }
+    }
+    if (error)
+        object.publication.unlock_shared(token);
+    return error;
+}
+
+void end_shared_publication(Object& object, unsigned pages, unsigned token) {
+    {
+        LockedIrq guard(index_lock);
+        if (object.reserved_dirty < pages || reserved_dirty < pages)
+            debug::panic("cache", "publication credit underflow");
+        object.reserved_dirty -= pages;
+        reserved_dirty -= pages;
+    }
+    object.publication.unlock_shared(token);
+}
+
 long begin_publication(Object& object, unsigned pages, uint64_t owner) {
     // No VM/index/contents lock or lock needed by the backend may be held here.
     // Reserve headroom before publication; never recurse into writeback from a
     // page fault or while exposing an incompletely prepared filesystem edit.
+    const auto dirty_limit = unsigned(tuning::get(tuning::dirty_percent));
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
         if (!object.publication.lock())
             return -TU_EINTR;
@@ -648,8 +694,8 @@ long begin_publication(Object& object, unsigned pages, uint64_t owner) {
                 error = -TU_EROFS;
             global = reserved_dirty + dirty_pages;
             local = object.dirty_pages + object.descendant_dirty;
-            if (!error && pages <= budget / 2 && local + pages <= budget / 2 &&
-                global + pages <= budget * 3 / 4) {
+            if (!error && pages <= (budget * dirty_limit / 100) &&
+                local + pages <= (budget * dirty_limit / 100) && global + pages <= budget * 3 / 4) {
                 object.reserved_dirty = pages;
                 reserved_dirty += pages;
                 return 0;
@@ -658,7 +704,7 @@ long begin_publication(Object& object, unsigned pages, uint64_t owner) {
         object.publication.unlock();
         if (error)
             return error;
-        if (pages > budget / 2)
+        if (pages > (budget * dirty_limit / 100))
             return -TU_E2BIG;
         if (attempt)
             return -TU_EAGAIN;
@@ -910,9 +956,11 @@ unsigned read_pending;
 void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner) {
     if (start == end || start % page_size || end % page_size)
         return; // Small inode/directory probes must not reset a file-data stream.
+    const auto window = unsigned(tuning::get(tuning::readahead_pages));
     const bool queued = [&]() {
         LockedIrq guard(index_lock);
-        const auto plan = object.readahead.observe(start, end, limit, object.max_io_pages);
+        const auto plan = object.readahead.observe(
+            start, end, limit, object.max_io_pages < window ? object.max_io_pages : window);
         if (!read_worker_started || !plan.pages)
             return false;
         for (const auto& job : read_jobs)
@@ -1016,6 +1064,13 @@ bool readahead_step() {
     }
     release(job.object);
     return true;
+}
+
+long warm(Object& object, uint64_t first, unsigned count, uint64_t owner) {
+    if (!object.read_pages || !count || count > io_pages || count > object.max_io_pages ||
+        first > UINT64_MAX / page_size - count)
+        return -TU_EINVAL;
+    return fill_range(object, first, count, owner);
 }
 
 long read(Object& object, uint64_t offset, void* output, size_t bytes, uint64_t owner,

@@ -1,3 +1,4 @@
+#include <tunix/sysctl.h>
 #include <tunix/nic_queue.h>
 #include <tunix/network_context.h>
 #include <tunix/network_management.h>
@@ -1397,3 +1398,5 @@ int tunix_service_start_network(const struct tunix_network_launch* input,
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_NETWORK, TU_ROLE_NETWORK,
                     pointer(output), pointer(input)));
 }
+
+extern "C" int tunix_sysctl(tunix_sysctl_request* request) { return call(TU_SYSCTL, pointer(request)); }

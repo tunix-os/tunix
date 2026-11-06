@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include <kernel/tuning.hpp>
 #include <kernel/preempt.hpp>
 #include <kernel/spinlock.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -487,7 +488,7 @@ Thread* take(unsigned cpu, bool steal, unsigned* scan_budget = nullptr) {
                 fair_check(s.fair.extract(t->fair, fair_time(s), t->fair_lag));
         } else {
             sched::FairTask* selected;
-            fair_check(s.fair.begin(fair_time(s), selected, TUNIX_SCHED_PROTECT_NS));
+            fair_check(s.fair.begin(fair_time(s), selected, tuning::get(tuning::scheduler_protection)));
             t = fair_thread(selected);
         }
         if (t) {

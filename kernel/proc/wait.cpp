@@ -235,6 +235,32 @@ bool RwLock::lock_shared(unsigned& token) {
     return result == WaitResult::ready;
 }
 
+bool RwLock::try_lock() {
+    if (!preempt::can_block())
+        return false;
+    bool acquired = false;
+    {
+        LockedIrq guard(state_lock_);
+        if (owner_ || writers_ || __atomic_load_n(&blocked_, __ATOMIC_RELAXED))
+            return false;
+        __atomic_store_n(&blocked_, true, __ATOMIC_SEQ_CST);
+        acquired = true;
+        for (const auto& readers : readers_)
+            if (__atomic_load_n(&readers.count, __ATOMIC_SEQ_CST)) {
+                acquired = false;
+                break;
+            }
+        if (acquired)
+            owner_ = current();
+        else
+            __atomic_store_n(&blocked_, false, __ATOMIC_SEQ_CST);
+    }
+    // A reader may have parked after observing the transient closed gate.
+    if (!acquired)
+        readers_queue_.wake_one();
+    return acquired;
+}
+
 bool RwLock::lock() {
     if (!preempt::can_block())
         return false;

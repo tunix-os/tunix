@@ -545,6 +545,8 @@ static_assert(sizeof(Elf) == 64 && sizeof(Segment) == 56);
 struct Loaded {
     uintptr_t bias = 0, entry = 0, phdr = 0, dynamic = 0;
     size_t dynamic_bytes = 0;
+    Elf header{};
+    Segment segments[32]{};
     const Elf* elf = nullptr;
     const Segment* tls = nullptr;
     char interpreter[128]{};
@@ -554,7 +556,9 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
     const auto bytes = size_t(image.size());
     if (bytes < sizeof(Elf))
         return false;
-    const auto& elf = *reinterpret_cast<const Elf*>(image.data());
+    if (image.read(0, &result.header, sizeof(Elf)))
+        return false;
+    const auto& elf = result.header;
     if (elf.ident[0] != 0x7f || elf.ident[1] != 'E' || elf.ident[2] != 'L' || elf.ident[3] != 'F' ||
         elf.ident[4] != 2 || elf.ident[5] != 1 || elf.ident[6] != 1 ||
         (elf.type != 2 && elf.type != 3) || elf.machine != 62 || elf.version != 1 ||
@@ -562,16 +566,17 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
         elf.phnum > 32 || elf.phoff > bytes ||
         size_t(elf.phnum) * sizeof(Segment) > bytes - elf.phoff)
         return false;
-    if (!tunix::elf::shadow_stack_property(image.data(), bytes, elf.phoff, elf.phnum,
-                                           elf.phentsize))
+    if (!tunix::elf::shadow_stack_property_read(
+            [&](uint64_t at, void* out, size_t n) { return !image.read(at, out, n); }, bytes,
+            elf.phoff, elf.phnum, elf.phentsize) ||
+        image.read(elf.phoff, result.segments, elf.phnum * sizeof(Segment)))
         return false;
     result.elf = &elf;
     result.bias = elf.type == 3 ? 0x2000000000ull + ((layout_random() & 0xffff) << 21) : 0;
     if (elf.type == 3) {
         uintptr_t span = 0;
         for (unsigned i = 0; i < elf.phnum; ++i) {
-            const auto& p =
-                *reinterpret_cast<const Segment*>(image.data() + elf.phoff + i * sizeof(Segment));
+            const auto& p = result.segments[i];
             if (p.type != 1)
                 continue;
             if (p.address > (1ull << 30) || p.memory_bytes > (1ull << 30) - p.address)
@@ -589,18 +594,16 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
             return false;
     }
     for (unsigned i = 0; i < elf.phnum; ++i) {
-        const auto& segment =
-            *reinterpret_cast<const Segment*>(image.data() + elf.phoff + i * sizeof(Segment));
+        const auto& segment = result.segments[i];
         if (segment.offset > bytes || segment.file_bytes > bytes - segment.offset ||
             segment.file_bytes > segment.memory_bytes)
             return false;
         if (segment.type == 3) {
             if (interpreter || result.interpreter[0] || segment.file_bytes < 2 ||
                 segment.file_bytes > sizeof(result.interpreter) ||
-                image.data()[segment.offset + segment.file_bytes - 1])
+                image.read(segment.offset, result.interpreter, segment.file_bytes) ||
+                result.interpreter[segment.file_bytes - 1])
                 return false;
-            for (size_t j = 0; j < segment.file_bytes; ++j)
-                result.interpreter[j] = image.data()[segment.offset + j];
             if (result.interpreter[0] != '/')
                 return false;
         } else if (segment.type == 7) {
@@ -648,8 +651,7 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
 
 bool seal_relro(Space& space, const Loaded& object) {
     for (unsigned i = 0; i < object.elf->phnum; ++i) {
-        const auto& p = *reinterpret_cast<const Segment*>(
-            reinterpret_cast<const uint8_t*>(object.elf) + object.elf->phoff + i * sizeof(Segment));
+        const auto& p = object.segments[i];
         if (p.type != 0x6474e552)
             continue;
         if (p.address > top - object.bias || !valid_range(object.bias + p.address, p.memory_bytes))
@@ -731,9 +733,7 @@ bool relocate_static(Space& space, const Loaded& object, bool allow_ifunc = fals
                 // the kernel. The userspace bootstrap validates image ranges again.
                 bool writable = false;
                 for (unsigned i = 0; i < object.elf->phnum; ++i) {
-                    const auto& p = *reinterpret_cast<const Segment*>(
-                        reinterpret_cast<const uint8_t*>(object.elf) + object.elf->phoff +
-                        i * sizeof(Segment));
+                    const auto& p = object.segments[i];
                     if (p.type == 1 && (p.flags & 7) == 6 && r.address >= p.address &&
                         r.address - p.address <= p.memory_bytes &&
                         sizeof(uint64_t) <= p.memory_bytes - (r.address - p.address))
@@ -1807,8 +1807,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
 }
 
 bool service_device_charge(Process& p, uint64_t policy, service_instance::DeviceIdentity device,
-                           const device::DeviceLimits& limits,
-                           service_instance::Charge& charge) {
+                           const device::DeviceLimits& limits, service_instance::Charge& charge) {
     if (!p.service.held()) {
         return false;
     }
@@ -1818,9 +1817,9 @@ bool service_device_charge(Process& p, uint64_t policy, service_instance::Device
     const auto* profile = service_policy::lookup(role);
     return !__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) && profile &&
            service_policy::eligible_device(*profile, policy, limits) &&
-           service_ledger.charge_device(p.service, p.incarnation, image, device,
-                                 {1, limits.dma_bytes, limits.dma_objects, limits.irq_routes, 0},
-                                 charge);
+           service_ledger.charge_device(
+               p.service, p.incarnation, image, device,
+               {1, limits.dma_bytes, limits.dma_objects, limits.irq_routes, 0}, charge);
 }
 
 service_instance::DeviceIdentity service_device_identity(Process& p) {
@@ -1852,7 +1851,8 @@ void service_release_charge(service_instance::Charge& charge) {
 
 // All outputs remain unpublished until the caller's final descriptor commit.
 long service_startup_files(Process& parent, Process& child, uintptr_t output,
-                           vfs::File* replacement, int scope_descriptor, const tunix_network_launch* network = nullptr) {
+                           vfs::File* replacement, int scope_descriptor,
+                           const tunix_network_launch* network = nullptr) {
     struct Files {
         vfs::File *publication = nullptr, *connection = nullptr;
         vfs::File* stop[2]{};
@@ -1879,8 +1879,10 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
     service_instance::DeviceIdentity devices[2]{};
     const unsigned delegates = network ? network->count : 0;
     for (unsigned i = 0; !error && i < delegates; ++i) {
-        error = ipc::create_nic_delegation(child, network->scopes[i], files.delegated[i], devices[i]);
-        if (!error && i && devices[0] == devices[1]) error = -TU_EINVAL;
+        error =
+            ipc::create_nic_delegation(child, network->scopes[i], files.delegated[i], devices[i]);
+        if (!error && i && devices[0] == devices[1])
+            error = -TU_EINVAL;
     }
     if (error)
         return error;
@@ -1921,7 +1923,8 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
         error = -TU_EFAULT;
     } else if (__atomic_load_n(&parent.dying, __ATOMIC_ACQUIRE) ||
                !vfs::commit_descriptors(*child.files, child_slots, child_files) ||
-               (delegates && !vfs::commit_descriptors(*child.files, delegate_slots, delegate_files)) ||
+               (delegates &&
+                !vfs::commit_descriptors(*child.files, delegate_slots, delegate_files)) ||
                !vfs::commit_descriptors(*parent.files, parent_slots,
                                         parent_files + (replacement ? 1 : 0))) {
         error = -TU_EAGAIN;
@@ -1938,13 +1941,15 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
     if (operation == TU_SERVICE_DELEGATE_NIC) {
-        if (scope || target) return -TU_EINVAL;
+        if (scope || target)
+            return -TU_EINVAL;
         auto& process = *current_task()->process;
         ImageGuard image(process);
         return image ? ipc::network_delegate(output) : -TU_EAGAIN;
     }
     if (operation == TU_SERVICE_NIC_QUEUE) {
-        if (scope || target > UINT32_MAX) return -TU_EINVAL;
+        if (scope || target > UINT32_MAX)
+            return -TU_EINVAL;
         auto& process = *current_task()->process;
         ImageGuard image(process);
         return image ? ipc::nic_queue_control(unsigned(target), output) : -TU_EAGAIN;
@@ -1955,14 +1960,16 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         if (target > unsigned(::network::socket::Control::management_request))
             return -TU_EINVAL;
         auto& process = *current_task()->process;
-        if (target == 0 || target == 4 || target == unsigned(::network::socket::Control::management_open)) {
+        if (target == 0 || target == 4 ||
+            target == unsigned(::network::socket::Control::management_open)) {
             ImageGuard image(process);
             return image ? network_socket::control(unsigned(target), output, scope) : -TU_EAGAIN;
         }
         return network_socket::control(unsigned(target), output, scope);
     }
     if (operation == TU_SERVICE_STREAM) {
-        if (target > TU_STREAM_WAKE) return -TU_EINVAL;
+        if (target > TU_STREAM_WAKE)
+            return -TU_EINVAL;
         if (target == TU_STREAM_BIND || target == TU_STREAM_OPEN) {
             auto& process = *current_task()->process;
             ImageGuard image(process);
@@ -2003,8 +2010,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     const bool restart =
         operation == TU_SERVICE_RESTART_DEVICE || operation == TU_SERVICE_RESTART_PROVIDER;
     const bool network_start = operation == TU_SERVICE_START_NETWORK;
-    const bool provider = network_start ||
-        operation == TU_SERVICE_START_PROVIDER || operation == TU_SERVICE_RESTART_PROVIDER;
+    const bool provider = network_start || operation == TU_SERVICE_START_PROVIDER ||
+                          operation == TU_SERVICE_RESTART_PROVIDER;
     const bool hardware =
         operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
     const bool endpoint = hardware || provider;
@@ -2036,15 +2043,15 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // Both start entries use a compiled image, fresh credentials and fixed
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
-    if (!entry || (hardware && !entry->device_policy) ||
-        (network_start && role != Role::network) ||
+    if (!entry || (hardware && !entry->device_policy) || (network_start && role != Role::network) ||
         (provider && !network_start && role != Role::compatibility && role != Role::stream)) {
         return -TU_EPERM;
     }
 
     tunix_network_launch network{};
     if (network_start) {
-        if (!copy_from(*parent.space, &network, scope, sizeof(network))) return -TU_EFAULT;
+        if (!copy_from(*parent.space, &network, scope, sizeof(network)))
+            return -TU_EFAULT;
         if (network.version != TUNIX_NETWORK_LAUNCH_VERSION || network.size != sizeof(network) ||
             network.count > 2 || network.flags || network.reserved ||
             (network.count ? network.scopes[0] < 0 : network.scopes[0] != -1) ||
@@ -2062,8 +2069,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
 
     service_instance::DeviceIdentity restart_device{};
     if (restart) {
-        const auto error =
-            ipc::prepare_service_restart(int(scope), uint32_t(role), replacement.file, restart_device);
+        const auto error = ipc::prepare_service_restart(int(scope), uint32_t(role),
+                                                        replacement.file, restart_device);
         if (error) {
             return error;
         }
@@ -2147,7 +2154,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return -TU_EAGAIN;
     }
     if (endpoint) {
-        auto error = hardware ? device::service_grant(*child, *service_policy::lookup(role), restart_device) : 0;
+        auto error =
+            hardware ? device::service_grant(*child, *service_policy::lookup(role), restart_device)
+                     : 0;
         if (provider) {
             // Device launches occupy slot zero with their operating handle.
             // Software providers receive an inert stdin so the common private
@@ -2160,7 +2169,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
                 error = vfs::rights_limit(*child->files, 0, TU_RIGHT_READ | TU_RIGHT_STAT);
         }
         if (!error) {
-            error = service_startup_files(parent, *child, output, replacement.file, network_start ? 0 : int(scope),
+            error = service_startup_files(parent, *child, output, replacement.file,
+                                          network_start ? 0 : int(scope),
                                           network_start ? &network : nullptr);
         }
         if (error) {

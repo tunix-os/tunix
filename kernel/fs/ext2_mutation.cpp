@@ -35,6 +35,8 @@ public:
         m_.active_ = true;
         m_.work_->used = 0;
         m_.work_->retired_count = 0;
+        m_.block_delta_ = m_.inode_delta_ = 0;
+        m_.reserved_allocation_ = false;
     }
 
     ~Edit() {
@@ -48,15 +50,125 @@ private:
     Mutator& m_;
 };
 
-long Mutator::fail(long error) {
-    if (!failure_) {
-        failure_ = error < 0 ? error : -TU_EIO;
-        writer_.poison(writer_.context, failure_);
+long Mutator::failure() const {
+    return __atomic_load_n(&(parent_ ? parent_ : this)->failure_, __ATOMIC_ACQUIRE);
+}
+
+Mutator::Diagnostics& Mutator::counters() {
+    return (parent_ ? parent_ : this)->diagnostics_;
+}
+
+uint64_t Mutator::dirty_epoch() const {
+    return __atomic_load_n(&(parent_ ? parent_ : this)->dirty_epoch_, __ATOMIC_ACQUIRE);
+}
+
+bool Mutator::pending() const {
+    return dirty_epoch() !=
+           __atomic_load_n(&(parent_ ? parent_ : this)->clean_epoch_, __ATOMIC_ACQUIRE);
+}
+
+void Mutator::mark_pending() {
+    auto& epoch = (parent_ ? parent_ : this)->dirty_epoch_;
+    auto value = __atomic_load_n(&epoch, __ATOMIC_RELAXED);
+    for (;;) {
+        if (value == UINT64_MAX) {
+            (void)fail(-TU_EOVERFLOW);
+            return;
+        }
+        if (__atomic_compare_exchange_n(&epoch, &value, value + 1, false, __ATOMIC_RELEASE,
+                                        __ATOMIC_RELAXED))
+            return;
     }
-    return failure_;
+}
+
+void Mutator::cleaned(uint64_t through) {
+    auto& epoch = (parent_ ? parent_ : this)->clean_epoch_;
+    auto value = __atomic_load_n(&epoch, __ATOMIC_RELAXED);
+    while (value < through && !__atomic_compare_exchange_n(&epoch, &value, through, false,
+                                                           __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+    }
+}
+
+long Mutator::fail(long error) {
+    auto& status = (parent_ ? parent_ : this)->failure_;
+    long expected = 0;
+    const auto code = error < 0 ? error : -TU_EIO;
+    if (__atomic_compare_exchange_n(&status, &expected, code, false, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE))
+        writer_.poison(writer_.context, code);
+    return failure();
+}
+
+long Mutator::session(Mutator& destination, Writer writer, MutationWorkspace& scratch,
+                      Concurrency concurrency) {
+    if (!mounted_ || active_ || parent_ || destination.mounted_ || destination.work_ || failure() ||
+        !concurrency.group || !concurrency.reserve_counts || !concurrency.publish_counts ||
+        !writer.write || !writer.sync || !writer.poison ||
+        bool(writer.begin_edit) != bool(writer.end_edit))
+        return -TU_EINVAL;
+    destination.parent_ = this;
+    destination.concurrent_ = concurrency;
+    destination.volume_ = volume_;
+    destination.writer_ = writer;
+    destination.work_ = &scratch;
+    destination.mounted_ = true;
+    destination.volume_.reader_ = {&destination, writer.reader.sectors, writer.reader.sector_bytes,
+                                   [](void* context, uint64_t offset, void* output, size_t bytes) {
+                                       auto& self = *static_cast<Mutator*>(context);
+                                       return !self.failure() && !self.read(offset, output, bytes);
+                                   }};
+    return 0;
+}
+
+unsigned Mutator::shared_record(uint32_t block) const {
+    const auto first = volume_.first_ + 1;
+    if (block >= first && block - first < (volume_.group_count_ * 32 + volume_.block_bytes_ - 1) /
+                                              volume_.block_bytes_)
+        return 32;
+    if (block < volume_.first_ || block >= volume_.blocks_)
+        return 0;
+    const auto group = (block - volume_.first_) / volume_.per_group_;
+    const auto table = volume_.groups_[group].table;
+    return block >= table && block - table < volume_.table_blocks_ ? volume_.inode_bytes_ : 0;
+}
+
+long Mutator::admission(uint64_t offset, size_t bytes) const {
+    if (offset > volume_.bytes_ || bytes > volume_.bytes_ - offset)
+        return -TU_EIO;
+    if (!concurrent_.group || !bytes)
+        return 0;
+    // Primary superblock and packed group descriptors have special publication:
+    // counters are merged; descriptor edits publish changed bytes under their
+    // owning group's lease, not a lock on group zero containing the table.
+    const auto descriptors = uint64_t(volume_.first_ + 1) * volume_.block_bytes_;
+    const auto descriptor_end = descriptors + uint64_t(volume_.group_count_) * 32;
+    if (offset >= descriptors && offset < descriptor_end) {
+        const auto end = offset + bytes < descriptor_end ? offset + bytes : descriptor_end;
+        for (auto group = unsigned((offset - descriptors) / 32);
+             group <= (end - 1 - descriptors) / 32; ++group)
+            if (auto error = concurrent_.group(concurrent_.context, group))
+                return error;
+        return 0;
+    }
+    if (offset < descriptors)
+        return 0;
+    const auto first = offset / volume_.block_bytes_;
+    const auto last = (offset + bytes - 1) / volume_.block_bytes_;
+    for (auto block = first; block <= last; ++block) {
+        // The caller holds the inode lease before touching its table record.
+        // Different inode records in this block publish independently.
+        if (shared_record(uint32_t(block)))
+            continue;
+        const auto group = unsigned((block - volume_.first_) / volume_.per_group_);
+        if (auto error = concurrent_.group(concurrent_.context, group))
+            return error;
+    }
+    return 0;
 }
 
 long Mutator::read(uint64_t offset, void* output, size_t count) const {
+    if (auto error = admission(offset, count))
+        return error;
     if (!active_)
         return writer_.reader.read(writer_.reader.context, offset, output, count) ? 0 : -TU_EIO;
     auto* out = static_cast<uint8_t*>(output);
@@ -95,10 +207,19 @@ long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initializ
     if (work_->used == MutationWorkspace::capacity)
         return -TU_E2BIG;
     auto& page = work_->pages[work_->used];
+    const auto descriptor_first = volume_.first_ + 1;
+    const auto descriptor_blocks =
+        (volume_.group_count_ * 32 + volume_.block_bytes_ - 1) / volume_.block_bytes_;
+    if (block < descriptor_first || block - descriptor_first >= descriptor_blocks)
+        if (auto error = admission(uint64_t(block) * volume_.block_bytes_, volume_.block_bytes_))
+            return error;
     if (!initialize &&
         !writer_.reader.read(writer_.reader.context, uint64_t(block) * volume_.block_bytes_,
                              page.data, volume_.block_bytes_))
         return -TU_EIO;
+    if (!initialize && shared_record(block))
+        for (unsigned i = 0; i < volume_.block_bytes_; ++i)
+            page.original[i] = page.data[i];
     page.block = block;
     page.dirty = dirty;
     page.fresh = initialize;
@@ -108,6 +229,8 @@ long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initializ
 }
 
 long Mutator::patch(uint64_t offset, const void* input, size_t count) {
+    if (auto error = admission(offset, count))
+        return error;
     if (offset > volume_.bytes_ || count > volume_.bytes_ - offset)
         return -TU_EIO;
     const auto* source = static_cast<const uint8_t*>(input);
@@ -130,12 +253,17 @@ long Mutator::patch(uint64_t offset, const void* input, size_t count) {
 long Mutator::commit(bool durable) {
     // Retire older overwrite data before publishing allocation, free-space,
     // permission or namespace changes that could expose/reuse those bytes.
-    if (durable && pending_data_) {
+    if (durable && pending()) {
+        const auto through = dirty_epoch();
         if (auto error = writer_.sync(writer_.context))
             return fail(error);
-        pending_data_ = false;
-        ++diagnostics_.fences;
+        cleaned(through);
+        __atomic_add_fetch(&counters().fences, uint64_t(1), __ATOMIC_RELAXED);
     }
+    if (concurrent_.reserve_counts && (block_delta_ || inode_delta_))
+        if (auto error = concurrent_.reserve_counts(concurrent_.context, block_delta_, inode_delta_,
+                                                    reserved_allocation_))
+            return error; // No byte has been published; discard this private edit.
     bool fresh = false;
     for (unsigned i = 0; i < work_->used; ++i)
         fresh |= work_->pages[i].dirty && work_->pages[i].fresh;
@@ -162,13 +290,31 @@ long Mutator::commit(bool durable) {
             }
         } publication{writer_, writer_.begin_edit != nullptr};
 
+        if (pass == 1 && concurrent_.publish_counts && (block_delta_ || inode_delta_))
+            if (auto error = concurrent_.publish_counts(concurrent_.context))
+                return fail(error);
         for (unsigned i = 0; i < work_->used; ++i) {
             const auto& page = work_->pages[i];
             if (page.dirty && page.fresh == (pass == 0)) {
-                ++diagnostics_.committed_pages;
-                if (auto error =
-                        writer_.write(writer_.context, uint64_t(page.block) * volume_.block_bytes_,
-                                      page.data, volume_.block_bytes_))
+                __atomic_add_fetch(&counters().committed_pages, uint64_t(1), __ATOMIC_RELAXED);
+                const auto record = shared_record(page.block);
+                if (concurrent_.group && !page.fresh && record) {
+                    // Packed descriptors and inode records have independent
+                    // owners. Publish whole changed records, not stale neighbors.
+                    for (unsigned at = 0; at < volume_.block_bytes_; at += record) {
+                        bool changed = false;
+                        for (unsigned i = 0; i < record; ++i)
+                            changed |= page.data[at + i] != page.original[at + i];
+                        if (changed)
+                            if (auto error =
+                                    writer_.write(writer_.context,
+                                                  uint64_t(page.block) * volume_.block_bytes_ + at,
+                                                  page.data + at, record))
+                                return fail(error);
+                    }
+                } else if (auto error = writer_.write(writer_.context,
+                                                      uint64_t(page.block) * volume_.block_bytes_,
+                                                      page.data, volume_.block_bytes_))
                     return fail(error);
             }
         }
@@ -176,10 +322,10 @@ long Mutator::commit(bool durable) {
         // This also prevents large truncate/orphan reclamation from filling the cache.
         publication.finish();
         if (pass == 1 && !fresh && !durable && writer_.defer_data) {
-            pending_data_ = true;
-            return 0;
+            mark_pending();
+            return failure();
         }
-        ++diagnostics_.fences;
+        __atomic_add_fetch(&counters().fences, uint64_t(1), __ATOMIC_RELAXED);
         if (auto error = writer_.sync(writer_.context))
             return fail(error);
     }
@@ -199,7 +345,7 @@ long Mutator::open(Writer writer, Workspace& geometry, MutationWorkspace& scratc
     volume_.reader_ = {this, writer.reader.sectors, writer.reader.sector_bytes,
                        [](void* p, uint64_t offset, void* out, size_t bytes) {
                            auto& self = *static_cast<Mutator*>(p);
-                           return !self.failure_ && !self.read(offset, out, bytes);
+                           return !self.failure() && !self.read(offset, out, bytes);
                        }};
     // A successful open establishes a durable unclean epoch before any mutation.
     uint8_t state[2]{};
@@ -212,19 +358,20 @@ long Mutator::open(Writer writer, Workspace& geometry, MutationWorkspace& scratc
 }
 
 long Mutator::sync() {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_)
         return -TU_EINVAL;
+    const auto through = dirty_epoch();
     const auto error = writer_.sync(writer_.context);
     if (!error)
-        pending_data_ = false;
+        cleaned(through);
     return error && error != -TU_EAGAIN ? fail(error) : error;
 }
 
 long Mutator::close() {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_)
         return 0;
     if (auto error = sync())
@@ -239,6 +386,26 @@ long Mutator::close() {
 }
 
 long Mutator::counts(uint32_t group, int blocks, int inodes, int directories) {
+    if (concurrent_.group) {
+        uint8_t descriptor[32];
+        const auto where =
+            uint64_t(volume_.first_ + 1) * volume_.block_bytes_ + uint64_t(group) * 32;
+        if (auto error = read(where, descriptor, sizeof(descriptor)))
+            return error;
+        uint32_t a, b, c;
+        if (!adjusted(u16(descriptor + 12), blocks, volume_.per_group_, a) ||
+            !adjusted(u16(descriptor + 14), inodes, volume_.inodes_per_group_, b) ||
+            !adjusted(u16(descriptor + 16), directories, volume_.inodes_per_group_, c))
+            return -TU_EIO;
+        p16(descriptor + 12, a);
+        p16(descriptor + 14, b);
+        p16(descriptor + 16, c);
+        if (auto error = patch(where, descriptor, sizeof(descriptor)))
+            return error;
+        block_delta_ += blocks;
+        inode_delta_ += inodes;
+        return 0;
+    }
     uint8_t super[20], descriptor[32];
     const auto where = uint64_t(volume_.first_ + 1) * volume_.block_bytes_ + uint64_t(group) * 32;
     if (read(1024, super, sizeof(super)) || read(where, descriptor, sizeof(descriptor)))
@@ -261,6 +428,7 @@ long Mutator::counts(uint32_t group, int blocks, int inodes, int directories) {
 }
 
 long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved) {
+    reserved_allocation_ |= reserved;
     uint8_t super[20];
     if (read(1024, super, sizeof(super)))
         return -TU_EIO;
@@ -268,11 +436,20 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
         return -TU_ENOSPC;
     const auto starting = preferred == allocation_preferred_ ? allocation_group_ : preferred;
     for (unsigned n = 0; n < volume_.group_count_; ++n) {
-        ++diagnostics_.allocation_groups;
+        __atomic_add_fetch(&counters().allocation_groups, uint64_t(1), __ATOMIC_RELAXED);
         const auto group = (starting + n) % volume_.group_count_;
         uint8_t free_count[2];
         const auto descriptor =
             uint64_t(volume_.first_ + 1) * volume_.block_bytes_ + uint64_t(group) * 32;
+        // A full-group hint is observational: do not retain its lease while
+        // searching unrelated groups. A candidate is reread under its lease.
+        if (concurrent_.group) {
+            if (!writer_.reader.read(writer_.reader.context, descriptor + 12, free_count,
+                                     sizeof(free_count)))
+                return -TU_EIO;
+            if (!u16(free_count))
+                continue;
+        }
         if (read(descriptor + 12, free_count, sizeof(free_count)))
             return -TU_EIO;
         if (!u16(free_count))
@@ -294,7 +471,7 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
             const auto remaining = limit - scan;
             const auto width = span < remaining ? span : remaining;
             const auto mask = unsigned((~bits[bit_at / 8] >> (bit_at % 8)) & ((1u << width) - 1));
-            diagnostics_.allocation_bits += width;
+            __atomic_add_fetch(&counters().allocation_bits, uint64_t(width), __ATOMIC_RELAXED);
             scan += width;
             if (!mask)
                 continue;
@@ -439,8 +616,8 @@ long Mutator::ensure(Inode& node, uint64_t logical, uint32_t& result, bool reser
 
 long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t bytes,
                     uint32_t now, bool reserved, bool synchronous) {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_ || (!source && bytes))
         return -TU_EINVAL;
     if ((original.mode & TU_S_IFMT) != TU_S_IFREG)
@@ -555,8 +732,8 @@ long Mutator::trim(Inode& node, uint32_t& block, unsigned depth, uint64_t base, 
 }
 
 long Mutator::truncate(Inode& original, uint64_t size, uint32_t now) {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_ || (original.mode & TU_S_IFMT) != TU_S_IFREG)
         return -TU_EINVAL;
     if (original.flags & ~0xc0u)
@@ -639,7 +816,7 @@ unsigned file_type(uint16_t mode) {
 long Mutator::allocate_inode(const Inode& parent, Inode& node) {
     const auto preferred = (parent.number - 1) / volume_.inodes_per_group_;
     for (unsigned n = 0; n < volume_.group_count_; ++n) {
-        ++diagnostics_.allocation_groups;
+        __atomic_add_fetch(&counters().allocation_groups, uint64_t(1), __ATOMIC_RELAXED);
         const auto group = (preferred + n) % volume_.group_count_;
         const auto start = group * volume_.inodes_per_group_;
         const auto limit = start + volume_.inodes_per_group_ < volume_.inodes_
@@ -813,8 +990,8 @@ long Mutator::directory_empty(const Inode& node) const {
 
 long Mutator::create(Inode& parent, const char* name, uint16_t mode, uint32_t uid, uint32_t gid,
                      uint32_t now, Inode& output, const char* target, unsigned umask) {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_ || uid == UINT32_MAX || gid == UINT32_MAX)
         return -TU_EINVAL;
     const auto type = mode & TU_S_IFMT;
@@ -908,8 +1085,8 @@ long Mutator::create(Inode& parent, const char* name, uint16_t mode, uint32_t ui
 }
 
 long Mutator::link(Inode& parent, const char* name, Inode& original, uint32_t now) {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_)
         return -TU_EINVAL;
     if ((original.mode & TU_S_IFMT) == TU_S_IFDIR)
@@ -937,8 +1114,8 @@ long Mutator::link(Inode& parent, const char* name, Inode& original, uint32_t no
 
 long Mutator::unlink(Inode& parent, const char* name, Inode& original, bool directory,
                      uint32_t now) {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_)
         return -TU_EINVAL;
     if (name_size(name) < 0)
@@ -977,8 +1154,8 @@ long Mutator::unlink(Inode& parent, const char* name, Inode& original, bool dire
 
 long Mutator::rename(Inode& from, const char* old_name, Inode& to, const char* new_name,
                      Inode& original, Inode& replaced, uint32_t now) {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_)
         return -TU_EINVAL;
     if (auto e = name_size(old_name); e < 0)
@@ -1104,8 +1281,8 @@ long Mutator::release_attribute(uint32_t block) {
 }
 
 long Mutator::drop(Inode& original, uint32_t now) {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_ || original.links || original.number < 11)
         return -TU_EINVAL;
     bool again;
@@ -1337,8 +1514,8 @@ long Mutator::store_acls(Inode& node) {
 }
 
 long Mutator::acl(Inode& original, bool defaults, const security::PosixAcl& acl, uint32_t now) {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_ || !acl.valid())
         return -TU_EINVAL;
     if ((original.mode & TU_S_IFMT) == TU_S_IFLNK ||
@@ -1369,8 +1546,8 @@ long Mutator::acl(Inode& original, bool defaults, const security::PosixAcl& acl,
 
 long Mutator::metadata(Inode& original, uint16_t mode, uint32_t uid, uint32_t gid, uint32_t atime,
                        uint32_t mtime, uint32_t now) {
-    if (failure_)
-        return failure_;
+    if (auto error = failure())
+        return error;
     if (!mounted_ || active_ || uid == UINT32_MAX || gid == UINT32_MAX ||
         (mode & TU_S_IFMT) != (original.mode & TU_S_IFMT))
         return -TU_EINVAL;

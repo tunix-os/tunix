@@ -106,7 +106,9 @@ void await_sleep(Thread& task) {
 void rw_tests(unsigned cpus) {
     RwProbe probe;
     unsigned token;
-    check(probe.lock.lock_shared(token));
+    check(probe.lock.try_lock());
+    probe.lock.unlock();
+    check(probe.lock.lock_shared(token) && !probe.lock.try_lock());
     auto* reader = create(
         [](void* p) {
             auto& probe = *static_cast<RwProbe*>(p);
@@ -130,6 +132,7 @@ void rw_tests(unsigned cpus) {
         },
         &probe, {cpus - 1});
     check(writer);
+    check(!probe.lock.try_lock());
     await_sleep(*writer); // Writer registration must precede the late reader.
     auto* late = create(
         [](void* p) {

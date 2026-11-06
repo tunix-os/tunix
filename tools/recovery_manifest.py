@@ -34,7 +34,7 @@ def entries(shell, include_bash=False):
                 raise ValueError(f'duplicate recovery path: {path}')
             result[path] = (kind, source[1])
     if shell == 'busybox':
-        for name in ['busybox', *busybox_manifest.applets()]:
+        for name in ['busybox', *busybox_manifest.aliases()]:
             path = 'bin/' + name
             if path in result:
                 raise ValueError(f'BusyBox shadows recovery entry: {path}')

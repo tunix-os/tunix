@@ -292,7 +292,7 @@ Thread* shared_take() {
     {
         SharedGuard guard(d);
         sched::SharedTask* selected;
-        shared_check(d.policy.begin(cpu, shared_time(d), TUNIX_SCHED_PROTECT_NS, selected));
+        shared_check(d.policy.begin(cpu, shared_time(d), tuning::get(tuning::scheduler_protection), selected));
         t = shared_thread(selected);
         if (t) {
             shared_mobile(d, *t, false);

@@ -1,0 +1,63 @@
+# Runtime tuning
+
+`sysctl` reads and changes bounded native controls without rebuilding Tunix.
+`sysctl -d -a` lists the kernel catalog with units, bounds, boot defaults and
+current generation. `sysctl -n NAME` prints only the value; `sysctl NAME=VALUE`
+changes it and prints readback. Values are unsigned decimal. Settings are volatile:
+reboot restores kernel defaults and provider restart restores service defaults.
+
+| Control | Default; range | Application boundary |
+| --- | --- | --- |
+| `vm.file_cache_pages` | 1024; 32–1984 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
+| `vm.readahead_pages` | 16; 0–16 pages | New physical-cache speculative windows; zero disables new automatic windows |
+| `vm.writeback_pages` | 128; 1–128 pages | Background writeback batch; explicit sync retains full drain semantics |
+| `vm.dirty_percent` | 50; 25–75 percent | Per-backing publication admission; the global progress reserve remains enforced |
+| `kern.sched.protect_ns` | Build default 50000; 0–1000000000 ns | Next EEVDF dispatch; does not switch scheduler family or alter a running request |
+| `vm.ext2_peak_publishers` | Read-only, initially 0 | Boot-long maximum of simultaneous ext2 publication leases |
+| `net.worker_batch` | 16; 1–64 items | Network owner checkpoint barrier, then next worker iteration |
+
+Residency is a policy ceiling, not a memory reservation. Pinned pages, dirty-state
+retirement and the global cache budget can prevent immediate admission. Lowering a
+limit does not discard data or revoke existing authority. Already queued readahead
+may finish after disabling it. Network batching bounds selected command/owner
+queues, not every device or protocol loop.
+
+## Authority and API
+
+`<tunix/sysctl.h>` defines versioned READ, WRITE and NEXT requests. Kernel reads
+require an unconfined process; writes additionally require effective UID zero.
+Unknown names return ENOENT, invalid values ERANGE, stale nonzero generations
+EAGAIN. A zero write generation selects an unconditional update. Initialize a fresh
+request for each operation: returned flags and metadata are output, not inputs.
+NEXT starts with cursor zero and returns ENOENT after the final entry.
+
+Kernel generations cover configuration updates across the catalog; read-only
+observations may advance independently. Service generations belong to the
+selected provider's configuration. A successful update followed by failed user
+copyout can have taken effect; read back before deciding whether to retry. This is
+not a transactional multi-setting API. Runtime controls cannot enable unsupported
+CPU instructions or bypass a subsystem's fixed safety limits.
+
+Service tuning uses TU_NET_TUNING on existing network-management descriptors.
+INSPECT permits reads; CONFIGURE and descriptor write rights permit updates.
+Provider incarnation and attenuation remain enforced, including in confinement
+when a descriptor has been explicitly delegated. The command uses the caller's
+process-bound network context. `net.*` is not a kernel-global registry, and kernel
+`-a` does not enumerate service instances. Use `sysctl -d net.worker_batch` for
+the current provider. Address configuration and tuning share a generation, so
+concurrent administrators must refresh after EAGAIN.
+
+The native interface does not implement Linux numeric sysctl or BSD sysctlbyname.
+Single-key legacy read queries can still use BusyBox's file-based applet in an
+opted-in compatibility namespace. Native writes never fall back to compatibility
+files. See [compatibility views](observation-compatibility.md).
+
+## Benchmarking
+
+`make benchmark-storage STORAGE_BENCH_SYSCTL="vm.readahead_pages=0 vm.dirty_percent=50"`
+sets controls through the installed command before the benchmark, checks readback,
+and records the catalog beside serial timings. Reuse the same built image for
+comparisons; run VMs sequentially with the documented affinity and no concurrent
+builds. Keep command JSON, actual settings and source/image hashes with results.
+See [storage benchmarks](storage-benchmark.md). A larger budget is not necessarily
+faster: compare latency, throughput and contention, not only total completion time.

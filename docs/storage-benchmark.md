@@ -196,3 +196,47 @@ counts as hardware I/O counts. The fixtures report zero fill errors and pressure
 filesystem checks and exact readback passed, including concurrent files and
 changed-pattern overwrite. These remain virtual-device samples, not hardware or
 Linux/FreeBSD comparisons.
+
+
+### V7 initial runtime-controlled samples (2026-11-05)
+
+`build/storage-v7-batch-{ahci,nvme}` records pinned two-vCPU runs with native
+`vm.readahead_pages=16` readback and the complete kernel control catalog. These
+include bounded demand warming and GPR-only RAM copies, before finer filesystem
+locking. AHCI 8MiB write+fsync was 42.4–42.6ms and read/verify 27.9–32.9ms;
+NVMe write+fsync was 34.0–36.0ms and read/verify 26.8–27.3ms. Each run verified
+persisted bytes and passed independent e2fsck. These small samples do not establish
+performance parity or recover V5's read results; retain them as an intermediate
+checkpoint, not a completed V7 performance claim.
+
+Use `STORAGE_BENCH_SYSCTL="vm.readahead_pages=0 vm.dirty_percent=50"` to select
+runtime settings before measurement. The command checks readback, and serial output
+records actual values, bounds and generations. See [runtime tuning](runtime-tuning.md).
+
+### V7 final concurrency samples
+
+`build/storage-v7-final-{ahci,nvme}` retains sequential pinned two-vCPU runs,
+settings, affinity and exact persisted-byte/e2fsck checks. These include independent
+ext2 mutation sessions, shared publication credits, deferred overwrite epochs and
+logical layout-window reuse. All times include the same byte verification as V6.
+
+| 8-MiB fresh-file sample | AHCI | NVMe |
+| --- | --- | --- |
+| Write plus fsync | 54.7--55.4 ms | 45.1--45.4 ms |
+| Read/verify passes | 28.6--33.2 ms | 24.1--26.3 ms |
+
+NVMe reads improved relative to the V6 samples, but fresh-file writes regressed
+on both transports. Per-operation staging, group admission and publication
+coordination have costs; these samples do not isolate their individual contribution.
+Do not describe V7 as an across-the-board throughput improvement. AHCI's
+`build/storage-v7-final-ahci-tuned` repeats the workload with
+`vm.file_cache_pages=1984` instead of 1024 (readahead remains 16): writes took
+54.6--54.7 ms and reads 29.7--32.9 ms. Increasing residency alone did not resolve
+the regression. Runtime controls now permit further comparisons without special
+kernel builds.
+
+The live publication peak was one in these small-file fixtures. They do not prove
+parallel scaling across allocation groups; the separate forced-overlap host test
+and live shared-credit test qualify the mechanism. Wider independent-group
+workloads and profiling the write regression remain performance follow-up work.
+These are virtual-device measurements, not native hardware qualification.

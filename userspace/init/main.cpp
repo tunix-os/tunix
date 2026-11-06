@@ -66,6 +66,7 @@ extern "C" void resource_tests();
 extern "C" void sysv_message_tests();
 extern "C" void posix_queue_tests();
 extern "C" void named_memory_tests();
+extern "C" void tuning_tests();
 extern "C" void sysv_memory_tests();
 extern "C" void wait_tests();
 extern "C" void sync_benchmarks();
@@ -1667,6 +1668,7 @@ extern "C" int main(int argc, char** argv, char**) {
         check(write(1, reinterpret_cast<void*>(0xffff800000000000ull), 8) == -1 && errno == EFAULT,
               "kernel pointer rejection");
         check(tunix_syscall6(9999, 0, 0, 0, 0, 0, 0) == -ENOSYS, "unknown syscall");
+        tuning_tests();
         libc_string_tests();
         libc_expansion_tests();
         libc_io_tests();

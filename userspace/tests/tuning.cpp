@@ -1,0 +1,97 @@
+#include <tunix/capability.h>
+#include <tunix.h>
+#include <tunix/sysctl.h>
+#include <stdio.h>
+#include <sys/mman.h>
+#include <string.h>
+#if TUNIX_SELF_TESTS
+namespace {
+void check(bool value) {
+    if (!value) {
+        printf("runtime-tuning: FAILED errno=%d\n", errno);
+        _exit(97);
+    }
+}
+
+tunix_sysctl_request request(unsigned operation, const char* name) {
+    tunix_sysctl_request r{};
+    r.version = TUNIX_SYSCTL_VERSION;
+    r.bytes = sizeof(r);
+    r.operation = operation;
+    strcpy(r.name, name);
+    return r;
+}
+}
+
+extern "C" void tuning_tests() {
+    auto r = request(TU_SYSCTL_READ, "vm.readahead_pages");
+    check(!tunix_sysctl(&r) && r.maximum == 16 && !strcmp(r.unit, "pages"));
+    const auto original = r.value, generation = r.generation;
+    r = request(TU_SYSCTL_WRITE, "vm.readahead_pages");
+    r.value = 0;
+    r.generation = generation;
+    check(!tunix_sysctl(&r) && !r.value && r.generation > generation);
+    r = request(TU_SYSCTL_WRITE, "vm.readahead_pages");
+    r.value = original;
+    r.generation = generation;
+    check(tunix_sysctl(&r) == -1 && errno == EAGAIN);
+    r.generation = 0;
+    r.value = 17;
+    check(tunix_sysctl(&r) == -1 && errno == ERANGE);
+    r.value = original;
+    check(!tunix_sysctl(&r));
+    r = request(TU_SYSCTL_WRITE, "vm.ext2_peak_publishers");
+    check(tunix_sysctl(&r) == -1 && errno == EPERM);
+    auto* protected_request = static_cast<tunix_sysctl_request*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(protected_request != MAP_FAILED);
+    *protected_request = request(TU_SYSCTL_WRITE, "vm.readahead_pages");
+    protected_request->value = 0;
+    check(!mprotect(protected_request, 4096, PROT_READ));
+    check(tunix_sysctl(protected_request) == -1 && errno == EFAULT);
+    r = request(TU_SYSCTL_READ, "vm.readahead_pages");
+    check(!tunix_sysctl(&r) && !r.value);
+    check(!munmap(protected_request, 4096));
+    r = request(TU_SYSCTL_WRITE, "vm.readahead_pages");
+    r.value = original;
+    check(!tunix_sysctl(&r));
+    uint64_t cursor = 0;
+    unsigned count = 0;
+    for (;;) {
+        r = request(TU_SYSCTL_NEXT, "");
+        r.cursor = cursor;
+        if (tunix_sysctl(&r)) {
+            check(errno == ENOENT);
+            break;
+        }
+        check(r.cursor > cursor && r.name[0] && r.minimum <= r.value && r.value <= r.maximum);
+        cursor = r.cursor;
+        ++count;
+    }
+    check(count >= 5);
+    for (unsigned confined = 0; confined < 2; ++confined) {
+        const auto child = fork();
+        check(child >= 0);
+        if (!child) {
+            if (confined)
+                check(!tunix_cap_enter());
+            else
+                check(!setuid(1001));
+            r = request(TU_SYSCTL_WRITE, "vm.readahead_pages");
+            r.value = original;
+            check(tunix_sysctl(&r) == -1 && errno == EPERM);
+            r = request(TU_SYSCTL_READ, "vm.readahead_pages");
+            if (confined)
+                check(tunix_sysctl(&r) == -1 && errno == EPERM);
+            else
+                check(!tunix_sysctl(&r));
+            _exit(0);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && !status);
+    }
+    puts("userspace: runtime sysctl bounds, generation, authority and readback passed");
+}
+#else
+extern "C" void tuning_tests() {}
+#endif

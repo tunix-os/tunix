@@ -89,6 +89,7 @@ private:
 class RwLock {
 public:
     bool lock();
+    bool try_lock(); ///< Nonblocking exclusive admission; respects queued writers.
     void unlock();
     /// Acquire a read lease and return the token needed for migration-safe release.
     bool lock_shared(unsigned& token);

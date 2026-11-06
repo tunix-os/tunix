@@ -12,6 +12,7 @@ extern "C" long __tunix_native_read(int fd, void*, size_t n) {
     assert(fd == 17 && n == 9);
     return -TU_EINTR;
 }
+
 extern "C" long __tunix_native_write(int fd, const void*, size_t n) {
     assert(fd == 18 && n == 7);
     return 3;
@@ -47,6 +48,20 @@ int main() {
     put(84, 4, 4);
     put(88, 2, 4);
     assert(tunix::elf::shadow_stack_property(file, sizeof(file), 0, 1, 56));
+    // Lazy executable readers must fail closed at every source-I/O boundary.
+    for (unsigned failure = 0; failure <= 4; ++failure) {
+        unsigned reads = 0;
+        const auto valid = tunix::elf::shadow_stack_property_read(
+            [&](uint64_t offset, void* output, size_t size) {
+                assert(offset <= sizeof(file) && size <= sizeof(file) - offset);
+                if (reads++ == failure)
+                    return false;
+                memcpy(output, file + offset, size);
+                return true;
+            },
+            sizeof(file), 0, 1, 56);
+        assert(valid == (failure == 4));
+    }
     for (unsigned length = 0; length < 96; ++length)
         assert(!tunix::elf::shadow_stack_property(file, length, 0, 1, 56));
     for (auto offset : {0u, 8u, 32u, 64u, 68u, 72u, 76u, 80u, 84u, 88u}) {

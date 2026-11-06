@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as temporary:
     target = directory / 'bin'
     target.mkdir()
     busybox_manifest.install(source, target)
-    names = ['busybox', *busybox_manifest.applets()]
+    names = ['busybox', *busybox_manifest.aliases()]
     assert sorted(p.name for p in target.iterdir()) == sorted(names)
     inode = (target / 'busybox').stat().st_ino
     for name in names:

@@ -524,10 +524,11 @@ class Runtime {
                         timer_late_max = late;
                 }
 #endif
+                const auto worker_batch = __atomic_load_n(&runtime.worker_batch_, __ATOMIC_ACQUIRE);
                 bool work = false;
                 socket::Message* command = nullptr;
-                for (unsigned budget = 0; budget < 16 && runtime.commands_[index].pop(command);
-                     ++budget) {
+                for (unsigned budget = 0;
+                     budget < worker_batch && runtime.commands_[index].pop(command); ++budget) {
                     auto run = [&](socket::Message& m) {
                         socket_request(m);
                         publish(m);
@@ -542,7 +543,8 @@ class Runtime {
                 }
                 for (unsigned from = 0; from < runtime.worker_count_; ++from) {
                     Delivery<Pool> input;
-                    for (unsigned budget = 0; budget < 16 && runtime.input_[from][index].pop(input);
+                    for (unsigned budget = 0;
+                         budget < worker_batch && runtime.input_[from][index].pop(input);
                          ++budget) {
                         socket::Message message;
                         server.input(input, message);
@@ -551,7 +553,8 @@ class Runtime {
                     }
                     TcpInput stream;
                     for (unsigned budget = 0;
-                         budget < 16 && runtime.tcp_input_[from][index].pop(stream); ++budget) {
+                         budget < worker_batch && runtime.tcp_input_[from][index].pop(stream);
+                         ++budget) {
                         internet::IPv4 ip;
                         ip.source = stream.tuple.peer;
                         ip.destination = stream.tuple.local;
@@ -569,7 +572,8 @@ class Runtime {
                     }
                     Error error;
                     for (unsigned budget = 0;
-                         budget < 16 && runtime.errors_[from][index].pop(error); ++budget) {
+                         budget < worker_batch && runtime.errors_[from][index].pop(error);
+                         ++budget) {
                         socket::Message message;
                         if (error.protocol == 6)
                             streams.error(error.endpoint,
@@ -584,7 +588,8 @@ class Runtime {
                     }
                     FrameInput frame;
                     for (unsigned budget = 0;
-                         budget < 16 && runtime.frames_[from][index].pop(frame); ++budget) {
+                         budget < worker_batch && runtime.frames_[from][index].pop(frame);
+                         ++budget) {
                         if (frame.interface >= runtime.count_ || !links[frame.interface].internet)
                             fatal();
                         auto* internet = links[frame.interface].internet;
@@ -819,6 +824,7 @@ class Runtime {
     const uint32_t fragment_seed_ = arc4random();
     management::Configuration configuration_;
     uint64_t configuration_generation_ = 1, recovery_fence_{};
+    unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
     uint64_t configuration_phase_{}, configuration_serial_{};
     uint64_t configuration_ack_[16]{};
     uint64_t macs_[2]{};
@@ -907,6 +913,64 @@ class Runtime {
         if (m.version != TUNIX_NET_VERSION || m.size != sizeof(m) || m.flags || m.reserved ||
             m.count > 64 || m.provider != request.incarnation) {
             result.error = EINVAL;
+            return;
+        }
+        if (m.operation == TU_NET_TUNING) {
+            auto& t = m.tuning;
+            if (m.count || m.cursor || t.version != TUNIX_SYSCTL_VERSION || t.bytes != sizeof(t) ||
+                t.flags || t.reserved[0] || t.reserved[1] || !memchr(t.name, 0, sizeof(t.name)) ||
+                t.operation < TU_SYSCTL_READ || t.operation > TU_SYSCTL_NEXT) {
+                result.error = EINVAL;
+                return;
+            }
+            const auto operation = t.operation;
+            if ((operation == TU_SYSCTL_NEXT && t.cursor) ||
+                (operation != TU_SYSCTL_NEXT && strcmp(t.name, "net.worker_batch"))) {
+                result.error = ENOENT;
+                return;
+            }
+            if (operation != TU_SYSCTL_NEXT && t.cursor) {
+                result.error = EINVAL;
+                return;
+            }
+            if (operation == TU_SYSCTL_WRITE) {
+                if (!(request.argument[0] & TUNIX_NET_CONFIGURE)) {
+                    result.error = EPERM;
+                    return;
+                }
+                if (m.generation != configuration_generation_ ||
+                    (t.generation && t.generation != configuration_generation_)) {
+                    result.error = EAGAIN;
+                    return;
+                }
+                if (!t.value || t.value > 64) {
+                    result.error = ERANGE;
+                    return;
+                }
+                if (configuration_generation_ == UINT64_MAX) {
+                    result.error = EOVERFLOW;
+                    return;
+                }
+                configuration_phase(1);
+                __atomic_store_n(&worker_batch_, unsigned(t.value), __ATOMIC_RELEASE);
+                ++configuration_generation_;
+                configuration_phase(0);
+            }
+            t = {};
+            t.version = TUNIX_SYSCTL_VERSION;
+            t.bytes = sizeof(t);
+            t.operation = operation;
+            t.flags = TU_SYSCTL_WRITABLE;
+            t.cursor = operation == TU_SYSCTL_NEXT ? 1 : 0;
+            t.generation = configuration_generation_;
+            t.value = worker_batch_;
+            t.minimum = 1;
+            t.maximum = 64;
+            t.initial = 16;
+            strcpy(t.name, "net.worker_batch");
+            strcpy(t.unit, "items");
+            m.generation = configuration_generation_;
+            result.payload_bytes = sizeof(m);
             return;
         }
         if (m.generation && m.generation != configuration_generation_) {

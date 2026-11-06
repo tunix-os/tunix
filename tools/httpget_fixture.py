@@ -49,10 +49,10 @@ def server():
         instance.server_close()
         thread.join()
 
-def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0):
+def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=()):
     def command(line, expected=None):
         start = len(serial.read_bytes())
-        mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7'}
+        mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7', '=': 'equal', '_': 'shift-minus'}
         for char in line:
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + mapping.get(char, char) + ' 10'})])
             time.sleep(.025)
@@ -68,7 +68,12 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0):
                 return text
             time.sleep(.025)
         raise RuntimeError('HTTP guest command timeout: ' + line)
+    for setting in sysctls:
+        name, value = setting.split('=', 1)
+        command('sysctl ' + setting, name + ' = ' + str(int(value)))
     if storage:
+        # Record actual bounds/generations beside timings, including defaults.
+        command('sysctl -d -a', 'vm.file_cache_pages =')
         command('fsbench /home/bench 8', 'fsbench: verified')
         command('fsbench /home/bench2 8', 'fsbench: verified')
         command('fsbench /home/overwrite 2 overwrite', 'fsbench: verified')
@@ -76,6 +81,7 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0):
         assert result.count('fsbench: verified') == 2, result
         if storage_large:
             command(f'fsbench /home/large {storage_large}', 'fsbench: verified')
+        command('sysctl vm.ext2_peak_publishers', 'vm.ext2_peak_publishers =')
         # Each fsbench already fsyncs before reporting verified; BusyBox sync
         # is not in the reviewed applet set.
         return

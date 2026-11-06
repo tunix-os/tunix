@@ -17,10 +17,15 @@ def applets():
     return names
 
 
+def aliases():
+    """Native sysctl owns /bin/sysctl; BusyBox retains its compatibility applet."""
+    return [name for name in applets() if name != "sysctl"]
+
+
 def install(program, directory):
     """Only populate a fresh staging directory; refuse every destination conflict."""
     directory = Path(directory)
-    names = ['busybox', *applets()]
+    names = ['busybox', *aliases()]
     if any(os.path.lexists(directory / name) for name in names):
         raise ValueError('BusyBox installation destination already exists')
     target = directory / 'busybox'
@@ -35,7 +40,7 @@ def main():
     parser.add_argument('--header', type=Path, required=True)
     args = parser.parse_args()
     args.header.parent.mkdir(parents=True, exist_ok=True)
-    args.header.write_text(''.join('"' + name + '",\n' for name in ['busybox', *applets()]))
+    args.header.write_text(''.join('"' + name + '",\n' for name in ['busybox', *aliases()]))
 
 
 if __name__ == '__main__':

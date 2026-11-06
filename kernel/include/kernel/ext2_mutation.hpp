@@ -2,7 +2,8 @@
 #include <kernel/ext2.hpp>
 
 namespace kernel::ext2 {
-// The caller owns an exclusive writable media epoch and serializes mutations.
+// The caller owns a writable media epoch and either serializes this Mutator or
+// creates operation-local sessions with explicit inode/group admission.
 // write updates the coherent byte store; sync is its durability barrier. Once a
 // write fails, poison must retain admission/backing and prohibit further use.
 using Writer = partition::Writer;
@@ -15,6 +16,8 @@ struct MutationWorkspace {
         bool dirty;
         bool fresh; ///< Unreachable newly allocated block: persist before metadata publication.
         uint8_t data[4096];
+        /// Private baseline; packed metadata publishes whole changed records.
+        uint8_t original[4096];
     } pages[capacity];
 
     struct HashEntry {
@@ -40,12 +43,51 @@ public:
         uint64_t allocation_groups = 0, allocation_bits = 0, committed_pages = 0, fences = 0;
     };
 
-    /// Serialized by the same filesystem I/O guard as mutations; no reset.
+    /// Mount-wide atomic samples; individual counters need not share an instant.
     Diagnostics diagnostics() const {
-        return diagnostics_;
+        const auto& counters = parent_ ? parent_->diagnostics_ : diagnostics_;
+        return {__atomic_load_n(&counters.allocation_groups, __ATOMIC_RELAXED),
+                __atomic_load_n(&counters.allocation_bits, __ATOMIC_RELAXED),
+                __atomic_load_n(&counters.committed_pages, __ATOMIC_RELAXED),
+                __atomic_load_n(&counters.fences, __ATOMIC_RELAXED)};
     }
 
     long open(Writer, Workspace&, MutationWorkspace&);
+
+    /** An operation owns its scratch and group leases until its final fence.
+     * group() acquires ascending group IDs or requests a restart before accessing
+     * a lower unheld group. Accounting reserves global deltas before publication;
+     * publish_counts() merges the latest reserved totals, never a stale snapshot.
+     * No callback may expose staged bytes on a failed preparation. */
+    struct Concurrency {
+        void* context = nullptr;
+        long (*group)(void*, unsigned) = nullptr;
+        long (*reserve_counts)(void*, int blocks, int inodes, bool reserved) = nullptr;
+        long (*publish_counts)(void*) = nullptr;
+    };
+
+    /** Initialize borrowed operation state; the parent and scratch must outlive it.
+     * The caller holds the target inode admission before acquiring group leases.
+     * Mount sync/close and structural changes require exclusive lifecycle admission;
+     * an operation does not independently own or close the mount. */
+    long session(Mutator& destination, Writer, MutationWorkspace&, Concurrency);
+
+    unsigned groups() const {
+        return volume_.group_count_;
+    }
+
+    unsigned inode_group(uint32_t inode) const {
+        return (inode - 1) / volume_.inodes_per_group_;
+    }
+
+    uint32_t blocks() const {
+        return volume_.blocks_;
+    }
+
+    uint32_t inodes() const {
+        return volume_.inodes_;
+    }
+
     long sync();
     long close();
 
@@ -74,11 +116,24 @@ public:
 private:
     class Edit;
     Diagnostics diagnostics_{};
+    Mutator* parent_ = nullptr;
+    Concurrency concurrent_{};
+    int block_delta_ = 0, inode_delta_ = 0;
+    bool reserved_allocation_ = false;
+    long admission(uint64_t offset, size_t bytes) const;
+    unsigned shared_record(uint32_t block) const;
+    long failure() const;
+    void mark_pending();
+    void cleaned(uint64_t);
+    uint64_t dirty_epoch() const;
+    bool pending() const;
+    Diagnostics& counters();
     Volume volume_;
     Writer writer_{};
     MutationWorkspace* work_ = nullptr;
     long failure_ = 0;
-    bool mounted_ = false, active_ = false, pending_data_ = false;
+    bool mounted_ = false, active_ = false;
+    uint64_t dirty_epoch_ = 0, clean_epoch_ = 0;
     uint32_t allocation_group_ = 0, allocation_preferred_ = UINT32_MAX;
     uint32_t allocation_hint_[group_limit]{}; // Advisory only; bitmap always revalidated.
     long read(uint64_t, void*, size_t) const;

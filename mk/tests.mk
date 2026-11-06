@@ -2317,7 +2317,7 @@ $(BUILD_DIR)/tests/fsbench: userspace/tools/fsbench.cpp
 .PHONY: benchmark-storage
 benchmark-storage: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),ahci)
 benchmark-storage: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(foreach setting,$(STORAGE_BENCH_SYSCTL),--sysctl "$(setting)") $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
 
 .PHONY: test-storage-metrics
 test: test-storage-metrics
@@ -2339,3 +2339,12 @@ test-file-layout: $(BUILD_DIR)/tests/file_layout_test
 $(BUILD_DIR)/tests/file_layout_test: tests/file_layout_test.cpp kernel/include/kernel/file_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"
+
+.PHONY: test-ext2-concurrency
+test: test-ext2-concurrency
+test-ext2-concurrency: test-ext2 $(BUILD_DIR)/tests/ext2_concurrency_test
+	timeout 120 "$(BUILD_DIR)/tests/ext2_concurrency_test" "$(BUILD_DIR)/tests/ext2/1024/ext2.raw" "$(BUILD_DIR)/tests/ext2/1024/concurrent.raw"
+	e2fsck -fn "$(BUILD_DIR)/tests/ext2/1024/concurrent.raw"
+$(BUILD_DIR)/tests/ext2_concurrency_test: tests/ext2_concurrency_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2_concurrency.hpp kernel/include/kernel/ext2_mutation.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_concurrency_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp -o "$@"

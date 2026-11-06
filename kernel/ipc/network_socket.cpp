@@ -683,10 +683,11 @@ long management_request(int descriptor, uintptr_t address) {
         return -TU_EFAULT;
     if (input->version != TUNIX_NET_VERSION || input->size != sizeof(*input) || input->flags ||
         input->reserved || input->count > 64 || input->operation < TU_NET_SNAPSHOT ||
-        input->operation > TU_NET_FLUSH_NEIGHBORS)
+        input->operation > TU_NET_TUNING)
         return -TU_EINVAL;
     const bool mutation =
-        input->operation == TU_NET_REPLACE || input->operation == TU_NET_FLUSH_NEIGHBORS;
+        input->operation == TU_NET_REPLACE || input->operation == TU_NET_FLUSH_NEIGHBORS ||
+        (input->operation == TU_NET_TUNING && input->tuning.operation == TU_SYSCTL_WRITE);
     vfs::File* file = nullptr;
     auto result =
         vfs::get(*process.files, descriptor, TU_RIGHT_READ | (mutation ? TU_RIGHT_WRITE : 0), file);

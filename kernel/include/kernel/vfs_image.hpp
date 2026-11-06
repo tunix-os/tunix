@@ -13,8 +13,9 @@ struct ImageMetadata {
 };
 
 /**
- * Immutable ELF bytes. Embedded spans are trusted boot-long storage; copied
- * spans retain their source path/media lease through final VM/descriptor release.
+ * Immutable ELF source. Embedded spans are boot-long storage; disk executables
+ * retain an inode image lease and read pages lazily. O_IMAGE snapshots stay copied.
+ * data() may be null for a nonempty lazy source; use read() outside VM locks.
  */
 class Image {
 public:
@@ -34,6 +35,9 @@ public:
     const uint8_t* data() const {
         return data_;
     }
+
+    /** Fallible source read; never call with VM topology or backend locks held. */
+    long read(uint64_t offset, void* output, size_t bytes) const;
 
     size_t size() const {
         return bytes_;
