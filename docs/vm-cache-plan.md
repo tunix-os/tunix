@@ -4,6 +4,16 @@ Approved scope: build a shared kernel VM/page-cache and writeback foundation,
 then adapt ext2 and FAT32. V0--V14 are complete; remaining limits and measured results are recorded below.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
+## Direction after V14
+
+The [project priorities](design.md#project-priorities) favor Linux-style desktop
+performance and practical low-overhead security. V15 is approved to separate
+in-memory publication from persistence, buffer ordinary data/metadata updates,
+merge canonical writeback and synchronize explicitly. Stronger per-edit fences
+below record V0--V14 behavior, not requirements to carry into V15. Preserve live
+coherence, permissions, DMA lifetime and truthful synchronization/error reporting;
+accept ordinary unjournaled crash limitations. V15 implementation is still pending.
+
 ## Architecture and contracts
 
 Ordinary reads/writes and future file-backed faults share one authoritative

@@ -2,6 +2,10 @@
 
 This document records canonical file-page ownership, regular-file mappings,
 range I/O and writeback. The implementation plan is in `docs/vm-cache-plan.md`.
+The [project priorities](design.md#project-priorities) guide future changes:
+current persistence fences are implementation contracts, not a maximum-durability
+objective. V15 will revise them toward Linux-style buffered I/O; the behavior
+below remains current until that work is implemented.
 
 ## Identity and authority
 
@@ -405,7 +409,9 @@ the whole output. The one-page backend callback remains available for filesystem
 that cannot expose a whole physical run; demand warming consumes the common range.
 
 `Source::prepare_write` is shared by ext2 and FAT32. Overwrites retain canonical
-pages. Growth and hole filling retire only affected layouts, including a former
+pages, warming cold runs in bounded batches with single-page demand fallback.
+Full overwrites still preserve old data during preparation; they do not yet have
+a no-read replacement contract. Growth and hole filling retire only affected layouts, including a former
 EOF tail exposed by sparse extension. Earlier pages remain resident. Failed
 preparation can have retired a prefix but does not discard dirty bytes or allocate
 storage. The caller copies input before admission, performs its transactional

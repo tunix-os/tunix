@@ -1,5 +1,42 @@
 # Kernel design
 
+## Project priorities
+
+Tunix targets standard desktop systems with fast consumer-grade x86 hardware:
+for example, a Ryzen 9950X, PCIe Gen 5 SSD and 64 GiB of DDR5-6000 RAM. It aims
+for scalability, performance, practical security and deliberate use of modern
+CPU extensions. It is not a mission-critical or maximum-assurance OS.
+
+Its monolithic/microkernel/exokernel hybrid is an architectural experiment:
+can IOMMU-backed device isolation, shared-memory IPC and qualified WAITPKG/MWAITX
+waits bring userspace service performance closer to monolithic designs?
+UINTR and FRED are potential future experiments, not implemented performance
+claims. VFS, filesystems, page cache, block drivers and other syscall-heavy,
+performance-critical machinery deliberately remain in kernelspace.
+
+Service isolation and fine-grained capabilities/permissions are design goals,
+with their overhead minimized and measured. Use efficient setup/authorization
+and lifetime management to support fast steady-state paths. A smaller trusted
+computing base or stronger failure guarantee is not automatically worth an
+extra service boundary, copy, syscall, flush or global serialization point.
+
+Memory safety, coherent live state, permission enforcement and truthful API/error
+behavior remain essential correctness requirements. Stronger crash persistence,
+extra hardening and conservative resource policies are tradeoffs: justify their
+cost against the desktop use case instead of silently prioritizing them above
+performance. Existing subsystem contracts describe current behavior; they are
+not an instruction to preserve every conservative policy indefinitely.
+
+For storage, Linux is the performance and ordinary-semantics reference. The
+approved V15 direction is buffered data/metadata writeback with persistence at
+explicit synchronization boundaries, rather than synchronous durability for
+every allocation or small edit. Unjournaled ext2 may lose unsynchronized changes
+or need fsck after a crash. Current implementations still have stronger fences;
+change and test those contracts explicitly, without claiming V15 is already
+implemented. Maintain correct fsync, synchronous-write and clean-shutdown behavior.
+
+## Current architecture
+
 The kernel is mostly monolithic, with separate process, memory, interrupt,
 firmware, driver, and IPC boundaries. Static init/libc, private user address
 spaces, COW fork/clone/exec/exit/wait, basic signals and driver-thread IRQ delivery

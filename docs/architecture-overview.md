@@ -1,5 +1,10 @@
 # Architecture and ownership map
 
+The [project priorities](design.md#project-priorities) target desktop performance,
+scalability and practical low-overhead security. Hybrid boundaries are deliberate
+performance experiments, not a requirement to minimize kernel functionality or
+maximize isolation at any cost.
+
 Boot firmware/GRUB loads the kernel. Architecture code establishes protected
 higher-half paging, interrupts, clocks and CPU state before scheduler/process
 startup. Initial authenticated init comes from embedded backing; an admitted ext2

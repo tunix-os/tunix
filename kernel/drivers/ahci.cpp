@@ -1,5 +1,6 @@
 #include <kernel/pci_transport.hpp>
 #include <kernel/ahci.hpp>
+#include <kernel/ram_copy.hpp>
 #include <kernel/ahci_protocol.hpp>
 #include <kernel/block_device.hpp>
 #include <kernel/device_admission.hpp>
@@ -113,10 +114,9 @@ bool failed() {
 }
 
 void copy(void* out, const void* in, size_t count) {
-    auto* d = static_cast<uint8_t*>(out);
-    auto* s = static_cast<const uint8_t*>(in);
-    for (size_t i = 0; i < count; ++i)
-        d[i] = s[i];
+    // Both spans are private, nonoverlapping kernel RAM (including DMA staging),
+    // never controller MMIO or unchecked user pointers. Keep GPR-only execution.
+    x86::copy_ram(out, in, count);
 }
 
 bool wait_clear(volatile uint32_t* reg, uint32_t mask) {

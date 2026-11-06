@@ -6,6 +6,12 @@ than model names. Core memory, processes, VFS and storage remain in the kernel;
 terminal, input interpretation and selected device/compatibility services use
 explicit userspace authority and IPC. This is not full POSIX/Linux compatibility.
 
+The target is a fast, scalable consumer desktop OS with practical security at
+low overhead. Its hybrid explores modern x86-assisted service isolation while
+keeping performance-critical storage in kernelspace. Read the
+[project priorities](design.md#project-priorities) before choosing architecture
+or persistence tradeoffs; maximum assurance is not the goal.
+
 ## Guides by topic
 
 Expand a topic in the HTML sidebar to browse its guides. Start here introduces

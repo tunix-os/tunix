@@ -2,6 +2,13 @@
 
 A mostly C++ UNIX-like hobby kernel for the common AMD Zen 3 / Intel Tiger Lake
 feature baseline, with x86_64 assembly entry code and isolated userspace services.
+Tunix targets fast consumer desktop systems, combining monolithic performance
+with experimental microkernel/exokernel service isolation. Scalability, practical
+security with low overhead, and modern x86 acceleration guide the design; it is
+not a mission-critical OS. VFS, filesystems, page cache and block drivers remain
+in kernelspace. See [project priorities](docs/design.md#project-priorities) for
+tradeoffs and the Linux-style buffered-I/O direction.
+
 It boots through BIOS or UEFI GRUB, prints to VGA text or an RGB framebuffer
 and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.

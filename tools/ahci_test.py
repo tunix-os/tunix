@@ -423,7 +423,7 @@ def run(args):
                                         import storage_metrics
                                         counter_address = storage_metrics.address(args.disk.parent.parent / 'kernel' / 'tunix.elf')
                                         cache_before = storage_metrics.snapshot(qmp, qtest, counter_address)
-                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl)
+                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         if any(cache_after[key] < cache_before[key] for key in cache_before):
@@ -495,7 +495,7 @@ def run(args):
                                     for name in ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2') + (('large',) if args.fsbench_large else ()):
                                         saved = subprocess.run(['debugfs', '-R', 'cat /home/' + name, str(raw)], capture_output=True, check=True).stdout
                                         assert len(saved) == (args.fsbench_large if name == 'large' else 8 if name in ('bench', 'bench2') else 2) * 1024 * 1024
-                                        assert httpget_fixture.verify_storage_pattern(saved, name == 'overwrite')
+                                        assert httpget_fixture.verify_storage_pattern(saved, name == 'overwrite' or (name == 'large' and args.fsbench_profile))
                                     print('PASS: fsbench exact persisted bytes')
                                 if args.httpget:
                                     import httpget_fixture
@@ -575,6 +575,7 @@ if __name__ == '__main__':
         return value
     parser.add_argument('--sysctl', action='append', type=runtime_setting, default=[])
     parser.add_argument('--fsbench', action='store_true')
+    parser.add_argument('--fsbench-profile', action='store_true')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')

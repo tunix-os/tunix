@@ -103,6 +103,12 @@ Modification timestamps are stored as UTC with FAT's two-second precision and
 
 ## Durability, errors and clean unmount
 
+The following describes current behavior, including synchronous allocation and
+whole-medium fences. Those costs are implementation limits, not a project goal.
+The approved V15 direction follows [project priorities](design.md#project-priorities):
+Linux-style buffered data and metadata, with persistence at explicit synchronization
+boundaries. V15 is not implemented yet; callers must use the current contracts below.
+
 Each bounded mutation stages changes privately before publication. ext2 stages
 at most 64 filesystem blocks; FAT stages at most 64 4-KiB pages. Allocation and
 reclamation split larger work into bounded edits. Ext2 writes stage up to sixteen

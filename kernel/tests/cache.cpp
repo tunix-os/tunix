@@ -721,6 +721,55 @@ void self_test() {
     batched.destroy();
     require(batched.cache.references == 1);
     console::write("vfs: logical readahead cancellation and canonical range retry passed\n");
+
+    // A cold allocated range must use one merged preparation callback. A refused
+    // range is only a hint failure: individual demand fills still preserve bytes.
+    struct PreparationProbe {
+        unsigned ranges = 0, singles = 0;
+        bool refuse = false;
+    } probe;
+
+    file_pages::Source prepared;
+    domain->lock();
+    prepared.initialize(
+        *domain, node, &probe, 3 * page_size,
+        [](void*, uint64_t index, file_pages::Layout& layout) -> long {
+            layout = {};
+            layout.count = 1;
+            layout.extents[0] = {index * page_size, 0, page_size};
+            return 0;
+        },
+        nullptr);
+    prepared.cache.read = [](void* p, uint64_t, void* output) -> long {
+        auto& probe = *static_cast<PreparationProbe*>(static_cast<file_pages::Source*>(p)->context);
+        ++probe.singles;
+        for (unsigned i = 0; i < page_size; ++i)
+            static_cast<uint8_t*>(output)[i] = 37;
+        return 0;
+    };
+    prepared.cache.read_pages = [](void* p, uint64_t, void* const* output, unsigned count) -> long {
+        auto& probe = *static_cast<PreparationProbe*>(static_cast<file_pages::Source*>(p)->context);
+        ++probe.ranges;
+        if (probe.refuse)
+            return -TU_EAGAIN;
+        for (unsigned j = 0; j < count; ++j)
+            for (unsigned i = 0; i < page_size; ++i)
+                static_cast<uint8_t*>(output[j])[i] = 37;
+        return 0;
+    };
+    require(!prepared.prepare_write(0, 3 * page_size) && probe.ranges == 1 && !probe.singles);
+    require(!invalidate(prepared.cache, 0, 3));
+    probe.refuse = true;
+    require(!prepared.prepare_write(0, 3 * page_size) && probe.ranges == 2 && probe.singles == 3);
+    for (unsigned i = 0; i < 3; ++i) {
+        require(!prepared.acquire(i, page) && page.data()[0] == 37 && page.data()[4095] == 37);
+        page.reset();
+    }
+    domain->unlock();
+    prepared.destroy();
+    require(prepared.cache.references == 1);
+    console::write("vfs: cold write preparation batches reads and preserves fallback passed\n");
+
     // A format-independent hole backend proves that retiring a middle range
     // leaves neighboring canonical pages resident and refills only the victim.
     unsigned range_fills[3]{};

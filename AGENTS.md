@@ -7,6 +7,23 @@ behavior; keep these instructions updated when contracts or commands change.
 
 ## Goals and scope
 
+Follow [project priorities](docs/design.md#project-priorities) when choosing
+tradeoffs. Tunix targets fast consumer desktop hardware, not mission-critical
+or maximum-assurance deployments. Prioritize scalability, performance, practical
+security with minimal overhead, and modern x86 extensions. Its mono/micro/exo
+hybrid explores efficient isolated services using IOMMU, shared-memory IPC and
+WAITPKG/MWAITX; UINTR/FRED are future experiments, not current guarantees.
+Keep syscall-heavy VFS/filesystem/page-cache/block paths in kernelspace.
+
+Do not silently add stronger persistence, hardening, copies or serialization at
+substantial performance cost. Distinguish essential memory/lifetime correctness,
+permissions and truthful API behavior from optional stronger guarantees. Use
+Linux as the filesystem performance/semantics reference and measure overhead.
+Existing conservative implementation limits are revisable contracts, not the
+project's overarching priority. V15 is approved to move ordinary data/metadata
+writes to Linux-style buffering and explicit synchronization; document and test
+that semantic change instead of preserving per-edit durability by default.
+
 - Build a clean, scalable, fast UNIX-like hobby OS, mostly in freestanding C++20
   with x86_64 assembly for boot, interrupt entry, and context/state switching.
 - Keep storage, memory and core process machinery in the kernel, with isolated
@@ -2191,7 +2208,9 @@ readahead and background writeback, dirty reservation/throttling and paired
 filesystem publication gates. Retain canonical physical identity for ext2/FAT32
 through V5; the user approved moving inode-data ownership migration to V6, with
 file-backed mmap and sub-page alias retirement.
-V5 batches up to sixteen ext2 blocks / 64-KiB FAT writes. Pure overwrites can defer
+The current V5-derived implementation batches up to sixteen ext2 blocks / 64-KiB
+FAT writes. These persistence rules describe current code, not the V15 target.
+Pure overwrites can defer
 fences; allocation/growth, namespace and security edits remain synchronous. New
 allocation bytes precede reachability metadata; freed-in-edit blocks cannot be
 reused in that edit. `FS_SYNC=1` forces synchronous diagnostics; open-time

@@ -37,11 +37,13 @@ sync
 
 
 def run(args):
+    if args.serial_io and args.os != 'linux':
+        raise ValueError('--serial-io is a Linux comparison control')
     if not 0 <= args.large <= 4096:
         raise ValueError('--large must be 0..4096 MiB')
     commands = COMMANDS.replace('/mnt/reclaim 8 remove', f'/mnt/reclaim {args.large or 8} remove')
     if args.large:
-        commands = commands.replace('sync\n', f'/fsbench /mnt/large {args.large}\nsync\n')
+        commands = commands.replace('sync\n', f'/fsbench /mnt/large {args.large}' + (' profile' if args.profile_large else '') + '\nsync\n')
     size_mb = max(128, args.large + max(128, args.large // 4))
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -54,12 +56,16 @@ def run(args):
             f.truncate(size_mb << 20)
         subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext2', '-b', '4096', '-O',
                         'none,filetype,sparse_super,large_file', str(disk)], check=True)
+        trace_events = ['ide_bus_exec_cmd', 'execute_ncq_command_read', 'execute_ncq_command_write', 'ncq_finish']
+        events = work / 'trace-events'
+        events.write_text('\n'.join(trace_events) + '\n')
         qmp, serial = work / 'qmp', output / f'{args.os}.serial'
         serial.unlink(missing_ok=True)
         command = ['taskset', '-c', ','.join(map(str, helpers)), str(LOCAL_QEMU),
                    '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm', '-cpu',
                    'host,migratable=off', '-smp', '2', '-m', '1G', '-display', 'none',
                    '-monitor', 'none', '-serial', f'file:{serial}', '-nic', 'none',
+                   '-trace', f'events={events},file={output / (args.os + ".trace")}',
                    '-qmp', f'unix:{qmp},server=on,wait=off', '-S', '-no-reboot', '-no-shutdown',
                    '-device', 'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off',
                    '-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
@@ -67,7 +73,7 @@ def run(args):
                    '-drive', f'file={disk},format=raw,if=none,id=data,cache=writeback',
                    '-device', 'ide-hd,drive=data,bus=storage.0,logical_block_size=512,physical_block_size=4096']
         metadata = {'os': args.os, 'fsbench_sha256': hashlib.sha256(SOURCE.read_bytes()).hexdigest(),
-                    'commands': commands, 'disk_mib': size_mb, 'memory': '1G', 'vcpu_count': 2,
+                    'commands': commands, 'disk_mib': size_mb, 'serial_io': args.serial_io, 'trace_events': trace_events, 'memory': '1G', 'vcpu_count': 2,
                     'format': 'ext2 4096-byte blocks, filetype/sparse_super/large_file; no journal'}
         if args.os == 'linux':
             kernel = args.kernel.resolve()
@@ -96,7 +102,10 @@ def run(args):
             script = '#!/bin/sh\nset -eu\nexport PATH=/bin\n/bin/busybox --install -s /bin\n'
             script += 'mount -t proc proc /proc\nmount -t sysfs sys /sys\nmount -t devtmpfs dev /dev\n'
             script += ''.join(f'insmod /modules/{name}\n' for name in modules)
-            script += 'exec > /dev/ttyS0 2>&1\nsleep 2\nuname -a\nmount -t ext2 /dev/sda /mnt\ncat /proc/mounts\necho STORAGE_PEER_BEGIN\n'
+            script += 'exec > /dev/ttyS0 2>&1\nsleep 2\nuname -a\nmount -t ext2 /dev/sda /mnt\ncat /proc/mounts\n'
+            if args.serial_io:
+                script += 'echo 64 > /sys/block/sda/queue/max_sectors_kb\necho 64 > /sys/block/sda/queue/read_ahead_kb\n'
+            script += 'echo QUEUE_DEPTH\ncat /sys/block/sda/device/queue_depth\necho MAX_SECTORS_KB\ncat /sys/block/sda/queue/max_sectors_kb\necho READ_AHEAD_KB\ncat /sys/block/sda/queue/read_ahead_kb\necho STORAGE_PEER_BEGIN\n'
             script += commands + '\numount /mnt\necho STORAGE_PEER_PASS\npoweroff -f\n'
             (root / 'init').write_text(script)
             (root / 'init').chmod(0o755)
@@ -105,7 +114,7 @@ def run(args):
             with archive.open('wb') as f:
                 subprocess.run(['cpio', '-o', '-H', 'newc'], cwd=root, input=names.encode(), stdout=f, check=True)
             command += ['-kernel', str(kernel), '-initrd', str(archive), '-append',
-                        'console=ttyS0 rdinit=/init panic=-1 amd_iommu=on iommu.strict=1']
+                        'console=ttyS0 rdinit=/init panic=-1 amd_iommu=on iommu.strict=1' + (' libata.force=noncq' if args.serial_io else '')]
             metadata['kernel'] = str(kernel)
             metadata['kernel_sha256'] = digest(kernel)
             metadata['driver'] = 'ext4 compatibility driver for ext2 (host kernel configuration)'
@@ -166,7 +175,7 @@ def run(args):
         files = [('bench', 8, False), ('bench2', 8, False), ('overwrite', 2, True),
                  ('parallel1', 2, False), ('parallel2', 2, False), ('truncated', 0, False)]
         if args.large:
-            files.append(('large', args.large, False))
+            files.append(('large', args.large, args.profile_large))
         for name, size, alternate in files:
             extracted = work / (name + '.bytes')
             subprocess.run(['debugfs', '-R', f'dump /{name} {extracted}', str(disk)],
@@ -182,6 +191,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--os', choices=('linux', 'freebsd'), required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--serial-io', action='store_true', help='Linux: no NCQ, 64-KiB request/readahead ceiling')
+    parser.add_argument('--profile-large', action='store_true')
     parser.add_argument('--large', type=int, default=0, help='Additional MiB file and same-sized remove case')
     parser.add_argument('--kernel', type=Path, default=Path('/boot/vmlinuz-' + os.uname().release))
     parser.add_argument('--freebsd', type=Path, default=Path('build/network-peers'))

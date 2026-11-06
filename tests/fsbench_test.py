@@ -30,6 +30,12 @@ with tempfile.TemporaryDirectory() as directory:
     overwrite = Path(directory) / 'overwrite'
     subprocess.run([binary, str(overwrite), '1', 'overwrite'], capture_output=True, check=True)
     assert overwrite.read_bytes() == bytes(value ^ 0x5a for value in data)
+    profiled = Path(directory) / 'profiled'
+    profile = subprocess.run([binary, str(profiled), '1', 'profile'], capture_output=True, check=True)
+    assert profile.stdout.count(b'read_only_ns=') == 2
+    assert profile.stdout.count(b'fsbench_cpu operation=') == 8
+    assert b'operation=create' in profile.stdout and b'operation=overwrite' in profile.stdout
+    assert profiled.read_bytes() == bytes(value ^ 0x5a for value in data)
     for mode, marker in [('remove', b'unlink_ns='), ('orphan', b'final_close_ns='),
                          ('truncate', b'truncate_ns=')]:
         victim = Path(directory) / mode

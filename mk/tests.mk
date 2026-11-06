@@ -99,6 +99,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: logical readahead cancellation and canonical range retry passed' \
 	  --require 'vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed' \
 	  --require 'vfs: shared-domain resident reads and concurrent ownership passed' \
+	  --require 'vfs: cold write preparation batches reads and preserves fallback passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
 	  --require 'userspace: service client unknown/restart passed' \
 	  --require 'userspace: service client reply validation passed' \
@@ -623,6 +624,7 @@ test-service-execution: check-qemu
 	  --require 'vfs: logical readahead cancellation and canonical range retry passed' \
 	  --require 'vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed' \
 	  --require 'vfs: shared-domain resident reads and concurrent ownership passed' \
+	  --require 'vfs: cold write preparation batches reads and preserves fallback passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
@@ -2325,7 +2327,7 @@ $(BUILD_DIR)/tests/fsbench: userspace/tools/fsbench.cpp
 .PHONY: benchmark-storage
 benchmark-storage: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),ahci)
 benchmark-storage: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(foreach setting,$(STORAGE_BENCH_SYSCTL),--sysctl "$(setting)") $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--fsbench-profile) $(foreach setting,$(STORAGE_BENCH_SYSCTL),--sysctl "$(setting)") $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
 
 .PHONY: test-storage-metrics
 test: test-storage-metrics
@@ -2392,6 +2394,6 @@ $(BUILD_DIR)/tests/cache_policy_test: tests/cache_policy_test.cpp kernel/include
 
 .PHONY: benchmark-storage-linux benchmark-storage-freebsd
 benchmark-storage-linux: check-qemu
-	$(PYTHON) tools/storage_peer.py --os linux --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-linux)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(STORAGE_PEER_KERNEL),--kernel "$(STORAGE_PEER_KERNEL)")
+	$(PYTHON) tools/storage_peer.py --os linux $(if $(filter 1,$(STORAGE_PEER_SERIAL)),--serial-io) --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-linux)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large) $(if $(STORAGE_PEER_KERNEL),--kernel "$(STORAGE_PEER_KERNEL)")
 benchmark-storage-freebsd: check-qemu
-	$(PYTHON) tools/storage_peer.py --os freebsd --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-freebsd)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)")
+	$(PYTHON) tools/storage_peer.py --os freebsd --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-freebsd)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large)

@@ -120,8 +120,7 @@ long range_io(Backing& backing, uint64_t page, void* const* output, const void* 
     auto* buffer = static_cast<uint8_t*>((write ? backing.write_buffer : backing.read_buffer).base);
     if (write)
         for (unsigned p = 0; p < count; ++p)
-            for (size_t i = 0; i < page_size; ++i)
-                buffer[p * page_size + i] = static_cast<const uint8_t*>(input[p])[i];
+            x86::copy_ram(buffer + p * page_size, input[p], page_size);
     block::Io request;
     // Speculative/multi-page reads use ordinary credits; demand single-page
     // fills and writes retain the prepaid progress slots when those are full.
@@ -141,8 +140,7 @@ long range_io(Backing& backing, uint64_t page, void* const* output, const void* 
         return -TU_EIO;
     if (!write)
         for (unsigned p = 0; p < count; ++p)
-            for (size_t i = 0; i < page_size; ++i)
-                static_cast<uint8_t*>(output[p])[i] = buffer[p * page_size + i];
+            x86::copy_ram(output[p], buffer + p * page_size, page_size);
     return 0;
 }
 

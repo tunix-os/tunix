@@ -1,15 +1,17 @@
 # Kernelspace and userspace architecture
 
 Tunix combines kernel-owned storage and memory management with isolated
-userspace I/O services. The goal is a small set of explicit ownership boundaries,
-efficient communication, and failures that can be contained without sacrificing
-memory protection or scheduler fairness.
+userspace I/O services. The goal is scalable desktop performance with practical
+isolation at low overhead, following the [project priorities](design.md#project-priorities).
+IOMMU, shared-memory IPC and qualified hardware waits let us explore service
+performance closer to monolithic designs. UINTR/FRED remain future experiments.
+Neither minimum kernel size nor maximum assurance is the objective.
 
 This document records the current architectural direction. It
 separates that direction from existing implementation and experiments that still
 need qualification. It does not define new syscall numbers or authorize starting
-all of the subsystems below. Network protocols and additional hardware services
-remain separate implementation tasks.
+all of the subsystems below. Additional hardware services remain separate
+implementation tasks.
 
 ## Subsystem ownership
 
@@ -23,8 +25,9 @@ An opt-in [kernel block/AHCI backend](storage.md) implements the initial storage
 transport, alongside the reviewed userspace NIC service. The shared block cache,
 writable FAT32/ext2 and optional ext2 root are implemented. A signed userspace
 terminal service handles line processing while the kernel controls sessions and
-foreground authority. General physical PCI/IOMMU assignment, network protocols
-and GPU services remain future work.
+foreground authority. `network-srv` implements ARP, IPv4, ICMP, UDP and TCP,
+with ordinary socket APIs and direct shared-memory paths. General physical
+PCI/IOMMU assignment and GPU services remain future work.
 
 The table records ownership for implemented components and proposed extensions:
 
@@ -38,7 +41,7 @@ The table records ownership for implemented components and proposed extensions:
 | IPC authority and waiting | Kernel | Authenticated endpoints, rights, shared-memory objects, quotas, readiness, blocking, and peer-lifetime notifications |
 | Initial service authority | Kernel | Build-authenticated service roles, compiled permission ceilings and controlled launch |
 | Service supervision and future delegation | Userspace within kernel authority | Startup/restart supervision; a later policy service may delegate within an explicit kernel ceiling |
-| Network protocols | Userspace | TCP/IP, UDP, routing, connection state, and packet processing; application socket integration is deferred |
+| Network protocols | Userspace | TCP/IP, UDP, routing, connection state, packet processing and application socket integration |
 | NIC drivers | Userspace | Device-specific queue operations and packet-buffer submission within a kernel-enforced grant |
 | GPU driver service | Userspace | Device-specific submission, GPU resource management, and command validation within a kernel-enforced grant |
 | Compositor and shader compiler | Userspace | Display composition and shader translation, logically separate from device ownership |
@@ -46,9 +49,9 @@ The table records ownership for implemented components and proposed extensions:
 | Applications | Userspace | Ordinary memory/VFS APIs and capability-controlled service connections; no implicit hardware access |
 
 Logical boundaries do not require a process for every component from the first
-implementation. For example, an initial network stack and NIC driver may share a
-service process, with their interfaces kept explicit. Splitting them later must
-preserve ownership and failure semantics. A GPU driver, compositor, and compiler
+implementation. The current network stack and NIC drivers use separate services
+with shared transport rings; future boundaries should be justified by measured
+cost and useful isolation. A GPU driver, compositor, and compiler
 should have distinct responsibilities even if some initially share a process.
 
 The kernel retains the mechanisms needed to enforce protection and lifecycle.
@@ -63,10 +66,11 @@ This provides kernel-local file-backed fault resolution and lets reclaim,
 writeback, and filesystem metadata coordinate through ordinary kernel interfaces.
 It avoids a mandatory userspace service round trip on the storage path.
 
-Current executable faults read owning immutable image snapshots without disk
-I/O. General demand-paged file mmap remains unimplemented: its fault/truncate
-protocol must coordinate with the existing cache and writeback ownership. No
-ordinary spinlock or retained VM pointer may span a storage wait.
+Regular-file mmap and demand-paged executable backing integrate with canonical
+file pages and writeback; see [VM/cache contracts](vm-cache.md) and
+[executable backing](disk-exec.md). Faults, truncate and reclaim coordinate page
+ownership and mapping retirement. No ordinary spinlock or retained VM pointer
+may span a storage wait.
 
 Kernel-owned storage can supply an ext2 root through `ROOT_DISK=1` or `make demo`.
 The embedded namespace retains authenticated init, service images and recovery.

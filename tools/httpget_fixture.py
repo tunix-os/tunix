@@ -49,7 +49,7 @@ def server():
         instance.server_close()
         thread.join()
 
-def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=()):
+def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False):
     def command(line, expected=None):
         start = len(serial.read_bytes())
         mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7', '=': 'equal', '_': 'shift-minus'}
@@ -57,7 +57,7 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + mapping.get(char, char) + ' 10'})])
             time.sleep(.025)
         qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ret 10'})])
-        deadline = time.monotonic() + 150
+        deadline = time.monotonic() + (300 if profile_large else 150)
         while time.monotonic() < deadline:
             text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
             if 'tunix$ ' in text:
@@ -86,7 +86,7 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
         command('fsbench /home/orphan 8 orphan', 'final_close_ns=')
         command('fsbench /home/truncated 8 truncate', 'truncate_ns=')
         if storage_large:
-            command(f'fsbench /home/large {storage_large}', 'fsbench: verified')
+            command(f'fsbench /home/large {storage_large}' + (' profile' if profile_large else ''), 'fsbench: verified')
         command('sysctl vm.ext2_peak_publishers', 'vm.ext2_peak_publishers =')
         for name in ('vm.domain_wait_ns', 'vm.domain_read_peak', 'vm.cache_refaults',
                      'vm.cache_evictions', 'vm.cache_shard_hits', 'vm.cache_descriptors',

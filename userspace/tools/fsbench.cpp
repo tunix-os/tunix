@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <time.h>
 #include <string.h>
+#include <sys/resource.h>
 
 namespace {
 uint64_t now(clockid_t clock = CLOCK_MONOTONIC) {
@@ -18,6 +19,27 @@ uint64_t now(clockid_t clock = CLOCK_MONOTONIC) {
     }
     return uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
 }
+
+struct Usage {
+    rusage value{};
+
+    Usage() {
+        if (getrusage(RUSAGE_SELF, &value)) {
+            perror("fsbench: getrusage");
+            exit(1);
+        }
+    }
+
+    void report(const char* operation, unsigned phase) const {
+        Usage end;
+        auto ns = [](timeval t) {
+            return uint64_t(t.tv_sec) * 1000000000 + uint64_t(t.tv_usec) * 1000;
+        };
+        printf("fsbench_cpu operation=%s phase=%u user_ns=%llu system_ns=%llu\n", operation, phase,
+               (unsigned long long)(ns(end.value.ru_utime) - ns(value.ru_utime)),
+               (unsigned long long)(ns(end.value.ru_stime) - ns(value.ru_stime)));
+    }
+};
 
 uint8_t pattern(uint64_t offset) {
     return uint8_t(offset ^ (offset >> 8) ^ (offset >> 20));
@@ -40,9 +62,10 @@ bool transfer(int fd, uint8_t* buffer, size_t bytes, bool writing) {
 int fsbench_main(int argc, char** argv) {
     if (argc != 3 && !(argc == 4 && (!strcmp(argv[3], "overwrite") || !strcmp(argv[3], "remove") ||
                                      !strcmp(argv[3], "orphan") || !strcmp(argv[3], "truncate") ||
-                                     !strcmp(argv[3], "read")))) {
-        fputs("usage: fsbench NEW_FILE MiB (1..4096) [overwrite|remove|orphan|truncate|read]\n",
-              stderr);
+                                     !strcmp(argv[3], "read") || !strcmp(argv[3], "profile")))) {
+        fputs(
+            "usage: fsbench NEW_FILE MiB (1..4096) [overwrite|remove|orphan|truncate|read|profile]\n",
+            stderr);
         return 2;
     }
     char* end;
@@ -62,14 +85,17 @@ int fsbench_main(int argc, char** argv) {
         free(buffer);
         return 1;
     }
+    const bool profiling = argc == 4 && !strcmp(argv[3], "profile");
     bool okay = true;
-    for (unsigned phase = 0; phase < (argc == 4 && !strcmp(argv[3], "overwrite") ? 2u : 1u) && okay;
+    for (unsigned phase = 0;
+         phase < (profiling || (argc == 4 && !strcmp(argv[3], "overwrite")) ? 2u : 1u) && okay;
          ++phase) {
         if (lseek(fd, 0, SEEK_SET) != 0) {
             okay = false;
             break;
         }
         if (!reading) {
+            Usage usage;
             const auto cpu_start = now(CLOCK_PROCESS_CPUTIME_ID);
             const auto start = now();
             for (uint64_t offset = 0; offset < bytes && okay; offset += chunk) {
@@ -88,24 +114,33 @@ int fsbench_main(int argc, char** argv) {
                     (unsigned long long)bytes, (unsigned long long)(written - start),
                     (unsigned long long)(durable - written), (unsigned long long)(durable - start),
                     (unsigned long long)cpu_durable);
+            if (profiling)
+                usage.report(phase ? "overwrite" : "create", phase);
         }
         // Consecutive reads are labelled passes, not 'cold/warm': cache residency
         // depends on capacity and competing activity, and this tool cannot evict it.
-        for (unsigned pass = 1; pass <= 2 && okay; ++pass) {
+        for (unsigned pass = 1; pass <= (profiling ? 3u : 2u) && okay; ++pass) {
             okay = lseek(fd, 0, SEEK_SET) == 0;
+            Usage usage;
             const auto cpu_before = now(CLOCK_PROCESS_CPUTIME_ID);
             const auto before = now();
             for (uint64_t offset = 0; offset < bytes && okay; offset += chunk) {
                 okay = transfer(fd, buffer, chunk, false);
-                for (size_t i = 0; i < chunk && okay; ++i)
+                for (size_t i = 0; i < chunk && okay && pass <= 2; ++i)
                     okay = buffer[i] == (pattern(offset + i) ^ (phase ? 0x5a : 0));
             }
             const auto elapsed = now() - before;
             const auto cpu = now(CLOCK_PROCESS_CPUTIME_ID) - cpu_before;
-            if (okay)
+            if (okay && pass <= 2)
                 printf("fsbench pass=%u bytes=%llu read_verify_ns=%llu cpu_ns=%llu\n", pass,
                        (unsigned long long)bytes, (unsigned long long)elapsed,
                        (unsigned long long)cpu);
+            if (okay && pass == 3)
+                printf("fsbench pass=3 bytes=%llu read_only_ns=%llu cpu_ns=%llu\n",
+                       (unsigned long long)bytes, (unsigned long long)elapsed,
+                       (unsigned long long)cpu);
+            if (profiling)
+                usage.report(pass <= 2 ? "read_verify" : "read_only", phase);
         }
     }
     if (okay && argc == 4 && !strcmp(argv[3], "orphan")) {

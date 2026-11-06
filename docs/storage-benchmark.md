@@ -1,9 +1,11 @@
 # Storage-only measurements
 
-`fsbench NEW_FILE MiB [overwrite|remove|orphan|truncate|read]` creates a fresh file exclusively (1 through 4096 MiB),
+`fsbench NEW_FILE MiB [overwrite|remove|orphan|truncate|read|profile]` creates a fresh file exclusively (1 through 4096 MiB),
 writes a deterministic offset-dependent pattern in 64-KiB calls, fsyncs, and
 reads/verifies every byte twice. It retains the file even on failure for diagnosis.
-Existing files are never opened for modification. `read` opens an existing
+Existing files are never opened for modification. `profile` adds overwrite,
+per-operation user/kernel CPU accounting and a third read without verification
+in each phase. See [the 4-GiB investigation](storage-gap.md) for results and controls. `read` opens an existing
 pattern file read-only and runs two verification passes without writing. The optional `overwrite`
 argument adds a second write/fsync/read cycle to the file this invocation created,
 using a different byte pattern. `write_ns` includes pattern generation;
@@ -494,7 +496,8 @@ considerably more process CPU time. This workload retains approximately 264000
 cache fence calls across both large creates and the other operations: allocation
 and reachability edits remain synchronously ordered. Cache fence counts are not
 hardware-command counts and do not isolate the whole gap. Reducing metadata
-persistence boundaries requires a separately reviewed recovery/durability design;
-CPU profiling and device/copy-path improvements can proceed without weakening it.
+persistence boundaries is part of the approved V15 shift to Linux-style buffered
+I/O. The current fences are not a required long-term performance tradeoff;
+explicit synchronization and error reporting must remain correct as they change.
 No journaling, deferred orphan removal, swap, parallel cold fills or new hardware
 queue topology is claimed by V13/V14.

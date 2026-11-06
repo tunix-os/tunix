@@ -34,6 +34,8 @@ struct Resident {
 };
 
 namespace {
+void warm_run(Source&, uint64_t first, unsigned maximum);
+
 unsigned residency_limit() {
     const auto requested = unsigned(tuning::get(tuning::file_pages));
     const auto available = cache::budget() - cache::metadata_reserve;
@@ -639,6 +641,15 @@ long Source::prepare_write(uint64_t offset, size_t bytes) {
         return retire_range(begin, last - begin + 1);
     }
     for (auto page = first; page <= last; ++page) {
+        // Preparation still preserves old bytes and mapping identity, but cold
+        // overwrites must not issue one device read per 4-KiB page. Use the same
+        // bounded, fallible range warming as ordinary reads; acquire remains the
+        // authoritative demand fallback after a refused or failed speculative fill.
+        if ((page - first) % cache::io_pages == 0) {
+            const auto remaining = last - page + 1;
+            warm_run(*this, page,
+                     unsigned(remaining < cache::io_pages ? remaining : cache::io_pages));
+        }
         cache::Lease lease;
         if (auto error = acquire(page, lease))
             return error;
