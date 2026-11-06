@@ -127,22 +127,81 @@ concurrent inode/group sessions as described below.
 Shared file-backed futex keys are rejected; process-private futexes remain usable.
 Inode-keyed shared wait subscriptions and truncate cancellation are separate work.
 
-## V2 implementation boundary
+## Descriptor storage, replacement and pressure
 
-Cache payloads now use lazily allocated physical frames, with a 128-entry boot
-budget and runtime growth to at most 2048 entries. Eight descriptors retain
-prepaid metadata storage. Configuring a larger budget allocates no payload pages;
-shrinking refuses retained entries/frames. Clean reclaim detaches frames under
-the index lock and releases them afterward; poisoned and dirty backing remains
-retained. Under low free-memory pressure the existing worker performs bounded
-clean reclaim. The physical allocator never recursively calls filesystem code.
+The boot pool has 128 stable descriptors and eight prepaid metadata buffers.
+Additional descriptors are allocated in 128-entry chunks, up to 32768. Growing
+admission allocates metadata, not payload frames. Descriptor chunks retain their
+bounded high-water allocation until reboot so sleeping contents waiters and VM
+pins never require movable/recycled descriptor addresses. Payload frames are
+independently reclaimable. Failed growth preserves the prior admission budget.
 
-The descriptor index still uses one short lock; per-page content locks serialize
-fills independently. The clock replacement grants a second chance to referenced
-pages. Further index sharding and scan-resistant streaming admission need
-contention evidence and remain tuning work. The fixed descriptor ceiling bounds
-all scans, while batched flush selection avoids a lock acquisition per clean
-entry. Writeback scratch stays bounded to 128 references and versions per batch.
+Resident hits and pin releases take one of sixteen index shards over 4096
+buckets. Canonical per-inode residency uses 512 buckets; per-mount sector
+ownership uses 8192 buckets so larger residency does not retain the old
+small-cache lookup-chain lengths. Membership,
+media epochs and replacement coordinate through an outer lock and shards in
+ascending order. Exact-range invalidation takes only the affected shards;
+full-pool transitions take all shards. Dirty-list accounting takes only the outer lock while a
+contents lease and page pin protect the entry. Shard-only paths never acquire that outer lock.
+Slow transitions remain serialized; no allocation, I/O or reference destruction
+runs under these spinlocks. Contents mutexes retain page fill/write exclusion.
+
+Repeated hits promote pages to hot state. Replacement first clears reference
+bits, then demotes hot pages, and finally selects cold unpinned pages. Managed
+owners use the same aging test before coherent retirement. A 4096-slot lossy
+refault history records numeric backing incarnations and page numbers, never
+owning references or dereferenceable stale pointers. Reinstantiated objects have
+new identities. Counters measure observed refaults, not an exact working-set size.
+
+The writeback worker samples free RAM every 10 ms. Below `vm.cache_free_pages`
+it requests bounded writeback/reclaim and halves the admission target toward
+the boot reserve. With headroom, the target is approximately one sixteenth of
+free-plus-cache RAM, capped by `vm.cache_max_pages`. Hysteresis avoids immediate
+regrowth near the reserve. Shrink is soft: retained frames, dirty reservations,
+pins and failures can delay it. The allocator never recursively enters a
+filesystem. Anonymous, service, MMIO and DMA backing are excluded.
+
+Per-filesystem residency is clipped by the global admission budget; its own
+`vm.file_cache_pages` remains a separate ceiling. Dirty/failed backing and prepaid
+progress storage are never discarded to satisfy a tuning request. Writeback
+scratch remains bounded to 128 references/versions per batch.
+
+### Metadata caches
+
+Ext2 and FAT32 opportunistically prune up to 64 cache-only leaf dentries and 64
+clean unreferenced inodes when lookup/create reaches configurable thresholds.
+Lifecycle/domain admission is try-only, and final dependency releases occur
+outside backend locks. Roots, covered paths, open descriptions, executable
+leases, mappings, dirty data and failed backing retain their owners. Coherent
+page retirement precedes inode withdrawal; selected asynchronous work sees a
+closed source and drops its pin before final destruction.
+
+Writable FAT32 keeps a separate compact directory-slot-to-inode-number ledger.
+Rename moves the slot key, reclaim preserves the visible inode number, and
+unlink removes the record without recycling its number. The ledger is bounded
+to 65536 linked identities and released at final mount destruction. Metadata
+reclamation does not turn an inode number into authority or reconnect old paths.
+
+### Shared ext2 reads
+
+`vm.parallel_reads=1` allows resident regular-file copies under shared domain
+admission while retaining the inode read lease. Directory/metadata reads remain
+exclusive: they must not observe a concurrent metadata publication halfway
+through its edit. Resident-only acquisition cannot fill, allocate or evict;
+a miss drops shared admission before an exclusive retry and revalidates EOF.
+Faultable user copyout occurs after all backend leases are released. Mapping
+changes, alias transitions, cold fills and writeback retain exclusive admission.
+FAT32 retains its existing exclusive read context because of mutable chain hints.
+`vm.parallel_reads=0` preserves the older ext2 path for controlled comparisons.
+
+`vm.domain_profile=1` accumulates contended exclusive `Domain::lock` acquisition
+time; direct gate users are not included. `vm.domain_read_peak` records the
+maximum simultaneous shared owners of one domain, not total readers across all
+mounts. These observations do not grant new synchronization authority. Shared
+readers can interleave competing eviction streams when their combined working
+set exceeds residency; compare against `vm.parallel_reads=0` and record cache
+budgets before attributing a timing change to lock contention.
 
 Partition views use generic physical reads for unowned slices; regular buffered
 file reads use the same canonical pages as user mappings.
@@ -200,9 +259,8 @@ makes room before taking range contents locks. Predicted windows can reclaim
 clean, unmapped pages under demand admission before enqueueing; ordinary eviction
 preserves the predictor. Workers never evict or wait for filesystem admission.
 Windows can still be dropped when dirty/mapped residency or contention prevents
-headroom. Dynamic budgets/reclaim (V13) and narrower domain locking (V14)
-remain separate work; neither multiple hardware queues nor parallel filesystem
-fills are implied by bounded request submission.
+headroom. Dynamic budgets and shared resident-read admission do not imply
+multiple hardware queues or parallel filesystem fills.
 
 ## Dirty admission and publication
 

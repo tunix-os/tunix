@@ -16,6 +16,17 @@ with tempfile.TemporaryDirectory() as directory:
                for offset, value in enumerate(data))
     assert subprocess.run([binary, str(output), '1'], capture_output=True).returncode == 1
     assert output.read_bytes() == data
+    read = subprocess.run([binary, str(output), '1', 'read'], capture_output=True, check=True)
+    assert read.stdout.count(b'read_verify_ns=') == 2 and b'write_ns=' not in read.stdout
+    assert output.read_bytes() == data
+    missing = Path(directory) / 'missing'
+    assert subprocess.run([binary, str(missing), '1', 'read'], capture_output=True).returncode == 1
+    assert not missing.exists()
+    bad = Path(directory) / 'corrupt'
+    bad.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+    before = bad.read_bytes()
+    assert subprocess.run([binary, str(bad), '1', 'read'], capture_output=True).returncode == 1
+    assert bad.read_bytes() == before
     overwrite = Path(directory) / 'overwrite'
     subprocess.run([binary, str(overwrite), '1', 'overwrite'], capture_output=True, check=True)
     assert overwrite.read_bytes() == bytes(value ^ 0x5a for value in data)

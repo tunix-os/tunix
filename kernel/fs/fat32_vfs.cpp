@@ -1,4 +1,5 @@
 #include <kernel/file_pages.hpp>
+#include <kernel/metadata_cache.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/buffered_io.hpp>
 #include <tunix/hardware_info.h>
@@ -13,6 +14,13 @@
 
 namespace kernel::fat32 {
 namespace {
+// Stable mount-local identity outlives a reclaimable inode. Directory-slot keys
+// move on rename; the visible number does not. Unlink removes the key forever.
+struct Identity {
+    uint64_t key = 0, number = 0;
+    Identity* next = nullptr;
+};
+
 struct CachedInode {
     vfs::Node node{};
     file_pages::Source pages;
@@ -21,6 +29,12 @@ struct CachedInode {
     thread::Mutex metadata;
 
     CachedInode* next = nullptr;
+    Identity* reserved_identity = nullptr;
+    Identity* identity_record = nullptr;
+
+    ~CachedInode() {
+        memory::deallocate(reserved_identity);
+    }
 };
 
 struct Dentry {
@@ -61,12 +75,20 @@ struct State {
                     state.writer.poison(error);
         });
         memory::deallocate(mutation_workspace);
+        for (auto* bucket : identities)
+            while (bucket) {
+                auto* old = bucket;
+                bucket = old->next;
+                memory::deallocate(old);
+            }
     }
 
     thread::Mutex mutex;
     CachedInode* buckets[64]{};
     unsigned count = 0, entry_count = 0;
     uint64_t next_inode = 2, revision = 0;
+    Identity* identities[64]{};
+    unsigned identity_count = 0;
     Policy policy{};
     Dentry* entries = nullptr;
     bool closing = false;
@@ -133,6 +155,19 @@ struct Lock {
 template <class T> T* allocate() {
     auto* p = memory::allocate(sizeof(T), alignof(T));
     return p ? new (p) T{} : nullptr;
+}
+
+CachedInode* allocate_inode() {
+    auto* node = allocate<CachedInode>();
+    if (!node)
+        return nullptr;
+    node->reserved_identity = allocate<Identity>();
+    if (!node->reserved_identity) {
+        node->~CachedInode();
+        memory::deallocate(node);
+        return nullptr;
+    }
+    return node;
 }
 
 const Entry& inode(const vfs::Node& node) {
@@ -382,12 +417,33 @@ void cache_inode(State& s, CachedInode& object) {
     }
 
     const auto bucket = object.disk.identity % 64;
-    if (s.writable)
-        object.node.inode = object.disk.identity == 1 ? 1 : s.next_inode++;
+    if (s.writable && object.disk.identity != 1) {
+        auto* record = s.identities[bucket];
+        while (record && record->key != object.disk.identity)
+            record = record->next;
+        if (!record) {
+            record = object.reserved_identity;
+            object.reserved_identity = nullptr;
+            *record = {object.disk.identity, s.next_inode++, s.identities[bucket]};
+            s.identities[bucket] = record;
+            ++s.identity_count;
+        }
+        object.identity_record = record;
+        object.node.inode = record->number;
+    }
+    memory::deallocate(object.reserved_identity);
+    object.reserved_identity = nullptr;
     vfs::retain(s.mount);
     object.next = s.buckets[bucket];
     s.buckets[bucket] = &object;
     ++s.count;
+}
+
+bool known_identity(const State& s, uint64_t key) {
+    for (auto* record = s.identities[key % 64]; record; record = record->next)
+        if (record->key == key)
+            return true;
+    return key == 1;
 }
 
 long intern(State& s, const Entry& disk, vfs::Node*& output) {
@@ -408,7 +464,7 @@ long intern(State& s, const Entry& disk, vfs::Node*& output) {
         if (find())
             return 0;
     }
-    auto* prepared = allocate<CachedInode>();
+    auto* prepared = allocate_inode();
     if (!prepared)
         return -TU_ENOMEM;
     initialize_inode(s, *prepared, disk);
@@ -419,7 +475,8 @@ long intern(State& s, const Entry& disk, vfs::Node*& output) {
         if (s.closing)
             error = -TU_ENOENT;
         else if (!find()) {
-            if (s.count == 1024)
+            if (s.count == 1024 || ((s.identity_count == 65536 || s.next_inode == UINT64_MAX) &&
+                                    !known_identity(s, disk.identity)))
                 error = -TU_ENOSPC;
             else {
                 cache_inode(s, *prepared);
@@ -501,6 +558,17 @@ void uncache(State& s, vfs::Dentry& d, vfs::Path& retired, vfs::Node*& orphan) {
     retired = vfs::Path::adopt(&d);
     auto& node = cached(*d.node);
     if (!node.disk.linked) {
+        if (node.identity_record) {
+            auto** id = &s.identities[node.disk.identity % 64];
+            while (*id != node.identity_record)
+                id = &(*id)->next;
+            auto* retired_id = *id;
+            *id = retired_id->next;
+            node.identity_record = nullptr;
+            --s.identity_count;
+            memory::deallocate(retired_id);
+        }
+
         auto** index = &s.buckets[node.disk.identity % 64];
         while (*index && *index != &node)
             index = &(*index)->next;
@@ -524,6 +592,7 @@ struct Retired {
 
 long lookup(vfs::Dentry& parent, const char* name, vfs::Path& out) {
     auto& s = state(*parent.node);
+    vfs::prune_metadata(s, [](const CachedInode& item) { return item.disk.linked; });
     Shared io(s);
     Entry disk;
     if (auto e = s.volume().lookup(inode(*parent.node), name, disk))
@@ -639,10 +708,14 @@ long create(vfs::Dentry& parent, const char* name, uint32_t mode, uint32_t uid, 
     if (target || ((mode & TU_S_IFMT) != TU_S_IFREG && (mode & TU_S_IFMT) != TU_S_IFDIR))
         return -TU_ENOTSUP;
     auto& s = state(*parent.node);
-    auto* node = allocate<CachedInode>();
+    vfs::prune_metadata(s, [](const CachedInode& item) { return item.disk.linked; });
+    auto* node = allocate_inode();
     auto* d = allocate<Dentry>();
     if (!node || !d) {
-        memory::deallocate(node);
+        if (node) {
+            node->~CachedInode();
+            memory::deallocate(node);
+        }
         memory::deallocate(d);
         return -TU_ENOMEM;
     }
@@ -650,7 +723,11 @@ long create(vfs::Dentry& parent, const char* name, uint32_t mode, uint32_t uid, 
     long error;
     {
         Lock index(s.mutex);
-        error = s.closing ? -TU_ENOENT : s.count == 1024 || s.entry_count == 4096 ? -TU_ENOSPC : 0;
+        error = s.closing ? -TU_ENOENT
+                : s.count == 1024 || s.entry_count == 4096 || s.identity_count == 65536 ||
+                        s.next_inode == UINT64_MAX
+                    ? -TU_ENOSPC
+                    : 0;
     }
     Entry p = inode(*parent.node), made;
     if (!error && !p.linked)
@@ -658,7 +735,10 @@ long create(vfs::Dentry& parent, const char* name, uint32_t mode, uint32_t uid, 
     if (!error)
         error = s.mutator.create(p, name, (mode & TU_S_IFMT) == TU_S_IFDIR, timestamp(), made);
     if (error) {
-        memory::deallocate(node);
+        if (node) {
+            node->~CachedInode();
+            memory::deallocate(node);
+        }
         memory::deallocate(d);
         return error;
     }
@@ -714,6 +794,15 @@ long rename(vfs::Dentry& source, vfs::Dentry& destination, const char* name,
         if (!*at)
             debug::panic("fat32", "lost renamed inode");
         *at = object.next;
+        if (auto* record = object.identity_record) {
+            auto** id = &s.identities[object.disk.identity % 64];
+            while (*id != record)
+                id = &(*id)->next;
+            *id = record->next;
+            record->key = node.identity;
+            record->next = s.identities[node.identity % 64];
+            s.identities[node.identity % 64] = record;
+        }
         publish(object, node);
         object.next = s.buckets[node.identity % 64];
         s.buckets[node.identity % 64] = &object;

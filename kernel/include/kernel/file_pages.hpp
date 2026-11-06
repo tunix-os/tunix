@@ -35,10 +35,14 @@ struct Domain {
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
     unsigned pages = 0;
+    unsigned readers = 0; ///< Current shared domain owners, diagnostic only.
     block::ReadSpan reads[block::read_span_limit]{}; ///< Direct fill plan, exclusive gate held.
     Layout layouts[16]{}; ///< Bounded mapping proofs under exclusive gate.
     struct Alias;
-    Alias* aliases[1024]{};
+    // Sector ownership sees eight keys per 4-KiB page. Keep its chains short
+    // at the expanded resident budget; this table is per mount, not per inode.
+    static constexpr unsigned alias_buckets = 8192;
+    Alias* aliases[alias_buckets]{};
     SpinLock alias_lock;
     user::Space* spaces[256]{}; ///< Prepaid reverse-map snapshot, serialized by gate.
     alignas(16) uint8_t staging[4096]{};
@@ -52,6 +56,8 @@ struct Domain {
     long raw_write(uint64_t, const void*, size_t);
     void lock();
     void unlock();
+    void lock_shared(unsigned& token);
+    void unlock_shared(unsigned token);
     void bind(partition::WritableView&, thread::Mutex&);
     void bind(const partition::ReadOnlyView&, thread::Mutex&);
     long sync(); ///< Caller owns gate; drains inode data before physical metadata.
@@ -74,7 +80,9 @@ struct Source {
     vfs::Node* node = nullptr;
     Source* next = nullptr;
     Resident* pages = nullptr;
-    Resident* index[64]{};
+    // Bound per-inode lookup chains as the resident budget grows beyond 1024 pages.
+    static constexpr unsigned index_buckets = 512;
+    Resident* index[index_buckets]{};
     uint64_t size = 0;
     void* context = nullptr;
     long (*layout)(void*, uint64_t, Layout&) = nullptr;
@@ -105,9 +113,11 @@ struct Source {
      * leaves existing data durable and permits retry; no allocation to cancel. */
     long prepare_write(uint64_t offset, size_t bytes);
     long acquire(uint64_t page, cache::Lease&); ///< Domain held; read/fill canonical data.
-    long
-    read(uint64_t offset, void*,
-         size_t); ///< Enter with Domain held; admitted sources release it around pinned copies.
+    /// Enter with Domain held; admitted sources release it around pinned copies.
+    long read(uint64_t offset, void*, size_t);
+    /// Shared domain/backend admission; no fill, allocation or eviction. EAGAIN
+    /// means the private output may contain a prefix; retry before user copyout.
+    long read_resident(uint64_t offset, void*, size_t);
     long writable(uint64_t page, cache::FramePin&); ///< Mutation reservation and domain held.
     /** Retire a page-index range under exclusive Domain and filesystem mutation
      * admission. Revokes translations, drains writes/I/O and removes aliases before

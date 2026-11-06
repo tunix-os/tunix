@@ -1,4 +1,5 @@
 #include <kernel/tuning.hpp>
+#include <kernel/clock.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/block_cache.hpp>
@@ -33,8 +34,14 @@ struct Resident {
 };
 
 namespace {
+unsigned residency_limit() {
+    const auto requested = unsigned(tuning::get(tuning::file_pages));
+    const auto available = cache::budget() - cache::metadata_reserve;
+    return requested < available ? requested : available;
+}
+
 unsigned hash(uint64_t sector) {
-    return unsigned((sector ^ (sector >> 10)) & 1023);
+    return unsigned((sector ^ (sector >> 13)) & (Domain::alias_buckets - 1));
 }
 
 Domain::Alias* alias(Domain& domain, uint64_t sector) {
@@ -45,7 +52,7 @@ Domain::Alias* alias(Domain& domain, uint64_t sector) {
 }
 
 Resident* find(Source& source, uint64_t page) {
-    for (auto* r = source.index[page % 64]; r; r = r->hash_next)
+    for (auto* r = source.index[page % Source::index_buckets]; r; r = r->hash_next)
         if (r->page == page)
             return r;
     return nullptr;
@@ -114,8 +121,8 @@ void detach(Resident& resident) {
 void publish_resident(Resident& r) {
     auto& s = *r.source;
     auto& d = *s.domain;
-    r.hash_next = s.index[r.page % 64];
-    s.index[r.page % 64] = &r;
+    r.hash_next = s.index[r.page % Source::index_buckets];
+    s.index[r.page % Source::index_buckets] = &r;
     r.next = s.pages;
     if (s.pages)
         s.pages->previous = &r;
@@ -146,8 +153,7 @@ long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigne
                      bool demand) {
     auto& s = *static_cast<Source*>(context);
     auto& d = *s.domain;
-    if (!count || count > 16 || count > tuning::get(tuning::file_pages) ||
-        d.pages > tuning::get(tuning::file_pages) - count)
+    if (!count || count > 16 || count > residency_limit() || d.pages > residency_limit() - count)
         return -TU_EAGAIN;
     if (auto error = s.map_range(first, count, d.layouts))
         return error;
@@ -217,7 +223,7 @@ long fill_pages(void* context, uint64_t first, void* const* output, unsigned cou
 
 long fill(void* context, uint64_t page, void* output) {
     auto& source = *static_cast<Source*>(context);
-    while (source.domain->pages >= tuning::get(tuning::file_pages))
+    while (source.domain->pages >= residency_limit())
         if (auto error = source.domain->trim_one())
             return error;
     return fill_pages_impl(context, page, &output, 1, true);
@@ -241,7 +247,7 @@ long write_page(void* context, uint64_t page, const void* input) {
     return 0;
 }
 
-long remove_page(Resident& r) {
+long remove_page(Resident& r, bool replacement = false) {
     auto& s = *r.source;
     auto& d = *s.domain;
     if (auto error = user::revoke_file(s, r.page, 1, user::FileRevoke::evict))
@@ -278,8 +284,10 @@ long remove_page(Resident& r) {
     }
     if (auto error = cache::invalidate(s.cache, r.page, 1, 0, false, s.dead))
         return error;
+    if (replacement)
+        cache::evicted(s.cache, r.page);
     detach(r);
-    auto** link = &s.index[r.page % 64];
+    auto** link = &s.index[r.page % Source::index_buckets];
     while (*link != &r)
         link = &(*link)->hash_next;
     *link = r.hash_next;
@@ -317,12 +325,28 @@ uint64_t Domain::epoch() const {
 }
 
 void Domain::lock() {
+    if (gate.try_lock())
+        return;
+    const auto start = tuning::get(tuning::domain_profile) ? clock::now() : 0;
     if (!gate.lock())
         debug::panic("file-cache", "invalid domain context");
+    if (start)
+        tuning::domain_wait(clock::now() - start);
 }
 
 void Domain::unlock() {
     gate.unlock();
+}
+
+void Domain::lock_shared(unsigned& token) {
+    if (!gate.lock_shared(token))
+        debug::panic("file-cache", "invalid shared domain context");
+    tuning::domain_reader(__atomic_add_fetch(&readers, 1u, __ATOMIC_RELAXED));
+}
+
+void Domain::unlock_shared(unsigned token) {
+    __atomic_sub_fetch(&readers, 1u, __ATOMIC_RELAXED);
+    gate.unlock_shared(token);
 }
 
 Domain::~Domain() {
@@ -412,12 +436,18 @@ long Domain::reserve(unsigned count) {
 }
 
 long Domain::trim_one(Source* except) {
-    // New fills enter at the head. Retire the oldest eligible residency, not
-    // the page just consumed by a sequential reader (which would defeat reuse).
-    auto* candidate = oldest;
-    while (candidate && candidate->source == except)
-        candidate = candidate->domain_previous;
-    return candidate ? remove_page(*candidate) : -TU_EAGAIN;
+    // Cold pages yield first. Repeated hits earn a second aging pass; managed
+    // PTE pins must be revoked before explicit cache invalidation. A bounded
+    // third pass handles an entirely hot domain.
+    for (unsigned pass = 0; pass < 3; ++pass)
+        for (auto* candidate = oldest; candidate; candidate = candidate->domain_previous)
+            if (candidate->source != except &&
+                cache::cold(candidate->source->cache, candidate->page)) {
+                const auto error = remove_page(*candidate, true);
+                if (error != -TU_EAGAIN && error != -TU_EBUSY)
+                    return error;
+            }
+    return -TU_EAGAIN;
 }
 
 static long route(Domain& d, uint64_t offset, void* data, size_t bytes, bool write) {
@@ -478,7 +508,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
     cache.prepare_read_ahead = [](void* p, unsigned count) {
         auto& s = *static_cast<Source*>(p);
         auto& d = *s.domain;
-        const auto limit = tuning::get(tuning::file_pages);
+        const auto limit = residency_limit();
         if (count > limit ||
             (d.writer && __atomic_load_n(&d.backing()->dirty_pages, __ATOMIC_ACQUIRE)))
             return false;
@@ -489,7 +519,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
                    (candidate->source->mapping_count ||
                     __atomic_load_n(&candidate->source->cache.dirty_pages, __ATOMIC_ACQUIRE)))
                 candidate = candidate->domain_previous;
-            if (!candidate || remove_page(*candidate))
+            if (!candidate || remove_page(*candidate, true))
                 return false;
         }
         return true;
@@ -509,7 +539,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
                 s.leave(s.context, false, token);
             return -TU_EAGAIN;
         }
-        const auto limit = tuning::get(tuning::file_pages);
+        const auto limit = residency_limit();
         if (s.closed || generation != __atomic_load_n(&s.cache.read_generation, __ATOMIC_ACQUIRE) ||
             first >= s.size / 4096 || count > s.size / 4096 - first || count > limit ||
             s.domain->pages > limit - count) {
@@ -551,7 +581,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
         if (!s.domain->gate.try_lock())
             return false;
         auto* r = find(s, page);
-        const auto ok = !s.closed && r && !remove_page(*r);
+        const auto ok = !s.closed && r && !remove_page(*r, true);
         s.domain->unlock();
         return ok;
     };
@@ -626,16 +656,34 @@ void warm_run(Source& source, uint64_t first, unsigned maximum) {
         return;
     if (maximum > pages - first)
         maximum = unsigned(pages - first);
-    if (maximum < 2 || maximum > tuning::get(tuning::file_pages))
+    if (maximum < 2 || maximum > residency_limit())
         return;
     for (unsigned i = 0; i < maximum; ++i)
         if (find(source, first + i))
             return;
-    while (domain.pages > tuning::get(tuning::file_pages) - maximum)
+    while (domain.pages > residency_limit() - maximum)
         if (domain.trim_one())
             return;
     (void)cache::warm(source.cache, first, maximum);
 }
+}
+
+long Source::read_resident(uint64_t offset, void* output, size_t bytes) {
+    if (closed || offset > size || bytes > size - offset)
+        return -TU_EINVAL;
+    auto* out = static_cast<uint8_t*>(output);
+    while (bytes) {
+        cache::Lease lease;
+        if (auto error = cache::acquire_resident(cache, offset / 4096, lease))
+            return error;
+        const auto within = unsigned(offset % 4096);
+        const auto amount = bytes < 4096 - within ? bytes : 4096 - within;
+        x86::copy_ram(out, lease.data() + within, amount);
+        offset += amount;
+        out += amount;
+        bytes -= amount;
+    }
+    return 0;
 }
 
 long Source::read(uint64_t offset, void* output, size_t bytes) {

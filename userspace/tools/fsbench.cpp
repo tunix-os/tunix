@@ -39,8 +39,10 @@ bool transfer(int fd, uint8_t* buffer, size_t bytes, bool writing) {
 
 int fsbench_main(int argc, char** argv) {
     if (argc != 3 && !(argc == 4 && (!strcmp(argv[3], "overwrite") || !strcmp(argv[3], "remove") ||
-                                     !strcmp(argv[3], "orphan") || !strcmp(argv[3], "truncate")))) {
-        fputs("usage: fsbench NEW_FILE MiB (1..4096) [overwrite|remove|orphan|truncate]\n", stderr);
+                                     !strcmp(argv[3], "orphan") || !strcmp(argv[3], "truncate") ||
+                                     !strcmp(argv[3], "read")))) {
+        fputs("usage: fsbench NEW_FILE MiB (1..4096) [overwrite|remove|orphan|truncate|read]\n",
+              stderr);
         return 2;
     }
     char* end;
@@ -53,7 +55,8 @@ int fsbench_main(int argc, char** argv) {
     auto* buffer = static_cast<uint8_t*>(malloc(chunk));
     if (!buffer)
         return 1;
-    const int fd = open(argv[1], O_CREAT | O_EXCL | O_RDWR, 0600);
+    const bool reading = argc == 4 && !strcmp(argv[3], "read");
+    const int fd = open(argv[1], reading ? O_RDONLY : O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd < 0) {
         perror("fsbench: create");
         free(buffer);
@@ -66,23 +69,26 @@ int fsbench_main(int argc, char** argv) {
             okay = false;
             break;
         }
-        const auto cpu_start = now(CLOCK_PROCESS_CPUTIME_ID);
-        const auto start = now();
-        for (uint64_t offset = 0; offset < bytes && okay; offset += chunk) {
-            for (size_t i = 0; i < chunk; ++i)
-                buffer[i] = pattern(offset + i) ^ (phase ? 0x5a : 0);
-            okay = transfer(fd, buffer, chunk, true);
+        if (!reading) {
+            const auto cpu_start = now(CLOCK_PROCESS_CPUTIME_ID);
+            const auto start = now();
+            for (uint64_t offset = 0; offset < bytes && okay; offset += chunk) {
+                for (size_t i = 0; i < chunk; ++i)
+                    buffer[i] = pattern(offset + i) ^ (phase ? 0x5a : 0);
+                okay = transfer(fd, buffer, chunk, true);
+            }
+            const auto written = now();
+            if (okay)
+                okay = fsync(fd) == 0;
+            const auto durable = now();
+            const auto cpu_durable = now(CLOCK_PROCESS_CPUTIME_ID) - cpu_start;
+            if (okay)
+                printf(
+                    "fsbench bytes=%llu write_ns=%llu fsync_ns=%llu durable_ns=%llu cpu_ns=%llu\n",
+                    (unsigned long long)bytes, (unsigned long long)(written - start),
+                    (unsigned long long)(durable - written), (unsigned long long)(durable - start),
+                    (unsigned long long)cpu_durable);
         }
-        const auto written = now();
-        if (okay)
-            okay = fsync(fd) == 0;
-        const auto durable = now();
-        const auto cpu_durable = now(CLOCK_PROCESS_CPUTIME_ID) - cpu_start;
-        if (okay)
-            printf("fsbench bytes=%llu write_ns=%llu fsync_ns=%llu durable_ns=%llu cpu_ns=%llu\n",
-                   (unsigned long long)bytes, (unsigned long long)(written - start),
-                   (unsigned long long)(durable - written), (unsigned long long)(durable - start),
-                   (unsigned long long)cpu_durable);
         // Consecutive reads are labelled passes, not 'cold/warm': cache residency
         // depends on capacity and competing activity, and this tool cannot evict it.
         for (unsigned pass = 1; pass <= 2 && okay; ++pass) {

@@ -16,10 +16,26 @@ enum Key : unsigned {
     ext2_reservation_blocks,
     dirty_age_ms,
     read_inflight,
+    cache_max_pages,
+    cache_free_pages,
+    cache_refaults,
+    cache_evictions,
+    cache_shard_hits,
+    cache_descriptors,
+    inode_cache_entries,
+    dentry_cache_entries,
+    metadata_reclaimed,
+    parallel_reads,
+    domain_profile,
+    domain_wait_ns,
+    domain_read_peak,
     count
 };
 
 uint64_t get(Key);
+void reclaimed_metadata();
+void domain_wait(uint64_t ns);
+void domain_reader(unsigned active);
 void ext2_publication(bool begin); ///< Observe overlapping independent ext2 publication leases.
 long control(tunix_sysctl_request&);
 }

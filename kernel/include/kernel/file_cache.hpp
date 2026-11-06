@@ -9,9 +9,11 @@ constexpr size_t page_size = Readahead::page_bytes;
 constexpr unsigned io_pages =
     Readahead::maximum; ///< Maximum adjacent pages in one backend request.
 // Boot/self-test budget; descriptors have a separate bounded upper limit.
-constexpr unsigned capacity = 128, metadata_reserve = 8, maximum_capacity = 2048;
+constexpr unsigned capacity = 128, metadata_reserve = 8, maximum_capacity = 32768;
 /// Change admission budget in thread context; shrinking requires prior reclaim.
 long configure(unsigned pages);
+/// Current soft admission ceiling; a relaxed observation is not a reservation.
+unsigned budget();
 enum class Kind { data, metadata };
 struct Entry; // Private cache descriptor; intrusive dirty links require no allocation.
 
@@ -31,6 +33,7 @@ struct Object {
     long (*flush)(void*);
     void (*destroy)(Object*);
     unsigned references = 1;
+    uint64_t identity = 0; ///< Nonrecycled cache incarnation for nonowning refault history.
     long failure = 0;
     thread::Mutex writeback{}; // One flush transaction per backing identity.
     // Optional backend media barrier, paired on the first/last frozen owner.
@@ -138,6 +141,7 @@ public:
 private:
     friend long store(Object&, uint64_t, const void*, size_t, uint64_t);
     friend long acquire(Object&, uint64_t, Lease&, uint64_t);
+    friend long acquire_resident(Object&, uint64_t, Lease&, uint64_t);
     void* entry_ = nullptr;
 };
 
@@ -145,6 +149,8 @@ private:
 // writeback or allocation occurs under the index lock. Object pins must already
 // be held by callers, and an output lease must be empty.
 long acquire(Object&, uint64_t page, Lease&, uint64_t owner = 0);
+/// Resident-only lookup: EAGAIN has no I/O/allocation effects. Caller pins layout.
+long acquire_resident(Object&, uint64_t page, Lease&, uint64_t owner = 0);
 /** Exact buffered kernel read; a failure may have copied a prefix. Caller pins
  * the backing and supplies stable contents/extent through its media epoch. No
  * userspace pointer is accepted here. Drops each lease before the next page. */
@@ -224,7 +230,9 @@ long freeze(Object&);
 void thaw(Object&);
 /// Visit at most maximum reclaimable entries, also freeing orphan frames from
 /// epoch transitions. Returns dropped indexed-object references, not frame count.
-size_t reclaim(size_t maximum = capacity);
+/// age=true grants referenced/hot pages extra passes; false explicitly reclaims
+/// eligible pages. Owner callbacks may refuse; scan order rotates between calls.
+size_t reclaim(size_t maximum = capacity, bool age = false);
 
 /** Monotonic diagnostic counters. Values are independent relaxed snapshots;
  * use quiescent before/after samples for exact deltas. They grant no authority. */
@@ -235,6 +243,12 @@ struct Counters {
 };
 
 Counters counters();
+/// Second-chance replacement policy, called under the managed owner gate.
+bool cold(Object&, uint64_t page);
+/// Record completed managed retirement; the owner holds exclusive domain admission.
+void evicted(Object&, uint64_t page);
+/// Diagnostic indices: refaults, evictions, shard hits, allocated descriptors.
+uint64_t metric(unsigned index);
 
 struct Statistics {
     unsigned resident, pinned, dirty, failed;
@@ -248,6 +262,7 @@ bool start_writeback();
 #if TUNIX_SELF_TESTS
 /// Boot-test-only failpoint; never enabled once userspace has started.
 void fail_next_frame_allocation();
+void fail_next_descriptor_allocation();
 #endif
 void self_test();
 }

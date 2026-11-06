@@ -76,6 +76,9 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
         command('sysctl -d -a', 'vm.file_cache_pages =')
         command('fsbench /home/bench 8', 'fsbench: verified')
         command('fsbench /home/bench2 8', 'fsbench: verified')
+        for _ in range(3):
+            result = command('fsbench /home/bench 8 read & fsbench /home/bench2 8 read & wait', 'fsbench: verified')
+            assert result.count('fsbench: verified') == 2, result
         command('fsbench /home/overwrite 2 overwrite', 'fsbench: verified')
         result = command('fsbench /home/parallel1 2 & fsbench /home/parallel2 2 & wait', 'fsbench: verified')
         assert result.count('fsbench: verified') == 2, result
@@ -85,6 +88,10 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
         if storage_large:
             command(f'fsbench /home/large {storage_large}', 'fsbench: verified')
         command('sysctl vm.ext2_peak_publishers', 'vm.ext2_peak_publishers =')
+        for name in ('vm.domain_wait_ns', 'vm.domain_read_peak', 'vm.cache_refaults',
+                     'vm.cache_evictions', 'vm.cache_shard_hits', 'vm.cache_descriptors',
+                     'vm.metadata_reclaimed'):
+            command('sysctl ' + name, name + ' =')
         # Each fsbench already fsyncs before reporting verified; BusyBox sync
         # is not in the reviewed applet set.
         return

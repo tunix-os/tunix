@@ -1,7 +1,7 @@
 # VM, page cache and storage performance plan
 
 Approved scope: build a shared kernel VM/page-cache and writeback foundation,
-then adapt ext2 and FAT32. V0--V12 are complete; remaining limits and measured results are recorded below.
+then adapt ext2 and FAT32. V0--V14 are complete; remaining limits and measured results are recorded below.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
 ## Architecture and contracts
@@ -322,7 +322,7 @@ claim. Artifacts, effective controls and verified affinity are in build/storage-
 See ext2.md, vm-cache.md and storage-benchmark.md for contracts and evidence.
 Writable-root UEFI reboot/shutdown/power-button tests and the pinned NVMe
 8-MiB lifecycle workload also pass exact readback and e2fsck.
-V13--V14 remain separate stages; metadata durability and domain lock scope have
+At the V10 checkpoint, metadata durability and domain lock scope had
 not been weakened to obtain these results.
 
 
@@ -375,8 +375,8 @@ work holds these leases through completion, while queued/stale/contended work
 can be dropped. Range publication is all-or-nothing. Demand-side preparation
 can reclaim clean, unmapped residency before enqueueing a predicted window.
 Workers never evict under range locks or force dirty writeback for headroom.
-Dirty/mapped budgets can therefore suppress speculation; V13 remains responsible
-for dynamic residency and V14 for narrower filesystem serialization.
+Dirty/mapped budgets can therefore suppress speculation. The V13/V14 sections
+below describe subsequent residency and serialization changes.
 
 
 Validation covers the full host suite, required MWAITX/AUTO/masked service
@@ -389,4 +389,63 @@ e2fsck. Cache fills roughly halve; metadata write/fence counts are unchanged.
 See storage-benchmark.md for counters, process-CPU interpretation and limits.
 
 The pinned NVMe 8-MiB lifecycle workload also passes persisted-byte checks and
-clean e2fsck. Doxygen builds without warnings. V13--V14 remain future work.
+clean e2fsck. Doxygen built without warnings at this checkpoint.
+
+### V13/V14 implementation
+
+The generic cache grows stable descriptor chunks on demand, retains an eight-page
+metadata reserve, and adjusts admission using free-memory pressure and bounded
+runtime ceilings. Sixteen shards and 4096 buckets serve resident hits; global
+membership/replacement transitions retain ordered coordination. Hot/cold aging
+and a bounded nonowning refault history guide retirement. Descriptor metadata
+retains its bounded high-water allocation until reboot; payload frames reclaim
+independently. This is a soft admission policy, not swap or forced pin revocation.
+
+Ext2/FAT32 prune cache-only names and clean unreferenced inodes on demand, outside
+backend-held call sites. Roots, open descriptions, executable sources, mappings,
+dirty data and failed backing retain ownership. FAT32's separate bounded ledger
+preserves inode numbers across eviction/rename. The shrinker uses try-only
+admission and drops final references after unlocking; it is not a background
+registry of arbitrary filesystem shrinkers.
+
+Ext2 resident file-data reads can share domain admission while retaining the
+inode read lease. A miss drops shared admission and rechecks EOF under exclusive
+admission before filling; tentative output never reaches userspace. Metadata
+reads remain exclusive to avoid observing partial metadata publication. Alias
+changes, fills, writeback and mapped retirement retain existing exclusion.
+FAT32 keeps exclusive reads because its chain hints are mutable.
+
+New runtime controls cover global cache/free-memory targets, inode/dentry cache
+thresholds, shared ext2 reads and optional domain-wait profiling. Read-only
+metrics expose descriptor allocation, evictions/refaults, shard hits, metadata
+retirement and simultaneous domain readers. `docs/vm-cache.md` and
+`docs/runtime-tuning.md` describe their contracts and limits.
+
+The storage fixture now includes paired read-only fsbench runs. Disposable Linux
+and FreeBSD guests execute the same program/workload with pinned vCPUs and retain
+offline exact-byte and filesystem checks. Linux currently uses its ext4 driver
+on ext2-format data; FreeBSD uses ext2fs. These comparisons preserve persistence
+policy differences explicitly rather than weakening Tunix's metadata ordering.
+
+
+V13/V14 qualification is complete. The full host suite includes budget-policy,
+fsbench read/refusal/corruption checks and independent ext2 allocation-group
+commit overlap. Production kernel tests cover descriptor OOM with unchanged
+admission, frame release, sharded resident hits, hot/cold refault aging, concurrent
+shared readers, failed fills, ownership epochs and retained failure. Required
+MWAITX, AUTO and masked service profiles pass. Indexed 1-KiB ext2 and FAT32 UEFI
+runs include explicit 32-page mmap pressure, metadata pruning, retained paths and
+stable inode identity, followed by independent filesystem checks. Writable-root
+UEFI reboot/shutdown/power-button regressions pass. The final NVMe lifecycle
+workload passes persisted-byte verification and e2fsck as transport coverage.
+Doxygen builds with zero warnings.
+
+Final AHCI 4-GiB samples are 27.126--27.416 s write+fsync,
+9.179--9.641 s read/verify and 0.265 s unlink. Matched Linux/FreeBSD 4-GiB
+workloads are substantially faster; docs/storage-benchmark.md records both
+results, CPU attribution, cache-fitting controls and durability differences.
+The shared-reader fixture lowers measured domain waiting but does not establish
+higher application throughput, and oversubscribed working sets can regress.
+No bare-metal, journaling/recovery redesign, parallel cold fills or unbounded
+resource admission is implied. Intermediate disk images/traces were removed;
+concise transcripts, checks, metrics and final evidence remain under build/.

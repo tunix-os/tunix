@@ -1,4 +1,5 @@
 #include <tunix.h>
+#include <tunix/sysctl.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -21,6 +22,50 @@ void mapping_check(bool ok, unsigned line) {
 }
 
 #define MAP_CHECK(x) mapping_check(bool(x), __LINE__)
+
+uint64_t cache_setting(const char* name, bool write = false, uint64_t value = 0) {
+    tunix_sysctl_request request{};
+    request.version = TUNIX_SYSCTL_VERSION;
+    request.bytes = sizeof(request);
+    request.operation = write ? TU_SYSCTL_WRITE : TU_SYSCTL_READ;
+    strcpy(request.name, name);
+    request.value = value;
+    MAP_CHECK(!tunix_sysctl(&request));
+    return request.value;
+}
+
+void metadata_cache_tests() {
+    const auto inodes = cache_setting("vm.inode_cache_entries");
+    const auto names = cache_setting("vm.dentry_cache_entries");
+    const auto before = cache_setting("vm.metadata_reclaimed");
+    cache_setting("vm.inode_cache_entries", true, 32);
+    cache_setting("vm.dentry_cache_entries", true, 64);
+    MAP_CHECK(!mkdir("/mnt/cachetest", 0700));
+    int held = open("/mnt/cachetest/held", O_CREAT | O_RDWR, 0600);
+    int stable = open("/mnt/cachetest/stable", O_CREAT | O_RDWR, 0600);
+    struct stat original{}, retained{}, after{};
+    MAP_CHECK(held >= 0 && stable >= 0 && !fstat(stable, &original) && !fstat(held, &retained));
+    MAP_CHECK(!close(stable));
+    MAP_CHECK(!rename("/mnt/cachetest/stable", "/mnt/cachetest/renamed"));
+    char path[64];
+    for (unsigned i = 0; i < 128; ++i) {
+        snprintf(path, sizeof(path), "/mnt/cachetest/file%u", i);
+        int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+        MAP_CHECK(fd >= 0 && !close(fd));
+    }
+    MAP_CHECK(cache_setting("vm.metadata_reclaimed") > before);
+    MAP_CHECK(!stat("/mnt/cachetest/renamed", &after) && after.st_ino == original.st_ino);
+    MAP_CHECK(!fstat(held, &after) && after.st_ino == retained.st_ino);
+    for (unsigned i = 0; i < 128; ++i) {
+        snprintf(path, sizeof(path), "/mnt/cachetest/file%u", i);
+        MAP_CHECK(!unlink(path));
+    }
+    MAP_CHECK(!unlink("/mnt/cachetest/held") && !close(held));
+    MAP_CHECK(!unlink("/mnt/cachetest/renamed") && !rmdir("/mnt/cachetest"));
+    cache_setting("vm.inode_cache_entries", true, inodes);
+    cache_setting("vm.dentry_cache_entries", true, names);
+    puts("userspace: metadata cache reclaim, retained paths and stable inode identity passed");
+}
 
 void mapping_bus(int signal, siginfo_t* info, void*) {
     _exit(signal == SIGBUS && info->si_code == BUS_ADRERR ? 0 : 92);
@@ -125,6 +170,8 @@ void* mapping_writer(void* pointer) {
 }
 
 void file_mapping_pressure_tests() {
+    const auto previous_budget = cache_setting("vm.file_cache_pages");
+    cache_setting("vm.file_cache_pages", true, 32);
     constexpr size_t pages = 1100;
     int fd = open("/mnt/mapped-pressure", O_CREAT | O_EXCL | O_RDWR, 0600);
     MAP_CHECK(fd >= 0 && !ftruncate(fd, pages * 4096));
@@ -153,6 +200,7 @@ void file_mapping_pressure_tests() {
     unsigned char byte;
     MAP_CHECK(!fsync(fd) && pread(fd, &byte, 1, 0) == 1 && byte == 101);
     MAP_CHECK(!munmap((void*)a, pages * 4096) && !close(fd) && !unlink("/mnt/mapped-pressure"));
+    cache_setting("vm.file_cache_pages", true, previous_budget);
     puts("userspace: file mmap bounded reclaim and concurrent writeback/truncate/fork passed");
 }
 
@@ -484,6 +532,7 @@ extern "C" void filesystem_tests() {
     REQUIRE(namespace_race());
     file_mapping_tests();
     file_mapping_pressure_tests();
+    metadata_cache_tests();
     for (unsigned variant = 0; variant < 3; ++variant) {
         child = fork();
         REQUIRE(child >= 0);
@@ -626,6 +675,7 @@ extern "C" void fat32_write_tests() {
     FAT_CHECK(namespace_race());
     file_mapping_tests();
     file_mapping_pressure_tests();
+    metadata_cache_tests();
     printf("userspace: writable FAT32 names, identity, lifetime and persistence passed\n");
 }
 #endif

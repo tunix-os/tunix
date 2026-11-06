@@ -1,4 +1,5 @@
 #include <kernel/tuning.hpp>
+#include <kernel/file_cache.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/debug.hpp>
 #include <tunix/abi.h>
@@ -13,7 +14,7 @@ struct Setting {
 };
 
 Setting settings[count] = {
-    {"vm.file_cache_pages", "pages", 32, 1984, 1024, 1024},
+    {"vm.file_cache_pages", "pages", 32, 32704, 4096, 4096},
     {"vm.readahead_pages", "pages", 0, 16, 16, 16},
     {"vm.writeback_pages", "pages", 1, 128, 128, 128},
     {"vm.dirty_percent", "percent", 25, 75, 50, 50},
@@ -23,6 +24,19 @@ Setting settings[count] = {
     {"fs.ext2.reservation_blocks", "blocks", 0, 256, 64, 64},
     {"vm.dirty_age_ms", "ms", 0, 60000, 100, 100},
     {"vm.read_inflight", "requests", 1, 4, 4, 4},
+    {"vm.cache_max_pages", "pages", 128, 32768, 8192, 8192},
+    {"vm.cache_free_pages", "pages", 128, 65536, 4096, 4096},
+    {"vm.cache_refaults", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.cache_evictions", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.cache_shard_hits", "hits", 0, UINT64_MAX, 0, 0, false},
+    {"vm.cache_descriptors", "slots", 0, 32768, 128, 128, false},
+    {"vm.inode_cache_entries", "entries", 32, 960, 512, 512},
+    {"vm.dentry_cache_entries", "entries", 64, 4032, 2048, 2048},
+    {"vm.metadata_reclaimed", "objects", 0, UINT64_MAX, 0, 0, false},
+    {"vm.parallel_reads", "bool", 0, 1, 1, 1},
+    {"vm.domain_profile", "bool", 0, 1, 0, 0},
+    {"vm.domain_wait_ns", "ns", 0, UINT64_MAX, 0, 0, false},
+    {"vm.domain_read_peak", "readers", 0, UINT32_MAX, 0, 0, false},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;
@@ -43,7 +57,25 @@ void text(char* destination, const char* source) {
 }
 
 uint64_t get(Key key) {
+    if (key >= cache_refaults && key <= cache_descriptors)
+        return cache::metric(key - cache_refaults);
     return __atomic_load_n(&settings[key].value, __ATOMIC_RELAXED);
+}
+
+void domain_wait(uint64_t ns) {
+    __atomic_add_fetch(&settings[domain_wait_ns].value, ns, __ATOMIC_RELAXED);
+}
+
+void domain_reader(unsigned active) {
+    auto& peak = settings[domain_read_peak].value;
+    auto old = __atomic_load_n(&peak, __ATOMIC_RELAXED);
+    while (old < active && !__atomic_compare_exchange_n(&peak, &old, uint64_t(active), false,
+                                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
+
+void reclaimed_metadata() {
+    __atomic_add_fetch(&settings[metadata_reclaimed].value, uint64_t(1), __ATOMIC_RELAXED);
 }
 
 void ext2_publication(bool begin) {

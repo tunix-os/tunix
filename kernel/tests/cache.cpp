@@ -1,4 +1,5 @@
 #include <kernel/file_cache.hpp>
+#include <kernel/clock.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs_nodes.hpp>
@@ -265,8 +266,10 @@ void self_test() {
     // Dynamic frames return to the physical allocator, including failed fills.
     // Increasing the budget does not itself allocate data pages.
     reclaim(maximum_capacity);
-    const auto frames_before = memory::pages.free_pages();
+    fail_next_descriptor_allocation();
+    require(configure(256) == -TU_ENOMEM && statistics().budget == capacity);
     require(!configure(256) && !statistics().frames);
+    const auto frames_before = memory::pages.free_pages();
     for (unsigned i = 0; i < 200; ++i) {
         require(!acquire(object, i, page));
         page.writable()[0] = 55;
@@ -279,6 +282,18 @@ void self_test() {
             backing.flushes == fence_start + 2 && !statistics().dirty);
     require(configure(capacity) == -TU_EBUSY);
     require(reclaim(maximum_capacity) == 200 && !statistics().frames);
+    const auto refault_count = metric(0), hit_count = metric(2);
+    const auto reads_before_resident = backing.reads;
+    require(acquire_resident(object, 0, page) == -TU_EAGAIN &&
+            backing.reads == reads_before_resident);
+    require(!acquire(object, 0, page) && metric(0) == refault_count + 1);
+    page.reset();
+    require(!acquire_resident(object, 0, page) && metric(2) > hit_count);
+    page.reset();
+    require(!reclaim(maximum_capacity, true)); // Clear reference, retain hot data.
+    require(!reclaim(maximum_capacity, true)); // Demote hot to cold.
+    require(reclaim(maximum_capacity, true) == 1 && object.references == 1);
+    console::write("vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed\n");
     require(memory::pages.free_pages() == frames_before && !configure(capacity));
     fail_next_frame_allocation();
     require(acquire(object, 0, page) == -TU_ENOMEM && !page);
@@ -663,6 +678,35 @@ void self_test() {
     residency(32);
     require(!warm(batched.cache, 0, 16) && !warm(batched.cache, 16, 16));
     require(domain->pages == 32);
+    domain->unlock();
+    unsigned shared_token;
+    domain->lock_shared(shared_token);
+
+    struct ParallelRead {
+        file_pages::Source* source;
+        thread::Completion ready, done;
+    } parallel{&batched, {}, {}};
+
+    auto* sibling = thread::create(
+        [](void* context) {
+            auto& p = *static_cast<ParallelRead*>(context);
+            unsigned token;
+            p.source->domain->lock_shared(token);
+            uint8_t value = 1;
+            require(!p.source->read_resident(0, &value, 1) && !value);
+            p.ready.signal();
+            require(p.done.wait() == thread::WaitResult::ready);
+            p.source->domain->unlock_shared(token);
+        },
+        &parallel);
+    require(sibling && parallel.ready.wait(clock::now() + 2000000000) == thread::WaitResult::ready);
+    require(domain->readers == 2 && tuning::get(tuning::domain_read_peak) >= 2);
+    parallel.done.signal();
+    domain->unlock_shared(shared_token);
+    require(thread::join(*sibling) == thread::WaitResult::ready && thread::reap(*sibling));
+    domain->lock();
+    console::write("vfs: shared-domain resident reads and concurrent ownership passed\n");
+
     batched.mapping_count = 1; // Admission fixture: no real PTE is published.
     require(!batched.cache.prepare_read_ahead(&batched, 4) && domain->pages == 32);
     batched.mapping_count = 0;

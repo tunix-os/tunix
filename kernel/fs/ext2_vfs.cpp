@@ -1,4 +1,5 @@
 #include <kernel/file_pages.hpp>
+#include <kernel/metadata_cache.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/buffered_io.hpp>
 #include <tunix/hardware_info.h>
@@ -235,16 +236,24 @@ void leave_data(void* context, bool writer, unsigned token) {
 
 struct DataRead {
     CachedInode& node;
-    unsigned token = 0;
+    unsigned token, domain_token;
+    bool shared;
 
-    explicit DataRead(const vfs::Node& n) : node(cached(n)) {
+    explicit DataRead(const vfs::Node& n, bool parallel = false)
+        : node(cached(n)), shared(parallel) {
         if (enter_data(&node, false, token))
             debug::panic("ext2", "invalid inode read");
-        state(node.node).files.lock();
+        if (shared)
+            state(node.node).files.lock_shared(domain_token);
+        else
+            state(node.node).files.lock();
     }
 
     ~DataRead() {
-        state(node.node).files.unlock();
+        if (shared)
+            state(node.node).files.unlock_shared(domain_token);
+        else
+            state(node.node).files.unlock();
         leave_data(&node, false, token);
     }
 };
@@ -635,8 +644,9 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
     while (done < bytes) {
         size_t amount;
         long error;
+        const bool parallel = tuning::get(tuning::parallel_reads);
         {
-            DataRead guard(*file.node);
+            DataRead guard(*file.node, parallel);
             const auto& disk = inode(*file.node);
             const auto available = offset + done < disk.size ? disk.size - offset - done : 0;
             amount = bytes - done < storage.size() ? bytes - done : storage.size();
@@ -644,7 +654,25 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
                 amount = size_t(available);
             if (!amount)
                 break;
-            error = cached(*file.node).pages.read(offset + done, buffer, amount);
+            auto& pages = cached(*file.node).pages;
+            error = parallel ? pages.read_resident(offset + done, buffer, amount)
+                             : pages.read(offset + done, buffer, amount);
+        }
+        if (parallel) {
+            DataRead guard(*file.node);
+            auto& pages = cached(*file.node).pages;
+            // Dropping shared admission is not an upgrade. Recheck EOF before
+            // a miss can fill; user copy has not observed any tentative bytes.
+            const auto available = offset + done < pages.size ? pages.size - offset - done : 0;
+            if (amount > available)
+                amount = size_t(available);
+            if (error == -TU_EAGAIN && amount)
+                error = pages.read(offset + done, buffer, amount);
+            else if (!error)
+                cache::observe_read(pages.cache, offset + done, offset + done + amount,
+                                    pages.size / 4096 * 4096);
+            if (!amount)
+                break;
         }
         if (error)
             return done ? long(done) : error;
@@ -886,6 +914,7 @@ struct Retired {
 
 long lookup(vfs::Dentry& parent, const char* name, vfs::Path& out) {
     auto& s = state(*parent.node);
+    vfs::prune_metadata(s, [](const CachedInode& item) { return item.disk.links != 0; });
     Shared guard(s);
     Inode disk;
     if (auto error = s.volume().lookup(inode(*parent.node), name, disk))
@@ -992,6 +1021,7 @@ long image_read(const vfs::Node& node, uint64_t offset, void* out, size_t bytes)
 long create(vfs::Dentry& parent, const char* name, uint32_t mode, uint32_t uid, uint32_t gid,
             unsigned mask, const char* target, vfs::Path& out) {
     auto& s = state(*parent.node);
+    vfs::prune_metadata(s, [](const CachedInode& item) { return item.disk.links != 0; });
     auto* node = allocate<CachedInode>();
     auto* d = allocate<Dentry>();
     if (!node || !d) {

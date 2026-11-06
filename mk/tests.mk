@@ -97,6 +97,8 @@ test-userspace test-user-irqs:
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'vfs: scoped dependency completion, device fairness and dirty-age admission passed' \
 	  --require 'vfs: logical readahead cancellation and canonical range retry passed' \
+	  --require 'vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed' \
+	  --require 'vfs: shared-domain resident reads and concurrent ownership passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
 	  --require 'userspace: service client unknown/restart passed' \
 	  --require 'userspace: service client reply validation passed' \
@@ -619,6 +621,8 @@ test-service-execution: check-qemu
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'vfs: scoped dependency completion, device fairness and dirty-age admission passed' \
 	  --require 'vfs: logical readahead cancellation and canonical range retry passed' \
+	  --require 'vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed' \
+	  --require 'vfs: shared-domain resident reads and concurrent ownership passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
@@ -2377,3 +2381,17 @@ test-block-read: $(BUILD_DIR)/tests/block_read_test
 $(BUILD_DIR)/tests/block_read_test: tests/block_read_test.cpp kernel/block/read.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_read_test.cpp kernel/block/read.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
+
+.PHONY: test-cache-policy
+test: test-cache-policy
+test-cache-policy: $(BUILD_DIR)/tests/cache_policy_test
+	"$<"
+$(BUILD_DIR)/tests/cache_policy_test: tests/cache_policy_test.cpp kernel/include/kernel/cache_policy.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"
+
+.PHONY: benchmark-storage-linux benchmark-storage-freebsd
+benchmark-storage-linux: check-qemu
+	$(PYTHON) tools/storage_peer.py --os linux --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-linux)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(STORAGE_PEER_KERNEL),--kernel "$(STORAGE_PEER_KERNEL)")
+benchmark-storage-freebsd: check-qemu
+	$(PYTHON) tools/storage_peer.py --os freebsd --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-freebsd)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)")

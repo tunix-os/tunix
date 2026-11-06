@@ -8,7 +8,16 @@ reboot restores kernel defaults and provider restart restores service defaults.
 
 | Control | Default; range | Application boundary |
 | --- | --- | --- |
-| `vm.file_cache_pages` | 1024; 32–1984 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
+| `vm.file_cache_pages` | 4096; 32–32704 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
+| `vm.cache_max_pages` | 8192; 128–32768 pages | Soft global admission ceiling, sampled by the cache worker; retained pins/dirty reservations can delay shrink |
+| `vm.cache_free_pages` | 4096; 128–65536 pages | Free-RAM reserve triggering bounded writeback/reclaim; no allocator recursion |
+| `vm.inode_cache_entries` | 512; 32–960 entries | Per-mount opportunistic inode shrink threshold on lookup/create |
+| `vm.dentry_cache_entries` | 2048; 64–4032 entries | Per-mount leaf-name shrink threshold; referenced paths are retained |
+| `vm.parallel_reads` | 1; 0–1 | Next ext2 read admission; resident file-data reads may share the domain, metadata reads stay exclusive |
+| `vm.domain_profile` | 0; 0–1 | Enables timing of contended exclusive Domain::lock acquisition |
+| `vm.domain_wait_ns`, `vm.domain_read_peak` | Read-only | Cumulative timed waits; maximum simultaneous shared owners of one domain |
+| `vm.cache_refaults`, `vm.cache_evictions`, `vm.cache_shard_hits` | Read-only | Lossy refault observations, replacement retirements and resident shard hits |
+| `vm.cache_descriptors`, `vm.metadata_reclaimed` | Read-only | Descriptor high-water slots and reclaimed inode/dentry objects |
 | `vm.readahead_pages` | 16; 0–16 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
 | `vm.read_inflight` | 4; 1–4 requests | Maximum outstanding canonical batched reads; sampled per batch, demand fallback remains depth one |
 | `vm.writeback_pages` | 128; 1–128 pages | Background writeback batch; explicit sync retains full drain semantics |

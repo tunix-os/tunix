@@ -2219,6 +2219,25 @@ and concurrent writeback/truncate/fork coverage; NVMe variants reuse these tests
 required/AUTO/masked service profiles and sequential storage/power regressions.
 
 
+V13 grows cache descriptors in stable 128-entry chunks (32768-slot hard ceiling);
+chunks retain bounded metadata until reboot, while frames remain reclaimable.
+Resident hits/unpins use one of sixteen shards; membership transitions acquire
+coordinator then affected shards (all shards for full-pool operations). Dirty accounting alone needs the coordinator and a
+retained page/contents lease. Never acquire the coordinator from a shard-only path.
+The worker adjusts a soft pressure budget; dirty/pinned/failed backing can defer
+shrink. Preserve the eight prepaid metadata slots. Metadata pruning is mount-local,
+on demand and try-only; detach cache-owned names/inodes before dropping final pins
+outside backend locks. FAT32's bounded stable-identity ledger survives inode eviction.
+V14 permits shared ext2 resident reads; misses drop shared admission and recheck
+EOF under exclusive admission before filling. Alias transitions, fills and mapped
+retirement stay exclusive. FAT32 chain hints still require exclusive reads.
+Use vm.parallel_reads and vm.domain_profile for controlled comparisons; profile
+counters are observations, not admission proofs. Run test-cache-policy, full host
+checks, live cache/service profiles, mmap-pressure ext2/FAT32 and power regressions.
+benchmark-storage-linux/freebsd run the same fsbench source in disposable guests;
+see docs/storage-benchmark.md for driver, persistence and measurement differences.
+
+
 ## Runtime tuning and executable sources
 
 Read docs/runtime-tuning.md before adding live controls. Kernel-global writes

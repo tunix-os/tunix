@@ -1,9 +1,10 @@
 # Storage-only measurements
 
-`fsbench NEW_FILE MiB [overwrite|remove|orphan|truncate]` creates a fresh file exclusively (1 through 4096 MiB),
+`fsbench NEW_FILE MiB [overwrite|remove|orphan|truncate|read]` creates a fresh file exclusively (1 through 4096 MiB),
 writes a deterministic offset-dependent pattern in 64-KiB calls, fsyncs, and
 reads/verifies every byte twice. It retains the file even on failure for diagnosis.
-Existing files are never opened for modification. The optional `overwrite`
+Existing files are never opened for modification. `read` opens an existing
+pattern file read-only and runs two verification passes without writing. The optional `overwrite`
 argument adds a second write/fsync/read cycle to the file this invocation created,
 using a different byte pattern. `write_ns` includes pattern generation;
 `durable_ns` includes final fsync. `read_verify_ns` includes validation CPU time.
@@ -11,7 +12,8 @@ Pass numbers do not assert cold/warm residency. Small cache-resident cases and
 files larger than cache must be distinguished when interpreting results.
 
 `make -j32 benchmark-storage IOMMU_TEST_VENDOR=amd` uses disposable ext2 root
-images, two sequential 8-MiB files, a 2-MiB create/overwrite case, two concurrent
+images, two sequential 8-MiB files, three paired read-only runs on those files,
+a 2-MiB create/overwrite case, two concurrent
 2-MiB files, exact offline readback and e2fsck. The 9950X
 fixture pins vCPUs 1/2 and helpers 0/8/16/24; it is not portable to the N100's CPU
 numbering. Run without concurrent builds/stress or other performance VMs. Override
@@ -380,3 +382,119 @@ refused admission, failed range retries and clean-only speculative headroom.
 run, effective controls, affinity checks, exact persisted bytes and clean e2fsck.
 It qualifies the shared read path on NVMe; it does not establish hardware
 queue-depth scaling or physical-device performance.
+
+
+## Linux and FreeBSD comparison fixtures
+
+`make benchmark-storage-linux` builds the standalone `fsbench` source into a
+minimal initramfs and boots the current host kernel under KVM.
+`STORAGE_PEER_KERNEL=/boot/vmlinuz-VERSION` selects another installed kernel;
+its matching modules must be available. The current fixture expects the host's
+static BusyBox, GCC, cpio, modprobe and zstd tools. The measured host kernel uses
+its ext4 compatibility driver for ext2, not the separate legacy ext2 driver.
+
+`make benchmark-storage-freebsd` uses the checksum-pinned FreeBSD 15.0-RELEASE
+image prepared for the network peer tests and its native ext2fs driver. Its boot
+disk is snapshot-only; the ext2 data disk is disposable. The fixture needs
+xorriso and the prepared image under `build/network-peers`.
+
+Both targets use two 9950X vCPUs (1/2), helper CPUs 0/8/16/24, 1 GiB RAM,
+Q35/AHCI, writeback host caching, 512-byte logical sectors and a 128-MiB ext2
+filesystem with 4-KiB blocks. The workload matches Tunix's two 8-MiB files,
+three paired read runs, overwrite, parallel writes and remove/orphan/truncate
+cases. Offline checks verify exact bytes and e2fsck, and results retain kernel,
+source and affinity identity. No host disk is formatted or mounted.
+
+These are matched source/workload comparisons, not identical OS configurations:
+compiler/libc, filesystem population, boot device, IOMMU policy and persistence
+strategies differ. Tunix still fences allocation/reachability edits synchronously;
+Linux and FreeBSD may defer different metadata. Removal timings alone therefore
+do not compare equivalent durability. Read verification includes CPU work, and
+small-file warm-cache results do not establish large-file/device bandwidth.
+
+
+Use `STORAGE_BENCH_LARGE=4096` on either peer target to add the same 4-GiB
+retained-file and closed-file removal workloads as Tunix. The disposable ext2
+image grows to 5 GiB while guest RAM remains 1 GiB. Preserve each result with
+`STORAGE_PEER_OUTPUT=build/NAME`. For example:
+
+```sh
+make benchmark-storage-linux STORAGE_BENCH_LARGE=4096 STORAGE_PEER_OUTPUT=build/storage-peer-linux-large
+make benchmark-storage-freebsd STORAGE_BENCH_LARGE=4096 STORAGE_PEER_OUTPUT=build/storage-peer-freebsd-large
+```
+
+These run sequentially, including offline checks. The 4-GiB retained file receives
+both in-guest byte verification and independent post-shutdown verification.
+
+### Large-file peer results (2026-11-06)
+
+Both peer runs passed exact offline bytes, clean e2fsck and affinity checks.
+Each contains two fresh 4-GiB creates, four complete read/verify passes and one
+closed-file unlink; the second file remains for independent verification.
+
+| 4-GiB operation | Linux 7.2.13 host kernel, ext4-on-ext2 | FreeBSD 15.0-RELEASE ext2fs |
+| --- | --- | --- |
+| Write plus fsync | 1.010–1.016 s | 2.735–2.755 s |
+| Read plus verify | 2.226–2.490 s | 3.022–3.036 s |
+| Closed-file unlink | 0.00227 s | 0.1111 s |
+
+Evidence: `build/storage-peer-linux-large/` and
+`build/storage-peer-freebsd-large/`. Write process CPU time is about 1.006–1.013 s
+on Linux and 2.075–2.095 s on FreeBSD. Read/verify process CPU time is
+2.226–2.490 s and 2.386–2.456 s respectively. Device and background-worker CPU
+are not included. The Linux kernel version, module configuration and checksum
+are recorded with the result; this is not a claim about every upstream kernel.
+
+These guests share the same virtual AHCI and host page-cache path. Their figures
+are not native SSD throughput. The working set exceeds guest RAM, but host caching
+remains enabled equally. The unlink column does not impose an additional fsync
+of the containing directory and must not be read as equivalent crash durability.
+
+### V13/V14 cache and locking results
+
+The final two-vCPU AHCI run is `build/storage-v14-large-parallel/`, with normal
+cache defaults, `vm.parallel_reads=1` and optional domain timing enabled. It
+retains effective controls, launch/image identity, verified affinity, counters,
+exact persisted bytes and e2fsck results.
+
+| 4-GiB operation | Tunix V13/V14 wall time | Process CPU time |
+| --- | --- | --- |
+| Write plus fsync | 27.126–27.416 s | 13.726–13.974 s |
+| Read plus verify | 9.179–9.641 s | 4.608–4.717 s |
+| Closed-file unlink | 0.265 s | Not sampled |
+
+V12's historical samples were 27.95–27.98 s writes, 9.16–9.78 s reads and
+0.264 s unlink. These results preserve streaming performance while expanding
+residency; they are not a statistical claim of a large speedup. The earlier V14
+candidate regressed writes to 34 s. Removing unnecessary all-shard accounting,
+widening lookup tables to match residency and locking only affected shards for
+exact-range invalidation removed that regression. Intermediate results under
+`build/storage-v14*` are diagnostic checkpoints, not final performance claims.
+
+A controlled cache-fitting comparison (`vm.file_cache_pages=6144`, otherwise
+matching 128-MiB fixtures) is retained in `build/storage-v14-resident-serial/`
+and `build/storage-v14-resident-parallel/`. Twelve paired 8-MiB read/verify passes
+had medians 9.14 ms with shared reads disabled and 9.24 ms enabled. Cumulative
+profiled exclusive-domain waits decreased from 57.35 ms to 14.02 ms, and the
+observed simultaneous-reader peak increased from one to two. The lock narrowing
+works, but this fixture does not establish higher application throughput.
+
+With the default 4096-page per-filesystem ceiling, the two files plus executable
+and other data exceed residency: shared readers can interleave eviction streams
+and perform worse. Choose a fitting budget for warm-cache comparisons and retain
+`vm.parallel_reads=0` as the control. Larger residency alone does not solve
+working-set thrashing. The separate host ext2 concurrency fixture proves overlap
+of independent allocation-group commits; these live paired files do not imply
+distinct allocation groups or scaling beyond two vCPUs.
+
+The large-file peer comparison remains a substantial gap: Tunix writes are about
+10 times FreeBSD and 27 times Linux in this virtual configuration. Read/verify
+wall time is about three times FreeBSD and four times Linux. Tunix also spends
+considerably more process CPU time. This workload retains approximately 264000
+cache fence calls across both large creates and the other operations: allocation
+and reachability edits remain synchronously ordered. Cache fence counts are not
+hardware-command counts and do not isolate the whole gap. Reducing metadata
+persistence boundaries requires a separately reviewed recovery/durability design;
+CPU profiling and device/copy-path improvements can proceed without weakening it.
+No journaling, deferred orphan removal, swap, parallel cold fills or new hardware
+queue topology is claimed by V13/V14.
