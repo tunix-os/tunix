@@ -100,6 +100,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed' \
 	  --require 'vfs: shared-domain resident reads and concurrent ownership passed' \
 	  --require 'vfs: cold write preparation batches reads and preserves fallback passed' \
+	  --require 'vfs: full-page write preparation skips fills and preserves partial boundaries passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
 	  --require 'userspace: service client unknown/restart passed' \
 	  --require 'userspace: service client reply validation passed' \
@@ -625,6 +626,7 @@ test-service-execution: check-qemu
 	  --require 'vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed' \
 	  --require 'vfs: shared-domain resident reads and concurrent ownership passed' \
 	  --require 'vfs: cold write preparation batches reads and preserves fallback passed' \
+	  --require 'vfs: full-page write preparation skips fills and preserves partial boundaries passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \

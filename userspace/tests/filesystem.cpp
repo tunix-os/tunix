@@ -71,7 +71,39 @@ void mapping_bus(int signal, siginfo_t* info, void*) {
     _exit(signal == SIGBUS && info->si_code == BUS_ADRERR ? 0 : 92);
 }
 
+void file_write_prefix_tests() {
+    constexpr size_t half = 65536;
+    int fd = open("/mnt/write-prefix", O_CREAT | O_EXCL | O_RDWR, 0600);
+    auto* input = static_cast<unsigned char*>(
+        mmap(nullptr, 2 * half, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* output = static_cast<unsigned char*>(malloc(half));
+    MAP_CHECK(fd >= 0 && input != MAP_FAILED && output);
+    memset(input, 0x35, 2 * half);
+    MAP_CHECK(write(fd, input, 2 * half) == 2 * half);
+    memset(input, 0x5a, half);
+    MAP_CHECK(!mprotect(input + half, half, PROT_NONE));
+    MAP_CHECK(pwrite(fd, input, 2 * half, 0) == half);
+    MAP_CHECK(pread(fd, output, half, 0) == half);
+    for (size_t i = 0; i < half; ++i)
+        MAP_CHECK(output[i] == 0x5a);
+    MAP_CHECK(pread(fd, output, half, half) == half);
+    for (size_t i = 0; i < half; ++i)
+        MAP_CHECK(output[i] == 0x35);
+    MAP_CHECK(pwrite(fd, input + half, 4096, 0) == -1 && errno == EFAULT);
+    MAP_CHECK(pwrite(fd, input + half, 4096, 3 * half) == -1 && errno == EFAULT);
+    struct stat status;
+    MAP_CHECK(!fstat(fd, &status) && status.st_size == 2 * half);
+    MAP_CHECK(pread(fd, output, 4096, 0) == 4096);
+    for (unsigned i = 0; i < 4096; ++i)
+        MAP_CHECK(output[i] == 0x5a);
+    MAP_CHECK(!fsync(fd) && !close(fd) && !unlink("/mnt/write-prefix"));
+    MAP_CHECK(!munmap(input, 2 * half));
+    free(output);
+    puts("userspace: full overwrite, failed-copy preservation and short-write prefix passed");
+}
+
 void file_mapping_tests() {
+    file_write_prefix_tests();
     int fd = open("/mnt/mapped", O_CREAT | O_EXCL | O_RDWR, 0600);
     MAP_CHECK(fd >= 0 && !ftruncate(fd, 12288));
     auto* a = static_cast<volatile unsigned char*>(
@@ -86,6 +118,10 @@ void file_mapping_tests() {
     MAP_CHECK(b[0] == 17 && c[0] == 17);
     c[0] = 55;
     MAP_CHECK(a[0] == 17);
+    unsigned char replacement[4096];
+    memset(replacement, 17, sizeof(replacement));
+    MAP_CHECK(pwrite(fd, replacement, sizeof(replacement), 0) == sizeof(replacement));
+    MAP_CHECK(a[0] == 17 && b[14] == 17 && c[0] == 55 && !c[14]);
     unsigned char byte;
     MAP_CHECK(pread(fd, &byte, 1, 0) == 1 && byte == 17);
     byte = 42;

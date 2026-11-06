@@ -27,7 +27,8 @@ struct MutationWorkspace {
 
     HashEntry hash_entries[513];              ///< One full 4-KiB leaf plus its pending insertion.
     uint8_t index_old[4096], index_new[4096]; ///< Split scratch, never kernel-stack arrays.
-    uint64_t validated[64]{}; ///< Transaction-local proofs; never published to the mount.
+    uint8_t publish_buffer[4096]; ///< Coalesce sub-page blocks before physical-cache publication.
+    uint64_t validated[64]{};     ///< Transaction-local proofs; never published to the mount.
 
     struct RetiredRun {
         uint32_t first = 0, count = 0;
@@ -150,7 +151,8 @@ private:
     uint32_t allocation_group_ = 0, allocation_preferred_ = UINT32_MAX;
     uint32_t allocation_hint_[group_limit]{}; // Advisory only; bitmap always revalidated.
     long read(uint64_t, void*, size_t) const;
-    long stage(uint32_t, uint8_t*&, bool dirty = false, bool initialize = false);
+    long stage(uint32_t, uint8_t*&, bool dirty = false, bool initialize = false,
+               bool replace = false);
     long patch(uint64_t, const void*, size_t);
     long commit(bool durable = true, bool synchronous = false);
     long fail(long);

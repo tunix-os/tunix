@@ -503,3 +503,66 @@ I/O. The current fences are not a required long-term performance tradeoff;
 explicit synchronization and error reporting must remain correct as they change.
 No journaling, deferred orphan removal, swap, parallel cold fills or new hardware
 queue topology is claimed by V13/V14.
+
+
+### V15.3 buffered write preparation
+
+V15.3 omits old-data reads for full ext2 block replacements and promotes committed
+physical-cache bytes into canonical inode pages when resources permit. Partial
+writes and physical metadata neighbors retain preservation reads. The default
+4096-page per-filesystem residency budget remains bounded; larger workloads still
+use the physical-cache fallback. This stage does not merge canonical writeback.
+
+The same pinned 160-MiB AHCI profile used for V15.2 gives these individual samples:
+
+| Stage | Create + fsync | Overwrite + fsync | First read without verification |
+| --- | ---: | ---: | ---: |
+| V15.2 | 0.541 s | 2.256 s | 0.281 s |
+| V15.3 | 0.593 s | 0.600 s | 0.238 s |
+
+Overwrite improves about 3.8 times in this sample; creation is about 10% slower.
+Canonical promotion adds work on creation, and these are single diagnostic runs,
+not a measured statistical regression or an isolated attribution of each change.
+The 9950X profiles use two vCPUs pinned to 1/2, helpers 0/8/16/24, 1-GiB guest RAM,
+4-KiB ext2 blocks and AHCI with host cache=writeback. Runs are sequential without
+builds or stress. Affinity and independent persisted-byte/e2fsck checks are retained
+under `build/v15-3-storage-160/`.
+
+
+The 4-GiB run in `build/v15-3-storage-4096/` uses the same pinned profile and
+5-GiB disposable ext2 image as [the earlier comparison](storage-gap.md):
+
+| Tunix implementation | Create + fsync | Overwrite + fsync | First read without verification |
+| --- | ---: | ---: | ---: |
+| Pre-V15 batched preparation/RAM copies | 24.982 s | 51.029 s | 6.058 s |
+| V15.3, including V15.2 buffered metadata | 12.467 s | 11.791 s | 5.981 s |
+
+These samples improve creation about 2.0 times and overwrite about 4.3 times.
+The comparison combines V15.2's changed persistence policy with V15.3, rather
+than isolating this stage. Parent-directory synchronization now runs outside the
+timed file operations; file fsync is included. Most writeback still occurs during
+the write phase under pressure. Process kernel CPU was 9.497 s for creation and
+8.729 s for overwrite; user CPU was about 0.566 s for each. A separate 4-GiB
+create/read/remove case took 0.196 s to unlink. The Linux and FreeBSD numbers in
+the earlier report remain substantially faster; they were not rerun for V15.3.
+Canonical writeback batching, background/pressure fences and transport concurrency
+remain material gaps. These virtual-device results do not qualify native SSD
+performance or power-loss behavior.
+
+
+Across the complete 4-GiB fixture (including its separate create/remove case,
+small files and both large write phases), ATA traces count 536271 reads, 218814
+writes and 24906 flushes. The earlier pre-V15 fixture counted 602709, 1711861 and
+329274 respectively. These are whole-workload commands, not phase-isolated
+measurements; in particular they do not identify how many reads fetched old data.
+Full-block read-refusal tests provide that behavioral proof separately. Flushes
+have fallen substantially but remain frequent enough to justify V15.4/V15.5.
+
+Qualification passed the full host suite and ext2 mutation fixtures, indexed
+1-KiB AHCI/AMD, 2-KiB AHCI/Intel and 4-KiB NVMe/AMD ext2, FAT32 UEFI regression,
+ext2-root reboot/shutdown/power-button persistence, required MWAITX/AUTO/masked
+service profiles and `FS_SYNC=1` ext2. Final live AHCI/ext2, NVMe/ext2 and FAT32
+runs include the new failed-copy/short-prefix and full-page shared/private mmap
+checks. Both benchmark images pass independent exact-byte/e2fsck checks; the
+Doxygen build has no warnings. Logs are `build/v15-3-*.log`. No physical N100
+validation or new Linux/FreeBSD peer run is claimed for this stage.

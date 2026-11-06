@@ -352,7 +352,7 @@ long truncate_file(vfs::File& file, uint64_t size) {
 
 // Shared range preparation preserves unaffected canonical pages for both disk formats.
 long prepare_write(CachedInode& node, uint64_t offset, size_t bytes) {
-    return node.pages.prepare_write(offset, bytes);
+    return node.pages.prepare_write(offset, bytes, true);
 }
 
 // A session owns all staging and ordered group leases. Its transport takes the
@@ -598,6 +598,12 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
                         unsigned(tuning::get(tuning::ext2_reservation_blocks)));
                     s.files.lock();
                     publish(node, changed); // Privilege removal may precede a preparation retry.
+                    if (error > 0 && !synchronous && !TUNIX_FS_SYNC)
+                        if (auto promotion =
+                                node.pages.promote_write(offset + done, size_t(error))) {
+                            s.writer.poison(promotion);
+                            error = promotion;
+                        }
                     s.files.unlock();
                     if (operation.leases.restart())
                         continue;
@@ -756,6 +762,11 @@ void cache_inode(State& s, CachedInode& object) {
                     s.mutator.write(changed, offset, data, bytes, timestamp(), false, false,
                                     unsigned(tuning::get(tuning::ext2_reservation_blocks)));
                 publish(n, changed);
+                if (result > 0 && !TUNIX_FS_SYNC)
+                    if (auto promotion = n.pages.promote_write(offset, size_t(result))) {
+                        s.writer.poison(promotion);
+                        return promotion;
+                    }
                 return result < 0 ? result : size_t(result) == bytes ? 0 : -TU_EIO;
             });
         object.pages.enter = enter_data;

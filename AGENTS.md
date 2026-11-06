@@ -2205,7 +2205,8 @@ Read `docs/vm-cache.md` and `docs/storage-benchmark.md` before changing cache
 ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the
 approved staged plan (outside Doxygen). Read `docs/filesystem-sync.md` for the
 completed V15.1 semantic contract and migration gates. V15.2 buffers ext2
-structural edits with whole-mount synchronization; V15.3--V15.7 are pending;
+structural edits with whole-mount synchronization; V15.3 adds no-read full-block
+replacement and committed canonical promotion; V15.4--V15.7 are pending;
 never defer allocation metadata before explicit synchronization can find its
 dependencies. Abrupt-stop persistence fixtures must synchronize parent directories
 once namespace edits become buffered. V3/V4 add 16-page range I/O, bounded
@@ -2219,6 +2220,14 @@ With V15.2, default ext2 also buffers allocation/growth, namespace and security
 metadata. `Writer::defer_metadata` requires `Domain::metadata_dependencies` so
 explicit file/mapped synchronization covers all allocation and metadata backing.
 FAT32 structural edits and FS_SYNC=1 retain the earlier synchronous policy.
+Only backends with transactional complete-block replacement may opt into
+`prepare_write(..., true)`. Ext2 promotes resident committed bytes after publishing
+size/layout under domain/backend exclusion; resource refusal retains physical
+ownership. Dirty canonical bytes must precede alias publication, and only fully
+superseded physical shadows may abandon their dirty version. Do not hold a physical
+contents lease across reservation or retire shadows inside its publication gate.
+Keep full/partial replacement, failed-copy/metadata preparation, short-prefix and
+shared/private mmap tests when changing these paths.
 In synchronous mode new allocation bytes precede reachability metadata; freed-in-edit blocks cannot be
 reused in that edit. `FS_SYNC=1` forces synchronous diagnostics; open-time
 O_SYNC/O_DSYNC are retained across F_SETFL. Preserve privilege-bit removal in live

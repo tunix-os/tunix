@@ -4,8 +4,9 @@ This document records canonical file-page ownership, regular-file mappings,
 range I/O and writeback. The implementation plan is in `docs/vm-cache-plan.md`.
 The [project priorities](design.md#project-priorities) guide future changes:
 persistence fences are implementation contracts, not a maximum-durability
-objective. V15.2 buffers ordinary ext2 structural edits; later stages improve
-canonical writes, writeback and selective synchronization.
+objective. V15.2 buffers ordinary ext2 structural edits; V15.3 adds no-read full-block
+replacement and promotion of committed bytes into canonical pages. Later stages
+improve writeback and selective synchronization.
 
 ## Identity and authority
 
@@ -292,11 +293,12 @@ all dirty batches. Selection rotates through backing candidates. This is bounded
 background progress, not an unbounded per-device drain or a journal.
 
 Ext2 and FAT32 bracket staged publication through the optional paired
-`partition::Writer` callbacks. Pure overwrites can defer their fence; structural
-edits first retire pending overwrite data, then fence new allocation bytes before
-publishing their reachability metadata. Bounded write batches amortize these
-barriers. Filesystem-specific ordering and the diagnostic `FS_SYNC=1` policy are
-in [writable filesystems](writable-filesystems.md). Their existing mutators cannot
+`partition::Writer` callbacks. Default ext2 buffers both data and structural
+metadata; explicit synchronization drains their dependencies. FAT32 and synchronous
+ext2 retain the earlier ordering: structural edits retire pending overwrite data,
+then fence new allocation bytes before reachability metadata. Filesystem-specific
+ordering and `FS_SYNC=1` are in [writable filesystems](writable-filesystems.md).
+Their existing mutators cannot
 roll back all prepared in-memory state after publication begins, so an admission
 or I/O failure at that point fails the mount closed. The ext2 clean-state marker
 remains a separate final synchronous write.
@@ -408,16 +410,40 @@ proofs across unlock, mutation or backend replacement. A failed call invalidates
 the whole output. The one-page backend callback remains available for filesystems
 that cannot expose a whole physical run; demand warming consumes the common range.
 
-`Source::prepare_write` is shared by ext2 and FAT32. Overwrites retain canonical
-pages, warming cold runs in bounded batches with single-page demand fallback.
-Full overwrites still preserve old data during preparation; they do not yet have
-a no-read replacement contract. Growth and hole filling retire only affected layouts, including a former
-EOF tail exposed by sparse extension. Earlier pages remain resident. Failed
-preparation can have retired a prefix but does not discard dirty bytes or allocate
-storage. The caller copies input before admission, performs its transactional
-backend edit, and publishes only committed size/bytes. Short writes and failed
-copies therefore cannot leave speculative allocation behind. This is synchronous
-preparation, not delayed allocation or a new persistence policy.
+`Source::prepare_write` is shared by ext2 and FAT32. Overwrites retain existing
+canonical pages. Ext2 opts into `replace_full`: complete 4-KiB logical pages skip
+cold fills; partial boundaries still acquire their old contents. FAT32 retains
+bounded range warming with single-page demand fallback. Growth and hole filling
+retire only affected layouts, including a former EOF tail exposed by sparse
+extension. Earlier pages remain resident. Failed preparation can retire a prefix
+but does not discard dirty bytes or allocate storage.
+
+The caller copies input before admission, performs its transactional backend
+edit, and publishes only committed size/bytes. Ext2 stages complete filesystem
+blocks without reading their old contents; partial blocks retain read/modify/write.
+Adjacent fully staged 1/2-KiB blocks publish as one aligned physical cache page
+when ownership and publication phase permit. Packed metadata records remain
+independently merged. Fragmented or partially covered physical pages may still
+need old neighboring sectors.
+
+After buffered ext2 publication, `Source::promote_write` snapshots committed,
+already-resident physical bytes into canonical inode pages. It marks canonical
+bytes dirty before attaching their physical-sector aliases. A fully superseded
+physical shadow can then be discarded, including its old dirty version; partial
+physical pages retain neighboring metadata and their ownership masks. Reservation
+holds no physical contents lease, and shadow retirement runs after releasing the
+physical publication gate. Existing mapped pages retain identity, so shared maps
+observe writes while detached private COW pages retain their private contents.
+
+Promotion is bounded and best-effort: missing physical residency, allocation
+refusal or a full inode-page budget leaves physical-cache ownership intact. Other
+errors poison the writer. Normal cache allocation may reuse clean physical slots,
+and dirty reservation can still invoke pressure writeback. Synchronous writes
+skip promotion after their explicit
+drain. This is not zero-copy or delayed allocation: private mutation staging and
+the physical-cache fallback remain. Shared cache copies use the existing GPR-only
+RAM-copy helper. Short writes retain their accepted prefix; failed user copies or
+metadata preparation cannot publish speculative replacement bytes.
 
 
 ## Dirty scheduling and completion

@@ -115,6 +115,11 @@ reclamation split larger work into bounded edits. Ext2 writes stage up to sixtee
 filesystem blocks per edit; FAT32 writes accept up to 64 KiB and use geometry-bounded
 growth batches. Ext2 uses per-group allocation cursors and byte/bit-scan skipping;
 FAT keeps checked chain cursors, invalidated by chain mutation.
+Full ext2 block replacements skip old-data reads; adjacent fully staged sub-page
+blocks can publish together. Buffered committed bytes move into canonical inode
+pages when resources permit, with physical-cache ownership retained as the bounded
+fallback. Partial blocks, packed metadata and private COW contents remain preserved.
+See [write preparation and ownership transfer](vm-cache.md#range-mapping-and-write-preparation).
 
 Faultable user copies run outside the filesystem I/O guard. A separate mutation
 reservation retains whole-call append/write ordering while input pages are copied;

@@ -1,4 +1,5 @@
 #include <kernel/tuning.hpp>
+#include <kernel/ram_copy.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/cache_policy.hpp>
 #include <new>
@@ -544,8 +545,8 @@ long store(Object& object, uint64_t offset, const void* input, size_t bytes, uin
         auto* target = lease.writable();
         if (!target)
             return failure(object) ? failure(object) : -TU_EROFS;
-        for (size_t i = 0; i < amount; ++i)
-            target[within + i] = source[i];
+        // Owned nonoverlapping kernel RAM, never a faultable userspace span.
+        x86::copy_ram(target + within, source, amount);
         static_cast<Entry*>(lease.entry_)->initialized = true;
         source += amount;
         offset += amount;
@@ -1526,8 +1527,7 @@ long read(Object& object, uint64_t offset, void* output, size_t bytes, uint64_t 
             return error;
         const auto within = size_t(offset % page_size);
         const auto amount = bytes < page_size - within ? bytes : page_size - within;
-        for (size_t i = 0; i < amount; ++i)
-            target[i] = page.data()[within + i];
+        x86::copy_ram(target, page.data() + within, amount);
         target += amount;
         offset += amount;
         bytes -= amount;
@@ -1723,7 +1723,8 @@ bool start_writeback() {
         pressure_budget(free, 0, capacity, unsigned(tuning::get(tuning::cache_max_pages)),
                         unsigned(tuning::get(tuning::cache_free_pages)));
     if (target > capacity)
-        (void)configure(unsigned(target)); // Failed growth retains boot admission; the worker retries.
+        (void)configure(
+            unsigned(target)); // Failed growth retains boot admission; the worker retries.
     auto* worker = thread::create(
         [](void*) {
             for (;;) {

@@ -16,7 +16,9 @@ struct Disk {
     bool metadata = false;
     std::vector<uint8_t> stable{};
     long fence_error = 0;
-    size_t largest_read = 0;
+    size_t largest_read = 0, largest_write = 0;
+    uint64_t deny_begin = 0, deny_end = 0;
+    unsigned denied_reads = 0;
     unsigned writes = 0;
     uint64_t watched_offset = UINT64_MAX;
     unsigned order = 0, first_fence = 0, data_write = 0;
@@ -27,6 +29,10 @@ struct Disk {
                      auto& d = *static_cast<Disk*>(p);
                      if (off > d.bytes.size() || n > d.bytes.size() - off)
                          return false;
+                     if (off < d.deny_end && off + n > d.deny_begin) {
+                         ++d.denied_reads;
+                         return false;
+                     }
                      if (n > d.largest_read)
                          d.largest_read = n;
                      std::memcpy(out, d.bytes.data() + off, n);
@@ -42,6 +48,8 @@ struct Disk {
                     if (off > d.bytes.size() || n > d.bytes.size() - off)
                         return -TU_EIO;
                     ++d.writes;
+                    if (n > d.largest_write)
+                        d.largest_write = n;
                     if (off == d.watched_offset && !d.data_write)
                         d.data_write = ++d.order;
                     std::memcpy(d.bytes.data() + off, in, n);
@@ -295,6 +303,28 @@ int main(int argc, char** argv) {
         assert(m.write(file, 0, payload.data(), payload.size(), 2) == long(payload.size()));
         assert(!(file.mode & 06000));
         assert(!m.volume().read(file, 0, readback.data(), readback.size()) && readback == payload);
+        assert(buffered.largest_write >= 4096); // Adjacent sub-page data is published together.
+        // Refuse old-data reads: a complete existing block must still overwrite.
+        buffered.deny_begin = uint64_t(file.blocks[0]) * block;
+        buffered.deny_end = buffered.deny_begin + block;
+        assert(m.write(file, 0, payload.data(), block, 2) == long(block));
+        assert(!buffered.denied_reads);
+        const auto before_partial = buffered.bytes;
+        assert(m.write(file, 1, payload.data(), block - 2, 2) == -TU_EIO);
+        assert(buffered.denied_reads && buffered.bytes == before_partial && !buffered.poisoned);
+        // A metadata preparation failure after staging complete replacement data
+        // must not expose that data or advance the caller's inode.
+        uint64_t inode_offset;
+        size_t inode_bytes;
+        assert(!m.volume().inode_storage(file.number, inode_offset, inode_bytes));
+        buffered.deny_begin = inode_offset;
+        buffered.deny_end = inode_offset + inode_bytes;
+        payload[0] ^= 0xff;
+        assert(m.write(file, 0, payload.data(), block, 2) == -TU_EIO);
+        assert(buffered.bytes == before_partial && !buffered.poisoned);
+        payload[0] ^= 0xff;
+        buffered.deny_begin = buffered.deny_end = 0;
+
         assert(!m.rename(parent, "buffered", parent, "buffered-renamed", file, victim, 3));
         assert(buffered.syncs == fences && buffered.stable == initial);
         assert(!m.sync() && buffered.syncs == fences + 1 && buffered.stable == buffered.bytes);
@@ -314,7 +344,8 @@ int main(int argc, char** argv) {
         assert(m.write(file, 0, payload.data(), block, 4, false, true) == long(block));
         assert(buffered.syncs == fences + 2);
         assert(!m.truncate(file, block, 1700000005));
-        assert(!m.unlink(parent, "buffered-renamed", file, false, 1700000006) && !m.drop(file, 1700000006));
+        assert(!m.unlink(parent, "buffered-renamed", file, false, 1700000006) &&
+               !m.drop(file, 1700000006));
         assert(buffered.syncs == fences + 2);
         assert(!m.close() && buffered.stable == buffered.bytes);
         std::ofstream saved(std::string(argv[2]) + ".buffered", std::ios::binary);

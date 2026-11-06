@@ -14,8 +14,9 @@ below record V0--V14 behavior, not requirements to carry into V15. Preserve live
 coherence, permissions, DMA lifetime and truthful synchronization/error reporting;
 accept ordinary unjournaled crash limitations. V15.1 semantics and source/test
 audit are complete in [the synchronization contract](filesystem-sync.md). V15.2
-implements buffered ext2 publication with whole-mount synchronization; remaining
-runtime stages are pending.
+implements buffered ext2 publication with whole-mount synchronization. V15.3 adds
+no-read full-block replacement and committed canonical promotion; V15.4 onward
+remain pending.
 
 ## V15 stages
 
@@ -23,7 +24,7 @@ runtime stages are pending.
 | --- | --- | --- |
 | V15.1 | Ordinary buffered-I/O, explicit sync and crash semantics; source/test migration audit | Complete (contract only) |
 | V15.2 | Buffered ext2 publication; whole-mount data/metadata dependency closure before deferring allocation/reachability | Complete |
-| V15.3 | Canonical buffered writes, full-block no-read preparation, fewer copies, partial-write/mmap coherence | Pending |
+| V15.3 | Canonical buffered writes, full-block no-read preparation, fewer copies, partial-write/mmap coherence | Complete |
 | V15.4 | Merged asynchronous canonical writeback, redirty handling and completion independent of persistence fences | Pending |
 | V15.5 | Per-device background budgets, dirty-age limits, gradual throttling and bounded reclaim writeback | Pending |
 | V15.6 | Selective full/data-only synchronization, required metadata closure, device fencing and writeback-error observation | Pending |
@@ -518,3 +519,33 @@ single diagnostic sample is 0.541 s create+fsync, 2.256 s overwrite+fsync and
 claim or a 4-GiB extrapolation. Evidence is under `build/v15-2-storage`; validation
 logs use `build/v15-2-*.log`. Per-page canonical writes and ownership/pressure
 fences still limit overwrite; V15.3--V15.6 remain necessary.
+
+
+### V15.3 implementation
+
+Ext2 opts into the generic no-read preparation contract for full logical pages.
+Complete filesystem blocks stage replacement bytes without fetching old data;
+fully covered aligned physical pages merge their 1/2-KiB block publications.
+Partial blocks and packed metadata keep their preservation/record-merge paths.
+The shared cache uses the existing GPR-only optimized RAM-copy helper.
+
+After commit and size/layout publication, buffered ext2 promotes already-resident
+physical bytes into dirty canonical inode pages. Alias publication transfers
+sector ownership; fully covered physical shadows retire without a second dirty
+charge. Existing canonical pages and shared mappings keep their identity; private
+COW pages retain private bytes. Promotion uses separate bounded domain scratch
+and no physical contents lease across reservation. Full budgets, missing physical
+residency and allocation refusal retain physical-cache ownership. It does not
+force managed inode-page eviction or read old data just to promote, and it is not
+a zero-copy path. Cache allocation may reuse clean physical-cache slots; dirty
+reservation may still invoke writeback under pressure.
+Synchronous writes skip post-drain promotion.
+
+The mutation fixture refuses old-data reads to prove full-block replacement,
+requires them for partial writes, and injects later inode-preparation failure to
+check unchanged bytes. Boot cache tests prove skipped full-page fills and two
+partial boundary fills. Live tests cover failed user copies, accepted short-write
+prefixes, shared/private mmap replacement, sparse growth, EOF and explicit sync.
+See [the benchmark report](storage-benchmark.md#v153-buffered-write-preparation)
+for validation and measurements. Canonical writeback still submits one page at a
+time; background/pressure fencing and precise synchronization remain V15.4--V15.6.

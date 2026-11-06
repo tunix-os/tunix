@@ -50,6 +50,7 @@ struct Domain {
     user::Space* spaces[256]{}; ///< Prepaid reverse-map snapshot, serialized by gate.
     alignas(16) uint8_t staging[4096]{};
     uint8_t admission[4096]{};
+    uint8_t promotion[4096]{}; ///< Committed bytes, separate from write-fault admission scratch.
     ~Domain();
     cache::Object* backing() const;
     uint64_t base() const;
@@ -113,8 +114,16 @@ struct Source {
      * Retire only affected layouts for growth/hole fill; retain canonical pages
      * for overwrites. Caller copies input before admission, then calls its
      * transactional backend and publishes size only for committed bytes. Failure
-     * leaves existing data durable and permits retry; no allocation to cancel. */
-    long prepare_write(uint64_t offset, size_t bytes);
+     * leaves existing data coherent and permits retry; no allocation to cancel.
+     * replace_full skips cold fills only for complete 4-KiB logical pages; the
+     * backend must stage complete replacement bytes without reading old data. */
+    long prepare_write(uint64_t offset, size_t bytes, bool replace_full = false);
+    /** Best-effort canonical promotion of committed bytes using resident physical
+     * cache data only. Caller holds backend/domain admission and published size.
+     * Resource refusal leaves physical ownership intact; the caller must poison
+     * the writer on other errors. No old-data I/O or speculative dirty publication
+     * before commit. */
+    long promote_write(uint64_t offset, size_t bytes);
     long acquire(uint64_t page, cache::Lease&); ///< Domain held; read/fill canonical data.
     /// Enter with Domain held; admitted sources release it around pinned copies.
     long read(uint64_t offset, void*, size_t);

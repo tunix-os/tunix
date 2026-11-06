@@ -120,7 +120,7 @@ void detach(Resident& resident) {
     d.backing()->writeback.unlock();
 }
 
-void publish_resident(Resident& r) {
+void publish_resident(Resident& r, bool transferred_dirty = false) {
     auto& s = *r.source;
     auto& d = *s.domain;
     r.hash_next = s.index[r.page % Source::index_buckets];
@@ -136,15 +136,18 @@ void publish_resident(Resident& r) {
         d.oldest = &r;
     d.resident = &r;
     ++d.pages;
-    // Drop any old clean physical shadow once all its sectors have canonical
-    // owners. Partial-page metadata neighbors retain their write masks.
+    // Drop a fully covered physical shadow. Promotion copied committed bytes
+    // into dirty canonical ownership before masking it, so its old dirty version
+    // is superseded too. Other fills only retire clean shadows. Partial-page
+    // metadata neighbors must retain their physical ownership and dirty state.
     if (d.writer)
         for (unsigned i = 0; i < r.layout.count; ++i) {
             const auto& extent = r.layout.extents[i];
             const auto begin = d.base() + extent.disk, end = begin + extent.bytes;
             for (auto page = begin / 4096; page <= (end - 1) / 4096; ++page)
                 if (d.owned_mask(page) == 255)
-                    (void)cache::invalidate(*d.backing(), page, 1, d.epoch(), false);
+                    (void)cache::invalidate(*d.backing(), page, 1, d.epoch(), false,
+                                            transferred_dirty);
         }
 }
 
@@ -617,7 +620,7 @@ long Source::map_range(uint64_t first, unsigned count, Layout* output) {
     return 0;
 }
 
-long Source::prepare_write(uint64_t offset, size_t bytes) {
+long Source::prepare_write(uint64_t offset, size_t bytes, bool replace_full) {
     if (offset > INT64_MAX || bytes > INT64_MAX - offset)
         return -TU_EFBIG;
     if (!bytes)
@@ -641,11 +644,15 @@ long Source::prepare_write(uint64_t offset, size_t bytes) {
         return retire_range(begin, last - begin + 1);
     }
     for (auto page = first; page <= last; ++page) {
+        // Complete pages need no old bytes. No new contents or ownership become
+        // visible here: the transactional backend may still reject the write.
+        if (replace_full && offset <= page * 4096 && offset + bytes >= (page + 1) * 4096)
+            continue;
         // Preparation still preserves old bytes and mapping identity, but cold
         // overwrites must not issue one device read per 4-KiB page. Use the same
         // bounded, fallible range warming as ordinary reads; acquire remains the
         // authoritative demand fallback after a refused or failed speculative fill.
-        if ((page - first) % cache::io_pages == 0) {
+        if (!replace_full && (page - first) % cache::io_pages == 0) {
             const auto remaining = last - page + 1;
             warm_run(*this, page,
                      unsigned(remaining < cache::io_pages ? remaining : cache::io_pages));
@@ -653,6 +660,85 @@ long Source::prepare_write(uint64_t offset, size_t bytes) {
         cache::Lease lease;
         if (auto error = acquire(page, lease))
             return error;
+    }
+    return 0;
+}
+
+long Source::promote_write(uint64_t offset, size_t bytes) {
+    if (!domain->writer || offset > size || bytes > size - offset)
+        return -TU_EINVAL;
+    if (!bytes)
+        return 0;
+    auto& d = *domain;
+    for (uint64_t page = offset / 4096; page <= (offset + bytes - 1) / 4096; ++page) {
+        if (find(*this, page) || d.pages >= residency_limit())
+            continue; // Optimization only: do not force eviction or device reads.
+        Layout mapping;
+        if (auto error = map_range(page, 1, &mapping))
+            return error;
+        bool complete = true;
+        for (auto& byte : d.promotion)
+            byte = 0;
+        for (unsigned e = 0; complete && e < mapping.count; ++e) {
+            const auto& extent = mapping.extents[e];
+            if (extent.disk > d.length() || extent.bytes > d.length() - extent.disk)
+                return -TU_EIO;
+            size_t copied = 0;
+            while (copied < extent.bytes) {
+                const auto absolute = d.base() + extent.disk + copied;
+                cache::Lease physical;
+                const auto error =
+                    cache::acquire_resident(*d.backing(), absolute / 4096, physical, d.epoch());
+                if (error == -TU_EAGAIN) {
+                    complete = false;
+                    break;
+                }
+                if (error)
+                    return error;
+                const auto within = unsigned(absolute % 4096);
+                const auto amount =
+                    extent.bytes - copied < 4096 - within ? extent.bytes - copied : 4096 - within;
+                x86::copy_ram(d.promotion + extent.offset + copied, physical.data() + within,
+                              amount);
+                copied += amount;
+            }
+        }
+        if (!complete)
+            continue;
+        const auto valid = size - page * 4096;
+        if (valid < 4096)
+            for (unsigned i = unsigned(valid); i < 4096; ++i)
+                d.promotion[i] = 0;
+        auto* storage = memory::allocate(sizeof(Resident));
+        if (!storage)
+            continue;
+        auto* r = new (storage) Resident{this, page, mapping};
+        // No physical contents lease survives reservation: pressure may flush.
+        // The private snapshot stays valid under domain/backend exclusion.
+        auto error = d.reserve(1);
+        if (!error) {
+            error = cache::store(cache, page * 4096, d.promotion, 4096);
+            if (!error)
+                error = attach(*r);
+            if (error) {
+                // No alias/PTE was published. Physical bytes remain authoritative;
+                // discard this unpublished duplicate, not the committed write.
+                const auto cleanup = cache::invalidate(cache, page, 1, 0, false, true);
+                if (cleanup)
+                    error = cleanup;
+            }
+            cache::end_publication(*d.backing());
+        }
+        if (!error) {
+            // Canonical data was marked dirty before masking physical writeback.
+            // Publish outside physical publication: alias cleanup takes that gate.
+            publish_resident(*r, true);
+        } else {
+            r->~Resident();
+            memory::deallocate(r);
+            if (error != -TU_EAGAIN && error != -TU_ENOMEM)
+                return error;
+        }
     }
     return 0;
 }

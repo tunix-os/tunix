@@ -765,10 +765,19 @@ void self_test() {
         require(!prepared.acquire(i, page) && page.data()[0] == 37 && page.data()[4095] == 37);
         page.reset();
     }
+    require(!invalidate(prepared.cache, 0, 3));
+    const auto singles = probe.singles, ranges = probe.ranges;
+    require(!prepared.prepare_write(0, 3 * page_size, true));
+    require(probe.singles == singles && probe.ranges == ranges);
+    // Only partial boundary pages retain old bytes; the middle page stays cold.
+    require(!prepared.prepare_write(1, 3 * page_size - 2, true));
+    require(probe.singles == singles + 2 && probe.ranges == ranges);
     domain->unlock();
     prepared.destroy();
     require(prepared.cache.references == 1);
     console::write("vfs: cold write preparation batches reads and preserves fallback passed\n");
+    console::write(
+        "vfs: full-page write preparation skips fills and preserves partial boundaries passed\n");
 
     // A format-independent hole backend proves that retiring a middle range
     // leaves neighboring canonical pages resident and refills only the victim.

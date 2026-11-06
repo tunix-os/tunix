@@ -208,7 +208,7 @@ int Mutator::staged(uint32_t block) const {
     return -1;
 }
 
-long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initialize) {
+long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initialize, bool replace) {
     if (dirty)
         volume_.invalidate_indexes();
     if (!active_ || block >= volume_.blocks_)
@@ -229,11 +229,13 @@ long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initializ
     if (block < descriptor_first || block - descriptor_first >= descriptor_blocks)
         if (auto error = admission(uint64_t(block) * volume_.block_bytes_, volume_.block_bytes_))
             return error;
-    if (!initialize &&
+    if (replace && shared_record(block))
+        return -TU_EIO; // Full data replacement must never bypass packed metadata preservation.
+    if (!initialize && !replace &&
         !writer_.reader.read(writer_.reader.context, uint64_t(block) * volume_.block_bytes_,
                              page.data, volume_.block_bytes_))
         return -TU_EIO;
-    if (!initialize && shared_record(block))
+    if (!initialize && !replace && shared_record(block))
         for (unsigned i = 0; i < volume_.block_bytes_; ++i)
             page.original[i] = page.data[i];
     page.block = block;
@@ -332,10 +334,38 @@ long Mutator::commit(bool durable, bool synchronous) {
                                                   page.data + at, record))
                                 return fail(error);
                     }
-                } else if (auto error = writer_.write(writer_.context,
-                                                      uint64_t(page.block) * volume_.block_bytes_,
-                                                      page.data, volume_.block_bytes_))
-                    return fail(error);
+                } else {
+                    // A 1/2-KiB block store alone would read the old 4-KiB cache
+                    // page. Merge a fully staged physical page without crossing
+                    // packed-record ownership or the synchronous pass boundary.
+                    const unsigned count = 4096 / volume_.block_bytes_;
+                    unsigned indices[4]{};
+                    bool merge = count > 1 && !(uint64_t(page.block) * volume_.block_bytes_ % 4096);
+                    for (unsigned n = 0; merge && n < count; ++n) {
+                        const auto index = staged(page.block + n);
+                        merge = index >= 0 && work_->pages[index].dirty &&
+                                !shared_record(page.block + n) &&
+                                (writer_.defer_metadata || work_->pages[index].fresh == page.fresh);
+                        if (merge)
+                            indices[n] = unsigned(index);
+                    }
+                    if (merge) {
+                        for (unsigned n = 0; n < count; ++n)
+                            __builtin_memcpy(work_->publish_buffer + n * volume_.block_bytes_,
+                                             work_->pages[indices[n]].data, volume_.block_bytes_);
+                        if (auto error = writer_.write(writer_.context,
+                                                       uint64_t(page.block) * volume_.block_bytes_,
+                                                       work_->publish_buffer, 4096))
+                            return fail(error);
+                        for (unsigned n = 0; n < count; ++n)
+                            work_->pages[indices[n]].dirty = false;
+                        __atomic_add_fetch(&counters().committed_pages, uint64_t(count - 1),
+                                           __ATOMIC_RELAXED);
+                    } else if (auto error = writer_.write(
+                                   writer_.context, uint64_t(page.block) * volume_.block_bytes_,
+                                   page.data, volume_.block_bytes_))
+                        return fail(error);
+                }
             }
         }
         // Buffered metadata and data become visible under one publication gate.
@@ -790,8 +820,13 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
         const auto amount = bytes - done < volume_.block_bytes_ - within
                                 ? bytes - done
                                 : volume_.block_bytes_ - within;
-        if (auto error = patch(uint64_t(physical) * volume_.block_bytes_ + within,
-                               static_cast<const uint8_t*>(source) + done, amount))
+        if (!within && amount == volume_.block_bytes_) {
+            uint8_t* data;
+            if (auto error = stage(physical, data, true, false, true))
+                return error;
+            __builtin_memcpy(data, static_cast<const uint8_t*>(source) + done, amount);
+        } else if (auto error = patch(uint64_t(physical) * volume_.block_bytes_ + within,
+                                      static_cast<const uint8_t*>(source) + done, amount))
             return error;
         done += amount;
     }

@@ -1,11 +1,17 @@
 # Investigating the 4-GiB performance gap
 
-The post-V14 investigation separates application work, cache preparation,
+This historical post-V14 investigation separates application work, cache preparation,
 writeback, transport and persistence costs. V13/V14 is committed as `4a1355d`.
 The comparison uses the same fsbench source and 4-GiB deterministic file on
 5-GiB ext2 images, 4-KiB filesystem blocks, 1-GiB guest RAM, QEMU AHCI with
 host `cache=writeback`, and two vCPUs pinned to 9950X CPUs 1/2. Helpers use
 0/8/16/24. Runs are sequential without concurrent builds or stress.
+
+V15.2 subsequently removed ordinary ext2 per-edit persistence, and V15.3 skips
+old-data reads for complete replacements and promotes committed cache bytes.
+Current measurements and remaining limits are in
+[the V15.3 benchmark report](storage-benchmark.md#v153-buffered-write-preparation).
+The traces and timings below describe the earlier implementation.
 
 ## Measurements
 
@@ -104,13 +110,14 @@ Priorities supported by this investigation:
 1. Add generic merged canonical writeback plans, retaining layout/version and
    DMA ownership through completion and fencing. Preserve fragmented layouts,
    sub-page filesystem blocks, tails, partial failures and alias exclusion.
-2. Extend the existing cache full-page replacement machinery into a canonical
-   file-page preparation contract that can omit old-data reads without losing partial writes, failed user copies, mmap/COW coherence
-   or metadata rollback. Merely removing `prepare_write` is unsafe.
+2. Completed in V15.3: no-read full-block replacement and canonical promotion,
+   preserving partial writes, failed copies, mmap/COW coherence and preparation
+   rollback. Physical-cache fallback remains under resource pressure.
 3. Qualify larger requests and real transport concurrency, through AHCI NCQ or
    NVMe, with bounded per-request DMA ownership and completion retirement.
-4. Replace per-edit persistence with Linux-style buffered metadata publication
-   and explicit synchronization in V15. The project accepts ordinary unjournaled
+4. V15.2 replaces ordinary ext2 per-edit persistence with buffered metadata
+   publication and whole-mount explicit synchronization; selective sync and
+   writeback/fence separation remain later V15 work. The project accepts ordinary unjournaled
    crash limitations; these fences are not permanent requirements. Separate
    in-memory correctness from persistence and update writeback/error contracts
    together, rather than deleting flush calls from the existing algorithm.
