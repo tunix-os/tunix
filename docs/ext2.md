@@ -83,18 +83,32 @@ ext4 `large_dir`, checksums, encryption and case folding are not admitted.
 Before using an imported index, validate node limits/order, unique block coverage,
 leaf records and hash placement. This prevents an index from hiding duplicate
 names in an unreferenced or incorrectly routed leaf. Successful proof is cached
-in 64 bounded atomic slots by inode/size while the media revision stays unchanged.
-Concurrent immutable readers may replace cache entries; misses simply revalidate.
-Every staged dirty edit and edit retirement clears the cache. The filesystem's
-existing shared/exclusive I/O guard still excludes mutations from readers; this
-cache introduces no lock spanning backend I/O.
+in 64 bounded atomic slots by inode/size. Concurrent immutable readers may replace
+entries; misses revalidate. Structural mutation holds exclusive mount lifecycle
+admission and withdraws the affected directory's proof before publishing its inode,
+including same-size edits and inode retirement. Unrelated file writes and other
+directories' edits retain the proof. This uses existing lifecycle exclusion as the
+version boundary rather than adding a second per-directory generation counter.
+If structural mutation becomes concurrent with lookup, publication must gain a
+version/revalidation protocol before relaxing that exclusion.
+
+Each prepared edit uses separate proof slots, cleared when staged bytes change
+and discarded when the edit retires. A proof of unpublished or failed staging can
+never enter the committed cache. Cache collisions cause revalidation, never
+cross-inode reuse. No proof-cache lock spans backend I/O. The VFS still takes its
+cache-domain gate during directory walks; parallel host readers qualify the
+reader/cache implementation, not parallel VFS throughput.
 
 Lookup searches the relevant leaf and all same-hash continuation leaves. Readdir
 retains physical byte cookies and skips index metadata, including internal nodes
 encoded as unused directory records. Mutations update indexes rather than
 silently clearing the indexed-inode flag. A full one-block linear directory is
 converted when it needs to grow; existing larger linear directories remain
-linear. Inserts compact/split leaves, split internal nodes and promote full roots.
+linear. Converting arbitrary imported directories requires a separate bounded
+rebuild and publication design: their contents can exceed the 64-page staging
+budget, and an in-place partial rewrite could lose reachable entries. V8 keeps
+those directories readable/writable instead of attempting an unsafe conversion.
+Inserts compact/split leaves, split internal nodes and promote full roots.
 Delete preserves valid empty leaves and hash boundaries; index shrinking is not
 implemented. Cross-directory rename updates `..` and uses the same staging path.
 
@@ -242,3 +256,18 @@ Filesystem blocks must be at least as large as the device's logical sector size.
 Thus 1/2-KiB blocks work on 512-byte logical sectors, including 512e devices, but
 are refused on native 4-KiB-sector devices. Physical-sector size does not replace
 the logical-sector size for this admission check.
+
+## HTree validation cost (V8)
+
+`make test-ext2-index` constructs 3,000-entry directories with e2fsprogs across
+1/2/4-KiB blocks, 128/256-byte inodes and all admitted hash variants. The production
+reader records cold/warm backend-call counts and timings for 800 serial versus
+four-thread lookups. It checks proof retention across unrelated writes/child
+edits, same-size rename invalidation, failed edits, conversion, splits, deletion,
+corruption rejection and independent e2fsck/reindex. Reports are under
+`build/tests/ext2-index-matrix/*/test.log`.
+
+Read counts measure calls into the fixture's RAM backend, not device commands.
+Host timings include sanitizers and instrumentation and are not pinned kernel
+throughput benchmarks. Live indexed ext2 fixtures separately qualify cache/VFS
+integration and persisted bytes. Wider VFS lookup concurrency remains future work.

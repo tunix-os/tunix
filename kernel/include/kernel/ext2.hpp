@@ -14,8 +14,9 @@ struct Group {
 
 struct Workspace {
     Group groups[group_limit];
-    uint64_t validated[64]{}; ///< Opportunistic atomic proof cache; staged edits invalidate it.
-    uint8_t scratch[4096];    // Open-time only; ordinary concurrent reads use local scratch.
+    uint64_t validated
+        [64]{}; ///< Committed-directory proofs; structural edits invalidate only their directory.
+    uint8_t scratch[4096]; // Open-time only; ordinary concurrent reads use local scratch.
 };
 
 struct Inode {
@@ -56,6 +57,9 @@ private:
     partition::Reader reader_{};
     const Group* groups_ = nullptr;
     Workspace* work_ = nullptr;
+    // An edit selects private proof storage so staged bytes never authenticate
+    // committed media. Null selects Workspace's shared immutable-view cache.
+    uint64_t* staged_indexes_ = nullptr;
     uint32_t hash_seed_[4]{};
     unsigned default_hash_ = 1;
     bool unsigned_hash_ = false;
@@ -68,6 +72,7 @@ private:
     long map(const Inode&, uint64_t logical, uint32_t& physical) const;
     long resize_layout();
     void invalidate_indexes();
+    void invalidate_directory(uint32_t inode);
     long index_cursor(const Inode&, htree::Cursor&) const;
     long validate_index(const Inode&, htree::Cursor&) const;
     long indexed_lookup(const Inode&, const char*, Inode&, uint64_t* offset = nullptr) const;

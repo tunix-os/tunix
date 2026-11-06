@@ -1896,7 +1896,7 @@ test-nvme-read-uefi: nvme-hardware-uefi check-qemu
 .PHONY: test-ext2-index
 $(BUILD_DIR)/tests/ext2_index_test: tests/ext2_index_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_mutation.hpp kernel/include/kernel/ext2_htree.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude $(filter %.cpp,$^) -o "$@"
+	$(HOST_CXX) -std=c++20 -pthread -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude $(filter %.cpp,$^) -o "$@"
 
 test-ext2-index: $(BUILD_DIR)/tests/ext2_index_test
 	$(PYTHON) tools/ext2_index_fixture.py "$(BUILD_DIR)/tests/ext2-index-matrix" --test "$<"

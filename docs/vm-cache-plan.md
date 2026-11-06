@@ -1,7 +1,7 @@
 # VM, page cache and storage performance plan
 
 Approved scope: build a shared kernel VM/page-cache and writeback foundation,
-then adapt ext2 and FAT32. V0--V7 are complete; remaining limits and measured results are recorded below.
+then adapt ext2 and FAT32. V0--V8 are complete; remaining limits and measured results are recorded below.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
 ## Architecture and contracts
@@ -186,7 +186,17 @@ implicit persistence or permission to enable unsupported CPU instructions.
 File-backed shared futex keys remain unsupported. These results do not establish
 Linux/FreeBSD performance parity or new physical-hardware qualification.
 
-Potential V8 (not yet an implementation commitment): optimize existing HTree
-validation with per-directory generations, benchmark large directories and
-parallel lookups, and evaluate conversion of imported multi-block linear
-directories. HTree correctness under V7 concurrency remains V7's responsibility.
+## V8: HTree validation reuse
+
+Implemented committed-directory proof retention across unrelated mutations,
+private transaction proof storage, large-directory read-count/timing coverage and
+parallel immutable-reader tests. Existing lifecycle exclusion provides the
+per-directory version boundary; no extra generation counter is needed until
+structural writers and readers may overlap. See [ext2.md](ext2.md) for contracts
+and the test matrix.
+
+Evaluated imported multi-block linear-directory conversion: retained the existing
+linear path because arbitrary directories exceed bounded edit scratch. A future
+bounded rebuild/publication design is required before enabling that conversion.
+VFS directory walks still serialize through the cache-domain gate; host parallel
+reader tests do not establish parallel syscall throughput.

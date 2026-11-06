@@ -2241,3 +2241,14 @@ deltas; packed descriptor/inode pages publish whole changed records only. Mount
 failure and deferred dirty generations are shared by all sessions. Run
 `test-ext2-concurrency`, indexed ext2 live mapping tests, root power tests and
 required/AUTO/masked service profiles after changing these contracts.
+
+## ext2 HTree validation reuse
+
+Committed HTree proofs are bounded and keyed by inode/size. Structural mutation
+holds exclusive lifecycle admission and invalidates the affected directory before
+inode publication; unrelated file writes must preserve other proofs. Prepared
+edits use private proof slots, never shared committed proofs. Read docs/ext2.md
+before relaxing directory exclusion or changing inode retirement/reuse. Run
+`test-ext2-index`, `test-ext2-mutation`, `test-ext2-concurrency` and indexed live
+ext2 tests after changes. Host parallel-reader timings do not qualify parallel VFS
+syscall throughput; the VFS cache-domain gate still serializes directory walks.

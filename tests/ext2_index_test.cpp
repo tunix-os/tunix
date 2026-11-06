@@ -6,6 +6,8 @@
 #include <memory>
 #include <cstdio>
 #include <algorithm>
+#include <chrono>
+#include <thread>
 using namespace kernel;
 
 struct Disk {
@@ -13,11 +15,13 @@ struct Disk {
     int remaining = -1;
     bool poisoned = false;
     unsigned syncs = 0;
+    uint64_t reads = 0;
 
     ext2::Writer writer() {
         return {{this, bytes.size() / 512, 512,
                  [](void* p, uint64_t off, void* out, size_t n) {
                      auto& d = *static_cast<Disk*>(p);
+                     __atomic_add_fetch(&d.reads, uint64_t(1), __ATOMIC_RELAXED);
                      if (off > d.bytes.size() || n > d.bytes.size() - off)
                          return false;
                      std::memcpy(out, d.bytes.data() + off, n);
@@ -148,6 +152,41 @@ int main(int argc, char** argv) {
     ext2::Inode root, dir, file;
     okay(writer.volume().inode(2, root), "root");
     assert(root.flags & ext2::htree::indexed);
+    // Count production reader calls, not host disk I/O. A cold proof visits
+    // every leaf; a warm lookup must touch only its routed collision bucket.
+    const auto started = disk.reads;
+    assert(writer.volume().lookup(root, "absent-v8", file) == -TU_ENOENT);
+    const auto cold_reads = disk.reads - started;
+    const auto warm_start = disk.reads;
+    assert(writer.volume().lookup(root, "absent-v8", file) == -TU_ENOENT);
+    const auto warm_reads = disk.reads - warm_start;
+    assert(cold_reads > warm_reads * 4);
+    auto lookups = [&] {
+        ext2::Inode result;
+        for (unsigned i = 0; i < 200; ++i) {
+            const auto path = "entry-" + std::string(5 - std::to_string(i).size(), '0') +
+                              std::to_string(i) + "-" + std::string(70, 'x');
+            assert(!writer.volume().lookup(root, path.c_str(), result));
+        }
+    };
+    const auto serial_start = std::chrono::steady_clock::now();
+    for (unsigned i = 0; i < 4; ++i)
+        lookups();
+    const auto parallel_start = std::chrono::steady_clock::now();
+    std::thread readers[4];
+    for (auto& reader : readers)
+        reader = std::thread(lookups);
+    for (auto& reader : readers)
+        reader.join();
+    const auto done = std::chrono::steady_clock::now();
+    printf(
+        "HTree 3000 entries: cold_reads=%llu warm_reads=%llu; 800 lookups serial_us=%lld parallel_us=%lld\n",
+        (unsigned long long)cold_reads, (unsigned long long)warm_reads,
+        (long long)std::chrono::duration_cast<std::chrono::microseconds>(parallel_start -
+                                                                         serial_start)
+            .count(),
+        (long long)std::chrono::duration_cast<std::chrono::microseconds>(done - parallel_start)
+            .count());
     // The fixture was indexed independently by e2fsck. Verify every name.
     for (unsigned i = 0; i < 3000; ++i) {
         char path[256];
@@ -155,6 +194,11 @@ int main(int argc, char** argv) {
         okay(writer.volume().lookup(root, path, file), "fixture lookup");
     }
     okay(writer.create(root, "new-directory", TU_S_IFDIR | 0755, 0, 0, 0, dir), "mkdir");
+    // Revalidate the changed root, then edit only its child directory. Its
+    // committed proof must survive child edits and ordinary regular-file data.
+    assert(writer.volume().lookup(root, "absent-v8", file) == -TU_ENOENT);
+    const auto root_proof = geometry->validated[root.number % 64];
+    assert(root_proof);
     for (unsigned i = 0; i < 1800; ++i) {
         okay(writer.create(dir, name(i).c_str(), TU_S_IFREG | 0644, 0, 0, 0, file), "create");
         if (!(i % 300)) {
@@ -163,6 +207,17 @@ int main(int argc, char** argv) {
         }
     }
     assert(dir.flags & ext2::htree::indexed);
+    if (root.number % 64 != dir.number % 64)
+        assert(geometry->validated[root.number % 64] == root_proof);
+    assert(writer.write(file, 0, "data", 4, 1) == 4);
+    if (root.number % 64 != dir.number % 64)
+        assert(geometry->validated[root.number % 64] == root_proof);
+    // A failed edit must not publish a staged proof or discard unrelated proof.
+    ext2::Inode duplicate;
+    assert(writer.create(dir, name(0).c_str(), TU_S_IFREG | 0644, 0, 0, 0, duplicate) ==
+           -TU_EEXIST);
+    if (root.number % 64 != dir.number % 64)
+        assert(geometry->validated[root.number % 64] == root_proof);
     for (unsigned i = 0; i < 1800; ++i)
         okay(writer.volume().lookup(dir, name(i).c_str(), file), "added lookup");
     for (unsigned i = 0; i < 100; ++i) {
@@ -170,6 +225,10 @@ int main(int argc, char** argv) {
         ext2::Inode replaced;
         okay(writer.rename(dir, name(i).c_str(), root, name(i).c_str(), file, replaced, 1),
              "rename");
+        // Both parents changed even when neither grew. Their old committed
+        // proofs must be withdrawn before the next reader validates new bytes.
+        assert(!geometry->validated[dir.number % 64]);
+        assert(!geometry->validated[root.number % 64]);
         assert(writer.volume().lookup(dir, name(i).c_str(), file) == -TU_ENOENT);
         okay(writer.volume().lookup(root, name(i).c_str(), file), "renamed lookup");
     }

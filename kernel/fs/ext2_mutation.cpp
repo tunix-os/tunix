@@ -32,6 +32,10 @@ bool adjusted(uint32_t value, int delta, uint32_t maximum, uint32_t& result) {
 class Mutator::Edit {
 public:
     explicit Edit(Mutator& m) : m_(m) {
+        // Private proofs prevent validation of staged bytes from escaping this
+        // edit, including preparation failure and rollback of unpublished data.
+        m_.volume_.staged_indexes_ = m_.work_->validated;
+        m_.volume_.invalidate_indexes();
         m_.active_ = true;
         m_.work_->used = 0;
         m_.work_->retired_count = 0;
@@ -40,7 +44,7 @@ public:
     }
 
     ~Edit() {
-        m_.volume_.invalidate_indexes(); // Discard proofs of uncommitted staged bytes too.
+        m_.volume_.staged_indexes_ = nullptr; // Discard private proofs with the edit.
         m_.active_ = false;
         m_.work_->used = 0;
         m_.work_->retired_count = 0;
@@ -532,6 +536,8 @@ long Mutator::free_block(uint32_t block) {
 }
 
 long Mutator::store(const Inode& node) {
+    if ((node.mode & TU_S_IFMT) == TU_S_IFDIR)
+        volume_.invalidate_directory(node.number);
     const auto group = (node.number - 1) / volume_.inodes_per_group_;
     const auto local = (node.number - 1) % volume_.inodes_per_group_;
     const auto offset = uint64_t(volume_.groups_[group].table) * volume_.block_bytes_ +

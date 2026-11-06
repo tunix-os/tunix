@@ -3,8 +3,22 @@
 namespace kernel::ext2 {
 void Volume::invalidate_indexes() {
     if (work_)
-        for (auto& slot : work_->validated)
-            __atomic_store_n(&slot, uint64_t(0), __ATOMIC_RELEASE);
+        for (unsigned i = 0; i < 64; ++i)
+            __atomic_store_n(&(staged_indexes_ ? staged_indexes_ : work_->validated)[i],
+                             uint64_t(0), __ATOMIC_RELEASE);
+}
+
+// Structural mutation holds exclusive lifecycle admission: no committed-view
+// validator can republish an old proof after this withdrawal. Unrelated regular
+// file writes never touch this cache. Colliding directories may evict each other,
+// but cannot borrow another inode's proof. Inode reuse passes through withdrawal.
+void Volume::invalidate_directory(uint32_t inode) {
+    auto& slot = work_->validated[inode % 64];
+    auto identity = __atomic_load_n(&slot, __ATOMIC_ACQUIRE);
+    while (uint32_t(identity >> 32) == inode && identity &&
+           !__atomic_compare_exchange_n(&slot, &identity, uint64_t(0), false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+    }
 }
 
 long Volume::index_cursor(const Inode& directory, htree::Cursor& tree) const {
@@ -30,7 +44,7 @@ long Volume::index_cursor(const Inode& directory, htree::Cursor& tree) const {
         return e;
     // Size distinguishes retained inode snapshots from a later grown directory.
     const uint64_t identity = uint64_t(directory.number) << 32 | uint32_t(directory.size);
-    auto& slot = work_->validated[directory.number % 64];
+    auto& slot = (staged_indexes_ ? staged_indexes_ : work_->validated)[directory.number % 64];
     if (__atomic_load_n(&slot, __ATOMIC_ACQUIRE) != identity) {
         if (auto e = validate_index(directory, tree))
             return e;

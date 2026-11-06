@@ -27,6 +27,7 @@ struct MutationWorkspace {
 
     HashEntry hash_entries[513];              ///< One full 4-KiB leaf plus its pending insertion.
     uint8_t index_old[4096], index_new[4096]; ///< Split scratch, never kernel-stack arrays.
+    uint64_t validated[64]{}; ///< Transaction-local proofs; never published to the mount.
     uint32_t retired[64]{};
     unsigned retired_count = 0; ///< Freed in this edit: cannot be reused before its fence.
     unsigned used = 0;
