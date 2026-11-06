@@ -2201,6 +2201,10 @@ transcripts. Reference adaptation/provenance is in third_party/freebsd-net/INTER
 
 ## VM/cache performance work
 
+The approved next architecture work is in `docs/storage-v16-plan.md` (outside
+Doxygen). Start with reusable temporary storage, then range mapping, canonical
+buffered writes and sustained asynchronous block I/O; io_uring is not in V16.
+
 Read `docs/vm-cache.md` and `docs/storage-benchmark.md` before changing cache
 ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the
 approved staged plan (outside Doxygen). Read `docs/filesystem-sync.md` for the
