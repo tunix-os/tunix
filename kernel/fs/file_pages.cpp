@@ -111,83 +111,116 @@ void detach(Resident& resident) {
     d.backing()->writeback.unlock();
 }
 
-long fill(void* context, uint64_t page, void* output) {
-    auto& s = *static_cast<Source*>(context);
+void publish_resident(Resident& r) {
+    auto& s = *r.source;
     auto& d = *s.domain;
-    if (page > UINT64_MAX / 4096 || page * 4096 >= s.size)
-        return -TU_ENXIO;
-    if (find(s, page))
-        return -TU_EIO;
-    const auto residency_limit = tuning::get(tuning::file_pages);
-    while (d.pages >= residency_limit)
-        if (auto error = d.trim_one())
-            return error;
-    auto* storage = memory::allocate(sizeof(Resident));
-    if (!storage)
-        return -TU_ENOMEM;
-    auto* r = new (storage) Resident{&s, page, {}};
-    long error = 0;
-    if (d.prepared_source == &s && page >= d.prepared_first &&
-        page - d.prepared_first < d.prepared_count)
-        r->layout = d.prepared_layouts[page - d.prepared_first];
-    else
-        error = s.layout(s.context, page, r->layout);
-    if (!error && !r->layout.valid())
-        error = -TU_EIO;
-    // Dirty physical bytes become durable before their ownership changes. Clean
-    // metadata neighbors stay resident but their owned sectors are never written.
-    if (!error && d.writer && __atomic_load_n(&d.backing()->dirty_pages, __ATOMIC_ACQUIRE))
-        error = cache::flush(*d.backing(), d.epoch());
-    auto* out = static_cast<uint8_t*>(output);
-    for (unsigned i = 0; i < 4096; ++i)
-        out[i] = 0;
-    for (unsigned i = 0; !error && i < r->layout.count; ++i) {
-        const auto& e = r->layout.extents[i];
-        if (!e.bytes || e.offset >= 4096 || e.bytes > 4096 - e.offset || e.disk % 512 ||
-            e.bytes % 512 || e.offset % 512) {
-            error = -TU_EIO;
-            break;
-        }
-        error = d.raw_read(e.disk, out + e.offset, e.bytes);
-    }
-    const auto tail = s.size - page * 4096;
-    if (tail < 4096)
-        for (unsigned i = unsigned(tail); i < 4096; ++i)
-            out[i] = 0;
-    if (!error)
-        error = attach(*r);
-    if (error) {
-        r->~Resident();
-        memory::deallocate(r);
-        return error;
-    }
-    r->hash_next = s.index[page % 64];
-    s.index[page % 64] = r;
-    r->next = s.pages;
+    r.hash_next = s.index[r.page % 64];
+    s.index[r.page % 64] = &r;
+    r.next = s.pages;
     if (s.pages)
-        s.pages->previous = r;
-    s.pages = r;
-    r->domain_next = d.resident;
+        s.pages->previous = &r;
+    s.pages = &r;
+    r.domain_next = d.resident;
     if (d.resident)
-        d.resident->domain_previous = r;
+        d.resident->domain_previous = &r;
     else
-        d.oldest = r;
-    d.resident = r;
+        d.oldest = &r;
+    d.resident = &r;
     ++d.pages;
-    // A fully owned physical page carries no unique metadata. Drop its clean
-    // read shadow instead of charging two resident copies for canonical data.
-    // In-flight speculative reads may retain it briefly; retirement still
-    // invalidates such shadows before ownership can be relinquished.
+    // Drop any old clean physical shadow once all its sectors have canonical
+    // owners. Partial-page metadata neighbors retain their write masks.
     if (d.writer)
-        for (unsigned i = 0; i < r->layout.count; ++i) {
-            const auto& extent = r->layout.extents[i];
-            const auto begin = d.base() + extent.disk;
-            const auto end = begin + extent.bytes;
+        for (unsigned i = 0; i < r.layout.count; ++i) {
+            const auto& extent = r.layout.extents[i];
+            const auto begin = d.base() + extent.disk, end = begin + extent.bytes;
             for (auto page = begin / 4096; page <= (end - 1) / 4096; ++page)
                 if (d.owned_mask(page) == 255)
                     (void)cache::invalidate(*d.backing(), page, 1, d.epoch(), false);
         }
+}
+
+// The caller holds lifecycle/layout and domain admission. All output frames are
+// private uninitialized cache entries until the whole callback succeeds. No
+// eviction occurs while the cache holds these ordered contents locks.
+long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigned count,
+                     bool demand) {
+    auto& s = *static_cast<Source*>(context);
+    auto& d = *s.domain;
+    if (!count || count > 16 || count > tuning::get(tuning::file_pages) ||
+        d.pages > tuning::get(tuning::file_pages) - count)
+        return -TU_EAGAIN;
+    if (auto error = s.map_range(first, count, d.layouts))
+        return error;
+    Resident* residents[16]{};
+    unsigned spans = 0, attached = 0;
+    long error = 0;
+    for (unsigned i = 0; i < count && !error; ++i) {
+        if (find(s, first + i)) {
+            error = -TU_EIO;
+            break;
+        }
+        auto* storage = memory::allocate(sizeof(Resident));
+        if (!storage) {
+            error = -TU_ENOMEM;
+            break;
+        }
+        residents[i] = new (storage) Resident{&s, first + i, d.layouts[i]};
+        auto* out = static_cast<uint8_t*>(output[i]);
+        for (unsigned byte = 0; byte < 4096; ++byte)
+            out[byte] = 0;
+        for (unsigned j = 0; j < d.layouts[i].count; ++j) {
+            const auto& e = d.layouts[i].extents[j];
+            if (e.disk > d.length() || e.bytes > d.length() - e.disk) {
+                error = -TU_EIO;
+                break;
+            }
+            d.reads[spans++] = {d.base() + e.disk, out + e.offset, e.bytes};
+        }
+    }
+    // A physical dirty version must reach media before direct reads bypass that
+    // residency. Domain exclusion preserves layouts through all request retirements.
+    if (!error && d.writer && __atomic_load_n(&d.backing()->dirty_pages, __ATOMIC_ACQUIRE))
+        error = cache::flush(*d.backing(), d.epoch());
+    if (!error && spans)
+        error = cache::device_read_ranges(*d.backing(), d.reads, spans,
+                                          demand ? 1 : unsigned(tuning::get(tuning::read_inflight)),
+                                          d.epoch(), demand);
+    if (!error) {
+        for (unsigned i = 0; i < count; ++i) {
+            const auto tail = s.size - (first + i) * 4096;
+            if (tail < 4096)
+                for (unsigned byte = unsigned(tail); byte < 4096; ++byte)
+                    static_cast<uint8_t*>(output[i])[byte] = 0;
+        }
+        for (; attached < count; ++attached)
+            if ((error = attach(*residents[attached])))
+                break;
+    }
+    if (error) {
+        while (attached)
+            detach(*residents[--attached]);
+        for (auto* r : residents)
+            if (r) {
+                r->~Resident();
+                memory::deallocate(r);
+            }
+        return error;
+    }
+    for (unsigned i = 0; i < count; ++i)
+        publish_resident(*residents[i]);
     return 0;
+}
+
+long fill_pages(void* context, uint64_t first, void* const* output, unsigned count) {
+    return fill_pages_impl(context, first, output, count, false);
+}
+
+long fill(void* context, uint64_t page, void* output) {
+    auto& source = *static_cast<Source*>(context);
+    while (source.domain->pages >= tuning::get(tuning::file_pages))
+        if (auto error = source.domain->trim_one())
+            return error;
+    return fill_pages_impl(context, page, &output, 1, true);
 }
 
 long write_page(void* context, uint64_t page, const void* input) {
@@ -243,7 +276,7 @@ long remove_page(Resident& r) {
                 return error;
         }
     }
-    if (auto error = cache::invalidate(s.cache, r.page, 1, 0, true, s.dead))
+    if (auto error = cache::invalidate(s.cache, r.page, 1, 0, false, s.dead))
         return error;
     detach(r);
     auto** link = &s.index[r.page % 64];
@@ -430,8 +463,6 @@ long Domain::route_write(uint64_t offset, const void* in, size_t bytes) {
 void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
                         long (*map)(void*, uint64_t, Layout&),
                         long (*admit)(void*, uint64_t, const uint8_t*, size_t)) {
-    if (d.prepared_source == this)
-        d.prepared_count = 0;
     domain = &d;
     node = &n;
     context = c;
@@ -442,6 +473,59 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
     cache.managed = true;
     cache.budget_parent = d.writer ? d.backing() : nullptr;
     cache.read = fill;
+    cache.read_pages = fill_pages;
+    cache.max_io_pages = cache::io_pages;
+    cache.prepare_read_ahead = [](void* p, unsigned count) {
+        auto& s = *static_cast<Source*>(p);
+        auto& d = *s.domain;
+        const auto limit = tuning::get(tuning::file_pages);
+        if (count > limit ||
+            (d.writer && __atomic_load_n(&d.backing()->dirty_pages, __ATOMIC_ACQUIRE)))
+            return false;
+        while (d.pages > limit - count) {
+            // Never force writeback or revoke a live mapping for speculation.
+            auto* candidate = d.oldest;
+            while (candidate &&
+                   (candidate->source->mapping_count ||
+                    __atomic_load_n(&candidate->source->cache.dirty_pages, __ATOMIC_ACQUIRE)))
+                candidate = candidate->domain_previous;
+            if (!candidate || remove_page(*candidate))
+                return false;
+        }
+        return true;
+    };
+    cache.enter_read_ahead = [](void* p, uint64_t generation, uint64_t first, unsigned count,
+                                unsigned& token) -> long {
+        auto& s = *static_cast<Source*>(p);
+        // Ext2 has independent preparation outside the domain, so its inode lease
+        // is mandatory. Legacy FAT32 mutations retain the domain for the edit.
+        if (s.enter && !s.try_enter_read)
+            return -TU_EAGAIN;
+        if (s.try_enter_read)
+            if (auto error = s.try_enter_read(s.context, token))
+                return error;
+        if (!s.domain->gate.try_lock()) {
+            if (s.try_enter_read)
+                s.leave(s.context, false, token);
+            return -TU_EAGAIN;
+        }
+        const auto limit = tuning::get(tuning::file_pages);
+        if (s.closed || generation != __atomic_load_n(&s.cache.read_generation, __ATOMIC_ACQUIRE) ||
+            first >= s.size / 4096 || count > s.size / 4096 - first || count > limit ||
+            s.domain->pages > limit - count) {
+            s.domain->unlock();
+            if (s.try_enter_read)
+                s.leave(s.context, false, token);
+            return -TU_EAGAIN;
+        }
+        return 0;
+    };
+    cache.leave_read_ahead = [](void* p, unsigned token) {
+        auto& s = *static_cast<Source*>(p);
+        s.domain->unlock();
+        if (s.try_enter_read)
+            s.leave(s.context, false, token);
+    };
     cache.write = write_page;
     cache.flush = [](void* p) -> long {
         auto& s = *static_cast<Source*>(p);
@@ -533,57 +617,32 @@ long Source::prepare_write(uint64_t offset, size_t bytes) {
 }
 
 namespace {
-// Resolve a bounded logical run while the domain excludes extent changes. Warm
-// only fully allocated, contiguous pages: holes and sub-page discontinuities
-// retain the ordinary fill path. Physical buffers remain masked aliases, never
-// the writable authority of a resident logical page.
+// Demand warming reserves residency before acquiring any range contents lock.
+// Existing pages use ordinary acquire; speculation never evicts useful demand.
 void warm_run(Source& source, uint64_t first, unsigned maximum) {
     auto& domain = *source.domain;
-    auto& backing = *domain.backing();
-    if (!backing.read_pages || maximum < 2)
+    const auto pages = source.size / 4096 + bool(source.size % 4096);
+    if (first >= pages)
         return;
-    if (maximum > backing.max_io_pages)
-        maximum = backing.max_io_pages;
-    uint64_t start = 0, next = 0;
-    domain.prepared_source = &source;
-    domain.prepared_first = first;
-    domain.prepared_count = 0;
-    const auto remaining = first < source.size / 4096 ? source.size / 4096 - first : 0;
-    if (maximum > remaining)
-        maximum = unsigned(remaining);
-    if (!maximum || source.map_range(first, maximum, domain.prepared_layouts))
+    if (maximum > pages - first)
+        maximum = unsigned(pages - first);
+    if (maximum < 2 || maximum > tuning::get(tuning::file_pages))
         return;
-    unsigned pages = 0;
-    for (; pages < maximum; ++pages) {
-        const auto page = first + pages;
-        if (page >= source.size / 4096 || find(source, page))
-            break;
-        const auto& layout = domain.prepared_layouts[pages];
-        unsigned covered = 0;
-        bool contiguous = true;
-        for (unsigned i = 0; i < layout.count; ++i) {
-            const auto& extent = layout.extents[i];
-            const auto address = domain.base() + extent.disk;
-            if (!pages && !i)
-                start = next = address;
-            if (extent.offset != covered || address != next) {
-                contiguous = false;
-                break;
-            }
-            covered += extent.bytes;
-            next += extent.bytes;
-        }
-        if (!contiguous || covered != 4096)
-            break;
-        domain.prepared_count = pages + 1;
-    }
-    if (pages > 1 && !(start % 4096))
-        (void)cache::warm(backing, start / 4096, pages, domain.epoch());
+    for (unsigned i = 0; i < maximum; ++i)
+        if (find(source, first + i))
+            return;
+    while (domain.pages > tuning::get(tuning::file_pages) - maximum)
+        if (domain.trim_one())
+            return;
+    (void)cache::warm(source.cache, first, maximum);
 }
 }
 
 long Source::read(uint64_t offset, void* output, size_t bytes) {
+    if (offset > size || bytes > size - offset)
+        return -TU_EINVAL;
     auto* out = static_cast<uint8_t*>(output);
+    const auto start = offset, end = offset + bytes;
     uint64_t warmed_end = 0;
     while (bytes) {
         const auto first = offset / 4096;
@@ -614,6 +673,7 @@ long Source::read(uint64_t offset, void* output, size_t bytes) {
         offset += amount;
         bytes -= amount;
     }
+    cache::observe_read(cache, start, end, size / 4096 * 4096);
     return 0;
 }
 
@@ -644,8 +704,7 @@ long Source::retire_range(uint64_t first, uint64_t count) {
         return -TU_EINVAL;
     if (!count)
         return 0;
-    if (domain->prepared_source == this)
-        domain->prepared_count = 0;
+    cache::cancel_readahead(cache); // Queued mappings cannot survive storage reuse.
     for (auto* page = pages; page;) {
         auto* next = page->next;
         if (page->page >= first && page->page - first < count)

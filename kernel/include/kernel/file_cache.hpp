@@ -71,6 +71,17 @@ struct Object {
     Object* device_previous = nullptr;
     Object* device_next = nullptr;
     bool background_busy = false;
+    /// Optional demand-side headroom preparation, outside cache locks. The caller
+    /// of observe_read must hold backend/domain admission; never called by worker.
+    bool (*prepare_read_ahead)(void*, unsigned pages) = nullptr;
+    uint64_t read_generation = 1; ///< Queued mapping proof; invalidation never reuses a generation.
+    // Optional nonblocking logical-source admission, before the cache writeback
+    // gate. Success retains mapping/lifecycle proof through completion; token is
+    // private to this exact job. Install both callbacks together. Refusal drops
+    // speculation, never demand data. Neither callback may wait for admission.
+    long (*enter_read_ahead)(void*, uint64_t generation, uint64_t first, unsigned count,
+                             unsigned& token) = nullptr;
+    void (*leave_read_ahead)(void*, unsigned token) = nullptr;
 };
 
 void retain(Object&);
@@ -195,6 +206,11 @@ bool readahead_step();
 bool prefetch(Object&, uint64_t first_page, unsigned pages, uint64_t owner = 0);
 /// Cancel queued speculation and wait for its active I/O before media retirement.
 void drain_readahead(Object&);
+/// Nonblocking queue cancellation plus generation advance. Caller excludes layout
+/// changes/readers; active work must revalidate its generation after admission.
+void cancel_readahead(Object&);
+/// Observe one logical or physical stream; the object owns its predictor.
+void observe_read(Object&, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner = 0);
 // Exclusive writable epoch: invalidate clean aliases, reject dirty/pinned/failed
 // state, and retain the backend owner until clean final release. No implicit flush.
 long claim(Object&, uint64_t& owner);

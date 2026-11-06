@@ -75,6 +75,19 @@ extern "C" void tuning_tests() {
     check(tunix_sysctl(&r) == -1 && errno == ERANGE);
     r.value = age_original;
     check(!tunix_sysctl(&r));
+    r = request(TU_SYSCTL_READ, "vm.read_inflight");
+    check(!tunix_sysctl(&r) && r.minimum == 1 && r.maximum == 4);
+    const auto depth_original = r.value;
+    const unsigned depths[] = {0, 1, 4, 5};
+    for (unsigned depth : depths) {
+        r = request(TU_SYSCTL_WRITE, "vm.read_inflight");
+        r.value = depth;
+        const auto result = tunix_sysctl(&r);
+        check(depth == 0 || depth == 5 ? result == -1 && errno == ERANGE : !result);
+    }
+    r = request(TU_SYSCTL_WRITE, "vm.read_inflight");
+    r.value = depth_original;
+    check(!tunix_sysctl(&r));
     r = request(TU_SYSCTL_WRITE, "vm.ext2_peak_publishers");
     check(tunix_sysctl(&r) == -1 && errno == EPERM);
     auto* protected_request = static_cast<tunix_sysctl_request*>(

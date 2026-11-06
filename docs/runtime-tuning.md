@@ -9,7 +9,8 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | Control | Default; range | Application boundary |
 | --- | --- | --- |
 | `vm.file_cache_pages` | 1024; 32–1984 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
-| `vm.readahead_pages` | 16; 0–16 pages | New physical-cache speculative windows; zero disables new automatic windows |
+| `vm.readahead_pages` | 16; 0–16 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
+| `vm.read_inflight` | 4; 1–4 requests | Maximum outstanding canonical batched reads; sampled per batch, demand fallback remains depth one |
 | `vm.writeback_pages` | 128; 1–128 pages | Background writeback batch; explicit sync retains full drain semantics |
 | `vm.dirty_percent` | 50; 25–75 percent | Per-device admission aggregates physical pages, managed inode pages and separately owned publication credits; the global progress reserve remains enforced |
 | `vm.dirty_age_ms` | 100; 0–60000 ms | Minimum age for new background selections; zero allows immediate eligibility. Explicit sync, pressure and per-device dirty limits bypass the delay |

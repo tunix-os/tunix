@@ -35,6 +35,16 @@ int main() {
     assert(!stream.observe(UINT64_MAX - 4095, UINT64_MAX, UINT64_MAX, 16).pages);
     assert(!stream.observe(0, page, page - 1, 16).pages);
     assert(!stream.observe(0, page, 16 * page, 0).pages);
+    Readahead left, right;
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto a = left.observe(i * page, (i + 1) * page, 20 * page, 4);
+        const auto b = right.observe(i * page, (i + 1) * page, 20 * page, 4);
+        assert(a.first == b.first && a.pages == b.pages);
+        if (a.pages) {
+            left.issued(a);
+            right.issued(b);
+        }
+    }
     puts(
         "PASS: readahead growth, nonoverlapping horizon, metadata probes, reset and extent bounds");
 }

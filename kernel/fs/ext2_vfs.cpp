@@ -205,6 +205,20 @@ long enter_data(void* context, bool writer, unsigned& token) {
     return 0;
 }
 
+long try_enter_read(void* context, unsigned& token) {
+    auto& node = *static_cast<CachedInode*>(context);
+    auto& s = state(node.node);
+    if (!s.io.try_lock_shared(token))
+        return -TU_EAGAIN;
+    unsigned inode_token;
+    if (!node.access.try_lock_shared(inode_token)) {
+        s.io.unlock_shared(token);
+        return -TU_EAGAIN;
+    }
+    token |= inode_token << 8;
+    return 0;
+}
+
 void leave_data(void* context, bool writer, unsigned token) {
     auto& node = *static_cast<CachedInode*>(context);
     auto& s = state(node.node);
@@ -719,6 +733,7 @@ void cache_inode(State& s, CachedInode& object) {
             });
         object.pages.enter = enter_data;
         object.pages.leave = leave_data;
+        object.pages.try_enter_read = try_enter_read;
         object.node.file_source = &object.pages;
     }
 

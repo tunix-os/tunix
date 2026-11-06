@@ -170,20 +170,39 @@ cannot consume those slots. Range reads use ordinary credits and fall back to
 single-page reserved demand reads on admission pressure. A cache flush currently
 has one range request in flight, not a full NVMe queue-depth pipeline.
 
-Sequential physical-page reads grow a speculative window from 1 to 16 pages;
-nonsequential full-page accesses reset it. Small metadata probes leave the stream
-intact. Accepted windows extend a tracked horizon once consumption reaches its
-latter half, avoiding overlapping speculative jobs. The selected partition's
-end clips every window.
-This is a media-level predictor, not inode-aware logical readahead. One event-woken reader
-worker consumes a 16-job queue, with at most one queued window per Object. Reads
-pin their Object; page admission revalidates the exclusive epoch. The reader
-holds media-transition serialization through completion. Speculation never marks
-pages dirty, and failed speculative fills remain retryable by demand reads.
-Retiring a view cancels queued jobs and waits for active speculation before
-releasing its frozen/exclusive media lease. Read-ahead is best-effort; it cannot
-consume the reserved writeback credits or turn allocation pressure into a
-mandatory multi-page read failure.
+Sequential reads grow an object-relative speculative window from 1 to 16 pages.
+Regular files predict logical inode offsets, independently of other files and
+physical fragmentation; physical metadata readers retain their own predictor.
+Nonsequential full-page reads reset the stream, small probes leave it intact,
+and EOF clips each window. One event-woken worker consumes a 16-job queue with
+at most one queued window per object. Object pins retain the source context.
+
+Canonical file fills map up to 16 logical pages into at most 128 sector-aligned
+spans. Adjacent disk spans merge into requests of at most 64 KiB; up to four
+requests are submitted before waiting (`vm.read_inflight`, 1–4, default 4).
+Completed bytes populate canonical frames without allocating physical-cache
+copies. Driver DMA staging and a prepaid merge buffer remain: this is not
+zero-copy DMA. Every accepted request retires even after partial submission
+failure; uncertain retirement poisons and retains the media owner. Single-page
+demand fallback uses reserved progress credits with depth one.
+
+Queued logical reads carry a mapping generation. The worker tries filesystem
+lifecycle/inode admission and the domain gate without waiting, then rechecks
+generation and EOF. Active reads hold that proof until all accepted requests
+retire. Mapping changes cancel queued jobs and advance the generation; a job
+already selected but not admitted cannot use the old layout. Cancellation does
+not cancel device DMA. Physical-view retirement still drains active physical
+speculation before releasing its media lease.
+
+All range layouts validate before I/O, and aliases publish only after the whole
+fill succeeds. Failed fills remain uninitialized and retryable. Demand warming
+makes room before taking range contents locks. Predicted windows can reclaim
+clean, unmapped pages under demand admission before enqueueing; ordinary eviction
+preserves the predictor. Workers never evict or wait for filesystem admission.
+Windows can still be dropped when dirty/mapped residency or contention prevents
+headroom. Dynamic budgets/reclaim (V13) and narrower domain locking (V14)
+remain separate work; neither multiple hardware queues nor parallel filesystem
+fills are implied by bounded request submission.
 
 ## Dirty admission and publication
 
@@ -254,12 +273,13 @@ Executable snapshot leases, ACL checks and mount/namespace authority are unchang
 background writeback and dirty admission. Bounds preserve cache progress reserves;
 settings are sampled at operation boundaries and are not persisted automatically.
 
-Canonical reads resolve up to sixteen complete contiguous logical pages before
-warming the corresponding physical run in one bounded request. Resident pages,
-holes, partial tails and discontinuities end a run. Failed warming falls back to
-demand acquisition. Warming does not transfer sector ownership: logical pages
-remain authoritative, and physical aliases retain writeback masks. Kernel RAM
-copies use the capability-selected GPR-only ERMS/FSRM implementation.
+Canonical reads resolve up to sixteen logical pages into canonical range fills.
+Holes are zeroed and fragmented disk spans use bounded request submission; EOF
+tails are cleared before publication. An already-resident page skips demand
+warming for that window, and failed warming falls back to single-page acquisition.
+Sector ownership publishes with the filled canonical pages; physical metadata
+neighbors retain their writeback masks. Kernel RAM copies use the qualified
+GPR-only ERMS/FSRM implementation.
 
 
 ## Concurrent ext2 operations
@@ -294,13 +314,12 @@ fences, checks packed records, restart ordering and shared poison, then runs e2f
 Live cache tests prove overlapping publication credits and exclusive-flush exclusion.
 `vm.ext2_peak_publishers` reports the observed boot-long peak, not a promise that
 any particular workload reaches it. Small files allocating in the same group can
-still serialize. Per-directory HTree validation tuning is a separate candidate V8.
+still serialize. HTree validation and directory indexes are documented in [ext2](ext2.md).
 
-Validated demand-run layouts are retained in one bounded sixteen-page domain
-window, avoiding duplicate block-tree walks during fill. Layout withdrawal and
-source retirement invalidate that window. Fully owned physical cache pages carry
-no unique metadata and can drop their clean read shadow; in-flight speculative
-copies remain harmless and are invalidated at ownership retirement.
+Each canonical range fill resolves layouts once into bounded domain scratch.
+The admission lease spans mapping, I/O and publication; no reusable layout proof
+survives the operation. Fully owned physical cache pages can drop their clean
+read shadow. Partial metadata neighbors retain masks until ownership retirement.
 
 ### Range retirement
 

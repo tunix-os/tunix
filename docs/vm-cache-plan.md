@@ -1,7 +1,7 @@
 # VM, page cache and storage performance plan
 
 Approved scope: build a shared kernel VM/page-cache and writeback foundation,
-then adapt ext2 and FAT32. V0--V11 are complete; remaining limits and measured results are recorded below.
+then adapt ext2 and FAT32. V0--V12 are complete; remaining limits and measured results are recorded below.
 This is an implementation note, intentionally outside the Doxygen sidebar.
 
 ## Architecture and contracts
@@ -322,7 +322,7 @@ claim. Artifacts, effective controls and verified affinity are in build/storage-
 See ext2.md, vm-cache.md and storage-benchmark.md for contracts and evidence.
 Writable-root UEFI reboot/shutdown/power-button tests and the pinned NVMe
 8-MiB lifecycle workload also pass exact readback and e2fsck.
-V12--V14 remain separate stages; metadata durability and domain lock scope have
+V13--V14 remain separate stages; metadata durability and domain lock scope have
 not been weakened to obtain these results.
 
 
@@ -358,3 +358,35 @@ Backend write requests remain 663217 over the same AHCI workload, consistent wit
 preserving allocation barriers. fsbench now records process CPU time as well as
 wall time; asynchronous workers are not charged to that process. See
 storage-benchmark.md for evidence and limits. Documentation builds without warnings.
+
+
+### V12 implementation
+
+Regular-file prediction now follows logical offsets per inode object. Ext2 and
+FAT32 map bounded ranges directly into canonical page fills, without first
+populating physical-cache copies. A common block helper validates and merges
+up to 128 spans, submits up to four requests, and drains every accepted ticket
+on partial failure. Drivers still own DMA staging. `vm.read_inflight` selects
+1–4 outstanding reads; single-page fallback retains reserved progress credits.
+
+Queued work carries a nonrecycled mapping generation. Ext2 supplies nonblocking
+lifecycle/inode admission; the common domain gate protects both backends. Active
+work holds these leases through completion, while queued/stale/contended work
+can be dropped. Range publication is all-or-nothing. Demand-side preparation
+can reclaim clean, unmapped residency before enqueueing a predicted window.
+Workers never evict under range locks or force dirty writeback for headroom.
+Dirty/mapped budgets can therefore suppress speculation; V13 remains responsible
+for dynamic residency and V14 for narrower filesystem serialization.
+
+
+Validation covers the full host suite, required MWAITX/AUTO/masked service
+profiles, indexed 1-KiB ext2, FAT32, and writable-root reboot/shutdown/power-button
+paths. Range tests cover partial submission, uncertain retirement, stale selected
+jobs, refusal, reference recovery and retry without partial alias publication.
+Pinned AHCI 4-GiB read/verify is 9.16–9.78 s versus V11's 13.30–13.51 s, with
+write/unlink timings essentially unchanged and exact persisted bytes plus clean
+e2fsck. Cache fills roughly halve; metadata write/fence counts are unchanged.
+See storage-benchmark.md for counters, process-CPU interpretation and limits.
+
+The pinned NVMe 8-MiB lifecycle workload also passes persisted-byte checks and
+clean e2fsck. Doxygen builds without warnings. V13--V14 remain future work.

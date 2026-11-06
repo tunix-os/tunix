@@ -15,6 +15,7 @@ enum Key : unsigned {
     ext2_reclaim_blocks,
     ext2_reservation_blocks,
     dirty_age_ms,
+    read_inflight,
     count
 };
 

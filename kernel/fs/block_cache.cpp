@@ -1,4 +1,5 @@
 #include <kernel/block_cache.hpp>
+#include <kernel/ram_copy.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -155,6 +156,28 @@ long device_io(Object& object, uint64_t offset, void* data, size_t bytes, bool w
     if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))
         return error;
     return bytes_io(*static_cast<Backing*>(object.context), offset, data, bytes, write);
+}
+
+long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned count,
+                        unsigned depth, uint64_t owner, bool demand) {
+    if (__atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner ||
+        (!owner && !__atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
+        return -TU_EACCES;
+    if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))
+        return error;
+    auto& backing = *static_cast<Backing*>(object.context);
+    if (!backing.readers.lock())
+        return -TU_EINTR;
+    const auto result = block::read_scattered(
+        *backing.device, spans, count, backing.read_buffer.base, object.max_io_pages * page_size,
+        depth, owner ? &backing.owner : nullptr, x86::copy_ram,
+        demand ? block::Service::writeback : block::Service::ordinary);
+    backing.readers.unlock();
+    if (result == block::Error::uncertain)
+        poison(object, -TU_EIO);
+    return result == block::Error::none                                        ? 0
+           : result == block::Error::busy || result == block::Error::no_memory ? -TU_EAGAIN
+                                                                               : -TU_EIO;
 }
 
 long device_flush(Object& object, uint64_t owner) {

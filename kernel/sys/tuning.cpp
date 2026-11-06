@@ -22,6 +22,7 @@ Setting settings[count] = {
     {"fs.ext2.reclaim_blocks", "blocks", 1, 4096, 4096, 4096},
     {"fs.ext2.reservation_blocks", "blocks", 0, 256, 64, 64},
     {"vm.dirty_age_ms", "ms", 0, 60000, 100, 100},
+    {"vm.read_inflight", "requests", 1, 4, 4, 4},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;

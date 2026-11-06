@@ -343,3 +343,40 @@ MWAITX, AUTO and masked service profiles. Full host, live indexed ext2/FAT32 and
 writable-root UEFI power tests pass separately. V12–V14 retain readahead, dynamic
 budgets and narrower-lock work; new metadata deferral requires another recovery
 review.
+
+
+### V12 canonical range fills and logical readahead (2026-11-06)
+
+`build/storage-v12/` records the pinned two-vCPU AHCI 4-GiB workload with
+`vm.read_inflight=4`, effective controls, verified affinity, exact persisted-byte
+checks and clean e2fsck. The host and placement match the recorded V11 run.
+
+| AHCI 4-GiB operation | V12 wall time | Process CPU time |
+| --- | --- | --- |
+| Write + fsync | 27.95–27.98 s | 14.20–14.52 s |
+| Read + verify | 9.16–9.78 s | 4.71–4.92 s |
+| Closed-file unlink | 0.264 s | Not sampled |
+
+Read wall time is lower than V11's 13.30–13.51 s; write and unlink times remain
+similar. Process CPU time excludes the speculative reader and device workers,
+so moving work there is not evidence of an equivalent reduction in total CPU.
+This is a historical pinned VM comparison, not a statistical or native-device
+throughput claim.
+
+Across the workload, cache fills drop from 8450815 to 4217949 and cache backend
+read requests from 4528012 to 269431. These count canonical/physical cache work,
+not hardware commands: contiguous ranges merge and fragmented ranges may submit
+several commands. Logical readahead completes 262495 of 263404 queued windows;
+ordinary residency eviction preserves the predictor. Fill errors, allocation
+pressure and throttles are zero. Writes (2772633), backend write requests
+(663217) and fences (263671) are unchanged, preserving metadata ordering.
+
+The production block helper's host tests establish merging, depths one/four,
+reserved demand credits, whole-plan validation, partial-submit drainage and
+retained uncertain ownership. Runtime cache tests force stale selected jobs,
+refused admission, failed range retries and clean-only speculative headroom.
+
+`build/storage-v12-nvme/` retains the corresponding pinned 8-MiB NVMe lifecycle
+run, effective controls, affinity checks, exact persisted bytes and clean e2fsck.
+It qualifies the shared read path on NVMe; it does not establish hardware
+queue-depth scaling or physical-device performance.

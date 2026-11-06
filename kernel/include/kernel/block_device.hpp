@@ -19,7 +19,7 @@ struct Metadata {
     uint16_t segment = 0;
     uint8_t bus = 0, slot = 0, function = 0;
     uint32_t unit = 0; ///< AHCI port or NVMe namespace ID, interpreted by transport.
-    char model[41]{}; ///< NUL-terminated, sanitized printable ASCII.
+    char model[41]{};  ///< NUL-terminated, sanitized printable ASCII.
     char serial[21]{}; ///< NUL-terminated, sanitized printable ASCII.
 };
 
@@ -54,6 +54,7 @@ struct Selector {
     uint16_t segment = 0;
     uint8_t bus = 0, slot = 0, function = 0;
 };
+
 const Device* select(const Selector&);
 
 class WriteOwner;
@@ -105,14 +106,17 @@ bool release(Io);
 
 /** A bounded batch admits an exact prefix, stopping at the first error. */
 constexpr size_t max_batch = 32;
+
 struct Submission {
     Request request;
     const void* write_data = nullptr;
 };
+
 struct BatchResult {
     size_t accepted;
     Error error; ///< none only when the entire batch was accepted.
 };
+
 BatchResult submit_batch(const Device&, const Submission*, Io*, size_t,
                          const WriteOwner* = nullptr);
 
@@ -133,6 +137,25 @@ Error observe(const Device&, uint64_t& sequence);
  * This initial primitive watches one device, not an arbitrary multi-device set.
  */
 Error wait_activity(const Device&, uint64_t sequence, uint64_t deadline, bool& changed);
+
+/** Kernel-owned read destinations, retained until read_scattered returns. Drivers
+ * retain their own DMA staging; completion copies into these canonical buffers.
+ * Offset/bytes are sector aligned. The helper validates the entire plan first. */
+struct ReadSpan {
+    uint64_t offset;
+    void* data;
+    size_t bytes;
+};
+
+constexpr unsigned read_span_limit = 128, read_depth_limit = 4;
+/** Merge adjacent physical spans, submit up to depth requests before waiting,
+ * and drain every accepted ticket even after partial admission/error. Scratch is
+ * caller-owned, at most 64 KiB, and never DMA backing. Uncertain retirement must
+ * poison/retain the caller's media owner; returning does not prove DMA stopped. */
+Error read_scattered(const Device&, const ReadSpan*, unsigned count, void* scratch,
+                     size_t scratch_bytes, unsigned depth, const WriteOwner* = nullptr,
+                     void (*copy)(void*, const void*, size_t) = nullptr,
+                     Service service = Service::ordinary);
 
 // Trusted cache/filesystem admission. These leases pin the entire medium against
 // writes/flushes; they do not acquire a DMA grant or partition ownership. Balance

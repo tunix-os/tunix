@@ -96,9 +96,11 @@ bool end_owner(void* p) {
     return !static_cast<Backing*>(p)->refuse_release;
 }
 
-void require(bool value) {
-    if (!value)
+void require(bool value, unsigned line = __builtin_LINE()) {
+    if (!value) {
+        console::printf("cache-test: failed at line %u\n", line);
         debug::panic("cache-test", "cache ownership/writeback regression");
+    }
 }
 
 // Failure fixtures deliberately retain dirty backing for the rest of boot.
@@ -433,9 +435,43 @@ void self_test() {
     const auto prefetched = backing.reads;
     require(!acquire(object, 23, page) && backing.reads == prefetched);
     page.reset();
+    const auto retained_refs = object.references;
+    require(prefetch(object, 24, 4));
+    const auto generation = object.read_generation;
+    cancel_readahead(object);
+    require(object.read_generation == generation + 1 && object.references == retained_refs);
+    require(!readahead_step());
     require(prefetch(object, 24, 4));
     drain_readahead(object);
     require(!readahead_step() && backing.reads == prefetched);
+    // Force selection before cancellation. Production admission never waits;
+    // this fixture pauses there to exercise the otherwise tiny generation race.
+    backing.entered.reset();
+    backing.resume.reset();
+    object.enter_read_ahead = [](void* p, uint64_t, uint64_t, unsigned, unsigned& token) -> long {
+        auto& b = *static_cast<Backing*>(p);
+        b.entered.signal();
+        require(b.resume.wait() == thread::WaitResult::ready);
+        token = 42;
+        return 0;
+    };
+    object.leave_read_ahead = [](void*, unsigned token) { require(token == 42); };
+    require(prefetch(object, 30, 2));
+    auto* selected_reader = thread::create([](void*) { require(readahead_step()); }, nullptr);
+    require(selected_reader && backing.entered.wait() == thread::WaitResult::ready);
+    cancel_readahead(object);
+    backing.resume.signal();
+    require(thread::join(*selected_reader) == thread::WaitResult::ready &&
+            thread::reap(*selected_reader));
+    require(backing.reads == prefetched && object.references == retained_refs);
+    object.enter_read_ahead = [](void*, uint64_t, uint64_t, unsigned, unsigned&) -> long {
+        return -TU_EAGAIN;
+    };
+    object.leave_read_ahead = [](void*, unsigned) { require(false); };
+    require(prefetch(object, 32, 2) && readahead_step());
+    require(backing.reads == prefetched && object.references == retained_refs);
+    object.enter_read_ahead = nullptr;
+    object.leave_read_ahead = nullptr;
     backing.read_error = -TU_EIO;
     require(prefetch(object, 40, 2) && readahead_step());
     backing.read_error = 0;
@@ -591,6 +627,56 @@ void self_test() {
     domain->unlock();
     source.destroy();
     require(source.cache.references == 1 && !domain->sources && !domain->resident);
+    // Failed range mapping publishes no resident prefix. Retrying the same
+    // prepared cache entries must populate all canonical hole pages atomically.
+    bool reject_range = true;
+    file_pages::Source batched;
+    domain->lock();
+    batched.initialize(
+        *domain, node, &reject_range, 32 * 4096,
+        [](void* p, uint64_t index, file_pages::Layout& layout) -> long {
+            layout = {};
+            return index == 1 && *static_cast<bool*>(p) ? -TU_EIO : 0;
+        },
+        nullptr);
+    require(warm(batched.cache, 0, 3) == -TU_EIO && !domain->pages);
+    reject_range = false;
+    require(!warm(batched.cache, 0, 3) && domain->pages == 3);
+    for (unsigned i = 0; i < 3; ++i) {
+        require(!batched.acquire(i, page));
+        for (unsigned byte = 0; byte < page_size; ++byte)
+            require(!page.data()[byte]);
+        page.reset();
+    }
+    auto residency = [](uint64_t value) {
+        tunix_sysctl_request request{};
+        request.version = TUNIX_SYSCTL_VERSION;
+        request.bytes = sizeof(request);
+        request.operation = TU_SYSCTL_WRITE;
+        request.value = value;
+        const char name[] = "vm.file_cache_pages";
+        for (unsigned i = 0; i < sizeof(name); ++i)
+            request.name[i] = name[i];
+        require(!tuning::control(request));
+    };
+    const auto old_limit = tuning::get(tuning::file_pages);
+    residency(32);
+    require(!warm(batched.cache, 0, 16) && !warm(batched.cache, 16, 16));
+    require(domain->pages == 32);
+    batched.mapping_count = 1; // Admission fixture: no real PTE is published.
+    require(!batched.cache.prepare_read_ahead(&batched, 4) && domain->pages == 32);
+    batched.mapping_count = 0;
+    require(!batched.cache.readahead.observe(0, 4096, 32 * 4096, 4).pages);
+    require(batched.cache.prepare_read_ahead(&batched, 4) && domain->pages == 28);
+    require(batched.cache.readahead.observe(4096, 8192, 32 * 4096, 4).pages == 2);
+    residency(old_limit);
+    require(prefetch(batched.cache, 0, 2));
+    require(!batched.retire_range(0, 32) && !domain->pages);
+    require(!readahead_step());
+    domain->unlock();
+    batched.destroy();
+    require(batched.cache.references == 1);
+    console::write("vfs: logical readahead cancellation and canonical range retry passed\n");
     // A format-independent hole backend proves that retiring a middle range
     // leaves neighboring canonical pages resident and refills only the victim.
     unsigned range_fills[3]{};

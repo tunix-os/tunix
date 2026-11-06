@@ -96,6 +96,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: full-page replacement skips reads and preserves partial-page neighbors passed' \
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'vfs: scoped dependency completion, device fairness and dirty-age admission passed' \
+	  --require 'vfs: logical readahead cancellation and canonical range retry passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
 	  --require 'userspace: service client unknown/restart passed' \
 	  --require 'userspace: service client reply validation passed' \
@@ -617,6 +618,7 @@ test-service-execution: check-qemu
 	  --require 'vfs: full-page replacement skips reads and preserves partial-page neighbors passed' \
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed' \
 	  --require 'vfs: scoped dependency completion, device fairness and dirty-age admission passed' \
+	  --require 'vfs: logical readahead cancellation and canonical range retry passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
@@ -2367,3 +2369,11 @@ test-ext2-reclaim-fragmented: $(BUILD_DIR)/tests/ext2_reclaim_benchmark
 	mke2fs -q -F -t ext2 -b 4096 -O none,filetype,ext_attr,sparse_super,large_file "$(BUILD_DIR)/tests/ext2-reclaim-fragmented.raw"
 	timeout 600 "$<" "$(BUILD_DIR)/tests/ext2-reclaim-fragmented.raw" fragmented
 	e2fsck -fn "$(BUILD_DIR)/tests/ext2-reclaim-fragmented.raw"
+
+.PHONY: test-block-read
+test: test-block-read
+test-block-read: $(BUILD_DIR)/tests/block_read_test
+	"$<"
+$(BUILD_DIR)/tests/block_read_test: tests/block_read_test.cpp kernel/block/read.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_read_test.cpp kernel/block/read.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"

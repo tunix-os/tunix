@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/file_cache.hpp>
 #include <kernel/file_layout.hpp>
+#include <kernel/block_device.hpp>
 #include <kernel/spinlock.hpp>
 
 namespace kernel::vfs {
@@ -34,10 +35,8 @@ struct Domain {
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
     unsigned pages = 0;
-    Source* prepared_source = nullptr;
-    uint64_t prepared_first = 0;
-    unsigned prepared_count = 0;
-    Layout prepared_layouts[16]{}; ///< Bounded demand-run proofs under exclusive gate.
+    block::ReadSpan reads[block::read_span_limit]{}; ///< Direct fill plan, exclusive gate held.
+    Layout layouts[16]{}; ///< Bounded mapping proofs under exclusive gate.
     struct Alias;
     Alias* aliases[1024]{};
     SpinLock alias_lock;
@@ -87,6 +86,8 @@ struct Source {
     // The source context remains pinned by its open-file/image owner.
     long (*enter)(void*, bool writer, unsigned& token) = nullptr;
     void (*leave)(void*, bool writer, unsigned token) = nullptr;
+    long (*try_enter_read)(void*,
+                           unsigned& token) = nullptr; ///< Optional nonblocking backend lease.
     bool retiring = false;
     bool closed = false;
     bool dead = false; ///< Final unlinked owner only: no future byte observer or retry.

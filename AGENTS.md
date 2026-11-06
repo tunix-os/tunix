@@ -2304,3 +2304,17 @@ defer new allocation/reachability metadata without a recovery review. Directory
 sync, structural edits and shutdown still drain the filesystem. Run the scoped
 completion/device fairness marker via service profiles, live ext2/FAT32, root
 power tests and independent persisted-byte/fsck checks after changes.
+
+
+## Logical file readahead
+
+Read `docs/vm-cache.md` before changing canonical fills or speculative I/O.
+Logical jobs pin their source, carry a mapping generation and try backend/domain
+admission without waiting. Active requests retain those leases through retirement;
+queue cancellation is not DMA cancellation. Never evict while holding range
+contents locks. Demand warming trims beforehand; predicted windows can reclaim
+clean unmapped pages before enqueueing, but workers refuse residency pressure.
+The block scattered-read helper drains every accepted ticket after partial
+failure and retains uncertain ownership. Run `test-block-read`, full host tests,
+required/AUTO/masked service profiles, indexed 1-KiB ext2, FAT32 and writable-root
+power tests after changes. Performance runs remain sequential and pinned.

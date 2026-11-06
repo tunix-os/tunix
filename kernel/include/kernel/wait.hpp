@@ -93,6 +93,7 @@ public:
     void unlock();
     /// Acquire a read lease and return the token needed for migration-safe release.
     bool lock_shared(unsigned& token);
+    bool try_lock_shared(unsigned& token); ///< Nonblocking read admission; never queues.
     void unlock_shared(unsigned token);
 
 private:

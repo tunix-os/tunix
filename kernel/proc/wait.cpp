@@ -235,6 +235,17 @@ bool RwLock::lock_shared(unsigned& token) {
     return result == WaitResult::ready;
 }
 
+bool RwLock::try_lock_shared(unsigned& token) {
+    if (!preempt::can_block())
+        return false;
+    LockedIrq guard(state_lock_);
+    if (__atomic_load_n(&blocked_, __ATOMIC_RELAXED))
+        return false;
+    token = x86::current_cpu().id.value;
+    __atomic_add_fetch(&readers_[token].count, 1u, __ATOMIC_SEQ_CST);
+    return true;
+}
+
 bool RwLock::try_lock() {
     if (!preempt::can_block())
         return false;

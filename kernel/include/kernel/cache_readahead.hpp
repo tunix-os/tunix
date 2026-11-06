@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 namespace kernel::cache {
-/** Bounded physical-stream predictor; caller serializes observe/issued with its
+/** Bounded object-relative stream predictor; caller serializes observe/issued with its
  * backing index. Small metadata probes do not disturb a full-page data stream.
  * A plan grants no authority: the caller validates the media epoch and pins the
  * backing before enqueueing. @see [Cache contracts](vm-cache.md) */
@@ -11,7 +11,7 @@ struct Readahead {
     static constexpr unsigned maximum = 16;
 
     struct Range {
-        uint64_t first = 0; ///< Backing page, not byte offset.
+        uint64_t first = 0; ///< Logical object page, not byte offset.
         unsigned pages = 0; ///< Zero means no speculation is useful.
     };
 

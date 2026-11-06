@@ -1092,7 +1092,7 @@ long configure(unsigned pages) {
 namespace {
 struct ReadJob {
     Object* object = nullptr;
-    uint64_t first = 0, owner = 0;
+    uint64_t first = 0, owner = 0, generation = 0;
     unsigned count = 0;
 };
 
@@ -1107,20 +1107,35 @@ void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit,
     if (start == end || start % page_size || end % page_size)
         return; // Small inode/directory probes must not reset a file-data stream.
     const auto window = unsigned(tuning::get(tuning::readahead_pages));
+    Readahead::Range plan;
+    uint64_t generation;
+    {
+        LockedIrq guard(index_lock);
+        plan = object.readahead.observe(
+            start, end, limit, object.max_io_pages < window ? object.max_io_pages : window);
+        if (!read_worker_started || !plan.pages || failure(object))
+            return;
+        for (const auto& job : read_jobs)
+            if (job.object == &object)
+                return;
+        generation = object.read_generation;
+    }
+    // Demand admission precedes cache contents locks. A logical source can make
+    // clean headroom here; the worker must never evict while holding read_gate.
+    if (object.prepare_read_ahead && !object.prepare_read_ahead(object.context, plan.pages))
+        return;
     const bool queued = [&]() {
         LockedIrq guard(index_lock);
-        const auto plan = object.readahead.observe(
-            start, end, limit, object.max_io_pages < window ? object.max_io_pages : window);
-        if (!read_worker_started || !plan.pages)
+        if (generation != object.read_generation || failure(object))
             return false;
         for (const auto& job : read_jobs)
             if (job.object == &object)
-                return false; // One queued window per backing; never build an unbounded tail.
+                return false;
         for (auto& job : read_jobs) {
             if (job.object)
                 continue;
             retain(object);
-            job = {&object, plan.first, owner, plan.pages};
+            job = {&object, plan.first, owner, object.read_generation, plan.pages};
             object.readahead.issued(plan);
             bump(activity.readahead_queued);
             __atomic_add_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
@@ -1133,13 +1148,38 @@ void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit,
 }
 }
 
+void observe_read(Object& object, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner) {
+    schedule_read(object, start, end, limit, owner);
+}
+
+void cancel_readahead(Object& object) {
+    unsigned pins = 0;
+    {
+        LockedIrq guard(index_lock);
+        if (object.read_generation == UINT64_MAX)
+            fail(object, -TU_EOVERFLOW);
+        else
+            __atomic_add_fetch(&object.read_generation, uint64_t(1), __ATOMIC_RELEASE);
+        object.readahead = {};
+        for (auto& job : read_jobs)
+            if (job.object == &object) {
+                job = {};
+                ++pins;
+                __atomic_sub_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
+            }
+    }
+    while (pins--)
+        release(&object);
+}
+
 bool prefetch(Object& object, uint64_t first, unsigned count, uint64_t owner) {
     if (!object.read_pages || !count || count > io_pages || count > object.max_io_pages ||
         first > UINT64_MAX / page_size - count)
         return false;
     const bool queued = [&]() {
         LockedIrq guard(index_lock);
-        if (failure(object) || object.exclusive != owner || (!owner && !object.frozen))
+        if (failure(object) || object.exclusive != owner ||
+            (!owner && !object.frozen && !object.enter_read_ahead))
             return false;
         for (const auto& job : read_jobs)
             if (job.object == &object)
@@ -1147,7 +1187,7 @@ bool prefetch(Object& object, uint64_t first, unsigned count, uint64_t owner) {
         for (auto& job : read_jobs)
             if (!job.object) {
                 retain(object);
-                job = {&object, first, owner, count};
+                job = {&object, first, owner, object.read_generation, count};
                 bump(activity.readahead_queued);
                 __atomic_add_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
                 return true;
@@ -1204,13 +1244,23 @@ bool readahead_step() {
     }
     if (!job.object)
         return false;
-    // prepare rechecks the media epoch and pins pages before any backend access.
-    // Stale work, allocation pressure and speculative I/O errors are expendable.
-    if (job.object->writeback.try_lock()) {
-        if (job.owner || __atomic_load_n(&job.object->frozen, __ATOMIC_ACQUIRE))
-            if (!fill_range(*job.object, job.first, job.count, job.owner))
-                bump(activity.readahead_completed);
-        job.object->writeback.unlock();
+    // Acquire optional filesystem/lifecycle proof without waiting under read_gate.
+    // A mutator may hold that proof while draining physical speculation.
+    unsigned token = 0;
+    auto& object = *job.object;
+    const bool logical = object.enter_read_ahead;
+    const bool admitted = !logical || !object.enter_read_ahead(object.context, job.generation,
+                                                               job.first, job.count, token);
+    if (admitted) {
+        if (object.writeback.try_lock()) {
+            if (job.generation == __atomic_load_n(&object.read_generation, __ATOMIC_ACQUIRE) &&
+                (logical || job.owner || __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
+                if (!fill_range(object, job.first, job.count, job.owner))
+                    bump(activity.readahead_completed);
+            object.writeback.unlock();
+        }
+        if (logical && object.leave_read_ahead)
+            object.leave_read_ahead(object.context, token);
     }
     release(job.object);
     return true;
