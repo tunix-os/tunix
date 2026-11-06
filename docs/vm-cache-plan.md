@@ -200,3 +200,57 @@ linear path because arbitrary directories exceed bounded edit scratch. A future
 bounded rebuild/publication design is required before enabling that conversion.
 VFS directory walks still serialize through the cache-domain gate; host parallel
 reader tests do not establish parallel syscall throughput.
+
+## Approved continuation: reusable filesystem/VM performance (V9--V14)
+
+Keep format-specific mapping, allocation, directory structures and persistence
+rules in each filesystem. Extend existing file_pages::Source/Domain, cache::Object
+and block interfaces rather than introducing another writable cache. Common code
+owns canonical residency, mapping revocation, range retirement, readahead,
+writeback scheduling, dirty budgets, completion and error propagation.
+
+Range mappings describe logical offset/length, holes or stored data, backing
+identity/offset and a lease or version. Preparation/completion must handle short
+writes, failed copies and unused allocation. Keep page-I/O backends available for
+compressed, remote or userspace filesystems that cannot expose physical mappings.
+Filesystem-specific persistence eligibility remains explicit: a generic scheduler
+is not a journal and must not silently weaken crash guarantees.
+
+| Stage | Work and acceptance |
+| --- | --- |
+| V9 | Common range-retirement contract; bounded bulk ext2 truncate/delete with resumable traversal, aggregated bitmap/count updates and safe storage reuse. Measure unlink, last close and truncate separately, including ISO-sized files, fragmentation, sparse files and open/mapped-unlinked lifetime. |
+| V10 | Range mapping/write preparation; persistent ext2 reservation windows, run allocation, group locality and reduced operation-staging overhead. Reservations remain in-memory, not delayed allocation. |
+| V11 | Generic dirty indexes, per-device scheduling/throttling and dependency completion; ext2 supplies metadata ordering. Scope fsync to required data/metadata dependencies. Explicitly review persistence/recovery semantics before deferring additional metadata. |
+| V12 | Common logical-stream readahead, direct canonical-page fills, bounded asynchronous multi-request I/O and mapping revalidation/cancellation. |
+| V13 | Dynamic cache descriptors, pressure-driven budgets, sharded indexes, hot/cold replacement/refault measurement and reclaimable inode/dentry caches. Preserve pinned memory and emergency progress reserves. |
+| V14 | Narrow measured domain-lock bottlenecks; qualify independent files/groups and matched Linux/FreeBSD workloads. |
+
+FAT32 is the second real consumer of applicable generic interfaces. Synthetic
+backends cover holes, stale mappings, failure and cancellation without baking ext2
+assumptions into VM. Retain 4-KiB pages initially. Background orphan reclamation,
+swap, journaling and arbitrary imported linear-directory conversion are separate
+projects; synchronous bounded reclamation must first become efficient.
+
+Expose useful native sysctl controls for reclamation batches/yield budgets,
+allocation reservations, readahead, cache budgets, dirty age/limits and writeback.
+Document scope, units, bounds, defaults and application boundaries. Changes must
+preserve reservations, pins and correctness; use quiescence where necessary.
+No Linux naming/ABI compatibility is required. Capture effective settings with
+benchmarks and distinguish buffered acceptance from completion through fsync.
+
+Qualification: exact bytes, independent e2fsck/fsck.fat, full/fragmented images,
+failed preparation/publication, cache pressure, mmap/truncate races and lifecycle
+checks. Measure CPU time, request sizes/counts, flushes, mapping/bitmap walks and
+lock waits, not elapsed time alone. Run performance VMs sequentially with verified
+affinity and no concurrent builds/stress; VM/wait changes retain required hardware,
+AUTO and masked service profiles. Keep functional and native-performance claims
+separate. Preserve unrelated user data/images.
+
+References: Linux v6.12 fs/ext2/{inode,balloc,ialloc}.c and mm/{readahead,page-writeback}.c;
+FreeBSD releng/14.2 sys/fs/ext2fs/{ext2_inode,ext2_alloc,ext2_vnops}.c;
+https://docs.kernel.org/filesystems/iomap/design.html and
+https://docs.freebsd.org/en/books/arch-handbook/vm/ . Pin commits/checksums and
+retain applicable licenses/notices before importing code. GPLv2-only imports
+remain GPLv2-only; a combined distribution can use GPLv2, not automatically later
+versions. Review FreeBSD licenses per file. Adapt bounded ext2 algorithms; implement
+VM techniques against Tunix ownership rather than importing entire VM subsystems.
